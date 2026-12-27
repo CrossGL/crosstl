@@ -56,6 +56,18 @@ def test_only_a_source_without_a_runtime_beside_the_target_has_a_stand_in():
     assert not execution.stands_in("glsl", "hlsl")
 
 
+@pytest.mark.parametrize("language", ["cuda", "hip", "metal", "mojo", "opencl"])
+@pytest.mark.parametrize("name", ["local-invocation-index", "num-subgroups-in-helper"])
+def test_a_compute_builtin_reads_the_same_input_as_its_stand_in(language, name):
+    feature = construct_feature(language, name)
+    native = pairs.stand_in(feature, language, "glsl", construct_feature("glsl", name))
+    source = probes.build(feature, language).source
+    assert (
+        execution.input_buffers(source) == execution.input_buffers(native) == ("fin",)
+    )
+    assert "fin[i] +" in source and "fin[i] +" in native
+
+
 def test_a_construct_is_compared_with_the_target_s_own_probe_of_it():
     metal, hlsl = (
         construct_feature(language, STRUCT) for language in ("metal", "hlsl")
@@ -205,17 +217,24 @@ def _spirv_runtime():
     reason="glslang or spirv-dis is not installed",
 )
 @pytest.mark.skipif(not _spirv_runtime(), reason="no Vulkan runtime")
-def test_a_metal_struct_translated_to_glsl_writes_what_glsl_s_own_probe_writes():
-    metal, glsl = (
-        construct_feature(language, STRUCT) for language in ("metal", "glsl")
-    )
-    result = pairs.run_pair(metal, "metal", "glsl", glsl)
+@pytest.mark.parametrize(
+    ("language", "name", "before", "after"),
+    [
+        ("metal", STRUCT, "  float b;", "  float pad;\n  float b;"),
+        ("mojo", "local-invocation-index", "outp[i] = ", "outp[i] = 1.0 + "),
+    ],
+)
+def test_a_translation_to_glsl_writes_what_glsl_s_own_probe_writes(
+    language, name, before, after
+):
+    source = construct_feature(language, name)
+    glsl = construct_feature("glsl", name)
+    result = pairs.run_pair(source, language, "glsl", glsl)
     assert (result.outcome, result.reference) == ("supported", "glsl"), result.detail
     native, translated = result.sources
-    # A member at another offset compiles, and only the run shows it.
-    assert translated.count("  float b;") == 1
-    moved = translated.replace("  float b;", "  float pad;\n  float b;")
-    other = replace(result, sources=(native, moved))
+    # Both a different member offset and an off-by-one index compile.
+    assert translated.count(before) == 1
+    other = replace(result, sources=(native, translated.replace(before, after)))
     (same, diverged), _ = execution.run([result, other], workers=1)
     assert same.outcome == "supported" and same.runtime, same.unrun
     assert diverged.outcome == "wrong"

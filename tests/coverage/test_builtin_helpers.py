@@ -4,7 +4,7 @@ import pytest
 
 from tools.coverage import constructs, crossgl, probes, templates
 from tools.coverage.templates.base import ABSENT, Template
-from tools.coverage.templates.builtin_helpers import BUILTINS, NAMES, in_helper
+from tools.coverage.templates.builtin_helpers import BUILTINS, NAMES, builtin_probes
 
 from .construct_grammar import GRAMMAR, construct_feature
 
@@ -19,7 +19,7 @@ def test_every_compute_built_in_has_a_helper_probe_with_its_anchor():
 
 def test_the_crossgl_probe_reads_the_built_in_in_the_helper():
     template = crossgl.CONSTRUCTS["workgroup-size-in-helper"]
-    assert template.body == "outp[i] = builtin_value();"
+    assert template.body == "outp[i] = fin[i] + builtin_value();"
     assert template.declarations == (
         "float builtin_value() {\n    return float(gl_WorkGroupSize.x);\n}"
     )
@@ -32,37 +32,37 @@ def test_the_crossgl_probe_reads_the_built_in_in_the_helper():
             "metal",
             "workgroup-size-in-helper",
             "float builtin_value(uint3 size) {\n    return float(size.x);\n}",
-            "outp[i] = builtin_value(size);",
+            "outp[i] = fin[i] + builtin_value(size);",
         ),
         (
             "hlsl",
             "local-invocation-id-in-helper",
             "float builtin_value(uint3 lid) {\n    return float(lid.x);\n}",
-            "outp[i] = builtin_value(lid);",
+            "outp[i] = fin[i] + builtin_value(lid);",
         ),
         (
             "wgsl",
             "subgroup-size-in-helper",
             "fn builtin_value(width: u32) -> f32 {\n    return f32(width);\n}",
-            "outp[i] = builtin_value(width);",
+            "outp[i] = fin[i] + builtin_value(width);",
         ),
         (
             "rust",
             "workgroup-id-in-helper",
             "fn builtin_value(group: UVec3) -> f32 {\n    group.x as f32\n}",
-            "outp[i] = builtin_value(group);",
+            "outp[i] = fin[i] + builtin_value(group);",
         ),
         (
             "cuda",
             "workgroup-size-in-helper",
             "__device__ float builtin_value() {\n    return float(blockDim.x);\n}",
-            "outp[i] = builtin_value();",
+            "outp[i] = fin[i] + builtin_value();",
         ),
         (
             "mojo",
             "workgroup-id-in-helper",
             "def builtin_value() -> Float32:\n    return Float32(block_idx.x)",
-            "outp[i] = builtin_value()",
+            "outp[i] = fin[i] + builtin_value()",
         ),
     ],
 )
@@ -77,7 +77,7 @@ def test_an_entry_parameter_is_passed_to_the_helper(language, name, helper, body
 def test_the_statements_before_the_store_move_into_the_helper():
     cuda = templates.TEMPLATES["cuda"]["subgroup-id-in-helper"]
     assert cuda.declarations.splitlines()[1].strip().startswith("uint index = ")
-    assert cuda.body == "outp[i] = builtin_value();"
+    assert cuda.body == "outp[i] = fin[i] + builtin_value();"
 
 
 def test_a_built_in_the_language_lacks_has_no_helper_probe():
@@ -90,12 +90,12 @@ def test_a_built_in_the_language_lacks_has_no_helper_probe():
 
 
 def test_a_built_in_without_a_probe_yet_has_no_helper_probe_yet():
-    assert in_helper({}, "glsl") == {}
+    assert builtin_probes({}, "glsl") == {}
 
 
 def test_only_a_probe_that_stores_one_value_has_a_helper():
     with pytest.raises(ValueError, match="stores one value"):
-        in_helper({"workgroup-id": Template("outp[0] = 1.0;")}, "glsl")
+        builtin_probes({"workgroup-id": Template("outp[0] = 1.0;")}, "glsl")
 
 
 def test_the_helper_probe_is_a_kernel_of_its_language():
@@ -104,4 +104,4 @@ def test_the_helper_probe_is_a_kernel_of_its_language():
     )
     assert "float builtin_value(uint3 size) {" in probe.source
     assert "uint3 size [[threads_per_threadgroup]]" in probe.source
-    assert "outp[i] = builtin_value(size);" in probe.source
+    assert "outp[i] = fin[i] + builtin_value(size);" in probe.source
