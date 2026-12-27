@@ -89,8 +89,7 @@ def test_control_input_is_unsized_and_its_output_keeps_the_patch_size(tmp_path):
 
 def test_rust_control_writes_use_the_builtin_in_both_glsl_profiles(tmp_path):
     path = tmp_path / "probe.rs"
-    path.write_text(
-        """#![no_std]
+    path.write_text("""#![no_std]
 use spirv_std::glam::*;
 use spirv_std::spirv;
 
@@ -108,8 +107,7 @@ pub fn main(
     outer[2] = 1.0;
     inner[0] = 1.0;
 }
-"""
-    )
+""")
     for backend in ("opengl", "gles"):
         code = crosstl.translate(str(path), backend=backend, format_output=False)
         assert "out_position[gl_InvocationID] =" in code
