@@ -247,6 +247,10 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             "InterlockedCompareStoreFloatBitwise needs a float location",
         ),
         (
+            "InterlockedCompareExchangeFloatBitwise(totals[0], 1u, 2u);",
+            "needs a float location",
+        ),
+        (
             "InterlockedCompareStoreFloatBitwise(colors[id.xy], 1.0, 2.0);",
             "InterlockedCompareStoreFloatBitwise has no CrossGL image atomic",
         ),
@@ -304,3 +308,61 @@ def test_imported_float_bitwise_compare_exchanges_compile(tmp_path, backend):
         _run(tmp_path, [dxc, "-T", "cs_6_6", "-E", "CSMain", "out.hlsl"])
     else:
         _compile(tmp_path, backend, code)
+
+
+# Slang's InterlockedCompareStoreFloatBitwise<T: IAtomicable> also accepts integer operands.
+_INTEGER_STORE = """RWStructuredBuffer<int> values;
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    int expected = values[0];
+    int replacement = values[1];
+    InterlockedCompareStoreFloatBitwise(values[id.x + 2u], expected, replacement);
+}
+"""
+
+
+@pytest.mark.parametrize("kind", ["int", "uint"])
+def test_generic_integer_compare_store_preserves_the_destination(tmp_path, kind):
+    source = _INTEGER_STORE.replace("int ", kind + " ").replace("<int>", f"<{kind}>")
+    code = _translate(tmp_path, source, "cgl")
+    assert "atomicCompareExchange(values[id.x + 2u], expected, replacement);" in code
+    assert "FloatBitwise" not in code
+
+
+def test_integer_compare_store_uses_the_image_or_shared_atomic(tmp_path):
+    source = """[format("r32ui")] RWTexture2D<uint> dst;
+groupshared uint count;
+[numthreads(1, 1, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID) {
+    count = 1u;
+    InterlockedCompareStoreFloatBitwise(count, 1u, 2u);
+    InterlockedCompareStoreFloatBitwise(dst[id.xy], 2u, 3u);
+}
+"""
+    code = _translate(tmp_path, source, "cgl")
+    assert "atomicCompareExchange(count, 1u, 2u);" in code
+    assert "imageAtomicCompSwap(dst, id.xy, 2u, 3u);" in code
+
+
+@pytest.mark.parametrize("backend", ["opengl", "vulkan", "directx", "slang"])
+def test_integer_compare_store_replaces_only_matching_words(tmp_path, backend):
+    from tests.kernel_value_helpers import VALUE_TARGETS, run_code
+
+    # The two adjacent integers round to the same Float32. Reinterpreting the sign bit as
+    # negative zero would also make the comparison with zero succeed.
+    negative_zero, payload = -2147483648, 0x7FC00042
+    words = [
+        negative_zero,
+        payload,
+        negative_zero,
+        0,
+        negative_zero + 1,
+        negative_zero,
+        42,
+    ]
+    code = _translate(tmp_path, _INTEGER_STORE, backend)
+    result = run_code(tmp_path, VALUE_TARGETS[backend], code, [("i", words)], 4)
+    assert result == [
+        [negative_zero, payload, payload, 0, negative_zero + 1, payload, 42]
+    ]
