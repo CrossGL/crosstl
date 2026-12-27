@@ -144,10 +144,30 @@ def _align_up(texts, scalar, width):
 
 
 def _divmod(converter, call):
-    operands = _operands(converter, call, ("numerator", "denominator"))
+    parameters = ("numerator", "denominator")
+    operands = _operands(converter, call, parameters)
     if isinstance(operands, str):
         return converter.refuse_library_call(call, operands)
     texts, scalar, width = operands
+    if scalar == "float":
+        # Only the requested element is emitted. Its arguments appear once.
+        # A call can change the value of even a simple variable read by its
+        # sibling. CrossGL does not specify the order of argument evaluation.
+        nodes = [call.argument(i, key) for i, key in enumerate(parameters)]
+        if not converter.repeatable(*nodes) and not any(
+            converter.is_numeric_literal(node) for node in nodes
+        ):
+            return converter.refuse_library_call(
+                call, "its operands would have an unspecified evaluation order"
+            )
+        names = ("divmodQuotient", "divmodRemainder")
+        if any(converter.is_user_defined_function(name) for name in names):
+            return converter.refuse_library_call(
+                call, "a function of the program hides a divmod projection"
+            )
+        kind = vector_type(scalar, width)
+        args = _float_operands(converter, call, parameters, texts, kind)
+        return tuple(f"{name}({args})" for name in names), (kind, kind)
     if not converter.repeatable(*call.arguments):
         return converter.refuse_library_call(call, _TWICE)
     pair = (
@@ -326,7 +346,13 @@ def _scalb(converter, call):
             "the importer supports Float32 values only for a floating-point exponent",
         )
     kind = vector_type(scalar, width)
-    args = ", ".join(
+    args = _float_operands(converter, call, parameters, texts, kind)
+    return f"scalb({args})", kind
+
+
+def _float_operands(converter, call, parameters, texts, kind):
+    """Give literals the width and element type of the nonliteral operand."""
+    return ", ".join(
         (
             f"{kind}({text})"
             if converter.expression_type(call.argument(index, key))
@@ -335,7 +361,6 @@ def _scalb(converter, call):
         )
         for index, (key, text) in enumerate(zip(parameters, texts))
     )
-    return f"scalb({args})", kind
 
 
 MATH_RULES = {

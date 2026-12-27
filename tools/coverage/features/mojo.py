@@ -67,7 +67,6 @@ _CONVENTIONS = frozenset({"mut", "read", "var", "ref", "owned"})
 _LITERALS = {"Int": "1", "Int32": "1", "SIMDLength": "1", "Bool": "True"}
 # Operations CrossGL has no spelling for, with the reason.
 UNSPELLED = {
-    "divmod": "no CrossGL function returns a quotient and a remainder together",
     "warp.match_all": (
         "CrossGL's lane match over the whole warp is CUDA's __match_all_sync, which also returns whether the lanes "
         "agree through a pointer"

@@ -132,7 +132,7 @@ for _target in ("metal", "mojo", "opengl", "rust", "vulkan"):
 MISSING["opencl"] |= _names(_WIDE_BITS)
 for _target in MISSING:
     if _target != "mojo":
-        MISSING[_target] |= {"scalb"}
+        MISSING[_target] |= {"scalb", "divmodQuotient", "divmodRemainder"}
     if _target != "metal":
         MISSING[_target] |= _names(_METAL)
     if _target != "opengl":
@@ -248,6 +248,8 @@ _COMPONENTS = {
     exponent = int(field) - shift;
     return uintBitsToFloat((bits & 0x807FFFFFu) | 0x3F000000u);""",
     ),
+    "divmodQuotient": ("f32", "T", "T x, T y", "return {p}divmod_pair(x, y).x;"),
+    "divmodRemainder": ("f32", "T", "T x, T y", "return {p}divmod_pair(x, y).y;"),
     # Mojo std.math.scalb and POSIX scalb take a floating exponent. Normalize
     # a subnormal base through its exact integer significand times 2^-149 so
     # targets that flush subnormals still compute normal results. A subnormal
@@ -523,6 +525,38 @@ _HALF_VALUE = """float {p}half_value(uint bits) {
 
 _SHARED_FUNCTIONS = {
     **CORE_FUNCTIONS,
+    # Mojo 1.2, std/simd.mojo, SIMD.__divmod__. Truncate the rounded quotient
+    # and adjust it only if the separately rounded product leaves a
+    # residual. Explicit bit checks retain the zero and infinity cases even
+    # on targets whose floating-point comparisons assume finite values.
+    "divmod_pair": """vec2 {p}divmod_pair(float x, float y) {
+    uint xb = floatBitsToUint(x);
+    uint yb = floatBitsToUint(y);
+    uint ax = xb & 0x7FFFFFFFu;
+    uint ay = yb & 0x7FFFFFFFu;
+    uint sx = xb & 0x80000000u;
+    uint sq = (xb ^ yb) & 0x80000000u;
+    if (ay == 0u) { return vec2(0.0); }
+    bool opposite = (sx != 0u && ax != 0u) != (yb != ay);
+    if (ax >= 0x7F800000u || ay >= 0x7F800000u) {
+        float invalid = uintBitsToFloat(0x7FC00000u);
+        if (ax == 0x7F800000u && ay < 0x7F800000u) {
+            return vec2(uintBitsToFloat(sq | 0x7F800000u), invalid);
+        }
+        if (ay == 0x7F800000u && ax < 0x7F800000u) {
+            return vec2(opposite ? -1.0 : uintBitsToFloat(sq), invalid);
+        }
+        return vec2(invalid);
+    }
+    float q = trunc(x / y);
+    uint product = floatBitsToUint(q * y);
+    float r = x - uintBitsToFloat((product & 0x7FFFFFFFu) | sx);
+    if (opposite && r != 0.0) {
+        q = q - 1.0;
+        r = r + y;
+    }
+    return vec2(q == 0.0 ? uintBitsToFloat(sq) : q, r == 0.0 ? 0.0 : r);
+}""",
     "half_bits": _HALF_BITS,
     "half_value": _HALF_VALUE,
     "reversed_word": (
@@ -1031,7 +1065,9 @@ class _Calls(ScopedWalker):
                 argument.annotations["cgl_rule_type"] = wanted
             operands.append(argument)
         helper, definitions = _component_definitions(name, common)
-        if name in SPECIAL_FUNCTIONS and self.keeps_order:
+        if self.keeps_order and (
+            name in SPECIAL_FUNCTIONS or name in {"divmodQuotient", "divmodRemainder"}
+        ):
             definitions = {
                 defined: f"@precise\n{text}" for defined, text in definitions.items()
             }

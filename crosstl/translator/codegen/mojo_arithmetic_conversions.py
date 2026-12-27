@@ -35,7 +35,16 @@ __all__ = [
 
 # Functions of ``std.math`` whose parameters have one type, as the overload that C chooses for mixed arguments has.
 _COMMON_TYPE_FUNCTIONS = frozenset(
-    {"atan2", "copysign", "fma", "hypot", "pow", "scalb"}
+    {
+        "atan2",
+        "copysign",
+        "divmodQuotient",
+        "divmodRemainder",
+        "fma",
+        "hypot",
+        "pow",
+        "scalb",
+    }
 )
 # Functions with an overload per type, which take a call of literals alone, ``sqrt(2.0)``, for one of ``Float64``.
 _OVERLOADED_FUNCTIONS = _COMMON_TYPE_FUNCTIONS | frozenset("""
