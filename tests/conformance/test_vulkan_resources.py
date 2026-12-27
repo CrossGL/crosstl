@@ -273,6 +273,43 @@ def test_manifest_lists_every_descriptor_with_its_texels(tmp_path):
     assert len((tmp_path / "resource1.bin").read_bytes()) == (16 + 4) * 16
 
 
+@pytest.mark.parametrize("depth, array", [(0, 1), (1, 0), (1, 1)])
+def test_widened_textures_keep_the_source_rows_and_mip_levels(tmp_path, depth, array):
+    source = _SEPARATE.replace("2D 0 0", f"1D {depth} {array}")
+    # Shift the first texture binding without changing the texture ordinals.
+    translated = source.replace("1D", "2D").replace("Binding 3", "Binding 2")
+    original = vulkan_resources.declarations(source)
+    records = vulkan_resources.declarations(translated)
+    vulkan_resources.bind_texture_rows(records, source)
+    lines = vulkan_resources.manifest(records, tmp_path).read_text().splitlines()
+    for index in (0, 1):
+        # VkImageType 2D, VkImageViewType 2D or 2D_ARRAY, one row of 64 per layer and two levels.
+        assert list(map(int, lines[index].split()[5:12])) == [
+            1,
+            5 if array else 1,
+            64,
+            1,
+            1,
+            2 if array else 1,
+            2,
+        ]
+        assert (tmp_path / f"resource{index}.bin").read_bytes() == (
+            vulkan_resources.element_bytes(original[index], index)
+        )
+
+
+def test_native_2d_images_and_unrelated_changes_keep_their_own_shape():
+    records = vulkan_resources.declarations(_SEPARATE)
+    for source in (
+        _SEPARATE,
+        _SEPARATE.replace("2D", "1D"),  # WGSL has regular 1D textures.
+        _SEPARATE.replace("2D 0 0", "1D 0 1"),  # A lost layer count.
+        _SEPARATE.replace("2D 0 0", "1D 1 0"),  # A lost depth format.
+    ):
+        vulkan_resources.bind_texture_rows(records, source)
+        assert records == vulkan_resources.declarations(_SEPARATE)
+
+
 def test_interface_takes_constants_from_another_set_and_refuses_storage_there(tmp_path):
     constants = _module(
         _bound("params", 3, 1)
@@ -486,3 +523,43 @@ def _run(native, translated):
 def test_coverage_compares_resource_reads_on_lavapipe(native, translated, expected):
     result = _run(native, translated)
     assert result.outcome == expected, result
+
+
+@pytest.mark.skipif(
+    not _NATIVE, reason="set CROSSTL_CONFORMANCE_NATIVE=1 to execute on native runtimes"
+)
+def test_wgsl_reads_the_same_row_and_layer_as_hlsl(tmp_path):
+    import crosstl
+    from tools.coverage import execution, lowering, validators
+    from tools.coverage.model import PAIR, Feature, Result
+
+    if not all(lowering.can_lower(target) for target in ("hlsl", "wgsl")):
+        pytest.skip("needs DXC and naga")
+    if not (validators.command("spirv-as") and validators.command("spirv-val")):
+        pytest.skip("needs spirv-as and spirv-val")
+    runtime = provision("vulkan-lavapipe")
+    if not runtime.available:
+        pytest.skip(runtime.reason)
+    native = """RWStructuredBuffer<float> fin : register(u0);
+RWStructuredBuffer<float> outp : register(u1);
+Texture1DArray<float4> tex : register(t0);
+SamplerState smp : register(s0);
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x;
+    outp[i] = tex.SampleLevel(smp, float2(fin[i], 1.0), 0.0).x;
+}
+"""
+    feature = Feature("hlsl", "function", "Texture1DArray.SampleLevel", None)
+    path = tmp_path / "sample.hlsl"
+    probes = []
+    for source in (native, native.replace("fin[i], 1.0", "fin[i], 0.0")):
+        path.write_text(source)
+        wgsl = crosstl.translate(str(path), backend="wgsl", format_output=False)
+        probes.append(
+            Result(feature, PAIR, "supported", sources=(native, wgsl), into="wgsl")
+        )
+    (same, other_layer), used = execution.run(probes, runtimes="vulkan-lavapipe")
+    assert used == ["vulkan-lavapipe"]
+    assert (same.outcome, same.runtime) == ("supported", "vulkan-lavapipe")
+    assert other_layer.outcome == "wrong" and execution.DIVERGED in other_layer.detail

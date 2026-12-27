@@ -54,6 +54,7 @@ from .translator.semantics.word_view_fallback import (
     request_word_views,
 )
 from .translator.semantics.written_stage_inputs import copy_written_uniform_arguments
+from .translator.source_import import imported_crossgl
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
     SOURCE_REGISTRY,
@@ -394,22 +395,24 @@ def _target_program(
             defines = materialized_source.defines
             source_options = materialized_source.source_options
 
-    ast = source_spec.parse(
-        shader_code,
-        file_path=file_path,
-        include_paths=include_paths,
-        defines=defines,
-        source_options=source_options,
-    )
+    def parsed():
+        return source_spec.parse(
+            shader_code,
+            file_path=file_path,
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
+        )
 
     target = _TargetProgram(requested_backend, normalized_backend)
     if source_spec.name == "cgl":
+        program = parsed()
         if normalized_backend in ["cgl", "crossgl"]:
             target.code = shader_code
             return target
-        program = ast
     else:
         if normalized_backend in ["cgl", "crossgl"]:
+            ast = parsed()
             codegen = source_spec.create_reverse_codegen(source_options)
             if codegen is None:
                 raise ValueError(f"Reverse translation not supported for: {file_path}")
@@ -433,16 +436,20 @@ def _target_program(
                 validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
             target.code = generated_code
             return target
-        reverse_codegen = source_spec.create_reverse_codegen(source_options)
-        if reverse_codegen is None:
+        # Translate to CrossGL first, then to target backend
+        intermediate_code = imported_crossgl(
+            source_spec,
+            shader_code,
+            file_path=file_path,
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
+            target=normalized_backend,
+        )
+        if intermediate_code is None:
             raise ValueError(
                 f"Unsupported translation scenario: {file_path} to {backend}"
             )
-        if source_spec.name == "slang":
-            reverse_codegen.target = normalized_backend
-        # Translate to CrossGL first, then to target backend
-        lower_default_arguments(ast)
-        intermediate_code = reverse_codegen.generate(ast)
         cgl_spec = SOURCE_REGISTRY.get("cgl")
         if not cgl_spec:
             raise ValueError("CrossGL parser not available for intermediate step")

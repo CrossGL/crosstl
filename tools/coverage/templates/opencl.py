@@ -212,10 +212,11 @@ OPENCL = {
     # A value every invocation shares is a by-value kernel argument.
     "uniform-buffer": Template("outp[i] = fin[i] * scale;", params="const float scale"),
     "read-only-buffer": Template("outp[i] = fin[i];", read_only=True),
+    # The host supplies the sampler in the other languages. Give it the same choice of filter
+    # and addressing here and in the texture shape and helper probes.
     "sampled-texture": Template(
         "outp[i] = read_imagef(tex, smp, (float2)(fin[i], 0.5f)).x;",
-        "__constant sampler_t smp = CLK_NORMALIZED_COORDS_TRUE | CLK_ADDRESS_CLAMP_TO_EDGE | CLK_FILTER_LINEAR;",
-        params="__read_only image2d_t tex",
+        params="__read_only image2d_t tex\nsampler_t smp",
     ),
     "storage-image": Template(
         "write_imagef(img, (int2)(0, 0), (float4)(fin[i]));\noutp[i] = 0.0f;",
