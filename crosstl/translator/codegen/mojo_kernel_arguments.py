@@ -262,8 +262,7 @@ class MojoKernelArgumentMixin:
         )
         arguments.setdefault(name, variable_type)
         self.register_variable_type(name, variable_type)
-        # A buffer object whose size the program queries also passes that size.
-        return self.declare_mojo_buffer_length_argument(name, arguments)
+        return self.declare_mojo_buffer_companions(name, arguments)
 
     def refuse_mojo_module_variable(self, name, what="a variable", type_name=None):
         """Refuse a module-scope declaration Mojo cannot hold."""
@@ -502,7 +501,7 @@ class MojoKernelArgumentMixin:
             body = getattr(func, "body", None)
             # A name read where a parameter or local of that name is in scope reads that variable.
             mentioned, sites = mojo_scoped_references(body, parameters)
-            # A function that reads a buffer also receives the size argument passed beside it.
+            # A function using a buffer also receives its size and counter when present.
             for argument, extras in companions.items():
                 if argument in mentioned:
                     mentioned.update(extras)

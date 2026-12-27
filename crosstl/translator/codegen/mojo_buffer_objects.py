@@ -14,15 +14,17 @@ A Mojo GPU kernel receives it the way it receives a CrossGL ``buffer T*``: as an
   size the program queries. Like the ``b_length`` CUDA output declares, it holds the element count of a structured
   buffer and the size in bytes of a byte-address buffer.
 
+* An append buffer receives its capacity in elements. It and any structured buffer using IncrementCounter or
+  DecrementCounter also receive a pointer to one writable UInt32 counter. A full buffer drops the append, keeping
+  the increment. All updates wrap modulo 2**32, as in the Direct3D 11.3 functional specification, section 5.3.10.2.
+
 The element layout must be the one the host wrote. Mojo lays out ``SIMD`` vectors, structures and arrays with their
 natural alignment, which for scalars, vectors, structures and arrays is MSL's rule set (``T3`` sized and aligned
 like ``T4``; structures aligned to their widest member). A buffer whose ``@buffer_layout`` (``hlsl_structured``,
 ``std430`` or ``metal``) places any scalar elsewhere, such as an HLSL ``StructuredBuffer<float3>`` with its 12-byte
 stride, and an element holding a matrix or an MSL packed vector, are refused instead of read at the wrong offsets.
 
-An append or consume buffer and a structured buffer's hidden counter have no Mojo counterpart, so
-``buffer_append``, ``buffer_consume`` and the counter calls are refused, as are a buffer object passed to a function
-(the old placeholder ``StructuredBuffer`` types never compiled) and atomics on a byte-address buffer.
+Consume buffers, buffer objects passed to a user function and byte-address atomics are refused.
 """
 
 from __future__ import annotations
@@ -51,7 +53,7 @@ __all__ = ["MojoBufferObjectMixin", "MOJO_POINTER_BUFFER_TYPES"]
 # The canonical buffer object types (mojo_resource_types.canonical_buffer_resource_type) a kernel receives as a
 # pointer argument.
 MOJO_STRUCTURED_POINTER_BUFFER_TYPES = frozenset(
-    {"StructuredBuffer", "RWStructuredBuffer"}
+    {"StructuredBuffer", "RWStructuredBuffer", "AppendStructuredBuffer"}
 )
 MOJO_BYTE_ADDRESS_POINTER_BUFFER_TYPES = frozenset(
     {"ByteAddressBuffer", "RWByteAddressBuffer"}
@@ -60,7 +62,6 @@ MOJO_POINTER_BUFFER_TYPES = (
     MOJO_STRUCTURED_POINTER_BUFFER_TYPES | MOJO_BYTE_ADDRESS_POINTER_BUFFER_TYPES
 )
 _WRITABLE_BUFFER_TYPES = frozenset({"RWStructuredBuffer", "RWByteAddressBuffer"})
-_COUNTER_BUFFER_TYPES = frozenset({"AppendStructuredBuffer", "ConsumeStructuredBuffer"})
 # CrossGL's buffer calls (the HLSL front end writes these for the buffer methods) and the words each moves.
 _LOAD_CALLS = {
     "buffer_load": 1,
@@ -91,14 +92,13 @@ _MEMBER_CALLS = {
     "Consume": "buffer_consume",
 }
 _COUNTER_CALLS = frozenset({"buffer_increment_counter", "buffer_decrement_counter"})
-# Append and Consume belong to the append and consume buffers, which a Mojo kernel does not receive.
 _QUEUE_METHODS = {"Append": "append", "Consume": "consume"}
 _QUEUE_CALLS = {"buffer_append": "append", "buffer_consume": "consume"}
 _DIMENSIONS_CALL = "buffer_dimensions"
+_COMPANION_CALLS = _COUNTER_CALLS | {_DIMENSIONS_CALL, "buffer_append"}
 # A byte-address atomic is spelled atomicOp(buffer, address, value...) in CrossGL.
 _ATOMIC_PREFIX = "atomic"
 _LENGTH_SUFFIX = "_length"
-_NO_COUNTERS = "structured-buffer counters are not available in Mojo, whose kernels receive buffers as plain pointers"
 _NO_BYTE_ADDRESS_ATOMICS = "byte-address atomics are not lowered for Mojo"
 # @buffer_layout values and the rule names of structured_layouts.
 _LAYOUT_RULES = {"hlsl_structured": "hlsl", "std430": "std430", "metal": "metal"}
@@ -146,17 +146,28 @@ def _walk(node, visited):
             yield from _walk(value, visited)
 
 
-def mojo_buffer_length_queries(ast):
-    """The names of the buffers whose size a ``buffer_dimensions`` (or ``GetDimensions``) call of ``ast`` reads."""
-    names = set()
-    if ast is None:
-        return names
+def _buffer_argument_uses(ast):
+    """Find the buffers whose length, counter, or both are needed before declaring kernel arguments."""
+    lengths, counters = set(), set()
     for node in _walk(ast, set()):
-        if isinstance(node, FunctionCallNode) and _call_name(node) == _DIMENSIONS_CALL:
+        if isinstance(node, BufferOpNode):
+            operation = MOJO_BUFFER_OP_ALIASES.get(getattr(node, "operation", ""))
+            call = _MEMBER_CALLS.get(operation)
+            operand = getattr(node, "buffer_expr", None)
+        elif isinstance(node, FunctionCallNode):
+            call = _call_name(node)
+            if call not in _COMPANION_CALLS:
+                continue
             operand = _call_buffer_operand(node)
-            if isinstance(operand, IdentifierNode):
-                names.add(operand.name)
-    return names
+        else:
+            continue
+        if not isinstance(operand, (VariableNode, IdentifierNode)):
+            continue
+        if call in {_DIMENSIONS_CALL, "buffer_append"}:
+            lengths.add(operand.name)
+        if call in _COUNTER_CALLS or call == "buffer_append":
+            counters.add(operand.name)
+    return lengths, counters
 
 
 def _declared_layout(node):
@@ -187,7 +198,14 @@ class MojoBufferObjectMixin:
     def reset_mojo_buffer_objects(self, ast=None):
         # name -> (canonical buffer type, element type or None for a byte-address buffer)
         self.mojo_buffer_objects = {}
-        self.mojo_buffer_length_names = mojo_buffer_length_queries(ast)
+        (
+            self.mojo_buffer_length_names,
+            self.mojo_counted_buffers,
+        ) = _buffer_argument_uses(ast)
+        self.mojo_buffer_lengths = {}
+        self.mojo_buffer_counters = {}
+        self.mojo_append_helpers = {}
+        self._mojo_program_identifier_names = None
         self.mojo_buffer_object_program = ast
         # kernel argument -> the extra arguments every function that reads it also receives
         self.mojo_kernel_argument_companions = {}
@@ -203,10 +221,9 @@ class MojoBufferObjectMixin:
             return None
         buffer_type, element_type = info
         name = getattr(node, "name", None)
-        if buffer_type in _COUNTER_BUFFER_TYPES:
+        if buffer_type == "ConsumeStructuredBuffer":
             raise MojoRefusal(
-                f"Mojo has no append or consume buffer: {buffer_type} {name} needs a hidden element counter, and "
-                f"{_NO_COUNTERS}"
+                f"Unsupported {buffer_type} {name}: Mojo cannot consume from a structured buffer"
             )
         if buffer_type not in MOJO_POINTER_BUFFER_TYPES:
             return None
@@ -232,7 +249,11 @@ class MojoBufferObjectMixin:
         if pointer is None:
             return param_type
         name = getattr(parameter, "name", None)
-        if self.mojo_buffer_length_argument(name) is not None:
+        if name in self.mojo_counted_buffers:
+            raise MojoRefusal(
+                f"Mojo kernel parameter {name}: only a buffer declared outside a function receives a counter"
+            )
+        if name in self.mojo_buffer_length_names:
             raise MojoRefusal(
                 f"Mojo kernel parameter {name}: the program queries the size of this {param_type} parameter, "
                 "and only a buffer declared outside a function receives a size argument"
@@ -269,31 +290,42 @@ class MojoBufferObjectMixin:
                 "vector takes 16 bytes and a vector is aligned to its size)"
             )
 
-    def mojo_buffer_length_argument(self, name):
-        """The ``UInt32`` kernel argument holding the size of buffer ``name``, or None when nothing queries it."""
-        if name not in getattr(self, "mojo_buffer_objects", {}):
-            return None
-        if name not in getattr(self, "mojo_buffer_length_names", set()):
-            return None
-        return f"{name}{_LENGTH_SUFFIX}"
-
-    def declare_mojo_buffer_length_argument(self, name, arguments):
-        """Add the size argument of buffer ``name`` beside it, and return its metadata comment."""
-        length = self.mojo_buffer_length_argument(name)
-        if length is None:
+    def declare_mojo_buffer_companions(self, name, arguments):
+        """Expose a buffer's capacity and hidden UAV counter alongside the data pointer as needed."""
+        info = self.mojo_buffer_objects.get(name)
+        if info is None:
             return ""
-        program_names = self.mojo_program_identifier_names()
-        if length in program_names or length in arguments:
-            raise MojoRefusal(
-                f"Mojo kernel argument {length}, which holds the size of buffer {name}, would shadow a name the "
-                "program declares"
+        kind, element = info
+        companions, metadata = [], []
+
+        def declare(suffix, value_type):
+            argument = self.mojo_unique_local_identifier(
+                name + suffix, self.mojo_program_identifier_names() | arguments.keys()
             )
-        arguments.setdefault(length, "uint")
-        self.register_variable_type(length, "uint")
-        self.mojo_kernel_argument_companions[name] = (length,)
-        buffer_type, element_type = self.mojo_buffer_objects[name]
-        unit = "bytes" if element_type is None else "elements"
-        return f"# CrossGL buffer length: name={length} buffer={name} counts={unit}\n"
+            arguments[argument] = value_type
+            self.register_variable_type(argument, value_type)
+            companions.append(argument)
+            return argument
+
+        if name in self.mojo_buffer_length_names:
+            length = declare(_LENGTH_SUFFIX, "uint")
+            self.mojo_buffer_lengths[name] = length
+            unit = "bytes" if element is None else "elements"
+            metadata.append(
+                f"# CrossGL buffer length: name={length} buffer={name} counts={unit}\n"
+            )
+        if name in self.mojo_counted_buffers and kind in {
+            "RWStructuredBuffer",
+            "AppendStructuredBuffer",
+        }:
+            counter = declare("Counter", "uint*")
+            self.mojo_buffer_counters[name] = counter
+            metadata.append(
+                f"# CrossGL buffer counter: name={counter} buffer={name} counts=elements\n"
+            )
+        if companions:
+            self.mojo_kernel_argument_companions[name] = tuple(companions)
+        return "".join(metadata)
 
     def mojo_program_identifier_names(self):
         names = getattr(self, "_mojo_program_identifier_names", None)
@@ -360,7 +392,12 @@ class MojoBufferObjectMixin:
         if call is None:
             return None
         func_name, _buffer_type, element_type = call
-        if func_name in _STORE_CALLS or func_name == _DIMENSIONS_CALL:
+        if func_name in _COUNTER_CALLS:
+            return "uint"
+        if func_name in _STORE_CALLS or func_name in {
+            _DIMENSIONS_CALL,
+            "buffer_append",
+        }:
             return "void"
         return self.mojo_buffer_object_load_type(func_name, element_type)
 
@@ -384,10 +421,8 @@ class MojoBufferObjectMixin:
         if info is None:
             return None
         if member in MOJO_BUFFER_COUNTER_METHODS:
-            self.validate_resource_read_write_access(obj_expr, member)
-            raise MojoRefusal(
-                f"Unsupported Mojo buffer counter method {member} on {info[0]} {obj_expr.name}; "
-                f"{_NO_COUNTERS}"
+            return self.generate_mojo_counter_call(
+                _MEMBER_CALLS[member], info[0], [obj_expr, *args], member
             )
         if member in MOJO_BYTE_ADDRESS_ATOMIC_METHODS and info[1] is None:
             self.validate_resource_read_write_access(obj_expr, member)
@@ -395,7 +430,7 @@ class MojoBufferObjectMixin:
                 f"Unsupported Mojo byte-address buffer atomic method {member} on {info[0]} {obj_expr.name}; "
                 f"{_NO_BYTE_ADDRESS_ATOMICS}"
             )
-        if member in _QUEUE_METHODS:
+        if member in _QUEUE_METHODS and info[0] != f"{member}StructuredBuffer":
             raise MojoRefusal(
                 f"Unsupported {member} of {info[0]} {obj_expr.name} for Mojo codegen; only an "
                 f"{_QUEUE_METHODS[member]} buffer has it"
@@ -414,14 +449,22 @@ class MojoBufferObjectMixin:
             return None
         buffer_type, element_type = info
         name = args[0].name
+        if func_name == "buffer_append" and buffer_type == "AppendStructuredBuffer":
+            return self.generate_mojo_append_call(name, element_type, args)
         if func_name in _QUEUE_CALLS:
             raise MojoRefusal(
                 f"Unsupported {func_name} of {buffer_type} {name} for Mojo codegen; only an "
                 f"{_QUEUE_CALLS[func_name]} buffer has it"
             )
         if func_name in _COUNTER_CALLS:
+            return self.generate_mojo_counter_call(
+                func_name, buffer_type, args, func_name
+            )
+        if buffer_type == "AppendStructuredBuffer" and (
+            func_name in _LOAD_CALLS or func_name in _STORE_CALLS
+        ):
             raise MojoRefusal(
-                f"Unsupported Mojo buffer counter call {func_name} on {buffer_type} {name}; {_NO_COUNTERS}"
+                f"Unsupported {func_name} of append-only {buffer_type} {name}"
             )
         if func_name in _LOAD_CALLS:
             return self.generate_mojo_buffer_object_load(
@@ -439,6 +482,43 @@ class MojoBufferObjectMixin:
                 f"{_NO_BYTE_ADDRESS_ATOMICS}"
             )
         return None
+
+    def generate_mojo_counter_call(self, operation, buffer_type, args, spelling):
+        """Increment returns the old slot. Decrement returns the slot after subtracting one."""
+        buffer = args[0]
+        self.validate_resource_read_write_access(buffer, spelling)
+        counter = self.mojo_buffer_counters.get(buffer.name)
+        if buffer_type != "RWStructuredBuffer" or not counter or len(args) != 1:
+            raise MojoRefusal(
+                f"Unsupported Mojo buffer counter operation {spelling} on {buffer_type} {buffer.name}: "
+                "expected one read-write RWStructuredBuffer"
+            )
+        self.requires_atomic_import = True
+        if operation == "buffer_increment_counter":
+            return f"Atomic[UInt32].fetch_add({counter}, UInt32(1))"
+        return f"(Atomic[UInt32].fetch_add({counter}, UInt32(4294967295)) - UInt32(1))"
+
+    def generate_mojo_append_call(self, name, element_type, args):
+        """Pass the value by copy so a side effect runs once even when the buffer is full."""
+        self.validate_resource_write_access(args[0], "Append")
+        counter = self.mojo_buffer_counters.get(name)
+        length = self.mojo_buffer_lengths.get(name)
+        if len(args) != 2 or not counter or not length:
+            raise MojoRefusal(
+                f"Unsupported Append on {name}: expected one value, a writable counter and capacity"
+            )
+        context = f"Append value of {name}"
+        self.validate_expression_target_shape(args[1], element_type, context)
+        value = self.generate_expression(args[1], element_type, context)
+        self.requires_atomic_import = True
+        kind = self.map_type(element_type)
+        if kind not in self.mojo_append_helpers:
+            self.mojo_append_helpers[kind] = self.mojo_unique_local_identifier(
+                f"crosstl_buffer_append_{len(self.mojo_append_helpers)}",
+                self.mojo_program_identifier_names(),
+            )
+        helper = self.mojo_append_helpers[kind]
+        return f"{helper}({self.mojo_identifier(name)}, {length}, {counter}, {value})"
 
     def mojo_buffer_word_index(self, address):
         """The word index of byte address ``address``: HLSL byte-address operations take multiples of four."""
@@ -530,7 +610,7 @@ class MojoBufferObjectMixin:
                 f"Unsupported buffer_dimensions of {buffer_type} {name} for Mojo codegen; expected at most one "
                 f"count output, got {len(args) - 1}"
             )
-        length = self.mojo_buffer_length_argument(name)
+        length = self.mojo_buffer_lengths.get(name)
         if length is None:
             raise MojoRefusal(
                 f"Unsupported buffer_dimensions of {buffer_type} {name} for Mojo codegen; the buffer has no "
@@ -559,11 +639,20 @@ class MojoBufferObjectMixin:
     # Helpers
 
     def mojo_buffer_object_helper_source(self):
-        """The word helpers the byte-address loads and stores of the program call."""
-        if not getattr(self, "required_mojo_buffer_word_helpers", None):
-            return ""
-        code = "# CrossGL byte-address buffer words\n"
+        """The append and byte-address helpers requested by this program."""
+        code = ""
         pointer = "UnsafePointer[UInt32, MutAnyOrigin]"
+        for kind, helper in getattr(self, "mojo_append_helpers", {}).items():
+            code += (
+                f"def {helper}(buffer: UnsafePointer[{kind}, MutAnyOrigin], capacity: UInt32, "
+                f"counter: {pointer}, value: {kind}):\n"
+                "    var slot = Atomic[UInt32].fetch_add(counter, UInt32(1))\n"
+                "    if slot < capacity:\n"
+                "        buffer[Int(slot)] = value\n\n"
+            )
+        if not getattr(self, "required_mojo_buffer_word_helpers", None):
+            return code
+        code += "# CrossGL byte-address buffer words\n"
         for kind, width in sorted(self.required_mojo_buffer_word_helpers):
             lanes = 4 if width == 3 else width
             vector = f"SIMD[DType.uint32, {lanes}]"
