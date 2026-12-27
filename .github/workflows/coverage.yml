@@ -219,7 +219,7 @@ jobs:
             --backend glsl --backend gles --backend webgl --backend hlsl --backend spirv --backend wgsl \
             --backend slang --backend opencl --output coverage-linux.json
 
-      # The rows are compile-only. Separately exercise a generated kernel on PoCL and retain the full direct
+      # The rows are compile-only. Separately run every OpenCL C device check on PoCL and retain the full direct
       # OpenCL C to HLSL check, including input features with no matching feature in the HLSL output row.
       - name: Check OpenCL C execution and HLSL compatibility
         timeout-minutes: 10
@@ -229,9 +229,13 @@ jobs:
           CROSSTL_COVERAGE_CHECK_OPENCL: "1"
         run: |
           set -euo pipefail
-          python -m pytest -qs --no-header -p no:cacheprovider -rs tests/coverage/test_opencl_readback.py \
-            tests/coverage/test_opencl_hlsl.py | tee opencl-checks.log
-          grep -q "2 passed" opencl-checks.log
+          python -m pytest -qs --color=no --no-header -p no:cacheprovider -rs \
+            tests/coverage/test_opencl*.py | tee opencl-checks.log
+          # Missing device support must fail this job even when every remaining test passes.
+          if grep -Eq '[0-9]+ skipped' opencl-checks.log; then
+            echo "::error::The OpenCL C checks require Clang, DXC and a working PoCL device"
+            exit 1
+          fi
 
       # Rust's cells run the native Rust probe beside each translation, both as SPIR-V.
       - name: Install rust-gpu ${{ env.RUST_GPU_VERSION }} for the matrix
