@@ -13,18 +13,104 @@ formats is written once for each combination. A parameter that names a format ke
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 
 from .. import ast as A
+from ..refusals import CudaRefusal, HipRefusal
 from ..validation import IMAGE_FORMAT_METADATA_NAMES
-from .hub_types import call_name
+from .hub_types import call_name, type_from_node
 from .rewrite import child_slots, get_child
-from .scoped_walk import parameter_type, program_stages
+from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
-__all__ = ["format_image_parameters"]
+__all__ = ["format_image_parameters", "infer_surface_assignments"]
 
 TARGETS = frozenset({"cuda", "hip"})
 _IMAGE_PREFIXES = ("image", "iimage", "uimage")
+_SURFACE = re.compile(r"(i|u)?image(?:1D|2D|3D|1DArray|2DArray|Cube|CubeArray)")
+_COMPONENTS = {"f": ("float", "vec"), "i": ("int", "ivec"), "u": ("uint", "uvec")}
+
+
+def infer_surface_assignments(program, target):
+    """Use consistent whole-load destinations to type otherwise unformatted CrossGL surfaces.
+
+    CUDA and HIP need one element size for every read and write of a surface. Record it on the declaration
+    before propagating formats to helpers. An enclosing expression such as a swizzle or dot product gives
+    no evidence about the element size. Explicit formats and view types always win.
+    """
+    if target not in TARGETS or not isinstance(program, A.ShaderNode):
+        return
+    candidates = {}
+    for holder in [program, *program_stages(program)]:
+        field = "global_variables" if holder is program else "local_variables"
+        for variable in getattr(holder, field, None) or []:
+            if not isinstance(variable, A.VariableNode):
+                continue
+            image = _SURFACE.fullmatch(_image_type(variable.var_type) or "")
+            if image and not _format_attributes(variable):
+                candidates[(variable.name, id(variable.var_type))] = (
+                    variable,
+                    image.group(1) or "f",
+                )
+    if candidates:
+        walker = _SurfaceAssignments(program, candidates, target)
+        walker.run_program()
+        for variable, spelling in walker.inferred.items():
+            variable.attributes = [
+                *(variable.attributes or []),
+                A.AttributeNode("texel", [A.IdentifierNode(spelling)]),
+            ]
+
+
+class _SurfaceAssignments(ScopedWalker):
+    """Match a use to its declaration by the name and type node in scope, accounting for shadowing."""
+
+    def __init__(self, program, candidates, target):
+        super().__init__(program)
+        self.candidates = candidates
+        self.refusal = CudaRefusal if target == "cuda" else HipRefusal
+        self.inferred = {}
+
+    def visit_declaration(self, node):
+        self._load(node.initial_value, node.var_type)
+
+    def visit(self, node):
+        if (
+            isinstance(node, A.AssignmentNode)
+            and node.operator == "="
+            and isinstance(node.value, A.FunctionCallNode)
+        ):
+            self._load(node.value, self.scope.node_type(node.target))
+
+    def _load(self, call, destination):
+        if (
+            not isinstance(call, A.FunctionCallNode)
+            or call_name(call) != "imageLoad"
+            or len(call.arguments or ()) != 2
+            or "imageLoad" in self.scope.functions
+        ):
+            return
+        name = _root_name(call.arguments[0])
+        candidate = self.candidates.get((name, id(self.scope.lookup(name))))
+        if candidate is None:
+            return
+        variable, kind = candidate
+        value = type_from_node(destination)
+        if value is None:
+            return
+        if value.kind != kind or value.bits != 32 or value.lanes not in (1, 2, 4):
+            raise self.refusal(
+                f"Cannot determine the surface element of '{name}' from this imageLoad destination. "
+                "Declare its format or @texel type."
+            )
+        scalar, vector = _COMPONENTS[kind]
+        spelling = scalar if value.lanes == 1 else f"{vector}{value.lanes}"
+        previous = self.inferred.setdefault(variable, spelling)
+        if previous != spelling:
+            raise self.refusal(
+                f"Conflicting imageLoad destinations for '{name}' ({previous} and {spelling}). "
+                "Declare its format or @texel type."
+            )
 
 
 def format_image_parameters(program, target) -> int:
