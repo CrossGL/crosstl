@@ -33,6 +33,9 @@ float2 __ovld __purefn vload2(size_t, const float *);
 float4 __ovld __purefn vload4(size_t, const float *);
 void __ovld vstore4(float4 data, size_t offset, float *p);
 
+// OpenCL v1.1 s6.11.6 - Relational Functions
+int __ovld __cnfn all(int2);
+
 // OpenCL v1.1 s6.11.8, v1.2 s6.12.8, v2.0 s6.13.8 - Synchronization Functions
 void __ovld __conv barrier(cl_mem_fence_flags);
 
@@ -437,7 +440,8 @@ def test_opencl_output_distinguishes_refusal_missing_probe_and_invalid_code(
     def output(name):
         return runner.run_output(opencl.counterpart(catalog[name], {"sin"}), "opencl")
 
-    refused = output("clz")
+    # OpenCL C all takes an integer sign mask. CrossGL all expects boolean lanes.
+    refused = output("all")
     assert refused.outcome == "refused"
     assert "project.translate.opencl-lowering-unsupported" in refused.detail
     # The image channel order depends on host metadata that CrossGL cannot query.
@@ -448,3 +452,11 @@ def test_opencl_output_distinguishes_refusal_missing_probe_and_invalid_code(
     wrong = output("sin")
     assert wrong.outcome == "wrong"
     assert wrong.validator == "clang"
+
+
+@pytest.mark.parametrize(
+    "name", ["abs_diff", "add_sat", "sub_sat", "mul_hi", "mad_hi", "mad_sat"]
+)
+def test_opencl_fixed_width_probes_call_the_crossgl_integer_function(name):
+    feature = Feature("opencl", "function", name, None)
+    assert opencl.counterpart(feature, set()).crossgl == name.replace("_", "")

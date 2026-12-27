@@ -316,6 +316,12 @@ COUNTERPARTS["metal"].update(
 # instead of calling, with a ``{}`` for each argument that indexes it.
 OTHER_NAMES = {
     "opencl": {
+        "abs_diff": "absdiff",
+        "add_sat": "addsat",
+        "sub_sat": "subsat",
+        "mul_hi": "mulhi",
+        "mad_hi": "madhi",
+        "mad_sat": "madsat",
         "get_global_id": "gl_GlobalInvocationID[{}]",
         "get_local_id": "gl_LocalInvocationID[{}]",
         "get_local_size": "gl_WorkGroupSize[{}]",
