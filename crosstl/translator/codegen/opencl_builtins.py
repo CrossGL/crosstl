@@ -24,6 +24,7 @@ from .opencl_refusals import refuse
 from .opencl_types import BOOL, INT, UINT, CLType, scalar_name, spell, value
 
 __all__ = [
+    "SUBGROUP_MASKS",
     "WORK_ITEM_VALUES",
     "common_type",
     "convert",
@@ -31,7 +32,12 @@ __all__ = [
     "BUILTIN_FUNCTIONS",
 ]
 
-# Compute built-in values: the work-item function that gives each lane, its lane count, and the type of a lane.
+# Each cl_khr_subgroup_ballot mask is one uint4, unlike work-item IDs queried one dimension at a time.
+SUBGROUP_MASKS = {
+    f"gl_Subgroup{op}Mask": (f"get_sub_group_{op.lower()}_mask", 4)
+    for op in ("Eq", "Ge", "Gt", "Le", "Lt")
+}
+# Compute built-in values: the work-item function and number of uint lanes.
 WORK_ITEM_VALUES = {
     "gl_GlobalInvocationID": ("get_global_id", 3),
     "gl_LocalInvocationID": ("get_local_id", 3),
@@ -43,9 +49,16 @@ WORK_ITEM_VALUES = {
     "gl_SubgroupInvocationID": ("get_sub_group_local_id", 1),
     "gl_NumSubgroups": ("get_num_sub_groups", 1),
     "gl_SubgroupID": ("get_sub_group_id", 1),
+    **SUBGROUP_MASKS,
 }
 _SUBGROUP_VALUES = frozenset(
-    {"gl_SubgroupSize", "gl_SubgroupInvocationID", "gl_NumSubgroups", "gl_SubgroupID"}
+    {
+        "gl_SubgroupSize",
+        "gl_SubgroupInvocationID",
+        "gl_NumSubgroups",
+        "gl_SubgroupID",
+        *SUBGROUP_MASKS,
+    }
 )
 
 # Floating-point functions of one operand with OpenCL C's name and GLSL's meaning (result: the operand's type).
@@ -133,6 +146,9 @@ _BARRIERS = {
     "memoryBarrier": "mem_fence(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)",
     "memoryBarrierBuffer": "mem_fence(CLK_GLOBAL_MEM_FENCE)",
     "workgroupBarrier": "barrier(CLK_LOCAL_MEM_FENCE)",
+    "subgroupBarrier": (
+        "sub_group_barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE | CLK_IMAGE_MEM_FENCE, memory_scope_sub_group)"
+    ),
     "storageBarrier": "barrier(CLK_GLOBAL_MEM_FENCE)",
     "GroupMemoryBarrierWithGroupSync": "barrier(CLK_LOCAL_MEM_FENCE)",
     "DeviceMemoryBarrierWithGroupSync": "barrier(CLK_GLOBAL_MEM_FENCE)",
@@ -609,6 +625,8 @@ def _compare_exchange_helper(gen, t, space):
 def work_item_read(name, components, workgroup_size):
     """The OpenCL C text and type of a read of the compute built-in ``name`` (``components`` its swizzle or None)."""
     function, lanes = WORK_ITEM_VALUES[name]
+    if name in SUBGROUP_MASKS:
+        return f"{function}()", UINT.with_lanes(lanes)
     if lanes == 1:
         if components:
             refuse(f"built-in: {name} is a scalar")

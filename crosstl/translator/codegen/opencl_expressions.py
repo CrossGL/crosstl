@@ -19,6 +19,7 @@ from ..standard_constants import standard_math_constant
 from .buffer_length_arguments import BUFFER_DIMENSIONS
 from .generic_pointer_spaces import is_null_pointer
 from .opencl_builtins import (
+    SUBGROUP_MASKS,
     WORK_ITEM_VALUES,
     common_type,
     convert,
@@ -519,6 +520,7 @@ class OpenCLExpressionMixin:
             isinstance(base_node, A.IdentifierNode)
             and self.lookup(base_node.name) is None
             and self.work_item_builtin(base_node.name) is not None
+            and self.work_item_builtin(base_node.name) not in SUBGROUP_MASKS
         ):
             return self.work_item(self.work_item_builtin(base_node.name), node.member)
         text, t = self.stored_member(node)

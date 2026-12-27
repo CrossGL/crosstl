@@ -321,6 +321,12 @@ class _Builder:
                 arguments.append(local)
             elif param.direction == "const":
                 arguments.append(dialect.constant(param.type))
+            elif param.direction == "cluster":
+                arguments.append("4u")
+            elif param.direction == "first lane":
+                arguments.append("0u")
+            elif param.direction == "delta":
+                arguments.append("1")
             elif param.direction == "condition":
                 arguments.append(dialect.true)
             elif param.direction == "address":

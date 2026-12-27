@@ -162,6 +162,65 @@ RENAMES["slang"] = RENAMES["hlsl"] | {
 # the GLSL feature list, built from the core GLSL specification, lacks.
 WAVES = {"rust": rust_spellings.WAVES}
 
+# OpenCL C 3.0 and the Khronos sub-group extensions. Predicate functions take and return
+# int in OpenCL C and bool in CrossGL. A broadcast uses the same lane for every invocation.
+_OPENCL_GROUPS = {
+    "get_max_sub_group_size": "gl_SubgroupSize",
+    "get_enqueued_num_sub_groups": "gl_NumSubgroups",
+    "get_sub_group_size": (
+        "min(gl_SubgroupSize, gl_WorkGroupSize.x * gl_WorkGroupSize.y * gl_WorkGroupSize.z"
+        " - gl_SubgroupID * gl_SubgroupSize)"
+    ),
+    "work_group_broadcast": "workgroupBroadcast({0}, uint({1}))",
+    "sub_group_broadcast": "subgroupShuffle",
+    "sub_group_non_uniform_broadcast": "subgroupShuffle",
+    "sub_group_broadcast_first": "subgroupBroadcastFirst",
+    "sub_group_shuffle": "subgroupShuffle",
+    "sub_group_shuffle_xor": "subgroupShuffleXor",
+    "sub_group_shuffle_up": "subgroupShuffleUp",
+    "sub_group_shuffle_down": "subgroupShuffleDown",
+    "sub_group_rotate": "subgroupRotate",
+    "sub_group_clustered_rotate": "subgroupClusteredRotate",
+    "sub_group_elect": "int(subgroupElect())",
+    "sub_group_non_uniform_all_equal": "int(subgroupAllEqual({0}))",
+    "sub_group_ballot": "subgroupBallot({0} != 0)",
+    "sub_group_inverse_ballot": "int(subgroupInverseBallot({0}))",
+    "sub_group_ballot_bit_extract": "int(subgroupBallotBitExtract({0}, {1}))",
+    "sub_group_ballot_bit_count": "subgroupBallotBitCount",
+    "sub_group_ballot_inclusive_scan": "subgroupBallotInclusiveBitCount",
+    "sub_group_ballot_exclusive_scan": "subgroupBallotExclusiveBitCount",
+    "sub_group_ballot_find_lsb": "subgroupBallotFindLSB",
+    "sub_group_ballot_find_msb": "subgroupBallotFindMSB",
+    **{
+        f"get_sub_group_{op.lower()}_mask": f"gl_Subgroup{op}Mask"
+        for op in ("Eq", "Ge", "Gt", "Le", "Lt")
+    },
+}
+for _group, _prefix in (
+    ("work_group_", "workgroup"),
+    ("sub_group_", "subgroup"),
+    ("sub_group_non_uniform_", "subgroup"),
+):
+    for _vote in ("all", "any"):
+        _OPENCL_GROUPS[_group + _vote] = f"int({_prefix}{_vote.title()}({{0}} != 0))"
+    for _operation, _suffix in (
+        ("reduce_", ""),
+        ("scan_inclusive_", "Inclusive"),
+        ("scan_exclusive_", "Exclusive"),
+        ("clustered_reduce_", "Clustered"),
+    ):
+        if _suffix == "Clustered" and _group != "sub_group_":
+            continue
+        for _op in ("add", "mul", "min", "max", "and", "or", "xor"):
+            _name = _prefix + _suffix + _op.title()
+            _OPENCL_GROUPS[_group + _operation + _op] = _name
+            if _op in {"and", "or", "xor"}:
+                _cluster = ", {1}" if _suffix == "Clustered" else ""
+                _OPENCL_GROUPS[_group + _operation + "logical_" + _op] = (
+                    f"int({_name}({{0}} != 0{_cluster}))"
+                )
+WAVES["opencl"] = _OPENCL_GROUPS
+
 
 # Functions CrossGL writes with other arguments than the backend, as GLSL prototypes. WGSL's texture functions take a
 # texture and a sampler, where CrossGL, like GLSL, takes one combined sampler; ``const`` marks an argument the probe

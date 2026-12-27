@@ -70,17 +70,25 @@ def _workgroup(name: str) -> bool:
     return bool(_WORKGROUP.match(name.replace("_", "")))
 
 
+def _subgroup_query(feature: Feature) -> bool:
+    return (
+        feature.language == "opencl"
+        and feature.name.startswith("get_")
+        and "sub_group" in feature.name
+    )
+
+
 def cooperative(feature: Feature) -> bool:
     """Whether ``feature`` is a subgroup operation that returns a value, whose probe runs as one workgroup."""
     signature = feature.signature
     if feature.stage != "compute" or signature is None or signature.result == VOID:
         return False
-    return any(_operation(name) for name in _names(feature))
+    return _subgroup_query(feature) or any(_operation(name) for name in _names(feature))
 
 
 def divergent(feature: Feature) -> bool:
     """Whether the probe of the subgroup operation ``feature`` leaves the invocations :data:`SKIPPED` names inactive."""
-    if feature.group in _UNIFORM.get(feature.language, ()):
+    if _subgroup_query(feature) or feature.group in _UNIFORM.get(feature.language, ()):
         return False
     if any(_workgroup(name) for name in _names(feature)):
         return False
