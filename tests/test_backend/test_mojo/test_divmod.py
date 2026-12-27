@@ -1,5 +1,6 @@
 """Float32 tuple projections from Mojo 1.2's SIMD.__divmod__, by result bits."""
 
+import os
 import shutil
 import subprocess
 
@@ -20,13 +21,15 @@ def probe(xs: UnsafePointer[Float32, MutAnyOrigin], ys: UnsafePointer[Float32, M
 """
 
 _REFERENCE = """from std.math import divmod
-from std.memory import bitcast
-
-def check(x: UInt32, y: UInt32):
-    var pair = divmod(bitcast[DType.float32](x), bitcast[DType.float32](y))
-    print(bitcast[DType.uint32](pair[0]), bitcast[DType.uint32](pair[1]))
 
 def main():
+    var xs = [{xs}]
+    var ys = [{ys}]
+    for i in range(len(xs)):
+        var x = Float32(from_bits=xs[i])
+        var y = Float32(from_bits=ys[i])
+        var pair = divmod(x, y)
+        print(pair[0].to_bits(), pair[1].to_bits())
 """
 
 # Numerator, denominator, quotient, residual. None accepts any NaN.
@@ -49,17 +52,23 @@ _CASES = (
     (0x7F800000, 0x40000000, 0x7F800000, None),
     (0xFF800000, 0x40000000, 0xFF800000, None),
     (0x40000000, 0x7F800000, 0x00000000, None),
-    (0x40000000, 0xFF800000, 0xBF800000, None),
+    (0x40000000, 0xFF800000, 0x80000000, None),
     (0xC0000000, 0xFF800000, 0x00000000, None),
-    (0xC0000000, 0x7F800000, 0xBF800000, None),
+    (0xC0000000, 0x7F800000, 0x80000000, None),
     (_NAN, 0xC0800000, None, None),
     (0x40800000, _NAN, None, None),
-    (0x3F800000, 0xBDCCCCCD, 0xC1200000, 0x00000000),
-    (0xBF800000, 0x3DCCCCCD, 0xC1200000, 0x00000000),
-    (0x3F800000, 0x3DCCCCCD, 0x41200000, 0x00000000),
-    (0x3F7FFFFF, 0x3DCCCCCD, 0x41100000, 0x3DCCCCC0),
-    (0x41200000, 0xBE99999A, 0xC2080000, 0xBE4CCCF4),
-    (0xC1300000, 0x3E4CCCCD, 0xC25C0000, 0x00000000),
+    (0x3F800000, 0xBDCCCCCD, 0xC1300000, 0xBDCCCCCF),
+    (0xBF800000, 0x3DCCCCCD, 0xC1300000, 0x3DCCCCCF),
+    (0x3F800000, 0x3DCCCCCD, 0x41200000, 0xB2800000),
+    (0x3F7FFFFF, 0x3DCCCCCD, 0x41100000, 0x3DCCCCC3),
+    (0x41200000, 0xBE99999A, 0xC2080000, 0xBE4CCCE8),
+    (0xC1300000, 0x3E4CCCCD, 0xC2600000, 0x3E4CCCD8),
+    # Both product factors have a nonzero low half, or q itself overflows.
+    (0x3F800000, 0x129E74D2, 0x6C4ECB8F, 0xB2871D38),
+    (0x3F800000, 0x929E74D2, 0xEC4ECB8F, 0xB2871D38),
+    (0x7F7FFFFD, 0x3DCCCCCD, 0x7F800000, 0xFF800000),
+    (0xFF7FFFFD, 0x3DCCCCCD, 0xFF800000, 0x7F800000),
+    (0x7F7FFFFD, 0xBDCCCCCD, 0xFF800000, 0xFF800000),
     (0x40600000, 0x3F400000, 0x40800000, 0x3F000000),
     (0xC0600000, 0x3F400000, 0xC0A00000, 0x3E800000),
 )
@@ -78,8 +87,11 @@ def _check(quotients, remainders):
 def test_divmod_words_against_native_mojo(tmp_path):
     mojo = find_mojo_compiler()
     source = tmp_path / "reference.mojo"
-    calls = "".join(f"    check({x}, {y})\n" for x, y, _, _ in _CASES)
-    source.write_text(_REFERENCE + calls)
+    # Keep the operands dynamic. Constant folding can round q*y separately,
+    # losing the residual that a runtime kernel uses to adjust the quotient.
+    xs = ", ".join(f"UInt32({x})" for x, _, _, _ in _CASES)
+    ys = ", ".join(f"UInt32({y})" for _, y, _, _ in _CASES)
+    source.write_text(_REFERENCE.format(xs=xs, ys=ys))
     result = subprocess.run(
         [mojo, str(source)], capture_output=True, text=True, timeout=300
     )
@@ -104,5 +116,7 @@ def test_divmod_words_on_vulkan(tmp_path, target):
     xs, ys, _, _ = zip(*_CASES)
     empty = [0xDEADBEEF] * len(xs)
     buffers = [("I", xs), ("I", ys), ("I", empty), ("I", empty)]
-    _, _, q, r = _run(tmp_path, env, assembly, buffers, groups=len(xs))
+    _, _, q, r = _run(
+        tmp_path, {**os.environ, **env}, assembly, buffers, groups=len(xs)
+    )
     _check(q, r)

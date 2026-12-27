@@ -525,10 +525,10 @@ _HALF_VALUE = """float {p}half_value(uint bits) {
 
 _SHARED_FUNCTIONS = {
     **CORE_FUNCTIONS,
-    # Mojo 1.2, std/simd.mojo, SIMD.__divmod__. Truncate the rounded quotient
-    # and adjust it only if the separately rounded product leaves a
-    # residual. Explicit bit checks retain the zero and infinity cases even
-    # on targets whose floating-point comparisons assume finite values.
+    # Mojo 1.2, std/simd.mojo, SIMD.__divmod__. The runtime adjusts the
+    # truncated quotient when x - q*y is nonzero. Split each significand
+    # into 12-bit pieces to preserve low product bits even when a target's
+    # fma lowers to separate operations. A NaN residual never adjusts q.
     "divmod_pair": (
         """vec2 {p}divmod_pair(float x, float y) {
     uint xb = floatBitsToUint(x);
@@ -545,13 +545,17 @@ _SHARED_FUNCTIONS = {
             return vec2(uintBitsToFloat(sq | 0x7F800000u), invalid);
         }
         if (ay == 0x7F800000u && ax < 0x7F800000u) {
-            return vec2(opposite ? -1.0 : uintBitsToFloat(sq), invalid);
+            return vec2(uintBitsToFloat(sq), invalid);
         }
         return vec2(invalid);
     }
     float q = trunc(x / y);
-    uint product = floatBitsToUint(q * y);
-    float r = x - uintBitsToFloat((product & 0x7FFFFFFFu) | sx);
+    float qh = uintBitsToFloat(floatBitsToUint(q) & 0xFFFFF000u);
+    float yh = uintBitsToFloat(yb & 0xFFFFF000u);
+    float ql = q - qh;
+    float yl = y - yh;
+    float r = (((x - qh * yh) - qh * yl) - ql * yh) - ql * yl;
+    if ((floatBitsToUint(q) & 0x7FFFFFFFu) == 0x7F800000u) { r = x - q * y; }
     if (opposite && r != 0.0) {
         q = q - 1.0;
         r = r + y;
