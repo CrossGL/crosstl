@@ -529,7 +529,8 @@ _SHARED_FUNCTIONS = {
     # and adjust it only if the separately rounded product leaves a
     # residual. Explicit bit checks retain the zero and infinity cases even
     # on targets whose floating-point comparisons assume finite values.
-    "divmod_pair": """vec2 {p}divmod_pair(float x, float y) {
+    "divmod_pair": (
+        """vec2 {p}divmod_pair(float x, float y) {
     uint xb = floatBitsToUint(x);
     uint yb = floatBitsToUint(y);
     uint ax = xb & 0x7FFFFFFFu;
@@ -556,7 +557,8 @@ _SHARED_FUNCTIONS = {
         r = r + y;
     }
     return vec2(q == 0.0 ? uintBitsToFloat(sq) : q, r == 0.0 ? 0.0 : r);
-}""",
+}"""
+    ),
     "half_bits": _HALF_BITS,
     "half_value": _HALF_VALUE,
     "reversed_word": (
