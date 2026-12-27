@@ -408,7 +408,7 @@ def reconcile(report: dict, previous: dict | None = None) -> dict:
                     **{
                         k: v
                         for k, v in feature.items()
-                        if k not in ("runtime", "unrun")
+                        if k not in ("runtime", "unrun", "runtime_failures")
                     },
                     "outcome": "untested",
                     "detail": _untested_in_row(source, reason),

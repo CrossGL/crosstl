@@ -118,6 +118,16 @@ of Corpus and Fuzz. A run that failed its checks can still supply results.
 `tools.tracker.artifacts` downloads each candidate separately so a partial
 download cannot mix revisions. The job summary records the runs and commits.
 
+Coverage also records why an original probe could not be checked. To see
+these findings without contacting the issue API, run
+`python -m tools.tracker file --coverage published/coverage.json --show probe/`
+with the published feature files beside the index. Use `--show pair-check/`
+for missing tools in the translation matrix. CI checks the row and matrix
+revisions separately against `GITHUB_SHA`. An older snapshot, an unmeasured
+direction or a different device cannot resolve a missing check. Reserved
+instructions, alternate encodings, nonrepeatable kernels and explicit
+extension limitations stay outside the reports.
+
 Conformance also runs on pushes to `main`. The tracker reads the latest
 run's `translated/results.jsonl` files across all platforms. A new case can
 fail before it enters a committed scoreboard, even if the run passed its

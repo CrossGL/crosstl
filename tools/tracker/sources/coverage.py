@@ -33,6 +33,7 @@ from tools.coverage import (
 
 from .. import text
 from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
+from . import probes, runtime
 
 ROWS = "Every feature"
 MATRIX = "Every language pair"
@@ -629,4 +630,9 @@ def matrix(report: dict, repository: str) -> Scan:
 
 
 def scan(report: dict, repository: str) -> list[Scan]:
-    return [rows(report, repository), matrix(report, repository)]
+    return [
+        rows(report, repository),
+        matrix(report, repository),
+        *probes.scan(report, repository),
+        *runtime.scan(report, repository),
+    ]
