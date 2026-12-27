@@ -163,6 +163,27 @@ class MetalFunctionPartsMixin:
                 self.local_variable_types[name] = self.type_name_string(raw_type)
         return unsupported_metal_ray_function_table_parameter_diagnostics
 
+    def metal_stage_output_parameter(
+        self, parameter, raw_type, mapped_type, semantic, shader_type
+    ):
+        """Describe an output's local declaration and its field in the return structure."""
+        output = {
+            "name": parameter.name,
+            "raw_type": raw_type,
+            "mapped_type": mapped_type,
+            "semantic": semantic,
+            "attribute": self.metal_stage_output_parameter_attribute(
+                parameter, shader_type
+            ),
+        }
+        if shader_type == "fragment":
+            output.update(
+                _fragment_word_output(
+                    self.canonical_metal_semantic(semantic), mapped_type
+                )
+            )
+        return output
+
     def metal_function_parameter_declarations(
         self,
         func,
@@ -300,22 +321,11 @@ class MetalFunctionPartsMixin:
 
             semantic = self.semantic_from_node(p)
             if self.is_graphics_stage_output_parameter(p, shader_type):
-                output = {
-                    "name": p.name,
-                    "raw_type": raw_param_type,
-                    "mapped_type": param_type,
-                    "semantic": semantic,
-                    "attribute": self.metal_stage_output_parameter_attribute(
-                        p, shader_type
-                    ),
-                }
-                if shader_type == "fragment":
-                    output.update(
-                        _fragment_word_output(
-                            self.canonical_metal_semantic(semantic), param_type
-                        )
+                stage_output_parameters.append(
+                    self.metal_stage_output_parameter(
+                        p, raw_param_type, param_type, semantic, shader_type
                     )
-                stage_output_parameters.append(output)
+                )
                 continue
             if self.is_metal_mesh_payload_parameter(shader_type, p):
                 self.current_metal_mesh_payload_parameter = p.name
