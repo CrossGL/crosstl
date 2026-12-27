@@ -66,11 +66,24 @@ translation declare the same input buffers in the same order also runs, with the
 at slot n: `tools/coverage/execution.py` gives the native probe and CrossTL's translation the same inputs through the
 harness's `run_suite`, and a translation that binds other resources or writes other results is `wrong`. SPIR-V names are
 debug information that a producer may drop, so a SPIR-V probe's inputs are its storage buffers in binding order, known
-by the scalar type of each runtime array. The runtime harness is not duplicated. HLSL, Slang, WGSL and Rust have no
-runtime on the coverage hosts, so both probes are compiled to SPIR-V by the language's reference compiler (DXC, slangc,
-naga or rust-gpu) and run on lavapipe; a probe that compiler cannot lower, whose SPIR-V declares a 16-bit float
+by the scalar type of each runtime array. For HLSL, Slang, WGSL and Rust the harness normally
+compiles both probes to SPIR-V with the language's reference compiler (DXC, slangc,
+naga or rust-gpu) and runs both on lavapipe. A probe that compiler cannot lower, whose SPIR-V declares a 16-bit float
 (lavapipe skips rounding through it), or whose SPIR-V leaves out an input the probe never reads (rust-gpu does), keeps
-its validation result. llvmpipe's OpenGL lacks extensions such as the explicit arithmetic types, so when it rejects a
+its validation result.
+
+naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
+translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
+WGSL programs but emits SPIR-V with an invalid `ArrayStride` decoration (`VUID-StandaloneSpirv-None-10684`).
+These probes retain both WGSL checks.
+
+With `--execute` and the default runtime selection, Dawn runs the native and translated WGSL for these probes
+on one Vulkan adapter. It checks the elected lanes and the untouched inactive lanes for `subgroupElect`. The
+workgroup probes each run 64 one-invocation workgroups, with identical input words in both runs. The comparison
+checks every output word and a guard after the last one. A missing adapter leaves the probe compile-only.
+Translation matrix cells still test the SPIR-V emitted by each compiler.
+
+llvmpipe's OpenGL lacks extensions such as the explicit arithmetic types, so when it rejects a
 native GLSL probe, or a 4.60 translation it can only compile as 4.50, both run again as the SPIR-V glslang writes for
 them on lavapipe. CI executes the Metal rows on the macOS job, the GLSL, SPIR-V, HLSL, Slang and WGSL rows on Mesa's
 llvmpipe and lavapipe in the Linux job, and the Rust rows on lavapipe in the Rust job. The chart and `COVERAGE.md`

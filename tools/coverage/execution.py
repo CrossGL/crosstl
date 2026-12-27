@@ -92,7 +92,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import executed, lanes, lowering, validators
+from . import executed, lanes, lowering, tint, validators
 from .model import Feature, Result, Type
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
@@ -1055,6 +1055,55 @@ def _pass(
     return found, available[0][0].id, skipped
 
 
+# naga 30 writes ArrayStride on these Workgroup arrays, which spirv-val rejects under
+# VUID-StandaloneSpirv-None-10684. Both WGSL programs still have to pass naga and Tint.
+_WGSL_WORKGROUP_ARRAYS = frozenset(
+    {
+        "barrier-in-loop",
+        "shared-2d-array",
+        "shared-memory",
+        "shared-memory-in-helper",
+        "shared-struct-array",
+        "shared-vector-array",
+        "specialization-array-size",
+    }
+)
+
+
+def _webgpu(result: Result) -> bool:
+    """Only same-language WGSL rows. Matrix cells measure the SPIR-V each compiler emits."""
+    feature = result.feature
+    if result.into or feature.language != "wgsl":
+        return False
+    return feature.name == "subgroupElect" or (
+        feature.category == "compute"
+        and feature.name in _WGSL_WORKGROUP_ARRAYS
+        and len(input_buffers(result.sources[0])) == 1
+    )
+
+
+def _run_webgpu(result: Result) -> Result:
+    runtime = "webgpu-vulkan"
+    words = None
+    if result.feature.name != "subgroupElect":
+        # Every workgroup probe reads one scalar at i. Send its bits without rounding a
+        # negative float or changing a signed word in the JSON transport.
+        (name,) = input_buffers(result.sources[0])
+        values = probe_inputs(result.feature, name)
+        words = values[:THREADS].view("uint32").tolist()
+    matches, detail = tint.compare(result.sources, words)
+    if matches is None:
+        return replace(result, unrun=f"on {runtime}, {detail}")
+    if matches:
+        return replace(result, runtime=runtime)
+    return replace(
+        result,
+        runtime=runtime,
+        outcome="wrong",
+        detail=f"on {runtime}, the translation computes different results: {detail}",
+    )
+
+
 def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     """Execute every :func:`executable` result where a runtime is available; return the results and the runtimes.
 
@@ -1069,6 +1118,11 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     used = set()
     for index, result in enumerate(results):
         if not _attempted(result) or not executable(result):
+            continue
+        # Keep direct WebGPU comparisons out of the SPIR-V harness's execution cache.
+        if runtimes == "available" and _webgpu(result):
+            results[index] = _run_webgpu(result)
+            used.add(results[index].runtime)
             continue
         again = kept.lookup(result, languages(result)) if kept else None
         if again:
@@ -1187,7 +1241,15 @@ def idle(results: list[Result]) -> list[str]:
     the caller reports it on its own. Neither is one whose probes another language's stand in for: each of its
     translations may bind its buffers elsewhere and stay unrun, and the target's row shows a missing runtime.
     """
-    ran = {_label(r) for r in results if r.runtime}
+    # A WebGPU readback alone cannot establish that the ordinary WGSL runtime is available.
+    needs_naga = any(
+        _label(r) == "wgsl" and executable(r) and not _webgpu(r) for r in results
+    )
+    ran = {
+        _label(r)
+        for r in results
+        if r.runtime and not (needs_naga and r.runtime == "webgpu-vulkan")
+    }
     skipped = set(unlowered(results))
     tried = {
         _label(r)
