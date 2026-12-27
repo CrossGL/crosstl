@@ -165,6 +165,28 @@ def test_warp_functions(tmp_path, source, crossgl):
     assert "largest" not in imported
 
 
+@pytest.mark.parametrize("name", ["sm_id", "processor"])
+def test_sm_id_reads_the_nvidia_multiprocessor_index(tmp_path, name):
+    alias = "" if name == "sm_id" else f" as {name}"
+    imported = _import(
+        tmp_path,
+        f"var current: Int = {name}()\noutp[i] = Int32(current - 1)",
+        f"from max.gpu import sm_id{alias}\n\n",
+    )
+    assert "int current = int(gl_SMIDNV);" in imported
+    assert "sm_id()" in _onward(tmp_path, imported, "mojo")
+
+
+def test_a_local_sm_id_is_not_a_register_read(tmp_path):
+    imported = _import(
+        tmp_path,
+        "outp[i] = sm_id()",
+        "def sm_id() -> Int32:\n    return 7\n\n",
+    )
+    assert "outp[i] = sm_id();" in imported
+    assert "gl_SMIDNV" not in imported
+
+
 @pytest.mark.parametrize(
     ("statement", "crossgl"),
     [
@@ -262,7 +284,7 @@ def test_helpers_take_pointers_and_generic_values(tmp_path):
     ("source", "reason"),
     [
         ("scalb(Float64(x), Float64(x))", "Float32 values only"),
-        ("sm_id()", "which processor"),
+        ("sm_id(1)", "takes no arguments"),
         ("block.sum[block_size=n](x)", "no literal number"),
         ("pop_count(a.cast[DType.int64]())", "take 32-bit integers"),
         ("ceildiv(unknown(), unknown())", "not known"),
