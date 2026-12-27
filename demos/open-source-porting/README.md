@@ -477,6 +477,12 @@ repeats the quick triage rollups under fields such as `success`,
 for automation or a fast status check; use `<case>-portability-report.json` for
 the full source, artifact, diagnostic, and validation detail.
 
+The full check parses each freshly generated CrossGL shader before
+comparing the project outputs with the references. With `--reports-dir DIR`
+and no target filter, it writes `<case>-native.json` for the complete
+project. CI keeps these reports in `ubuntu-latest/artifacts` and continues
+checking other projects after a failure. The step fails if any case fails.
+
 With `--run-toolchains --require-toolchain-runs --reports-dir DIR`, each
 case also writes `<case>-native.json` before returning a failed smoke check.
 This lists the output path and native result for each translated artifact.

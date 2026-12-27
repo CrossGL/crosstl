@@ -9,14 +9,9 @@ on:
       - main
     paths:
       - ".github/workflows/demo.yml"
-      - "crosstl/backend/**"
-      - "crosstl/project/**"
-      - "crosstl/translator/ast.py"
-      - "crosstl/translator/codegen/**"
-      - "crosstl/translator/lexer.py"
-      - "crosstl/translator/parser.py"
-      - "crosstl/translator/source_registry.py"
-      - "crosstl/translator/validation.py"
+      # Match all objects in native-inputs.txt so a changed CLI or dependency gets fresh results.
+      - "crosstl/**"
+      - "pyproject.toml"
       - "demos/open-source-porting/**"
       - "docs/source/project-porting.rst"
       - "tests/test_demo_open_source_porting.py"
@@ -196,6 +191,7 @@ jobs:
           set -euo pipefail
           source build/reports/demo-failure-summary.sh
           reports_dir="build/reports/demo-reports/${{ matrix.os }}/artifacts"
+          failed=0
           while IFS= read -r config_path; do
             config_path="${config_path%$'\r'}"
             case_dir="$(dirname "$config_path")"
@@ -216,9 +212,10 @@ jobs:
                 demo_artifact \
                 "$failed_command" \
                 "$reports_dir/$case_name-portability-report.json"
-              exit 1
+              failed=1
             fi
           done < <(find demos/open-source-porting/cases -mindepth 2 -maxdepth 2 -name crosstl.toml | sort)
+          exit "$failed"
         shell: bash
 
       - name: Linux OpenGL smoke checks

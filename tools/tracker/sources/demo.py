@@ -17,6 +17,7 @@ from .runs import MILESTONE
 CASES = Path("demos/open-source-porting/cases")
 # Each platform uploads the same report layout, including when a job stops at its first failed check.
 PROFILES = {
+    "ubuntu-latest/artifacts": ("ubuntu-latest", "project", ""),
     "linux-opengl": ("ubuntu-latest", "opengl", "glsl"),
     "linux-vulkan": ("ubuntu-latest", "vulkan", "spirv"),
     "windows-directx": ("windows-latest", "directx", "hlsl"),
@@ -70,13 +71,26 @@ def _results(profile: Path, target: str, references: dict[str, str]):
             raise ValueError("Invalid project demo case")
         for record in json.loads(_read(report)):
             path, status = record["path"], record["outcome"]
+            detail = record.get("detail", "")
             if (
                 record["target"] != target
                 or not re.fullmatch(r"[\w./ +-]{1,512}", path)
-                or not path.startswith(f"crosstl-out/{target}/")
                 or ".." in path.split("/")
-                or not isinstance(record.get("detail", ""), str)
-                or status not in ("checked", "available", "missing", "rejected")
+                or not isinstance(detail, str)
+            ):
+                raise ValueError("Invalid demo result")
+            if target == "project":
+                if (
+                    path != "crosstl.toml"
+                    or status not in ("checked", "rejected")
+                    or bool(detail.strip()) != (status == "rejected")
+                ):
+                    raise ValueError("Invalid full project result")
+            elif not path.startswith(f"crosstl-out/{target}/") or status not in (
+                "checked",
+                "available",
+                "missing",
+                "rejected",
             ):
                 raise ValueError("Invalid native demo result")
             shader = CASES / case / path
@@ -88,14 +102,56 @@ def _results(profile: Path, target: str, references: dict[str, str]):
                 if target != "metal" or shader.as_posix() not in references:
                     continue
                 status = references[shader.as_posix()]
-            yield case, path, status, record.get("detail") or ""
+            yield case, path, status, detail
+
+
+def _project_finding(failures: list[tuple], repository: str) -> Finding:
+    key = make_key("demo", "project")
+    case = failures[0][0]
+    return Finding(
+        key,
+        "Resolve the open-source demo project check failures",
+        text.body(
+            [
+                MARKER.format(key),
+                items_marker(text.digest(c, p) for c, p, _, _ in failures),
+            ],
+            [
+                [
+                    "The full project check rebuilds all configured targets, parses the generated "
+                    "CrossGL shaders and compares the outputs with the checked-in references.",
+                ],
+                text.bullets(
+                    f"{text.code(c)} — {text.code(text.short(detail, 350))}"
+                    for c, _, _, detail in failures
+                ),
+                [
+                    "### Reproduce",
+                    "",
+                    text.fence(
+                        f"python demos/open-source-porting/run_demo.py --check --case {case}"
+                    ),
+                    "",
+                    "Inspect the generated output before updating any reference files.",
+                ],
+            ],
+            repository,
+            "each affected project passes the complete check",
+        ),
+        (LABEL, "bug", "area:codegen", "priority:high", "effort:medium"),
+        parent="epic/projects",
+        milestone=MILESTONE,
+        weight=len(failures),
+    )
 
 
 def _finding(
     target: str, language: str, failures: list[tuple], repository: str
 ) -> Finding:
-    key = make_key("demo", target)
     failures.sort()
+    if target == "project":
+        return _project_finding(failures, repository)
+    key = make_key("demo", target)
     case, path, _, detail = failures[0]
     command = (
         "python demos/open-source-porting/run_demo.py --check"
@@ -170,7 +226,7 @@ def scan(folder: Path, repository: str) -> list[Scan]:
         if not profiles:
             continue
         profile = profiles[0]
-        meta = profile.parent / runner
+        meta = profile.parent if target == "project" else profile.parent / runner
         if profile.is_symlink() or meta.is_symlink():
             raise ValueError("Invalid native demo directory")
         try:
@@ -205,7 +261,7 @@ def scan(folder: Path, repository: str) -> list[Scan]:
                 for route, checks in sorted(groups.items())
             ],
             ("demo/",),
-            "Each affected demo output passed its native check.",
+            "Each affected project or output passed its check.",
             commit=commit,
             observed=frozenset(passed),
         )

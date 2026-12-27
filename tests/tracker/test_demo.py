@@ -141,3 +141,72 @@ def test_collection_uses_only_completed_main_push_or_manual_demo_reports(
     assert cli.main(["file", "--demo", str(tmp_path / "demo"), "--show", "demo/"]) == 0
     output = capsys.readouterr().out
     assert "demo/opengl" in output and "::warning::" not in output
+
+
+def test_project_errors_group_across_cases_without_resolving_native_reports(tmp_path):
+    profile = "ubuntu-latest/artifacts"
+    problem = "CrossGL parsing: invalid generated shader"
+
+    def result(folder, case, status):
+        write(
+            folder,
+            profile,
+            case=case,
+            path="crosstl.toml",
+            status=status,
+            detail=problem if status == "rejected" else "",
+        )
+
+    other = "directx-shader-compiler-neg1"
+    result(tmp_path, CASE, "rejected")
+    result(tmp_path, other, "rejected")
+    write(tmp_path)
+    initial, _ = engine.plan(scans(tmp_path), [])
+    assert {a.key for a in initial} == {"demo/opengl", "demo/project"}
+    project = next(a for a in initial if a.key == "demo/project")
+    assert len(items_of(project.body)) == 2
+    assert problem in project.body
+    assert f"run_demo.py --check --case {other}" in project.body
+    assert "--target" not in project.body
+    existing = engine.applied([], [(a, n, n) for n, a in enumerate(initial, 1)])
+    assert engine.plan(scans(tmp_path), existing) == ([], 0)
+    partial = tmp_path / "partial"
+    result(partial, CASE, "checked")
+    assert engine.plan(scans(partial), existing) == ([], 0)
+    result(partial, other, "checked")
+    (close,) = engine.plan(scans(partial), existing)[0]
+    assert (close.kind, close.key) == ("close", "demo/project")
+
+
+def test_project_only_upload_uses_own_revision_and_complete_evidence(
+    tmp_path, monkeypatch
+):
+    profile = "ubuntu-latest/artifacts"
+
+    class Replay:
+        def completed_runs(self, workflow, event, count):
+            return (
+                [{"id": 1, "head_sha": REVISION, "conclusion": "failure"}]
+                if event == "push"
+                else []
+            )
+
+        def download(self, run, pattern, folder):
+            meta = write(
+                folder, profile, path="crosstl.toml", detail="Translation: exit 1"
+            )
+            (meta / "native-inputs.txt").write_text("expected\n")
+            return True
+
+    source = next(s for s in artifacts.SOURCES if s.name == "demo")
+    artifacts.newest(source, Replay(), tmp_path)
+    folder = tmp_path / "demo"
+    monkeypatch.setenv("GITHUB_SHA", "b" * 40)
+    monkeypatch.setattr(demo, "_inputs", lambda: ["changed"])
+    assert scans(folder) == []
+    monkeypatch.setattr(demo, "_inputs", lambda: ["expected"])
+    (create,) = engine.plan(scans(folder), [])[0]
+    assert create.key == "demo/project"
+    existing = engine.applied([], [(create, 1, 1)])
+    write(folder, profile, path=GLSL, status="checked")
+    assert engine.plan(scans(folder), existing) == ([], 0)

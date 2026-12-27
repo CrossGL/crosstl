@@ -180,7 +180,10 @@ from a push to `main` or a manual run. To inspect the native checks, run
 `python -m tools.tracker file --demo measured/demo --show demo/` against the
 collected artifacts. Missing or rejected outputs share one report per
 backend. Each file needs a successful native check before its report can
-close. A different revision can supply evidence only if the translator,
+close. The full project checks share one report for translation errors,
+validation failures, invalid generated CrossGL and stale output references.
+A full successful rerun of each affected case resolves that report.
+A different revision can supply evidence only if the translator,
 demo files, workflow and project configuration have matching Git objects.
 
 If a source is missing or unreadable, CI warns and skips that source.

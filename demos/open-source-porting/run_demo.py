@@ -704,6 +704,44 @@ def _copy_case(case_dir: Path, temp_root: Path) -> Path:
     return work_dir
 
 
+def _check_crossgl(output_dir: Path) -> None:
+    """Parse the shader we just generated, even when the reference has the same syntax error."""
+    from crosstl.translator.source_registry import (
+        SOURCE_REGISTRY,
+        register_default_sources,
+    )
+
+    register_default_sources()
+    parser = SOURCE_REGISTRY.get("cgl").parse
+    shaders = sorted((output_dir / "cgl").rglob("*.cgl"))
+    if not shaders:
+        raise SystemExit("The project generated no CrossGL shaders")
+    for shader in shaders:
+        source = shader.read_text(encoding="utf-8")
+        try:
+            parser(source)
+        except Exception as error:
+            path = shader.relative_to(output_dir).as_posix()
+            raise SystemExit(
+                f"Cannot parse generated {path} ({type(error).__name__}): {error}"
+            ) from error
+
+
+def _write_project_check(reports_dir: Path, case: str, failure: str = "") -> None:
+    _write_checks(
+        reports_dir,
+        case,
+        [
+            {
+                "target": "project",
+                "path": "crosstl.toml",
+                "outcome": "rejected" if failure else "checked",
+                "detail": failure[:1000],
+            }
+        ],
+    )
+
+
 def _run_case(
     case_dir: Path,
     *,
@@ -725,19 +763,42 @@ def _run_case(
 
     with tempfile.TemporaryDirectory(prefix="crosstl-demo-") as temp_name:
         work_dir = _copy_case(case_dir, Path(temp_name))
-        report_path = _translate_case(
-            work_dir=work_dir,
-            targets=selected_targets,
-        )
-        _validate_report(
-            report_path,
-            run_toolchains=run_toolchains,
-            require_toolchain_runs=require_toolchain_runs,
-            selected_targets=selected_targets,
-            reports_dir=reports_dir,
-            case_name=case_dir.name,
-        )
-        _normalize_artifacts(work_dir / OUTPUT_DIR_NAME, selected_targets)
+        # The full project check precedes the per-target compiler jobs in CI. A targeted smoke
+        # check or an update cannot establish that all the checked-in outputs still match.
+        project_reports = None if targets or update or run_toolchains else reports_dir
+        try:
+            stage = "Translation"
+            report_path = _translate_case(
+                work_dir=work_dir,
+                targets=selected_targets,
+            )
+            stage = "Report validation"
+            _validate_report(
+                report_path,
+                run_toolchains=run_toolchains,
+                require_toolchain_runs=require_toolchain_runs,
+                selected_targets=selected_targets,
+                reports_dir=reports_dir,
+                case_name=case_dir.name,
+            )
+            _normalize_artifacts(work_dir / OUTPUT_DIR_NAME, selected_targets)
+            if "cgl" in selected_targets:
+                stage = "CrossGL parsing"
+                _check_crossgl(work_dir / OUTPUT_DIR_NAME)
+            if not update:
+                stage = "Output comparison"
+                _compare_artifacts(case_dir, work_dir, selected_targets)
+        except SystemExit as error:
+            if project_reports is not None and error.code:
+                detail = (
+                    f"exit {error.code}" if isinstance(error.code, int) else error.code
+                )
+                _write_project_check(
+                    project_reports, case_dir.name, f"{stage}: {detail}"
+                )
+            raise
+        if project_reports is not None:
+            _write_project_check(project_reports, case_dir.name)
         if update:
             for target in selected_targets:
                 source = work_dir / OUTPUT_DIR_NAME / target
@@ -753,7 +814,6 @@ def _run_case(
                 shutil.copytree(work_dir / OUTPUT_DIR_NAME / target, destination)
             print(f"{case_dir.name}: updated {', '.join(selected_targets)}")
             return
-        _compare_artifacts(case_dir, work_dir, selected_targets)
         print(f"{case_dir.name}: verified {', '.join(selected_targets)}")
 
 

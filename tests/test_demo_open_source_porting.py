@@ -226,6 +226,14 @@ def test_demo_portable_checks_keep_all_cases_and_bounded_workers():
     test_extra = pyproject["project"]["optional-dependencies"]["test"]
     assert "pytest-xdist" in test_extra
     assert "python -m pytest -q -n auto" in tests
+    push = workflow.split("  push:", 1)[1].split("  pull_request:", 1)[0]
+    for path in (
+        "crosstl/**",
+        "pyproject.toml",
+        "demos/open-source-porting/**",
+        ".github/workflows/demo.yml",
+    ):
+        assert f'- "{path}"' in push
     assert "find demos/open-source-porting/cases" in artifacts
     assert "--target" not in artifacts
     assert "brew install" not in workflow
@@ -1071,3 +1079,94 @@ def test_native_demo_stale_or_invalid_outputs_cannot_confirm_a_compilation():
         }
         (check,) = runner._artifact_checks(results, ["directx"])
         assert check["outcome"] == "missing"
+
+
+@pytest.mark.parametrize(
+    "failure, expected",
+    [
+        ("translate", "Translation: exit 1"),
+        ("validate", "Report validation: invalid report"),
+        ("syntax", "CrossGL parsing: Cannot parse generated cgl/"),
+        ("empty", "CrossGL parsing: The project generated no CrossGL shaders"),
+        ("changed", "Output comparison:"),
+        ("passed", ""),
+    ],
+)
+def test_full_project_requires_reparsed_crossgl_and_all_outputs(
+    tmp_path, monkeypatch, failure, expected
+):
+    runner = _load_demo_runner()
+    case = CASE_ROOT / "directx-shader-compiler-neg1"
+    reports = tmp_path / "ubuntu-latest/artifacts"
+
+    def translate(*, work_dir, targets):
+        if failure == "translate":
+            raise SystemExit(1)
+        output = work_dir / runner.OUTPUT_DIR_NAME
+        shutil.copytree(case / runner.OUTPUT_DIR_NAME, output)
+        shader = next((output / "cgl").glob("*.cgl"))
+        if failure == "syntax":
+            shader.write_text("shader main {", encoding="utf-8")
+        if failure == "empty":
+            shader.unlink()
+        if failure == "changed":
+            shader.write_text("shader changed {}", encoding="utf-8")
+        return output / runner.REPORT_NAME
+
+    def validate(*args, **kwargs):
+        if failure == "validate":
+            raise SystemExit("invalid report")
+
+    monkeypatch.setattr(runner, "_translate_case", translate)
+    monkeypatch.setattr(runner, "_validate_report", validate)
+
+    def check(targets):
+        runner._run_case(
+            case,
+            targets=targets,
+            update=False,
+            run_toolchains=False,
+            require_toolchain_runs=False,
+            reports_dir=reports,
+        )
+
+    result = reports / f"{case.name}-native.json"
+    if expected:
+        with pytest.raises(SystemExit):
+            check([])
+    else:
+        check(["cgl"])
+        assert not result.exists()
+        check([])
+    (entry,) = json.loads(result.read_text(encoding="utf-8"))
+    assert entry["target"] == "project" and entry["path"] == "crosstl.toml"
+    assert entry["outcome"] == ("rejected" if expected else "checked")
+    assert entry["detail"].startswith(expected)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux workflow step")
+def test_demo_workflow_records_remaining_projects_and_preserves_failure(tmp_path):
+    import textwrap
+
+    workflow = DEMO_WORKFLOW_PATH.read_text(encoding="utf-8")
+    block = _workflow_step_block(workflow, "Verify checked-in demo artifacts")
+    script = textwrap.dedent(block.split("run: |", 1)[1].split("shell: bash", 1)[0])
+    script = script.replace("${{ matrix.os }}", "ubuntu-latest")
+    helper = tmp_path / "build/reports/demo-failure-summary.sh"
+    helper.parent.mkdir(parents=True)
+    helper.write_text(
+        'command_text() { echo "$*"; }\n'
+        'write_demo_failure_summary() { echo "$3" >> failures; }\n'
+        'python() { echo "$3" >> attempts; [[ "$3" != "--case=blocked" ]]; }\n'
+    )
+    for name in ("blocked", "working"):
+        config = tmp_path / "demos/open-source-porting/cases" / name / "crosstl.toml"
+        config.parent.mkdir(parents=True)
+        config.touch()
+    result = subprocess.run(["bash", "-c", script], cwd=tmp_path, check=False)
+    assert result.returncode == 1
+    assert (tmp_path / "failures").read_text().splitlines() == ["blocked"]
+    assert (tmp_path / "attempts").read_text().splitlines() == [
+        "--case=blocked",
+        "--case=working",
+    ]
