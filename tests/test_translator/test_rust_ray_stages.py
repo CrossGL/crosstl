@@ -154,6 +154,33 @@ def test_callable_data_local_and_incoming_callable_data(tmp_path):
     _assert_crate_compiles(callable, tmp_path / "callable")
 
 
+def test_hlsl_report_hit_writes_triangle_barycentrics(tmp_path):
+    path = tmp_path / "report.hlsl"
+    path.write_text(
+        """
+[shader("intersection")]
+void main() {
+    BuiltInTriangleIntersectionAttributes hit;
+    hit.barycentrics = float2(0.25, 0.5);
+    bool accepted = ReportHit(1.0, 0u, hit);
+    if (!accepted) {
+        hit.barycentrics = float2(0.5, 0.25);
+        ReportHit(2.0, 1u, hit);
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(path), backend="rust", format_output=False)
+    assert "#[spirv(hit_attribute)] hit: &mut Vec2" in code
+    assert "BuiltInTriangleIntersectionAttributes" not in code
+    assert ".barycentrics" not in code
+    assert "Vec2::new(0.25, 0.5)" in code
+    assert "Vec2::new(0.5, 0.25)" in code
+    assert code.count("spirv_std::arch::report_intersection(") == 2
+    _assert_crate_compiles(code, tmp_path)
+
+
 def test_intersection_reports_its_attribute_local(tmp_path):
     code = _rust(
         _program(
@@ -282,6 +309,15 @@ def test_ray_state_outside_its_stages_is_refused():
             "BuiltInTriangleIntersectionAttributes copy = attributes;",
             "used as a whole",
             id="whole-triangle-attributes",
+        ),
+        pytest.param(
+            "ray_intersection",
+            "",
+            "BuiltInTriangleIntersectionAttributes hit;"
+            "BuiltInTriangleIntersectionAttributes copy = hit;"
+            "ReportHit(1.0, 0u, hit);",
+            "used as a whole",
+            id="copy-of-reported-triangle-attributes",
         ),
     ],
 )
