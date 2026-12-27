@@ -18,6 +18,7 @@ import pytest
 import crosstl
 from crosstl.translator.ast import IdentifierNode
 from crosstl.translator.codegen.glsl_vulkan_resources import VulkanResourceForms
+from tests.test_translator.test_metal_argument_buffers import SLOT_ARRAY
 
 SHARED = """shader Probe {
     compute {
@@ -291,6 +292,15 @@ def test_unsized_texture_array_is_a_runtime_array_for_vulkan(tmp_path):
     assembly = compile_both(tmp_path, glsl)
     assert "OpCapability RuntimeDescriptorArray" in assembly
     assert re.search(r"= OpTypeRuntimeArray %\w+$", assembly, re.M)
+
+
+def test_metal_argument_buffer_keeps_its_runtime_texture_array_for_vulkan(tmp_path):
+    glsl = translate(tmp_path, SLOT_ARRAY, "slots.metal")
+    assert "uniform sampler2D slots_tex[2];" in opengl_text(glsl)
+    assert "uniform sampler2D slots_tex[];" in glsl
+    assembly = compile_both(tmp_path, glsl)
+    assert "OpCapability RuntimeDescriptorArray" in assembly
+    assert "OpCapability SampledImageArrayNonUniformIndexing" in assembly
 
 
 def test_an_array_used_without_an_index_stays_sized(tmp_path):
