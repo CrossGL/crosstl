@@ -212,7 +212,7 @@ def test_unknown_coherence_scope_is_refused():
     )
 
 
-def test_metal_scoped_coherence_and_volatile_parameters_are_refused(tmp_path):
+def test_metal_host_coherence_is_refused_even_at_module_scope(tmp_path):
     source = """#include <metal_stdlib>
 using namespace metal;
 kernel void k(device coherent(device) uint* shared [[buffer(0)]],
@@ -228,13 +228,81 @@ kernel void k(device coherent(device) uint* shared [[buffer(0)]],
         translate_file(tmp_path, "kernel.metal", source)
 
     assert refused.value.reasons == (
-        "resource parameter 'shared' is coherent: slangc allows no coherent or volatile parameter (E31201), "
-        "so its accesses would lose that behaviour",
-        "resource parameter 'flags' is volatile: slangc allows no coherent or volatile parameter (E31201), "
-        "so its accesses would lose that behaviour",
-        "resource parameter 'host' is coherent at system scope: Slang's globallycoherent makes a resource "
+        "resource 'host' is coherent at system scope: Slang's globallycoherent makes a resource "
         "coherent across the device only, and Vulkan has no wider coherence",
     )
+
+
+METAL_ENTRY = """#include <metal_stdlib>
+using namespace metal;
+kernel void probe(device coherent(device) uint* dest [[buffer(1)]],
+                 volatile device uint* flags [[buffer(0)]],
+                 uint id [[thread_position_in_grid]]) {
+    dest[id] = flags[id] + 2u;
+}
+"""
+
+
+def test_metal_entry_memory_qualifiers_belong_to_the_bound_resource(tmp_path):
+    code = translate_file(tmp_path, "kernel.metal", METAL_ENTRY)
+    assert declaration(code, "dest") == (
+        "[[vk::binding(1, 0)]] globallycoherent RWStructuredBuffer<uint> dest : register(u1);"
+    )
+    assert declaration(code, "flags") == (
+        "[[vk::binding(0, 0)]] volatile RWStructuredBuffer<uint> flags : register(u0);"
+    )
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_each_kernel_keeps_its_own_access_to_the_same_buffer_slots(tmp_path, first):
+    header, kernel = METAL_ENTRY.split("kernel void")
+    qualified = "kernel void" + kernel
+    plain = (
+        qualified.replace("probe", "other")
+        .replace("coherent(device) ", "")
+        .replace("volatile ", "")
+    )
+    source = header + (qualified + plain if first else plain + qualified)
+    code = translate_file(tmp_path, "entries.metal", source)
+    for prefix, coherent, volatile in (
+        ("" if first else "probe_", "globallycoherent ", "volatile "),
+        ("other_" if first else "", "", ""),
+    ):
+        assert (
+            f"[[vk::binding(1, 0)]] {coherent}RWStructuredBuffer<uint> {prefix}dest "
+            in code
+        )
+        assert (
+            f"[[vk::binding(0, 0)]] {volatile}RWStructuredBuffer<uint> {prefix}flags "
+            in code
+        )
+        assert f"{prefix}dest[id] = {prefix}flags.Load(id) + 2u;" in code
+
+
+def test_numbered_entry_reads_and_writes_the_declared_buffers(tmp_path):
+    from tests.test_translator.test_memory_views import _results
+
+    guard = [0xDEADBEEF] * 7
+    flags, dest = _results(
+        tmp_path, "slang", METAL_ENTRY, ".metal", [[40, *guard], [0, *guard]]
+    )
+    assert flags == [40, *guard]
+    assert dest == [42, *guard]
+
+
+def test_coherent_entry_buffer_passed_to_a_helper_still_refuses():
+    reasons = refusal_reasons("""
+    shader Helpers {
+        void store(RWStructuredBuffer<uint> target) { target[0] = 3u; }
+        compute {
+            void main(RWStructuredBuffer<uint> values @coherent @binding(2)) {
+                store(values);
+            }
+        }
+    }
+    """)
+    assert len(reasons) == 1
+    assert "resource 'values' is coherent and is passed to a function" in reasons[0]
 
 
 def test_restrict_and_access_parameters_compile_without_modifiers():
@@ -252,9 +320,9 @@ def test_restrict_and_access_parameters_compile_without_modifiers():
     )
 
 
-@pytest.mark.skipif(shutil.which("slangc") is None, reason="slangc is not installed")
-def test_slangc_decorates_glsl_storage_memory_qualifiers(tmp_path):
-    code = translate_file(tmp_path, "storage.comp", GLSL_STORAGE)
+def _compile(tmp_path, code, entry="main"):
+    if shutil.which("slangc") is None:
+        pytest.skip("slangc is not installed")
     source = tmp_path / "storage.slang"
     source.write_text(code, encoding="utf-8")
     output = tmp_path / "storage.spvasm"
@@ -265,7 +333,7 @@ def test_slangc_decorates_glsl_storage_memory_qualifiers(tmp_path):
             "-target",
             "spirv-asm",
             "-entry",
-            "main",
+            entry,
             "-stage",
             "compute",
             "-o",
@@ -277,7 +345,23 @@ def test_slangc_decorates_glsl_storage_memory_qualifiers(tmp_path):
         timeout=60,
     )
     assert result.returncode == 0, result.stderr or result.stdout
-    assembly = output.read_text(encoding="utf-8")
+    return output.read_text(encoding="utf-8")
+
+
+def test_slangc_keeps_the_entry_buffer_decorations_and_slots(tmp_path):
+    assembly = _compile(
+        tmp_path, translate_file(tmp_path, "kernel.metal", METAL_ENTRY), "probe"
+    )
+    assert "OpDecorate %dest Binding 1" in assembly
+    assert "OpDecorate %dest Coherent" in assembly
+    assert "OpDecorate %flags Binding 0" in assembly
+    assert "OpDecorate %flags Volatile" in assembly
+
+
+def test_slangc_decorates_glsl_storage_memory_qualifiers(tmp_path):
+    assembly = _compile(
+        tmp_path, translate_file(tmp_path, "storage.comp", GLSL_STORAGE)
+    )
     decorations = set(
         re.findall(
             r"OpDecorate %(\w+) (Coherent|Volatile|Restrict|NonReadable|NonWritable)$",
