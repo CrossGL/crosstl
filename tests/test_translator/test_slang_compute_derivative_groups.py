@@ -7,6 +7,7 @@ import pytest
 import crosstl
 from crosstl.translator.codegen.slang_codegen import SlangCodeGen
 from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
+from tools.coverage import lowering
 
 DERIVATIVE_BUILTINS = [
     "dFdx",
@@ -18,6 +19,8 @@ DERIVATIVE_BUILTINS = [
     "fwidth",
     "fwidthCoarse",
     "fwidthFine",
+    "fwidth_coarse",
+    "fwidth_fine",
 ]
 
 # The issue's probe: derivatives plus a biased sample at 1x1x1.
@@ -261,3 +264,25 @@ def test_slang_leaves_specialized_sizes_to_slangc():
     generated = generate(source)
 
     assert "ddx(" in generated
+
+
+@pytest.mark.parametrize(
+    ("glsl", "slang"),
+    [("fwidthCoarse", "fwidth_coarse"), ("fwidthFine", "fwidth_fine")],
+)
+def test_slang_preserves_glsl_derivative_widths(tmp_path, glsl, slang):
+    path = tmp_path / "width.frag"
+    path.write_text(f"""#version 460
+    layout(location = 0) in vec2 uv;
+    layout(location = 0) out vec4 color;
+    void main() {{
+        color = vec4({glsl}(uv), {glsl}(uv.x), 1.0);
+    }}
+    """)
+    code = crosstl.translate(str(path), backend="slang", format_output=False)
+    assert code.count(f"{slang}(") == 2
+    assert "fwidth(" not in code
+    if lowering.can_lower("slang"):
+        assembly, log = lowering.lower("slang", code, stage="fragment")
+        assert assembly, log
+        assert assembly.count(f"OpFwidth{glsl.removeprefix('fwidth')} ") == 2
