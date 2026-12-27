@@ -46,6 +46,27 @@ def _flat(code):
 
 LOWERINGS = [
     pytest.param(
+        "uniform sampler1DArray tex;",
+        "outp[i] = textureLod(tex, vec2(0.5, 1.0), 0.0).x;",
+        "",
+        ["let __lod: f32 = 0.0;", "OpImageSampleExplicitLod", "Lod %lod"],
+        id="array-sample-level",
+    ),
+    pytest.param(
+        "uniform sampler1DArray tex;",
+        "outp[i] = textureGrad(tex, vec2(0.5, 1.0), 0.25, 0.125).x;",
+        "",
+        ["let __dx: f32 = 0.25;", "let __dy: f32 = 0.125;", "Grad %dx %dy"],
+        id="array-sample-gradients",
+    ),
+    pytest.param(
+        "uniform sampler1DArray tex;",
+        "outp[i] = texelFetch(tex, ivec2(0, 1), 0).x;",
+        "",
+        ["let __lod = (0) as i32;", "OpImageFetch", "Lod %lod"],
+        id="array-fetch-level",
+    ),
+    pytest.param(
         "uniform sampler2D tex;",
         "outp[i] = textureLod(tex, vec2(0.5, 0.5), 0.0).x;",
         "",

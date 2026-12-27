@@ -1151,7 +1151,13 @@ def _instruction_call(generator, name, arguments):
     zero = "0.0f32" if dref is not None else f"{_GLAM_VECTORS[shape.scalar]}4::ZERO"
     names = ["coordinate"] + (["dref"] if dref is not None else [])
     names += {"": [], "Bias": ["bias"], "Lod": ["lod"], "Grad": ["dx", "dy"]}[operand]
-    lets = [f"let __{n} = {v};" for n, v in zip(names, values)]
+    # Inline assembly gives unsuffixed float literals no expected type, so Rust defaults to f64.
+    # A 1D-array sample takes a scalar f32 reference, bias, level or pair of gradients. A fetch
+    # has no sampler and takes an integer level instead.
+    lets = []
+    for n, value in zip(names, values):
+        annotation = ": f32" if sampler is not None and n != "coordinate" else ""
+        lets.append(f"let __{n}{annotation} = {value};")
     loads = [f'"%{n} = OpLoad _ {{{n}}}",' for n in names]
     registers = [f"{n} = in(reg) &__{n}," for n in names]
     source = "%image"
