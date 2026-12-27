@@ -59,11 +59,15 @@ def _round_trip(source, tmp_path):
 
 def test_compute_entry_keeps_bindings_and_workgroup_size(tmp_path):
     crossgl, wgsl = _round_trip(
-        _compute("    outp[i] = fin[i] * 2.0;").replace("(1)", "(8, 2)"), tmp_path
+        _compute("    outp[i] = fin[i] * 2.0;").replace(
+            "@workgroup_size(1)", "@workgroup_size(8, 2)"
+        ),
+        tmp_path,
     )
     assert "RWStructuredBuffer<float> fin @set(0) @binding(0);" in crossgl
     assert "layout(local_size_x = 8, local_size_y = 2, local_size_z = 1) in;" in crossgl
     assert "void main(uvec3 id @ gl_GlobalInvocationID)" in crossgl
+    assert "@binding(1)" in wgsl
     assert "@binding(2)" in wgsl and "@workgroup_size(8, 2, 1)" in wgsl
 
 
@@ -476,3 +480,45 @@ def test_gathers_and_comparisons_take_an_offset(tmp_path):
     ):
         assert call in crossgl
     _round_trip(source, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "textureSample()",
+        "textureSample(t,)",
+        "textureSample(t, uv)",
+        "textureSample(t, s, uv, vec2i(0), vec2i(1))",
+        "textureSampleBias(t, s, uv)",
+        "textureSampleLevel(a, s, uv, 1)",
+        "textureSampleGrad(t, s, uv, uv)",
+        "textureGather()",
+        "textureGather(1)",
+        "textureGather(1, t, s)",
+        "textureGatherCompare(d, c, uv)",
+        "textureSampleCompareLevel(d, c, uv)",
+        "textureLoad(t, vec2i(0))",
+        "textureStore(img, vec2i(0))",
+        "textureDimensions(t, 1, 2)",
+        "textureNumLevels(t, 2)",
+    ],
+)
+def test_texture_builtin_arity_is_checked_before_emission(call):
+    source = f"""
+@group(0) @binding(0) var t: texture_2d<f32>;
+@group(0) @binding(1) var s: sampler;
+@group(0) @binding(2) var d: texture_depth_2d;
+@group(0) @binding(3) var c: sampler_comparison;
+@group(0) @binding(4) var a: texture_2d_array<f32>;
+@group(0) @binding(5) var img: texture_storage_2d<rgba32float, write>;
+@fragment fn main(@location(0) uv: vec2f) {{
+    {call};
+}}
+"""
+    with pytest.raises(WgslImportError, match=call.split("(")[0]) as error:
+        _import(source)
+    assert error.value.line == 9
+    assert (
+        error.value.project_diagnostic_code
+        == "project.translate.wgsl-import-unsupported"
+    )

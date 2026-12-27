@@ -119,11 +119,25 @@ _ATOMICS = {
 }
 # Every atomic function and its CrossGL name: CrossGL's atomic functions are GLSL's, with WGSL's names.
 _ATOMIC_CALLS = {**_ATOMICS, "atomicLoad": "atomicLoad", "atomicStore": "atomicStore"}
-_TEXTURE_FUNCTIONS = frozenset(
-    """textureDimensions textureGather textureGatherCompare textureLoad textureNumLayers textureNumLevels
-    textureNumSamples textureSample textureSampleBias textureSampleCompare textureSampleCompareLevel
-    textureSampleGrad textureSampleLevel textureSampleBaseClampToEdge textureStore""".split()
-)
+# Minimum argument counts before a texture array layer or a gather component is added.
+# WGSL §17.7 gives sampled textures a level or sample index on load, and storage textures neither.
+_TEXTURE_ARGUMENTS = {
+    "textureDimensions": 1,
+    "textureNumLayers": 1,
+    "textureNumLevels": 1,
+    "textureNumSamples": 1,
+    "textureLoad": 3,
+    "textureStore": 3,
+    "textureGather": 3,
+    "textureGatherCompare": 4,
+    "textureSample": 3,
+    "textureSampleBias": 4,
+    "textureSampleCompare": 4,
+    "textureSampleCompareLevel": 4,
+    "textureSampleGrad": 5,
+    "textureSampleLevel": 4,
+    "textureSampleBaseClampToEdge": 3,
+}
 _VECTOR_ALIAS = re.compile(r"vec([234])([iufh])?")
 _MATRIX_NAME = re.compile(r"mat([234])x([234])([fh])?")
 _SCALAR_TYPES = {"bool": BOOL, "i32": I32, "u32": U32, "f32": F32, "f16": F16}
@@ -195,9 +209,34 @@ def _constructor_type(converter, callee, arg_types):
     return None
 
 
-def _texture_result(name, texture, line):
-    if not isinstance(texture, Texture):
+def _texture_result(name, values, line):
+    # The component precedes the texture for the sampled overload of textureGather.
+    index = int(
+        name == "textureGather" and bool(values) and not isinstance(values[0], Texture)
+    )
+    if len(values) <= index or not isinstance(values[index], Texture):
         raise WgslImportError(f"{name} needs a texture", line)
+    texture = values[index]
+    required = _TEXTURE_ARGUMENTS[name]
+    optional = False
+    if name == "textureDimensions":
+        optional = not texture.is_storage and not texture.is_multisampled
+    elif required > 1:
+        required += index + int(texture.dimension.endswith("_array"))
+        if name == "textureLoad" and texture.is_storage:
+            required -= 1
+        # Sampling and gathering can take a final texel offset, except on cube maps.
+        optional = name not in (
+            "textureLoad",
+            "textureStore",
+            "textureSampleBaseClampToEdge",
+        ) and not texture.dimension.startswith("cube")
+    if not required <= len(values) <= required + int(optional):
+        count = f"{required} or {required + 1}" if optional else str(required)
+        raise WgslImportError(
+            f"{name} expects {count} arguments for {texture.kind}, got {len(values)}",
+            line,
+        )
     if name == "textureDimensions":
         size = {"1d": 1, "3d": 3}.get(texture.dimension, 2)
         return U32 if size == 1 else Vector(size, U32)
@@ -269,11 +308,8 @@ def _builtin_type(converter, node, arg_types):
         )
     if name == "workgroupUniformLoad":
         return values[0]
-    if name in _TEXTURE_FUNCTIONS:
-        index = (
-            1 if name == "textureGather" and not isinstance(values[0], Texture) else 0
-        )
-        return _texture_result(name, values[index], line)
+    if name in _TEXTURE_ARGUMENTS:
+        return _texture_result(name, values, line)
     raise WgslImportError(f"built-in function '{name}' is not supported", line)
 
 
@@ -616,7 +652,7 @@ def _emit_memory_builtin(converter, node, arg_types, result):
         return f"{_ATOMIC_CALLS[name]}({', '.join([target, *values])})"
     if name == "workgroupUniformLoad":
         return converter.hoist_uniform_load(node, result)
-    if name in _TEXTURE_FUNCTIONS:
+    if name in _TEXTURE_ARGUMENTS:
         from .wgsl_texture_calls import emit_texture_call
 
         return emit_texture_call(converter, node, arg_types)
