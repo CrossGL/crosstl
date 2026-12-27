@@ -1,0 +1,1 @@
+Translating a file with many kernels now skips checks for shared buffer bindings between unrelated kernels. Metal and SPIR-V output search only the helpers a kernel can call when its buffers need distinct names.

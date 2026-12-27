@@ -16,8 +16,8 @@ declaration to those entries only, checks its binding against the program-scope 
 the same tables only, and reads a constant-block member name in an entry through the blocks that entry takes, so
 ``fill_Args`` and ``scale_Args`` may both declare ``n``. Declarations of several entries that agree in name, type
 and binding are one declaration that all of them take. One that has the name of another entry's declaration but
-differs from it is renamed, together with the references in its own entry and stage functions; a program function
-that names it could mean either and is refused.
+differs from it is renamed, together with the references in its own entry and stage functions; a shared helper that
+reads it is copied for the entries that need the renamed declaration.
 """
 
 from __future__ import annotations
@@ -214,17 +214,6 @@ class _ReferenceRenamer:
         self.count += 1
 
 
-def _program_function_names_reading(ast, name):
-    """Program functions (not stage entries or stage functions) that reference ``name`` with no local declaring it."""
-    readers = []
-    for function in getattr(ast, "functions", None) or []:
-        probe = _ReferenceRenamer(name, name)
-        probe.run(function)
-        if probe.count:
-            readers.append(function.name)
-    return readers
-
-
 def _fresh_name(name, used):
     index = 1
     candidate = f"{name}_{index}"
@@ -255,30 +244,46 @@ def _copy_readers(ast, stages, old, new, used):
 
     A function reads the resource ``old`` of the entry that calls it, and the entries have different ones.
     """
-    functions = list(getattr(ast, "functions", None) or [])
-    entries = {id(stage.entry_point) for stage in stages}
-    calls = {id(function): _called_names(function) for function in functions}
-    copied = set(_program_function_names_reading(ast, old))
-    grown = True
-    while grown:
-        more = {f.name for f in functions if calls[id(f)] & copied} - copied
-        copied |= more
-        grown = bool(more)
-    reached, waiting = set(), set()
+    functions = getattr(ast, "functions", None) or []
+    if not functions:
+        return
+    # Most kernels share the names of several arguments with other kernels. Follow just the calls of the
+    # entries being renamed, including every overload, rather than walking every body for each collision.
+    by_name = {}
+    for function in functions:
+        by_name.setdefault(function.name, []).append(function)
+    waiting = set()
     for stage in stages:
         for function in [
             stage.entry_point,
             *(getattr(stage, "local_functions", None) or []),
         ]:
-            waiting |= _called_names(function)
+            waiting.update(_called_names(function))
+    callers, copied = {}, set()
     while waiting:
-        reached |= waiting
-        waiting = {
-            name for f in functions if f.name in waiting for name in calls[id(f)]
-        } - reached
+        name = waiting.pop()
+        for function in by_name.pop(name, ()):
+            probe = _ReferenceRenamer(old, old)
+            probe.run(function)
+            if probe.count:
+                copied.add(name)
+            for callee in _called_names(function):
+                callers.setdefault(callee, set()).add(name)
+                if callee in by_name:
+                    waiting.add(callee)
+    # A caller of a copied helper must itself call the copy.
+    waiting = list(copied)
+    while waiting:
+        for caller in callers.get(waiting.pop(), ()):
+            if caller not in copied:
+                copied.add(caller)
+                waiting.append(caller)
+    if not copied:
+        return
+    entries = {id(stage.entry_point) for stage in stages}
     names = {
         name: _fresh_name(name, used)
-        for name in sorted(copied & reached)
+        for name in sorted(copied)
         if any(f.name == name and id(f) not in entries for f in functions)
     }
     program = []

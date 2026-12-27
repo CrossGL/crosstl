@@ -292,7 +292,19 @@ class MetalFunctionMixin:
         text = QUALIFIED_NAME.sub(
             lambda name: str(unscoped.get(name.group(1), name.group(0))), text
         )
-        value = self.evaluate_concrete_array_extent(INTEGER_CAST.sub("(", text))
+        text = INTEGER_CAST.sub("(", text)
+        value = self.evaluate_concrete_array_extent(text)
+        if value is None and "(" in text:
+            # A helper loses constexpr on the way through CrossGL. Bind the constants the helper and
+            # its arguments can see, with the helper's own parameters taking precedence.
+            constants = self.visible_global_integral_constant_bindings()
+            self.template_value_bindings.append(
+                {name: str(number) for name, number in constants.items()}
+            )
+            try:
+                value = self.fold_constexpr_helper_calls_in_constant_text(text)
+            finally:
+                self.template_value_bindings.pop()
         if isinstance(value, bool) or not isinstance(value, int):
             return attr
         return AttributeNode(attr.name, [str(value)])

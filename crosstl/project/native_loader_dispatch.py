@@ -429,6 +429,7 @@ def build_native_loader_dispatch_request(
         normalized["specializationConstants"],
         specialization_values,
         target=target,
+        source_artifact=normalized["artifact"]["format"] == "HLSL source",
     )
     runtime_entry_point = RuntimeEntryPoint(
         name=entry_point["name"],
@@ -1893,6 +1894,7 @@ def _specialization_constants(
     values: Mapping[int, Any] | None,
     *,
     target: str,
+    source_artifact: bool = False,
 ) -> list[RuntimeSpecializationConstant]:
     if values is None:
         values = {}
@@ -2016,15 +2018,21 @@ def _specialization_constants(
             )
 
         if target == "directx":
-            if not has_descriptor_value:
+            # HLSL source reads a constant without a default from a macro, which the dispatch defines.
+            host_macro = source_artifact and required and not has_default
+            if not has_descriptor_value and not host_macro:
                 raise NativeLoaderDispatchError(
                     "specialization-unmaterialized",
                     "DirectX dispatch requires specialization constants to be materialized at compilation time.",
                     path=path,
                     details={"id": constant_id, "name": constant.get("name")},
                 )
-            compiled_value = constant["value"]
-            if has_explicit and explicit_values[constant_id] != compiled_value:
+            compiled_value = constant.get("value")
+            if (
+                has_explicit
+                and has_descriptor_value
+                and explicit_values[constant_id] != compiled_value
+            ):
                 raise NativeLoaderDispatchError(
                     "specialization-override-unsupported",
                     "DirectX dispatch cannot override a specialization value materialized at compilation time.",

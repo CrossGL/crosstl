@@ -1,0 +1,1 @@
+A Metal function whose parameter is written as an array takes the address of an element, a longer array or a pointer in every target, as in PyTorch's scatter and gather kernels. Rust output reads array sizes given by a named constant.

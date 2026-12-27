@@ -1034,6 +1034,42 @@ def test_for_in_mutated_bound_invalidates_workgroup_access_interval(
     assert exc_info.value.reason == "unprovable-view-access"
 
 
+def test_assumed_ranges_trust_workgroup_accesses_without_a_bound():
+    shader = """
+    shader WorkgroupPointerUnknownBound {
+        void fill(threadgroup float* values, uint limit) {
+            for (uint i = 0u; i < limit; i++) { values[INDEX] = 1.0; }
+        }
+
+        compute {
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+            void main(uint3 group @ gl_WorkGroupID) {
+                threadgroup float storage[4];
+                fill(storage, group.x);
+            }
+        }
+    }
+    """
+
+    def generate(index, policy):
+        generator = GLSLCodeGen()
+        generator.set_index_ranges(policy)
+        return generator.generate(
+            crosstl.translator.parse(shader.replace("INDEX", index))
+        )
+
+    with pytest.raises(OpenGLWorkgroupPointerError) as exc_info:
+        generate("i", "proved")
+    assert exc_info.value.reason == "unprovable-view-access"
+    assert "shared float" in generate("i", "assumed")
+
+    # An access that is known to be outside stays refused.
+    with pytest.raises(OpenGLWorkgroupPointerError) as exc_info:
+        generate("4u", "assumed")
+    assert exc_info.value.reason == "view-out-of-bounds"
+
+
 def test_for_in_vector_component_bound_mutation_invalidates_workgroup_access(
     tmp_path,
 ):

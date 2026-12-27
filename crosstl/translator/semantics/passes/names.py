@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from ...workgroup_operations import WORKGROUP_COLLECTIVES
 from .. import declared_types
+from ..array_pointer_parameters import point_array_parameters
 from ..atomic_counter_buffers import lower_atomic_counters
+from ..atomic_subtraction import add_negated_floats
 from ..bit_reinterpretations import lower_bit_reinterpretations
 from ..block_matrix_orders import distribute_block_matrix_orders
 from ..block_parameters import specialize_block_parameters
@@ -21,6 +23,7 @@ from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
 from ..descriptor_heaps import lower_descriptor_heaps
 from ..device_pointers import write_pointers_as_references
+from ..double_atomics import exchange_doubles
 from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
 from ..function_shadows import rename_function_shadows
@@ -53,6 +56,7 @@ from ..shared_pointer_offsets import select_shared_elements
 from ..sized_type_names import respell_sized_types
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
+from ..stepped_writes import split_stepped_writes
 from ..struct_declarations import refuse_conflicting_structs
 from ..struct_methods import lower_struct_methods
 from ..subgroup_matrices import (
@@ -127,8 +131,14 @@ def run(program, report, entry_point=None) -> None:
     bind_host_pointers(program, report.target)
     keep_places_of_unread_pointers(program, report.target)
     write_component_subscripts(program, report.target)
+    point_array_parameters(program, report.target)
     select_shared_elements(program, report.target)
     point_into_arrays(program)
+    split_stepped_writes(program, report.target)
+    if report.may_use_part("atomicsub"):
+        add_negated_floats(program, report.target)
+    if report.may_use_part("atomic"):
+        exchange_doubles(program, report.target)
     index_buffer_array_pointers(program, report.target)
     pass_buffer_array_indices(program, report.target)
     if report.may_use_part("atomicadd"):

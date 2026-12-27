@@ -39,6 +39,7 @@ from ..model import (
     tuple_of,
 )
 from .common import pick, split
+from .hlsl import immediate_arguments
 from .hlsl import stage_of as direct3d_stage
 from .slang_meta import HEAD, Declaration, declarations
 
@@ -479,6 +480,8 @@ def parse(
         source = next((d for s, d in candidates if s == chosen), declared[0][1])
         if chosen and (unprobed := unprobed_generic(source)):
             chosen, note = None, unprobed
+        if declared[0][0] == "hlsl":
+            chosen = immediate_arguments(name, chosen)
         spelled = explicit(source, chosen) if chosen else ""
         crossgl = spellings.spelling("slang", name, glsl_names)
         # CrossGL calls a function it has no name of its own for by Slang's name, and one it names differently, as

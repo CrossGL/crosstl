@@ -126,18 +126,55 @@ def test_a_local_of_the_name_is_not_the_buffer(tmp_path):
     assert "is_null" not in code
 
 
-HELPER = """__device__ float first(const float *p) { return p ? p[0] : 7.0f; }
+HELPERS = """#include <metal_stdlib>
+using namespace metal;
+inline float first(device const float *p) { return p ? *p : 7.0f; }
+inline float twice(device const float *q, float x) { return q == nullptr ? x : first(q) + first(q + 1) + x; }
+kernel void k(device const float *inp [[buffer(0)]], device float *out [[buffer(1)]]) {
+    out[0] = twice(inp, 0.5f);
+    if (inp) { out[0] += 1.0f; }
+    out[1] = first(inp);
+}
+"""
+CUDA_HELPERS = """__device__ float first(const float *p) { return p ? p[0] : 7.0f; }
+__device__ float twice(const float *q, float x) { return q == nullptr ? x : first(q) + first(q + 1) + x; }
 extern "C" __global__ void k(const float *inp, float *out) {
-    if (inp) { out[0] = 3.0f; }
+    out[0] = twice(inp, 0.5f);
+    if (inp) { out[0] += 1.0f; }
     out[1] = first(inp);
 }
 """
 
 
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+@pytest.mark.parametrize("source, suffix", [(HELPERS, ".metal"), (CUDA_HELPERS, ".cu")])
+@pytest.mark.parametrize("is_null, expected", [(False, [6.5, 2.0]), (True, [0.5, 7.0])])
+def test_a_kernel_tells_its_helpers(
+    tmp_path, target, source, suffix, is_null, expected
+):
+    path = tmp_path / f"kernel{suffix}"
+    path.write_text(source)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    language, code = _specialised(target, code, {"k_inp_is_null": is_null})
+    buffers = [("f", [2.0, 3.0]), ("f", [0.0, 0.0])]
+    *_read, written = run_code(tmp_path, language, code, buffers, 1)
+    assert written == expected
+
+
 @pytest.mark.parametrize("target", ("directx", "opengl", "vulkan"))
-def test_a_helper_that_asks_too_is_refused(tmp_path, target):
+def test_a_question_about_a_moved_pointer_has_no_answer(tmp_path, target):
     """The constant answers for the kernel only, and the helper would take the buffer for a bound one."""
     path = tmp_path / "kernel.cu"
-    path.write_text(HELPER)
+    path.write_text(
+        """__device__ float first(const float *p) { return p ? p[0] : 7.0f; }
+extern "C" __global__ void k(const float *inp, float *out, int n) {
+    if (inp) { out[0] = 3.0f; }
+    out[1] = first(inp);
+    const float *q = inp;
+    q += n;
+    out[2] = first(q);
+}
+"""
+    )
     with pytest.raises(ValueError):
         crosstl.translate(str(path), backend=target, format_output=False)

@@ -18,6 +18,7 @@ import pytest
 import crosstl
 from crosstl.translator.ast import IdentifierNode
 from crosstl.translator.codegen.glsl_vulkan_resources import VulkanResourceForms
+from tests.test_translator.test_metal_argument_buffers import SLOT_ARRAY
 
 SHARED = """shader Probe {
     compute {
@@ -293,6 +294,15 @@ def test_unsized_texture_array_is_a_runtime_array_for_vulkan(tmp_path):
     assert re.search(r"= OpTypeRuntimeArray %\w+$", assembly, re.M)
 
 
+def test_metal_argument_buffer_keeps_its_runtime_texture_array_for_vulkan(tmp_path):
+    glsl = translate(tmp_path, SLOT_ARRAY, "slots.metal")
+    assert "uniform sampler2D slots_tex[2];" in opengl_text(glsl)
+    assert "uniform sampler2D slots_tex[];" in glsl
+    assembly = compile_both(tmp_path, glsl)
+    assert "OpCapability RuntimeDescriptorArray" in assembly
+    assert "OpCapability SampledImageArrayNonUniformIndexing" in assembly
+
+
 def test_an_array_used_without_an_index_stays_sized(tmp_path):
     source = UNSIZED.replace(
         "outp[i] = textureLod(tex[k], vec2(fin[i], 0.5), 0.0).x;",
@@ -334,6 +344,38 @@ def test_entry_parameter_textures_stay_separate_for_vulkan(tmp_path):
         int(value) for value in re.findall(r"OpDecorate %\w+ Binding (\d+)", assembly)
     )
     assert bindings == [0, 1, 2, 3, 4]
+
+
+def test_rust_images_share_one_sampler_for_vulkan(tmp_path):
+    source = """#![no_std]
+use spirv_std::glam::*;
+use spirv_std::{spirv, Image, Sampler};
+type Color = Image!(2D, type=f32, sampled);
+
+#[spirv(compute(threads(1)))]
+pub fn probe(
+    #[spirv(global_invocation_id)] id: UVec3,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] outp: &mut [f32],
+    #[spirv(descriptor_set = 0, binding = 3)] texa: &Color,
+    #[spirv(descriptor_set = 0, binding = 4)] texb: &Image!(2D, type=f32, sampled),
+    #[spirv(descriptor_set = 0, binding = 5)] smp: &Sampler,
+) {
+    let a: Vec4 = texa.sample_by_lod(*smp, Vec2::new(0.5, 0.5), 0.0);
+    let b: Vec4 = texb.sample_by_lod(*smp, Vec2::new(0.5, 0.5), 0.0);
+    outp[id.x as usize] = a.x + b.y;
+}
+"""
+    glsl = translate(tmp_path, source, "shared.rs")
+    assert "#ifdef VULKAN\nlayout(binding = 5) uniform sampler smp;\n#endif\n" in glsl
+    for binding, name in [(3, "texa"), (4, "texb")]:
+        assert f"layout(binding = {binding}) uniform texture2D {name};" in glsl
+        assert f"layout(binding = {binding}) uniform sampler2D {name};" in opengl_text(
+            glsl
+        )
+        assert f"CROSSGL_SAMPLED(sampler2D({name}, smp), {name})" in glsl
+    assembly = compile_both(tmp_path, glsl)
+    assert assembly.count("OpTypeSampler") == 1
+    assert assembly.count("OpSampledImage") == 2
 
 
 def test_webgl_and_versions_without_bindings_keep_one_form(tmp_path):
