@@ -89,6 +89,23 @@ _VECTOR_RELATIONS = {
 }
 # Functions of integer or floating-point operands of one type.
 _GENERIC_NARY = {"min": ("min", 2), "max": ("max", 2), "clamp": ("clamp", 3)}
+# MSL 3.2 section 6.13 and OpenCL C 3.0 section 6.15.3 define these at the operand width in each lane.
+# In particular, clz and ctz return the width for zero, and abs_diff always returns unsigned lanes.
+_INTEGER_BUILTINS = {
+    "clz": ("clz", 1),
+    "ctz": ("ctz", 1),
+    "hadd": ("hadd", 2),
+    "rhadd": ("rhadd", 2),
+    "rotate": ("rotate", 2),
+    "mul24": ("mul24", 2),
+    "mad24": ("mad24", 3),
+    "absdiff": ("abs_diff", 2),
+    "addsat": ("add_sat", 2),
+    "subsat": ("sub_sat", 2),
+    "mulhi": ("mul_hi", 2),
+    "madhi": ("mad_hi", 3),
+    "madsat": ("mad_sat", 3),
+}
 # Bit reinterpretations: the CrossGL name, the element type of the result.
 _BITCASTS = {
     "floatBitsToInt": INT,
@@ -149,6 +166,7 @@ BUILTIN_FUNCTIONS = frozenset(
         *_FLOAT_NARY,
         *_GENERIC_NARY,
         *_BITCASTS,
+        *_INTEGER_BUILTINS,
         *_ATOMICS,
         *_BARRIERS,
         *_COMPARE_EXCHANGES,
@@ -331,6 +349,17 @@ def lower_builtin_call(gen, name, arguments):
         cl, expected = _GENERIC_NARY[name]
         arity(expected)
         return _nary(gen, cl, texts, types, floating=False)
+    if name in _INTEGER_BUILTINS:
+        cl, expected = _INTEGER_BUILTINS[name]
+        arity(expected)
+        t = types[0]
+        if not t.is_integer or any(other != t for other in types[1:]):
+            refuse(f"function: {name} requires integer operands of the same type")
+        if name in ("mul24", "mad24") and t.value.bits != 32:
+            refuse(f"function: {name} takes 32-bit integer operands")
+        if name == "absdiff":
+            t = value("u", t.value.bits, t.lanes)
+        return f"{cl}({', '.join(texts)})", t
     if name in _BITCASTS:
         arity(1)
         source = types[0]
