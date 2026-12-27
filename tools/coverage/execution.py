@@ -152,6 +152,8 @@ _DRAW_PARAMETERS = re.compile(r"\b(gl_DrawID|gl_BaseVertex|gl_BaseInstance)\b")
 # rounds through a 16-bit float writes its unrounded input there. Probes whose SPIR-V declares a 16-bit float keep
 # their validation result on every Vulkan runtime, so a verdict does not depend on the runtime that ran it.
 _FLOAT16 = re.compile(r"\bOpTypeFloat 16\b")
+# VK_KHR_shader_abort reports a fault to the host. No buffer readback can compare its messages.
+_ABORT = re.compile(r"^\s*OpAbortKHR\b", re.MULTILINE)
 # Two runs of a probe need not agree when it reads a clock, or queries a ray query: the harness binds no acceleration
 # structure, so the query is never initialized and SPV_KHR_ray_query leaves what it returns undefined. Such probes
 # keep their validation result.
@@ -848,6 +850,11 @@ def _execute(
             texts = [runnable(language, source) for source in result.sources]
             if texts[1] != result.sources[1]:
                 lowered.add(index)
+        if runs_as == "spirv" and any(_ABORT.search(text) for text in texts):
+            skipped[index] = (
+                "OpAbortKHR terminates shader execution with a message to the host"
+            )
+            continue
         if runs_as == "spirv" and any(_FLOAT16.search(text) for text in texts):
             skipped[index] = "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
             continue
