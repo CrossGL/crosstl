@@ -443,7 +443,7 @@ class RustExpressionMixin:
             if place is not None:
                 return self.generate_expression(place)
             array = self.generate_expression(expr.array)
-            index = self.generate_expression(expr.index)
+            index = self.element_index(expr)
             spelling = self.entry_element_spellings.get(array)
             if spelling is not None:
                 return spelling.format(index)

@@ -24,10 +24,9 @@ from .execution_modes import RustExecutionModeMixin
 from .expression_results import RustExpressionResultMixin
 from .expressions import RustExpressionMixin
 from .generic_instances import RustGenericInstanceMixin, generic_parameter_names
-from .glam_affine import add_affine_types, program_words
+from .glam_affine import add_affine_types
 from .glam_api import RustGlamApiMixin
 from .glam_library import RustGlamLibraryMixin
-from .image_aliases import add_image_aliases
 from .image_texels import RustImageTexelMixin
 from .import_tables import (
     BLOCK_EXPRESSION_NODE_TYPES,
@@ -49,6 +48,7 @@ from .literal_locals import RustLiteralLocalMixin
 from .literal_widths import RustLiteralWidthMixin
 from .loop_control import RustLoopControlMixin
 from .match_lowering import RustMatchMixin
+from .non_uniform_images import prepare_image_resources
 from .operator_impls import RustOperatorImplMixin
 from .operator_spelling import RustOperatorSpellingMixin
 from .pattern_lets import separate_pattern_names
@@ -456,7 +456,7 @@ class RustToCrossGLConverter(
 
         declare_block_items_first(ast)
         evaluate_constant_calls(ast, parsed_expression)
-        add_image_aliases(ast, program_words(ast), parse)
+        self.non_uniform_samples = prepare_image_resources(ast, parse)
         add_affine_types(ast, parse)
         provide_trait_items(ast)
         instantiate_structures(ast)
