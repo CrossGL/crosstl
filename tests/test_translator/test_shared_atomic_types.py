@@ -56,7 +56,19 @@ def _translate(tmp_path, source, target):
 @pytest.mark.parametrize("target", TARGETS)
 def test_atomic_types_of_shared_memory_translate(tmp_path, target):
     code = _translate(tmp_path, SOURCE, target)
-    if target in {"directx", "opengl", "slang", "cuda", "hip", "opencl", "mojo"}:
+    if target == "opencl":
+        # Shared declarations keep scalar types. Global accesses alone use
+        # atomic pointers to get device scope without changing storage layout.
+        assert "__local uint bins[4];" in code
+        assert "__local int total;" in code
+        assert "__global uint* counts" in code
+        assert "(volatile __global atomic_uint*)&counts[i]" in code
+        assert "(volatile __global atomic_int*)&stored[0].low" in code
+        declarations = code.replace("(volatile __global atomic_uint*)", "").replace(
+            "(volatile __global atomic_int*)", ""
+        )
+        assert "atomic_uint" not in declarations and "atomic_int" not in declarations
+    elif target in {"directx", "opengl", "slang", "cuda", "hip", "mojo"}:
         assert "atomic_uint" not in code and "atomic_int" not in code
     language = VALUE_TARGETS.get(target, target) or "spirv"
     if language in {"mojo", "rust"} or not validators.available(language):

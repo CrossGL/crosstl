@@ -32,10 +32,12 @@ def test_compare_exchange_reads_expected_before_overwriting_it(strength):
     orders = "memory_order_relaxed, memory_order_relaxed"
     assert f"{name}(&outp[i], &a1, a2, {orders})" in native.source
     assert "int a1 = iin[i + 0u];" in probe.source
-    assert f"atomicCompareExchange{strength.title()}(outp[i], a1, a2)" in probe.source
+    assert "atomicCompSwap(outp[i], a1, a2)" in probe.source
     generated = runner.translate(probe.source, probe.suffix, "opencl", "cgl")
     assert "atomic_compare_exchange_strong_explicit(" in generated
-    assert f"&a1, a2, {orders}, memory_scope_device" in generated
+    assert f"&expected, desired, {orders}, memory_scope_device" in generated
+    assert "&outp[i], a1, a2)" in generated
+    assert "return expected;" in generated
 
 
 @pytest.mark.parametrize(
@@ -58,3 +60,10 @@ def test_order_and_scope_cannot_be_silently_discarded():
     # The implicit order is sequentially consistent, and the explicit scope probe uses workgroup scope.
     for name in ("atomic_fetch_add", "atomic_load_explicit"):
         assert FEATURES[name].counterpart is None
+
+
+def test_a_stronger_memory_order_cannot_reuse_relaxed_counterparts(monkeypatch):
+    monkeypatch.setitem(opencl.ENUMERATIONS, "memory_order", "memory_order_seq_cst")
+    features = {f.name: opencl.counterpart(f, set()) for f in opencl.parse(HEADER)}
+    assert features["atomic_fetch_add_explicit"].counterpart is None
+    assert features["atomic_compare_exchange_strong_explicit"].counterpart is None

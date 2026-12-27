@@ -34,7 +34,7 @@ def test_atomic_operations_match_native_readback(runtime):
     import numpy as np
 
     cl, context = runtime
-    cases, sources = {}, []
+    cases = {}
     for feature in features.load("opencl", offline=True):
         name = feature.name
         if name not in _EXPLICIT_ATOMICS:
@@ -42,18 +42,17 @@ def test_atomic_operations_match_native_readback(runtime):
         native = probes.build(feature, "opencl")
         probe = probes.build(feature, "crossgl")
         generated = runner.translate(probe.source, probe.suffix, "opencl", "cgl")
-        entries = (f"reference_{name}", f"translated_{name}")
-        cases[name] = (entries, "iin" in native.source)
-        for code, entry, unique in zip(
-            (native.source, generated), (native.entry, "compute_main"), entries
-        ):
-            sources.append(code.replace(f"void {entry}(", f"void {unique}("))
+        # Each generated kernel is a separate translation unit. The two
+        # compare-exchange variants may declare the same helper.
+        program = cl.Program(context, native.source + "\n" + generated).build(
+            options=["-cl-std=CL3.0"]
+        )
+        cases[name] = (program, native.entry, "iin" in native.source)
     assert len(cases) == len(_EXPLICIT_ATOMICS) == 14
-    program = cl.Program(context, "\n".join(sources)).build(options=["-cl-std=CL3.0"])
     data = np.array([3, 5, -2, 9, -7, 0, 11, 42, -8], np.int32)
     values = _buffer(cl, context, data)
     with cl.CommandQueue(context) as queue:
-        for name, (entries, reads) in cases.items():
+        for name, (program, reference, reads) in cases.items():
             initial = np.array([3, 7, -1, 9, 5, -6, 11, 0], np.int32)
             if "flag" in name:
                 initial &= 1
@@ -62,7 +61,7 @@ def test_atomic_operations_match_native_readback(runtime):
                 initial = data[:-1] + 1
             args = [values] if reads else []
             results = []
-            for entry in entries:
+            for entry in (reference, "compute_main"):
                 target = _buffer(cl, context, initial)
                 result = np.empty_like(initial)
                 cl.Kernel(program, entry)(queue, initial.shape, (1,), *args, target)
@@ -95,7 +94,7 @@ def test_device_scope_across_128_workgroups(runtime):
     program = cl.Program(context, code).build(options=["-cl-std=CL3.0"])
     count = np.array([-77, 0, 77], np.int32)
     tickets = np.full(1026, -9, np.int32)
-    counter, target = [_buffer(cl, context, a) for a in (count, tickets)]
+    counter, target = (_buffer(cl, context, a) for a in (count, tickets))
     with cl.CommandQueue(context) as queue:
         cl.Kernel(program, "compute_main")(queue, (1024,), (8,), counter, target)
         cl.enqueue_copy(queue, count, counter).wait()
@@ -131,7 +130,7 @@ def test_compare_swap_returns_the_original_value_on_both_paths(runtime):
     program = cl.Program(context, code).build(options=["-cl-std=CL3.0"])
     cell = np.array([-77, 3, 77], np.int32)
     states = np.zeros(4, np.int32)
-    obj, target = [_buffer(cl, context, a) for a in (cell, states)]
+    obj, target = (_buffer(cl, context, a) for a in (cell, states))
     with cl.CommandQueue(context) as queue:
         cl.Kernel(program, "compute_main")(queue, (1,), (1,), obj, target)
         cl.enqueue_copy(queue, cell, obj).wait()

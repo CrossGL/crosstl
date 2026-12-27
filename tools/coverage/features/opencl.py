@@ -593,10 +593,12 @@ _EXPLICIT_ATOMICS = {
     "atomic_load_explicit": "atomicLoad",
     "atomic_store_explicit": "atomicStore",
     "atomic_exchange_explicit": "atomicExchange",
-    "atomic_compare_exchange_weak_explicit": "atomicCompareExchangeWeak",
-    "atomic_compare_exchange_strong_explicit": "atomicCompareExchangeStrong",
+    # Both probes observe the update of the buffer. A strong swap is also
+    # a valid weak exchange, which need not fail spuriously.
+    "atomic_compare_exchange_weak_explicit": "atomicCompSwap",
+    "atomic_compare_exchange_strong_explicit": "atomicCompSwap",
     "atomic_flag_clear_explicit": "atomicStore({0}, 0)",
-    "atomic_flag_test_and_set_explicit": "(atomicExchange({0}, 1) != 0)",
+    "atomic_flag_test_and_set_explicit": "atomicExchange({0}, 1)",
     **{
         f"atomic_fetch_{op}_explicit": "atomic" + op.title()
         for op in ("add", "sub", "max", "min", "or", "and", "xor")
@@ -613,7 +615,9 @@ _LEGACY_ATOMICS = {
 }
 
 
-def _relaxed_atomic(feature):
+def _relaxed_atomic(feature: Feature) -> Feature | None:
+    if ENUMERATIONS["memory_order"] != "memory_order_relaxed":
+        return None
     native = feature.signature
     if not native or not native.params:
         return None
@@ -632,7 +636,10 @@ def _relaxed_atomic(feature):
             return None
         # The reference takes a private pointer. CrossGL passes the initialized local itself.
         values[0] = Param(values[0].type)
-    signature = Signature(native.result, (cell, *values))
+    # The observable output is the buffer, not the intrinsic return value.
+    # Both the flag exchange and compare-swap return the old scalar in CrossGL.
+    result = cell.type if native.result.scalar == "bool" else native.result
+    signature = Signature(result, (cell, *values))
     return replace(
         feature, crossgl=_EXPLICIT_ATOMICS[feature.name], counterpart=signature
     )
