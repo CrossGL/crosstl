@@ -126,8 +126,13 @@ jobs:
             printf "%s" "${relative%%/*}"
           }
 
+          demo_failure_count=0
           write_demo_failure_summary() {
             local summary_base="$1"
+            demo_failure_count=$((demo_failure_count + 1))
+            if (( demo_failure_count > 1 )); then
+              summary_base="$1-$demo_failure_count"
+            fi
             local step_name="$2"
             local case_name="$3"
             local target_backend="$4"
@@ -160,6 +165,48 @@ jobs:
               cat "$summary_markdown" >> "$GITHUB_STEP_SUMMARY"
             fi
           }
+
+          run_demo_smoke_checks() {
+            local target="$1" profile="$2" step_name="$3"
+            local reports_dir="build/reports/demo-reports/$profile"
+            local cases case_name index failed=0
+            local -a case_args command
+            # A failed command inside a here-string would be hidden by a successful read.
+            cases="$(python demos/open-source-porting/run_demo.py --emit-case-args "$target")" || return 1
+            read -r -a case_args <<< "${cases%$'\r'}"
+            if [[ "$cases" == *$'\n'* ]] || (( ${#case_args[@]} == 0 || ${#case_args[@]} % 2 )); then
+              echo "Expected a nonempty list of demo cases for $target" >&2
+              return 1
+            fi
+            for ((index = 0; index < ${#case_args[@]}; index += 2)); do
+              if [[ "${case_args[$index]}" != --case ]]; then
+                echo "Invalid demo case list for $target" >&2
+                return 1
+              fi
+              case_name="${case_args[$((index + 1))]}"
+              command=(
+                python demos/open-source-porting/run_demo.py
+                --check
+                --run-toolchains
+                --require-toolchain-runs
+                --case="$case_name"
+                --target "$target"
+                --reports-dir "$reports_dir"
+              )
+              if ! "${command[@]}"; then
+                write_demo_failure_summary \
+                  "open-source-porting-demo-$profile" \
+                  "$step_name" \
+                  "$case_name" \
+                  "$target" \
+                  demo_toolchain \
+                  "$(command_text "${command[@]}")" \
+                  "$reports_dir/$case_name-portability-report.json"
+                failed=1
+              fi
+            done
+            return "$failed"
+          }
           BASH
 
       - name: Run open-source porting demo tests
@@ -191,6 +238,11 @@ jobs:
           set -euo pipefail
           source build/reports/demo-failure-summary.sh
           reports_dir="build/reports/demo-reports/${{ matrix.os }}/artifacts"
+          configs="$(find demos/open-source-porting/cases -mindepth 2 -maxdepth 2 -name crosstl.toml | sort)"
+          if [[ -z "$configs" ]]; then
+            echo "No demo project configurations were found" >&2
+            exit 1
+          fi
           failed=0
           while IFS= read -r config_path; do
             config_path="${config_path%$'\r'}"
@@ -214,78 +266,25 @@ jobs:
                 "$reports_dir/$case_name-portability-report.json"
               failed=1
             fi
-          done < <(find demos/open-source-porting/cases -mindepth 2 -maxdepth 2 -name crosstl.toml | sort)
+          done <<< "$configs"
           exit "$failed"
         shell: bash
 
       - name: Linux OpenGL smoke checks
+        id: opengl_smoke
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
           source build/reports/demo-failure-summary.sh
-          reports_dir="build/reports/demo-reports/linux-opengl"
-          case_args=()
-          read -r -a case_args <<< "$(python demos/open-source-porting/run_demo.py --emit-case-args opengl)"
-          for ((index = 1; index < ${#case_args[@]}; index += 2)); do
-            case_name="${case_args[$index]}"
-            case_name="${case_name%$'\r'}"
-            command=(
-              python demos/open-source-porting/run_demo.py
-              --check
-              --run-toolchains
-              --require-toolchain-runs
-              --case="$case_name"
-              --target opengl
-              --reports-dir "$reports_dir"
-            )
-            failed_command="$(command_text "${command[@]}")"
-            if ! "${command[@]}"; then
-              write_demo_failure_summary \
-                open-source-porting-demo-linux-opengl \
-                "Linux OpenGL smoke checks" \
-                "$case_name" \
-                opengl \
-                demo_toolchain \
-                "$failed_command" \
-                "$reports_dir/$case_name-portability-report.json"
-              exit 1
-            fi
-          done
+          run_demo_smoke_checks opengl linux-opengl "Linux OpenGL smoke checks"
         shell: bash
 
       - name: Linux Vulkan smoke checks
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled() && (success() || steps.opengl_smoke.outcome == 'failure')
         run: |
           set -euo pipefail
           source build/reports/demo-failure-summary.sh
-          reports_dir="build/reports/demo-reports/linux-vulkan"
-          case_args=()
-          read -r -a case_args <<< "$(python demos/open-source-porting/run_demo.py --emit-case-args vulkan)"
-          for ((index = 1; index < ${#case_args[@]}; index += 2)); do
-            case_name="${case_args[$index]}"
-            case_name="${case_name%$'\r'}"
-            command=(
-              python demos/open-source-porting/run_demo.py
-              --check
-              --run-toolchains
-              --require-toolchain-runs
-              --case="$case_name"
-              --target vulkan
-              --reports-dir "$reports_dir"
-            )
-            failed_command="$(command_text "${command[@]}")"
-            if ! "${command[@]}"; then
-              write_demo_failure_summary \
-                open-source-porting-demo-linux-vulkan \
-                "Linux Vulkan smoke checks" \
-                "$case_name" \
-                vulkan \
-                demo_toolchain \
-                "$failed_command" \
-                "$reports_dir/$case_name-portability-report.json"
-              exit 1
-            fi
-          done
+          run_demo_smoke_checks vulkan linux-vulkan "Linux Vulkan smoke checks"
         shell: bash
 
       - name: macOS Metal smoke checks
@@ -293,34 +292,7 @@ jobs:
         run: |
           set -euo pipefail
           source build/reports/demo-failure-summary.sh
-          reports_dir="build/reports/demo-reports/macos-metal"
-          case_args=()
-          read -r -a case_args <<< "$(python demos/open-source-porting/run_demo.py --emit-case-args metal)"
-          for ((index = 1; index < ${#case_args[@]}; index += 2)); do
-            case_name="${case_args[$index]}"
-            case_name="${case_name%$'\r'}"
-            command=(
-              python demos/open-source-porting/run_demo.py
-              --check
-              --run-toolchains
-              --require-toolchain-runs
-              --case="$case_name"
-              --target metal
-              --reports-dir "$reports_dir"
-            )
-            failed_command="$(command_text "${command[@]}")"
-            if ! "${command[@]}"; then
-              write_demo_failure_summary \
-                open-source-porting-demo-macos-metal \
-                "macOS Metal smoke checks" \
-                "$case_name" \
-                metal \
-                demo_toolchain \
-                "$failed_command" \
-                "$reports_dir/$case_name-portability-report.json"
-              exit 1
-            fi
-          done
+          run_demo_smoke_checks metal macos-metal "macOS Metal smoke checks"
         shell: bash
 
       - name: macOS Metal compile references
@@ -332,6 +304,16 @@ jobs:
           mkdir -p "$out_dir"
           checks="$DEMO_FAILURE_SUMMARY_DIR/metal-references.tsv"
           : > "$checks"
+          shaders="$(
+            python demos/open-source-porting/run_demo.py \
+              --emit-artifact-paths metal \
+              --artifact-suffix .metal
+          )"
+          if [[ -z "$shaders" ]]; then
+            echo "No Metal reference shaders were found" >&2
+            exit 1
+          fi
+          failed=0
           while IFS= read -r shader; do
             shader="${shader%$'\r'}"
             output="$(printf '%s' "$shader" | tr '/.' '__').air"
@@ -348,14 +330,12 @@ jobs:
                 "$failed_command" \
                 "" \
                 "$shader"
-              exit 1
+              failed=1
+              continue
             fi
             printf 'checked\t%s\n' "$shader" >> "$checks"
-          done < <(
-            python demos/open-source-porting/run_demo.py \
-              --emit-artifact-paths metal \
-              --artifact-suffix .metal
-          )
+          done <<< "$shaders"
+          exit "$failed"
         shell: bash
 
       - name: Windows DirectX smoke checks
@@ -363,34 +343,7 @@ jobs:
         run: |
           set -euo pipefail
           source build/reports/demo-failure-summary.sh
-          reports_dir="build/reports/demo-reports/windows-directx"
-          case_args=()
-          read -r -a case_args <<< "$(python demos/open-source-porting/run_demo.py --emit-case-args directx)"
-          for ((index = 1; index < ${#case_args[@]}; index += 2)); do
-            case_name="${case_args[$index]}"
-            case_name="${case_name%$'\r'}"
-            command=(
-              python demos/open-source-porting/run_demo.py
-              --check
-              --run-toolchains
-              --require-toolchain-runs
-              --case="$case_name"
-              --target directx
-              --reports-dir "$reports_dir"
-            )
-            failed_command="$(command_text "${command[@]}")"
-            if ! "${command[@]}"; then
-              write_demo_failure_summary \
-                open-source-porting-demo-windows-directx \
-                "Windows DirectX smoke checks" \
-                "$case_name" \
-                directx \
-                demo_toolchain \
-                "$failed_command" \
-                "$reports_dir/$case_name-portability-report.json"
-              exit 1
-            fi
-          done
+          run_demo_smoke_checks directx windows-directx "Windows DirectX smoke checks"
         shell: bash
 
       - name: Windows DirectX compile references

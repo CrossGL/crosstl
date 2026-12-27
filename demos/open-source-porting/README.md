@@ -491,6 +491,9 @@ a successful vertex check cannot satisfy a missing fragment check.
 The Vulkan check requires both `spirv-as` and `spirv-val`. On macOS the
 smoke check records Metal tool availability. The separate reference compile
 step writes each shader's actual compiler result to `metal-references.tsv`.
+CI fails if it cannot list the inputs or receives an empty list. It checks
+the remaining cases after a compiler error and still fails the step. Linux
+also runs the Vulkan checks after an OpenGL failure.
 
 CI keeps the same report files under `build/reports/demo-reports` and
 uploads them from the `Open-Source Porting Demo` workflow as the artifact named

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMO_ROOT = ROOT / "demos" / "open-source-porting"
@@ -172,16 +174,26 @@ def test_open_source_demo_workflow_runs_platform_toolchain_smokes():
     assert "DirectXShaderCompiler/releases/download/v1.9.2602.24" in workflow
     assert "--run-toolchains" in workflow
     assert "--require-toolchain-runs" in workflow
-    assert "--target opengl" in workflow
-    assert "--target vulkan" in workflow
-    assert "--target metal" in workflow
-    assert "--target directx" in workflow
+    assert '--target "$target"' in workflow
+    assert (
+        'run_demo_smoke_checks opengl linux-opengl "Linux OpenGL smoke checks"'
+        in workflow
+    )
+    assert (
+        'run_demo_smoke_checks vulkan linux-vulkan "Linux Vulkan smoke checks"'
+        in workflow
+    )
+    assert (
+        'run_demo_smoke_checks metal macos-metal "macOS Metal smoke checks"' in workflow
+    )
+    assert (
+        'run_demo_smoke_checks directx windows-directx "Windows DirectX smoke checks"'
+        in workflow
+    )
+    assert "steps.opengl_smoke.outcome == 'failure'" in workflow
     assert "macOS Metal compile references" in workflow
     assert "Windows DirectX compile references" in workflow
-    assert "--emit-case-args opengl" in workflow
-    assert "--emit-case-args vulkan" in workflow
-    assert "--emit-case-args metal" in workflow
-    assert "--emit-case-args directx" in workflow
+    assert '--emit-case-args "$target"' in workflow
     assert "--emit-artifact-paths metal" in workflow
     assert "--compile-directx-references" in workflow
     assert '--compiler-output-dir "$out_dir"' in workflow
@@ -189,8 +201,7 @@ def test_open_source_demo_workflow_runs_platform_toolchain_smokes():
     assert "open-source-porting-demo-reports-${{ matrix.os }}" in workflow
     assert "write_demo_failure_summary" in workflow
     assert "--demo-step" in workflow
-    assert "open-source-porting-demo-linux-opengl" in workflow
-    assert "open-source-porting-demo-linux-vulkan" in workflow
+    assert "open-source-porting-demo-$profile" in workflow
     assert "open-source-porting-demo-macos-metal-compile" in workflow
     assert "open-source-porting-demo-windows-directx-compile" in workflow
     assert "build/reports/demo-reports/**/*-failure-summary.json" in workflow
@@ -251,9 +262,11 @@ def _assert_workflow_step_uses_case_generator(
     workflow: str, step_name: str, target: str
 ) -> None:
     block = _workflow_step_block(workflow, step_name)
-    assert f"--emit-case-args {target}" in block
-    assert '--case="$case_name"' in block
-    assert "write_demo_failure_summary \\" in block
+    assert f"run_demo_smoke_checks {target} " in block
+    helper = _workflow_step_block(workflow, "Prepare demo failure summary helper")
+    assert '--emit-case-args "$target"' in helper
+    assert '--case="$case_name"' in helper
+    assert "write_demo_failure_summary " in helper
     assert "--case " not in block
 
 
@@ -1170,3 +1183,98 @@ def test_demo_workflow_records_remaining_projects_and_preserves_failure(tmp_path
         "--case=blocked",
         "--case=working",
     ]
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="Exercise the workflow's Bash loops"
+)
+@pytest.mark.parametrize(
+    "step",
+    [
+        "Linux OpenGL smoke checks",
+        "Linux Vulkan smoke checks",
+        "macOS Metal smoke checks",
+        "Windows DirectX smoke checks",
+        "macOS Metal compile references",
+    ],
+)
+@pytest.mark.parametrize(
+    "mode", ["empty", "failed", "partial", "mixed", "rejected", "clean"]
+)
+def test_native_demo_loops_require_valid_inventory_and_check_every_case(
+    tmp_path, step, mode
+):
+    workflow = yaml.safe_load(DEMO_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    steps = {
+        row["name"]: row.get("run", "")
+        for row in workflow["jobs"]["open-source-porting"]["steps"]
+    }
+    preparation = steps["Prepare demo failure summary helper"]
+    helper = tmp_path / "build/reports/demo-failure-summary.sh"
+    helper.parent.mkdir(parents=True)
+    helper.write_text(preparation.split("<<'BASH'\n", 1)[1].split("\nBASH", 1)[0] + r"""
+        python() {
+          if [[ "$1" == tools/pytest_failure_summary.py ]]; then
+            echo "$*" >> summaries
+            return 0
+          fi
+          if [[ "$2" == --emit-* ]]; then
+            case "$MODE" in
+              failed) return 9 ;;
+              empty) return 0 ;;
+            esac
+            if [[ "$2" == --emit-case-args ]]; then
+              echo '--case first --case second'
+            else
+              printf '%s\n' demos/open-source-porting/cases/{first,second}/crosstl-out/metal/x.metal
+            fi
+            if [[ "$MODE" == partial ]]; then return 7; fi
+            return 0
+          fi
+          echo "$*" >> attempts
+          if [[ "$MODE" == rejected ]]; then return 1; fi
+          [[ "$MODE" != mixed || "$*" != *--case=first* ]]
+        }
+        xcrun() {
+          echo "$*" >> attempts
+          if [[ "$MODE" == rejected ]]; then return 1; fi
+          [[ "$MODE" != mixed || "$*" != */first/* ]]
+        }
+        """)
+    result = subprocess.run(
+        ["bash", "-c", steps[step]],
+        cwd=tmp_path,
+        env={
+            "RUNNER_TEMP": str(tmp_path),
+            "DEMO_FAILURE_SUMMARY_DIR": str(tmp_path),
+            "MODE": mode,
+            "PATH": os.defpath,
+        },
+        check=False,
+    )
+    assert (result.returncode == 0) == (mode == "clean")
+    attempts = tmp_path / "attempts"
+    if mode in {"empty", "failed", "partial"}:
+        assert not attempts.exists()
+        return
+    first, second = attempts.read_text().splitlines()
+    assert "first" in first and "second" in second
+    summaries = tmp_path / "summaries"
+    if mode == "rejected":
+        first, second = summaries.read_text().splitlines()
+        assert "--case-name first" in first and "--case-name second" in second
+        outputs = [
+            line.split("--json-output ")[1].split()[0] for line in (first, second)
+        ]
+        assert outputs[0] != outputs[1]
+    elif mode == "mixed":
+        (summary,) = summaries.read_text().splitlines()
+        assert "--case-name first" in summary
+    else:
+        assert not summaries.exists()
+    if step == "macOS Metal compile references":
+        checks = (tmp_path / "metal-references.tsv").read_text().splitlines()
+        assert [line.partition("\t")[0] for line in checks] == [
+            "checked" if mode == "clean" else "rejected",
+            "rejected" if mode == "rejected" else "checked",
+        ]
