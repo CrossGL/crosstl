@@ -1,0 +1,1 @@
+CUDA's and HIP's atomic additions to doubles translate to HLSL, Slang and Rust, which exchange the 64-bit integers that hold the same bytes. Atomic subtractions from floats and doubles translate to every target that adds them.

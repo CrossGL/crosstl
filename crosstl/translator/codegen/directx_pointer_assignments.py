@@ -550,6 +550,19 @@ class DirectXPointerAssignmentMixin:
         }
         return f"{offset_name} = {offset_type}({replacement['offset']})"
 
+    def refuse_hlsl_stepped_write(self, target):
+        """Refuse ``*p++ = value`` inside an expression: the function that steps ``p`` returns the element's value."""
+        if self.hlsl_resource_pointer_postincrement_load(target) is not None:
+            pointer = target.operand.operand
+            raise DirectXResourcePointerParameterError(
+                "DirectX cannot step a storage pointer in the expression that writes "
+                "through it",
+                function_name=self.current_function_name,
+                parameter_name=self.expression_name(pointer),
+                reason="stepped-write-unsupported",
+                source_location=getattr(target, "source_location", None),
+            )
+
     def hlsl_resource_pointer_postincrement_load(self, expression):
         if not (
             isinstance(expression, UnaryOpNode)

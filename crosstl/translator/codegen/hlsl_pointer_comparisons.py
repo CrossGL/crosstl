@@ -9,8 +9,8 @@ matrix types convertable to bool") and as a comparison operand, and the generato
 pointer locals it had replaced by offsets left undeclared.
 
 - Two pointers into the same buffer, with the same element view, compare as their offsets: within one array the
-  address order is the element order (C++ [expr.rel], [expr.eq]).
-- Every other pointer comparison, and every truth test of a pointer, is refused: pointers into two buffers have no
+  address order is the element order (C++ [expr.rel], [expr.eq]). Their difference is that of the offsets.
+- Every other pointer comparison and difference, and every truth test of a pointer, is refused: pointers into two buffers have no
   common offset, and whether the host bound a buffer is not visible to the shader (comparing with ``nullptr`` or
   ``0``, ``!p``, ``p && q``, ``p ? a : b``, ``if (p)``, ``bool(p)``).
 """
@@ -152,14 +152,16 @@ def _same_view(codegen, left, right) -> bool:
 
 
 def hlsl_pointer_comparison(codegen, expression, mapped_op):
-    """Render a comparison or logical operator whose operand is a buffer pointer; ``None`` when none is."""
-    if mapped_op not in _COMPARISONS and mapped_op not in _LOGICAL:
+    """Render a comparison, difference or logical operator of buffer pointers; ``None`` when none is one."""
+    if mapped_op not in _COMPARISONS and mapped_op not in _LOGICAL and mapped_op != "-":
         return None
     left, right = expression.left, expression.right
     left_pointer = is_hlsl_pointer_value(codegen, left)
     right_pointer = is_hlsl_pointer_value(codegen, right)
     if not (left_pointer or right_pointer):
         return None
+    if mapped_op == "-" and not (left_pointer and right_pointer):
+        return None  # A pointer moved by a count.
     if mapped_op in _LOGICAL:
         return _truth_value_refusal(codegen, left if left_pointer else right)
     if not (left_pointer and right_pointer):
@@ -187,12 +189,15 @@ def hlsl_pointer_comparison(codegen, expression, mapped_op):
     left_binding = codegen.hlsl_resource_pointer_binding(left)
     right_binding = codegen.hlsl_resource_pointer_binding(right)
     if not _same_view(codegen, left_binding, right_binding):
+        operation = "difference" if mapped_op == "-" else "comparison"
         return codegen.refuse_lowering(
-            f"comparison of buffer pointers {_describe(codegen, left)} and "
+            f"{operation} of buffer pointers {_describe(codegen, left)} and "
             f"{_describe(codegen, right)} in function '{codegen.current_function_name}': "
             "HLSL compares element offsets only within one buffer viewed as one element type",
-            "false",
+            "0" if mapped_op == "-" else "false",
         )
     left_offset = str(left_binding.get("offset") or "0")
     right_offset = str(right_binding.get("offset") or "0")
+    if mapped_op == "-":
+        return f"int(({left_offset}) - ({right_offset}))"
     return f"(({left_offset}) {mapped_op} ({right_offset}))"
