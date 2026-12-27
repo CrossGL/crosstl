@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from . import text
 from .model import (
     INVITATIONS,
     LIMITATION,
@@ -18,6 +19,7 @@ from .model import (
     Finding,
     Issue,
     Scan,
+    items_marker,
     items_of,
 )
 
@@ -108,6 +110,36 @@ def _rank(finding: Finding) -> tuple:
     return (not finding.structural, priority, -finding.weight, finding.key)
 
 
+def _retain(finding: Finding, missing: frozenset[str]) -> Finding:
+    """Show fresh failures without forgetting earlier failures a partial run could not check."""
+    if not missing:
+        return finding
+    current = items_of(finding.body)
+    pending = missing - current
+    if not pending:
+        return finding
+    marker = items_marker(current)
+    lines = [
+        items_marker(current | pending),
+        "These earlier failures still need a result from another run.",
+        "",
+        *text.bullets((text.code(text.short(item)) for item in sorted(pending)), 10),
+        "",
+    ]
+    note = "\n".join(lines)
+    body = finding.body
+    if marker in body:
+        body = body.replace(marker, note, 1)
+    else:
+        body = note + "\n" + body
+    return replace(finding, body=body)
+
+
+def _pending(scans: Iterable[Scan], issue: Issue) -> frozenset[str]:
+    items = items_of(issue.body)
+    return frozenset().union(*(scan.pending(items) for scan in scans))
+
+
 def plan(
     scans: Iterable[Scan], issues: Iterable[Issue], new: int = NEW_ISSUES
 ) -> tuple[list[Action], int]:
@@ -135,6 +167,9 @@ def plan(
     for finding in sorted(wanted.values(), key=_rank):
         issue = managed.get(finding.key)
         if issue is not None:
+            if issue.state == "open":
+                owners = [scan for scan in scans if scan.owns(issue.key)]
+                finding = _retain(finding, _pending(owners, issue))
             action = _ensure(finding, issue)
             if action is not None:
                 actions.append(action)
@@ -157,9 +192,7 @@ def plan(
             continue
         owners = [scan for scan in scans if scan.owns(issue.key)]
         # Every scan that could have found it again must have looked, and one comment is enough.
-        if owners and not any(
-            items_of(issue.body) & scan.unmeasured for scan in owners
-        ):
+        if owners and not _pending(owners, issue):
             actions.append(
                 Action(
                     "close",

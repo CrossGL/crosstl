@@ -64,8 +64,9 @@ class Scan:
     """What one source measured.
 
     ``owned`` holds the keys the source decided about this time, or prefixes of keys that end in ``/``. An open issue
-    with such a key that no finding claims is closed with ``fixed`` as the comment. ``unmeasured`` names items without a result in this run;
-    an issue that covers one of them is left open.
+    with such a key that no finding claims is closed with ``fixed`` as the comment. ``unmeasured`` names items without
+    a result in this run. A source that cannot know all the missing items can instead give ``observed``, the items
+    it did measure. A missing result can neither close an issue nor remove an item from it.
     """
 
     name: str
@@ -75,12 +76,20 @@ class Scan:
     unmeasured: frozenset[str] = field(default_factory=frozenset)
     # The commit that was measured. An issue closed by a later fix is not reopened by an older measurement.
     commit: str = ""
+    observed: frozenset[str] | None = None
 
     def owns(self, key: str) -> bool:
         return any(
             key == name or (name.endswith("/") and key.startswith(name))
             for name in self.owned
         )
+
+    def pending(self, items: frozenset[str]) -> frozenset[str]:
+        """The items from an earlier run that this scan cannot decide about."""
+        missing = items & self.unmeasured
+        if self.observed is not None:
+            missing |= items - self.observed
+        return missing
 
 
 @dataclass(frozen=True)
