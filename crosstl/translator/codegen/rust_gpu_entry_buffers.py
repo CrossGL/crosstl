@@ -21,8 +21,9 @@ same resources in other ways, and this pass rewrites each into that form before 
   or surface object and the Metal and OpenCL importers for theirs, becomes such a declaration too.
 
 On those storage buffers the element calls ``buffer_load(b, i)`` and ``buffer_store(b, i, v)`` (statement) are the
-element read ``b[i]`` and the store ``b[i] = v``, as the GLSL output writes them; on any other operand they are left
-for the generator, which refuses them.
+element read ``b[i]`` and the store ``b[i] = v``. A query ``buffer_dimensions(b, count)`` assigns the slice length
+to ``count`` after the stride pass separates any byte stride output. Other operands are left for the generator,
+which refuses them.
 
 A structured buffer whose element type is not a plain value type (a texture, another buffer) is left alone, so the
 generator refuses it by name. A hoisted parameter whose name another declaration already uses is refused with the
@@ -301,13 +302,24 @@ def _element_access(arguments):
 
 
 def _rewrite_element_calls(node, storage_names) -> None:
-    """Rewrite ``buffer_load``/``buffer_store`` on the buffers ``storage_names`` below ``node``, in place."""
+    """Rewrite reads, stores and count outputs of the storage buffers below ``node`` in place."""
     for field, key in list(child_slots(node)):
         child = get_child(node, field, key)
         name = _call_name(child)
         arguments = _storage_operand(child, storage_names) if name else None
         if name == "buffer_load" and arguments is not None and len(arguments) == 2:
             set_child(node, field, key, _element_access(arguments))
+            child = get_child(node, field, key)
+        elif (
+            name == "buffer_dimensions"
+            and arguments is not None
+            and len(arguments) == 2
+            and isinstance(node, ExpressionStatementNode)
+        ):
+            # Use an assignment in the tree so the normal lvalue and mutability checks see the write.
+            buffer, count = arguments
+            value = FunctionCallNode(child.function, [buffer])
+            set_child(node, field, key, AssignmentNode(count, value))
             child = get_child(node, field, key)
         elif name == "buffer_store" and arguments is not None and len(arguments) == 3:
             statement = isinstance(node, ExpressionStatementNode) or isinstance(
@@ -344,7 +356,7 @@ def _storage_names(ast) -> set:
 
 
 def rewrite_rust_gpu_element_calls(ast) -> None:
-    """``buffer_load``/``buffer_store`` on storage buffers as element accesses (see the module docstring)."""
+    """Lower storage buffer element accesses and count outputs (see the module docstring)."""
     names = _storage_names(ast)
     if names:
         _rewrite_element_calls(ast, names)
