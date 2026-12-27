@@ -348,6 +348,26 @@ def test_every_leg_measures_the_matrix_only_in_the_nightly_and_manual_runs(leg):
             assert step["env"]["CROSSTL_COVERAGE_CLANG"] == "clang-18"
 
 
+def test_linux_checks_opencl_readback_and_dxc_beyond_the_scored_matrix():
+    steps = _workflow()["jobs"]["linux"]["steps"]
+    install = next(s for s in steps if s.get("name") == "Install CrossTL")
+    assert (
+        "pyopencl==" in install["run"]
+        and "pocl-binary-distribution==" in install["run"]
+    )
+    check = next(
+        s
+        for s in steps
+        if s.get("name") == "Check OpenCL C execution and HLSL compatibility"
+    )
+    assert "if" not in check
+    assert check["env"]["CROSSTL_COVERAGE_CLANG"] == "clang-18"
+    assert check["env"]["CROSSTL_COVERAGE_CHECK_OPENCL"] == "1"
+    assert "test_opencl_readback.py" in check["run"]
+    assert "test_opencl_hlsl.py" in check["run"]
+    assert 'grep -q "2 passed"' in check["run"]
+
+
 @pytest.mark.parametrize("leg", ["linux", "compute"])
 def test_cell_verdicts_are_kept_apart_from_the_row_verdicts(leg):
     steps = _workflow()["jobs"][leg]["steps"]

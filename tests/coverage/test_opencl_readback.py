@@ -1,5 +1,7 @@
 """Check one generated OpenCL C kernel on a device. The language rows themselves are compile-only."""
 
+import os
+
 import pytest
 
 from tools.coverage import runner, validators
@@ -30,6 +32,8 @@ def test_opencl_compute_result_and_guards():
         if error.code != cl.status_code.PLATFORM_NOT_FOUND_KHR:
             raise
         pytest.skip("no OpenCL platform")
+    if os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"):
+        platforms = [p for p in platforms if "PoCL" in p.version]
     devices = [
         d
         for p in platforms
@@ -42,6 +46,7 @@ def test_opencl_compute_result_and_guards():
     verdict = validators.validate("opencl", code)
     assert verdict.accepted, verdict.log
     device = devices[0]
+    print(f"OpenCL C device: {device.platform.version}, {device.name}")
     context = cl.Context([device])
     program = cl.Program(context, code).build()
     kernel = cl.Kernel(program, "compute_main")

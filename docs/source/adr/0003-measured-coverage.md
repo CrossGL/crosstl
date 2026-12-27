@@ -92,7 +92,16 @@ A separate OpenCL C device test checks one-dimensional dispatch, global invocati
 With PyOpenCL and a device that supports kernel compilation (such as PoCL), run
 `CROSSTL_COVERAGE_CLANG=clang-18 python -m pytest tests/coverage/test_opencl_readback.py`. It checks the entry point
 and required work-group size, then compares two work-groups' output and both untouched guard words to a NumPy
-reference. This test does not contribute to the language scores.
+reference. The Linux Coverage job requires this check on PoCL. It also translates every native OpenCL C probe
+to HLSL for DXC, including operations without a partner in the HLSL output row. These compatibility tests do
+not contribute to the language scores or matrix. To reproduce them on Linux x86-64 after measuring the OpenCL C
+rows, install `pyopencl==2026.1.5` and `pocl-binary-distribution==7.2` alongside pytest and NumPy, put DXC on
+`PATH`, then run
+
+```sh
+CROSSTL_COVERAGE_CLANG=clang-18 CROSSTL_COVERAGE_CHECK_OPENCL=1 python -m pytest -qs \
+    tests/coverage/test_opencl_readback.py tests/coverage/test_opencl_hlsl.py
+```
 
 Each probe ends in one outcome: `supported` (translates, validates and, when executed, matches), `refused` (CrossTL
 raises a typed diagnostic), `wrong` (invalid or divergent output, or output with a comment saying CrossTL wrote a
