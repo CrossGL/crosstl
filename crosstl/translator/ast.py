@@ -160,11 +160,10 @@ _CHILD_FIELDS = {}
 def _child_node_list(node):
     """A new list of ``node``'s direct structural children, in :meth:`ASTNode.child_nodes` order."""
     children = []
-    append = children.append
     attributes = node.__dict__
-    layout = tuple(attributes)
-    fields = _CHILD_FIELDS.get(layout)
+    fields = _CHILD_FIELDS.get(tuple(attributes))
     if fields is None:
+        layout = tuple(attributes)
         fields = _CHILD_FIELDS[layout] = tuple(
             name for name in layout if name not in AST_CHILD_FIELD_EXCLUSIONS
         )
@@ -185,11 +184,11 @@ def _child_node_list(node):
             continue
         yielded += (value_id,)
         if kind == FIELD_NODE:
-            append(value)
+            children.append(value)
         elif kind == FIELD_LIST or kind == FIELD_TUPLE:
             for item in value:
                 if isinstance(item, ASTNode):
-                    append(item)
+                    children.append(item)
                 elif isinstance(item, _AST_CHILD_CONTAINERS):
                     _append_ast_child_nodes(item, children)
         else:
