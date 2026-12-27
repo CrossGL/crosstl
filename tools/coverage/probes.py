@@ -378,6 +378,7 @@ class _Builder:
         dialect = self.dialect
         arguments, output = self._arguments(signature)
         atomic = output is not None
+        dimensions = self.receiver is not None and name == "GetDimensions"
         if self.receiver:
             name = self.receiver.call(name)
         result = signature.result
@@ -398,6 +399,18 @@ class _Builder:
             kind, local = self.mutated
             output, kept = self._kept(kind, local)
             stores = [dialect.statement(call), *kept]
+        elif (
+            dimensions
+            and result == VOID
+            and 1 <= len(arguments) <= 4
+            and all(param == Param(Type("uint"), "out") for param in signature.params)
+        ):
+            # GetDimensions returns its dimensions (and, for structured buffers, stride) through
+            # out parameters. A constant store lets DXC drop the query and the resource it reads.
+            width = len(arguments)
+            output = Type("uint", (width,)) if width > 1 else Type("uint")
+            value = dialect.construct(output, arguments) if width > 1 else arguments[0]
+            stores = [dialect.statement(call), dialect.store(value)]
         elif output is not None or result.opaque:
             # An atomic call updates the output buffer itself; the value it returns is dropped.
             dropped = output is not None and result != VOID
