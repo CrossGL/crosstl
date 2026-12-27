@@ -205,6 +205,22 @@ def test_child_nodes_match_generator_reference():
         ]
 
 
+def test_child_snapshot_survives_layout_reuse_and_field_replacement():
+    root = ASTNode()
+    first, second = IdentifierNode("a"), IdentifierNode("b")
+    root.head = first
+    root.tail = [second]
+    root.alias = root.tail
+    snapshot = root.child_nodes()
+
+    root.head = "label"
+    root.tail[:] = [first]
+    assert list(snapshot) == [first, second]
+    assert list(root.child_nodes()) == [first]
+    root.last = second
+    assert list(root.walk()) == [root, first, second]
+
+
 def test_walk_reads_children_after_resuming():
     def pruned(walk):
         root = Node("root")
