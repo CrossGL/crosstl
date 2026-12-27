@@ -97,24 +97,34 @@ class CrossGL(Dialect):
         """The declarations of storage buffers in a stage block. ``parts["layouts"]`` maps the name of a buffer to
         the ``@buffer_layout`` rule it is marked with, where it is not CrossGL's default, and the buffers named in
         ``parts["read_only"]`` are ``readonly``."""
+        # Native slangc puts the device address uniforms in binding 0, ahead of the storage buffers.
+        references = parts.get("word_references")
         layouts = parts.get("layouts", {})
         read_only = parts.get("read_only", ())
         return [
             "        "
             + (f"@buffer_layout({layouts[name]}) " if name in layouts else "")
             + ("readonly " if name in read_only else "")
-            + f"buffer {kind}* {name};"
-            for kind, name in buffers
+            + f"buffer {kind}* {name}"
+            + (f" @binding({slot})" if references else "")
+            + ";"
+            for slot, (kind, name) in enumerate(buffers, 1)
         ]
 
     def kernel(self, buffers: list[Buffer], body: list[str], **parts) -> str:
         lines = ["shader Probe {"]
+        references = parts.get("word_references", ())
+        if references:
+            lines.append(
+                "    @buffer_reference(4) @buffer_layout(std430) struct Word { int value; };"
+            )
         lines += [f"    {line}" for line in parts.get("prelude", ())]
         lines += [
             "    compute {",
             f"        layout(local_size_x = {parts.get('lanes', 1)}, local_size_y = 1, local_size_z = 1) in;",
         ]
         lines += self._buffers(buffers, parts)
+        lines += [f"        uniform Word {name};" for name in references]
         lines += [f"        {line}" for line in parts.get("declarations", ())]
         lines += [
             "        void main() {",
