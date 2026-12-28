@@ -343,9 +343,13 @@ def test_rust_probes_convert_a_float_category_and_an_aligned_vector():
     category = features["Float::classify"]
     source = probes.build(category, "rust").source
     assert "let r: u32 = (a0.classify()) as u32;" in source
-    assert category.note == "no CrossGL function returns a float's category"
-    with pytest.raises(probes.NoSpelling):
-        probes.build(category, "crossgl")
+    classified = probes.build(category, "crossgl").source
+    assert "uint r = ((floatBitsToUint(a0) & 0x7F800000u)" in classified
+    assert "floatBitsToUint(a0) & 0x007FFFFFu" in classified
+    assert "outp[i] = r;" in classified
+    assert (
+        "floatBitsToUint" not in probes.build(category, "crossgl", baseline=True).source
+    )
     aligned = features["Vec3::to_vec3a"]
     source = probes.build(aligned, "rust").source
     assert "let r: Vec3 = Vec3::from(a0.to_vec3a());" in source

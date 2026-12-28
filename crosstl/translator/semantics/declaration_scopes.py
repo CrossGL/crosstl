@@ -65,6 +65,8 @@ def _children(node):
     for field, value in vars(node).items():
         if field in _SKIPPED or (call and field in _CALLEE_FIELDS):
             continue
+        if not isinstance(value, (A.ASTNode, list, A.StageMap)):
+            continue
         if id(value) in seen:
             continue
         seen.add(id(value))
@@ -73,7 +75,17 @@ def _children(node):
 
 def read_names(node):
     """Identifier names read under ``node``."""
-    found = set()
+    return _names(node, reads=True, declarations=False)
+
+
+def declared_names(program, *, include_reads=False):
+    """Variable and parameter names under ``program``, optionally including identifier reads."""
+    return _names(program, reads=include_reads, declarations=True)
+
+
+def _names(node, *, reads, declarations):
+    """Gather names in one walk when both declarations and uses must stay reserved."""
+    names = set()
     stack = [node]
     while stack:
         item = stack.pop()
@@ -81,26 +93,23 @@ def read_names(node):
             stack.extend(item)
         elif isinstance(item, A.StageMap):
             stack.extend(item.values())
-        elif isinstance(item, A.IdentifierNode) and isinstance(item.name, str):
-            found.add(item.name)
         elif isinstance(item, A.ASTNode):
-            stack.extend(_children(item))
-    return found
-
-
-def declared_names(program):
-    """The names of every variable and parameter under ``program``."""
-    names = set()
-    stack = [program]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, list):
-            stack.extend(item)
-        elif isinstance(item, A.StageMap):
-            stack.extend(item.values())
-        elif isinstance(item, A.ASTNode):
-            if isinstance(item, (A.VariableNode, A.ParameterNode)) and isinstance(
-                item.name, str
+            if (
+                reads
+                and isinstance(item, A.IdentifierNode)
+                and isinstance(item.name, str)
+            ):
+                names.add(item.name)
+                # The read stops at the identifier. A declaration attached to it
+                # still reserves its own names, but its initializer is not a read here.
+                if declarations:
+                    for child in _children(item):
+                        names.update(declared_names(child))
+                continue
+            if (
+                declarations
+                and isinstance(item, (A.VariableNode, A.ParameterNode))
+                and isinstance(item.name, str)
             ):
                 names.add(item.name)
             stack.extend(_children(item))
@@ -117,7 +126,7 @@ def _has_hazard(roots) -> bool:
     """Whether any declaration under ``roots`` is a hazard.
 
     The walk reaches every declaration :class:`ScopedRenamer` visits, so without a hazard the renamer would change
-    nothing, and the pass can skip its two walks over the whole program and its recursive walk of every body.
+    nothing, and the pass can skip its walk over the whole program and its recursive walk of every body.
     """
     stack = list(roots)
     while stack:
@@ -241,7 +250,7 @@ class FreshNames:
     """Names that no declaration or read of ``program`` uses."""
 
     def __init__(self, program):
-        self.taken = read_names(program) | declared_names(program)
+        self.taken = declared_names(program, include_reads=True)
 
     def fresh(self, stem):
         name, index = stem, 1
@@ -273,7 +282,7 @@ def separate_initializer_scopes(program, source, target) -> int:
             bodies.append(body)
     if not _has_hazard(bodies):
         return 0
-    renamer = ScopedRenamer(read_names(program) | declared_names(program), _hazard)
+    renamer = ScopedRenamer(declared_names(program, include_reads=True), _hazard)
     for statements in bodies:
         renamer.statements(statements, {})
     return renamer.count
@@ -315,7 +324,7 @@ def separate_pointer_names(program, is_pointer=None) -> None:
         names = {name for name, found in kinds.items() if len(found) > 1 and any(found)}
         if names:
             if taken is None:
-                taken = read_names(program) | declared_names(program)
+                taken = declared_names(program, include_reads=True)
             renamer = ScopedRenamer(taken, _repeats(names, parameters))
             renamer.statements(function.body.statements or [], {})
 

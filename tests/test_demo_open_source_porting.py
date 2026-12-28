@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMO_ROOT = ROOT / "demos" / "open-source-porting"
@@ -172,16 +174,26 @@ def test_open_source_demo_workflow_runs_platform_toolchain_smokes():
     assert "DirectXShaderCompiler/releases/download/v1.9.2602.24" in workflow
     assert "--run-toolchains" in workflow
     assert "--require-toolchain-runs" in workflow
-    assert "--target opengl" in workflow
-    assert "--target vulkan" in workflow
-    assert "--target metal" in workflow
-    assert "--target directx" in workflow
+    assert '--target "$target"' in workflow
+    assert (
+        'run_demo_smoke_checks opengl linux-opengl "Linux OpenGL smoke checks"'
+        in workflow
+    )
+    assert (
+        'run_demo_smoke_checks vulkan linux-vulkan "Linux Vulkan smoke checks"'
+        in workflow
+    )
+    assert (
+        'run_demo_smoke_checks metal macos-metal "macOS Metal smoke checks"' in workflow
+    )
+    assert (
+        'run_demo_smoke_checks directx windows-directx "Windows DirectX smoke checks"'
+        in workflow
+    )
+    assert "steps.opengl_smoke.outcome == 'failure'" in workflow
     assert "macOS Metal compile references" in workflow
     assert "Windows DirectX compile references" in workflow
-    assert "--emit-case-args opengl" in workflow
-    assert "--emit-case-args vulkan" in workflow
-    assert "--emit-case-args metal" in workflow
-    assert "--emit-case-args directx" in workflow
+    assert '--emit-case-args "$target"' in workflow
     assert "--emit-artifact-paths metal" in workflow
     assert "--compile-directx-references" in workflow
     assert '--compiler-output-dir "$out_dir"' in workflow
@@ -189,8 +201,7 @@ def test_open_source_demo_workflow_runs_platform_toolchain_smokes():
     assert "open-source-porting-demo-reports-${{ matrix.os }}" in workflow
     assert "write_demo_failure_summary" in workflow
     assert "--demo-step" in workflow
-    assert "open-source-porting-demo-linux-opengl" in workflow
-    assert "open-source-porting-demo-linux-vulkan" in workflow
+    assert "open-source-porting-demo-$profile" in workflow
     assert "open-source-porting-demo-macos-metal-compile" in workflow
     assert "open-source-porting-demo-windows-directx-compile" in workflow
     assert "build/reports/demo-reports/**/*-failure-summary.json" in workflow
@@ -226,6 +237,14 @@ def test_demo_portable_checks_keep_all_cases_and_bounded_workers():
     test_extra = pyproject["project"]["optional-dependencies"]["test"]
     assert "pytest-xdist" in test_extra
     assert "python -m pytest -q -n auto" in tests
+    push = workflow.split("  push:", 1)[1].split("  pull_request:", 1)[0]
+    for path in (
+        "crosstl/**",
+        "pyproject.toml",
+        "demos/open-source-porting/**",
+        ".github/workflows/demo.yml",
+    ):
+        assert f'- "{path}"' in push
     assert "find demos/open-source-porting/cases" in artifacts
     assert "--target" not in artifacts
     assert "brew install" not in workflow
@@ -243,9 +262,11 @@ def _assert_workflow_step_uses_case_generator(
     workflow: str, step_name: str, target: str
 ) -> None:
     block = _workflow_step_block(workflow, step_name)
-    assert f"--emit-case-args {target}" in block
-    assert '--case="$case_name"' in block
-    assert "write_demo_failure_summary \\" in block
+    assert f"run_demo_smoke_checks {target} " in block
+    helper = _workflow_step_block(workflow, "Prepare demo failure summary helper")
+    assert '--emit-case-args "$target"' in helper
+    assert '--case="$case_name"' in helper
+    assert "write_demo_failure_summary " in helper
     assert "--case " not in block
 
 
@@ -897,3 +918,363 @@ def test_open_source_demo_runner_requires_toolchain_runs_per_artifact(tmp_path):
             )
     finally:
         runner.subprocess.run = original_run
+
+
+def test_native_demo_requires_evidence_for_artifacts_missing_from_the_runs(
+    tmp_path, monkeypatch
+):
+    runner = _load_demo_runner()
+    paths = [f"crosstl-out/opengl/{name}.glsl" for name in ("first", "second")]
+    (tmp_path / paths[0]).parent.mkdir(parents=True)
+    (tmp_path / paths[0]).write_text("#version 460\nvoid main() {}\n")
+    payload = {
+        "success": True,
+        "toolchainRunStatusCounts": {"ok": 1},
+        "toolchainRunStatusByTarget": {"opengl": {"okCount": 1}},
+        "validation": {
+            "artifacts": [
+                {
+                    "status": "ok",
+                    "target": "opengl",
+                    "path": name,
+                    "source": "first.vert",
+                    "sourceBackend": "opengl",
+                }
+                for name in paths
+            ],
+            "toolchainRuns": [
+                {
+                    "target": "opengl",
+                    "path": paths[0],
+                    "status": "ok",
+                    "command": ["glslangValidator", "--stdin", "-S", "vert"],
+                    "checkKind": "artifact",
+                    "returncode": 0,
+                }
+            ],
+        },
+    }
+
+    def run(*args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
+
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    with pytest.raises(SystemExit) as error:
+        runner._validate_report(
+            tmp_path / "crosstl-out/report.json",
+            run_toolchains=True,
+            require_toolchain_runs=True,
+            selected_targets=["opengl"],
+            reports_dir=tmp_path,
+            case_name="sample",
+        )
+    assert paths[1] in str(error.value) and paths[0] not in str(error.value)
+    checks = json.loads((tmp_path / "sample-native.json").read_text())
+    assert [c["outcome"] for c in checks] == ["checked", "missing"]
+
+
+@pytest.mark.parametrize(
+    "target,filename,missing",
+    [("opengl", "shaders.glsl", "-S frag"), ("directx", "shaders.hlsl", "-E PSMain")],
+)
+def test_missing_stage_cannot_hide_behind_another_entry(target, filename, missing):
+    runner = _load_demo_runner()
+    project = CASE_ROOT / "directx-graphics-samples-hello-triangle"
+    path = f"crosstl-out/{target}/{filename}"
+    artifact = {"target": target, "path": path, "status": "ok"}
+    commands = runner._toolchain_smoke_commands(
+        target, runner.TOOLCHAIN_BY_BACKEND[target], project / path, artifact=artifact
+    )
+    runs = [
+        {**artifact, "command": command, "checkKind": kind, "returncode": 0}
+        for command, kind in commands
+    ]
+    assert len(runs) == 2
+    validation = {"artifacts": [artifact], "toolchainRuns": runs}
+    payload = {"validation": validation}
+    (complete,) = runner._artifact_checks(payload, [target], project=project)
+    assert complete["outcome"] == "checked"
+    surviving = next(r for r in runs if missing not in " ".join(r["command"]))
+    validation["toolchainRuns"] = [surviving, surviving]
+    (partial,) = runner._artifact_checks(payload, [target], project=project)
+    assert partial["outcome"] == "missing" and missing in partial["detail"]
+
+
+def test_spirv_assembly_is_not_a_validation_and_a_rejection_survives_the_failed_gate(
+    tmp_path, monkeypatch
+):
+    runner = _load_demo_runner()
+    path = "crosstl-out/vulkan/shader.spvasm"
+    artifact = {"status": "ok", "target": "vulkan", "path": path}
+    assembly = {
+        **artifact,
+        "checkKind": "artifact",
+        "command": ["spirv-as"],
+        "returncode": 0,
+    }
+    payload = {
+        "success": False,
+        "validation": {"artifacts": [artifact], "toolchainRuns": [assembly]},
+    }
+    (missing,) = runner._artifact_checks(payload, ["vulkan"])
+    assert missing["outcome"] == "missing" and "spirv-val" in missing["detail"]
+    rejected = {
+        **assembly,
+        "command": ["spirv-val"],
+        "status": "failed",
+        "returncode": 1,
+        "stderr": "storage type rejected",
+    }
+    payload["validation"]["toolchainRuns"].append(rejected)
+
+    def run(*args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, json.dumps(payload), "")
+
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    with pytest.raises(SystemExit) as error:
+        runner._validate_report(
+            tmp_path / "report.json",
+            run_toolchains=True,
+            require_toolchain_runs=True,
+            selected_targets=["vulkan"],
+            reports_dir=tmp_path,
+            case_name="sample",
+        )
+    assert error.value.code == 1
+    (result,) = json.loads((tmp_path / "sample-native.json").read_text())
+    assert (
+        result["outcome"] == "rejected" and result["detail"] == "storage type rejected"
+    )
+
+
+def test_demo_metal_availability_requires_separate_reference_compilation():
+    runner = _load_demo_runner()
+    record = {
+        "status": "ok",
+        "target": "metal",
+        "path": "crosstl-out/metal/a.metal",
+        "checkKind": "tool-availability",
+        "returncode": 0,
+    }
+    (check,) = runner._artifact_checks(
+        {"validation": {"toolchainRuns": [record]}}, ["metal"]
+    )
+    assert check["outcome"] == "available"
+    workflow = DEMO_WORKFLOW_PATH.read_text()
+    metal = _workflow_step_block(workflow, "macOS Metal compile references")
+    assert (
+        "metal-references.tsv" in metal
+        and "rejected\\t%s" in metal
+        and "checked\\t%s" in metal
+    )
+    assert (
+        "HEAD:crosstl HEAD:demos/open-source-porting HEAD:.github/workflows/demo.yml HEAD:pyproject.toml"
+        in workflow
+    )
+
+
+def test_native_demo_stale_or_invalid_outputs_cannot_confirm_a_compilation():
+    runner = _load_demo_runner()
+    source = {"target": "directx", "path": "crosstl-out/directx/app.hlsl"}
+    run = {**source, "checkKind": "artifact", "status": "ok", "returncode": 0}
+    for artifact in (
+        {**source, "status": "failed"},
+        {**source, "status": "ok", "exists": False},
+    ):
+        results = {"validation": {"artifacts": [artifact], "toolchainRuns": [run]}}
+        assert runner._artifact_checks(results, ["directx"]) == []
+    for code in (None, False, 1):
+        results = {
+            "validation": {
+                "artifacts": [{**source, "status": "ok"}],
+                "toolchainRuns": [{**run, "returncode": code}],
+            }
+        }
+        (check,) = runner._artifact_checks(results, ["directx"])
+        assert check["outcome"] == "missing"
+
+
+@pytest.mark.parametrize(
+    "failure, expected",
+    [
+        ("translate", "Translation: exit 1"),
+        ("validate", "Report validation: invalid report"),
+        ("syntax", "CrossGL parsing: Cannot parse generated cgl/"),
+        ("empty", "CrossGL parsing: The project generated no CrossGL shaders"),
+        ("changed", "Output comparison:"),
+        ("passed", ""),
+    ],
+)
+def test_full_project_requires_reparsed_crossgl_and_all_outputs(
+    tmp_path, monkeypatch, failure, expected
+):
+    runner = _load_demo_runner()
+    case = CASE_ROOT / "directx-shader-compiler-neg1"
+    reports = tmp_path / "ubuntu-latest/artifacts"
+
+    def translate(*, work_dir, targets):
+        if failure == "translate":
+            raise SystemExit(1)
+        output = work_dir / runner.OUTPUT_DIR_NAME
+        shutil.copytree(case / runner.OUTPUT_DIR_NAME, output)
+        shader = next((output / "cgl").glob("*.cgl"))
+        if failure == "syntax":
+            shader.write_text("shader main {", encoding="utf-8")
+        if failure == "empty":
+            shader.unlink()
+        if failure == "changed":
+            shader.write_text("shader changed {}", encoding="utf-8")
+        return output / runner.REPORT_NAME
+
+    def validate(*args, **kwargs):
+        if failure == "validate":
+            raise SystemExit("invalid report")
+
+    monkeypatch.setattr(runner, "_translate_case", translate)
+    monkeypatch.setattr(runner, "_validate_report", validate)
+
+    def check(targets):
+        runner._run_case(
+            case,
+            targets=targets,
+            update=False,
+            run_toolchains=False,
+            require_toolchain_runs=False,
+            reports_dir=reports,
+        )
+
+    result = reports / f"{case.name}-native.json"
+    if expected:
+        with pytest.raises(SystemExit):
+            check([])
+    else:
+        check(["cgl"])
+        assert not result.exists()
+        check([])
+    (entry,) = json.loads(result.read_text(encoding="utf-8"))
+    assert entry["target"] == "project" and entry["path"] == "crosstl.toml"
+    assert entry["outcome"] == ("rejected" if expected else "checked")
+    assert entry["detail"].startswith(expected)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux workflow step")
+def test_demo_workflow_records_remaining_projects_and_preserves_failure(tmp_path):
+    import textwrap
+
+    workflow = DEMO_WORKFLOW_PATH.read_text(encoding="utf-8")
+    block = _workflow_step_block(workflow, "Verify checked-in demo artifacts")
+    script = textwrap.dedent(block.split("run: |", 1)[1].split("shell: bash", 1)[0])
+    script = script.replace("${{ matrix.os }}", "ubuntu-latest")
+    helper = tmp_path / "build/reports/demo-failure-summary.sh"
+    helper.parent.mkdir(parents=True)
+    helper.write_text(
+        'command_text() { echo "$*"; }\n'
+        'write_demo_failure_summary() { echo "$3" >> failures; }\n'
+        'python() { echo "$3" >> attempts; [[ "$3" != "--case=blocked" ]]; }\n'
+    )
+    for name in ("blocked", "working"):
+        config = tmp_path / "demos/open-source-porting/cases" / name / "crosstl.toml"
+        config.parent.mkdir(parents=True)
+        config.touch()
+    result = subprocess.run(["bash", "-c", script], cwd=tmp_path, check=False)
+    assert result.returncode == 1
+    assert (tmp_path / "failures").read_text().splitlines() == ["blocked"]
+    assert (tmp_path / "attempts").read_text().splitlines() == [
+        "--case=blocked",
+        "--case=working",
+    ]
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="Exercise the workflow's Bash loops"
+)
+@pytest.mark.parametrize(
+    "step",
+    [
+        "Linux OpenGL smoke checks",
+        "Linux Vulkan smoke checks",
+        "macOS Metal smoke checks",
+        "Windows DirectX smoke checks",
+        "macOS Metal compile references",
+    ],
+)
+@pytest.mark.parametrize(
+    "mode", ["empty", "failed", "partial", "mixed", "rejected", "clean"]
+)
+def test_native_demo_loops_require_valid_inventory_and_check_every_case(
+    tmp_path, step, mode
+):
+    workflow = yaml.safe_load(DEMO_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    steps = {
+        row["name"]: row.get("run", "")
+        for row in workflow["jobs"]["open-source-porting"]["steps"]
+    }
+    preparation = steps["Prepare demo failure summary helper"]
+    helper = tmp_path / "build/reports/demo-failure-summary.sh"
+    helper.parent.mkdir(parents=True)
+    helper.write_text(preparation.split("<<'BASH'\n", 1)[1].split("\nBASH", 1)[0] + r"""
+        python() {
+          if [[ "$1" == tools/pytest_failure_summary.py ]]; then
+            echo "$*" >> summaries
+            return 0
+          fi
+          if [[ "$2" == --emit-* ]]; then
+            case "$MODE" in
+              failed) return 9 ;;
+              empty) return 0 ;;
+            esac
+            if [[ "$2" == --emit-case-args ]]; then
+              echo '--case first --case second'
+            else
+              printf '%s\n' demos/open-source-porting/cases/{first,second}/crosstl-out/metal/x.metal
+            fi
+            if [[ "$MODE" == partial ]]; then return 7; fi
+            return 0
+          fi
+          echo "$*" >> attempts
+          if [[ "$MODE" == rejected ]]; then return 1; fi
+          [[ "$MODE" != mixed || "$*" != *--case=first* ]]
+        }
+        xcrun() {
+          echo "$*" >> attempts
+          if [[ "$MODE" == rejected ]]; then return 1; fi
+          [[ "$MODE" != mixed || "$*" != */first/* ]]
+        }
+        """)
+    result = subprocess.run(
+        ["bash", "-c", steps[step]],
+        cwd=tmp_path,
+        env={
+            "RUNNER_TEMP": str(tmp_path),
+            "DEMO_FAILURE_SUMMARY_DIR": str(tmp_path),
+            "MODE": mode,
+            "PATH": os.defpath,
+        },
+        check=False,
+    )
+    assert (result.returncode == 0) == (mode == "clean")
+    attempts = tmp_path / "attempts"
+    if mode in {"empty", "failed", "partial"}:
+        assert not attempts.exists()
+        return
+    first, second = attempts.read_text().splitlines()
+    assert "first" in first and "second" in second
+    summaries = tmp_path / "summaries"
+    if mode == "rejected":
+        first, second = summaries.read_text().splitlines()
+        assert "--case-name first" in first and "--case-name second" in second
+        outputs = [
+            line.split("--json-output ")[1].split()[0] for line in (first, second)
+        ]
+        assert outputs[0] != outputs[1]
+    elif mode == "mixed":
+        (summary,) = summaries.read_text().splitlines()
+        assert "--case-name first" in summary
+    else:
+        assert not summaries.exists()
+    if step == "macOS Metal compile references":
+        checks = (tmp_path / "metal-references.tsv").read_text().splitlines()
+        assert [line.partition("\t")[0] for line in checks] == [
+            "checked" if mode == "clean" else "rejected",
+            "rejected" if mode == "rejected" else "checked",
+        ]

@@ -40,7 +40,11 @@ from .hub_types import HubType, call_name, type_from_name, type_from_node
 from .rewrite import child_slots, get_child
 from .scoped_walk import ScopedWalker, program_stages
 
-__all__ = ["InitializerShapeMismatchError", "refuse_initializer_shape_mismatches"]
+__all__ = [
+    "ShapeWalker",
+    "InitializerShapeMismatchError",
+    "refuse_initializer_shape_mismatches",
+]
 
 # Source languages whose declarations are CrossGL's own.
 _CROSSGL_SOURCES = frozenset({"cgl", "crossgl"})
@@ -82,15 +86,15 @@ def refuse_initializer_shape_mismatches(program, source, target) -> None:
         return
     if str(source or "").lower() not in _CROSSGL_SOURCES:
         return
-    _ShapeWalker(program, target).run_program()
+    ShapeWalker(program, target).run_program()
 
 
 def value_shape_walker(program, target):
     """A walker whose ``value_shape`` tells the vector or matrix an expression is, for the names in its ``scope``."""
-    return _ShapeWalker(program, target)
+    return ShapeWalker(program, target)
 
 
-class _ShapeWalker(ScopedWalker):
+class ShapeWalker(ScopedWalker):
     def __init__(self, program, target):
         super().__init__(program)
         self.target = target

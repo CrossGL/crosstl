@@ -18,6 +18,7 @@ import re
 from dataclasses import replace
 
 from .. import ast as A
+from ..semantics.opencl_intrinsics import IMAGE_FORMAT_QUERIES
 from ..semantics.rewrite import is_pure
 from ..semantics.sampler_states import (
     SamplerState,
@@ -56,6 +57,7 @@ IMAGE_FUNCTIONS = frozenset(
         "imageStore",
         "imageSize",
         *GATHERS,
+        *IMAGE_FORMAT_QUERIES,
     }
 )
 _ADDRESS = {
@@ -301,6 +303,10 @@ class OpenCLImageMixin:
             refuse(f"image: {name} of a sampler")
         rest = arguments[1:]
         multisampled = t.name.endswith("_msaa")
+        if name in IMAGE_FORMAT_QUERIES:
+            if rest:
+                refuse(f"image: {name} takes one image")
+            return self._selected(names, index, lambda n: f"{name}({n})"), INT
         if name == "textureQueryLevels":
             if (
                 rest

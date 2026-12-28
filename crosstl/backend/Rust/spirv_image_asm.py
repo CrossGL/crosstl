@@ -1,6 +1,7 @@
 """Import isolated rust-gpu image reads written with inline SPIR-V.
 
 spirv-std lacks a buffer fetch without Lod and a sampler for a 1D array.
+Subpass reads require a constant zero coordinate even in unoptimized modules.
 Accept a single image operation whose complete data flow is named loads,
 an optional sampled image, and one store to the declared result. Leave every
 other instruction or operand form to the normal inline assembly refusal.
@@ -60,12 +61,41 @@ def _parse(converter, body):
     ):
         return None
     target, borrow, value_type = operands.pop(output)
+    if borrow != "&mut" or operation[3:4] != ["typeof*" + output]:
+        return None
+    return target, value_type, operation, inputs, operands
+
+
+def _subpass_read(target, value_type, operation, inputs, operands):
+    """An attachment load with an OpConstantNull coordinate and no image operands."""
+    if len(operation) != 6 or len(inputs) != 2 or len(operands) != 2:
+        return None
+    image, zero = operation[4:]
+    load, constant = inputs
     if (
-        borrow != "&mut"
-        or value_type != "vec4"
-        or operation[3:4] != ["typeof*" + output]
+        not _ID.fullmatch(image)
+        or not _ID.fullmatch(zero)
+        or len({image, zero, operation[0]}) != 3
+        or len(load) != 5
+        or load[:4] != [image, "=", "OpLoad", "_"]
+        or len(constant) != 4
+        or constant[:3] != [zero, "=", "OpConstantNull"]
+        or not constant[3].startswith("typeof*")
     ):
         return None
+    texture, coordinate = load[4], constant[3].removeprefix("typeof*")
+    if set(operands) != {texture, coordinate}:
+        return None
+    attachment, borrow, kind = operands[texture]
+    _, by_ref, vector = operands[coordinate]
+    types = {"subpassInput": "vec4", "isubpassInput": "ivec4", "usubpassInput": "uvec4"}
+    if borrow or types.get(kind) != value_type or by_ref != "&" or vector != "ivec2":
+        return None
+    return f"{target} = subpassLoad({attachment})"
+
+
+def _loads(target, operation, inputs, operands):
+    result = operation[0]
     loads = {}
     sampled = None
     for line in inputs:
@@ -91,7 +121,7 @@ def _parse(converter, body):
             return None
     if operands or any(name == target for name, _, _ in loads.values()):
         return None
-    return target, operation, loads, sampled
+    return loads, sampled
 
 
 def spirv_image_read(converter, expr):
@@ -100,7 +130,15 @@ def spirv_image_read(converter, expr):
     parsed = _parse(converter, expr.args[0])
     if parsed is None:
         return None
-    target, operation, loads, sampled = parsed
+    target, value_type, operation, inputs, operands = parsed
+    if operation[2] == "OpImageRead":
+        return _subpass_read(*parsed)
+    if value_type != "vec4":
+        return None
+    bindings = _loads(target, operation, inputs, operands)
+    if bindings is None:
+        return None
+    loads, sampled = bindings
     if operation[2] == "OpImageFetch" and len(operation) == 6 and sampled is None:
         image, coord = operation[4:]
         if set(loads) != {image, coord}:

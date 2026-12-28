@@ -366,3 +366,79 @@ def test_a_helper_that_returns_early_has_the_values_of_cuda(tmp_path, target):
         source_options={"threadgroup_size": [32, 1, 1]},
     )
     assert list(written[0]) == [528.0, 0.0, 560.0, 8.0, 4.0]
+
+
+def test_warp_names_skip_reserved_suffixes_without_rescanning_the_earlier_ones():
+    from crosstl.translator import parse
+    from crosstl.translator.semantics.warp_helpers import HelperInliner
+
+    class Names(set):
+        probes = 0
+
+        def __contains__(self, item):
+            self.probes += 1
+            return super().__contains__(item)
+
+    names = Names({"lane_0", "lane_2"})
+    shader = parse("shader Empty { compute { void main() {} } }")
+    inliner = HelperInliner(shader, None, None, names)
+    assert inliner.fresh("lane") == "lane_1"
+    assert inliner.fresh("other") == "other_0"
+    # An intervening declaration takes a name beyond the first gap.
+    names.add("lane_4")
+    assert inliner.fresh("lane") == "lane_3"
+    for index in range(5, 205):
+        assert inliner.fresh("lane") == f"lane_{index}"
+    assert names.probes <= len(names) * 2
+
+
+def test_final_barrier_check_does_not_collect_variable_names(monkeypatch):
+    from crosstl.translator import parse
+    from crosstl.translator.semantics.warp_barrier_checks import check_warp_barriers
+
+    program = parse("shader Empty { compute { void main() {} } }")
+    walks = []
+    walk = program.walk
+
+    def counted():
+        walks.append(None)
+        return walk()
+
+    monkeypatch.setattr(program, "walk", counted)
+    check_warp_barriers(program, "opengl")
+    assert len(walks) == 1  # One check for a marked barrier.
+
+
+RESERVED = WARP_REDUCE + """
+extern "C" __global__ void reduce_pair(const float *src, float *dst) {
+    float x_0 = src[threadIdx.x];
+    float x_2 = src[threadIdx.x + 32];
+    float cgl_warp_value_0 = warp_reduce_sum(x_0);
+    float cgl_warp_value_2 = warp_reduce_sum(x_2);
+    dst[threadIdx.x] = cgl_warp_value_0 + cgl_warp_value_2;
+}
+"""
+
+
+def test_multiple_expansions_preserve_user_names_and_use_the_first_free_suffix(
+    tmp_path,
+):
+    code = _translate(tmp_path, RESERVED, "opengl")
+    for index, source in [(1, 0), (3, 2)]:
+        assert f"float x_{index} = x_{source};" in code
+        assert f"float cgl_warp_value_{index} = x_{index};" in code
+
+
+@pytest.mark.parametrize("target", ("opengl", "directx", "vulkan", "wgsl"))
+def test_each_warp_expansion_reads_its_own_input(tmp_path, target):
+    source = [float(n) for n in range(64)]
+    _, written = kernel_values(
+        tmp_path,
+        RESERVED,
+        target,
+        [("f", source), ("f", [0.0] * 32)],
+        1,
+        suffix=".cu",
+        source_options={"threadgroup_size": [32, 1, 1]},
+    )
+    assert list(written) == [sum(source)] * 32

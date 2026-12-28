@@ -129,7 +129,6 @@ _CHILD_FIELD_EXCLUSIONS = frozenset({"parent", "annotations", "source_location"}
 def _child_list(node):
     """A new list of ``node``'s children, type nodes included and repeated aliases not removed."""
     children = []
-    append = children.append
     kinds = A.FIELD_KINDS
     node_type = A.ASTNode
     for field, value in node.__dict__.items():
@@ -142,17 +141,17 @@ def _child_list(node):
         if kind == A.FIELD_LEAF or kind == A.FIELD_SET:
             continue
         if kind == A.FIELD_NODE:
-            append(value)
+            children.append(value)
         elif kind == A.FIELD_STAGES:
             children.extend(value.values())
         elif kind == A.FIELD_LIST or kind == A.FIELD_TUPLE:
             for item in value:
                 if isinstance(item, node_type):
-                    append(item)
+                    children.append(item)
         else:
             for item in value.values():
                 if isinstance(item, node_type):
-                    append(item)
+                    children.append(item)
     return children
 
 
@@ -177,27 +176,27 @@ def shared_child_lists():
 def _nodes(program, skip=frozenset(), children_of=None):
     """Every node reachable from ``program``, type nodes included, each once, in a stable order.
 
-    The nodes whose ids are in ``skip`` are left out with everything below them. ``children_of`` keeps the children of
-    each visited node by its id, so that a second walk of the unchanged program does not collect them again.
+    The nodes whose ids are in ``skip`` are left out with everything below them. Only walks with a ``children_of``
+    cache or inside :func:`shared_child_lists` keep child lists for a second pass over an unchanged program.
     """
     if children_of is None:
-        shared = _CHILD_LISTS.get()
-        children_of = {} if shared is None else shared
-    seen = set(skip)
+        children_of = _CHILD_LISTS.get()
+    # A rewrite can detach a visited node. Keep the node alive so its id cannot be reused during this walk.
+    seen = dict.fromkeys(skip)
     stack = [program]
-    pop = stack.pop
     while stack:
-        node = pop()
+        node = stack.pop()
         node_id = id(node)
         if node_id in seen:
             continue
-        seen.add(node_id)
+        seen[node_id] = node
         yield node
-        children = children_of.get(node_id)
+        children = children_of.get(node_id) if children_of is not None else None
         if children is None:
             children = _child_list(node)
             children.reverse()
-            children_of[node_id] = children
+            if children_of is not None:
+                children_of[node_id] = children
         stack.extend(children)
 
 
@@ -262,7 +261,7 @@ def _dead_functions(program, function_entries=False, selected=None):
     passes that specifically model reachability consume this. A program without a stage entry is a library, so
     every function is live. With ``function_entries``, a module-level function with a stage qualifier or attribute
     (``@compute fn k``, the form the CUDA, HIP and OpenCL C importers write) is an entry as well. With ``selected``,
-    the name of the one entry a translation writes, only the entries of that name are roots, when there are any.
+    the name or names a translation writes, only the matching entries are roots, when there are any.
     Inside :func:`shared_dead_functions` the answer is computed once per program.
     """
     cache = _DEAD_FUNCTIONS.get()
@@ -334,7 +333,11 @@ def _find_dead_functions(program, function_entries=False, selected=None):
         )
     if not entry_functions:
         return set()
-    chosen = [function for function in entry_functions if function.name == selected]
+    if isinstance(selected, tuple):
+        names = set(selected)
+        chosen = [function for function in entry_functions if function.name in names]
+    else:
+        chosen = [function for function in entry_functions if function.name == selected]
     # The other entries are dropped from the artifact like any function the chosen entry does not reach.
     unchosen = (
         {id(function) for function in entry_functions} - {id(f) for f in chosen}
@@ -362,7 +365,8 @@ def _find_dead_functions(program, function_entries=False, selected=None):
 
     for function in entry_functions:
         activate(function)
-    pending.extend(sorted(_referenced_names(program, skip)))
+    # activate already read the entries. Only names outside functions remain.
+    pending.extend(sorted(_referenced_names(program, skip | entry_ids)))
     while pending:
         name = pending.pop()
         if name in seen:
@@ -397,10 +401,20 @@ def entry_dropped_function_ids(program, entry_point=None) -> set:
     if entry_point is None:
         return set()
     if isinstance(entry_point, (list, tuple)):
-        dropped = [entry_dropped_function_ids(program, name) for name in entry_point]
-        return set.intersection(*dropped) if dropped else set()
-    selected = entry_point.strip() if isinstance(entry_point, str) else entry_point
-    dropped = _dead_functions(program, function_entries=True, selected=selected)
+        if not entry_point:
+            return set()
+        if not all(isinstance(name, str) for name in entry_point):
+            dropped = [
+                entry_dropped_function_ids(program, name) for name in entry_point
+            ]
+            return set.intersection(*dropped)
+        # The intersection of the dropped functions is the complement of the
+        # union of live functions. Walk the graph from all selected roots once.
+        selected = tuple(name.strip() for name in entry_point)
+        requested = set(selected)
+    else:
+        selected = entry_point.strip() if isinstance(entry_point, str) else entry_point
+        requested = {selected}
     entry_names = {
         stage.entry_point.name
         for stage in (getattr(program, "stages", None) or {}).values()
@@ -410,14 +424,17 @@ def entry_dropped_function_ids(program, entry_point=None) -> set:
         for function in getattr(program, "functions", None) or []
         if isinstance(function, A.FunctionNode) and _is_function_form_entry(function)
     }
-    if selected not in entry_names:
-        return dropped
+    if not requested <= entry_names:
+        # A selection matching no entry keeps all entries and their arguments.
+        # Its dropped set is already the intersection.
+        return _dead_functions(program, function_entries=True, selected=())
+    dropped = _dead_functions(program, function_entries=True, selected=selected)
     for variable in (getattr(program, "global_variables", None) or []) + (
         getattr(program, "cbuffers", None) or []
     ):
         get = getattr(variable, "get_annotation", None)
         owner = get(ENTRY_ARGUMENT_ANNOTATION) if callable(get) else None
-        if isinstance(owner, str) and owner in entry_names and owner != selected:
+        if isinstance(owner, str) and owner in entry_names and owner not in requested:
             dropped.add(id(variable))
     return dropped
 
@@ -608,6 +625,16 @@ def _refused_type_uses(program, target, entry_point):
     children_of = _CHILD_LISTS.get()
     children_of = {} if children_of is None else children_of
     declared, bounds, values, declared_values = _type_use_context(program, children_of)
+    if target == "opencl":
+        declared = declared | {
+            "event_t",
+            "reserve_id_t",
+            "clk_event_t",
+            "queue_t",
+            "ndrange_t",
+            "opencl_read_pipe",
+            "opencl_write_pipe",
+        }
     uses = []
     elements = []
     lined = str(target or "").lower() not in _SINGLE_LINE_MATRIX_TARGETS
@@ -615,6 +642,9 @@ def _refused_type_uses(program, target, entry_point):
     if str(target or "").lower() in INSTANTIATING_TARGETS:
         skip |= _uninstantiated_templates(program, skip)
     generic_functions = _generic_function_names(program)
+    if target == "slang":
+        # Tuple<T, ...> constructors also have explicit type arguments.
+        generic_functions.add("Tuple")
     value_names = declared_values if generic_functions else frozenset()
     for node in _nodes(program, skip, children_of):
         element = _vector_element_name(node)

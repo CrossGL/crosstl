@@ -187,7 +187,9 @@ def test_glam_methods_take_crossgl_spellings_or_say_why_not():
     assert features["Vec2::perp"].crossgl == "vec2(-{0}.y, {0}.x)"
     assert features["IVec3::wrapping_add"].crossgl == "({0} + {1})"
     checked = features["IVec3::checked_add"]
-    assert checked.crossgl == "" and "optional" in checked.note
+    assert checked.signature.result == Type.other("Option<IVec3>")
+    assert checked.counterpart.result == Type("int", (4,))
+    assert "int64_t" in checked.crossgl
     # slerp is written with glam's own operations, its approximate arc cosine among them.
     slerp = features["Quat::slerp"]
     assert "0.99999988" in slerp.crossgl and "-0.0012624911" in slerp.crossgl

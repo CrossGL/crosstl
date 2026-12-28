@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [native, translated, input] = JSON.parse(readFileSync(0, 'utf8'));
+const [native, translated, input, sizes] = JSON.parse(readFileSync(0, 'utf8'));
 const election = input === null;
 const lanes = 64;
 const guard = 0xa5a5a5a5;
@@ -24,10 +24,10 @@ if (!adapter || (election && !adapter.features.has('subgroups'))) {
 }
 const device = await adapter.requestDevice({ requiredFeatures: election ? ['subgroups'] : [] });
 
-async function execute(code) {
+async function execute(code, constants = {}) {
   device.pushErrorScope('validation');
   const module = device.createShaderModule({ code });
-  const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module } });
+  const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, constants } });
   const output = device.createBuffer({
     size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
   });
@@ -74,9 +74,9 @@ if (invalid !== -1 || (election && !expected.includes(1))) {
   console.error('invalid native readback' + (invalid === -1 ? '' : ' at lane ' + invalid));
   process.exit(2);
 }
-const actual = await execute(translated).catch((error) => {
+const actual = await execute(translated, sizes).catch((error) => {
   if (error.reason !== 'validation' && !(error instanceof GPUValidationError)) throw error;
-  console.error('invalid WebGPU translation: ' + error.message);
+  console.error('invalid WebGPU translation: ' + error.message.trim().split('\n', 1)[0]);
   process.exit(3);
 });
 device.destroy();

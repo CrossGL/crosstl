@@ -432,6 +432,9 @@ class CrossGL(Dialect):
     _VOTE_MASKS = {"simd_vote": Type("uint64"), "quad_vote": Type("uint")}
 
     def reading(self, opaque: str) -> tuple[Type, str] | None:
+        if opaque == "FpCategory":
+            # The expression for Rust's float classification already computes the enum's discriminant.
+            return Type("uint"), "{}"
         if opaque in self._VOTE_MASKS:
             return self._VOTE_MASKS[opaque], "{}"
         element = coop_element(opaque)

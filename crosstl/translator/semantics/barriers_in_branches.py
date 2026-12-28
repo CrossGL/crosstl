@@ -73,8 +73,10 @@ def share_barriers_in_branches(program, target, everywhere=False) -> int:
     if target == "wgsl":
         _drop_idle_barriers(program)
     kernels = [entry for entry in stage_entries(program) if entry[0] == "compute"]
+    if not kernels:
+        return 0
     facts = _Program(program, target)
-    if not kernels or not facts.synchronizing:
+    if facts.initial_sync.isdisjoint(facts.branching):
         return 0
     changed = 0
     for function, uniform in workgroup_parameters(facts, kernels).values():
@@ -168,11 +170,20 @@ class _Branches:
         condition, branch, otherwise = parts
         names, outside = set(self.names), self.values
         body = clone(branch)
-        # Which values the branch has in common, if every invocation takes it and the branches with barriers in it.
-        statements[position] = self.entered(clone(body))
-        self.values = _Uniformity(self.facts, self.function, self.uniform)
-        self.computed = _computed(self.facts, body)
+        # Analyze the cloned body as though every invocation takes the
+        # branches with barriers. Restore its nested statement lists before
+        # guarding it, including when uniformity analysis fails.
+        edits = []
         try:
+            statements[position] = self.entered(body, edits)
+            self.values = _Uniformity(self.facts, self.function, self.uniform)
+        finally:
+            statements[position] = statement
+            while edits:
+                changed, original = edits.pop()
+                changed[:] = original
+        try:
+            self.computed = _computed(self.facts, body)
             taken = self.unique("taken")
             made = self.guarded(_statements(body), taken, otherwise)
             flag = A.VariableNode(
@@ -183,16 +194,17 @@ class _Branches:
             self.names = names
             return None
         finally:
-            statements[position], self.values = statement, outside
+            self.values = outside
 
-    def entered(self, statement):
-        """``statement`` with the branch that holds a barrier in the place of each ``if`` around one."""
+    def entered(self, statement, edits):
+        """Temporarily enter the arm with a barrier, saving each changed list in ``edits``."""
         parts = self.parts(statement)
         if parts is not None:
-            return self.entered(A.BlockNode(_statements(parts[1])))
+            return self.entered(A.BlockNode(_statements(parts[1])), edits)
         for statements in _branches(statement):
             if statements and self.facts.synchronizes(statements):
-                statements[:] = [self.entered(inner) for inner in statements]
+                edits.append((statements, statements[:]))
+                statements[:] = [self.entered(inner, edits) for inner in statements]
         return statement
 
     def guarded(self, body, taken, otherwise=None):

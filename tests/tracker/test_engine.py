@@ -258,6 +258,18 @@ def test_new_issues_are_linked_under_their_parent_within_the_run():
     )
 
 
+def test_historical_findings_can_link_only_children_created_in_this_run():
+    parent = finding("a/parent", structural=True)
+    child = finding("a/child", parent=parent.key)
+    new = finding("a/new", parent=parent.key)
+    repository = Repository([issue_for(parent, 1), issue_for(child, 2)])
+    historical = scan(parent, child, new, create_only=True)
+    assert engine.reconcile([historical], repository, new=0, log=quiet) == []
+    engine.reconcile([historical], repository, apply=True, log=quiet)
+    assert repository.linked == [(1, 30)]
+    assert engine.reconcile([historical], repository, apply=True, log=quiet) == []
+
+
 def test_a_full_parent_gives_way_to_the_next_one():
     parents = [
         Issue(1, "full", "open", "", "", children=engine.CHILDREN - 1),
