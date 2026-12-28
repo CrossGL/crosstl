@@ -163,6 +163,8 @@ def lower(
             filled += validators.host_workgroup_defines(source)
         elif language == "wgsl":
             filled += validators.host_workgroup_overrides(source)
+        if language == "slang":
+            filled += validators.slang_conformance(source)
         if keep_bindings:
             filled += KEEP_BINDINGS.get(language, ())
         if auto_locations:
