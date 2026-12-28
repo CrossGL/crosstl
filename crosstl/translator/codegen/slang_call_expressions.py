@@ -138,6 +138,8 @@ class SlangCallExpressionMixin:
             return self.generate_slang_ray_tracing_call_expression(operation, args)
         bit_cast_type = as_type_target(getattr(func_expr, "name", func_expr))
         call_arguments = getattr(node, "arguments", getattr(node, "args", [])) or []
+        if self.slang_dynamic_objects.handles(clock_name, self.user_function_names):
+            return self.slang_dynamic_objects.call(self, clock_name, call_arguments)
         device_memory = slang_device_memory_call(self, clock_name, call_arguments)
         if device_memory is not None:
             return device_memory

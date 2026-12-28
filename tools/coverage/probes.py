@@ -693,6 +693,18 @@ def build(
             "CrossGL has no spelling for this operation"
             + (f": {feature.note}" if feature.note else "")
         )
+    if feature.language == "slang" and feature.name == "createDynamicObject":
+        from . import slang_dynamic
+
+        if (
+            language not in ("crossgl", "slang")
+            or name != slang_dynamic.CALL
+            or feature.signature != slang_dynamic.SIGNATURE
+        ):
+            raise ProbeError("expected the Slang dynamic interface and typed payload")
+        source = slang_dynamic.kernel(dialect, baseline)
+        reads = ("int", f"-> {Type('int')!r}")
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     if feature.language == "rust" and feature.group == "byte_addressable_buffer":
         from . import rust_byte_buffers
 

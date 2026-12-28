@@ -36,6 +36,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import TypeScope, _struct_name
 from .rewrite import child_slots, clone, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker, program_stages
+from .slang_dynamic_objects import METHOD
 
 __all__ = ["StructMethodUnsupportedError", "lower_struct_methods"]
 
@@ -333,6 +334,10 @@ class _Lowering:
                 qualifiers=["inout"] if method.writes else [],
             )
             function.parameters = [receiver, *(function.parameters or [])]
+            if self.target == "slang":
+                function.add_annotation(
+                    METHOD, (owner.struct.name, method.definition.name)
+                )
         return function
 
     def _rewrite_in_method(self, body, node, parent, slot):

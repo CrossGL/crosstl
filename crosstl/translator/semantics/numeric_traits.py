@@ -10,6 +10,7 @@ from __future__ import annotations
 from .. import ast as A
 from .hub_types import iter_functions
 from .rewrite import child_slot_list, get_child, set_child
+from .slang_dynamic_objects import remember_slang_traits
 
 __all__ = ["TARGETS", "lower_numeric_traits"]
 
@@ -39,7 +40,9 @@ def lower_numeric_traits(program, target) -> None:
         for root in body if isinstance(body, list) else [body]:
             if root is not None:
                 _rewrite(root, parameters, methods)
-    # A trait is parsed as a structure of functions. It has no values, and nothing names it now.
+    if target == "slang":
+        remember_slang_traits(program)
+    # A trait is parsed as a structure of functions. It has no data members.
     program.structs = [
         item for item in program.structs or [] if not getattr(item, "is_trait", False)
     ]

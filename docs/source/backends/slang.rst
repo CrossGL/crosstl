@@ -36,6 +36,51 @@ The backend focuses on Slang shader authoring:
 * storage buffers of 8- and 16-bit values that the HLSL rules place elsewhere, such as
   ``packed_half3``, held as ``uint`` words at the source's byte offsets (see :doc:`glsl`)
 
+Dynamic interface values
+------------------------
+
+A shader that creates a dynamic object needs a link between its interface,
+its concrete type and the numeric ID used by the host. This CrossGL example
+passes the input word to a read-only method on a typed payload.
+
+.. code-block:: text
+
+   shader DynamicObject {
+       trait IValue {
+           fn get(self) -> int;
+       }
+       struct DataValue {
+           int payload;
+           int get() { return payload ^ 13; }
+       }
+       compute {
+           layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+           buffer int* iin;
+           buffer int* outp;
+           void main() {
+               uint i = gl_GlobalInvocationID.x;
+               DataValue data;
+               data.payload = iin[i];
+               IValue object = createDynamicObject<IValue, DataValue>(0u, data);
+               outp[i] = object.get();
+           }
+       }
+   }
+
+Compile the generated Slang with the same ID as the call.
+
+.. code-block:: console
+
+   $ slangc dynamic.slang -entry main -target spirv -profile spirv_1_5 -conformance DataValue:IValue=0 -o dynamic.spv
+
+The payload type can be omitted from the call when only one implementation
+matches. Slang output supports nonmutating methods with scalar arguments and
+a scalar result. Import of the Slang form packs the concrete value into the
+same tagged structure as an ordinary interface assignment. Both directions
+require one linked implementation at literal ID zero. A runtime-selected ID,
+an untyped byte payload or a different linker mapping needs information
+outside the shader and is refused.
+
 Fixed samplers
 --------------
 
