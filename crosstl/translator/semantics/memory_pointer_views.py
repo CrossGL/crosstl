@@ -209,9 +209,12 @@ class ViewWriter:
             return self.lowering.globals[place.root]
         binding = self.instance.bindings.get(place.root)
         if binding is not None and binding.kind == "shared" and place.viewed:
-            # Several pointer arguments into one local share a single inout parameter. Its
+            # Several pointer arguments into one local array share a single inout parameter. Its
             # declaration and every access must use the same storage as the caller.
             declared = self.instance.types[place.root]
+            if not self.lowering.types.is_array(declared):
+                # Keep addresses into vectors for targets that can take them directly.
+                raise _PointerFormError(place.root)
             if word_kind(declared) is not None:
                 return declared
             return self._words(place.root, declared)
