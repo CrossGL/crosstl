@@ -81,6 +81,7 @@ from .comma_expressions import (
     is_comma_expression,
 )
 from .constant_ordering import partition_constants_by_struct_dependency
+from .cooperative_matrix_inputs import widen_fragment_inputs
 from .enum_utils import (
     collect_enum_struct_variant_fields,
     collect_enum_type_names,
@@ -2836,17 +2837,28 @@ class GLSLCodeGen(
             name = name[len("hlsl_") :]
         return name == "wavesize"
 
-    def _generate_program_attempt(self, ast, target_stage, early_exits):
+    def _lower_shared_views(self, ast):
         ast = lower_resource_aggregates(
             ast,
+            workgroup_float_views=True,
             storage_pointer_parameters=True,
             workgroup_access_assertions=self.workgroup_access_assertions,
         )
+        self.software_matrix_exchange = None
+        if (
+            self.cooperative_matrix_software_lowering
+            and self.software_subgroup_width == 32
+        ):
+            ast, self.software_matrix_exchange = widen_fragment_inputs(ast)
         ast = lower_reference_aliases(ast)
         ast = lower_private_vector_views(ast, "opengl")
         # Shared arrays cannot alias another element type, so views of
         # another width share one array of 32-bit words.
         ast = lower_glsl_groupshared_word_views(ast)
+        return ast
+
+    def _generate_program_attempt(self, ast, target_stage, early_exits):
+        ast = self._lower_shared_views(ast)
         separate_ast = ast
         ast, self.combined_sampler_records = lower_combined_sampler_pairs(
             ast, self.LOWERING_REFUSAL_TYPE.label

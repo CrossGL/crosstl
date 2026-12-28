@@ -12,6 +12,7 @@ from ..structure_conversions import (
 from .cooperative_matrix_diagonal import (
     generate_glsl_cooperative_matrix_diagonal_helper,
 )
+from .cooperative_matrix_scratch import compact_kind, exchange_stores, term_factors
 from .glsl_precise_odd import glsl_precise_odd_helper
 
 
@@ -382,7 +383,15 @@ class OpenGLNumericHelperMixin:
         ]
         count = self.glsl_software_subgroup_workgroup_invocation_count
         rounded = self.cooperative_matrix_mma_profile is not None
-        lines = [f"shared vec2 {name}[{count}];" for name in scratch]
+        kind = compact_kind(self, glsl=True)
+        if kind:
+            scratch[0] = self.glsl_software_subgroup_scratch_name("float")
+            lines = [
+                f"shared float {scratch[0]}[{2 * count}];",
+                f"shared uint {scratch[1]}[{count}];",
+            ]
+        else:
+            lines = [f"shared vec2 {name}[{count}];" for name in scratch]
         lines.extend(
             [
                 f"{result_contract['type_name']} {helper_name}(",
@@ -391,8 +400,7 @@ class OpenGLNumericHelperMixin:
                 "    uint invocation = gl_LocalInvocationIndex;",
                 "    uint lane = invocation % 32u;",
                 "    uint subgroupBase = invocation - lane;",
-                f"    {scratch[0]}[invocation] = vec2(left.elements[0], left.elements[1]);",
-                f"    {scratch[1]}[invocation] = vec2(right.elements[0], right.elements[1]);",
+                *exchange_stores(scratch, kind, glsl=True),
                 "    barrier();",
                 f"    {result_contract['type_name']} result = accumulator;",
             ]
@@ -431,8 +439,7 @@ class OpenGLNumericHelperMixin:
                         f"    uint {prefix}B = {inner}u * 8u + column{element};",
                     ]
                 )
-                left = f"{scratch[0]}[subgroupBase + ownerLanes[{prefix}A]][ownerElements[{prefix}A]]"
-                right = f"{scratch[1]}[subgroupBase + ownerLanes[{prefix}B]][ownerElements[{prefix}B]]"
+                left, right = term_factors(prefix, scratch, kind, glsl=True)
                 if rounded:
                     lines.extend(
                         self.glsl_cooperative_matrix_rounded_term(

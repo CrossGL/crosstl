@@ -1,0 +1,1 @@
+OpenGL and DirectX preserve aligned float32 reads and writes through aggregate pointers to half and bfloat16 workgroup tiles. Both views share the original storage, including when the narrower lanes carry NaN payloads.
