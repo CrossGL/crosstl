@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import json
 import re
+import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -664,6 +665,53 @@ def test_upstream_op_results_cannot_skip_or_replace_tests(native, fault):
     else:
         with pytest.raises(ValueError):
             ops.validate_upstream(record, native=native)
+
+
+@pytest.mark.parametrize("error", [AssertionError, RuntimeError])
+def test_an_early_fft_failure_reaches_the_worker_tail(tmp_path, capsys, error):
+    name = "test_fft.TestFFT.test_fft_shared_mem"
+    later = "test_fft.TestFFT.test_fft_into_ifft"
+
+    def mismatch():
+        raise error("unexpected bin " + "7" * 2000 + "\narray contents")
+
+    result = unittest.FunctionTestCase(mismatch).run()
+    failed = ops._test_record(name, result, None, 27, 12345)
+    passed = ops._test_record(
+        later, unittest.FunctionTestCase(lambda: None).run(), None, 9, 67890
+    )
+    assert "diagnostic" not in passed
+    assert len(failed["diagnostic"]) <= 400
+    with pytest.raises(ValueError) as caught:
+        ops.validate_upstream(
+            {"tests": [failed, passed]}, native=True, inventory=(name, later)
+        )
+    # The worker keeps running the rest of the group before validation.
+    (tmp_path / "native.stderr").write_text(
+        "traceback from the first test\n"
+        + "OK\n" * 40
+        + f"ValueError: {caught.value}\n"
+    )
+    ops.report_failed_workers(tmp_path, {"native": {"returncode": 1}})
+    tail = capsys.readouterr().err.splitlines()
+    assert len(tail) == 26
+    message = tail[-1]
+    assert name in message and "test seed 12345" in message
+    assert "dispatchCount=27" in message
+    assert ("failures=1" if error is AssertionError else "errors=1") in message
+    assert f"{error.__name__}: unexpected bin" in message
+    assert len(message) < 700
+
+
+def test_a_missing_dispatch_names_the_expected_count_without_a_traceback():
+    name = "test_fft.TestFFT.test_fft_shared_mem"
+    result = unittest.FunctionTestCase(lambda: None).run()
+    item = ops._test_record(name, result, None, 0, 42)
+    with pytest.raises(ValueError) as caught:
+        ops.validate_upstream({"tests": [item]}, native=True, inventory=(name,))
+    assert "failures=0, errors=0" in str(caught.value)
+    assert "dispatchCount=0" in str(caught.value)
+    assert "positive dispatches" in str(caught.value)
 
 
 def test_failed_workers_print_their_stderr_tail(tmp_path, capsys):

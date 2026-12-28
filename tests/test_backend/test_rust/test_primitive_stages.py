@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 import crosstl
+from crosstl.backend.import_refusals import RustImportRefused
 from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
 from tests.test_translator.test_codegen.test_rust_codegen import (
     assert_generated_rust_smoke_compiles,
@@ -348,3 +349,66 @@ def test_other_per_vertex_members_are_refused():
                 }
             }
             """)
+
+
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        (CONTROL, "gl_TessLevelOuter[2] = 3.0;"),
+        (EVALUATION, "coord.x *= gl_TessLevelOuter[1];"),
+    ],
+)
+def test_rust_patch_level_declarations_round_trip(tmp_path, source, expected):
+    emitted = _translate(tmp_path, source, "rust")
+    assert "OpDecorate" in emitted
+    reimported = _flat(_translate(tmp_path, emitted, "cgl"))
+    assert expected in reimported
+    assert "asm!" not in reimported
+
+
+@pytest.mark.parametrize(
+    "source,before,after",
+    [
+        (CONTROL, "level = in(reg) gl_TessLevelInner", "level = in(reg) out_value"),
+        (CONTROL, "OpDecorate {level} Patch", "OpDecorate {level} Flat"),
+        (CONTROL, "OpDecorate {level} Patch", 'OpDecorate {level} Patch", "OpKill'),
+        (EVALUATION, "0.0f32; 4", "0.0f32; 2"),
+        (EVALUATION, "typeof{ptr} Input", "typeof{ptr} Output"),
+        (EVALUATION, "BuiltIn TessLevelOuter", "BuiltIn TessLevelInner"),
+        (EVALUATION, "OpDecorate %var Patch", "OpDecorate %value Patch"),
+        (EVALUATION, "OpLoad _ %var", "OpLoad _ {ptr}"),
+        (EVALUATION, "OpStore {ptr} %value", "OpStore {ptr} %var"),
+        (EVALUATION, "in(reg) &mut levels", "in(reg) &mut value"),
+        (EVALUATION, "levels };", "levels[0] = 1.0; levels };"),
+        (EVALUATION, "use core::arch::asm;", "use other::asm;"),
+    ],
+)
+def test_patch_levels_require_the_complete_interface_declaration(
+    tmp_path, source, before, after
+):
+    emitted = _translate(tmp_path, source, "rust")
+    assert before in emitted
+    with pytest.raises(RustImportRefused, match="inline assembly"):
+        _translate(tmp_path, emitted.replace(before, after), "cgl")
+
+
+def test_level_input_precedes_uniform_locals_and_reaches_helpers(tmp_path):
+    code = _rust("""
+        shader Probe {
+            uniform float scale;
+            tessellation_evaluation {
+                layout(triangles, equal_spacing, ccw) in;
+                float get_level() {
+                    return gl_TessLevelInner[0] * scale;
+                }
+                void main() {
+                    gl_Position = vec4(get_level());
+                }
+            }
+        }
+        """)
+    assert code.index("let gl_TessLevelInner = unsafe") < code.index("let scale:")
+    imported = _translate(tmp_path, code, "cgl")
+    assert "get_level(scale, gl_TessLevelInner)" in imported
+    assert "gl_TessLevelInner[0] * scale" in imported
+    assert_generated_rust_smoke_compiles(code, tmp_path)

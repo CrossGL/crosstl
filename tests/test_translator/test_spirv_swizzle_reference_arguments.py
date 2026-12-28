@@ -25,6 +25,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.SPIRV_codegen import UnsupportedSPIRVFeatureError
+from crosstl.translator.semantics.value_checks import InvalidArgumentError
 from tests.spirv_friendly_names import translate_spirv
 
 FORMS = """
@@ -289,16 +290,34 @@ def test_buffer_swizzle_argument_touches_only_its_components(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("call", "feature"),
+    ("pragma", "call", "feature"),
     [
-        ("bump(v.xx, 1);", "duplicate-swizzle-reference-argument"),
-        ("bump(v.xyz, 1);", "incompatible-reference-argument"),
+        ("", "bump(v.xx, 1);", "duplicate-swizzle-reference-argument"),
+        (
+            "#pragma cgl_rules(wrap)\n",
+            "bump(v.xyz, 1);",
+            "incompatible-reference-argument",
+        ),
     ],
 )
-def test_swizzle_arguments_that_are_not_lvalues_are_refused(tmp_path, call, feature):
+def test_swizzle_arguments_that_are_not_lvalues_are_refused(
+    tmp_path, pragma, call, feature
+):
     with pytest.raises(UnsupportedSPIRVFeatureError) as raised:
-        _translate(tmp_path, _shader(call), "refused.cgl")
+        _translate(tmp_path, pragma + _shader(call), "refused.cgl")
     assert raised.value.feature == feature
+
+
+def test_crossgl_rejects_wrong_width_swizzle_before_reference_lowering(tmp_path):
+    source = _shader("bump(v.xyz, 1);")
+    with pytest.raises(InvalidArgumentError) as checked:
+        crosstl.check(source)
+    with pytest.raises(InvalidArgumentError) as translated:
+        _translate(tmp_path, source, "refused.cgl")
+    for diagnostic in (checked.value, translated.value):
+        assert diagnostic.function_name == "bump"
+        assert diagnostic.argument_position == 1
+        assert diagnostic.source_type == "ivec3"
 
 
 def test_reference_argument_subscripts_are_evaluated_once(tmp_path):

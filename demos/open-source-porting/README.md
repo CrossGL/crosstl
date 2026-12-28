@@ -477,6 +477,24 @@ repeats the quick triage rollups under fields such as `success`,
 for automation or a fast status check; use `<case>-portability-report.json` for
 the full source, artifact, diagnostic, and validation detail.
 
+The full check parses each freshly generated CrossGL shader before
+comparing the project outputs with the references. With `--reports-dir DIR`
+and no target filter, it writes `<case>-native.json` for the complete
+project. CI keeps these reports in `ubuntu-latest/artifacts` and continues
+checking other projects after a failure. The step fails if any case fails.
+
+With `--run-toolchains --require-toolchain-runs --reports-dir DIR`, each
+case also writes `<case>-native.json` before returning a failed smoke check.
+This lists the output path and native result for each translated artifact.
+OpenGL and DirectX checks must cover every stage and entry point. Repeating
+a successful vertex check cannot satisfy a missing fragment check.
+The Vulkan check requires both `spirv-as` and `spirv-val`. On macOS the
+smoke check records Metal tool availability. The separate reference compile
+step writes each shader's actual compiler result to `metal-references.tsv`.
+CI fails if it cannot list the inputs or receives an empty list. It checks
+the remaining cases after a compiler error and still fails the step. Linux
+also runs the Vulkan checks after an OpenGL failure.
+
 CI keeps the same report files under `build/reports/demo-reports` and
 uploads them from the `Open-Source Porting Demo` workflow as the artifact named
 `open-source-porting-demo-reports-${{ matrix.os }}`. The reproducibility check

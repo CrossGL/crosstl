@@ -615,3 +615,49 @@ def test_download_does_not_retry_client_errors(monkeypatch):
         inventory.download("https://example.test/x")
     assert raised.value.code == 404
     assert len(calls) == 1 and sleeps == []
+
+
+def test_pinned_file_retry_preserves_commit_path_and_raw_bytes(monkeypatch):
+    requests = []
+
+    def busy(request, timeout):
+        requests.append(request)
+        if len(requests) < 3:
+            raise _http_error(503)
+        return _Reply(b"chapter bytes")
+
+    monkeypatch.setattr(inventory.urllib.request, "urlopen", busy)
+    monkeypatch.setattr(inventory.time, "sleep", lambda _: None)
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    commit = "a" * 40
+    assert (
+        inventory.download_file("org/repo", commit, "dir/a b#.adoc") == b"chapter bytes"
+    )
+    raw = f"https://raw.githubusercontent.com/org/repo/{commit}/dir/a%20b%23.adoc"
+    for request in requests[:2]:
+        assert request.full_url == raw
+        assert not request.has_header("Authorization")
+    fallback = requests[2]
+    assert fallback.full_url == (
+        f"https://api.github.com/repos/org/repo/contents/dir/a%20b%23.adoc?ref={commit}"
+    )
+    assert fallback.get_header("Accept") == "application/vnd.github.raw+json"
+    assert fallback.get_header("Authorization") == "Bearer test-token"
+
+
+@pytest.mark.parametrize("response", [403, 404, 503])
+def test_contents_failure_resumes_raw_requests(monkeypatch, response):
+    calls, sleeps = _scripted_urlopen(
+        monkeypatch, [_http_error(503), _http_error(503), _http_error(response), b"raw"]
+    )
+    assert inventory.download_file("org/repo", "b" * 40, "in.txt") == b"raw"
+    assert len(calls) == 4 and calls[0] == calls[1] == calls[3]
+    assert calls[2].startswith("https://api.github.com/")
+    assert sleeps == [2, 4, 8]
+
+
+def test_missing_pinned_file_does_not_use_the_alternate_endpoint(monkeypatch):
+    calls, sleeps = _scripted_urlopen(monkeypatch, [_http_error(404)])
+    with pytest.raises(urllib.error.HTTPError):
+        inventory.download_file("org/repo", "b" * 40, "in.txt")
+    assert len(calls) == 1 and not sleeps

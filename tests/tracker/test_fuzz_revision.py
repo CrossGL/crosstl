@@ -28,6 +28,7 @@ def scans(folder, *, partial=False):
         coverage=None,
         corpus=None,
         conformance=False,
+        demo=None,
         fuzz=folder,
         runs=False,
         allow_partial=partial,

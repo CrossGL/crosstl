@@ -84,11 +84,9 @@ def _process_without_expected_type(codegen, expression):
 def _residency_struct(codegen, texel_type):
     """The ``{int code; texel}`` struct a sparse read of ``texel_type`` returns."""
     name = f"_crosstl_sparse_residency_{texel_type.type.base_type}"
-    if name in codegen.struct_types:
-        return codegen.struct_types[name]
-    code_type = codegen.register_primitive_type("int")
+    members = [(codegen.register_primitive_type("int"), "code"), (texel_type, "texel")]
     return codegen.register_struct_type(
-        name, [(code_type, "code"), (texel_type, "texel")]
+        codegen.unique_struct_type_name(name, members), members
     )
 
 
@@ -131,7 +129,7 @@ def spirv_texture_residency_call(codegen, arguments, call_node=None):
         composite, codegen.register_primitive_type("int"), 0
     )
     codegen.require_capability("SparseResidency")
-    _store_through_assignment(codegen, texel, result, texel_type)
+    _store_through_assignment(codegen, texel, result)
     return code
 
 

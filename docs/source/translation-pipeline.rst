@@ -54,3 +54,28 @@ Validation and formatting
 The parser finalizes shader nodes through validation hooks such as constant
 buffer validation. After generation, ``format_shader_code`` can format target
 source when a formatter is available for that backend.
+
+Generating multiple GLSL kernels
+--------------------------------
+
+Use ``translate_artifacts`` for a source file that declares multiple compute
+kernels. It imports the file once and returns one GLSL artifact per kernel in
+source order. Use ``translate_entries`` to choose a subset and its order.
+
+.. code-block:: python
+
+   import crosstl
+
+   if __name__ == "__main__":
+       for artifact in crosstl.translate_artifacts("kernels.cu", "glsl", max_workers=4):
+           print(artifact.entry_point, len(artifact.code))
+
+The default is one worker. A larger ``max_workers`` lets the built-in GLSL
+generator render separate entries in parallel after shared lowering. The
+translator keeps formatting and word-layout retries in the caller. Whole-file
+translations and custom generators stay in the caller as well.
+
+The pool uses Python's multiprocessing start method. Use an importable main
+module and guard its entry point as shown. Account for the memory used by
+worker processes when choosing a limit. For short jobs, process startup can
+take longer than generation.

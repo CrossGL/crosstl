@@ -179,3 +179,45 @@ def test_one_entry_per_stage_targets_are_those_the_project_pipeline_splits():
         glsl_entry_split.holds_one_entry_per_stage
         is translation_artifacts.holds_one_entry_per_stage
     )
+
+
+@pytest.mark.parametrize(
+    "suffix,signature",
+    [
+        ("cu", 'extern "C" __global__ void {}(int* values)'),
+        ("hip", 'extern "C" __global__ void {}(int* values)'),
+        ("cl", "__kernel void {}(__global int* values)"),
+    ],
+)
+def test_expanded_kernel_entries_share_the_first_glsl_import(
+    tmp_path, imports, suffix, signature
+):
+    source = (
+        "#define OP(name, factor) "
+        + signature.format("name")
+        + " { values[0] *= factor; }\nOP(twice, 2)\nOP(triple, 3)\n"
+    )
+    path = _source(tmp_path, source, "expanded." + suffix)
+    artifacts = crosstl.translate_artifacts(path, "glsl", format_output=False)
+    assert imports == [None]
+    assert [(a.stage, a.entry_point) for a in artifacts] == [
+        ("compute", "twice"),
+        ("compute", "triple"),
+    ]
+    for artifact in artifacts:
+        assert artifact.code == crosstl.translate(
+            path, "glsl", entry_point=artifact.entry_point, format_output=False
+        )
+
+
+def test_single_expanded_kernel_keeps_its_whole_file_artifact(tmp_path, imports):
+    path = _source(
+        tmp_path, "__global__ void twice(int* values) { values[0] *= 2; }", "once.cu"
+    )
+    artifacts = crosstl.translate_artifacts(path, "glsl", format_output=False)
+    assert imports == [None]
+    assert artifacts == (
+        crosstl.TranslationArtifact(
+            crosstl.translate(path, "glsl", format_output=False)
+        ),
+    )

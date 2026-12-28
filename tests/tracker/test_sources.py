@@ -304,7 +304,7 @@ def test_a_construct_that_computes_something_else_is_one_issue_for_all_targets(
     assert finding.milestone == "Same results"
     assert "--source-backend mojo --backend opengl" in finding.body
     # One target without a result leaves the issue open.
-    assert items_of(finding.body) >= {f"mojo/wgsl/{bump}"}
+    assert items_of(finding.body) >= {f"runtime/vulkan-lavapipe/mojo/wgsl/{bump}"}
     assert f"mojo/wgsl/{divide}" in scan.unmeasured
     assert "construct/mojo/" in scan.owned
     # A matrix that was only compiled closes no issue about what a translation computes.
@@ -658,6 +658,68 @@ def test_repeated_job_failures_do_not_imply_the_same_step_failed(workflow):
     assert "in the step `Validate`" not in incomplete.body
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_green_jobs_must_run_every_reported_step(workflow, mixed, legacy):
+    name = "Native parity (windows, gemv)"
+    current = [job(name, step="Prove GEMV")]
+    previous = [job(name, step="Install")] if mixed else current
+    scan = repeat(workflow, current, previous)
+    (finding,) = scan.findings
+    body = finding.body
+    if legacy:
+        # Reports from before the step marker still record their failed steps in the description.
+        body = "".join(
+            line
+            for line in body.splitlines(keepends=True)
+            if not line.startswith("<!-- crosstl-tracker items=")
+        ).replace("\n", "\r\n")
+    issue = issue_from(shard_report(1, finding, body=body))
+    passed = job(name, "success", "Prove GEMV")
+    if mixed:
+        passed["steps"].append({"name": "Install", "conclusion": "success"})
+    skipped = job(name, "success", "Install")
+    skipped["steps"].append({"name": "Prove GEMV", "conclusion": "skipped"})
+    duplicate = {**passed, "steps": passed["steps"] + skipped["steps"]}
+    incomplete = [[job(name, "success")], [skipped], [passed, skipped], [duplicate]]
+    if mixed:
+        incomplete.append([job(name, "success", "Prove GEMV")])
+    for jobs in incomplete:
+        green = scan_runs(workflow, [run(4, "success")], {4: jobs})
+        assert engine.plan([green], [issue]) == ([], 0)
+    success = scan_runs(workflow, [run(4, "success")], {4: [passed]})
+    (close,) = engine.plan([success], [issue])[0]
+    assert (close.kind, close.number) == ("close", 1)
+
+
+def test_a_different_failed_step_cannot_erase_a_missing_check(workflow):
+    def failed(step):
+        return repeat(workflow, [job("Parity", step=step)])
+
+    initial = failed("Validate")
+    (create,) = engine.plan([initial], [])[0]
+    issues = engine.applied([], [(create, 1, 1)])
+    assert engine.plan([initial], issues) == ([], 0)
+    later = failed("Install")
+    (edit,) = engine.plan([later], issues)[0]
+    assert edit.kind == "edit"
+    assert len(items_of(edit.body)) == 2
+    issues = engine.applied(issues, [(edit, 1, 1)])
+    assert engine.plan([later], issues) == ([], 0)
+    skipped = scan_runs(
+        workflow, [run(4, "success")], {4: [job("Parity", "success", "Install")]}
+    )
+    assert engine.plan([skipped], issues) == ([], 0)
+
+
+def test_a_group_cannot_recover_with_a_missing_step_inventory(matrix):
+    name = "Native checks (linux, gemm-0)"
+    (finding,) = repeat(matrix, [job(name, step="Run")]).findings
+    issue = issue_from(shard_report(1, finding, body=finding.body.splitlines()[0]))
+    passed = scan_runs(matrix, [run(4, "success")], {4: [job(name, "success", "Run")]})
+    assert engine.plan([passed], [issue]) == ([], 0)
+
+
 def test_conflicting_failures_with_one_display_name_cannot_form_a_shard_issue(matrix):
     name = "Native checks (linux, gemm-0)"
     jobs = [job(name, step="Install"), job(name, step="Run")]
@@ -823,7 +885,12 @@ def test_grouped_issues_wait_for_each_job_to_execute_its_failed_step(matrix):
     issues = engine.applied(issues, [(edit, 1, 1)])
     success = [run(4, "success")]
     one = job(a, "success", "Run")
-    for other in ([], [job(b, "skipped")], [job(b, "success", "Install")]):
+    for other in (
+        [],
+        [job(b, "skipped")],
+        [job(b, "success", "Install")],
+        [job(b, "success", "Run"), job(b, "success", "Install")],
+    ):
         scan = scan_runs(matrix, success, {4: [one, *other]})
         assert engine.plan([scan], issues) == ([], 0)
     scan = scan_runs(matrix, success, {4: [one, job(b, "success", "Run")]})
@@ -842,6 +909,103 @@ def test_repository_gemm_shards_share_an_issue_across_platforms():
     (finding,) = repeat(path, jobs).findings
     assert len(items_of(finding.body)) == 26
     assert "gemm-masked" in finding.title
+
+
+def test_upstream_blas_groups_share_a_translation_report_per_target():
+    path = ROOT / ".github/workflows/demo-project-testing.yml"
+    step = "Translate the upstream BLAS matrix kernels"
+    groups = (
+        "blas",
+        "blas-wide",
+        "blas-gather",
+        "blas-gather-blocks",
+        "blas-gather-quantized",
+        "blas-masked",
+    )
+    names = {
+        target: [f"MLX upstream op tests ({target}, {group})" for group in groups]
+        for target in ("opengl", "directx")
+    }
+    failed = [job(name, step=step) for entries in names.values() for name in entries]
+    scan = repeat(path, failed)
+    assert len(scan.findings) == 2
+    for target, members in names.items():
+        (finding,) = (f for f in scan.findings if members[0] in f.body)
+        assert target in finding.title
+        assert items_of(finding.body) == {text.digest(name, step) for name in members}
+        assert all(name in finding.body for name in members)
+        assert all(
+            name not in finding.body
+            for name in names["directx" if target == "opengl" else "opengl"]
+        )
+
+
+@pytest.fixture
+def target_groups(workflow):
+    workflow.write_text(workflow.read_text() + """
+jobs:
+  upstream:
+    name: Upstream (${{ matrix.target }}, ${{ matrix.group }})
+    strategy:
+      matrix:
+        target: [opengl, directx]
+        group: [blas, blas-wide, blas2, fft, torch-a, torch-b]
+    steps:
+      - name: Translate
+        if: startsWith(matrix.group, 'blas')
+      - name: Install Torch
+        if: startsWith(matrix.group, 'torch-')
+      - name: Run
+""")
+    return workflow
+
+
+def test_target_groups_only_combine_their_declared_shared_step(target_groups):
+    a, b = ("Upstream (opengl, blas)", "Upstream (opengl, blas-wide)")
+    failed = [job(a, step="Translate"), job(b, step="Translate")]
+    (finding,) = repeat(target_groups, failed).findings
+    assert len(items_of(finding.body)) == 2
+    for names, step in (
+        ((a, b), "Run"),
+        (("Upstream (opengl, blas2)", "Upstream (opengl, fft)"), "Translate"),
+        (("Upstream (opengl, torch-a)", "Upstream (opengl, torch-b)"), "Install Torch"),
+        (("Upstream (unknown, blas)", "Upstream (unknown, blas-wide)"), "Translate"),
+    ):
+        distinct = repeat(target_groups, [job(n, step=step) for n in names])
+        assert {f.key for f in distinct.findings} == {
+            f"run/nightly/{text.digest(n)}" for n in names
+        }
+    mixed = repeat(target_groups, failed, [job(a, step="Run"), failed[1]])
+    assert len(mixed.findings) == 2
+    assert any(f.key == f"run/nightly/{text.digest(a)}" for f in mixed.findings)
+
+
+def test_target_groups_recognize_old_and_step_marked_job_reports(target_groups):
+    a, b = ("Upstream (opengl, blas)", "Upstream (opengl, blas-wide)")
+    step = "Translate"
+    old = runs._finding(target_groups, a, step, "o/r", legacy=True)
+    current = runs._finding(target_groups, b, step, "o/r")
+    issues = [issue_from(shard_report(1, old)), issue_from(shard_report(2, current))]
+    scan = repeat(target_groups, [job(a, step=step), job(b, step=step)])
+    actions, waiting = engine.plan([scan], issues, new=0)
+    assert not waiting
+    edit, close = actions
+    assert (edit.kind, edit.number, close.reason, close.number) == (
+        "edit",
+        1,
+        "duplicate",
+        2,
+    )
+    state = engine.applied(
+        issues, [(action, action.number, action.number) for action in actions]
+    )
+    assert engine.plan([scan], state) == ([], 0)
+    passed = [job(a, "success", step), job(b, "success", "Run")]
+    green = scan_runs(target_groups, [run(4, "success")], {4: passed})
+    assert engine.plan([green], state) == ([], 0)
+    passed[1] = job(b, "success", step)
+    complete = scan_runs(target_groups, [run(5, "success")], {5: passed})
+    assert [a.number for a in engine.plan([complete], state)[0]] == [1]
 
 
 # --- Wording shared by every source

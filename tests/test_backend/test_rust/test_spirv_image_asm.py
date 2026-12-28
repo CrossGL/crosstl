@@ -111,3 +111,63 @@ def test_typed_read_round_trip_keeps_named_operands(
 def test_other_assembly_and_incomplete_data_flow_stay_refused(source):
     with pytest.raises(RustImportRefused, match="inline assembly"):
         translate(source, "cgl")
+
+
+_SUBPASS = """#![no_std]
+use spirv_std::glam::*;
+use spirv_std::{spirv, Image};
+
+#[spirv(fragment)]
+pub fn main(
+    #[spirv(descriptor_set = 2, binding = 5, input_attachment_index = 3)]
+    attachment: &Image!(subpass, type=f32, sampled=false),
+    #[spirv(location = 0)] color: &mut Vec4,
+) {
+    *color = attachment.read_subpass(IVec2::ZERO);
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "scalar,vector,kind",
+    [
+        ("f32", "Vec4", "subpassInput"),
+        ("i32", "IVec4", "isubpassInput"),
+        ("u32", "UVec4", "usubpassInput"),
+    ],
+)
+def test_subpass_reads_keep_their_constant_zero_coordinate(
+    tmp_path, scalar, vector, kind
+):
+    source = _SUBPASS.replace("f32", scalar).replace("Vec4", vector)
+    crossgl, emitted = round_trip(source, tmp_path)
+    resource = f"{kind} attachment @ set(2) @ binding(5) @ input_attachment_index(3)"
+    assert resource in crossgl
+    assert f"let mut __subpass_result = {vector}::ZERO;" in emitted
+    assert '"%zero = OpConstantNull typeof*{coord}"' in emitted
+    assert '"%value = OpImageRead typeof*{result} %image %zero"' in emitted
+    assert "coord = in(reg) &__subpass_coord" in emitted
+    assert ".read_subpass(" not in emitted
+    imported = translate(emitted, "cgl")
+    assert resource in imported
+    assert imported.count("subpassLoad(attachment)") == 1
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("OpConstantNull typeof*{coord}", "OpLoad _ {coord}"),
+        ("OpConstantNull typeof*{coord}", "OpConstantNull typeof*{result}"),
+        ("IVec2::ZERO", "IVec3::ZERO"),
+        ("%image %zero", "%image %zero Sample %index"),
+        ("%image %zero", "%zero %image"),
+        ("%zero = OpConstantNull", "%value = OpConstantNull"),
+        ("type=f32", "type=u32"),
+        ("type=f32, sampled=false", "type=f32, sampled=false, multisampled"),
+    ],
+)
+def test_inline_subpass_read_requires_matching_types_and_complete_flow(before, after):
+    emitted = translate(translate(_SUBPASS, "cgl"), "rust", ".cgl")
+    assert before in emitted
+    with pytest.raises(RustImportRefused, match="inline assembly"):
+        translate(emitted.replace(before, after), "cgl")
