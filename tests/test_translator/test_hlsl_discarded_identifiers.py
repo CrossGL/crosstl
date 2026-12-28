@@ -60,6 +60,12 @@ def test_discarded_read_compiles_with_warnings_as_errors(tmp_path, discarded_rea
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_discard_statement_is_not_a_value_use():
+    # Imported fragment termination uses a bare discard identifier.
+    statement = ExpressionStatementNode(IdentifierNode("discard"))
+    assert HLSLCodeGen().generate_statement(statement).strip() == "discard;"
+
+
 def test_implicit_return_is_a_value_use():
     generator = HLSLCodeGen()
     generator.current_function_return_type = PrimitiveType("int")
