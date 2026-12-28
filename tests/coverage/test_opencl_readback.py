@@ -1,4 +1,4 @@
-"""Check one generated OpenCL C kernel on a device. The language rows themselves are compile-only."""
+"""Check a generated OpenCL C kernel against an independent host reference."""
 
 import os
 

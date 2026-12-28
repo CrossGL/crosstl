@@ -1,4 +1,4 @@
-"""Run supported compute probes on a GPU runtime and compare what they compute with the native probe.
+"""Run supported compute probes on a device and compare what they compute with the native probe.
 
 A translation the reference tool accepts can still compute something else. Where Core's conformance harness
 (``tests/conformance``) has a runtime for a language, the native probe and CrossTL's translation run there on the
@@ -78,7 +78,7 @@ round correctly, such as ``normalize``, in other steps, and may lose the sign of
 floats match within a few rounding errors there (:func:`rounding`).
 
 A cell of the translation matrix (:mod:`.pairs`) translates a native probe in one language into another. The two run
-on the same runtime only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
+on the same device in a matrix cell only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
 for HLSL and glslang for GLSL, on the Vulkan runtime. A translation out of Metal, CUDA, HIP, OpenCL C or Mojo has no
 native probe that runs there. The target's probe stands in when it has the same semantics, with CUDA and OpenCL C numeric
 widths supplied independently of the Vulkan device (:func:`stands_in`). Those languages, apart from Metal,
@@ -97,14 +97,23 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import executed, gles_compute, lanes, lowering, ray_addresses, tint, validators
+from . import (
+    executed,
+    gles_compute,
+    lanes,
+    lowering,
+    opencl_compute,
+    ray_addresses,
+    tint,
+    validators,
+)
 from .model import Feature, Result, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .storage_probes import BufferProbe, buffer_probe
 
 # Row comparators with their own native host. Each decides which two-source compute probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
-_DIRECT = {"gles": gles_compute}
+_DIRECT = {"gles": gles_compute, "opencl": opencl_compute}
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
 SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spvasm"}
@@ -450,6 +459,15 @@ def runs(language: str) -> bool:
     return language in _DIRECT or language in SUFFIXES or language in VIA_SPIRV
 
 
+def reserves_input_slot(language: str) -> bool:
+    """Only fixed-slot hosts bind an unread input before the output.
+
+    OpenCL dispatches by positional kernel arguments. Adding a buffer to a
+    no-input probe would also change the signatures used by its device tests.
+    """
+    return language == "gles" or language in SUFFIXES or language in VIA_SPIRV
+
+
 def languages(result: Result) -> tuple[str, str]:
     """The languages of ``result``'s native probe and of its translation: the feature's own for a row's result, and
     the cell's source and target for a translation matrix result (:mod:`.pairs`), whose native probe is the target's
@@ -539,6 +557,28 @@ def inputs(buffer: str, atomic: bool = False):
             if buffer != "fin" or word == _UNWRITTEN:
                 words[element::8] = word
     return data
+
+
+def direct_inputs(name: str, buffer: str):
+    """Inputs for native buffer readbacks that can verify the short-circuit probe's unwritten lanes."""
+    import numpy as np
+
+    if name == "short-circuit-logic":
+        # Exercise zero divisors, both sides of || and both paths that leave the output untouched.
+        if buffer == "fin":
+            return np.resize(np.array([2, -1, 2, 2, 1, -1], np.float32), THREADS + SPAN)
+        if buffer == "iin":
+            return np.resize(np.array([1, 0, -1, 2, 0, 1], np.int32), THREADS + SPAN)
+    return inputs(buffer)
+
+
+def short_circuit_writes(kind: str, words) -> bool:
+    """Require the exact pattern, including untouched lanes 3 and 4 in each block of six."""
+    import numpy as np
+
+    one, two = np.array([1.0, 2.0], np.float32).view(np.uint32)
+    expected = np.array([one, two, two, _UNWRITTEN, _UNWRITTEN, two], np.uint32)
+    return kind == "float" and np.array_equal(words, np.resize(expected, THREADS))
 
 
 def probe_inputs(feature: Feature, buffer: str):
