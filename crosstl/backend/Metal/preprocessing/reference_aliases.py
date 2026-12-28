@@ -1062,6 +1062,8 @@ class MetalReferenceAliasMixin:
         # separate functions or nested blocks. Both `using ALIAS = Struct;` and
         # `typedef Struct ALIAS;` are recognized, including chains through an
         # already visible alias.
+        if "using" not in code and "typedef" not in code:
+            return {}
         raw_aliases: List[Tuple[int, str, str]] = []
         ignored_spans = sorted(
             [*skip_spans, *self._find_comment_and_literal_spans(code)]
@@ -1085,6 +1087,8 @@ class MetalReferenceAliasMixin:
             target, alias = match.group(1), match.group(2)
             raw_aliases.append((match.start(), alias, target))
 
+        if not raw_aliases:
+            return {}
         aliases: Dict[str, List[_MetalTypeAliasBinding]] = {}
         qualified_struct_names = {
             struct.qualified_name.lstrip(":"): struct.name
