@@ -124,6 +124,13 @@ _STORAGE = {
     "usize": "uint",
 }
 
+_UNSIGNED_BIT_QUERIES = {"countbits", "firstbithigh", "firstbitlow"}
+_BIT_QUERIES = {
+    "glsl": {"bitCount", "findLSB", "findMSB"},
+    "hlsl": _UNSIGNED_BIT_QUERIES,
+    "slang": _UNSIGNED_BIT_QUERIES,
+}
+
 
 def _storage(scalar: str) -> str:
     return _STORAGE.get(scalar, scalar)
@@ -456,8 +463,9 @@ class _Builder:
         *,
         address_query: bool = False,
         array_shape: tuple[int, ...] = (),
+        check_bit_result: bool = False,
     ) -> tuple[list[str], Type]:
-        """Statements that call ``name`` once, and the element type of the output buffer."""
+        """Statements that exercise ``name``, and the element type of the output buffer."""
         dialect = self.dialect
         arguments, output = self._arguments(signature, array_result=bool(array_shape))
         if (
@@ -567,6 +575,8 @@ class _Builder:
             if output is None:
                 output = Type("uint")
                 stores.append(dialect.store(dialect.literal(output)))
+        elif check_bit_result:
+            output, stores = self._bit_query(result, call)
         else:
             output, stores = self._kept(result, call)
         if baseline:
@@ -577,6 +587,25 @@ class _Builder:
                     stores += dialect.retain(kind, local, keep)
                 stores.append(keep)
         return self.lines + stores, output
+
+    def _bit_query(self, kind: Type, call: str) -> tuple[Type, list[str]]:
+        """Check the signedness of a bit query before assignment can convert its result."""
+        dialect = self.dialect
+        # CrossGL and GLSL return signed integers. The HLSL and Slang rows still
+        # store unsigned words when their CrossGL probes exercise the same call.
+        local = "r"
+        if dialect.language == "crossgl" and kind.scalar == "uint":
+            local = dialect.cast(kind.with_scalar("int"), local)
+        # These pure queries can be repeated. Complementing a small positive count
+        # sets its high bit, so a logical and an arithmetic shift disagree. On a
+        # correct translation the two shifts cancel and every original bit survives.
+        stored = dialect.type(kind)
+        nested = f"{stored}((~{call}) >> 1)"
+        assigned = f"{stored}((~{local}) >> 1)"
+        return kind, [
+            dialect.declare(kind, "r", call),
+            dialect.store(f"r ^ ({nested} ^ {assigned})"),
+        ]
 
     def _updated(self, kind: Type, local: str) -> tuple[Type, list[str]]:
         """Observe every component of a changed receiver, including those the method should preserve."""
@@ -792,6 +821,14 @@ def build(
         address_query=(
             dialect.language in {"rust", "crossgl"}
             and ray_addresses.synthetic_address(feature)
+        ),
+        check_bit_result=(
+            not uniforms
+            and not baseline
+            and feature.stage == "compute"
+            and feature.category == "function"
+            and feature.name in _BIT_QUERIES.get(feature.language, ())
+            and language in (feature.language, "crossgl")
         ),
     )
     buffers = [
