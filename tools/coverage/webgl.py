@@ -40,6 +40,8 @@ FRAGMENT = {
     "fragment-coordinate",
     "front-facing",
     "flat-interpolation",
+    "centroid-interpolation",
+    "view-index",
     "multiple-render-targets",
     "point-coordinate",
     "fragment-depth",
@@ -130,6 +132,10 @@ def accepts(result: Result) -> bool:
         )
     if names in (["iin"], ["fin"], ["fin", "iin"]):
         return True
+    if feature.name in {"centroid-interpolation", "view-index"} and (
+        feature.category != "graphics" or feature.signature or feature.counterpart
+    ):
+        return False
     return (feature.stage == "vertex" and feature.name in VERTEX) or (
         feature.stage == "fragment" and feature.name in FRAGMENT
     )
@@ -147,10 +153,13 @@ def _positions(name):
 
 def _pixels(name):
     # All pixel centers, interpolants and depth values are exactly representable.
-    # A second image captures the other face orientation or color attachment.
-    count = {"front-facing": 2, "multiple-render-targets": 2, "fragment-depth": 4}.get(
-        name, 1
-    )
+    # A second image captures the other face orientation, view or color attachment.
+    count = {
+        "front-facing": 2,
+        "multiple-render-targets": 2,
+        "fragment-depth": 4,
+        "view-index": 2,
+    }.get(name, 1)
     for image in range(count):
         for y in range(4):
             for x in range(4):
@@ -159,6 +168,16 @@ def _pixels(name):
                     name == "fragment-depth" and x != image
                 ):
                     yield from (-1, -2, -3, -4)  # discarded or failed the depth test
+                elif name == "view-index":
+                    yield from (u, v, image, 1)
+                elif name == "centroid-interpolation" and x + y >= 3:
+                    # At x+y=3 the center lies outside the triangle. Only the
+                    # (3/8,1/8) sample is covered. The resolve averages its
+                    # interpolant with three zero samples. Further out none hit.
+                    if x + y == 3:
+                        yield from ((x + 0.375) / 16, (y + 0.125) / 16, 0, 0.25)
+                    else:
+                        yield from (0, 0, 0, 0)
                 elif name == "fragment-coordinate":
                     yield from (3 * u, 3 * v, 0.5, 1)
                 elif name == "flat-interpolation":

@@ -56,15 +56,84 @@ function draw({ requests, positions }) {
   const renderable = framebuffer();
   function companion(name) {
     const point = name === 'point-coordinate';
-    const qualifier = name === 'flat-interpolation' ? 'flat ' : '';
-    // An oversized triangle covers every pixel. Its last vertex supplies the flat input.
+    const centroid = name === 'centroid-interpolation';
+    const qualifier = name === 'flat-interpolation' ? 'flat ' : centroid ? 'centroid ' : '';
+    const views = name === 'view-index' ? '#extension GL_OVR_multiview2 : require\nlayout(num_views=2) in;' : '';
+    // The oversized triangle's last vertex supplies the flat input. For the
+    // centroid test shrink the edge from x+y=8 to x+y=3.625 pixels instead.
     return `#version 300 es
+      ${views}
       ${qualifier}out vec2 uv;
       void main() {
         uv = ${point ? 'vec2(0.75, 0.25)' : 'vec2((gl_VertexID << 1) & 2, gl_VertexID & 2)'};
+        ${centroid ? "uv *= 0.453125;" : ""}
         gl_Position = ${point ? 'vec4(0.0, 0.0, 0.0, 1.0)' : 'vec4(uv * 2.0 - 1.0, 0.0, 1.0)'};
         gl_PointSize = 4.0;
       }`;
+  }
+
+  function multiviewPixels(multiview) {
+    const previous = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const output = gl.createFramebuffer(), layer = gl.createFramebuffer();
+    const texture = gl.createTexture();
+    try {
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+      gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA32F, 4, 4, 2);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, output);
+      multiview.framebufferTextureMultiviewOVR(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, 0, 0, 2);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        return { unrun: 'no two-view floating-point framebuffer' };
+      }
+      gl.clearBufferfv(gl.COLOR, 0, [-1, -2, -3, -4]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      // A multiview attachment cannot be read directly. Reattach each
+      // layer to a normal framebuffer after the single two-view draw.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, layer);
+      const values = [];
+      for (let view = 0; view < 2; ++view) {
+        gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, 0, view);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          return { unrun: 'no multiview layer readback' };
+        }
+        const pixels = new Float32Array(64);
+        gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.FLOAT, pixels);
+        values.push(...pixels);
+      }
+      return { values };
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, previous);
+      gl.deleteTexture(texture);
+      gl.deleteFramebuffer(layer);
+      gl.deleteFramebuffer(output);
+    }
+  }
+
+  function centroidPixels() {
+    const previous = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const draw = gl.createFramebuffer(), color = gl.createRenderbuffer();
+    try {
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, draw);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, gl.RGBA32F, 4, 4);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        return { unrun: 'no four-sample floating-point framebuffer' };
+      }
+      gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, previous);
+      gl.blitFramebuffer(0, 0, 4, 4, 0, 0, 4, 4, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, previous);
+      gl.readBuffer(gl.COLOR_ATTACHMENT0);
+      const pixels = new Float32Array(64);
+      gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.FLOAT, pixels);
+      return { values: Array.from(pixels) };
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, previous);
+      gl.deleteRenderbuffer(color);
+      gl.deleteFramebuffer(draw);
+    }
   }
 
   function pixels(name) {
@@ -310,6 +379,14 @@ function draw({ requests, positions }) {
     const { name, vertex, inputs, roundTrip, texture } = request;
     const textures = [];
     if (!vertex && !renderable) return { unrun: 'no floating-point framebuffer' };
+    const multiview = name === 'view-index' ? gl.getExtension('OVR_multiview2') : null;
+    if (name === 'view-index' && (!multiview || gl.getParameter(multiview.MAX_VIEWS_OVR) < 2)) {
+      return { unrun: 'no two-view OVR_multiview2 support' };
+    }
+    if (name === 'centroid-interpolation' &&
+        !gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA32F, gl.SAMPLES).includes(4)) {
+      return { unrun: 'no four-sample RGBA32F support' };
+    }
     const program = gl.createProgram();
     const size = name === 'point-size';
     try {
@@ -342,6 +419,8 @@ function draw({ requests, positions }) {
       if (texture && !bindTextures(program, texture, textures)) {
         return { rebound: 'unexpected WebGL sampler type, length or unit' };
       }
+      if (multiview) return multiviewPixels(multiview);
+      if (name === 'centroid-interpolation') return centroidPixels();
       if (inputs.length) return uniformRows(program, inputs, roundTrip && index === 1, request, index === 1);
       return { values: vertex ? feedback(size) : pixels(name) };
     } finally {

@@ -124,12 +124,15 @@ A mixed comparison records both devices as one runtime, for example `webgpu-vulk
 Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. Selecting only
 `--runtimes vulkan-lavapipe` preserves the SPIR-V path and its validation diagnostics.
 
-The Linux job runs twelve WebGL 2 graphics probes on headless Chromium's SwiftShader renderer.
+The Linux job runs fourteen WebGL 2 graphics probes on headless Chromium's SwiftShader renderer.
 The browser compiles the native and translated stages unchanged, each with the same companion
 stage. Four vertex probes capture positions and point size by transform feedback across three
-vertices and two instances. Eight fragment probes use a four-by-four floating-point framebuffer.
+vertices and two instances. Ten fragment probes use a four-by-four floating-point framebuffer.
 They check pixel centers, discard, both face orientations, flat interpolation, point coordinates,
-both color attachments and exact depth equality. The host verifies the native values before
+both color attachments and exact depth equality. The centroid check resolves a triangle
+edge with only one of four samples covered. A multiview draw checks each layer's
+view ID by reattaching its texture layer to a normal framebuffer. Unsupported
+attachments leave those probes unmeasured. The host verifies the native values before
 judging the translation. These checks are separate from linking individual shaders on Mesa.
 The fifty operator probes also expose their local scalar through a fragment output. Each
 input pair gets a separate pixel. The browser checks loose uniform arrays or the equivalent

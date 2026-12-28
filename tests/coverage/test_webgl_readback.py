@@ -19,6 +19,8 @@ _MUTATIONS = {
     "front-facing": ("gl_FrontFacing", "true"),
     "discard": ("discard;", ";"),
     "flat-interpolation": ("flat in", "in"),
+    "centroid-interpolation": ("centroid in", "in"),
+    "view-index": ("gl_ViewID_OVR", "0u"),
     "multiple-render-targets": ("uv.y, uv.x", "uv.x, uv.y"),
     "point-coordinate": ("gl_PointCoord", "gl_PointCoord.yx"),
     "vertex": ("* 2.0", "* 1.0"),
@@ -45,8 +47,8 @@ def test_browser_execution_is_separate_from_the_opengl_es_link(monkeypatch):
     for other in (
         _row("fragment", "vertex"),
         _row("invariant-position", "vertex"),
-        _row("centroid-interpolation"),
-        _row("view-index"),
+        _row("centroid-interpolation", "vertex"),
+        _row("view-index", "vertex"),
         _row("abs", "fragment"),
         replace(row, outcome="refused"),
         replace(row, sources=("one",)),
@@ -58,6 +60,28 @@ def test_browser_execution_is_separate_from_the_opengl_es_link(monkeypatch):
     )
     (unchanged,), used = execution.run([row], "opengles-llvmpipe")
     assert unchanged == row and not used
+
+
+@pytest.mark.parametrize(
+    ("name", "length"), [("centroid-interpolation", 64), ("view-index", 128)]
+)
+def test_webgl_multisampling_and_views_require_complete_readbacks(name, length):
+    row = _row(name)
+    assert execution.executable(row)
+    assert not execution.executable(replace(row, direction="pair", into="gles"))
+    for change in (dict(category="stage"), dict(target="other"), dict(stage="vertex")):
+        assert not webgl.accepts(replace(row, feature=replace(row.feature, **change)))
+    values = list(webgl._pixels(name))
+    assert len(values) == length
+    if name == "view-index":
+        assert values[2:64:4] == [0] * 16 and values[66::4] == [1] * 16
+    else:
+        assert values[3::4].count(0.25) == 4 and values[3::4].count(0) == 6
+    complete = {"values": values}
+    for partial in ({"values": values[:-4]}, {"unrun": "no attachment"}):
+        for pair in ([partial, complete], [complete, partial]):
+            checked = webgl._judge(row, "device", pair)
+            assert not checked.runtime and checked.unrun
 
 
 def test_missing_browser_does_not_earn_execution_credit(monkeypatch):
@@ -208,6 +232,10 @@ def test_webgl_draws_and_transform_feedback_in_both_directions():
         assert "Chromium" in matched.detail and "SwiftShader" in matched.detail
         assert not matched.linked and linking.linkable(matched)
         assert altered.outcome == "wrong" and altered.runtime == webgl.RUNTIME, altered
+        if matched.feature.name == "centroid-interpolation":
+            assert "Component 12 " in altered.detail
+        if matched.feature.name == "view-index":
+            assert "Component 66 " in altered.detail
         if matched.feature.name != "flat-interpolation":
             assert execution.failure(altered.detail) == execution.DIVERGED
         assert (
