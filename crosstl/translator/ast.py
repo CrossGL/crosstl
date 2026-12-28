@@ -63,8 +63,9 @@ class ASTNode:
             yield node
 
             children = _child_node_list(node)
-            children.reverse()
-            stack.extend(children)
+            if children:
+                children.reverse()
+                stack.extend(children)
 
     def bind_parent_links(self, parent=None):
         """Set parent links for this structural subtree and return ``self``."""
@@ -167,6 +168,9 @@ def _child_node_list(node):
         fields = _CHILD_FIELDS[layout] = tuple(
             name for name in layout if name not in AST_CHILD_FIELD_EXCLUSIONS
         )
+    # Unary and binary nodes account for most walks. Retain their fields
+    # by identity, and record ids only for additional distinct fields.
+    first = second = None
     yielded = ()
     kinds = FIELD_KINDS
     for field_name in fields:
@@ -179,10 +183,19 @@ def _child_node_list(node):
             kind = field_kind(value)
         if kind == FIELD_LEAF:
             continue
-        value_id = id(value)
-        if value_id in yielded:
+        if first is None:
+            first = value
+        elif value is first:
             continue
-        yielded += (value_id,)
+        elif second is None:
+            second = value
+        elif value is second:
+            continue
+        else:
+            value_id = id(value)
+            if value_id in yielded:
+                continue
+            yielded += (value_id,)
         if kind == FIELD_NODE:
             children.append(value)
         elif kind == FIELD_LIST or kind == FIELD_TUPLE:

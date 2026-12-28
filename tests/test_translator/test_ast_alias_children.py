@@ -120,3 +120,19 @@ def test_glsl_round_trip_keeps_the_increment_in_an_index_once(tmp_path):
     code = _translate(tmp_path, crossgl, "round.cgl", "opengl")
     assert "vals[k] = 2.0;" in " ".join(code.split())
     _glslang(tmp_path, code, "comp")
+
+
+def test_direct_aliases_and_later_containers_use_identity_in_field_order():
+    root = BinaryOpNode(IdentifierNode("x"), "+", IdentifierNode("y"))
+    # Two distinct lists can each contribute the same child. A list alias contributes once.
+    z, w = IdentifierNode("z"), IdentifierNode("w")
+    root.first = [z]
+    root.second = [w]
+    root.again = root.first
+    root.another = [z]
+    root.more = root.second
+    root.first_operand = root.left
+    root.second_operand = root.right
+    expected = [root.left, root.right, z, w, z]
+    assert list(root.child_nodes()) == expected
+    assert list(root.walk()) == [root, *expected[:-1]]
