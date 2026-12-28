@@ -7632,7 +7632,7 @@ jobs:
               --junitxml=mlx-current-results/${{ matrix.group }}.xml \
               demos/integrations/mlx/tests/kernels/test_current_steel_conv_general.py
 
-      # 46 of steel_attention.metal's 52 entries and four more frozen
+      # 50 of steel_attention.metal's 52 entries and four more frozen
       # constant sets, in three shards.
       - name: Prove current MLX steel attention native parity
         if: matrix.family == 'steel-attention' && env.MLX_LEG_SELECTED == 'true'

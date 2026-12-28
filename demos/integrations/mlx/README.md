@@ -513,18 +513,18 @@ python -m pytest -q -n auto demos/integrations/mlx/tests/kernels/test_current_st
 
 ### Full-Entry Attention Execution
 
-`tests/kernels/test_current_attention.py` translates 46 of the 52 entries of
+`tests/kernels/test_current_attention.py` translates 50 of the 52 entries of
 `steel_attention.metal` at commit
 `9c3d35571ac450a8ecf5c17b4d0e3fac52c08bc8`, unchanged: every `wm4_wn1` entry
 with head dimensions 64, 72, 80, 96 and 128 or the asymmetric query and value
 head dimensions (96, 64), for float32, float16 and bfloat16 and for float and
 boolean (`maskbool_`) masks. The gate also covers both masks for float16 and
 bfloat16 at head dimension 192 and all three types at 256. At 256 the gate
-uses the host's 16-key block for float32 and its 32-key block for float16
-and bfloat16, which keep the query in registers. In the `wm4_wn2` entries, two
+uses the host's 16-key block for float32 and both 16-key and 32-key blocks
+for float16 and bfloat16. In the `wm4_wn2` entries, two
 simdgroups per query row each multiply half of the head dimension and add
 their partial scores through the K/V tile reinterpreted as float32. Each entry
-is dispatched through the native Metal, DirectX or OpenGL loader. All 46
+is dispatched through the native Metal, DirectX or OpenGL loader. All 50
 freeze the six function constants to the aligned, masked configuration. Four
 more configurations freeze other sets the host selects: unaligned
 sequences with attention sinks (float32 float mask at 64, float16 boolean mask
@@ -535,10 +535,15 @@ returns the logsumexp only without an array mask.
 At head dimension 192, DirectX uses 16-bit tile elements and OpenGL packs
 two per word with atomic accesses. The tiles occupy 21.5 KiB before software
 subgroup and matrix scratch space. The gate excludes the two float32 entries
-at this dimension because their tiles alone exceed 32 KiB. At 256 the
-four narrow variants with 16-key blocks store the query in shared memory.
-Their 29,184 bytes of tiles and 5,120 bytes of software subgroup and matrix
-scratch space exceed 32 KiB. These four entries remain outside the gate.
+at this dimension because their tiles alone exceed 32 KiB.
+
+At head dimension 256, the four narrow variants with 16-key blocks store
+the query in shared memory. Their tiles use 29,184 bytes. The software
+matrix helper packs each pair of narrow right operands into one word and
+reuses the float shuffle scratch for the left operand. Each operation ends
+with a workgroup barrier before the next reuses that memory. The combined
+allocation is 32,256 bytes. The six remaining variants at this dimension
+keep the query in registers.
 
 `AttnParams` and
 `AttnMaskParams` are filled as
