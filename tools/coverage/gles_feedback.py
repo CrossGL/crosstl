@@ -76,13 +76,14 @@ def _shape(text, name):
     return True
 
 
-def accepts(result):
-    feature = result.feature
+def _feature(feature):
+    if feature.stage == "tessellation-control":
+        return gles_control.accepts(feature)
+    if feature.category == "function":
+        return gles_geometry.emission(feature)
     probes, _ = STAGES.get(feature.stage, ({}, None))
     return (
-        not result.into
-        and result.direction in ("input", "output")
-        and feature.language == "gles"
+        feature.language == "gles"
         and feature.name in probes
         and probes[feature.name] == feature.category
         and not (
@@ -91,8 +92,15 @@ def accepts(result):
             or feature.target
             or feature.extension
         )
-        and (feature.stage != "tessellation-control" or gles_control.accepts(feature))
-        and _shape(result.sources[0], feature.name)
+    )
+
+
+def accepts(result):
+    return (
+        not result.into
+        and result.direction in ("input", "output")
+        and _feature(result.feature)
+        and _shape(result.sources[0], result.feature.name)
     )
 
 
@@ -120,6 +128,9 @@ def _expected(name, driver=None):
             yield from points
     elif name in gles_geometry.PROBES:
         yield from gles_geometry.expected(name)
+        if name == "EndPrimitive":
+            # Two input points can each emit one unexpected connecting line.
+            yield from (_GUARD,) * 16
     else:
         yield from _vertices(name)
     yield from (_GUARD,) * 4
