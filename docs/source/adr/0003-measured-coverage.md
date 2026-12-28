@@ -82,6 +82,10 @@ The checker compiles closest-hit shaders to CUDA and inspects the PTX for the qu
 This measures compilation only. Running a ray tracing pipeline would also require a device, a scene and
 valid traversable handles. Without the SDK headers both directions stay untested.
 
+CUDA and Slang reports identify nvcc by its release and build. An unreadable release prevents the
+checker from reusing a cached compiler verdict. When the Slang worker checks an OptiX probe, the
+report also records the SHA-256 digest of the SDK headers used for that check.
+
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
 at slot n: `tools/coverage/execution.py` gives the native probe and CrossTL's translation the same inputs through the
