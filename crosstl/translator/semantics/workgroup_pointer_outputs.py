@@ -1,6 +1,6 @@
 """CUDA helpers returning fixed shared arrays through pointer output arguments.
 
-Neither GLSL nor logical SPIR-V can address an invocation-local pointer to
+GLSL, HLSL and logical SPIR-V cannot address an invocation-local pointer to
 workgroup storage. When a helper only hands back its own shared arrays, the caller
 can assign the addresses itself. A CUDA shared declaration denotes the same storage
 on every call in a block, so move it to module scope once per declaration.
