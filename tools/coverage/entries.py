@@ -12,6 +12,7 @@ from . import constructs, validators
 
 MISSING = "CrossTL dropped the probe's entry point"
 EMPTY_IMPORT = "CrossTL returned an empty CrossGL import"
+OUTPUT = "CrossTL no longer writes the probe's expected output"
 
 # Ignore comments and string literals even when they quote a complete kernel. A declaration ending in a
 # semicolon is not a definition. These are the qualifiers CrossTL emits, including OpenCL's two spellings.
@@ -22,6 +23,9 @@ _KERNEL = re.compile(r"\b(?:__)?kernel\b[^;{}]*\{")
 _COMPUTE = {"cuda": _GLOBAL, "hip": _GLOBAL, "opencl": _KERNEL}
 _MAIN = re.compile(r"\bvoid\s+main\s*\(\s*(?:void)?\s*\)\s*\{")
 _MOJO_FUNCTION = re.compile(r"^(?:def|fn)\s+\w+", re.M)
+_MOJO_EMPTY = re.compile(
+    r"^(?:def|fn) +\w+\([^\n]*\) *(?:-> *None *)?:\s*\n[ \t]+(?:pass|return)\s*\Z", re.M
+)
 _SLANG = re.compile(r'\[\s*shader\s*\(\s*"(\w+)"\s*\)\s*\]')
 _SLANG_NAMES = {kind: stage for stage, kind in validators.SLANG_STAGES.items()}
 _SLANG_NAMES["pixel"] = "fragment"
@@ -77,8 +81,26 @@ def empty_import(source: str) -> bool:
     return not _IGNORED.sub(" ", source).strip()
 
 
-def missing(language: str, stage: str, source: str) -> str:
-    """A diagnostic for an accepted translation with no code or no entry for the probe's stage."""
+def _empty_entry(language: str, code: str) -> bool:
+    """Require one unambiguous function. A call to a helper can perform the write on its own."""
+    if language == "mojo":
+        # An undecorated top-level function with no companions or other statements.
+        return bool(
+            _MOJO_EMPTY.search(code)
+            and "@" not in code
+            and len(_MOJO_FUNCTION.findall(code)) == 1
+        )
+    pattern = _MAIN if language in {"glsl", "gles"} else _COMPUTE.get(language)
+    return bool(
+        pattern
+        and (entry := pattern.search(code))
+        and re.match(r"\s*(?:return\s*;\s*)?\}", code[entry.end() :])
+        and not pattern.search(code, entry.end())
+    )
+
+
+def missing(language: str, stage: str, source: str, *, probe: str = "") -> str:
+    """A diagnostic for missing code, a lost shader entry or an empty output-producing kernel."""
     if language == "spirv":
         code = re.sub(r";[^\n]*", "", source)
     elif language == "mojo":
@@ -106,4 +128,11 @@ def missing(language: str, stage: str, source: str) -> str:
         and not _COMPUTE[language].search(code)
     ):
         return f"{MISSING}\nThe translation defines no compute kernel."
+    if (
+        stage == "compute"
+        and probe
+        and _empty_entry(language, code)
+        and re.search(r"\boutp\[i\]\s*=(?!=)", _IGNORED.sub(" ", probe))
+    ):
+        return f"{OUTPUT}\nThe compute entry is empty."
     return ""

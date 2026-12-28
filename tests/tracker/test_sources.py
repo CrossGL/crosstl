@@ -232,10 +232,15 @@ def test_output_the_reference_tool_accepts_but_that_computes_something_else_is_u
     assert not coverage._silent({"detail": "probe.rs:3:4: error: no"})
 
 
-def test_a_missing_shader_entry_is_urgent_and_reuses_an_identical_output_bug(
+@pytest.mark.parametrize(
+    "module",
+    ["float helper() { return 1; }", "__kernel void f(__global int* outp) {}"],
+)
+def test_a_missing_entry_or_output_is_urgent_and_reuses_an_identical_output_bug(
     matrix_report,
+    module,
 ):
-    detail = entries.missing("opencl", "compute", "float helper() { return 1; }")
+    detail = entries.missing("opencl", "compute", module, probe="outp[i] = 1;")
     failure = gap("f", detail, "wrong")
     matrix_report["pairs"] = [
         matrix_cell(source, "opencl", failure) for source in ("cuda", "hip")

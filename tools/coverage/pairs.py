@@ -696,9 +696,9 @@ def run_pair(
     comment = placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment))
-    lost = entries.missing(target, stage, translated) or decorations.lost(
-        partner, target, translated, imported=source
-    )
+    lost = entries.missing(
+        target, stage, translated, probe=probe.source
+    ) or decorations.lost(partner, target, translated, imported=source)
     if lost:
         return result("wrong", lost)
     if target == "spirv":

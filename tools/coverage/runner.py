@@ -30,6 +30,7 @@ from . import (
 )
 from .features.spirv import is_core
 from .model import PAIR, Feature, Result, kept_folder
+from .opencl_compute import output_difference as opencl_output_difference
 from .semantic import identify, instructions, lower
 
 OUTPUT_BACKENDS = {
@@ -309,6 +310,17 @@ def _missing_validator(language: str, target: str) -> str:
     return f"{tool} is not installed"
 
 
+def _with_sources(result: Result, native: str, translated: str) -> Result:
+    if result.feature.language == "opencl" and (
+        detail := opencl_output_difference(native, translated)
+    ):
+        prefix = "after the round trip: " if result.direction == "input" else ""
+        return replace(
+            result, outcome="wrong", detail=f"{prefix}{entries.OUTPUT}\n{detail}"
+        )
+    return replace(result, sources=(native, translated))
+
+
 def run_output(feature: Feature, language: str) -> Result:
     driver, translated = None, ""
     semantic, _ = lower(feature)
@@ -364,9 +376,9 @@ def run_output(feature: Feature, language: str) -> Result:
     comment = placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment))
-    lost = entries.missing(language, feature.stage, translated) or decorations.lost(
-        feature, language, translated
-    )
+    lost = entries.missing(
+        language, feature.stage, translated, probe=probe.source
+    ) or decorations.lost(feature, language, translated)
     if lost:
         return result("wrong", lost)
     if language == "spirv":
@@ -403,7 +415,7 @@ def run_output(feature: Feature, language: str) -> Result:
             )
             or linking.links(feature, language)
         ):
-            return replace(result("supported"), sources=(native.source, translated))
+            return _with_sources(result("supported"), native.source, translated)
     return result("supported")
 
 
@@ -507,7 +519,7 @@ def run_input(feature: Feature, language: str) -> Result:
     comment = placeholders.placeholder(crossgl) or placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment, "after the round trip: "))
-    lost = entries.missing(language, feature.stage, translated)
+    lost = entries.missing(language, feature.stage, translated, probe=probe.source)
     if lost:
         return result("wrong", f"after the round trip: {lost}")
     lost = spirv_input.dropped(feature, translated) if language == "spirv" else ""
@@ -526,7 +538,7 @@ def run_input(feature: Feature, language: str) -> Result:
     if moved:
         return result("wrong", f"after the round trip: {moved}")
     if not driver and _runs(feature, language):
-        return replace(result("supported"), sources=(probe.source, translated))
+        return _with_sources(result("supported"), probe.source, translated)
     return result("supported")
 
 
