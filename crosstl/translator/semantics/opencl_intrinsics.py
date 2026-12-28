@@ -5,25 +5,39 @@ to an unrelated generator as an implicitly declared function.
 """
 
 # OpenCL C 3.0, sections 6.15.2 and 6.15.5. Both accuracy classes take float, including half_*.
-_REDUCED_PRECISION = (
-    "cos divide exp exp2 exp10 log log2 log10 powr recip rsqrt sin sqrt tan"
-)
-APPROXIMATE_MATH = {
-    f"{prefix}_{op}": 2 if op in {"divide", "powr", "distance"} else 1
-    for prefix, operations in (
-        ("native", _REDUCED_PRECISION),
-        ("half", _REDUCED_PRECISION),
-        ("fast", "distance length normalize"),
-    )
-    for op in operations.split()
+# Keep the portable spellings explicit so a new OpenCL operation cannot
+# silently pass through as an undeclared function on other targets.
+_REDUCED_PRECISION = {
+    "cos": "cos",
+    "exp": "exp",
+    "exp2": "exp2",
+    "exp10": "exp10",
+    "log": "log",
+    "log2": "log2",
+    "log10": "log10",
+    "powr": "powr",
+    "recip": "rcp",
+    "rsqrt": "inversesqrt",
+    "sin": "sin",
+    "sqrt": "sqrt",
+    "tan": "tan",
 }
-# The portable spelling used by both direct imports and the second half
-# of a translation through a saved CrossGL file. Division is an operator.
 PORTABLE_MATH = {
-    name: {"rsqrt": "inversesqrt", "recip": "rcp"}.get(op, op)
-    for name in APPROXIMATE_MATH
-    for op in (name.split("_", 1)[1],)
-    if op != "divide"
+    f"{prefix}_{op}": portable
+    for prefix in ("native", "half")
+    for op, portable in _REDUCED_PRECISION.items()
+}
+PORTABLE_MATH.update(
+    fast_distance="distance", fast_length="length", fast_normalize="normalize"
+)
+# Division is an operator when porting to another target.
+APPROXIMATE_MATH = {
+    **{
+        name: 2 if portable in {"powr", "distance"} else 1
+        for name, portable in PORTABLE_MATH.items()
+    },
+    "native_divide": 2,
+    "half_divide": 2,
 }
 OPENCL_MATH = {
     **APPROXIMATE_MATH,
