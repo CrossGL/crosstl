@@ -119,8 +119,8 @@ class ConstantBufferArrayLayoutError(TranslationDiagnostic):
 
 
 class _Structs:
-    def __init__(self, program):
-        self._collect(iter_structs(program))
+    def __init__(self, program, *, slang_pointers=False):
+        self._collect(iter_structs(program), slang_pointers=slang_pointers)
 
     @classmethod
     def of(cls, struct_nodes):
@@ -128,7 +128,8 @@ class _Structs:
         structs._collect(struct_nodes)
         return structs
 
-    def _collect(self, struct_nodes):
+    def _collect(self, struct_nodes, *, slang_pointers=False):
+        self.slang_pointers = slang_pointers
         self.structs = {}
         self.references = set()  # a member of these types holds an address
         for struct in struct_nodes:
@@ -142,16 +143,25 @@ class _Structs:
             if isinstance(name, str) and not getattr(struct, "is_cbuffer", False):
                 self.structs.setdefault(name, struct)
 
+    def member_layout_type(self, declared):
+        """A native Slang device pointer occupies eight bytes. Keep the type in the declaration."""
+        if self.slang_pointers:
+            if isinstance(declared, A.PointerType) and not declared.address_space:
+                return A.PrimitiveType("uint64_t")
+            if isinstance(declared, A.ArrayType):
+                element = self.member_layout_type(declared.element_type)
+                if element is not declared.element_type:
+                    return A.ArrayType(element, declared.size)
+        if _struct_name(declared) in self.references:
+            return A.PrimitiveType("uint64_t")
+        return declared
+
     def tuples(self, members, placed):
         """The members to lay out, with every placement (``True``), offsets alone (``"offset"``) or none."""
         return [
             (
                 member.name,
-                (
-                    A.PrimitiveType("uint64_t")
-                    if _struct_name(member.member_type) in self.references
-                    else member.member_type
-                ),
+                self.member_layout_type(member.member_type),
                 member_is_row_major(member),
                 member_explicit_offset(member) if placed else None,
                 member_explicit_alignment(member) if placed is True else None,
@@ -693,7 +703,7 @@ def refuse_unplaced_member_offsets(program, target) -> None:
         return
     if target in KEEPING_TARGETS:
         return
-    structs = _Structs(program)
+    structs = _Structs(program, slang_pointers=target in SLANG_TARGETS)
     _check_storage_elements(structs, program, target)
     if target in METAL_TARGETS:
         native = (METAL_LAYOUT,)

@@ -108,7 +108,7 @@ class CrossGL(Dialect):
         the ``@buffer_layout`` rule it is marked with, where it is not CrossGL's default, and the buffers named in
         ``parts["read_only"]`` are ``readonly``."""
         # Native slangc puts the device address uniforms in binding 0, ahead of the storage buffers.
-        references = parts.get("word_references")
+        references = parts.get("word_references") or parts.get("device_pointers")
         layouts = parts.get("layouts", {})
         read_only = parts.get("read_only", ())
         return [

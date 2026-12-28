@@ -67,14 +67,11 @@ def test_aligned_word_reaches_the_pointed_to_memory(tmp_path, catalog, name):
     imported = runner.translate(native.source, native.suffix, "cgl", "slang")
     roundtrip = runner.translate(imported, ".cgl", "slang", "cgl")
     assert f"{name}<4>" in native.source and f"{name}<4>" in generated
-    # The native and buffer-reference probes reserve binding 0 for global uniforms. An imported
-    # pointer uses explicit storage-buffer slots 0 and 1, leaving slot 2 for its address.
+    # The round trip makes the global block explicit. Its pointer must
+    # remain at the native binding, ahead of both storage buffers.
     load = name == "loadAligned"
-    for source, bindings in (
-        (native.source, (0, 1, 2)),
-        (generated, (0, 1, 2)),
-        (roundtrip, (2, 0, 1)),
-    ):
+    bindings = (0, 1, 2)
+    for source in (native.source, generated, roundtrip):
         shader, binary = tmp_path / "probe.slang", tmp_path / "probe.spv"
         shader.write_text(source)
         _run(
@@ -94,7 +91,13 @@ def test_aligned_word_reaches_the_pointed_to_memory(tmp_path, catalog, name):
         _run(["spirv-val", "--target-env", "vulkan1.2", binary])
         assembly = _run(["spirv-dis", binary])
         addresses, inp, out = bindings
-        assert f"OpDecorate %globalParams Binding {addresses}" in assembly
+        # slangc names its implicit block globalParams and preserves the
+        # explicit block's name. Identify the actual uniform by storage class.
+        (block,) = re.findall(
+            r"^ *(%\S+) = OpVariable %\S+ Uniform$", assembly, re.MULTILINE
+        )
+        assert f"OpDecorate {block} DescriptorSet 0" in assembly
+        assert f"OpDecorate {block} Binding {addresses}" in assembly
         assert f"OpDecorate %outp Binding {out}" in assembly
         if not load:
             assert f"OpDecorate %iin Binding {inp}" in assembly
