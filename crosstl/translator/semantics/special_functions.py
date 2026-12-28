@@ -17,7 +17,11 @@ positive operands, ``hypot`` 2, ``remainder`` 0, ``tanpi`` 5, ``asinpi`` 4, ``si
   results. Scale by 2^48 to keep the difference normal, then undo the factor of 2^16 on the root. For a
   subnormal input, set the exponent to -78 and subtract 2^-78. The exact difference is the significand
   times 2^-101, without an integer-to-float conversion.
-- ``hypot`` scales the operands by a power of two, so that no square overflows or vanishes.
+- ``hypot`` scales the operands by a power of two to preserve both significant squares. In the tiny
+  range, scaling by 2^96 raises the smallest positive square to 2^-106. To restore a subnormal result,
+  add 2^-30 so that one ulp equals a scaled subnormal step, then remove the exponent bits. Scale until
+  the larger operand reaches 2^-48. Above that, dropping a subnormal square (less than 2^-126) changes
+  the sum by less than 2^-30 relative to the larger square.
 - ``expm1`` and the exponential in ``erfc`` reduce ``x = k ln 2 + r`` with ``ln 2`` in two parts. ``log1p`` keeps
   the rounding error of ``1 + x``.
 - ``erfc`` is ``exp(-x * x)`` times a polynomial over ``1 + 2x``. The exponentials of an exact and a small part of
@@ -37,6 +41,18 @@ positive operands, ``hypot`` 2, ``remainder`` 0, ``tanpi`` 5, ``asinpi`` 4, ``si
 from __future__ import annotations
 
 __all__ = ["CORE_FUNCTIONS", "SPECIAL_FUNCTIONS"]
+
+
+def _scale_small_magnitude(bits, shift):
+    """Scale a small unsigned binary32 magnitude by 2^shift without denormal arithmetic.
+
+    Increment a normal exponent directly. For a subnormal, put its fraction into a normal
+    number with unbiased exponent shift - 126 and subtract the implicit leading one.
+    """
+    unit = f"0x{(shift + 1) << 23:08X}u"
+    return f"""{bits} < 0x00800000u
+            ? uintBitsToFloat({bits} | {unit}) - uintBitsToFloat({unit})
+            : uintBitsToFloat({bits} + 0x{shift << 23:08X}u)"""
 
 
 def _polynomial(variable, coefficients):
@@ -461,9 +477,7 @@ SPECIAL_FUNCTIONS = {
     float a = uintBitsToFloat(bits);
     float scale = 1.0;
     if (bits < 0x0C800000u) {{
-        a = bits < 0x00800000u
-            ? uintBitsToFloat(bits | 0x18800000u) - uintBitsToFloat(0x18800000u)
-            : uintBitsToFloat(bits + 0x18000000u);
+        a = {_scale_small_magnitude("bits", 48)};
         scale = 0.0000152587890625;
     }} else if (bits >= 0x7E000000u) {{
         a = a * 0.125;
@@ -487,18 +501,21 @@ SPECIAL_FUNCTIONS = {
         return {_INFINITY};
     }}
     uint largest = max(a, b);
-    float down = 1.0;
-    float up = 1.0;
-    if (largest >= 0x5E800000u) {{
-        down = 8.4703294725e-22;
-        up = 1180591620717411303424.0;
-    }} else if (largest < 0x20800000u) {{
-        down = 1208925819614629174706176.0;
-        up = 8.2718061255302767e-25;
+    if (largest < 0x27800000u) {{
+        float u = {_scale_small_magnitude("a", 96)};
+        float v = {_scale_small_magnitude("b", 96)};
+        float scaled = sqrt(u * u + v * v);
+        if (scaled < uintBitsToFloat(0x30800000u)) {{
+            return uintBitsToFloat(floatBitsToUint(scaled + uintBitsToFloat(0x30800000u)) - 0x30800000u);
+        }}
+        return uintBitsToFloat(floatBitsToUint(scaled) - 0x30000000u);
     }}
-    float p = uintBitsToFloat(a) * down;
-    float q = uintBitsToFloat(b) * down;
-    return sqrt(p * p + q * q) * up;""",
+    if (largest < 0x5E800000u) {{
+        return sqrt(x * x + y * y);
+    }}
+    float p = x * 8.4703294725e-22;
+    float q = y * 8.4703294725e-22;
+    return sqrt(p * p + q * q) * 1180591620717411303424.0;""",
     ),
     "expm1": (
         _F,

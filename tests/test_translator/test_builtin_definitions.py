@@ -222,21 +222,37 @@ def test_a_binary64_operand_of_lgamma_has_no_definition(tmp_path):
         translate(tmp_path, source, "opengl")
 
 
-@pytest.mark.parametrize("target", VALUE_TARGETS)
-def test_cube_root_keeps_small_halley_corrections(tmp_path, target):
+def _binary32_results(tmp_path, target, expression, inputs, count):
     source = """
-shader Roots {
+shader Probe {
     compute {
         layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
         buffer float* fin;
         buffer float* outp;
         void main() {
             uint i = gl_GlobalInvocationID.x;
-            outp[i] = cbrt(fin[i]);
+            outp[i] = EXPRESSION;
         }
     }
 }
-"""
+""".replace("EXPRESSION", expression)
+    guard = 0x13579BDF
+    buffers = [("I", inputs), ("I", [guard] * (count + 1))]
+    before, words = kernel_values(tmp_path, source, target, buffers, count, ".cgl")
+    assert list(before) == inputs and words[-1] == guard
+    return words[:-1]
+
+
+def _float(word):
+    return struct.unpack("<f", struct.pack("<I", word))[0]
+
+
+def _bits(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_cube_root_keeps_small_halley_corrections(tmp_path, target):
     # The correction can be subnormal even for normal operands. Check both sides of every
     # exponent transition, including the two thresholds where the helper rescales the input.
     magnitudes = [0, 1, 0x111, 0x00900000, 0x7F7FFFFF, 0x7F800000, 0x7FC00042]
@@ -244,19 +260,66 @@ shader Roots {
         edge = exponent << 23
         magnitudes.extend((edge - 1, edge, edge + 1))
     inputs = [x | sign for x in magnitudes for sign in (0, 0x80000000)]
-    guard = 0x13579BDF
-    buffers = [("I", inputs), ("I", [guard] * (len(inputs) + 1))]
-    before, words = kernel_values(
-        tmp_path, source, target, buffers, len(inputs), ".cgl"
-    )
-    assert list(before) == inputs and words[-1] == guard
+    words = _binary32_results(tmp_path, target, "cbrt(fin[i])", inputs, len(inputs))
     for word, result in zip(inputs, words):
-        x = struct.unpack("<f", struct.pack("<I", word))[0]
+        x = _float(word)
         if math.isnan(x):
-            assert math.isnan(struct.unpack("<f", struct.pack("<I", result))[0])
+            assert math.isnan(_float(result))
         elif x == 0.0 or math.isinf(x):
             assert result == word
         else:
             root = math.copysign(abs(x) ** (1 / 3), x)
-            expected = struct.unpack("<I", struct.pack("<f", root))[0]
+            expected = _bits(root)
             assert abs(int(result) - expected) <= 2, hex(word)
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_hypot_keeps_tiny_operands_and_outputs(tmp_path, target):
+    # Both argument orders, including the 3-4-5 triple in units of the smallest
+    # subnormal and values across each boundary where the operands are scaled.
+    magnitudes = [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        0x00400001,
+        0x00900000,
+        0x3F800000,
+        0x7F7FFFFF,
+        0x7F800000,
+        0x7FC00042,
+    ]
+    # A smaller operand below 2^-63 has a subnormal square. It can still contribute
+    # many bits to the norm of a larger operand above 2^-62.
+    for boundary in (
+        0x00800000,
+        0x01000000,
+        0x20000000,
+        0x20800000,
+        0x27800000,
+        0x5E800000,
+    ):
+        magnitudes.extend((boundary - 1, boundary, boundary + 1))
+    signed = [x | sign for x in magnitudes for sign in (0, 0x80000000)]
+    pairs = [(x, y) for x in signed for y in signed]
+    inputs = [word for pair in pairs for word in pair]
+    results = _binary32_results(
+        tmp_path, target, "hypot(fin[2u * i], fin[2u * i + 1u])", inputs, len(pairs)
+    )
+    legs = {_float(3), _float(4)}
+    for (a, b), result in zip(pairs, results):
+        x, y = _float(a), _float(b)
+        expected = math.hypot(x, y)
+        if math.isnan(expected):
+            assert math.isnan(_float(result))
+        elif expected >= 2**128 - 2**103:
+            assert result == 0x7F800000
+        elif x == 0 or y == 0 or {abs(x), abs(y)} == legs:
+            assert result == _bits(expected)
+        else:
+            assert result != 0 and abs(int(result) - _bits(expected)) <= 2, (
+                hex(a),
+                hex(b),
+            )
