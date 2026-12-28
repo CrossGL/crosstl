@@ -57,3 +57,23 @@ def test_overloads_resolve_through_local_and_global_aliases():
     assert "count = int(gid);" in crossgl
     assert "buffer_store(out_values, gid, pick(value));" in crossgl
     assert "buffer_store(out_counts, gid, pick(count));" in crossgl
+
+
+def test_repeated_declarators_resolve_again_in_each_scope():
+    converter = MetalToCrossGLConverter()
+    for value in ("float", "int", "half"):
+        assert converter.resolve_local_type_aliases("vec<T, 4> &") == "vec<T, 4> &"
+        converter.local_type_alias_names.add("T")
+        converter.type_aliases["T"] = value
+        assert (
+            converter.resolve_local_type_aliases("vec<T, 4> &") == f"vec<{value}, 4>&"
+        )
+        assert converter.resolve_type_alias("T * &") == f"{value}*&"
+        assert converter.metal_source_overload_value_type("T * &") == f"{value}*"
+        converter.local_type_alias_names.clear()
+        converter.type_aliases.clear()
+
+        converter.template_type_bindings.append({"T": value})
+        assert converter.metal_source_overload_value_type("device const T &") == value
+        converter.template_type_bindings.pop()
+        assert converter.metal_source_overload_value_type("device const T &") == "T"

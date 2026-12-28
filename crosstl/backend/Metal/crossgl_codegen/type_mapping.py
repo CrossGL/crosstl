@@ -15,7 +15,7 @@ from ..texture_types import (
     METAL_DEPTH_TEXTURE_TYPES,
     METAL_SAMPLED_TEXTURE_TYPES,
 )
-from .support import MetalScalarAliasResolutionError
+from .support import MetalScalarAliasResolutionError, alias_declarator
 
 
 class MetalTypeMappingMixin:
@@ -491,11 +491,7 @@ class MetalTypeMappingMixin:
         if not metal_type:
             return metal_type
 
-        base = str(metal_type).strip()
-        suffix = ""
-        while base.endswith("*") or base.endswith("&"):
-            suffix = base[-1] + suffix
-            base = base[:-1].strip()
+        base, suffix = alias_declarator(str(metal_type))
 
         if base in SIMD_TYPE_ALIASES:
             # <simd/simd.h> reserves these names for the Metal types they alias.
@@ -507,7 +503,7 @@ class MetalTypeMappingMixin:
             and base not in self.type_aliases
         ):
             # A plain name absent from both alias tables cannot resolve further.
-            return f"{base}{suffix}"
+            return base + suffix
         scalar_binding = self.scalar_alias_binding(base)
         if scalar_binding is not None:
             return f"{scalar_binding[0]}{suffix}"
@@ -540,10 +536,7 @@ class MetalTypeMappingMixin:
                 if key in seen:
                     break
                 seen.add(key)
-                alias_suffix = ""
-                while aliased.endswith("*") or aliased.endswith("&"):
-                    alias_suffix = aliased[-1] + alias_suffix
-                    aliased = aliased[:-1].strip()
+                aliased, alias_suffix = alias_declarator(aliased)
                 base = self.materialize_alias_template_type(aliased)
                 suffix = alias_suffix + suffix
         finally:
