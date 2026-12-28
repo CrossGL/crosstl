@@ -177,6 +177,13 @@ whose checker may have changed or an unavailable device cannot establish a
 wrong result. The daily filing limit and the keys of existing issues stay
 the same.
 
+When the source also fails a numerical check, its result normally keeps
+the translated result out of the first group. An exception applies if
+strict and relaxed translations return identical output with more wrong
+values than the strict source on the same device, inputs and unambiguous
+rule. Subtracting the source count gives a lower bound on additional
+mismatches even when the first differences occur in a different order.
+
 Coverage also records why an original probe could not be checked. To see
 these findings without contacting the issue API, run
 `python -m tools.tracker file --coverage published/coverage.json --show probe/`
