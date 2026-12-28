@@ -75,6 +75,7 @@ class _Probe:
     runtime: str = ""
     source: str = ""
     check: str = ""
+    group: str = ""
 
     def uniform_failure(self) -> bool:
         """This reference uses uniform arrays instead of the input row's storage buffers."""
@@ -431,6 +432,16 @@ def _readback_failure(
             return True
         partial = "its native probe leaves output lanes unwritten"
     elif host == ("opencl", "opencl-pocl"):
+        if message == "native atomic update did not produce the expected changes":
+            from tools.coverage import opencl_atomics
+
+            # Only deterministic operations get a separately computed expected
+            # output. A failed layout check never reaches the native launch.
+            return (
+                probe.category == "function"
+                and isinstance(probe.group, str)
+                and probe.name in opencl_atomics.OPERATIONS.get(probe.group, {})
+            )
         if message in {
             "native probe changed an input or a guard",
             "native probe interrupted",
@@ -564,7 +575,14 @@ def rows(
         for feature in row.get("features", ()):
             name = feature["name"]
             detail = _stable(feature.get("detail") or "")
-            probe = _Probe(language, direction, name, feature["category"], detail)
+            probe = _Probe(
+                language,
+                direction,
+                name,
+                feature["category"],
+                detail,
+                group=feature.get("group", ""),
+            )
             if feature["outcome"] == "untested":
                 if (
                     detail.startswith(
