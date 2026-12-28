@@ -297,13 +297,15 @@ class VulkanESProbe(_BufferLayout):
 
     @property
     def description(self):
+        if self.operation in gles_vulkan.SPECIALIZATIONS:
+            return "64 binary32 values with the module default and 64 with specialization ID 0 overridden"
         resource = (
             "textures" if self.operation == gles_vulkan.SHARED_SAMPLER else "constants"
         )
         return f"two sets of 64 binary32 values computed with different {resource}"
 
     def alternate(self, data: bytes | None):
-        if self.operation == gles_vulkan.SHARED_SAMPLER:
+        if self.operation not in gles_vulkan.OFFSETS:
             return replace(self, rotated=True), None
         # Cycle two words to replace both scale and bias. No upload depends
         # on the reflected offsets, which are separately checked.
@@ -321,15 +323,16 @@ class VulkanESProbe(_BufferLayout):
         # Small multiples of 1/8 make both the product and the sum exact.
         return ((np.arange(self.threads, dtype=np.float32) - 32) * 0.125,)
 
-    def check_native(self, words):
+    def _expected_words(self):
         import numpy as np
 
         if self.operation == gles_vulkan.SHARED_SAMPLER:
             seed = gles_vulkan.SECOND_SEED if self.rotated else 0
-            expected = gles_vulkan.sample_words(self.inputs()[0], seed)
-            if not np.array_equal(words, expected):
-                return False, {"reason": "unexpected native shared-sampler readback"}
-            return True, {}
+            return gles_vulkan.sample_words(self.inputs()[0], seed)
+        if self.operation in gles_vulkan.SPECIALIZATIONS:
+            return gles_vulkan.specialization_words(
+                self.operation, self.inputs()[0], self.rotated
+            )
         from .execution import CONSTANTS
 
         constants = np.frombuffer(CONSTANTS, "<f4")
@@ -337,8 +340,12 @@ class VulkanESProbe(_BufferLayout):
         shift = 2 if self.rotated else 0
         scale = constants[first // 4 + shift]
         bias = constants[rest[0] // 4 + shift] if rest else 0
-        expected = self.inputs()[0] * scale + bias
-        if not np.array_equal(words, expected.view(np.uint32)):
+        return (self.inputs()[0] * scale + bias).view(np.uint32)
+
+    def check_native(self, words):
+        import numpy as np
+
+        if not np.array_equal(words, self._expected_words()):
             return False, {"reason": f"unexpected native {self.operation} readback"}
         return True, {}
 

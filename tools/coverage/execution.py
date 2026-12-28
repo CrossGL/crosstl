@@ -1369,7 +1369,7 @@ def _execute(
                 language=runs_as, source=text
             )
             if profiled:
-                # A second upload catches hard-coded constants or exchanged image bindings.
+                # A second payload catches hard-coded values or exchanged image bindings.
                 second = repeats[identity] = f"alternate-{identity}"
                 probe, payload = receiver.alternate(constants)
                 alternate = _case(
@@ -1385,6 +1385,10 @@ def _execute(
                 )
                 if receiver.operation == gles_vulkan.SHARED_SAMPLER:
                     alternate.sampled_image_seed = gles_vulkan.SECOND_SEED
+                elif receiver.operation in gles_vulkan.SPECIALIZATIONS:
+                    alternate.spec_id_zero = gles_vulkan.SPECIALIZATIONS[
+                        receiver.operation
+                    ]
                 cases.append(alternate)
                 environments[second] = environments[identity]
         if profiled:

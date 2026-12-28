@@ -484,6 +484,80 @@ def test_interface_takes_constants_from_another_set_and_refuses_storage_there(tm
         interface(path, "spirv", 1)
 
 
+@pytest.mark.parametrize(
+    "declaration,value,word",
+    [
+        ("OpSpecConstant %int 3", -5, 0xFFFFFFFB),
+        ("OpSpecConstant %float 1.5", -2.25, 0xC0100000),
+        ("OpSpecConstantTrue %bool", False, 0),
+        ("OpSpecConstantFalse %bool", True, 1),
+    ],
+)
+def test_vulkan_specialization_is_an_optional_typed_word(
+    tmp_path, declaration, value, word
+):
+    path = tmp_path / "probe.spvasm"
+    path.write_text(
+        _module(
+            "OpDecorate %k SpecId 0\n",
+            f"%bool = OpTypeBool\n%k = {declaration}\n",
+        )
+    )
+    assert "specialization" not in interface(path, "spirv", 1)
+    assert interface(path, "spirv", 1, spec_id_zero=value)["specialization"] == word
+
+
+def test_vulkan_rejects_missing_ambiguous_or_incompatible_specializations(tmp_path):
+    path = tmp_path / "probe.spvasm"
+    module = _module("OpDecorate %k SpecId 0\n", "%k = OpSpecConstant %int 3\n")
+    for source, value in (
+        (_module(), 5),
+        (module.replace("SpecId 0", "SpecId 1"), 5),
+        (module.replace("SpecId 0", "SpecId 0\nOpDecorate %other SpecId 1"), 5),
+        (module.replace("OpTypeInt 32 1", "OpTypeInt 64 1"), 5),
+        (module, False),
+        (module, 5.0),
+        (module, 2**31),
+        (module, -(2**31) - 1),
+    ):
+        path.write_text(source)
+        with pytest.raises(InterfaceChanged, match="(?i)specialization"):
+            interface(path, "spirv", 1, spec_id_zero=value)
+
+
+def test_vkrun_checks_specialization_arguments_before_dispatch():
+    import subprocess
+
+    from .toolchains import vkrun
+
+    tool = vkrun()
+    if not tool.available:
+        pytest.skip(tool.reason)
+    for arguments in (
+        [""],
+        ["0000000G"],
+        ["-0000001"],
+        ["000000000"],
+        ["00000000"] * 2,
+    ):
+        result = subprocess.run(
+            [
+                *tool.command,
+                "unused.spv",
+                "main",
+                "1",
+                "1",
+                "1",
+                *(f"spec0:{arg}" for arg in arguments),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert result.returncode == 1
+        assert "invalid specialization word" in result.stdout
+
+
 def test_interface_reads_the_workgroup_size_builtin_and_size_ids(tmp_path):
     path = tmp_path / "probe.spvasm"
     spec = _module(
@@ -493,6 +567,8 @@ def test_interface_reads_the_workgroup_size_builtin_and_size_ids(tmp_path):
     )
     path.write_text(spec)
     assert interface(path, "spirv", 1)["group"] == (8, 1, 1)
+    with pytest.raises(InterfaceChanged, match="fixed workgroup"):
+        interface(path, "spirv", 1, spec_id_zero=4)
     identified = _module(
         types="%uint_4 = OpConstant %uint 4\n%uint_1 = OpConstant %uint 1\n"
     ).replace(

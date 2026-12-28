@@ -166,6 +166,7 @@ def prepare(
             input_count=len(case.input_buffers),
             slots=case.slots,
             omitted_input=case.omitted_input,
+            spec_id_zero=case.spec_id_zero,
         )
         if case.writable_inputs and case.threads % abi["group"][0]:
             raise InterfaceChanged(

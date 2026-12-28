@@ -95,6 +95,8 @@ class Case:
     source_options: dict = field(default_factory=dict)
     # Vary deterministic Vulkan sampled-image payloads without changing the descriptor layout.
     sampled_image_seed: int = 0
+    # Vulkan pipeline specialization, ID 0. None keeps the module default.
+    spec_id_zero: bool | int | float | None = None
 
     @property
     def input_buffers(self):

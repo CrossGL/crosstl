@@ -254,6 +254,8 @@ def execute_vulkan(job):
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
     directory = Path(job["directory"])
     args = [executable, job["binary"], job["entry"], _groups(job), 1, 1]
+    if "specialization" in job:
+        args.append(f"spec0:{job['specialization']:08x}")
     for binding, filename in zip(
         job["bindings"], buffer_files(len(job["bindings"]) - 1)
     ):

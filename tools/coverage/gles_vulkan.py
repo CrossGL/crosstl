@@ -1,4 +1,4 @@
-"""The GLSL ES resource probes that explicitly require Vulkan.
+"""The GLSL ES compute probes that explicitly require Vulkan.
 
 Bind the reflected SPIR-V only after checking the probe's ABI. Otherwise
 moving a uniform to another set could pass because the Vulkan host follows
@@ -25,6 +25,42 @@ OFFSETS = {
 }
 
 
+# The first dispatch uses the module default. The second supplies this
+# independently typed value to Vulkan at pipeline creation, without recompiling.
+SPECIALIZATIONS = {
+    "specialization-constant": 5,
+    "specialization-constant-bool": False,
+    "specialization-constant-expression": 5,
+    "specialization-constant-float": -2.25,
+    "specialization-constant-in-helper": 5,
+    "specialization-constant-vector": 5,
+    "specialization-array-size": 6,
+}
+
+
+def specialization_words(name, inputs, overridden):
+    """Evaluate the two fixture contracts directly on exact binary32 inputs."""
+    import numpy as np
+
+    if name == "specialization-constant-bool":
+        expected = inputs if overridden else -inputs
+    elif name == "specialization-constant-float":
+        expected = inputs * (-2.25 if overridden else 1.5)
+    elif name == "specialization-array-size":
+        count = 6 if overridden else 4
+        expected = inputs * count + count
+    else:
+        scale = 5 if overridden else 3
+        if name == "specialization-constant-expression":
+            scale = 2 * scale + 1
+        elif name == "specialization-constant-vector":
+            scale += 1
+        expected = inputs * scale
+        if name == "specialization-constant-in-helper":
+            expected += 1
+    return expected.view(np.uint32)
+
+
 def accepts(result: Result) -> bool:
     """Rows with a Vulkan target and a host oracle, never ordinary ES kernels or pairs."""
     feature = result.feature
@@ -32,8 +68,13 @@ def accepts(result: Result) -> bool:
         feature.language == "gles"
         and feature.target == "vulkan"
         and feature.stage == "compute"
-        and feature.category == "resource"
-        and (feature.name in OFFSETS or feature.name == SHARED_SAMPLER)
+        and (
+            (feature.category == "compute" and feature.name in SPECIALIZATIONS)
+            or (
+                feature.category == "resource"
+                and (feature.name in OFFSETS or feature.name == SHARED_SAMPLER)
+            )
+        )
         and feature.signature is None
         and not feature.extension
         and result.direction in DIRECTIONS
@@ -84,6 +125,29 @@ def _sampler_layout(resources, output: bool) -> str:
     return ""
 
 
+def _shared_layout(name, text, defined):
+    """Never increase the loop bound on a fixed or independently sized tile."""
+    shared = [
+        args[0]
+        for op, args in defined.values()
+        if op == "OpVariable" and args[1] == "Workgroup"
+    ]
+    arrays = [key for key, (op, _) in defined.items() if op == "OpTypeArray"]
+    if name != "specialization-array-size":
+        return not shared and not arrays
+    if len(shared) != 1 or len(arrays) != 1:
+        return False
+    # The interface check already proved there is exactly one signed ID 0.
+    element, length = defined[arrays[0]][1]
+    return (
+        defined[shared[0]] == ("OpTypePointer", ["Workgroup", arrays[0]])
+        and defined[element] == ("OpTypeFloat", ["32"])
+        and re.search(rf"^\s*OpDecorate {re.escape(length)} SpecId 0$", text, re.M)
+        is not None
+        and defined[length][1][1] == "4"
+    )
+
+
 def layout_error(
     name: str, path: Path, text: str, defined: dict, *, output: bool
 ) -> str:
@@ -93,9 +157,17 @@ def layout_error(
     if not re.search(r"^\s*OpSource ESSL (?:310|320)$", text, re.M):
         return "expected a GLSL ES compute module"
     try:
-        layout = interface(path, "spirv", 1, constants=name in OFFSETS)
+        layout = interface(
+            path,
+            "spirv",
+            1,
+            constants=name in OFFSETS,
+            spec_id_zero=SPECIALIZATIONS.get(name),
+        )
     except InterfaceChanged as error:
         return str(error)
+    if name in SPECIALIZATIONS and not _shared_layout(name, text, defined):
+        return "unexpected shared storage for the specialization"
     if layout["group"] != (1, 1, 1):
         return "expected a single invocation"
     if name == SHARED_SAMPLER:

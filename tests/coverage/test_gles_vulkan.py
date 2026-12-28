@@ -251,3 +251,84 @@ def test_shared_sampler_needs_two_images_and_both_payloads(direction):
         not bad_native.runtime
         and "unexpected native shared-sampler" in bad_native.unrun
     )
+
+
+@pytest.mark.parametrize(
+    "name,default,override",
+    [
+        ("specialization-constant", (3, 0), (5, 0)),
+        ("specialization-constant-bool", (-1, 0), (1, 0)),
+        ("specialization-constant-expression", (7, 0), (11, 0)),
+        ("specialization-constant-float", (1.5, 0), (-2.25, 0)),
+        ("specialization-constant-in-helper", (3, 1), (5, 1)),
+        ("specialization-constant-vector", (4, 0), (6, 0)),
+        ("specialization-array-size", (4, 4), (6, 6)),
+    ],
+)
+def test_specialization_needs_both_exact_readbacks(name, default, override):
+    feature = Feature("gles", "compute", name, None, target="vulkan")
+    row = replace(_row(), feature=feature)
+    assert execution.executable(row) and not linking.linkable(row)
+    assert not gles_compute.accepts(row)
+    assert not buffer_probe(row, via_spirv=False)
+    first = buffer_probe(row)
+    second, upload = first.alternate(None)
+    assert upload is None
+    for probe, other, (scale, bias) in (
+        (first, second, default),
+        (second, first, override),
+    ):
+        values = probe.inputs()[0] * scale
+        if bias:
+            values += bias
+        words = values.view(np.uint32)
+        assert probe.check_native(words)[0]
+        assert not other.check_native(words)[0]
+        assert not probe.check_native(words[:-1])[0]
+        words[-1] ^= 1
+        assert not probe.check_native(words)[0]
+
+
+@pytest.mark.parametrize("direction", DIRECTIONS)
+def test_vulkan_uses_the_module_default_and_a_real_override(direction):
+    _vulkan()
+    action = runner.run_input if direction == "input" else runner.run_output
+    rows = {
+        name: action(Feature("gles", "compute", name, None, target="vulkan"), "gles")
+        for name in gles_vulkan.SPECIALIZATIONS
+    }
+    assert len(rows) == 7 and all(r.outcome == "supported" for r in rows.values())
+    scalar = rows["specialization-constant"]
+    native, generated = scalar.sources
+    # Both mutants keep a working specification ID. Only the last invocation
+    # of one dispatch diverges, so a check of either dispatch alone can pass.
+    broken = [
+        generated.replace(
+            "float(scale)", f"float(scale) + float(i == 63u && scale == {value})"
+        )
+        for value in (3, 5)
+    ]
+    bad_native = native.replace("float(scale)", "float(scale == 3 ? 3 : 0)")
+    moved = generated.replace("constant_id = 0", "constant_id = 1")
+    tile = rows["specialization-array-size"]
+    fixed = tile.sources[1].replace("tile[count]", "tile[6]")
+    assert all(s != generated for s in [*broken, moved])
+    assert bad_native != native and fixed != tile.sources[1]
+    cases = [
+        *rows.values(),
+        *(replace(scalar, sources=(native, s)) for s in [*broken, moved]),
+        replace(tile, sources=(tile.sources[0], fixed)),
+        replace(scalar, sources=(bad_native, generated)),
+    ]
+    results, used = execution.run(cases, _VULKAN, workers=1)
+    assert used == [_VULKAN]
+    *same, default, override, relocated, fixed_size, missing = results
+    for r in same:
+        assert (
+            r.runtime == _VULKAN and r.outcome == "supported" and not r.linked
+        ), r.unrun
+    for r in (default, override):
+        assert r.outcome == "wrong" and execution.DIVERGED in r.detail
+    for r in (relocated, fixed_size):
+        assert r.outcome == "wrong" and execution.REBOUND in r.detail
+    assert not missing.runtime and "unexpected native specialization" in missing.unrun

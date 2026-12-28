@@ -393,6 +393,12 @@ The Vulkan `shared-sampler` probe binds two separate sampled images and one samp
 two distinct sets of texels because the default images alone give equal sums when swapped.
 The host checks every nearest sample against the texture data and verifies the descriptor
 set, binding and format of each resource before dispatch.
+
+The fixed-workgroup specialization probes run with the module default and again with a
+typed override for ID 0 at Vulkan pipeline creation. The host checks the scalar type and
+width, the shared array length when present, and 64 exact values in each readback. A
+default-only execution cannot establish that the translation preserved specialization.
+
 Use `--execute --runtimes vulkan-lavapipe` to replay a Vulkan comparison on Linux. For a mixed
 WGSL comparison, use the recorded runtime name as described above.
 
