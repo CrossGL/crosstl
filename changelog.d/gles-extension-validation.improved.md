@@ -1,0 +1,1 @@
+GLSL ES clip distance, cull distance and viewport index probes can use the OpenGL ES driver's compiler when glslang lacks the required extension. The report keeps the glslang diagnostic and identifies the driver that compiled and linked both shaders.

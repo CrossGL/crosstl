@@ -6,7 +6,7 @@ functions they make public, and this module turns each into a feature with a sig
 Generic parameters are made concrete as in the HLSL list: a floating-point or arithmetic ``T`` is ``float``, an
 integer, atomic or unconstrained one ``int``, a logical one ``uint``, and a ``let`` size is 2, or 4 for the length of a
 cooperative vector (``CoopVec<T, N>``), which keeps its element type and length. A value parameter no argument fixes,
-such as the alignment of ``loadAligned``, is spelled out as 4. A string argument is the empty literal, a pack of
+such as the alignment of ``loadAligned``, is spelled out as 4. A string argument is a literal, a pack of
 parameters (``expand each T``) is empty, a type pack (``each T``) is one ``int``, so that ``makeTuple`` makes a
 ``Tuple<int>``, and a pointer is a uniform that holds a device address. A function whose every
 ``[require(...)]`` names a stage-only capability is probed in that stage. Probes compile for SPIR-V. A function whose

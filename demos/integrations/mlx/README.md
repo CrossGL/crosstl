@@ -728,7 +728,7 @@ entries and 39 shapes. Exact old sources were reproduced before comparing every
 changed function and declaration: 2,302 artifacts change and 94 remain identical.
 All 4,792 old/current strict DXC compiles pass, and a second independent compile
 of every current artifact reproduces all 2,396 DXIL modules byte for byte.
-The 9,216 materializations and 27,382 reflected resources remain covered.
+That review covered 9,216 materializations and 27,382 reflected resources.
 Among them, 384 logical-half resources in 232 entries retain their two-byte
 stride while using explicit unsigned-16 storage encoding. Other binding, access,
 layout and entry-point fields agree; a non-required subgroup-size constant still
@@ -3814,11 +3814,13 @@ The current harness verifies:
   historical revision `846d176227a0ac13d2667e58d2bb68b322109ab0` to OpenGL. The compact schema-v2
   `contracts/reduce.opengl-translation.json` contract spans the same 39 exact
   ABI shapes, nine kernel templates, six operator families, 44 concrete
-  operator types, and 13 input/output types. It pins 9,216 exact
-  materializations, 44,853,060 generated GLSL bytes, and 25,088
+  operator types, and 13 input/output types. It pins 7,418 exact
+  materializations, 45,171,535 generated GLSL bytes, and 25,088
   resources across scalar-layout-aware one- through twelve-resource target ABIs.
-  Complete source comparisons and strict compiler checks cover every entry.
-  The latest review reconstructs every previous source identity and verifies
+  The regenerated GLSL from all 24 reduction shards compiles with glslang
+  16.2.0 and 16.6.0. Both sets of 2,396 modules pass SPIR-V validation.
+  Version 16.2.0 reproduces all 2,396 archived modules byte for byte.
+  An earlier review reconstructs every previous source identity and verifies
   each specialized helper body, including its tail-loop continuation, before
   accepting duplicated helper definitions. All 2,396 current modules compile
   and validate; 1,124 optimized modules are byte-identical to their predecessors.
@@ -3894,7 +3896,7 @@ The current harness verifies:
   `contracts/reduce.directx-translation.json` contract pins every standalone
   `CSMain` HLSL artifact and its native DXIL identity across the same 39 exact
   ABI shapes, nine kernel templates, six operator families, 44 concrete
-  operator types, 13 input/output types, and 9,216 exact materializations.
+  operator types, 13 input/output types, and 7,418 exact materializations.
   Exact HLSL target reflection contains 27,382 resources across one- through
   thirteen-resource interfaces; the 37 shapes other than `init` and `all`
   receive generated `CrossGLDispatchInfo` metadata. Portable unshadowed `NAN`,
@@ -3910,7 +3912,7 @@ The current harness verifies:
   materialization, workgroup metadata, and reflected ABI, and compile with
   checksum-pinned DXC using `-enable-16bit-types -WX -T cs_6_2 -E CSMain`,
   requiring 2,396 non-empty DXIL modules. The reviewed references total
-  37,884,036 HLSL bytes and 24,201,972 DXIL bytes. Source references preserve
+  37,828,245 HLSL bytes and 24,419,228 DXIL bytes. Source references preserve
   the original integer-product grouping. The subsequent half-selection review
   reproduces all 78 previous half minimum/maximum sources and DXIL identities,
   compares complete bodies and interfaces, and updates 76 changed references;
@@ -3919,7 +3921,7 @@ The current harness verifies:
   reproduces all 78 current modules. Shared Windows selection checks cover
   every binary16 encoding in both operand positions, with 853,840 exact values
   and 64 guards; they do not execute these complete reduction kernels.
-  The latest review reproduces every previous source and DXIL identity and
+  An earlier review reproduces every previous source and DXIL identity and
   independently recompiles all 2,396 current modules. Of those modules, 2,152
   remain byte-identical. The other 244 include 52 bfloat NaN-predicate corrections
   and 192 signed/unsigned byte-load corrections; these are not presented as
@@ -3937,6 +3939,12 @@ The current harness verifies:
   binary family, so DXC no longer folds the zero components of complex
   constants. Checksum-pinned DXC recompiles all 76 with warnings fatal, and
   their DXIL identities are re-pinned.
+  The [reduction shards at `2bd604137`](https://github.com/CrossGL/crosstl/actions/runs/51939598170)
+  provide all 2,396 HLSL and DXIL pairs for the current references. The HLSL
+  changes in 1,974 entries. Independent compilation with the pinned Linux DXC
+  reproduces every retained module byte for byte. Of the 1,800 changed DXIL
+  identities, 80 already differed from the old references for unchanged HLSL.
+  The 39 ABI shapes and all reflected resource digests remain unchanged.
   This records complete
   translation, reflection and compiler coverage for this historical HLSL corpus,
   not numerical execution or MLX host runtime redirection. Other target reference
@@ -5431,8 +5439,8 @@ This review does not substitute for new-head Windows numerical execution.
 
 The explicit OpenGL software-subgroup artifacts are 8,030 and 8,036 bytes with
 SHA-256
-`5a517235076f7fb636727a26f98787df8bab87eccd1fc623f7b7e6439f88383a`
-and `e39ef4311dee5d06fba17542fa53bb1d34d8c13a647dde2c5deac26f1d6f6d0b`.
+`ca8b5b61a9b017dba05341e46279942fa3181e5e3a56ce7f299371446dffe964`
+and `e0e93d6fed2eb6ca3696607b17f26bb966546d6c6b101e459bd91bc1b4e15b67`.
 They admit direct shuffle-helper calls only inside a canonical workgroup-uniform
 halving loop (`offset > 0` with `/= constant >= 2` or `>>= constant >= 1`),
 while lane-varying, nonterminating, escaping, mutated, indirect, and nested
@@ -7078,7 +7086,7 @@ current artifacts against their exact accepted predecessors. Every pair has
 identical reflected interfaces and produces a byte-identical Metal library;
 the differences are unused-parameter annotations and explicitly typed integer
 boundary constants. The other 300 entries retain their previously reviewed
-sources and compiler evidence. All 9,216 materializations and 25,088 resources
+sources and compiler evidence. All 7,418 materializations and 25,088 resources
 are preserved. This completes the historical reference review, not numerical
 qualification at the current integration pin.
 

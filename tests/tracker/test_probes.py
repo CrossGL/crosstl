@@ -5,6 +5,7 @@ from collections import Counter
 import pytest
 
 from tests.coverage.issue_cases import backend_row, coverage_report, feature_entry
+from tools.coverage import report
 from tools.tracker import engine, text
 from tools.tracker.model import Issue, items_of
 from tools.tracker.sources import probes
@@ -265,6 +266,63 @@ def test_absent_or_inconsistent_execution_totals_cannot_close_a_gap(fields):
     assert _plan(_rows(row | fields), _issue(finding)) == []
 
 
+@pytest.mark.parametrize(
+    "field,device,reason,passing",
+    [
+        ("runtime", "vulkan-lavapipe", INVALID, report.successful_executions),
+        (
+            "linked",
+            "opengl-llvmpipe",
+            "on opengl-llvmpipe, the driver stopped while linking it",
+            report.successful_links,
+        ),
+    ],
+)
+def test_probe_recovery_requires_consistent_feature_files(
+    tmp_path, field, device, reason, passing
+):
+    (finding,) = _rows(_row(_supported("sqrt", unrun=[reason]))).findings
+    issue = _issue(finding)
+    checked = _supported("sqrt", **{field: device})
+    row = _row(checked, _supported("cos", **{field: device}))
+    # A shorter feature file can still name the missing probe and its device.
+    partial = coverage_report(row | {"features": [checked]})
+    for name, data in report.site(partial).items():
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(data, encoding="utf-8")
+    loaded = report.load(tmp_path / "coverage.json")
+    assert _plan(probes.rows(loaded, "o/r"), issue) == []
+    assert _plan(_rows(row), issue)[0].kind == "close"
+    # A wrong translation proves the checker works, but cannot resolve a translation bug.
+    wrong = _row(checked | {"outcome": "wrong"})
+    assert _plan(_rows(wrong), issue)[0].kind == "close"
+    assert not list(passing(wrong))
+
+
+def test_probe_recovery_requires_an_exact_count_per_device():
+    (finding,) = _rows(_row(_supported("sqrt", unrun=[INVALID]))).findings
+    row = _row(
+        _supported("sqrt", runtime="vulkan-lavapipe, d3d12-warp"),
+        _supported("cos", runtime="d3d12-warp"),
+    )
+    row["executions"]["vulkan-lavapipe"] = 2
+    assert _plan(_rows(row), _issue(finding)) == []
+
+
+def test_link_and_execution_checks_on_one_driver_have_separate_verdicts():
+    device = "opengles-llvmpipe"
+    reason = f"on {device}, the driver stopped while linking it"
+    name = "short-circuit-logic"
+    (finding,) = _rows(_row(_supported(name, unrun=[reason]), language="gles")).findings
+    skipped = f"on {device}, its native probe leaves output lanes unwritten"
+    row = _row(_supported(name, linked=device, unrun=[skipped]), language="gles")
+    assert _plan(_rows(row), _issue(finding))[0].kind == "close"
+    assert not list(report.execution_verdicts(row))
+    row["features"][0]["unrun"] = [reason]
+    assert not _plan(_rows(row), _issue(finding))
+
+
 def test_missing_link_evidence_and_unknown_verdict_are_not_recoveries():
     device = "opengl-llvmpipe"
     failure = f"on {device}, the driver stopped while linking it"
@@ -327,3 +385,16 @@ def test_matrix_outage_recovers_only_with_the_same_complete_route_inventory():
     assert _plan(_matrix(partial, unrelated), issue) == []
     full = _cell("metal", *reversed(restored), observed)
     assert _plan(_matrix(full), issue)[0].kind == "close"
+
+
+@pytest.mark.parametrize("field", ["runtime", "linked", "runtime_failures", "unrun"])
+def test_corrupt_device_metadata_cannot_drop_other_issues_or_confirm_recovery(field):
+    (finding,) = _rows(_row(_supported("sqrt", unrun=[INVALID]))).findings
+    row = _row(_supported("sqrt", unrun=[INVALID]), _supported("cos", unrun=[INVALID]))
+    row["features"][0][field] = None
+    [edit] = _plan(_rows(row), _issue(finding))
+    assert edit.kind == "edit"
+    assert items_of(edit.body) == {
+        f"runtime/vulkan-lavapipe/rust/output/function/{name}"
+        for name in ("sqrt", "cos")
+    }

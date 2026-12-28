@@ -8,6 +8,7 @@ import pytest
 
 import crosstl
 from crosstl.backend.GLSL.cooperative_matrix_import import GlslCooperativeMatrixError
+from crosstl.backend.SPIRV.assembly_validation import SpirvInvalidModuleError
 from crosstl.backend.SPIRV.ray_tracing_import import SpirvInstructionUnsupportedError
 from crosstl.translator.semantics.subgroup_matrices import (
     SubgroupMatrixUnsupportedError,
@@ -204,8 +205,24 @@ void main() {
         crosstl.translate(str(path), "vulkan")
 
 
-@pytest.mark.parametrize("kept", ["KHR", "NV"])
-def test_a_type_with_the_other_extensions_operands_is_refused(tmp_path, kept):
+@pytest.mark.parametrize(
+    "kept,error,reason",
+    [
+        (
+            "KHR",
+            SpirvInvalidModuleError,
+            r"OpTypeCooperativeMatrixKHR .*needs at least 5 operands, got 4",
+        ),
+        (
+            "NV",
+            SpirvInstructionUnsupportedError,
+            r"OpTypeCooperativeMatrixNV .*has 5 operands instead of 4",
+        ),
+    ],
+)
+def test_a_type_with_the_other_extensions_operands_is_refused(
+    tmp_path, kept, error, reason
+):
     text = _assembly(tmp_path, CONVERTED)
     lines = []
     for line in text.splitlines():
@@ -215,5 +232,5 @@ def test_a_type_with_the_other_extensions_operands_is_refused(tmp_path, kept):
         lines.append(line)
     path = tmp_path / "shader.spvasm"
     path.write_text("\n".join(lines))
-    with pytest.raises(SpirvInstructionUnsupportedError, match="operands instead of"):
+    with pytest.raises(error, match=reason):
         crosstl.translate(str(path), "vulkan")

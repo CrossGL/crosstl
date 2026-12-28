@@ -177,9 +177,6 @@ class OpenGLProgramOptionMixin:
             if function is selected_function
             or getattr(function, "name", None) in reachable_names
         ]
-        scoped_ast.stages = StageMap()
-        scoped_ast = deepcopy(scoped_ast)
-        selected_copy_function = None
         scoped_ast.functions = [
             function
             for function in getattr(scoped_ast, "functions", []) or []
@@ -195,9 +192,9 @@ class OpenGLProgramOptionMixin:
             stage_type, stage = selected_stage
             selected_stage_copy = deepcopy(stage)
             selected_stages.append(stage_type, selected_stage_copy)
-            selected_copy_function = selected_stage_copy.entry_point
+            scoped_entry = selected_stage_copy.entry_point
         else:
-            selected_copy_function = next(
+            scoped_entry = next(
                 (
                     function
                     for function in scoped_ast.functions
@@ -207,7 +204,7 @@ class OpenGLProgramOptionMixin:
                 None,
             )
         scoped_ast.stages = selected_stages
-        if selected_copy_function is None:
+        if scoped_entry is None:
             raise OpenGLEntryPointSelectionError(
                 f"OpenGL source entry point '{entry_point}' could not be copied",
                 entry_point=entry_point,
@@ -217,12 +214,12 @@ class OpenGLProgramOptionMixin:
 
         reachable_names = self.entry_reachable_function_names(
             scoped_ast,
-            selected_copy_function,
+            scoped_entry,
         )
         scoped_ast.functions = [
             function
             for function in getattr(scoped_ast, "functions", []) or []
-            if function is selected_copy_function
+            if function is scoped_entry
             or getattr(function, "name", None) in reachable_names
         ]
         for _stage_type, stage in scoped_ast.stages.items():
@@ -231,7 +228,10 @@ class OpenGLProgramOptionMixin:
                 for function in getattr(stage, "local_functions", []) or []
                 if getattr(function, "name", None) in reachable_names
             ]
-        self.prune_entry_scoped_declarations(scoped_ast, selected_copy_function)
+        self.prune_entry_scoped_declarations(scoped_ast, scoped_entry)
+        # Pruning replaces lists on the shallow module and the already private stage.
+        # Copy the retained declarations, not every other entry's argument table.
+        scoped_ast = deepcopy(scoped_ast, {id(selected_stages): selected_stages})
         remember_scoped_control_sources(self, ast, scoped_ast)
         return scoped_ast
 

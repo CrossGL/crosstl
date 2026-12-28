@@ -138,12 +138,37 @@ class BitFunctions(NarrowLegalizer):
         # Narrow types of operations, by node identity, so the AST carries no annotation into later passes.
         self.operation_types = {}
 
+    def _calls(self):
+        """Find potential bit calls and the functions containing them before opening local scopes."""
+        wanted = set(_NARROW_NAMES)
+        if self.spell_hlsl:
+            wanted.update(_HLSL_SPELLINGS)
+        wanted.difference_update(self.functions)
+        names, callers = set(), set()
+        pending, seen = [self.program], set()
+        while pending:
+            node = pending.pop()
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            if isinstance(node, A.FunctionNode):
+                calls = {
+                    call_name(n)
+                    for n in node.walk()
+                    if isinstance(n, A.FunctionCallNode)
+                }
+                if not wanted.isdisjoint(calls):
+                    names.update(calls)
+                    callers.add(id(node))
+            else:
+                # Global, stage and member initializers have no enclosing function.
+                if isinstance(node, A.FunctionCallNode):
+                    names.add(call_name(node))
+                pending.extend(node.child_nodes())
+        return names & wanted, callers
+
     def run(self):
-        names = {
-            call_name(node)
-            for node in self.program.walk()
-            if isinstance(node, A.FunctionCallNode)
-        }
+        names, callers = self._calls()
         hlsl = self.spell_hlsl and bool(names & set(_HLSL_SPELLINGS))
         self.narrow = bool(names & _NARROW_NAMES) and mentions_narrow(self.program)
         if not (hlsl or self.narrow):
@@ -157,7 +182,7 @@ class BitFunctions(NarrowLegalizer):
             scope.declare_cbuffer(cbuffer)
         self._member_initializers()
         for function in getattr(program, "functions", None) or []:
-            if isinstance(function, A.FunctionNode):
+            if id(function) in callers:
                 self.function(function)
         for stage in self._stages():
             scope.push()
@@ -167,7 +192,7 @@ class BitFunctions(NarrowLegalizer):
             for function in list(getattr(stage, "local_functions", None) or []) + [
                 getattr(stage, "entry_point", None)
             ]:
-                if isinstance(function, A.FunctionNode):
+                if id(function) in callers:
                     self.function(function)
             scope.pop()
 
