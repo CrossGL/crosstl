@@ -105,6 +105,18 @@ def test_without_an_output_file_crossgl_is_written(kernel, capsys):
     assert "shader main {" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("command", [[], ["translate"]])
+def test_a_derived_output_file_does_not_replace_the_input(kernel, capsys, command):
+    assert main([*command, "shader.metal", "--backend", "metal"]) == 1
+    assert "would overwrite the input file" in capsys.readouterr().out
+    assert Path("shader.metal").read_text() == METAL_KERNEL
+
+
+def test_an_explicit_output_file_may_be_the_input(kernel):
+    assert main(["shader.metal", "-o", "shader.metal"]) == 0
+    assert Path("shader.metal").read_text() != METAL_KERNEL
+
+
 def test_an_unknown_output_extension_fails_without_writing(kernel, capsys):
     assert main(["shader.metal", "-o", "shader.spv"]) == 1
     assert "Cannot tell the target language from the output file name 'shader.spv'" in (

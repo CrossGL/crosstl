@@ -5,7 +5,7 @@ import re
 import pytest
 
 import crosstl
-from tests.kernel_value_helpers import run_code
+from tests.kernel_value_helpers import kernel_values, run_code
 
 HEADER = "#include <metal_stdlib>\nusing namespace metal;\n"
 STRUCTURES = HEADER + """
@@ -72,3 +72,18 @@ def test_the_second_kernel_reads_its_own_buffers(tmp_path, source, constants):
 @pytest.mark.parametrize("target", ["wgsl", "slang", "rust", "directx"])
 def test_other_targets_take_the_kernels(tmp_path, source, target):
     assert "two" in translated(tmp_path, source, target)
+
+
+@pytest.mark.parametrize("target", ["vulkan", "wgsl", "slang", "directx", "rust"])
+def test_a_variable_hides_a_constant_in_its_own_braces(tmp_path, target):
+    source = HEADER + """
+struct Narrow { half a; short b; };
+kernel void k(device float* o [[buffer(0)]], constant Narrow& s [[buffer(1)]], constant half& t [[buffer(2)]]) {
+    float r = s.a + s.b + float(t);
+    { Narrow s = {4.0h, 5}; half t = 7.0h; r += s.a * 10 + s.b * 100 + float(t) * 1000; }
+    o[0] = r;
+}
+"""
+    buffers = [("f", [0.0]), ("H", [HALF_3, 2] + [0] * 6), ("H", [HALF_4] + [0] * 7)]
+    stored = kernel_values(tmp_path, source, target, buffers, 1)
+    assert stored[0] == [7549.0]

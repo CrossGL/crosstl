@@ -30,13 +30,14 @@ import copy
 
 from .. import ast as A
 from ..codegen.glsl_block_layout import declared_buffer_layout
+from ..codegen.hlsl_entry_arguments import entry_argument_owners
 from .bfloat16 import bfloat16_type
 from .constant_reference_layouts import (
     is_constant_reference,
     is_stage_entry,
     stage_entry_ids,
 )
-from .device_private_globals import _make_names_unique
+from .device_private_globals import _make_names_unique, _redeclares
 from .hub_types import BOOL, iter_functions, iter_structs, type_from_node
 from .memory_pointers import lowered_program
 from .memory_views import layout_rules
@@ -126,14 +127,22 @@ def _holds_double(value_type, structs, active=()):
     return value is not None and value.kind == "f" and value.bits == 64
 
 
-def _worded_blocks(program, target, source):
-    """The names of the values that the constant blocks to read from words hold."""
+def _has_parameter(function, member):
+    return any(p.name == member.name for p in function.parameters or [])
+
+
+def _worded_blocks(program, target, source, arguments):
+    """The names of the values that the constant blocks to read from words hold.
+
+    Without ``arguments``, the blocks of a kernel's own arguments are left out.
+    """
     structs = {struct.name: struct for struct in iter_structs(program)}
     held = {
         block.members[0].name: block.members[0]
         for block in getattr(program, "cbuffers", None) or []
         if len(block.members) == 1
         and declared_buffer_layout(block.attributes) == "metal"
+        and (arguments or not entry_argument_owners(block))
     }
     narrow = {name for name, m in held.items() if _is_narrow(m.member_type, structs)}
     if layout_rules(source) == "cuda":
@@ -157,13 +166,16 @@ def _worded_blocks(program, target, source):
     return placed if target in ARRAY_TARGETS else set()
 
 
-def read_constant_block_bytes(program, target, source="") -> None:
-    """Declare the constant blocks of ``program`` with narrow members or arrays as words, and read them from those."""
+def read_constant_block_bytes(program, target, source="", arguments=True) -> None:
+    """Declare the constant blocks of ``program`` with narrow members or arrays as words, and read them from those.
+
+    ``arguments`` includes the blocks that hold the arguments of one kernel.
+    """
     if not isinstance(program, A.ShaderNode):
         return
     if layout_rules(source) not in ("cuda", "metal"):
         return
-    blocks = _worded_blocks(program, target, source)
+    blocks = _worded_blocks(program, target, source, arguments)
     if not blocks:
         return
     # A local variable or parameter with the name of a block hides it in part of a function.
@@ -172,7 +184,17 @@ def read_constant_block_bytes(program, target, source="") -> None:
         for block in program.cbuffers
         if block.members and block.members[0].name in blocks
     ]
-    _make_names_unique(program, list(iter_functions(program)), members)
+    functions = list(iter_functions(program))
+    for member in members:
+        # A Metal block is a parameter of its kernel, and another function's parameter of that name is no block.
+        hiding = [
+            function
+            for function in functions
+            if (layout_rules(source) == "cuda" or not _has_parameter(function, member))
+            and _redeclares(function, member.name)
+        ]
+        if hiding:
+            _make_names_unique(program, functions, [member])
     blocks = {member.name for member in members}
     lowered = lowered_program(copy.deepcopy(program), target, source, blocks)
     if lowered is None:

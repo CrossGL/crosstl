@@ -131,15 +131,16 @@ def run(program, report, entry_point=None) -> None:
     materialize_buffer_strides(program, report.target)
     wrap_constant_buffer_values(program, report.target)
     if layout_rules(report.source) == "cuda":
-        read_constant_block_bytes(program, report.target, report.source)
+        read_constant_block_bytes(
+            program, report.target, report.source, arguments=False
+        )
     read_narrow_uniforms(program, report.target, report.source)
     refuse_unplaced_member_offsets(program, report.target)
     mark_push_constant_layouts(program, report.target)
     hoist_constant_buffer_layouts(program, report.target)
     mark_narrow_references(program, report.target, report.source)
     hoist_constant_reference_layouts(program, report.target)
-    if layout_rules(report.source) != "cuda":
-        read_constant_block_bytes(program, report.target, report.source)
+    read_constant_block_bytes(program, report.target, report.source)
     refuse_unplaced_packed_members(program, report.target)
     refuse_function_table_calls(program, report.target)
     hoist_array_constructors(program, report.target)
