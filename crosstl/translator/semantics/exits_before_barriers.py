@@ -1040,11 +1040,7 @@ def keep_barriers_in_step(program, target) -> int:
     if not kernels:
         return 0
     facts = _Program(program, target)
-    if not any(
-        facts.synchronizes(function.body)
-        for overloads in facts.functions.values()
-        for function in overloads
-    ):
+    if not facts.synchronizing:
         return 0
     functions = workgroup_parameters(facts, kernels)
     changed = 0
@@ -1098,6 +1094,10 @@ def workgroup_parameters(facts, kernels):
             if id(function) not in found:
                 known = _unwritten_parameters(facts, function)
                 found[id(function)] = function, known
+    # Calls can only remove names from these sets. A module without candidates
+    # needs no propagation, even if every kernel contains a barrier.
+    if not any(known for _, known in found.values()):
+        return found
     callers = [
         (caller, uniform)
         for caller, uniform in found.values()
@@ -1107,14 +1107,18 @@ def workgroup_parameters(facts, kernels):
     while changed:
         changed = False
         for caller, uniform in callers:
-            values = _Uniformity(facts, caller, uniform)
+            values = None
             for node in _nodes(caller.body):
                 if not isinstance(node, A.FunctionCallNode):
                     continue
                 for function in facts.functions.get(call_name(node), ()):
                     known = found.get(id(function), (None, ()))[1]
                     for parameter, argument in zip(function.parameters, node.arguments):
-                        if parameter.name in known and not values.value(argument):
+                        if parameter.name not in known:
+                            continue
+                        if values is None:
+                            values = _Uniformity(facts, caller, uniform)
+                        if not values.value(argument):
                             known.discard(parameter.name)
                             changed = True
     return found
@@ -1130,25 +1134,25 @@ def _is_number(declared):
 
 def _unwritten_parameters(facts, function):
     """The parameters of ``function`` that are plain values it never changes, where it reaches a barrier."""
-    if (
-        len(facts.functions.get(function.name, ())) != 1
-        or function.body is None
-        or not facts.synchronizes(function.body)
-    ):
+    if len(facts.functions.get(function.name, ())) != 1 or function.body is None:
         return set()
-    changed = {_root(_written(node)) for node in _nodes(function.body)}
-    for node in _nodes(function.body):
-        if isinstance(node, A.FunctionCallNode):
-            changed.update(map(_root, facts.written_arguments(node)))
-        elif isinstance(node, A.UnaryOpNode) and node.operator == "&":
-            changed.add(_root(node.operand))
-    return {
+    candidates = {
         parameter.name
         for parameter in function.parameters or []
         if _is_number(parameter.param_type)
         and "out" not in "".join(_qualifiers(parameter))
-        and parameter.name not in changed
     }
+    if not candidates or not facts.synchronizes(function.body):
+        return set()
+    for node in _nodes(function.body):
+        candidates.discard(_root(_written(node)))
+        if isinstance(node, A.FunctionCallNode):
+            candidates.difference_update(map(_root, facts.written_arguments(node)))
+        elif isinstance(node, A.UnaryOpNode) and node.operator == "&":
+            candidates.discard(_root(node.operand))
+        if not candidates:
+            break
+    return candidates
 
 
 def _function_lists(program):

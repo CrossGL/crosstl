@@ -102,9 +102,8 @@ class _Unreachable(Exception):
 class _Branches:
     def __init__(self, facts, function, uniform):
         self.facts, self.function, self.uniform = facts, function, uniform
-        self.values = _Uniformity(facts, function, uniform)
-        self.names = _names(function.body) | self.values.locals | self.values.varying
-        self.names |= {parameter.name for parameter in function.parameters or []}
+        self.values = None
+        self.names = None
 
     def block(self, block):
         """Rewrite the statements of ``block``, outer branches first; returns how many branches changed."""
@@ -143,8 +142,18 @@ class _Branches:
     def opened(self, statement, statements, position):
         """The block in place of the branch ``statement``, or ``None`` where it stays."""
         parts = self.parts(statement)
-        if parts is None or self.values.value(statement.condition):
+        if parts is None:
             return None
+        # Straight-line barriers need neither uniformity analysis nor new names.
+        if self.values is None:
+            self.values = _Uniformity(self.facts, self.function, self.uniform)
+        if self.values.value(statement.condition):
+            return None
+        if self.names is None:
+            self.names = (
+                _names(self.function.body) | self.values.locals | self.values.varying
+            )
+            self.names |= {p.name for p in self.function.parameters or []}
         condition, branch, otherwise = parts
         names, outside = set(self.names), self.values
         body = clone(branch)
