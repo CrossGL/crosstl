@@ -97,13 +97,16 @@ def _children(node):
     return [get_child(node, field, key) for field, key in child_slot_list(node)]
 
 
-def _nodes(root):
+def _nodes(root, child_lists=None):
     pending = list(root) if isinstance(root, list) else [root]
     while pending:
         node = pending.pop()
         if node is not None:
             yield node
-            pending.extend(_children(node))
+            children = _children(node)
+            if child_lists is not None:
+                child_lists[id(node)] = children
+            pending.extend(children)
 
 
 def _statements(body):
@@ -405,20 +408,30 @@ class _Uniformity:
 
     def __init__(self, program, function, uniform):
         self.program = program
-        self.locals = {
-            node.name
-            for node in _nodes(function.body)
-            if isinstance(node, A.VariableNode)
-        }
-        self.inputs = set(uniform)
-        self.varying = {parameter.name for parameter in function.parameters or []}
-        self.varying -= self.inputs
-        while True:
-            count = len(self.varying)
-            for statement in _statements(function.body):
-                self._visit(statement, True)
-            if len(self.varying) == count:
-                return
+        # The function is read-only until the varying names stop growing.
+        # The rewrites that use these facts can then change the same nodes.
+        self._child_lists = {}
+        try:
+            self.locals = {
+                node.name
+                for node in _nodes(function.body, self._child_lists)
+                if isinstance(node, A.VariableNode)
+            }
+            self.inputs = set(uniform)
+            self.varying = {parameter.name for parameter in function.parameters or []}
+            self.varying -= self.inputs
+            while True:
+                count = len(self.varying)
+                for statement in _statements(function.body):
+                    self._visit(statement, True)
+                if len(self.varying) == count:
+                    return
+        finally:
+            self._child_lists.clear()
+
+    def _children(self, node):
+        found = self._child_lists.get(id(node))
+        return found if found is not None else _children(node)
 
     def name(self, name):
         if name in self.varying:
@@ -446,13 +459,13 @@ class _Uniformity:
         if isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--", "&", "*"):
             return False
         return isinstance(node, _VALUES) and all(
-            self.value(child) for child in _children(node)
+            self.value(child) for child in self._children(node)
         )
 
     def _write(self, place, same):
         root = _root(place)
         if root in self.locals and not (
-            same and all(self.value(child) for child in _children(place))
+            same and all(self.value(child) for child in self._children(place))
         ):
             self.varying.add(root)
 
@@ -479,7 +492,7 @@ class _Uniformity:
             return
         if isinstance(node, _LOOPS):
             inside = same and self.even_loop(node)
-            for child in _children(node):
+            for child in self._children(node):
                 self._visit(child, inside)
             return
         place = _written(node)
@@ -494,7 +507,7 @@ class _Uniformity:
             same = same and self.value(node.expression)
         elif isinstance(node, A.MatchNode):
             same = False
-        for child in _children(node):
+        for child in self._children(node):
             self._visit(child, same)
 
     def even_loop(self, loop):
@@ -517,7 +530,9 @@ class _Uniformity:
             )
         elif isinstance(statement, (A.SwitchNode, A.MatchNode)):
             same = False
-        return any(self._uneven_jump(child, same) for child in _children(statement))
+        return any(
+            self._uneven_jump(child, same) for child in self._children(statement)
+        )
 
 
 class _Exits:
