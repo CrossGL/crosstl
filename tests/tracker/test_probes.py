@@ -369,6 +369,60 @@ def _runtime_cell(target, *features, source="spirv"):
 TRANSLATED = INVALID.replace("its native probe", "the translation")
 
 
+def test_a_missing_webgpu_stand_in_readback_needs_the_original_comparison():
+    device = "webgpu-vulkan"
+    reason = f"on {device}, invalid native readback at lane 63"
+    missing = _supported("shared-memory", category="compute", unrun=[reason])
+    cells = [_runtime_cell("wgsl", missing, source=s) for s in ("cuda", "opencl")]
+    scan = _matrix(*cells)
+    (finding,) = scan.findings
+    assert finding.key == "pair-check/wgsl/runtime/webgpu-vulkan"
+    assert "--runtimes webgpu-vulkan" in finding.body
+    assert "WGSL reference" in finding.body
+    assert items_of(finding.body) == {
+        f"runtime/{device}/{s}/wgsl/compute/shared-memory" for s in ("cuda", "opencl")
+    }
+    diagnosed = set()
+    row = coverage_report(_row(missing, language="wgsl"))
+    assert probes.rows(row, "o/r", diagnosed=diagnosed).findings
+    data = row | {"pairs": cells}
+    duplicate = probes.matrix(data, "o/r", diagnosed=diagnosed)
+    assert not duplicate.findings
+    issue = _issue(finding)
+    assert not _plan(duplicate, issue)
+    assert not _plan(scan, issue)
+
+    def checked(source, runtime):
+        feature = _supported("shared-memory", category="compute", runtime=runtime)
+        return _runtime_cell("wgsl", feature, source=source)
+
+    first = checked("cuda", device)
+    assert not _plan(_matrix(first, checked("opencl", "vulkan-lavapipe")), issue)
+    assert not _plan(_matrix(first, checked("metal", device)), issue)
+    assert _plan(_matrix(first, checked("opencl", device)), issue)[0].kind == "close"
+
+
+def test_webgpu_stand_in_requires_a_measured_compute_reference_on_the_right_host():
+    def cell(message, source="cuda", **fields):
+        feature = _supported("shared-memory", category="compute", unrun=[message])
+        return _runtime_cell("wgsl", feature | fields, source=source)
+
+    invalid = "on webgpu-vulkan, invalid native readback at lane 64"
+    assert _matrix(cell(invalid)).findings
+    for other in (
+        cell(invalid, source="glsl"),
+        cell(invalid, category="function"),
+        cell(invalid, runtime="webgpu-vulkan"),
+        cell(invalid, runtime_failures={"webgpu-vulkan": "timeout"}),
+        cell(invalid) | {"executes": False},
+        cell(invalid.replace("64", "65")),
+        cell(invalid.replace("webgpu-vulkan", "vulkan-lavapipe")),
+        cell("on webgpu-vulkan, Dawn is unavailable"),
+        cell("on webgpu-vulkan, invalid native readback"),
+    ):
+        assert not _matrix(other).findings
+
+
 @pytest.mark.parametrize(
     "target,compiler,diagnostic",
     [

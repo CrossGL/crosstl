@@ -208,6 +208,13 @@ def _finding(
             "A native reference shader ran and failed a value or buffer check. Verify the input data, "
             "expected output and buffer bindings before comparing the translation."
         )
+    elif matrix and any(
+        p.reason.startswith("on webgpu-vulkan, invalid native readback") for p in probes
+    ):
+        intro.append(
+            "WebGPU runs a WGSL reference in place of the source shader. Check that it writes each "
+            "expected output and leaves the final guard word intact before comparing the translation."
+        )
     elif matrix and first.runtime:
         intro.append(
             "The reference compiled, but the checker could not compare the translated shader. "
@@ -320,9 +327,20 @@ def _readback_failure(
     """A direct host tried the reference but could not verify its output."""
     host = probe.language, device
     if host == ("wgsl", "webgpu-vulkan"):
-        return bool(
-            re.fullmatch(r"invalid native readback(?: at lane [0-9]+)?", message)
+        lane = re.fullmatch(
+            r"invalid native readback(?: at lane ([0-9]{1,3}))?", message
         )
+        if not lane or (lane[1] is not None and int(lane[1]) > execution.THREADS):
+            return False
+        # Only the row's election check can fail without a specific lane.
+        # The last word of a workgroup readback is the trailing guard.
+        return not probe.source or (
+            lane[1] is not None
+            and probe.category == "compute"
+            and execution.stands_in(probe.source, probe.language)
+        )
+    if probe.source:
+        return False
     if host == ("gles", "opengles-llvmpipe"):
         if replace(probe, runtime=device, check="linked").item not in observed:
             return False
@@ -373,7 +391,10 @@ def _missing_checks(
         if not match:
             continue
         device, message = match.groups()
-        if observed is not None and _reference_check(reason):
+        if observed is not None and (
+            _reference_check(reason)
+            or _readback_failure(probe, device, message, observed)
+        ):
             field = "runtime"
             actionable = True
         elif probe.source:
@@ -401,9 +422,6 @@ def _missing_checks(
             actionable = (
                 _EXECUTION.fullmatch(message)
                 and "No second run repeats the kernel" not in reason
-            ) or (
-                observed is not None
-                and _readback_failure(probe, device, message, observed)
             )
         # Conflicting fields do not establish either a missing check or a recovery.
         if (
