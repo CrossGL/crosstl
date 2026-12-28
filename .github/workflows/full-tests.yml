@@ -785,6 +785,18 @@ jobs:
           tests/test_backend/test_CUDA/test_parameter_defaults.py::test_the_cuda_round_trip_compiles_with_nvcc
           tests/test_backend/test_CUDA/test_struct_methods.py::test_the_cuda_round_trip_compiles_with_nvcc
           'tests/test_backend/test_HIP/test_struct_methods.py::test_the_round_trip_compiles[cuda]'
+          tests/test_translator/test_c_float_literals.py::test_cuda_output_compiles_with_nvcc
+          tests/test_translator/test_cuda_file_scope_globals.py::test_nvcc_compiles_the_file_scope_globals
+          tests/test_translator/test_cuda_function_prototypes.py::test_nvcc_accepts_the_prototypes
+          tests/test_translator/test_cuda_hip_float_classification.py::test_cuda_output_compiles_with_nvcc
+          tests/test_translator/test_cuda_hip_narrow_vector_names.py::test_nvcc_accepts_narrow_vectors
+          tests/test_translator/test_cuda_matrix_and_scalar_constants.py::test_nvcc_compiles_the_folded_constants
+          tests/test_translator/test_cuda_native_unions.py::test_nvcc_accepts_the_unions_and_their_layout_assertions
+          tests/test_translator/test_cuda_pointer_operands.py::test_nvcc_accepts_the_address_operands
+          tests/test_translator/test_cuda_sm_id.py::test_nvcc_keeps_both_sm_id_register_reads
+          tests/test_translator/test_gpu_device_globals.py::test_nvcc_accepts_device_resources
+          tests/test_translator/test_precise_evaluation.py::test_nvcc_emits_no_multiply_add_for_a_precise_function
+          tests/test_translator/test_struct_constructor_conversions.py::test_cuda_output_compiles_with_nvcc
 
       - name: Compile samples with hipcc
         if: matrix.compiler == 'hipcc'
@@ -794,6 +806,17 @@ jobs:
           tests/test_backend/test_HIP/test_hipcc_smoke.py
           tests/test_backend/test_HIP/test_parameter_defaults.py::test_the_hip_round_trip_compiles_with_hipcc
           'tests/test_backend/test_HIP/test_struct_methods.py::test_the_round_trip_compiles[hip]'
+          tests/test_translator/test_c_float_literals.py::test_hip_output_compiles_with_hipcc
+          tests/test_translator/test_cuda_file_scope_globals.py::test_hipcc_compiles_the_file_scope_globals
+          tests/test_translator/test_cuda_function_prototypes.py::test_hipcc_accepts_the_prototypes
+          tests/test_translator/test_cuda_hip_float_classification.py::test_hip_output_compiles_with_hipcc
+          tests/test_translator/test_cuda_hip_narrow_vector_names.py::test_hipcc_accepts_narrow_vectors
+          tests/test_translator/test_cuda_matrix_and_scalar_constants.py::test_hipcc_compiles_the_folded_constants
+          tests/test_translator/test_cuda_native_unions.py::test_hipcc_accepts_the_unions_and_their_layout_assertions
+          tests/test_translator/test_cuda_pointer_operands.py::test_hipcc_accepts_the_plain_stores
+          tests/test_translator/test_gpu_device_globals.py::test_hipcc_accepts_device_resources
+          tests/test_translator/test_struct_constructor_conversions.py::test_hip_output_compiles_with_hipcc
+          tests/test_translator/test_codegen/test_hip_codegen.py::TestHipCodeGen::test_hip_cube_array_texels_compile_with_separate_layers_and_faces
 
       - name: Keep failing compiler diagnostics
         if: failure() && hashFiles('frontend-smoke.xml') != ''

@@ -129,9 +129,21 @@ def test_optional_frontends_compile_the_original_programs_and_round_trips():
         assert not setup.get("continue-on-error") and not check.get("continue-on-error")
         args = shlex.split(check["run"])
         assert args[:3] == ["python", "-m", "tools.pytest_required"]
-        assert {arg for arg in args if arg.startswith("tests/")} == {
+        assert {arg for arg in args if arg.startswith("tests/test_backend/")} == {
             f"tests/test_backend/test_{name}" for name in tests
         }
+        emitted = [arg for arg in args if arg.startswith("tests/test_translator/")]
+        assert len(emitted) == len(set(emitted))
+        assert (
+            f"tests/test_translator/test_cuda_hip_narrow_vector_names.py::test_{compiler}_accepts_narrow_vectors"
+            in emitted
+        )
+        cube = (
+            "tests/test_translator/test_codegen/test_hip_codegen.py::TestHipCodeGen::"
+            "test_hip_cube_array_texels_compile_with_separate_layers_and_faces"
+        )
+        assert (cube in emitted) == (compiler == "hipcc")
+        assert all(compiler in selector for selector in emitted if selector != cube)
 
 
 def test_directx_parity_runs_with_the_provisioned_windows_smoke_job():
