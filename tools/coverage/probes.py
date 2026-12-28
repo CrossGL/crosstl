@@ -614,6 +614,13 @@ def build(
     ):
         raise NoSpelling("CrossGL cannot express explicit AMD wait counts")
     name = feature.crossgl if crossgl else feature.spelling or feature.name
+    if feature.language == "opencl" and name == feature.name:
+        from .opencl import special_kernel
+
+        special = special_kernel(dialect, feature, baseline)
+        if special is not None:
+            source, reads = special
+            return Probe(language, source, dialect.entry, dialect.suffix, reads)
     if not name:
         raise NoSpelling(
             "CrossGL has no spelling for this operation"

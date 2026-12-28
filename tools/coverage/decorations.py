@@ -25,7 +25,15 @@ from __future__ import annotations
 import re
 
 from . import lowering, validators
-from .model import Feature
+from .features.opencl import DEFAULT_ATOMICS
+from .model import (
+    OPENCL_EVENT_FUNCTIONS,
+    OPENCL_FENCE_ARGUMENTS,
+    OPENCL_PIPE_FUNCTIONS,
+    OPENCL_POINTER_FUNCTIONS,
+    Feature,
+)
+from .opencl_enqueue import ENQUEUE_SIGNATURES, missing_enqueue_step
 from .templates import ABSENT, TEMPLATES
 
 _PATTERNS = {
@@ -337,6 +345,10 @@ def _compiled(feature: Feature, language: str, source: str) -> str:
     return assembly
 
 
+def _opencl_code(source):
+    return re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', " ", source, flags=re.S)
+
+
 def lost(feature: Feature, language: str, source: str, imported: str = "") -> str:
     """The anchors of ``feature`` that ``source``, a validated translation into ``language``, no longer has.
 
@@ -344,6 +356,50 @@ def lost(feature: Feature, language: str, source: str, imported: str = "") -> st
     translation ``imported`` from another language is not checked for the anchors that language leaves to the host
     (:data:`HOSTED`) or has no built-in for (:data:`COMPUTED`).
     """
+    if (
+        feature.language == language == "opencl"
+        and feature.name in OPENCL_EVENT_FUNCTIONS
+    ):
+        # Saved portable CrossGL expands a transfer into a cooperative loop with a barrier.
+        # A native output probe must retain the transfer and wait for completion.
+        code = _opencl_code(source)
+        if imported == language:
+            if not re.search(r"\b(?:work_group_)?barrier\s*\(", code):
+                return f"{LOSES} OpenCL C work-group synchronization"
+        else:
+            transfer = (
+                "async_work_group_copy"
+                if feature.name == "wait_group_events"
+                else feature.name
+            )
+            for required in (transfer, "wait_group_events"):
+                if not re.search(rf"\b{required}\s*\(", code):
+                    return f"{LOSES} OpenCL C {required}"
+    if (
+        feature.language == language == "opencl"
+        and feature.name in OPENCL_PIPE_FUNCTIONS
+    ):
+        code = _opencl_code(source)
+        for required in OPENCL_PIPE_FUNCTIONS[feature.name]:
+            if not re.search(rf"\b{required}\s*\(", code):
+                return f"{LOSES} OpenCL C {required}"
+    if feature.language == language == "opencl" and feature.name in ENQUEUE_SIGNATURES:
+        missing_step = missing_enqueue_step(feature.name, _opencl_code(source))
+        if missing_step:
+            return f"{LOSES} OpenCL C {missing_step}"
+    if feature.language == language == "opencl" and (
+        feature.name in DEFAULT_ATOMICS
+        or feature.name in OPENCL_POINTER_FUNCTIONS
+        or feature.name == "atomic_work_item_fence"
+    ):
+        # Readback alone can miss a weakened memory order, a dropped prefetch or
+        # a pointer conversion folded to its input. Require the native operation.
+        code = _opencl_code(source)
+        call = rf"\b{re.escape(feature.name)}\s*\("
+        if feature.name == "atomic_work_item_fence":
+            call += r"\s*" + r"\s*,\s*".join(OPENCL_FENCE_ARGUMENTS) + r"\s*\)"
+        if not re.search(call, code):
+            return f"{LOSES} OpenCL C {feature.name}"
     hosted = HOSTED.get(imported, frozenset()) if imported != language else frozenset()
     computed = COMPUTED.get(imported, frozenset())
     wanted = [

@@ -13,8 +13,8 @@ writes the original value back only when the exchange failed::
     }
 
 and the call's value is ``(original_0 == expected_0)``. The weak form may fail spuriously, so the strong lowering is
-a valid weak one. The non-explicit forms take the relaxed device-scope order of every CrossGL atomic, as the other
-OpenCL C atomics do; an ``_explicit`` form with another order or a wider scope is refused by the converter.
+a valid weak one. For OpenCL C round trips, keep the non-explicit calls in place instead. The native function
+retains sequential consistency, returns a boolean and updates the expected value itself.
 
 These statements must run where the call is evaluated, exactly once. The importer emits them before a statement
 whose evaluation reaches the call unconditionally (an expression statement, a declaration, a ``return``, or an
@@ -163,6 +163,9 @@ class OpenCLCompareExchangeMixin:
         found = []
         for head in _statement_heads(stmt):
             _collect_compare_exchanges(head, found)
+        found = [
+            call for call in found if not self.keeps_default_atomic(call.operation)
+        ]
         for call in found:
             self.opencl_compare_exchange_results[id(call)] = (
                 self.emit_opencl_compare_exchange(call)
