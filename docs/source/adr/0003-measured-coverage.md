@@ -137,6 +137,10 @@ A mixed comparison records both devices as one runtime, for example `webgpu-vulk
 Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. Selecting only
 `--runtimes vulkan-lavapipe` preserves the SPIR-V path and its validation diagnostics.
 
+The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn package to read WGSL
+references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
+both devices and that replacing addition with subtraction in the Rust shader changes the output.
+
 The Linux job runs fifteen WebGL 2 graphics probes on headless Chromium's SwiftShader renderer.
 The browser compiles the native and translated stages unchanged, each with the same companion
 stage. Five vertex probes capture positions and point size by transform feedback across three
