@@ -4990,10 +4990,21 @@ class GLSLCodeGen(
                     replay_intervals[id(expression)] = bounds
                 expression._glsl_control_flow_intervals = NodeFacts(bounds)
 
+        def assigned_field_key(target):
+            # Before emission the function's locals are only available in the
+            # lexical map. A field named p must invalidate owner.p (including
+            # nested fields), not the z component of a hypothetical vector.
+            if not isinstance(target, MemberAccessNode):
+                return None
+            with self.glsl_lexical_source_type_scope(
+                lexical_source_types(target.object)
+            ):
+                return self.glsl_declared_struct_member_interval_key(target)
+
         def target_interval_keys(target):
             if isinstance(target, UnaryOpNode) and self.map_operator(target.op) == "&":
                 return target_interval_keys(target.operand)
-            field_key = self.glsl_declared_struct_member_interval_key(target)
+            field_key = assigned_field_key(target)
             if field_key is not None:
                 return {field_key}
             if isinstance(target, ArrayAccessNode):
@@ -5730,7 +5741,7 @@ class GLSLCodeGen(
                         target.object,
                         component_index,
                     )
-                    field_key = self.glsl_declared_struct_member_interval_key(target)
+                    field_key = assigned_field_key(target)
                     if field_key is not None:
                         key = field_key
                         component_index = None
