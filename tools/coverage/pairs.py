@@ -501,17 +501,21 @@ def _fallback_target(feature: Feature, target: str, partner: Feature) -> str:
     return fallback if verdict.accepted and probed.target == fallback else ""
 
 
-def _cuda_warp_size_probe(target: str) -> str:
-    """Compute the CUDA probe's numeric result on the target runtime.
+def _width_probe(target: str, width: int) -> str:
+    """Compute a source-specific numeric subgroup width on the target runtime.
 
     PTX WARP_SZ is 32 on every CUDA compute capability (CUDA C++ Programming
     Guide, Technical Specifications per Compute Capability). A Vulkan device
     can report another subgroup size, even for a one-thread workgroup.
+
+    OpenCL C get_sub_group_size() counts the work-items in the current
+    subgroup (OpenCL C, Sub-Group Functions). With one work-item in the
+    entire workgroup this is necessarily one on every OpenCL device.
     """
     dialect = probes.DIALECTS["glsl" if target == "spirv" else target]
     scalar = dialect.type(Type("float"))
     source = dialect.kernel(
-        [(scalar, "fin"), (scalar, "outp")], ["outp[i] = fin[i] + 32.0;"]
+        [(scalar, "fin"), (scalar, "outp")], [f"outp[i] = fin[i] + {width}.0;"]
     )
     return execution.as_spirv("glsl", source) if target == "spirv" else source
 
@@ -520,7 +524,7 @@ def stand_in(feature: Feature, source: str, target: str, partner: Feature) -> st
     """``target``'s own probe of the construct ``feature``, which stands in for ``source``'s native one where no runtime
     runs that (:func:`.execution.stands_in`); empty when there is none.
 
-    Skip constructs with a source-specific storage layout. For CUDA's numeric warp size the reference uses
+    Skip constructs with a source-specific storage layout. For CUDA and OpenCL C the numeric width probe uses
     the source's width, while grouping, lane and collective operations keep their usual probes.
     """
     if (
@@ -531,8 +535,18 @@ def stand_in(feature: Feature, source: str, target: str, partner: Feature) -> st
     ):
         return ""
     try:
-        if execution.reads_cuda_warp_size(feature):
-            return _cuda_warp_size_probe(target)
+        if execution.reads_subgroup_size(feature):
+            if source == "cuda":
+                return _width_probe(target, 32)
+            if source == "opencl":
+                # Never assume the device's grouping for larger or unspecified shapes.
+                if (
+                    "reqd_work_group_size(1, 1, 1)" not in probes.build(
+                        feature, source
+                    ).source
+                ):
+                    return ""
+                return _width_probe(target, 1)
         if target == "spirv":
             return spirv_input.build(partner).source
         return probes.build(partner, target).source

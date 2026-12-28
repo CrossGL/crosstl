@@ -78,8 +78,8 @@ floats match within a few rounding errors there (:func:`rounding`).
 A cell of the translation matrix (:mod:`.pairs`) translates a native probe in one language into another. The two run
 on the same runtime only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
 for HLSL and glslang for GLSL, on the Vulkan runtime. A translation out of Metal, CUDA, HIP, OpenCL C or Mojo has no
-native probe that runs there. The target's probe stands in when it has the same semantics, with CUDA's numeric warp
-width supplied independently of the Vulkan device (:func:`stands_in`). Those languages, apart from Metal,
+native probe that runs there. The target's probe stands in when it has the same semantics, with CUDA and OpenCL C numeric
+widths supplied independently of the Vulkan device (:func:`stands_in`). Those languages, apart from Metal,
 leave the binding of a kernel's buffers to CrossTL, so a translation that binds them elsewhere is not wrong and only
 stays unrun. A function's probe has no stand-in, because two languages need not round a function alike. A cell into a
 language that does not lower to SPIR-V keeps its validation result.
@@ -464,9 +464,9 @@ def stands_in(source: str, target: str) -> bool:
     return source in _STOOD_IN and target in _ON_VULKAN
 
 
-def reads_cuda_warp_size(feature: Feature) -> bool:
-    """Only the two CUDA constructs that read the numeric width on its own."""
-    return feature.language == "cuda" and feature.name in {
+def reads_subgroup_size(feature: Feature) -> bool:
+    """The two constructs that read the numeric width on its own."""
+    return feature.name in {
         "subgroup-size",
         "subgroup-size-in-helper",
     }
@@ -1191,8 +1191,11 @@ def _judge(
     stand_in = ""
     if result.reference:
         stand_in = f"\n{STAND_IN}, because no {result.feature.language} probe runs on this runtime."
-        if reads_cuda_warp_size(result.feature):
-            stand_in += " It uses CUDA's warp size of 32."
+        if reads_subgroup_size(result.feature):
+            if result.feature.language == "cuda":
+                stand_in += " It uses CUDA's warp size of 32."
+            elif result.feature.language == "opencl":
+                stand_in += " The OpenCL C probe requires one work-item per workgroup."
     if rebound:
         if result.reference and result.feature.language not in _STATES_BINDINGS:
             return replace(result, unrun=f"the translation {REBOUND}\n{rebound}")
