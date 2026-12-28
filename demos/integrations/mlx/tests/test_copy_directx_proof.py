@@ -307,17 +307,20 @@ def test_copy_directx_generated_hash_drift_fails_closed(tmp_path):
         )
 
 
-def test_copy_directx_conversion_projects_real_once_per_store(tmp_path):
+@pytest.mark.parametrize("access", ["src.Load(0)", "src[0]", "src [ 0 ]"])
+def test_copy_directx_conversion_projects_real_once_per_store(tmp_path, access):
     module = _load_proof()
     artifact_path = tmp_path / "copy.hlsl"
-    artifact_path.write_text(_generated_hlsl(), encoding="utf-8")
+    artifact_path.write_text(
+        _generated_hlsl().replace("src.Load(0)", access), encoding="utf-8"
+    )
 
     conversion, contract = module._validate_conversion(artifact_path)
 
     assert conversion == {
         "status": "passed",
         "sourceExpression": "static_cast<bfloat16_t>(src[0])",
-        "generatedProjection": "src.Load(0).real",
+        "generatedProjection": access.replace(" ", "") + ".real",
         "conversionHelper": "__crossgl_bfloat16_from_float",
         "storeSiteCount": 2,
         "sourceValueEvaluationsPerStore": 1,
@@ -341,6 +344,10 @@ def test_copy_directx_conversion_projects_real_once_per_store(tmp_path):
             "float((src.Load(0)).real + (src.Load(0)).real)))"
         ),
         "uint16_t(float((src.Load(0)).real))",
+        "uint16_t(__crossgl_bfloat16_from_float(float((src[0]).imag)))",
+        "uint16_t(__crossgl_bfloat16_from_float(float((src[1]).real)))",
+        "uint16_t(__crossgl_bfloat16_from_float(float((src[i]).real)))",
+        "uint16_t(__crossgl_bfloat16_from_float(float((src[0]).real + (src.Load(0)).real)))",
     ],
 )
 def test_copy_directx_conversion_rejects_malformed_complex_lowering(
@@ -355,6 +362,26 @@ def test_copy_directx_conversion_rejects_malformed_complex_lowering(
         encoding="utf-8",
     )
 
+    with pytest.raises(module.MlxCopyDirectXProofError):
+        module._validate_conversion(artifact_path)
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("StructuredBuffer<complex64_t>", "RWStructuredBuffer<complex64_t>"),
+        ("register(t0)", "register(t1)"),
+        ("int i = 0;", "int i = 0; float extra = src[0].real;"),
+        ("int i = 0;", "int i = 0; float extra = src.Load(1).imag;"),
+    ],
+)
+def test_copy_directx_conversion_rejects_changed_binding_or_extra_read(
+    tmp_path, before, after
+):
+    module = _load_proof()
+    artifact_path = tmp_path / "copy.hlsl"
+    code = _generated_hlsl().replace("src.Load(0)", "src[0]")
+    artifact_path.write_text(code.replace(before, after, 1), encoding="utf-8")
     with pytest.raises(module.MlxCopyDirectXProofError):
         module._validate_conversion(artifact_path)
 

@@ -24,7 +24,7 @@ from .support import (
     MetalStructMethodError,
     _MetalAddressableValueType,
     _MetalFunctionDefinition,
-    _MetalIntegralConstantBinding,
+    _MetalIntegralConstantSource,
     _MetalPositionedBufferTypes,
     _MetalStructDefinition,
     _MetalStructMethod,
@@ -1186,9 +1186,7 @@ class MetalDeclaredTypeMixin:
         structs_by_name: Optional[Dict[str, "_MetalStructDefinition"]],
         *,
         type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]] = None,
-        local_integral_constants: Optional[
-            Dict[str, List[_MetalIntegralConstantBinding]]
-        ] = None,
+        local_integral_constants: Optional[_MetalIntegralConstantSource] = None,
         receiver_variable_types: Optional[Dict[str, List[Tuple[int, str]]]] = None,
     ) -> None:
         # Type `auto name = <initializer>;` locals from the inferred type of their

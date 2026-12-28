@@ -232,10 +232,15 @@ def test_output_the_reference_tool_accepts_but_that_computes_something_else_is_u
     assert not coverage._silent({"detail": "probe.rs:3:4: error: no"})
 
 
-def test_a_missing_shader_entry_is_urgent_and_reuses_an_identical_output_bug(
+@pytest.mark.parametrize(
+    "module",
+    ["float helper() { return 1; }", "__kernel void f(__global int* outp) {}"],
+)
+def test_a_missing_entry_or_output_is_urgent_and_reuses_an_identical_output_bug(
     matrix_report,
+    module,
 ):
-    detail = entries.missing("opencl", "compute", "float helper() { return 1; }")
+    detail = entries.missing("opencl", "compute", module, probe="outp[i] = 1;")
     failure = gap("f", detail, "wrong")
     matrix_report["pairs"] = [
         matrix_cell(source, "opencl", failure) for source in ("cuda", "hip")
@@ -481,7 +486,7 @@ def test_each_conformance_case_with_a_changed_result_is_one_issue():
         "g_add|glsl|hlsl|" + tail.format("reference", "d3d12-warp"): "diverged",
         "g_rec|glsl|hlsl|" + tail.format("translated", "d3d12-warp"): "refused",
     }
-    (scan,) = conformance.scan(cells, "o/r")
+    (scan,) = conformance.scan({k: {"outcome": v} for k, v in cells.items()}, "o/r")
     found = by_key(scan)
     assert set(found) == {"conformance", "conformance/g_mod"}
     issue = found["conformance/g_mod"]
@@ -603,6 +608,42 @@ def test_scheduled_native_failure_links_the_right_job_without_daily_edits(workfl
     (update,), _ = engine.plan([failed(5, "Compile")], issues)
     assert update.kind == "edit" and "/runs/5/job/50" in update.body
     assert "/runs/3/job/30" not in update.body
+
+
+@pytest.mark.parametrize(
+    "target,route", [("opengl", "GLSL"), ("directx", "HLSL"), ("metal", "Metal")]
+)
+def test_scheduled_fft_failure_points_to_the_worker_without_guessing_a_shader(
+    workflow, target, route
+):
+    demo = workflow.with_name("demo-project-testing.yml")
+    demo.write_text(workflow.read_text())
+    name = f"MLX upstream op tests ({target}, fft)"
+    step = "Execute unchanged upstream op tests"
+
+    def failed(n, path=demo, check=step):
+        history = [dict(run(n, "failure"), head_sha=f"{n:040x}"), run(n - 1, "failure")]
+        latest = failure_example(name, n * 10, n, check)
+        latest["diagnostic"] = "--entry wrong /home/runner/private"
+        return scan_runs(path, history, {n: [latest], n - 1: [job(name, step=check)]})
+
+    (create,), _ = engine.plan([failed(3)], [])
+    assert create.key == runs._key(demo, name)
+    assert route in create.body and f"`{target}`" in create.body
+    assert "CPU and native" in create.body and "Reproduce with" in create.body
+    assert "/runs/3/job/30#step:16:1" in create.body
+    assert "--entry" not in create.body and "/home/runner" not in create.body
+    issues = engine.applied([], [(create, 1, 1)])
+    assert engine.plan([failed(4)], issues) == ([], 0)
+    skipped = job(name, "success", step)
+    skipped["steps"][0]["conclusion"] = "skipped"
+    pending = scan_runs(demo, [run(5, "success")], {5: [skipped]})
+    assert engine.plan([pending], issues) == ([], 0)
+    passed = scan_runs(demo, [run(6, "success")], {6: [job(name, "success", step)]})
+    (close,) = engine.plan([passed], issues)[0]
+    assert (close.kind, close.number) == ("close", 1)
+    assert "fft_packages" not in failed(3, path=workflow).findings[0].body
+    assert "fft_packages" not in failed(3, check="Install tools").findings[0].body
 
 
 @pytest.mark.parametrize(
@@ -742,6 +783,39 @@ def test_repeated_job_failures_do_not_imply_the_same_step_failed(workflow):
     (incomplete,) = repeat(workflow, second, [job(name)]).findings
     assert incomplete.key == same.key
     assert "in the step `Validate`" not in incomplete.body
+    assert items_of(incomplete.body) == items_of(same.body)
+    assert "One run first failed in `Validate`" in incomplete.body
+    assert "different steps" not in incomplete.body
+
+
+@pytest.mark.parametrize("unknown_first", [False, True])
+def test_a_missing_failure_step_cannot_erase_a_measured_one(workflow, unknown_first):
+    name = "Translator native checks (ubuntu-latest)"
+    step = "Validate binary32 arithmetic"
+    failures = [[job(name, "timed_out")], [job(name, step=step)]]
+    if unknown_first:
+        failures.reverse()
+    scan = repeat(workflow, *failures)
+    (create,) = engine.plan([scan], [])[0]
+    issues = engine.applied([], [(create, 1, 1)])
+    assert engine.plan([scan], issues) == ([], 0)
+    assert len(items_of(create.body)) == 1
+    assert runs.previous_steps(create.key, create.body) == items_of(create.body)
+
+    retry = dict(run(4, "success"), run_attempt=2)
+    passed = dict(job(name, "success", step), run_attempt=2)
+    for result in ["skipped", "cancelled", "failure"]:
+        partial = {**passed, "steps": [{"name": step, "conclusion": result}]}
+        pending = scan_runs(workflow, [retry], {4: [partial]})
+        assert engine.plan([pending], issues) == ([], 0)
+    for steps in [[], [{"name": "Other", "conclusion": "success"}]]:
+        pending = scan_runs(workflow, [retry], {4: [{**passed, "steps": steps}]})
+        assert engine.plan([pending], issues) == ([], 0)
+    cancelled = scan_runs(workflow, [run(4, "cancelled")], {})
+    assert engine.plan([cancelled], issues) == ([], 0)
+    recovered = scan_runs(workflow, [retry], {4: [passed]})
+    (close,) = engine.plan([recovered], issues)[0]
+    assert (close.kind, close.number) == ("close", 1)
 
 
 @pytest.mark.parametrize("legacy", [False, True])

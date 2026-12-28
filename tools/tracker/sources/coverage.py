@@ -335,6 +335,7 @@ def _silent(feature: dict) -> bool:
         or linking.found(detail)
         or decorations.LOSES in detail
         or entries.MISSING in detail
+        or entries.OUTPUT in detail
         or placeholders.PLACEHOLDER in detail
     )
 
