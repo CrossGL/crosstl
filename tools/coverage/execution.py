@@ -1577,11 +1577,10 @@ def _missing_election(source: str) -> bool:
     """Only naga's known missing builtin allows a separate Vulkan layout check."""
     if not tint.command() or not lowering.can_lower("wgsl"):
         return False
-    errors = []
-    assembly = as_spirv("wgsl", source, diagnostics=errors)
-    return not assembly and any(
-        validators.first_error(error) == tint.NAGA_ELECTION_ERROR for error in errors
-    )
+    # naga can print a multi-line subgroup_uniformity warning before the error.
+    # Read the compiler log before as_spirv shortens it for the published report.
+    assembly, log = lowering.lower("wgsl", source)
+    return not assembly and validators.first_error(log) == tint.NAGA_ELECTION_ERROR
 
 
 def _election_reference(

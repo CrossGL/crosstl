@@ -147,10 +147,9 @@ def test_unverified_elections_stay_unmeasured(devices, monkeypatch, fault):
     ],
 )
 def test_only_the_known_naga_gap_uses_dawn(monkeypatch, selection, diagnostic):
-    def compile_wgsl(language, source, diagnostics):
+    def compile_wgsl(language, source):
         assert selection != _VULKAN and source == _SOURCE
-        diagnostics.append(diagnostic)
-        return "" if diagnostic else "module"
+        return ("", diagnostic) if diagnostic else ("module", "")
 
     def vulkan(language, items, *args):
         assert items == [(0, _PAIR)]
@@ -159,7 +158,7 @@ def test_only_the_known_naga_gap_uses_dawn(monkeypatch, selection, diagnostic):
     monkeypatch.setattr(execution, "_kept", lambda _: None)
     monkeypatch.setattr(lowering, "can_lower", lambda _: True)
     monkeypatch.setattr(tint, "command", lambda: ("node",))
-    monkeypatch.setattr(execution, "as_spirv", compile_wgsl)
+    monkeypatch.setattr(lowering, "lower", compile_wgsl)
     monkeypatch.setattr(execution, "_pass", vulkan)
     (checked,), used = execution.run([_PAIR], selection)
     assert used == [_VULKAN] and "original diagnostic" in checked.unrun
@@ -170,6 +169,26 @@ def test_missing_dawn_never_replaces_the_source(monkeypatch):
     assert not execution._missing_election(_SOURCE)
 
 
+@pytest.mark.parametrize(
+    "earlier_error,missing", [("", True), ("error: missing binding\n", False)]
+)
+def test_naga_election_checks_the_first_error_after_a_long_warning(
+    monkeypatch, earlier_error, missing
+):
+    # With naga's default log level this warning is longer than the report excerpt.
+    diagnostic = (
+        "[WARN  naga::front::wgsl::parse::directive] error: unknown diagnostic rule\n"
+        + "warning context\n" * 7
+        + "Could not parse WGSL:\n"
+        + earlier_error
+        + tint.NAGA_ELECTION_ERROR
+    )
+    monkeypatch.setattr(tint, "command", lambda: ("node",))
+    monkeypatch.setattr(lowering, "can_lower", lambda _: True)
+    monkeypatch.setattr(lowering, "lower", lambda *_: ("", diagnostic))
+    assert execution._missing_election(_SOURCE) is missing
+
+
 def test_election_rejects_an_inverted_vulkan_result(monkeypatch):
     if not tint.command() or not all(
         validators.available(lang) and lowering.can_lower(lang)
@@ -177,6 +196,7 @@ def test_election_rejects_an_inverted_vulkan_result(monkeypatch):
     ):
         pytest.skip("needs Dawn, naga and glslang with SPIR-V lowering")
     monkeypatch.setattr(execution, "_kept", lambda _: None)
+    monkeypatch.delenv("RUST_LOG", raising=False)
     partner = replace(
         _FEATURE, language="glsl", extension="GL_KHR_shader_subgroup_basic"
     )
