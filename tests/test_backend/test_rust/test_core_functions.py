@@ -180,6 +180,7 @@ def _evaluate(name, x):
         "floatBitsToUint": lambda value: struct.unpack("<I", struct.pack("<f", value))[
             0
         ],
+        "uintBitsToFloat": lambda bits: struct.unpack("<f", struct.pack("<I", bits))[0],
         "abs": abs,
     }
     exec(f"def function(x):\n{text.replace(';', '')}", scope)  # noqa: S102
@@ -221,10 +222,13 @@ pub fn probe(
     roots = [
         (0, 0),
         (0x00000001, 0x26A14518),
+        (0x00000003, 0x26E89768),
         (0x00000111, 0x2802C5D8),
+        (0x00400001, 0x2A4B2FF6),
         (0x007FFFFF, 0x2A7FFFFF),
         (0x00800000, 0x2A800000),
         (0x00800001, 0x2A800000),
+        (0x00900000, 0x2A852018),
         (0x41000000, 0x40000000),
         (0x7F7FFFFE, 0x54CB2FF5),
         (0x7F7FFFFF, 0x54CB2FF5),

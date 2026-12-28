@@ -3,8 +3,9 @@
 :data:`FLOAT_TEMPLATES` holds the methods in the form of :mod:`.glam_functions`, whose module docstring explains it:
 
 - ``cbrt`` scales subnormals up by 2^24 before the power and its result down by 2^8. The Newton correction
-  uses ``|x| / root² - root`` so the cube of a rounded-up root need never fit in a float. Scaling the subnormal
-  fraction bits by 2^-125 yields |x| times 2^24 without a denormal arithmetic input.
+  uses ``|x| / root² - root`` so the cube of a rounded-up root need never fit in a float. For a subnormal,
+  set the exponent to -102 and subtract 2^-102. The difference is exactly the significand times 2^-125
+  without a denormal arithmetic input or an integer-to-float conversion.
   Restore the sign from the original bits on devices that treat denormals as zero.
 - ``exp_m1`` and ``ln_1p`` keep their relative precision near zero, where ``exp(x) - 1`` and ``log(1 + x)`` cancel:
   ``exp_m1`` sums the Taylor series for ``|x| < 0.5``, and ``ln_1p`` the series of ``2 atanh(x / (2 + x))`` for
@@ -51,7 +52,7 @@ float float_cbrt(float x) {
   float size = abs(x);
   float scale = 1.0;
   if (magnitude < 0x00800000u) {
-    size = float(magnitude) * 2.3509887e-38;
+    size = uintBitsToFloat(magnitude | 0x0c800000u) - uintBitsToFloat(0x0c800000u);
     scale = 0.00390625;
   }
   float root = pow(size, 0.33333334);
