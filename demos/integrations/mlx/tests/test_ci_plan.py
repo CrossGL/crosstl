@@ -611,6 +611,10 @@ def test_every_heavy_job_obeys_the_full_tier():
         if step.get("uses", "").startswith("actions/checkout@")
     )
     assert checkout["with"]["fetch-depth"] == 0
+    assert checkout["with"]["sparse-checkout"].splitlines() == [
+        ".github/workflows",
+        "demos/integrations/mlx",
+    ]
     assert checkout["with"]["persist-credentials"] is False
 
 

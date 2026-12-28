@@ -3,6 +3,7 @@
 import math
 import re
 import struct
+from functools import lru_cache
 
 from ..arithmetic_conversions import (
     ArithmeticScalarKind,
@@ -46,6 +47,20 @@ from .opengl_values import (
     OpenGLScalarConversionError,
     OpenGLTemplateTypeError,
 )
+
+
+@lru_cache(maxsize=256)
+def _unqualified_type_name(alias_target):
+    """Strip qualifiers only after resolving aliases in the current program."""
+    resolved = re.sub(
+        r"\b(?:const|volatile|restrict|device|constant|thread|threadgroup)\b",
+        "",
+        alias_target,
+    )
+    resolved = re.sub(r"\s+", " ", resolved).strip()
+    if resolved.endswith("&"):
+        resolved = resolved[:-1].rstrip()
+    return crossgl_named_vector_spelling(resolved)
 
 
 class OpenGLNumericConversionMixin:
@@ -329,15 +344,7 @@ class OpenGLNumericConversionMixin:
         while type_name not in seen:
             seen.append(type_name)
             alias_target = self.resolve_glsl_type_alias(type_name)
-            resolved = re.sub(
-                r"\b(?:const|volatile|restrict|device|constant|thread|threadgroup)\b",
-                "",
-                alias_target,
-            )
-            resolved = re.sub(r"\s+", " ", resolved).strip()
-            if resolved.endswith("&"):
-                resolved = resolved[:-1].rstrip()
-            resolved = crossgl_named_vector_spelling(resolved)
+            resolved = _unqualified_type_name(alias_target)
             if resolved == type_name == alias_target:
                 return resolved
             type_name = resolved

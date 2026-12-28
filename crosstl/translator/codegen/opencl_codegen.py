@@ -325,7 +325,7 @@ class OpenCLCodeGen(
                 self.uses_double = True
 
     def note_declared(self, t):
-        while t.kind in ("array", "pointer"):
+        while t.kind in ("array", "pointer", "pipe"):
             t = t.element
         self.note_type(t)
 
@@ -450,8 +450,13 @@ class OpenCLCodeGen(
                         f"structure: the member '{node.name}.{member.name}' has a default value"
                     )
                 t = convert_type(member.member_type, self.structs, self.constant_values)
-                if t.kind in ("void", "pointer") or (
-                    t.kind == "array" and t.size is None
+                field_type = t
+                while field_type.kind == "array":
+                    field_type = field_type.element
+                if (
+                    t.kind in ("void", "pointer")
+                    or field_type.kind in ("event", "pipe")
+                    or (t.kind == "array" and t.size is None)
                 ):
                     refuse(
                         f"structure: the member '{node.name}.{member.name}' has no OpenCL C type"
@@ -711,7 +716,9 @@ class OpenCLCodeGen(
                     f"resource: the constant block member '{member.name}' is declared twice"
                 )
             t = convert_type(member.member_type, self.structs, self.constant_values)
-            if t.kind in ("void", "pointer") or (t.kind == "array" and t.size is None):
+            if t.kind in ("void", "pointer", "pipe") or (
+                t.kind == "array" and t.size is None
+            ):
                 refuse(
                     f"resource: the constant block member '{block.name}.{member.name}' has no OpenCL C type"
                 )
@@ -834,6 +841,8 @@ class OpenCLCodeGen(
 
     def _check_buffer_layout(self, t, name):
         """Pack the 3-lane vectors that buffer elements hold inside structures, and refuse their bools."""
+        if t.kind == "pipe":
+            refuse(f"resource: the buffer '{name}' cannot contain pipes")
         if t.kind == "array":
             self._check_buffer_layout(t.element, name)
         elif t.kind == "struct":
@@ -913,7 +922,7 @@ class OpenCLCodeGen(
 
     def _signature(self, name, node):
         return_type = convert_type(node.return_type, self.structs, self.constant_values)
-        if return_type.kind == "pointer":
+        if return_type.kind in ("pointer", "pipe"):
             refuse(
                 f"function: '{node.name}' returns a {return_type.kind}, which C cannot"
             )
@@ -950,6 +959,10 @@ class OpenCLCodeGen(
                 if candidate != "in":
                     mode = candidate
             t = convert_type(parameter.param_type, self.structs, self.constant_values)
+            if t.kind == "pipe" and (mode != "in" or spaces):
+                refuse(
+                    f"function: pipe parameter '{parameter.name}' must be passed by value"
+                )
             if is_image_resource(t):
                 if t.kind == "array":
                     refuse(
@@ -1362,7 +1375,15 @@ class OpenCLCodeGen(
             self.declare(parameter.name, resource.symbol())
             is_volatile = any(a.name == "volatile" for a in parameter.attributes or [])
             return f"{'volatile ' if is_volatile else ''}{resource.parameter}", None
-        if t.kind in ("void", "pointer", "array"):
+        if t.kind in (
+            "void",
+            "pointer",
+            "array",
+            "event",
+            "reservation",
+            "clk_event_t",
+            "ndrange_t",
+        ):
             refuse(
                 f"stage: the parameter '{parameter.name}' of '{entry.name}' has a type an OpenCL C kernel "
                 "argument may not have (section 6.11)"

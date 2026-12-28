@@ -68,6 +68,9 @@ LEGS = {
     "compute": Leg(
         generators=(CODEGEN + "cuda_", CODEGEN + "hip_", CODEGEN + "mojo_"),
         frontends=(BACKEND + "CUDA/", BACKEND + "HIP/", BACKEND + "Mojo/"),
+        runtime=r"crosstl/project/(cuda_hip_runtime|runtime_verification)\.py"
+        r"|tests/test_translator/test_cuda_hip_native_runtime\.py"
+        r"|tools/pytest_required\.py|\.github/actions/install-nvcc/action\.yml",
     ),
     "rust": Leg(
         generators=(CODEGEN + "rust_",),

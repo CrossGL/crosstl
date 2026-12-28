@@ -223,14 +223,15 @@ def test_rows_count_their_linked_probes_and_publish_them():
     ]
     data = report.build(results, ["gles", "glsl"], ["output"], execute=True)
     rows = {b["language"]: b for b in data["backends"] if b["direction"] == "output"}
-    assert (rows["gles"]["executes"], rows["gles"]["linked"]) == (False, 1)
+    assert rows["gles"]["executes"]
+    assert (rows["gles"]["executed"], rows["gles"]["linked"]) == (0, 1)
     assert rows["gles"]["linker"] == "opengles-llvmpipe"
     assert (rows["glsl"]["executed"], rows["glsl"]["linked"]) == (1, 1)
     linked = [f for f in rows["glsl"]["features"] if f["name"] == "dFdy"]
     assert linked[0]["linked"] == "opengl-llvmpipe"
     text = publish.markdown(data)
     assert (
-        "| GLSL ES | output | 100.0 % | 1 | 0 | 0 | 0 | 1 linked in opengles-llvmpipe |"
+        "| GLSL ES | output | 100.0 % | 1 | 0 | 0 | 0 | 0; 1 linked in opengles-llvmpipe |"
         in text
     )
     assert (
@@ -238,13 +239,13 @@ def test_rows_count_their_linked_probes_and_publish_them():
     )
     svg = ElementTree.fromstring(chart.render(data))
     texts = [t.text for t in svg.iter("{http://www.w3.org/2000/svg}text")]
-    assert "1 linked" in texts and "1 executed, 1 linked" in texts
+    assert "0 executed, 1 linked" in texts and "1 executed, 1 linked" in texts
     # Measured with --execute, a row that links records that none linked; without it, nothing.
     none = report.build([_result(gles)], ["gles"], ["output"], execute=True)
     assert none["backends"][0]["linked"] == 0 and "linker" not in none["backends"][0]
     plain = report.build([_result(gles)], ["gles"], ["output"])
     assert "linked" not in plain["backends"][0]
-    assert "| 1 | 0 | 0 | 0 | compile-only |" in publish.markdown(plain)
+    assert "| 1 | 0 | 0 | 0 | not run |" in publish.markdown(plain)
 
 
 def test_a_link_bug_is_reproduced_with_execute():

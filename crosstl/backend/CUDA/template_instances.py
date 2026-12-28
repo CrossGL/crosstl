@@ -1121,11 +1121,16 @@ def _pointee(text):
     return None if held is None else held[0]
 
 
-def _replace_words(text, bound):
+def _parameter_pattern(bound):
+    return re.compile(rf"\b(?:{'|'.join(map(re.escape, bound))})\b")
+
+
+def _replace_words(text, bound, pattern=None):
     if not bound or text.startswith('"'):
         return text
-    pattern = rf"\b(?:{'|'.join(map(re.escape, bound))})\b"
-    return re.sub(pattern, lambda match: bound[match[0]], text)
+    return (pattern or _parameter_pattern(bound)).sub(
+        lambda match: bound[match[0]], text
+    )
 
 
 def _has_pack(function):
@@ -1135,9 +1140,13 @@ def _has_pack(function):
 def _substitute(node, bound):
     """Replace the template parameters in every type, name and expression that ``node`` keeps as text."""
 
+    # Every spelling in this instance has the same bindings. Compile the
+    # whole-word alternatives once, even for a body with thousands of texts.
+    pattern = _parameter_pattern(bound) if bound else None
+
     def replaced(value):
         if isinstance(value, str):
-            return _replace_words(value, bound)
+            return _replace_words(value, bound, pattern)
         if isinstance(value, list):
             value[:] = [replaced(item) for item in value]
             return value

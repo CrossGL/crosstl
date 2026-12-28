@@ -155,7 +155,7 @@ class OpenCLStatementMixin:
             refuse(
                 f"declaration: the local '{node.name}' is in another address space, which only a pointer may name"
             )
-        if t.kind == "void":
+        if t.kind in ("void", "pipe"):
             refuse(f"declaration: the local '{node.name}' has type {t.kind}")
         self.note_declared(t)
         name = cl_name(node.name)

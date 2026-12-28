@@ -254,6 +254,42 @@ DEFINITION = re.compile(r"^\s*(%\S+) = (Op\w+)((?: \S+)*)\s*$")
 _ANNOTATIONS = frozenset({"OpName", "OpDecorate"})
 
 
+def unused_buffers(
+    variables: set[str], lines: list[str], *, ignore_debug: bool = False
+) -> set[str]:
+    """The SPIR-V variables named only by their declaration, metadata or entry-point interface.
+
+    Slang's debug records do not read a buffer. Ignore them only when checking reads.
+    Removing a buffer that a debug instruction still names would invalidate the module.
+    """
+    unused = variables.copy()
+    debug = set()
+    for line in lines:
+        words = line.split()
+        if ignore_debug and words[1:] == [
+            "=",
+            "OpExtInstImport",
+            '"NonSemantic.Shader.DebugInfo.100"',
+        ]:
+            debug.add(words[0])
+        if (
+            debug
+            and len(words) > 5
+            and words[1:3] == ["=", "OpExtInst"]
+            and words[4] in debug
+            and words[5] == "DebugGlobalVariable"
+        ):
+            continue
+        if words[:1] == ["OpEntryPoint"] or (
+            words and words[0] in variables and words[1:3] == ["=", "OpVariable"]
+        ):
+            continue
+        unused.difference_update(words[2:] if _annotates(words) else words)
+        if not unused:
+            break
+    return unused
+
+
 def without_unused_counters(assembly: str) -> str:
     """``assembly`` without the counter buffers DXC declares that nothing uses.
 
@@ -274,13 +310,7 @@ def without_unused_counters(assembly: str) -> str:
         for found in defined
         if found and found[2] == "OpVariable" and found[3].split()[0] in pointers
     }
-    used = set()
-    for line, found in zip(lines, defined):
-        words = line.split()
-        if (found and found[1] in counters) or words[:1] == ["OpEntryPoint"]:
-            continue
-        used |= counters.intersection(words[2:] if _annotates(words) else words)
-    unused = counters - used
+    unused = unused_buffers(counters, lines)
     kept = []
     for line, found in zip(lines, defined):
         words = line.split()

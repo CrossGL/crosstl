@@ -30,12 +30,16 @@ def markers(text):
     )
 
 
+def _cpu_seconds():
+    """Include every finished entry process, even if translation refused or failed."""
+    times = os.times()
+    return time.process_time() + times.children_user + times.children_system
+
+
 def translate_job(job, translate_artifacts):
     """Translate one job; ``seconds`` is wall time and ``cpuSeconds`` the worker's CPU time, which a loaded
     machine inflates far less."""
-    return _translate_job(
-        job, translate_artifacts, time.perf_counter(), time.process_time()
-    )
+    return _translate_job(job, translate_artifacts, time.perf_counter(), _cpu_seconds())
 
 
 def _translate_job(job, translate_artifacts, started, cpu_started):
@@ -48,6 +52,8 @@ def _translate_job(job, translate_artifacts, started, cpu_started):
         "source_options": job.get("sourceOptions") or None,
     }
     options = {name: value for name, value in options.items() if value}
+    if "entryWorkers" in job:
+        options["max_workers"] = job["entryWorkers"]
     try:
         artifacts = translate_artifacts(
             job["source"],
@@ -64,7 +70,7 @@ def _translate_job(job, translate_artifacts, started, cpu_started):
             return {
                 "status": "translated",
                 "seconds": seconds,
-                "cpuSeconds": time.process_time() - cpu_started,
+                "cpuSeconds": _cpu_seconds() - cpu_started,
                 "markers": markers(code),
             }
         entries, total = [], 0
@@ -83,7 +89,7 @@ def _translate_job(job, translate_artifacts, started, cpu_started):
         return {
             "status": "translated",
             "seconds": seconds,
-            "cpuSeconds": time.process_time() - cpu_started,
+            "cpuSeconds": _cpu_seconds() - cpu_started,
             "markers": total,
             "entryArtifacts": entries,
         }
@@ -106,7 +112,7 @@ def _failure(error, status, code, started, cpu_started):
         "exception": type(error).__name__,
         "message": str(error)[:1000],
         "seconds": time.perf_counter() - started,
-        "cpuSeconds": time.process_time() - cpu_started,
+        "cpuSeconds": _cpu_seconds() - cpu_started,
     }
 
 

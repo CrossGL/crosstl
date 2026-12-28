@@ -5,12 +5,22 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from tools.coverage import __main__ as cli
-from tools.coverage import execution, lowering, probes, runner, tint, validators
+from tools.coverage import (
+    execution,
+    issues,
+    lowering,
+    pairs,
+    probes,
+    runner,
+    tint,
+    validators,
+)
 from tools.coverage.features import wgsl
 from tools.coverage.model import Feature, Result
 
@@ -245,6 +255,14 @@ def test_webgpu_election_reports_an_unavailable_device_or_a_mismatch(
         assert execution.idle([judged, other]) == ["wgsl"]
         if not matches:
             assert "readback" in judged.detail
+            row = {"language": "wgsl", "direction": "input"}
+            feature = {
+                "name": "subgroupElect",
+                "category": "function",
+                "detail": judged.detail,
+            }
+            body = issues.bug_body(row, "cause", [feature], "CrossGL/crosstl")
+            assert "--feature subgroupElect --execute" in body
 
 
 @pytest.mark.skipif(not tint.command(), reason="Dawn is not installed")
@@ -327,7 +345,7 @@ def test_webgpu_keeps_ordinary_probes_pairs_and_explicit_runtimes_on_spirv(
         assert selection == runtimes and items == [(0, result)]
         native = {"outcome": "invalid", "message": error}
         translated = {"outcome": "preserved"}
-        record = (native, translated, {}, False, "", True, None, None)
+        record = (native, translated, {}, False, "", True, None, None, False)
         return {0: record}, "vulkan-lavapipe", {}
 
     monkeypatch.setattr(execution, "_kept", lambda _: None)
@@ -342,18 +360,99 @@ def test_webgpu_keeps_ordinary_probes_pairs_and_explicit_runtimes_on_spirv(
 def test_webgpu_transports_words_and_separates_failures(monkeypatch, code, verdict):
     command = ("node", "tint.mjs", "package")
     words = [0, 1, 0x80000000, 0xFFFFFFFF] * 16
+    source = (
+        "@id(7) override crossgl_workgroup_size_x: u32;\n"
+        "@id(8) override crossgl_workgroup_size_y: u32 = 4u;\n"
+        "@id(9) override size: u32;"
+    )
 
     def run(args, *, input, capture_output, text, timeout):
         assert args == ["node", str(WEBGPU / "compare.mjs"), "package"]
-        assert json.loads(input) == ["native", "translation", words]
+        assert json.loads(input) == ["native", source, words, {"7": 1}]
         assert capture_output and text and timeout > 0
         return subprocess.CompletedProcess(args, code, stderr="warning\nreadback\n")
 
     monkeypatch.setattr(tint, "command", lambda: command)
     monkeypatch.setattr(tint.subprocess, "run", run)
-    match, detail = tint.compare(("native", "translation"), words)
+    match, detail = tint.compare(("native", source), words)
     assert match is verdict
     assert detail == ("" if verdict else "readback")
+
+
+@pytest.mark.parametrize("source", ["cuda", "hip", "metal", "mojo", "opencl"])
+def test_webgpu_only_compares_shared_arrays_with_a_wgsl_reference(monkeypatch, source):
+    monkeypatch.setattr(execution, "_kept", lambda _: None)
+    feature = Feature(source, "compute", "shared-memory", None)
+    pair = Result(
+        feature,
+        "pair",
+        "supported",
+        sources=("fin", "fin"),
+        into="wgsl",
+        reference="wgsl",
+    )
+    error = "VUID-StandaloneSpirv-None-10684"
+
+    def spirv(language, items, selection, root, workers, via_spirv):
+        assert via_spirv and selection == "vulkan-lavapipe"
+        return {}, selection, {0: error}
+
+    monkeypatch.setattr(execution, "_pass", spirv)
+    monkeypatch.setattr(tint, "compare", lambda *_: (None, "no Vulkan adapter"))
+    (unrun,), used = execution.run([pair])
+    assert not used and not unrun.runtime and unrun.outcome == "supported"
+    assert "no Vulkan adapter" in unrun.unrun
+    (explicit,), used = execution.run([pair], runtimes="vulkan-lavapipe")
+    assert used == ["vulkan-lavapipe"] and error in explicit.unrun
+    monkeypatch.setattr(tint, "compare", lambda *_: (False, "lane 0 expected 1, got 2"))
+    (wrong,), used = execution.run([pair])
+    assert used == ["webgpu-vulkan"] and wrong.outcome == "wrong"
+    assert execution.failure(wrong.detail) == execution.DIVERGED
+    assert execution.STAND_IN in wrong.detail and "both WGSL shaders" in wrong.detail
+    assert f"The {source} source is translated without running it." in wrong.detail
+    assert not execution._webgpu(replace(pair, into="glsl", reference="glsl"))
+    assert not execution._webgpu(replace(pair, reference=""))
+    for name in (
+        "specialization-array-size",
+        "subgroup-size",
+        "subgroup-size-in-helper",
+    ):
+        assert not execution._webgpu(replace(pair, feature=replace(feature, name=name)))
+
+
+def test_webgpu_reports_a_rejected_translation_separately_from_a_mismatch(monkeypatch):
+    monkeypatch.setattr(execution, "_kept", lambda _: None)
+    failure = "invalid WebGPU translation: missing pipeline constants"
+    monkeypatch.setattr(tint, "compare", lambda *_: (False, failure))
+    result = Result(_ELECT, "output", "supported", sources=("fin", "fin"))
+    (wrong,), used = execution.run([result])
+    assert used == ["webgpu-vulkan"] and wrong.outcome == "wrong"
+    assert execution.failure(wrong.detail) == execution.REJECTED
+    assert failure in wrong.detail and execution.STAND_IN not in wrong.detail
+
+
+@pytest.mark.skipif(not validators.available("wgsl"), reason="naga and Tint required")
+def test_webgpu_runs_a_host_sized_translation_and_catches_a_wrong_word(monkeypatch):
+    monkeypatch.setattr(execution, "_kept", lambda _: None)
+    feature = Feature("cuda", "compute", "shared-memory", None)
+    pair = pairs.run_pair(feature, "cuda", "wgsl", replace(feature, language="wgsl"))
+    assert pair.outcome == "supported" and pair.reference == "wgsl", pair.detail
+    native, translated = pair.sources
+    assert len(validators.host_workgroup_constants(translated)) == 3
+    # A single workgroup element can lower to a scalar. Perturb the store
+    # regardless of how the translation reads that element.
+    changed = translated.replace("outp[i] = ", "outp[i] = 1234.0 + ", 1)
+    assert changed != translated
+    (same, wrong), used = execution.run(
+        [pair, replace(pair, sources=(native, changed))]
+    )
+    if "no Vulkan adapter" in same.unrun:
+        pytest.skip(same.unrun)
+    assert used == ["webgpu-vulkan"]
+    assert same.outcome == "supported" and same.runtime == used[0], same.unrun
+    assert wrong.outcome == "wrong" and wrong.runtime == used[0]
+    assert execution.failure(wrong.detail) == execution.DIVERGED
+    assert "lane 0" in wrong.detail and execution.STAND_IN in wrong.detail
 
 
 @pytest.mark.skipif(not tint.command(), reason="Dawn is not installed")

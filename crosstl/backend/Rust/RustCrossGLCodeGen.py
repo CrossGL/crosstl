@@ -65,6 +65,7 @@ from .spirv_arch_calls import RustSpirvArchCallMixin
 from .stage_interfaces import RustStageInterfaceMixin
 from .struct_updates import lower_struct_updates
 from .structure_instances import instantiate_structures
+from .tessellation_levels import import_patch_levels
 from .trait_defaults import provide_trait_items
 from .try_operator import RustTryOperatorMixin
 from .tuple_values import RustTupleMixin
@@ -618,6 +619,7 @@ class RustToCrossGLConverter(
                 generic_functions.append(func)
             elif shader_type:
                 code += f"    // {shader_type.title()} Shader\n"
+                func = import_patch_levels(ast, func, shader_type)
                 code += self.generate_shader_stage_function(func, shader_type)
             else:
                 code += self.generate_function(func, indent=1)

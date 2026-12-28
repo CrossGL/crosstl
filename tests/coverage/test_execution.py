@@ -179,6 +179,100 @@ def test_a_cell_whose_lowered_translation_binds_other_inputs_does_not_run(
     )
 
 
+@pytest.mark.parametrize("source,target", [("rust", "glsl"), ("spirv", "rust")])
+def test_only_the_rust_module_can_omit_a_proven_unused_input(
+    monkeypatch, source, target
+):
+    rust = "pub fn probe(fin: &[f32], outp: &mut [f32]) { outp[0] = 1.0; }"
+    kept = _module(("fin",), named=False).replace("OpDecorate %params Binding 2\n", "")
+    omitted = (
+        _module((), named=False)
+        .replace("OpDecorate %params Binding 1\n", "")
+        .replace("Binding 0", "Binding 1")
+    )
+    modules = {"rust": omitted, "spirv": kept, "glsl": kept}
+    sources = {"rust": rust, "spirv": kept, "glsl": "glsl"}
+    name = (
+        "workgroup_memory_barrier_with_group_sync"
+        if source == "rust"
+        else "OpControlBarrier"
+    )
+    feature = Feature(source, "function", name, None)
+    result = Result(
+        feature,
+        PAIR,
+        "supported",
+        sources=(sources[source], sources[target]),
+        into=target,
+    )
+    fake_harness(monkeypatch, "preserved", 0, "vulkan-lavapipe")
+    monkeypatch.setattr(execution.lowering, "can_lower", lambda _: True)
+    monkeypatch.setattr(
+        execution, "as_spirv", lambda language, *_a, **_kw: modules[language]
+    )
+    seen = {}
+    run = harness.run_suite
+
+    def observe(cases, *args, **kwargs):
+        seen.update((case.id.split("-")[1], case.omitted_input) for case in cases)
+        return run(cases, *args, **kwargs)
+
+    monkeypatch.setattr(harness, "run_suite", observe)
+    (match,), _ = execution.run([result], workers=1)
+    assert match.runtime == "vulkan-lavapipe", match.unrun
+    assert seen == {"native": source == "rust", "translated": target == "rust"}
+    other = target if source == "rust" else source
+    modules[other] += "%read = OpAccessChain %p %var0 %index\n"
+    (mismatch,), _ = execution.run([result], workers=1)
+    assert not mismatch.runtime and "binds the inputs" in mismatch.unrun
+
+
+def test_a_missing_rust_read_must_not_look_like_an_unused_placeholder():
+    retained = _module(("fin",), named=True)
+    omitted = _module((), named=False)
+    feature = Feature("rust", "function", "abs", SIN.signature)
+    native = "fn probe(fin: &[f32], outp: &mut [f32]) { outp[0] = fin[0].abs(); }"
+    result = Result(feature, PAIR, "supported", sources=(native, "glsl"), into="glsl")
+    assert not execution._omitted_input(result, [omitted, retained])
+    assert not execution._omitted_input(result, [retained, omitted])
+    assert not execution._omitted_input(
+        replace(result, reference="glsl"), [retained, omitted]
+    )
+
+
+def test_only_the_declared_debug_info_import_can_describe_an_unread_buffer():
+    declaration = '%dbg = OpExtInstImport "NonSemantic.Shader.DebugInfo.100"'
+    variable = "%fin = OpVariable %pointer StorageBuffer"
+    metadata = "%rec = OpExtInst %void %dbg DebugGlobalVariable %name %type %fin %flags"
+    lines = [declaration, variable, metadata]
+    unused = execution.lowering.unused_buffers
+    assert not unused(
+        {"%fin"}, lines
+    )  # A removed variable would leave a dangling debug reference.
+    assert unused({"%fin"}, lines, ignore_debug=True) == {"%fin"}
+    for changed in (
+        [*lines, "%read = OpAccessChain %p %fin %index"],
+        [declaration, variable, metadata.replace("%dbg", "%unknown")],
+        [declaration, variable, metadata.replace("DebugGlobalVariable", "DebugPrintf")],
+        ['%dbg = OpExtInstImport "NonSemantic.DebugPrintf"', variable, metadata],
+    ):
+        assert not unused({"%fin"}, changed, ignore_debug=True)
+
+
+def test_slang_must_name_the_output_slot_before_the_rust_input_can_be_omitted():
+    kept = _module(("fin",), named=False).replace("OpDecorate %params Binding 2\n", "")
+    omitted = _module((), named=False).replace("OpDecorate %params Binding 1\n", "")
+    native = "RWStructuredBuffer<float> fin;\nRWStructuredBuffer<uint> outp;"
+    feature = Feature("slang", "function", "WaveGetLaneIndex", None)
+    result = Result(feature, PAIR, "supported", sources=(native, "rust"), into="rust")
+    assert not execution._omitted_input(result, [kept, omitted])
+    pinned = native.replace("\n", "\n[[vk::binding(1, 0)]] ")
+    original = replace(result, sources=(pinned, "rust"))
+    assert execution._omitted_input(original, [kept, omitted]) == "translated"
+    live = replace(result, sources=(pinned + "\nuint n = fin.Length;", "rust"))
+    assert not execution._omitted_input(live, [kept, omitted])
+
+
 def test_every_run_gets_the_same_inputs_and_small_integers():
     assert np.array_equal(execution.inputs("fin"), execution.inputs("fin"))
     for buffer, dtype in (("iin", np.int32), ("uin", np.uint32)):
@@ -197,6 +291,41 @@ def test_results_match_word_for_word_and_nan_matches_nan():
     assert found.startswith(execution.DIVERGED + "\n")
     assert "2 output words differ. The first, word 0, is 0x3f800001" in found
     assert "the native probe writes 0x3f800000" in found
+
+
+@pytest.mark.parametrize(
+    ("language", "runtime"),
+    [("glsl", "opengl-llvmpipe"), ("metal", "metal-apple"), ("hlsl", "d3d12-warp")],
+)
+@pytest.mark.parametrize("scalar", ["int", "uint", "float"])
+def test_only_a_float_output_can_ignore_nan_payloads(
+    monkeypatch, language, runtime, scalar
+):
+    # A findLSB probe writes -1 for a zero input. Viewed as floats, -1 and -2 are both NaNs.
+    kind = Type(scalar, (3,))
+    feature = Feature(
+        language, "function", "max", Signature(kind, (Param(kind), Param(kind)))
+    )
+    source = probes.build(feature, language).source
+    probe = Result(feature, "input", "supported", sources=(source, source))
+    fake_harness(monkeypatch, "preserved", 0xFFFFFFFE, runtime, native_word=0xFFFFFFFF)
+    [result], used = execution.run([probe])
+    assert used == [runtime]
+    assert result.runtime == runtime
+    assert result.outcome == ("supported" if scalar == "float" else "wrong")
+    if scalar != "float":
+        assert "0xfffffffe" in result.detail and "0xffffffff" in result.detail
+
+
+def test_an_exact_integer_alternative_keeps_every_bit():
+    # A Rust sum may match either the native result or the exact sum.
+    native = np.array([0], dtype=np.uint32)
+    exact = np.array([0xFFFFFFFF], dtype=np.uint32)
+    other = np.array([0xFFFFFFFE], dtype=np.uint32)
+    assert execution.difference(native, native, exact, floating=False) == ""
+    assert execution.difference(native, exact, exact, floating=False) == ""
+    assert execution.difference(native, other, exact, floating=False)
+    assert execution.difference(native, other, exact, floating=True) == ""
 
 
 @pytest.mark.parametrize(

@@ -578,7 +578,7 @@ class MetalStatementMixin:
             "bfloat",
         }
 
-    def generate_assignment(self, node):
+    def generate_assignment(self, node, *, as_expression=False):
         if hasattr(node, "target") and hasattr(node, "value"):
             target = node.target
             value = node.value
@@ -597,7 +597,7 @@ class MetalStatementMixin:
             backend="metal",
         )
         if matrix_product is not None:
-            return self.generate_assignment(matrix_product)
+            return self.generate_assignment(matrix_product, as_expression=as_expression)
         # MSL has no floating %=; x = x % y lowers the remainder through fmod.
         remainder = float_remainder_assignment(
             target,
@@ -608,7 +608,7 @@ class MetalStatementMixin:
             backend="metal",
         )
         if remainder is not None:
-            return self.generate_assignment(remainder)
+            return self.generate_assignment(remainder, as_expression=as_expression)
         if op == "=":
             # Copied element by element, so the value itself is never rendered: a whole buffer block array has no
             # Metal expression.
@@ -645,6 +645,11 @@ class MetalStatementMixin:
 
         block_store = self.generate_glsl_buffer_block_store(target, rhs, op)
         if block_store is not None:
+            if as_expression and "\n" in block_store:
+                raise MetalRefusal(
+                    "Metal needs several statements to store this buffer value, "
+                    "so the assignment cannot be used as an expression"
+                )
             return block_store
         unsupported_store = self.unsupported_glsl_buffer_block_assignment_diagnostic(
             target
