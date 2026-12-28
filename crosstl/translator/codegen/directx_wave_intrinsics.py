@@ -939,6 +939,7 @@ class DirectXWaveIntrinsicMixin:
             return
 
         helper_arg_counts = {
+            "buffer_load": 2,
             "buffer_append": 2,
             "buffer_consume": 1,
             "buffer_increment_counter": 1,
@@ -1074,7 +1075,7 @@ class DirectXWaveIntrinsicMixin:
     def generate_buffer_call(
         self, func_name, args, *, rendered_value=None, statement_context=False
     ):
-        """Render canonical CrossGL buffer operations as HLSL resource methods."""
+        """Render canonical CrossGL buffer operations as HLSL resource accesses."""
         if func_name not in self.hlsl_buffer_helper_names():
             return None
 
@@ -1128,7 +1129,7 @@ class DirectXWaveIntrinsicMixin:
             value = self.generate_expression(args[2])
             return f"{buffer}.{vector_store_methods[func_name]}({index}, {value})"
 
-        if func_name == "buffer_load" and len(args) >= 2:
+        if func_name == "buffer_load":
             buffer = self.generate_expression(args[0])
             index = self.generate_expression(args[1])
             index = self.hlsl_resource_pointer_offset_index(buffer, index, args[0])
@@ -1140,9 +1141,17 @@ class DirectXWaveIntrinsicMixin:
                 rendered_resource=buffer,
                 resource_type=resource_type,
             )
-            rendered = self.hlsl_storage_array_elements.element(
-                f"{buffer}.Load({index})", resource_type
-            )
+            # DXC can pass a structured .Load() pointer to SPIR-V instructions
+            # that require its value (e.g. OpSNegate, OpSwitch and atomics).
+            # Indexing reads the same element and forces the load in DXC.
+            if self.hlsl_resource_type_name(resource_type) in {
+                "StructuredBuffer",
+                "RWStructuredBuffer",
+            }:
+                read = f"{buffer}[{index}]"
+            else:
+                read = f"{buffer}.Load({index})"
+            rendered = self.hlsl_storage_array_elements.element(read, resource_type)
             logical = self.hlsl_half_storage.binding_type(
                 self.hlsl_resource_pointer_binding(args[0])
             )

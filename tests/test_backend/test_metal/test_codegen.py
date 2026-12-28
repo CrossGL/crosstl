@@ -3659,7 +3659,7 @@ def test_codegen_device_buffer_parameters_use_structured_buffer_contract():
     hlsl = TranslatorHLSLCodeGen().generate(ast)
     assert "RWStructuredBuffer<float> data" in hlsl
     assert "StructuredBuffer<float> input" in hlsl
-    assert "float value = input.Load(tid.x);" in hlsl
+    assert "float value = input[tid.x];" in hlsl
     assert "data[tid.x] = (value * 2.0);" in hlsl
     assert "data.Store(" not in hlsl
 
@@ -3780,8 +3780,8 @@ def test_codegen_stage_entry_arrays_lower_to_non_conflicting_resources(tmp_path)
     ) in hlsl
     assert "const int*" not in hlsl
     assert "float*" not in hlsl
-    assert "uint index = uint(strides.Load((gid % 3)));" in hlsl
-    assert "values[gid] = (source.Load(index) + values.Load(gid));" in hlsl
+    assert "uint index = uint(strides[(gid % 3)]);" in hlsl
+    assert "values[gid] = (source[index] + values[gid]);" in hlsl
 
     assert (
         "layout(std430, binding = 1) readonly buffer stridesBuffer "
@@ -16186,8 +16186,8 @@ def test_codegen_materializes_transitive_mixed_template_graph(tmp_path):
     ast = parse_crossgl(crossgl)
     hlsl = TranslatorHLSLCodeGen().generate(ast)
     glsl = GLSLCodeGen().generate(ast)
-    assert "middle_float_4(out_.Load(gid))" in hlsl
-    assert "middle_float_8(out_.Load(gid))" in hlsl
+    assert "middle_float_4(out_[gid])" in hlsl
+    assert "middle_float_8(out_[gid])" in hlsl
     assert "middle_float_4(out_[gid])" in glsl
     assert "middle_float_8(out_[gid])" in glsl
 

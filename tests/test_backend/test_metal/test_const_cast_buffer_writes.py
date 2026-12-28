@@ -61,7 +61,7 @@ def test_same_type_store_through_const_cast_reaches_every_target(tmp_path):
     hlsl = _translate(tmp_path, SAME_TYPE_STORE, "directx")
     assert "StructuredBuffer<float> src : register(t0);" in hlsl
     assert "RWStructuredBuffer<float> dst : register(u1);" in hlsl
-    assert "dst[uint(out__offset)] = (src.Load(i) * 2.0);" in hlsl
+    assert "dst[uint(out__offset)] = (src[i] * 2.0);" in hlsl
 
     glsl = _translate(tmp_path, SAME_TYPE_STORE, "opengl")
     assert "readonly buffer srcBuffer" in glsl

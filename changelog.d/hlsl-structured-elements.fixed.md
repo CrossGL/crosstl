@@ -1,0 +1,1 @@
+DirectX output indexes structured buffer elements so DXC can compile reads used directly in negations, switches and atomic operations to SPIR-V. A CrossGL `buffer_load` with an extra operand now reports the invalid argument count instead of silently discarding it.

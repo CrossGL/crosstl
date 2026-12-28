@@ -132,7 +132,7 @@ kernel void k(device int* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
 }
 """
     hlsl = translate(tmp_path, source, "directx", ".metal")
-    assert "o[i] = (o.Load(i) + 1);" in hlsl
+    assert "o[i] = (o[i] + 1);" in hlsl
 
 
 def test_bounded_loop_counter_stays_native_and_its_bound_wraps(tmp_path):

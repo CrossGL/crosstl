@@ -139,9 +139,9 @@ def test_helper_pointer_buffer_calls_index_the_resource(tmp_path):
     _dxc(tmp_path, code)
 
 
-def test_buffer_calls_on_resources_keep_their_forms(tmp_path):
+def test_structured_resource_calls_use_element_indices(tmp_path):
     code = _translate(tmp_path, HELPERS)
-    assert "fin[(i + 1u)] = fin.Load(i);" in code
+    assert "fin[(i + 1u)] = fin[i];" in code
 
 
 def test_pointer_alias_buffer_calls_add_the_alias_offset(tmp_path):

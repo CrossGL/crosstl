@@ -34,23 +34,23 @@ HOISTED = {
     "loop": (
         "for (int i = 0; i < 3; ++i) { input += 2; } output[0] = input[1];",
         ["input_offset += int(2);"],
-        ["output[0] = input.Load(uint((input_offset + 1)));"],
+        ["output[0] = input[uint((input_offset + 1))];"],
     ),
     "branch": (
         "if (count != 0) { input += 2; } else { input += 4; } output[0] = input[1];",
         ["input_offset += int(2);", "input_offset += int(4);"],
-        ["output[0] = input.Load(uint((input_offset + 1)));"],
+        ["output[0] = input[uint((input_offset + 1))];"],
     ),
     "while": (
         "uint i = 0; while (i < count) { input += 1; i++; } output[0] = input[0];",
         ["input_offset += int(1);"],
-        ["output[0] = input.Load(uint((input_offset + 0)));"],
+        ["output[0] = input[uint((input_offset + 0))];"],
     ),
     "branch-in-loop": (
         "for (uint i = 0; i < count; ++i) {"
         " if (i == 1) { input += 3; } output[i] = input[0]; }",
         ["input_offset += int(3);"],
-        ["output[i] = input.Load(uint((input_offset + 0)));"],
+        ["output[i] = input[uint((input_offset + 0))];"],
     ),
     # The attention-vector mask shape: a guarded rebase before the loop and a
     # guarded advance inside it must update the same offset.
@@ -59,7 +59,7 @@ HOISTED = {
         " for (uint i = 0; i < 2; ++i) {"
         " output[i] = input[0]; if (count > 1) { input += 2; } }",
         ["input_offset += uint(select_value_count);", "input_offset += int(2);"],
-        ["output[i] = input.Load(uint((input_offset + 0)));"],
+        ["output[i] = input[uint((input_offset + 0))];"],
     ),
 }
 
@@ -106,8 +106,8 @@ def test_nested_first_rebase_updates_one_entry_offset(tmp_path, case):
     assert not re.search(r"\binput_offset_\w*", generated)
     for statement in [*updates, *accesses]:
         assert statement in lines
-    assert "input.Load(0)" not in generated
-    assert "input.Load(1)" not in generated
+    assert "input[0]" not in generated
+    assert "input[1]" not in generated
     _compile(generated, tmp_path)
 
 
@@ -121,7 +121,7 @@ def test_branch_local_rebase_keeps_its_scoped_offset(tmp_path):
     assert lines[2:5] == [
         DECLARATION,
         "input_offset += int(2);",
-        "output[0] = input.Load(uint((input_offset + 1)));",
+        "output[0] = input[uint((input_offset + 1))];",
     ]
     assert lines.count(DECLARATION) == 1
     _compile(generated, tmp_path)
@@ -160,5 +160,5 @@ def test_shadowing_locals_are_not_entry_pointer_rebases(tmp_path, case):
     generated, lines = _entry(tmp_path, SHADOWED[case])
     assert DECLARATION not in lines
     assert "input_offset" not in generated
-    assert "output[0] = input.Load(1);" in lines
+    assert "output[0] = input[1];" in lines
     _compile(generated, tmp_path)

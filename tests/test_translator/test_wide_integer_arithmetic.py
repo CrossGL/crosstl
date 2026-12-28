@@ -304,10 +304,9 @@ def test_compound_copy_in_accepts_buffer_load_operands(tmp_path):
         in generated
     )
     assert "target = int64_t(uint64_t(target) + value);" in generated
-    assert re.search(
-        r"__crossgl_integer_compound\(acc, \(indices\.Load\(i\) \* "
-        r"uint64_t\(strides\.Load\(axes\.Load\(i\)\)\)\)\);",
-        generated,
+    assert (
+        "__crossgl_integer_compound(acc, (indices[i] * uint64_t(strides[axes[i]])));"
+        in generated
     ), generated
     _compile(generated, "directx", tmp_path)
 
