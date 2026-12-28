@@ -29,7 +29,13 @@ Infer = Callable[[str], Optional[str]]
 _FLOATING_RANKS = {"half": 1, "float16_t": 1, "bfloat16_t": 1, "float": 2, "double": 3}
 
 
-def infer_conditional_type(preprocessor, expr: str, infer: Infer) -> str | None:
+def infer_conditional_type(
+    preprocessor,
+    expr: str,
+    infer: Infer,
+    *,
+    arithmetic_operand: Callable[[str], str] | None = None,
+) -> str | None:
     """The type of ``expr`` when it is a conditional expression whose arms both have known types."""
     question = preprocessor._top_level_conditional_question(expr)
     if question is None:
@@ -44,6 +50,10 @@ def infer_conditional_type(preprocessor, expr: str, infer: Infer) -> str | None:
     false_type = infer(parts[2].strip())
     if true_type is None or false_type is None:
         return None
+    if arithmetic_operand is not None and true_type != false_type:
+        true_type, false_type = arithmetic_operand(true_type), arithmetic_operand(
+            false_type
+        )
     return _common_arm_type(preprocessor, true_type, false_type)
 
 
