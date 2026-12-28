@@ -296,6 +296,15 @@ when the tool is not installed, and coverage reports a backend whose validator
 is missing as untested. Metal checks need macOS with Xcode.
 DXC and Mesa failures can be reproduced in Docker on Linux.
 
+Scheduled and manually dispatched Linux coverage runs check OpenGL and
+Vulkan resource readbacks after uploading the measurements. The checks
+include intentionally changed texels, shadow references, counter operations,
+image sample counts and texture layers. With Mesa, glslang, SPIRV-Tools,
+DXC and naga installed,
+set `CROSSTL_CONFORMANCE_MESA=host` and `CROSSTL_CONFORMANCE_NATIVE=1`
+and run the `tools.pytest_required` command in the Mesa readback step of
+`coverage.yml`. A missing device or skipped comparison fails that step.
+
 `tests/test_ci_workflows.py` checks that actions are pinned to release tags,
 that each gating workflow ends in one `result` job and runs in the merge
 queue, that every job has a timeout and that permissions stay least-privilege.

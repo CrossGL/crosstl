@@ -271,6 +271,7 @@ def _run(native, translated, name):
         runtimes=runtime.id,
     )
     assert used == [runtime.id]
+    assert result.runtime == runtime.id, result.unrun or result.detail
     return result
 
 

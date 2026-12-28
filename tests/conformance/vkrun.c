@@ -19,12 +19,15 @@
 //   still reaches the guard words the host checks.
 //   The driver is selected by the Vulkan loader (VK_DRIVER_FILES / VK_ICD_FILENAMES).
 //   On success prints "ok gpu_ns=<n>" (timestamp-query delta, 0 if unsupported) followed by one
-//   "key=value" line each for driver, driver_info, api and device; on failure prints "error <msg>".
+//   "key=value" line each for driver, driver_info, api and device. A missing device or optional capability
+//   prints "unavailable <msg>" and exits with 3. Other failures print "error <msg>".
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
+
+#define VKRUN_UNAVAILABLE 3
 
 #define CHECK(x)                                                         \
   do {                                                                   \
@@ -181,8 +184,8 @@ static void create_resource(VkPhysicalDevice pd, VkDevice dev, Res *r) {
                                                                                    : VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
   VkFormatFeatureFlags have = is_texel_buffer(r->type) ? fp.bufferFeatures : fp.optimalTilingFeatures;
   if ((have & need) != need) {
-    printf("error the device cannot use format %u for descriptor type %u\n", r->format, r->type);
-    exit(2);
+    printf("unavailable the device cannot use format %u for descriptor type %u\n", r->format, r->type);
+    exit(VKRUN_UNAVAILABLE);
   }
   if (is_texel_buffer(r->type)) {
     r->texel_buffers = calloc(r->count, sizeof *r->texel_buffers);
@@ -218,12 +221,17 @@ static void create_resource(VkPhysicalDevice pd, VkDevice dev, Res *r) {
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageFormatProperties limits;
-    if (vkGetPhysicalDeviceImageFormatProperties(pd, ici.format, ici.imageType, ici.tiling, ici.usage, ici.flags,
-                                                 &limits) != VK_SUCCESS ||
-        !(limits.sampleCounts & r->samples) || limits.maxMipLevels < r->levels || limits.maxArrayLayers < r->layers) {
-      printf("error the device creates no image of format %u, type %u, %u levels, %u layers and %u samples\n", r->format,
-             r->image_type, r->levels, r->layers, r->samples);
+    VkResult supported = vkGetPhysicalDeviceImageFormatProperties(pd, ici.format, ici.imageType, ici.tiling,
+                                                                  ici.usage, ici.flags, &limits);
+    if (supported != VK_SUCCESS && supported != VK_ERROR_FORMAT_NOT_SUPPORTED) {
+      printf("error vkGetPhysicalDeviceImageFormatProperties failed (%d)\n", (int)supported);
       exit(2);
+    }
+    if (supported == VK_ERROR_FORMAT_NOT_SUPPORTED ||
+        !(limits.sampleCounts & r->samples) || limits.maxMipLevels < r->levels || limits.maxArrayLayers < r->layers) {
+      printf("unavailable the device creates no image of format %u, type %u, %u levels, %u layers and %u samples\n", r->format,
+             r->image_type, r->levels, r->layers, r->samples);
+      exit(VKRUN_UNAVAILABLE);
     }
     CHECK(vkCreateImage(dev, &ici, NULL, &r->images[e]));
     VkMemoryRequirements mr;
@@ -374,10 +382,14 @@ int main(int argc, char **argv) {
   CHECK(vkCreateInstance(&ici, NULL, &inst));
   uint32_t npd = 1;
   VkPhysicalDevice pd;
-  vkEnumeratePhysicalDevices(inst, &npd, &pd);
-  if (npd == 0) {
-    printf("error no device\n");
+  VkResult devices = vkEnumeratePhysicalDevices(inst, &npd, &pd);
+  if (devices != VK_SUCCESS && devices != VK_INCOMPLETE) {
+    printf("error vkEnumeratePhysicalDevices failed (%d)\n", (int)devices);
     return 2;
+  }
+  if (npd == 0) {
+    printf("unavailable no device\n");
+    return VKRUN_UNAVAILABLE;
   }
   VkPhysicalDeviceProperties props;
   vkGetPhysicalDeviceProperties(pd, &props);
@@ -415,8 +427,16 @@ int main(int argc, char **argv) {
   features.features.robustBufferAccess = VK_FALSE;
   f13.robustImageAccess = VK_FALSE;
   if (use_addresses && !f12.bufferDeviceAddress) {
-    printf("error the device has no buffer device addresses\n");
-    return 2;
+    printf("unavailable the device has no buffer device addresses\n");
+    return VKRUN_UNAVAILABLE;
+  }
+  if (!features.features.shaderStorageImageMultisample) {
+    for (int i = 0; i < nr; i++) {
+      if (res[i].type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && res[i].samples > 1) {
+        printf("unavailable the device has no multisampled storage images\n");
+        return VKRUN_UNAVAILABLE;
+      }
+    }
   }
   VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   dci.pNext = props.apiVersion >= VK_API_VERSION_1_1 ? &features : NULL;

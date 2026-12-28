@@ -31,6 +31,10 @@ METAL_LANGUAGE_VERSION = (3, 1)
 METAL_LANGUAGE_VERSIONS = ((3, 1), (3, 2), (4, 0), (4, 1))
 
 
+class RuntimeUnavailable(RuntimeError):
+    """The runtime or a capability required for the probe is absent."""
+
+
 class DriverRejected(RuntimeError):
     """The driver's own compiler or pipeline creation refused an artifact the offline checker accepted."""
 
@@ -269,6 +273,12 @@ def execute_vulkan(job):
     result = run(args, timeout=job.get("timeout", VULKAN_TIMEOUT), env=env)
     if result.status == "timeout":
         raise ExecutionTimeout(f"vkrun exceeded {job.get('timeout', VULKAN_TIMEOUT)} s")
+    if result.status == "unavailable" or (
+        result.returncode == 3 and result.log.startswith("unavailable ")
+    ):
+        raise RuntimeUnavailable(
+            result.log.removeprefix("unavailable ").strip()[-1500:]
+        )
     if re.match(r"error (vkCreateShaderModule|vkCreateComputePipelines)", result.log):
         raise DriverRejected(result.log[-1500:])
     if result.status != "accepted" or not result.log.startswith("ok"):

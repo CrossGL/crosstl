@@ -20,7 +20,8 @@ repeats its coordinates. A shader that writes an image or a texel buffer is not 
 
 An image a ``Dref`` instruction samples, and one whose ``Depth`` operand is 1, holds 32-bit float depths, and the
 sampler such an instruction reads through passes when the reference is at most the texel. Vulkan has no buffer copy to
-a multisampled image, so its samples are all zero.
+a multisampled image, so its samples are all zero. A multisampled storage image is
+bound only to compare its sample count. The clear cannot distinguish texels or writes.
 
 lavapipe is llvmpipe's Vulkan driver, so a module that takes a texel pointer for an image atomic runs ``ordered``,
 with ``LP_NUM_THREADS=0``, which runs its workgroups one after another in index order.
@@ -176,10 +177,6 @@ def _image(name, operands, defined):
         raise InterfaceChanged(
             f"The Vulkan harness creates no {dimension} image ({name})"
         )
-    if multisampled == "1" and sampled == "2":
-        raise InterfaceChanged(
-            f"The Vulkan harness creates no multisampled storage image ({name})"
-        )
     if image_format == "Unknown":
         format_name = glsl_resources._SAMPLED[element]
     elif image_format in _SPIRV_FORMATS:
@@ -308,6 +305,7 @@ def declarations(text: str) -> list[dict]:
     """
     defined, decorated = _definitions(text), _decorations(text)
     compared, records = _compared(defined), []
+    multisampled_storage = None
     for name, (opcode, operands) in defined.items():
         if opcode != "OpVariable" or operands[1:2] != ["UniformConstant"]:
             continue
@@ -320,6 +318,8 @@ def declarations(text: str) -> list[dict]:
                 f"The SPIR-V resource {name} has no descriptor set and binding"
             )
         record = _descriptor(name, pointer[1][1], defined)
+        if record["type"] == STORAGE_IMAGE and "MS" in record["dimension"]:
+            multisampled_storage = name
         if name in compared:
             record["compares"] = True
             if "format" in record:
@@ -332,6 +332,14 @@ def declarations(text: str) -> list[dict]:
                 binding=decoration["Binding"],
             )
         )
+    if multisampled_storage:
+        # OpImageWrite has no result identifier, so looking only in the definitions
+        # would miss it. Reject mixed use even if another image could be the writer.
+        operations = re.findall(r"^\s*(?:%\S+\s*=\s*)?(OpImage\w*)\b", text, re.M)
+        if set(operations) != {"OpImageQuerySamples"}:
+            raise InterfaceChanged(
+                f"The Vulkan harness only queries the sample count of a multisampled storage image ({multisampled_storage})"
+            )
     records.sort(key=lambda record: (record["set"], record["binding"]))
     ordinals = {"sampler": 0, "image": 0}
     for record in records:
