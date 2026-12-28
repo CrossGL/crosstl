@@ -206,7 +206,10 @@ fail before it enters a committed scoreboard, even if the run passed its
 regression checks. Each case has one issue across targets and compiler
 settings. A failure of the untranslated source gives context when the inputs
 match. It cannot open an issue by itself. A typed refusal is a regression
-if the same cell previously translated successfully.
+only if the same cell previously translated successfully with matching
+shader, input and specialization constant hashes. A changed case can still
+reveal a new failure. Clearing a live failure requires a fresh measurement
+of the original inputs.
 
 To preview a downloaded run, put its `conformance-ci-*` artifacts in
 `measured/conformance` and run

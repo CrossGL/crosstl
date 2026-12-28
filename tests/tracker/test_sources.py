@@ -481,7 +481,7 @@ def test_each_conformance_case_with_a_changed_result_is_one_issue():
         "g_add|glsl|hlsl|" + tail.format("reference", "d3d12-warp"): "diverged",
         "g_rec|glsl|hlsl|" + tail.format("translated", "d3d12-warp"): "refused",
     }
-    (scan,) = conformance.scan(cells, "o/r")
+    (scan,) = conformance.scan({k: {"outcome": v} for k, v in cells.items()}, "o/r")
     found = by_key(scan)
     assert set(found) == {"conformance", "conformance/g_mod"}
     issue = found["conformance/g_mod"]

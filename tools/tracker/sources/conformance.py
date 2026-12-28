@@ -19,7 +19,8 @@ from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 MILESTONE = "Same results"
 SCOREBOARDS = Path("tests/conformance/scoreboards")
 CASES = Path("tests/conformance/cases")
-_FINE = {"preserved", "observed", "compiled-only", "refused"}
+_ACCEPTED = {"preserved", "observed", "compiled-only"}
+_FINE = _ACCEPTED | {"refused"}
 _MEANING = {
     "diverged": "runs and computes different values",
     "driver-rejected": "passes the checker, but the driver rejects it",
@@ -45,15 +46,26 @@ _LANGUAGES = {"cgl": "crossgl"}
 _GENERATED = re.compile(r"x_[a-z]+_[a-z]+_(\d+)")
 
 
-def read(paths: Iterable[Path]) -> dict[str, str]:
-    """The outcome of every cell of the scoreboards CI checks against."""
+def read(paths: Iterable[Path]) -> dict[str, dict]:
+    """Keep the same input hashes the conformance gate checks alongside each outcome."""
     cells = {}
     for path in paths:
         board = json.loads(path.read_text(encoding="utf-8"))
-        cells |= {
-            identity: cell["outcome"] for identity, cell in board["cells"].items()
-        }
+        for identity, cell in board["cells"].items():
+            if not isinstance(cell.get("outcome"), str):
+                raise ValueError(f"Invalid outcome for {identity}")
+            cells[identity] = cell
     return cells
+
+
+def _inputs(cell: dict) -> tuple[str, ...]:
+    """A case name can outlive a change of shader, input data or specialization constants."""
+    hashes = [cell.get("sourceSHA256"), cell.get("inputSHA256")]
+    if "constantsSHA256" in cell:
+        hashes.append(cell["constantsSHA256"])
+    if all(isinstance(h, str) and re.fullmatch("[a-f0-9]{64}", h) for h in hashes):
+        return tuple(hashes)
+    return ()
 
 
 def results(path: Path) -> dict[str, dict]:
@@ -268,10 +280,7 @@ def _case(
         record = records.get(identity, {})
         native = records.get(identity.replace("|translated|", "|reference|"), {})
         reference = None
-        if record and all(
-            record.get(k) == native.get(k)
-            for k in ("sourceSHA256", "inputSHA256", "constantsSHA256")
-        ):
+        if native and (inputs := _inputs(record)) and inputs == _inputs(native):
             reference = native.get("outcome")
         groups[(target, outcome, runtime, reference or "—")].add(config)
         same_failure |= reference == outcome
@@ -371,8 +380,34 @@ def _case(
     )
 
 
+def _measurement(
+    identity: str, record: dict, expected: dict, generated: int, observed: set[str]
+) -> tuple[str, str]:
+    """Match the old cell and the measured program separately, including new cases outside the board."""
+    family = f"{generated}/" if _GENERATED.fullmatch(record["case"]) else ""
+    item = f"run/{family}{identity}"
+    outcome = record["outcome"]
+    inputs = _inputs(record)
+    if not inputs:
+        return item, outcome
+    if not expected or inputs == _inputs(expected):
+        # Earlier reports used a cell marker without an input hash.
+        observed.update((identity, item))
+        if outcome == "refused" and expected.get("outcome") in _ACCEPTED:
+            outcome = "regressed"
+
+    item += "/" + text.digest(*inputs)
+    observed.add(item)
+    # A scoreboard change alone cannot restore a previously accepted translation.
+    if outcome in _ACCEPTED or outcome == "regressed":
+        observed.add("support/" + item)
+    if outcome == "regressed":
+        item = "support/" + item
+    return item, outcome
+
+
 def scan(
-    cells: dict[str, str],
+    cells: dict[str, dict],
     repository: str,
     *,
     records: dict[str, dict] | None = None,
@@ -395,8 +430,8 @@ def scan(
         case, _, _, _, route, _, runtime = identity.split("|")
         if route != "translated":
             continue
-        expected = cells.get(identity)
-        outcome = records[identity]["outcome"] if identity in records else expected
+        expected = cells.get(identity, {})
+        outcome = records.get(identity, expected)["outcome"]
         if outcome not in _FINE and outcome not in _MEANING:
             continue  # An unavailable runtime or broken harness says nothing about the translation.
         if outcome == "compiled-only" and not runtime.startswith("compile-only@"):
@@ -406,26 +441,17 @@ def scan(
             process = records.get(identity, {}).get("execution", {}).get("process", {})
             if "batch" in process and process.get("returncode") is None:
                 continue
-        # Earlier issues used just the case name. A failure found by running a new cell, including a regression
-        # of a cell whose scoreboard is green, needs a matching measurement before it can be cleared.
-        observed.add(identity)
-        live = (
-            f"run/{generated}/{identity}"
-            if _GENERATED.fullmatch(case)
-            else f"run/{identity}"
-        )
         if identity in records:
-            observed.add(live)
-        if outcome == "refused" and expected in {
-            "preserved",
-            "compiled-only",
-            "observed",
-        }:
-            outcome = "regressed"
+            item, outcome = _measurement(
+                identity, records[identity], expected, generated, observed
+            )
+        else:
+            item = identity
+            observed.add(item)
         if outcome in _FINE:
             continue
         found[case][identity] = outcome
-        items[case].add(live if identity in records else identity)
+        items[case].add(item)
 
     # A legacy case marker does not name the failing profile. Every expected cell must be accounted for.
     observed.update(case for case, keys in scope.items() if keys <= observed)
