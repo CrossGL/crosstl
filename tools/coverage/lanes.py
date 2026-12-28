@@ -13,7 +13,8 @@ rotation) returns an undefined value when that lane is inactive (GL_KHR_shader_s
 its probe keeps every invocation active, and so does the probe of an operation that every invocation of the subgroup
 must call: OpenCL C's ``cl_khr_subgroups`` functions and its subgroup pipe reservations ("must be encountered by all
 work items in a sub-group", OpenCL C 3.0, section 6.15.16). Rust's synchronizing barriers exchange values between
-invocations. Other barriers return no value to compare and stay single-invocation probes.
+invocations. The Rust storage image write probe uses one to publish each texel to the group. Other barriers
+return no value to compare and stay single-invocation probes.
 
 A workgroup collective (CrossGL's ``workgroupAdd``, OpenCL C's ``work_group_reduce_add``, ...) combines the values of
 every invocation of the workgroup, so its probe runs as the same one workgroup too, and every invocation makes the
@@ -24,7 +25,7 @@ from __future__ import annotations
 
 import re
 
-from . import spellings
+from . import rust_images, spellings
 from .model import VOID, Feature, Signature
 
 # Every invocation whose index is a multiple of this one skips the call.
@@ -104,7 +105,7 @@ def rust_group_barrier(feature: Feature) -> bool:
 
 def cooperative(feature: Feature) -> bool:
     """Whether ``feature`` runs as one workgroup to exchange values between invocations."""
-    if rust_group_barrier(feature):
+    if rust_group_barrier(feature) or rust_images.storage_write(feature):
         return True
     signature = feature.signature
     if feature.stage != "compute" or signature is None or signature.result == VOID:
@@ -116,6 +117,7 @@ def divergent(feature: Feature) -> bool:
     """Whether the probe of the subgroup operation ``feature`` leaves the invocations :data:`SKIPPED` names inactive."""
     if (
         rust_group_barrier(feature)
+        or rust_images.storage_write(feature)
         or _subgroup_query(feature)
         or feature.group in _UNIFORM.get(feature.language, ())
     ):
