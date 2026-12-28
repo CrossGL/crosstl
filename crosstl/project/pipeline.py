@@ -29977,7 +29977,7 @@ def _translate_project_impl(
                         "binary32_multiplication_profile"
                     )
                     if (
-                        unit.source_backend == "metal"
+                        unit.source_backend in {"metal", "directx"}
                         and multiplication_profile is not None
                     ):
                         if multiplication_profile not in ("rne-gradual", "rne-flush"):
@@ -48545,9 +48545,9 @@ def _provenance_contract_reasons(
                 f"{prefix}.floatingContractionProfile must be rne-gradual or rne-flush"
             )
     if "binary32MultiplicationProfile" in provenance:
-        if artifact.get("sourceBackend") != "metal":
+        if artifact.get("sourceBackend") not in {"metal", "directx"}:
             reasons.append(
-                f"{prefix}.binary32MultiplicationProfile requires a Metal source"
+                f"{prefix}.binary32MultiplicationProfile requires a Metal or DirectX source"
             )
         if provenance["binary32MultiplicationProfile"] not in (
             "rne-gradual",
@@ -48758,7 +48758,7 @@ def _provenance_contract_reasons(
             )
         expected_multiplication_profile = (
             options.get("binary32_multiplication_profile")
-            if artifact["sourceBackend"] == "metal"
+            if artifact["sourceBackend"] in {"metal", "directx"}
             else None
         )
         if (
