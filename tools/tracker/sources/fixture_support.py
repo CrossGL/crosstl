@@ -74,6 +74,7 @@ def _finding(
         parent="epic/quality",
         milestone="Production ready",
         weight=len(rows),
+        direct_evidence=True,
     )
 
 

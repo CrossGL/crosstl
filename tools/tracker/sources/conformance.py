@@ -152,6 +152,25 @@ def _reproduce(
     return lines
 
 
+def _measured_failure(outcome: str, record: dict) -> bool:
+    """Require a live refusal of a working cell or a completed run with a failed comparison or guard."""
+    if outcome == "regressed":
+        return record.get("outcome") == "refused"
+    execution = record.get("execution")
+    if not (
+        isinstance(execution, dict)
+        and execution.get("status") == "executed"
+        and execution.get("runtime") == record.get("runtime")
+    ):
+        return False
+    if outcome == "memory-corruption":
+        return (
+            record.get("inputUnchanged") is False
+            or record.get("outputGuardIntact") is False
+        )
+    return outcome == "diverged" and record.get("numericalMatch") is False
+
+
 def _case(
     case: str,
     failures: dict[str, str],
@@ -165,6 +184,7 @@ def _case(
     details = {}
     same_failure = False
     urgent = False
+    direct_evidence = False
     for identity, outcome in sorted(failures.items()):
         _, source, target, config, _, environment, runtime = identity.split("|")
         profiles[target, runtime, environment].add(config)
@@ -179,6 +199,8 @@ def _case(
         groups[(target, outcome, runtime, reference or "—")].add(config)
         same_failure |= reference == outcome
         urgent |= outcome in _SERIOUS and reference != outcome
+        if not native or reference == "preserved":
+            direct_evidence |= _measured_failure(outcome, record)
         detail = _detail(record)
         if detail:
             details.setdefault(
@@ -257,6 +279,7 @@ def _case(
         parent="conformance",
         milestone=MILESTONE,
         weight=len(failures),
+        direct_evidence=direct_evidence and not same_failure,
     )
 
 

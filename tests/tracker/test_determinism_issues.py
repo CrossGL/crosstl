@@ -56,6 +56,8 @@ def test_report_distinguishes_output_diagnostics_and_refusal_changes(tmp_path):
     }
     output = findings["determinism/output/directx"]
     assert output.weight == 2
+    assert output.direct_evidence
+    assert not findings["determinism/diagnostic/cgl"].direct_evidence
     assert {"backend:hlsl", "priority:high", "conformance"} <= set(output.labels)
     assert "--seeds 0,1,4242 --backends directx --" in output.body
     assert "backend:crossgl" in findings["determinism/diagnostic/cgl"].labels
@@ -72,6 +74,7 @@ def test_consistent_refusals_and_deliberate_rejections_are_not_crashes(tmp_path)
     scans = measure(tmp_path, variants)
     (finding,) = scans[0].findings
     assert finding.key.startswith("determinism/crash/")
+    assert finding.direct_evidence
     assert "IndexError" in finding.title and "parser.py:parse" in finding.title
     assert {"priority:high", "area:frontend"} <= set(finding.labels)
     assert (
@@ -85,6 +88,12 @@ def test_consistent_refusals_and_deliberate_rejections_are_not_crashes(tmp_path)
     }
     (action,) = engine.plan(measure(tmp_path, followup), issued(scans))[0]
     assert (action.key, action.kind) == (finding.key, "edit")
+
+
+def test_an_external_exception_is_reported_without_filing_precedence(tmp_path):
+    external = CRASH.rsplit(" ", 1)[0] + " <external>"
+    (finding,) = measure(tmp_path, {A: external})[0].findings
+    assert not finding.direct_evidence
 
 
 def test_incomplete_shard_or_narrower_seed_set_cannot_close_an_issue(tmp_path):

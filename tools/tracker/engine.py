@@ -106,7 +106,13 @@ def _ensure(finding: Finding, issue: Issue) -> Action | None:
 
 def _rank(finding: Finding) -> tuple:
     priority = min((_PRIORITY.get(label, 3) for label in finding.labels), default=3)
-    return (not finding.structural, priority, -finding.weight, finding.key)
+    return (
+        not finding.structural,
+        priority,
+        not finding.direct_evidence,
+        -finding.weight,
+        finding.key,
+    )
 
 
 def _retain(finding: Finding, missing: frozenset[str]) -> Finding | None:
@@ -226,6 +232,9 @@ def plan(
                 continue
             if finding.key in wanted:
                 raise ValueError(f"two findings share the key {finding.key}")
+            # Historical coverage can reveal new work, but the translator or its checker may have changed.
+            if scan.create_only and finding.direct_evidence:
+                finding = replace(finding, direct_evidence=False)
             wanted[finding.key] = finding
     actions = [
         Action(
