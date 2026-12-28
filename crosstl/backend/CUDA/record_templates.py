@@ -24,7 +24,7 @@ from .array_extents import fold_integer_constant
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import unused_identifier_name
 from .member_templates import member_templates
-from .record_types import base_names
+from .record_types import base_names, walk
 
 __all__ = ["RecordTemplates", "is_record_template", "strip_declarator"]
 
@@ -89,17 +89,43 @@ def _member_templates(struct):
     return [function for _functions, function in member_templates(struct)]
 
 
-def rewrite_text(node, change):
+def rewrite_text(node, change, *, record_names=None):
     """Apply ``change`` to every type, name and expression that ``node`` keeps as text, except in member templates."""
     seen = set()
+    aliases = {}
+
+    def qualify(match):
+        owner = aliases.get(match["owner"])
+        return f"{owner}::{match['name']}" if owner else match[0]
 
     def changed(value):
+        nonlocal aliases
         if isinstance(value, str):
+            if aliases and "::" in value and not value.startswith('"'):
+                value = _MEMBER_TYPE.sub(qualify, value)
             return change(value)
         if value is None:
             return None
         if isinstance(value, list):
-            value[:] = [changed(item) for item in value]
+            if record_names is None:
+                value[:] = [changed(item) for item in value]
+                return value
+            # The alias starts after its declaration, and ends with this block.
+            outer = aliases
+            for index, item in enumerate(value):
+                value[index] = changed(item)
+                if isinstance(item, TypeAliasNode):
+                    if aliases is outer:
+                        aliases = outer.copy()
+                    target = aliases.get(item.alias_type, item.alias_type)
+                    aliases.pop(item.name, None)
+                    if (
+                        target in record_names
+                        and not item.array_sizes
+                        and not getattr(item, "declarator_type_suffix", "")
+                    ):
+                        aliases[item.name] = target
+            aliases = outer
         elif isinstance(value, tuple):
             return tuple(changed(item) for item in value)
         elif isinstance(value, dict):
@@ -249,8 +275,16 @@ class RecordTemplates:
     # Names -------------------------------------------------------------------------------------------------------
     def rewrite(self, node):
         """Name the structure in every use of a class template in ``node``."""
+        names = self.owner.types.members if isinstance(node, FunctionNode) else None
         if self.active:
-            rewrite_text(node, self.resolve)
+            rewrite_text(node, self.resolve, record_names=names)
+        elif (
+            names
+            and self.owner.types.has_static_members
+            and any(isinstance(item, TypeAliasNode) for item in walk(node.body))
+        ):
+            # Plain structures can also have static constants and functions.
+            rewrite_text(node.body, str, record_names=names)
 
     def resolve(self, text):
         """``text`` with the structures and types in place of the templates and members that name them."""
