@@ -129,6 +129,28 @@ def test_optional_frontends_compile_the_original_programs_and_round_trips():
         }
 
 
+def test_metal_compares_and_copies_binary64_on_a_device():
+    parity = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][
+        "runtime-parity"
+    ]
+    assert any(
+        row["adapter"] == "metal" for row in parity["strategy"]["matrix"]["include"]
+    )
+    setup = _step(parity, "Install the Metal Python bindings")
+    check = _step(parity, "Run binary64 copies and comparisons on Metal")
+    assert parity["steps"].index(setup) < parity["steps"].index(check)
+    for step in (setup, check):
+        assert step["if"] == "matrix.adapter == 'metal'"
+        assert not step.get("continue-on-error")
+    assert "pyobjc-framework-Metal==" in setup["run"]
+    command = shlex.split(check["run"])
+    assert command[:3] == ["python", "-m", "tools.pytest_required"]
+    assert {arg for arg in command if arg.startswith("tests/")} == {
+        "tests/test_translator/test_metal_double_copies.py::test_metal_moves_nan_payloads_subnormals_and_signed_zero",
+        "tests/test_translator/test_metal_double_comparisons.py::test_metal_comparisons",
+    }
+
+
 def test_directx_parity_runs_with_the_provisioned_windows_smoke_job():
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     parity = jobs["runtime-parity"]
