@@ -24,6 +24,10 @@ _HLSL_EXACT_WAVE_SIZE_RE = re.compile(
     r"\[\s*WaveSize\s*\(\s*[^,\]]+\s*\)\s*\]",
     re.IGNORECASE,
 )
+# Base vertex and instance are vertex input semantics from Shader Model 6.8.
+_HLSL_DRAW_BASE_RE = re.compile(
+    r"(?<!:):\s*SV_Start(?:Vertex|Instance)Location0?\b", re.IGNORECASE
+)
 # Stages that need Direct3D 12: DXR libraries (Shader Model 6.3) and mesh
 # shading (Shader Model 6.5). The dx10/dx11 HLSL profiles refuse them.
 _HLSL_DIRECTX_12_STAGE_RE = re.compile(
@@ -76,6 +80,7 @@ _HLSL_WAVE_INTRINSIC_RE = re.compile(
 _DXC_PROFILE_RE = re.compile(r"^(?P<stage>[a-z]+)_(?P<major>\d+)_(?P<minor>\d+)$")
 _DXC_NATIVE_16_BIT_MINIMUM_PROFILE = (6, 2)
 _DXC_EXACT_WAVE_SIZE_MINIMUM_PROFILE = (6, 6)
+_DXC_DRAW_BASE_MINIMUM_PROFILE = (6, 8)
 _DXC_NATIVE_16_BIT_ARGUMENTS = ("-enable-16bit-types",)
 _DIRECTX_TARGET_PROFILES = ("directx-11", "directx-12")
 _DIRECTX_12_TARGET_PROFILES = ("directx-12",)
@@ -233,10 +238,14 @@ def dxc_profile_for_source(profile: str, source: str) -> str:
             minimum_profile or _DXC_EXACT_WAVE_SIZE_MINIMUM_PROFILE,
             _DXC_EXACT_WAVE_SIZE_MINIMUM_PROFILE,
         )
-    if minimum_profile is None:
-        return profile
     match = _DXC_PROFILE_RE.fullmatch(str(profile or "").strip().lower())
     if match is None:
+        return profile
+    # A file can contain both vertex and fragment entries. Only vertex
+    # shaders and libraries can consume the draw parameters.
+    if match.group("stage") in {"vs", "lib"} and _HLSL_DRAW_BASE_RE.search(code):
+        minimum_profile = max(minimum_profile or (0, 0), _DXC_DRAW_BASE_MINIMUM_PROFILE)
+    if minimum_profile is None:
         return profile
     version = int(match.group("major")), int(match.group("minor"))
     if version >= minimum_profile:
@@ -336,6 +345,7 @@ def directx_target_profiles_for_source(source: str) -> tuple[str, ...]:
     if (
         _HLSL_NATIVE_16_BIT_TYPE_RE.search(code) is not None
         or _HLSL_EXACT_WAVE_SIZE_RE.search(code) is not None
+        or _HLSL_DRAW_BASE_RE.search(code) is not None
         or _has_directx_12_stage_attribute(source, code)
         or _HLSL_WAVE_INTRINSIC_RE.search(code) is not None
     ):
