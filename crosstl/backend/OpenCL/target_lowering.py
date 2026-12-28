@@ -948,7 +948,11 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
         else:
             remaining_functions.append(function)
 
-    if not target_functions or target_backend == "opencl":
+    if not target_functions:
+        return cgl_ast
+    if target_backend == "opencl":
+        # Keep the native kernel arguments and the pruned helper list.
+        cgl_ast.functions = functions
         return cgl_ast
 
     cgl_ast.functions = remaining_functions
