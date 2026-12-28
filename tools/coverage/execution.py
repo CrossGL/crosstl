@@ -483,6 +483,19 @@ def probe_inputs(feature: Feature, buffer: str):
     signature = feature.signature
     data = inputs(buffer, signature is not None and signature.atomic)
     if (
+        buffer == "fin"
+        and feature.language == "rust"
+        and feature.name == "Float::classify"
+    ):
+        import numpy as np
+
+        # A uniform draw near zero gives only normal numbers. Exercise both signs of each category
+        # and both sides of the subnormal/normal and finite/infinite boundaries as raw bits.
+        cases = (0, 1, 0x007FFFFF, 0x00800000, 0x7F7FFFFF, 0x7F800000, 0x7FC00001)
+        words = data.view(np.uint32)
+        words[: len(cases)] = cases
+        words[len(cases) : 2 * len(cases)] = words[: len(cases)] | np.uint32(0x80000000)
+    if (
         buffer == "iin"
         and feature.language == "rust"
         and feature.name in ("IVec3::saturating_div", "IVec3::wrapping_div")
