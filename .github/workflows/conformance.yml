@@ -358,7 +358,9 @@ jobs:
         if: ${{ success() && github.event_name == 'schedule' }}
         env:
           TARGETS: ${{ matrix.targets }}
-        run: python -m tools.tracker.check_reports conformance "$CONFORMANCE_OUT" --targets "$TARGETS"
+        run: >-
+          python -m tools.tracker.check_reports conformance "$CONFORMANCE_OUT"
+          --targets "$TARGETS" --scoreboard "$CONFORMANCE_SCOREBOARD"
 
       - name: Upload results
         if: ${{ !cancelled() }}
