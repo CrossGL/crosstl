@@ -374,6 +374,11 @@ class _Instances:
         if not self.templates and not self.has_records():
             return 0
         self.taken = set(source_identifier_names(self.program))
+        # DeducedTypes.rewrite handles decltype and auto pointer casts. Template
+        # arguments can introduce either spelling, so check the entire program.
+        self.deduced = self.parsed is not None and not self.taken.isdisjoint(
+            ("auto", "decltype")
+        )
         if self.has_records():
             self.name_records()
         for name in self.requested:
@@ -506,7 +511,7 @@ class _Instances:
         self.constants.push()
         try:
             self.declare_locals(function)
-            if self.parsed is not None:
+            if self.deduced:
                 DeducedTypes(self.types, self.parsed).rewrite(function)
             self.records.rewrite(function)
             resolve_function_constants(
@@ -673,7 +678,7 @@ class _Instances:
             fold_traits(clone, self.canonical, self.constants)
             keep_chosen_branches(clone, self.constants)
         self.records.rewrite(clone.params)
-        if self.parsed is not None:
+        if self.deduced:
             DeducedTypes(self.types, self.parsed).rewrite(clone)
         clone.return_type = self.records.resolve(
             self.types.returned_type(clone) or str(clone.return_type)

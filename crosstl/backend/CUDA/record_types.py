@@ -121,7 +121,11 @@ def parameter_type(parameter):
 
 def type_words(text):
     """The words of a type without qualifiers and references, as one text: ``const V &`` is ``V``."""
-    text = re.sub(r"(&&|[*&])", r" \1 ", str(text or ""))
+    text = str(text or "")
+    if text.isidentifier():
+        return "" if text in _NOT_TYPES else text
+    if "*" in text or "&" in text:
+        text = re.sub(r"(&&|[*&])", r" \1 ", text)
     return " ".join(word for word in text.split() if word not in _NOT_TYPES)
 
 

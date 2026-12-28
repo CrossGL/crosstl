@@ -434,14 +434,16 @@ class CudaToCrossGLConverter(
         self.surface_struct_members = self.collect_struct_member_types(ast_node)
         if not self.source_identifier_names.isdisjoint(SURFACE_READS):
             self.lower_surface_read_destinations(ast_node)
-        self.global_resource_object_type_hints = (
-            self.collect_global_resource_object_type_hints(ast_node)
+        self.collect_program_resource_hints(
+            ast_node,
+            [*getattr(ast_node, "functions", []), *getattr(ast_node, "kernels", [])],
+            self.CUDA_TEXTURE_CALL_TYPE_HINTS,
+            self.CUDA_SURFACE_CALL_TYPE_HINTS,
         )
-        self.collect_callee_parameter_resource_hints(
-            [*getattr(ast_node, "functions", []), *getattr(ast_node, "kernels", [])]
-        )
-        self.struct_resource_member_hints = self.collect_struct_resource_member_hints(
-            ast_node
+        self.struct_resource_member_hints = (
+            self.collect_struct_resource_member_hints(ast_node)
+            if self._uses_resource_calls
+            else {}
         )
         self.cuda_record_names = self.collect_cuda_record_names(ast_node)
         self.cuda_record_definitions = self.collect_cuda_record_definitions(ast_node)
@@ -893,11 +895,7 @@ class CudaToCrossGLConverter(
         function_name = self.convert_cuda_function_name_to_crossgl(node.name)
         params = []
 
-        self.push_resource_object_hint_scope(
-            self.collect_resource_object_type_hints(
-                node, self.collect_declared_variable_names(node)
-            )
-        )
+        self.push_resource_object_hint_scope(self.function_resource_hints(node))
         self.push_identifier_name_scope()
         self.push_vector1_name_scope()
         group_parameters = (
@@ -1012,11 +1010,7 @@ class CudaToCrossGLConverter(
         buffer_params = (
             {}
         )  # index in params -> (context, element type) of a buffer parameter
-        self.push_resource_object_hint_scope(
-            self.collect_resource_object_type_hints(
-                kernel, self.collect_declared_variable_names(kernel)
-            )
-        )
+        self.push_resource_object_hint_scope(self.function_resource_hints(kernel))
         self.push_identifier_name_scope()
         self.push_vector1_name_scope()
         try:

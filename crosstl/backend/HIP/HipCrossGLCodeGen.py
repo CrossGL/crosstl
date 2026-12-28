@@ -732,15 +732,15 @@ class HipToCrossGLConverter(
             for var in getattr(ast_node, "statements", []) or []
             if isinstance(var, VariableNode) and var.name
         }
-        self.global_resource_object_type_hints = (
-            self.collect_global_resource_object_type_hints(ast_node)
-        )
-        self.collect_callee_parameter_resource_hints(
+        self.collect_program_resource_hints(
+            ast_node,
             [
                 stmt
                 for stmt in getattr(ast_node, "statements", None) or []
                 if isinstance(stmt, FunctionNode)
-            ]
+            ],
+            self.HIP_TEXTURE_CALL_TYPE_HINTS,
+            self.HIP_SURFACE_CALL_TYPE_HINTS,
         )
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
@@ -1363,11 +1363,7 @@ class HipToCrossGLConverter(
         )
         return_type = self.convert_hip_type_to_crossgl(raw_return_type)
 
-        self.push_resource_object_hint_scope(
-            self.collect_resource_object_type_hints(
-                node, self.collect_declared_variable_names(node)
-            )
-        )
+        self.push_resource_object_hint_scope(self.function_resource_hints(node))
         self.push_variable_type_scope()
         self.push_identifier_name_scope()
         for parameter in template_parameters(node) or []:
@@ -1527,11 +1523,7 @@ class HipToCrossGLConverter(
         buffer_params = (
             {}
         )  # index in params -> (context, element type) of a buffer parameter
-        self.push_resource_object_hint_scope(
-            self.collect_resource_object_type_hints(
-                kernel, self.collect_declared_variable_names(kernel)
-            )
-        )
+        self.push_resource_object_hint_scope(self.function_resource_hints(kernel))
         self.push_variable_type_scope()
         self.push_identifier_name_scope()
         try:
