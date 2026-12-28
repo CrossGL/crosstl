@@ -388,6 +388,11 @@ def _storage_types(t):
             yield replace(t, element=element, slots=True)
     else:
         yield t
+        if t.kind == "array" and t.element.kind == "array":
+            # The rows of ``packed_float3 v[2][3]``.
+            for element in _storage_types(t.element):
+                if not element.flat and not element.slots:
+                    yield replace(t, element=element)
     inner = t
     while inner.kind in ("array", "matrix"):
         inner = inner.element

@@ -1,0 +1,1 @@
+A Metal kernel reads the elements of `constant array<Light, 4>& lights`, and in HLSL output of `constant Light (&lights)[4]`, at the bytes the host wrote when `Light` has a `float3`. The members after the `float3` came from other bytes.

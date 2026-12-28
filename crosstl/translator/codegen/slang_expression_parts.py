@@ -153,8 +153,11 @@ class SlangExpressionPartsMixin:
             "floatBitsToUint": "uint",
             "intBitsToFloat": "float",
             "uintBitsToFloat": "float",
+            "asint": "int",
+            "asuint": "uint",
+            "asfloat": "float",
         }.get(func_name)
-        if component_type is None or not args:
+        if component_type is None or len(args or []) != 1:
             return None
 
         arg_type = self.expression_result_type(args[0])
