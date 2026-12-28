@@ -19,6 +19,7 @@ from .model import (
     ATOMIC_OPERANDS,
     POINTER_SIZED,
     RAYTRACING_STAGES,
+    SCHEDULE_MASK,
     VOID,
     Feature,
     Param,
@@ -29,6 +30,9 @@ from .model import (
 from .objects import Receiver, Uniforms, local_object
 
 __all__ = ["DIALECTS", "NoSpelling", "Probe", "ProbeError", "build", "spell"]
+_AMD_SCHEDULE_GROUP = Signature(
+    VOID, (Param(Type.other(SCHEDULE_MASK)), Param(Type("int")), Param(Type("int")))
+)
 _BUFFERS = {"float": "fin", "int": "iin", "uint": "uin"}
 # Fragment-shader functions whose first argument must be a shader input itself, not a value computed from one.
 _INTERPOLANTS = frozenset(
@@ -249,6 +253,15 @@ class _Builder:
             result.opaque
             and (dialect.reading(result.opaque) or dialect.holding(result.opaque))
         )
+        # LLVM's AMD scheduling group takes three immediates. The mask for all
+        # ALU instructions is 1, followed by a single instruction in group 0.
+        if signature == _AMD_SCHEDULE_GROUP:
+            if dialect.language == "crossgl":
+                return ["1", "1", "0"], None
+            if dialect.language == "mojo":
+                mask = dialect.handle(Type.other(SCHEDULE_MASK), "a0")
+                self.handles += mask.declarations
+                return [mask.argument, "1", "0"], None
         params = [p.type for p in signature.params if not self._attributes(p)]
         for kind in ([] if read else [result]) + params:
             if not self._resource(kind):

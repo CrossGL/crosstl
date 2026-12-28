@@ -8,7 +8,7 @@ from crosstl.translator.refusals import MojoRefusal, MojoSyntaxError
 from crosstl.translator.semantics.declared_functions import UndeclaredFunctionError
 
 
-def _import(tmp_path, calls):
+def _import(tmp_path, calls, target="cgl"):
     path = tmp_path / "example.mojo"
     path.write_text(
         "from max.gpu import global_idx\n"
@@ -20,7 +20,7 @@ def _import(tmp_path, calls):
         + "    outp[i] = 1\n",
         encoding="utf-8",
     )
-    return crosstl.translate(str(path), "cgl", format_output=False)
+    return crosstl.translate(str(path), target, format_output=False)
 
 
 def _emit(tmp_path, source, target="mojo"):
@@ -155,3 +155,99 @@ def test_user_function_wins_over_sync_name(tmp_path):
     )
     assert "from max.gpu.sync" not in emitted
     assert "named_barrier(3)" in emitted
+
+
+@pytest.mark.parametrize(
+    "source,crossgl,rendered",
+    [
+        ("s_waitcnt()", "s_waitcnt()", "s_waitcnt()"),
+        (
+            "s_waitcnt[vmcnt=0]()",
+            "s_waitcnt(0, 7, 15)",
+            "s_waitcnt[vmcnt=0, expcnt=7, lgkmcnt=15]()",
+        ),
+        (
+            "s_waitcnt_barrier[lgkmcnt=0, expcnt=2]()",
+            "s_waitcnt_barrier(63, 2, 0)",
+            "s_waitcnt_barrier[vmcnt=63, expcnt=2, lgkmcnt=0]()",
+        ),
+        ("schedule_barrier()", "schedule_barrier()", "schedule_barrier()"),
+        (
+            "schedule_barrier(mask=AMDScheduleBarrierMask.TRANS)",
+            "schedule_barrier(1024)",
+            "schedule_barrier(AMDScheduleBarrierMask.TRANS)",
+        ),
+        (
+            "schedule_barrier(AMDScheduleBarrierMask(3))",
+            "schedule_barrier(3)",
+            "schedule_barrier(AMDScheduleBarrierMask(3))",
+        ),
+        (
+            "schedule_group_barrier(AMDScheduleBarrierMask.ALL_ALU, sync_id=0, size=2)",
+            "schedule_group_barrier(1, 2, 0)",
+            "schedule_group_barrier(AMDScheduleBarrierMask.ALL_ALU, 2, 0)",
+        ),
+    ],
+)
+def test_amd_counts_and_hints_reach_native_mojo(tmp_path, source, crossgl, rendered):
+    native = _import(tmp_path, source, target="mojo")
+    assert rendered in native
+    assert "threadfence()" not in native
+    text = f"shader Test {{ compute {{ void main() {{ {crossgl}; }} }} }}"
+    assert rendered in _emit(tmp_path, text)
+    with pytest.raises(UndeclaredFunctionError, match=crossgl.split("(")[0]):
+        _emit(tmp_path, text, "glsl")
+
+
+def test_default_amd_count_never_adds_a_device_fence(tmp_path):
+    source = "s_waitcnt()\nschedule_barrier()\ns_waitcnt[lgkmcnt=15]()"
+    portable = _import(tmp_path, source)
+    assert "memoryBarrier" not in portable
+    assert "threadfence" not in _emit(tmp_path, portable)
+    assert "memoryBarrier();" in _import(tmp_path, "s_waitcnt[vmcnt=0]()")
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "s_waitcnt[0]()",
+        "s_waitcnt[vmcnt=64]()",
+        "s_waitcnt[lgkmcnt=16]()",
+        "s_waitcnt_barrier[expcnt=8]()",
+        "s_waitcnt_barrier[vmcnt=b]()",
+        "s_waitcnt[latency=0]()",
+        "s_waitcnt(1)",
+        "schedule_barrier(b)",
+        "schedule_barrier(AMDScheduleBarrierMask.UNKNOWN)",
+        "schedule_group_barrier(1, 0, 1)",
+        "schedule_group_barrier(1, 2, b)",
+        "schedule_group_barrier(1, 2)",
+        "schedule_group_barrier(1, 2, size=3)",
+    ],
+)
+def test_amd_import_refuses_unencodable_arguments(tmp_path, call):
+    with pytest.raises(
+        MojoImportRefused, match=call.partition("[")[0].partition("(")[0]
+    ):
+        _import(tmp_path, call, target="mojo")
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "s_waitcnt(0)",
+        "s_waitcnt(63, 7, 16)",
+        "s_waitcnt(true, 0, 0)",
+        "s_waitcnt_barrier(-1, 0, 0)",
+        "schedule_barrier(2048)",
+        "schedule_barrier(1, 2)",
+        "schedule_group_barrier(1, b, 0)",
+        "schedule_group_barrier(1, 1, -1)",
+        "schedule_group_barrier(1, 2147483648, 0)",
+        "schedule_group_barrier(0, 2)",
+    ],
+)
+def test_amd_target_requires_encodable_constants(tmp_path, call):
+    text = f"shader Test {{ compute {{ void main() {{ int b = 1; {call}; }} }} }}"
+    with pytest.raises(MojoRefusal, match=call.partition("(")[0]):
+        _emit(tmp_path, text)

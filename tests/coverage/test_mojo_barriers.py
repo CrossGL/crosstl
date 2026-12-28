@@ -198,13 +198,12 @@ def test_a_standalone_wait_has_no_execution_barrier():
     assert wait.crossgl != "workgroupExecutionBarrier"
 
 
-def test_a_scheduling_group_takes_every_alu_instruction_and_crossgl_has_none():
+def test_scheduling_group_operands_are_immediate_on_both_paths():
     group = sync_features()["schedule_group_barrier"]
     source = lines(group, "mojo")
     assert "from max.gpu.sync import AMDScheduleBarrierMask" in source
-    assert "schedule_group_barrier(AMDScheduleBarrierMask.ALL_ALU, a1, a2)" in source
-    with pytest.raises(probes.NoSpelling, match="no AMD instruction scheduling"):
-        probes.build(group, "crossgl")
+    assert "schedule_group_barrier(AMDScheduleBarrierMask.ALL_ALU, 1, 0)" in source
+    assert "schedule_group_barrier(1, 1, 0);" in lines(group, "crossgl")
 
 
 @pytest.mark.skipif(

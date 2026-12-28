@@ -2,16 +2,52 @@
 
 from ..refusals import MojoRefusal
 from ..semantics.mojo_sync import (
+    AMD_MASKS,
+    AMD_SCHEDULE,
+    AMD_WAIT,
+    AMD_WAIT_LIMITS,
     BULK_COMMIT,
     NAMED_BARRIERS,
+    amd_sync_error,
     valid_participants,
     valid_pending_groups,
 )
 
 
+def _amd_arguments(generator, name, args):
+    values = [
+        (
+            generator.literal_int_value(arg)
+            if generator.expression_result_type(arg) != "bool"
+            else None
+        )
+        for arg in args
+    ]
+    reason = amd_sync_error(name, values)
+    if reason:
+        raise MojoRefusal(f"{name}: {reason}")
+    if not values:
+        return "()"
+    if name in AMD_WAIT:
+        counts = ", ".join(f"{key}={n}" for key, n in zip(AMD_WAIT_LIMITS, values))
+        return f"[{counts}]()"
+    generator.required_sync_imports.add("AMDScheduleBarrierMask")
+    mask = next(
+        (
+            f"AMDScheduleBarrierMask.{key}"
+            for key, n in AMD_MASKS.items()
+            if n == values[0]
+        ),
+        f"AMDScheduleBarrierMask({values[0]})",
+    )
+    return f"({', '.join([mask, *map(str, values[1:])])})"
+
+
 def generate_mojo_sync_call(generator, name, args):
     """Emit one target-specific synchronization operation, preserving its scope."""
-    if name in NAMED_BARRIERS:
+    if name in AMD_WAIT or name in AMD_SCHEDULE:
+        parameters = _amd_arguments(generator, name, args)
+    elif name in NAMED_BARRIERS:
         if len(args) not in (1, 2):
             raise MojoRefusal(f"{name} expects a thread count and optional barrier id")
         count = generator.literal_int_value(args[0])

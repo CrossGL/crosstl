@@ -12,9 +12,10 @@ A warp (``max.gpu.primitives.warp``, ``max/mojo/max/gpu/primitives/warp.mojo`` o
 - ``vote``, ``match_any`` and ``match_all`` return a mask with one bit per lane. ``match_*`` compare bit patterns.
 
 ``barrier`` waits for the whole block. ``syncwarp`` waits for the warp, as ``subgroupBarrier`` does. ``fence`` orders
-memory accesses, and so does ``s_waitcnt``, which waits until the lane's earlier ones are complete.
+memory accesses. With explicit counters ``s_waitcnt`` waits for memory operations to complete. The default
+thresholds are the maximum outstanding counts and impose no wait.
 ``schedule_barrier`` and ``schedule_group_barrier`` only guide how the AMD compiler orders instructions, so they have
-no effect a program can observe and are left out.
+no effect a program can observe. The native Mojo target retains the exact scheduling and wait instructions.
 
 ``block.sum``, ``max``, ``min``, ``prefix_sum`` and ``broadcast`` (``max/gpu/primitives/block.mojo``) combine the
 values of a whole block, as CrossGL's ``workgroupAdd`` and its relatives do. CrossGL has to know the size of that
@@ -26,7 +27,7 @@ and cluster operations without a lowering are refused by name.
 
 from __future__ import annotations
 
-from .mojo_sync_calls import SYNC_RULES
+from .mojo_sync_calls import SYNC_RULES, amd_sync_rule
 from .mojo_value_types import scalar_and_width
 
 __all__ = ["GROUP_RULES", "GROUP_VALUES", "NO_EFFECT"]
@@ -366,10 +367,10 @@ GROUP_RULES = {
     "fence": _constant("memoryBarrier()"),
     "lane_id": _constant(_LANE, "uint"),
     **SYNC_RULES,
-    "s_waitcnt": _constant("memoryBarrier()"),
-    "s_waitcnt_barrier": _constant("barrier()"),
-    "schedule_barrier": _constant(NO_EFFECT),
-    "schedule_group_barrier": _constant(NO_EFFECT),
+    "s_waitcnt": amd_sync_rule(_constant("memoryBarrier()"), idle=_constant(NO_EFFECT)),
+    "s_waitcnt_barrier": amd_sync_rule(_constant("barrier()")),
+    "schedule_barrier": amd_sync_rule(_constant(NO_EFFECT)),
+    "schedule_group_barrier": amd_sync_rule(_constant(NO_EFFECT)),
     "sm_id": _sm_id,
     "syncwarp": _constant("subgroupBarrier()"),
     "warp_id": _constant("gl_SubgroupID", "uint"),
