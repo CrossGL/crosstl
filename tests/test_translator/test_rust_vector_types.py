@@ -83,3 +83,53 @@ def test_vector_shifts_take_counts_of_another_integer_type(tmp_path):
     assert signed[12:] == [-16, -36, 80, 176]
     assert unsigned[:4] == [2, 2**30 - 1, 2, 2]
     assert unsigned[12:] == [32, 2**32 - 2, 10, 88]
+
+
+_MIXED_PRECISION = """
+RWStructuredBuffer<float2> p : register(u0);
+RWStructuredBuffer<int> ints : register(u1);
+[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
+    float2 v = p[0];
+    float16_t2 h = float16_t2(p[5]);
+    p[1] = lerp(h, v, 0.5);
+    p[2] = lerp(v, h, 0.5);
+    p[3] = float2(max(h.x, v.x), min(v.y, h.y));
+    float16_t2 pure = lerp(h, h, (float16_t)0.5);
+    p[4] = pure;
+    int16_t2 k = int16_t2(h);
+    ints[0] = k.y;
+    ints[1] = uint16_t(h.x);
+    ints[2] = int(h.x);
+}
+"""
+
+
+def test_mixed_builtin_results_use_the_promoted_width(tmp_path):
+    code = _translate(tmp_path, _MIXED_PRECISION, ".hlsl")
+    mixed = [line for line in code.splitlines() if "p[1" in line or "p[2" in line]
+    assert len(mixed) == 2
+    assert all(
+        "Vec2::new(" in line and "as f16" not in line and "F16Vec2::new(" not in line
+        for line in mixed
+    )
+    pure = next(line for line in code.splitlines() if "let pure:" in line)
+    assert "F16Vec2::new(" in pure and "as f16" in pure
+    assert "((h.y as f32) as i16)" in code
+    assert "((h.x as f32) as u16)" in code
+
+
+def test_mixed_half_vectors_preserve_low_bits_in_float_results(tmp_path):
+    # Each mixed result lies between consecutive half values and must stay f32.
+    v = [1.000244140625, -2.00048828125]
+    half = [1.0, -2.0]
+    p, ints = kernel_values(
+        tmp_path,
+        _MIXED_PRECISION,
+        "rust",
+        [("f", v + [0.0] * 8 + half), ("i", [0] * 3)],
+        1,
+        ".hlsl",
+    )
+    mixed = [(a + b) / 2 for a, b in zip(v, half)]
+    assert p == v + mixed + mixed + v + half + half
+    assert ints == [-2, 1, 1]

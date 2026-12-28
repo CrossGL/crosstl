@@ -5948,29 +5948,26 @@ def _prepare_fft_directx_toolchain_check(module, tmp_path):
     )
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
     artifact_path.write_text(
-        """
+        f"""
 static const bool inv_ = false;
 static const bool is_power_of_2_ = true;
 static const int elems_per_thread_ = 4;
 static const int radix_4_steps_ = 4;
-groupshared float2 crosstl_workgroup_shared_in[256];
-struct crosstl_resource_ref_vec2 { uint offset; };
-float2 crosstl_workgroup_load_vec2(crosstl_resource_ref_vec2 ref, uint index) {
-    return crosstl_workgroup_shared_in[ref.offset + index];
-}
-void crosstl_workgroup_store_vec2(crosstl_resource_ref_vec2 ref, uint index, float2 value) {
-    crosstl_workgroup_shared_in[ref.offset + index] = value;
-}
+groupshared float2 {module.FFT_DIRECTX_WORKGROUP_MEMORY}[256];
+void rotate(uint buf_offset) {{
+    float2 value = (float2)0;
+    value = {module.FFT_DIRECTX_WORKGROUP_MEMORY}[uint((buf_offset + 1))];
+    {module.FFT_DIRECTX_WORKGROUP_MEMORY}[uint((buf_offset + 0))] = value;
+}}
 uint3 crossglNumWorkGroups;
-int consume_native_short(int16_t value) {
+int consume_native_short(int16_t value) {{
     return int(value);
-}
+}}
 [numthreads(1, 1, 64)]
-void CSMain() {
+void CSMain() {{
     uint3 grid = (crossglNumWorkGroups * uint3(1, 1, 64));
-    crosstl_resource_ref_vec2 crosstl_ptr_buf = {0};
-    crosstl_workgroup_store_vec2(crosstl_ptr_buf, 0, crosstl_workgroup_load_vec2(crosstl_ptr_buf, 0));
-}
+    rotate(0);
+}}
 """.lstrip(),
         encoding="utf-8",
     )
@@ -6109,7 +6106,7 @@ void CSMain() {
 
 
 @pytest.mark.parametrize(
-    "damage", [None, "storage", "reference", "load", "store", "pointer", "null"]
+    "damage", [None, "storage", "load", "store", "pointer", "null"]
 )
 def test_fft_directx_toolchain_records_host_plan_and_native_validation(
     tmp_path,
@@ -6123,20 +6120,16 @@ def test_fft_directx_toolchain_records_host_plan_and_native_validation(
     generated = artifact_path.read_text(encoding="utf-8")
     changes = {
         "storage": (
-            "groupshared float2 crosstl_workgroup_shared_in[256];",
+            f"groupshared float2 {module.FFT_DIRECTX_WORKGROUP_MEMORY}[256];",
             "groupshared float2 legacy_shared_in[256];",
         ),
-        "reference": (
-            "crosstl_resource_ref_vec2 crosstl_ptr_buf",
-            "uint crosstl_ptr_buf",
-        ),
         "load": (
-            "crosstl_workgroup_load_vec2(crosstl_ptr_buf,",
-            "unchecked_load(crosstl_ptr_buf,",
+            f"value = {module.FFT_DIRECTX_WORKGROUP_MEMORY}[uint((buf_offset + 1))];",
+            "value = unchecked_load(buf_offset + 1);",
         ),
         "store": (
-            "crosstl_workgroup_store_vec2(crosstl_ptr_buf,",
-            "unchecked_store(crosstl_ptr_buf,",
+            f"{module.FFT_DIRECTX_WORKGROUP_MEMORY}[uint((buf_offset + 0))] = value;",
+            "unchecked_store(buf_offset, value);",
         ),
         "pointer": (
             "uint3 crossglNumWorkGroups;",
@@ -6449,13 +6442,13 @@ def _prepare_fft_opengl_toolchain_check(module, tmp_path):
     )
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
     artifact_path.write_text(
-        """#version 450 core
-shared vec2 crosstl_workgroup_shared_in[256];
-void radix_butterfly_2_radix2_glsl_crosstl_resource_in_vec2(vec2 value) {
-}
+        f"""#version 450 core
+shared vec2 {module.FFT_OPENGL_WORKGROUP_MEMORY}[256];
+void radix_butterfly_2_radix2_glsl_crosstl_resource_in_vec2(vec2 value) {{
+}}
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 64) in;
-void main() {
-}
+void main() {{
+}}
 """,
         encoding="utf-8",
     )
@@ -9000,6 +8993,23 @@ def test_reduced_frontier_accepts_multiple_vulkan_toolchain_runs_per_artifact(
 ):
     module = _load_harness()
     monkeypatch.setattr(module, "FRONTIER_VALIDATION_TRACKED_ISSUES", ())
+    # No frontier source is refused today, so the test names one.
+    refused = module.MLX_LAYER_NORM_SOURCE
+    monkeypatch.setattr(
+        module,
+        "MLX_VULKAN_FRONTIER_REFUSALS",
+        {
+            refused: (
+                "project.translate.vulkan-lowering-unsupported",
+                "https://github.com/CrossGL/crosstl/issues/2283",
+            )
+        },
+    )
+    monkeypatch.setattr(
+        module,
+        "MLX_VULKAN_FRONTIER_SOURCES",
+        tuple(s for s in module.MLX_VULKAN_FRONTIER_SOURCES if s != refused),
+    )
     mlx_root = tmp_path / "mlx"
     work_dir = mlx_root / ".crosstl-mlx-porting"
     config_dir = work_dir / "configs"

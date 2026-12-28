@@ -4,8 +4,8 @@ A constant decorated ``BuiltIn WorkgroupSize`` sizes every entry point of the mo
 their ``LocalSize`` and ``LocalSizeId`` execution modes (SPIR-V 1.6 section 3.21, BuiltIn WorkgroupSize). The
 generator declares one only when all workgroup entries of the module have the same size. In a module whose entries
 have different sizes, each entry keeps its own execution mode, and ``gl_WorkGroupSize`` read in an entry or in a
-function of its stage is an undecorated composite of that entry's size. Code shared by entries of different sizes
-has no single size to read, so the generator refuses it. An entry whose size the pipeline specializes takes it
+function of its stage is an undecorated composite of that entry's size. Compute entries pass this value to shared
+helpers that need it (:mod:`..semantics.builtin_input_reads`). A shared read left without an entry is refused. An entry whose size the pipeline specializes takes it
 through ``LocalSizeId`` (SPIR-V 1.2), which Vulkan accepts when VK_KHR_maintenance4, core in Vulkan 1.3, is
 enabled.
 

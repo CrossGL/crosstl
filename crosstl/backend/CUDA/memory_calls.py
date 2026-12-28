@@ -3,7 +3,8 @@
 No shading language has a function that fills or copies bytes. A call whose bytes are whole elements of the type that
 its pointers have says the same as a loop over these elements, so :func:`lower_memory_calls` writes that loop, or one
 assignment for one element. ``memcpy(&u, &f, sizeof(u))``, the way of C++ to read the bits of a value as another type,
-becomes ``u = *(unsigned int*)&f``. The other calls stay, and the target refuses them.
+becomes ``u = *(unsigned int*)&f``. An unsigned word copied from an array of bytes is assembled byte by byte, since
+the array need not be word-aligned. The other calls stay, and the target refuses them.
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ from ..common_ast import (
     ForNode,
     FunctionCallNode,
     FunctionNode,
+    MemberAccessNode,
+    PostfixOpNode,
     UnaryOpNode,
     VariableNode,
 )
@@ -141,7 +144,7 @@ class _Call:
         while isinstance(pointer, CastNode) and _is_byte_pointer(pointer.target_type):
             pointer = pointer.expression
         if any(
-            isinstance(node, (FunctionCallNode, AssignmentNode))
+            isinstance(node, (FunctionCallNode, AssignmentNode, PostfixOpNode))
             or (isinstance(node, UnaryOpNode) and "++" in str(node.op))
             or (isinstance(node, UnaryOpNode) and "--" in str(node.op))
             for node in walk([pointer])
@@ -219,6 +222,24 @@ class _Call:
         place, given = found
         if self.canonical(given) == self.canonical(kind):
             return None if count != "1" and place("0") is place("1") else place
+        if (
+            count == "1"
+            and size == 4
+            and self.canonical(kind) in {"uint32_t", "unsigned int"}
+            and self.canonical(given) in {"uint8_t", "unsigned char", "uchar"}
+            and isinstance(source, (str, MemberAccessNode))
+        ):
+            array = _plain(self.types.type_of(source, self.function))
+            layout = self.layouts.layout(array) if _ARRAY.fullmatch(array) else None
+            if layout and layout[0] >= size:
+                # Both CUDA and HIP lay out a word with the least significant byte first.
+                word = CastNode(kind, place("0"))
+                for index in range(1, size):
+                    byte = CastNode(kind, place(str(index)))
+                    word = BinaryOpNode(
+                        word, "|", BinaryOpNode(byte, "<<", str(8 * index))
+                    )
+                return lambda _index: word
         placed = self.layouts.layout(given)
         if count != "1" or placed is None or placed[0] != size:
             return None

@@ -3,6 +3,7 @@
 from importlib import import_module
 
 __all__ = [
+    "check",
     "translate",
     "translate_with_metadata",
     "translate_entries",
@@ -13,6 +14,23 @@ __all__ = [
     "supported_sources",
     "project",
 ]
+
+
+def check(source: str) -> None:
+    """Parse and check CrossGL source text without generating a shader.
+
+    Return None on success. Semantic errors raise a typed diagnostic with
+    the same project_diagnostic_code used by translation. Target-specific
+    capability checks still run when translating to the chosen backend.
+    """
+    from .translator.semantics import check_crossgl_program
+    from .translator.source_registry import SOURCE_REGISTRY, register_default_sources
+
+    if not isinstance(source, str):
+        raise TypeError("CrossGL source must be text")
+    register_default_sources()
+    program = SOURCE_REGISTRY.get("cgl").parse(source)
+    check_crossgl_program(program)
 
 
 def supported_backends():

@@ -322,6 +322,16 @@ _CUDA_TYPES = (
     "longlong",
     "ulonglong",
 )
+# Slang cooperative-vector, descriptor-handle and memory-scope types (hlsl.meta.slang and core.meta.slang, Slang
+# v2026.20).
+_SLANG_TYPES = (
+    "BindlessDescriptorOptions",
+    "CoopVec",
+    "CoopVecComponentType",
+    "CoopVecMatrixLayout",
+    "DescriptorHandle",
+    "MemoryScope",
+)
 _CUDA_VECTOR_ELEMENTS = (
     "char",
     "uchar",
@@ -346,7 +356,7 @@ def _build():
         | set(_MSL_TYPES)
         | set(_MSL_TEXTURES)
     )
-    names |= set(_MOJO_TYPES) | set(_CUDA_TYPES)
+    names |= set(_MOJO_TYPES) | set(_CUDA_TYPES) | set(_SLANG_TYPES)
     names.update(
         f"{element}{count}"
         for element in _CUDA_VECTOR_ELEMENTS

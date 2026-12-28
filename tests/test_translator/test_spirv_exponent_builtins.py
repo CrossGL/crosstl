@@ -142,3 +142,64 @@ def test_operands_without_a_glsl_std_450_form_are_refused(replacement):
     source = FLOAT_OUTPUTS.replace(*replacement, 1)
     with pytest.raises(SPIRVBuiltinLoweringError):
         VulkanSPIRVCodeGen().generate(parse(source))
+
+
+CONFLICTING_NAMES = """shader Parts {
+    struct _frexp_result_float { int field; };
+    struct _frexp_result_float_1 { float value; float second; };
+    struct _modf_result_float { int value; int second; };
+    RWStructuredBuffer<float> values @register(u0);
+    compute {
+        @numthreads(1, 1, 1)
+        void main() {
+            _frexp_result_float user;
+            user.field = 17;
+            float _crosstl_output_operand_1 = values[0];
+            float _crosstl_output_operand_2 = values[1];
+            float m = frexp(_crosstl_output_operand_1, _crosstl_output_operand_1);
+            float part = modf(_crosstl_output_operand_2, _crosstl_output_operand_2);
+            values[0] = m;
+            values[1] = _crosstl_output_operand_1;
+            values[2] = part;
+            values[3] = _crosstl_output_operand_2;
+            values[4] = float(user.field);
+            values[5] = frexp(values[6], values[6]);
+        }
+    }
+}"""
+
+
+def test_output_operands_keep_user_structs_and_assign_extracted_values_directly(
+    tmp_path,
+):
+    assembly = VulkanSPIRVCodeGen().generate(parse(CONFLICTING_NAMES))
+    float_type = _type_id(assembly, "OpTypeFloat 32")
+    int_type = _type_id(assembly, "OpTypeInt 32 1")
+    result_type = _type_id(assembly, f"OpTypeStruct {float_type} {int_type}")
+    assert len(re.findall(rf"OpExtInst {result_type} %\w+ FrexpStruct ", assembly)) == 2
+    (whole_type,) = re.findall(r"OpExtInst (%\w+) %\w+ ModfStruct ", assembly)
+    assert f"{whole_type} = OpTypeStruct {float_type} {float_type}\n" in assembly
+    # There is no intermediate store and reload between extracting and converting the exponent.
+    for result in re.findall(r"(%\w+) = OpExtInst %\w+ %\w+ FrexpStruct", assembly):
+        exponent = re.search(
+            rf"(%\w+) = OpCompositeExtract {int_type} {result} 1", assembly
+        )
+        assert exponent is not None
+        assert f"OpConvertSToF {float_type} {exponent.group(1)}\n" in assembly
+    _validate(assembly, tmp_path)
+
+
+def test_frexp_and_modf_write_both_results_when_input_and_output_alias(tmp_path):
+    import struct
+
+    from tests.test_translator.test_memory_views import _run, _vulkan_runtime
+
+    assembly = VulkanSPIRVCodeGen().generate(parse(CONFLICTING_NAMES))
+    if not shutil.which("spirv-as"):
+        pytest.skip("spirv-as is not installed")
+    env = _vulkan_runtime()
+    if env is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    values = struct.pack("<7f", -6.0, -9.25, 0, 0, 0, 0, 0.125)
+    (result,) = _run(tmp_path, env, assembly, [values])
+    assert struct.unpack("<7f", result) == (-0.75, 3, -0.25, -9, 17, 0.5, -2)

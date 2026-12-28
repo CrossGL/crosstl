@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .hlsl_optix_reports import lower_optix_reports
 from .hlsl_ray_interfaces import lower_glsl_ray_interfaces
 from .hub_types import iter_functions, iter_structs
 from .storage_blocks import _walk
@@ -185,6 +186,7 @@ def legalize_hlsl_stage_interfaces(program, target):
         _supply_dispatch_mesh_payloads(program)
     if str(target or "").lower() not in _HLSL_TARGETS:
         return
+    lower_optix_reports(program)
     lower_glsl_ray_interfaces(program)
     _refuse_ray_interfaces(program)
     _supply_dispatch_mesh_payloads(program)

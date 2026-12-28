@@ -6,6 +6,7 @@ from heapq import (
     heappop,
     heappush,
 )
+from io import StringIO
 from operator import attrgetter
 from typing import (
     Callable,
@@ -634,12 +635,22 @@ class MetalReferenceAliasMixin:
         return spans
 
     def _mask_comments_and_literals(self, code: str) -> str:
-        masked = list(code)
-        for start, end in self._find_comment_and_literal_spans(code):
-            for index in range(start, end):
-                if masked[index] != "\n":
-                    masked[index] = " "
-        return "".join(masked)
+        """Blank each span in runs, preserving source offsets without a list of every character."""
+        spans = self._find_comment_and_literal_spans(code)
+        if not spans:
+            return code
+        masked = StringIO()
+        cursor = 0
+        for start, end in spans:
+            masked.write(code[cursor:start])
+            while (newline := code.find("\n", start, end)) != -1:
+                masked.write(" " * (newline - start))
+                masked.write("\n")
+                start = newline + 1
+            masked.write(" " * (end - start))
+            cursor = end
+        masked.write(code[cursor:])
+        return masked.getvalue()
 
     def _build_direct_reference_accessor_rewrite(
         self,

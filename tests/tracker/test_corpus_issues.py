@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from tools.tracker import __main__ as cli
 from tools.tracker import engine, text
 from tools.tracker.model import items_of
 from tools.tracker.sources import corpus
@@ -189,3 +190,72 @@ def test_a_legacy_latency_issue_needs_a_measured_time(seconds):
     old = replace(issue, body=items_marker([row["cell"]]))
     assert not changes(findings([dict(row, seconds=seconds)]), [old], "close")
     assert changes(findings([dict(row, seconds=1)]), [old], "close") == {issue.key}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["truncated", "empty", "duplicate", "errors", "unit", "message", "diagnosticCode"],
+)
+def test_ci_keeps_complete_corpus_profiles_when_another_profile_is_damaged(
+    tmp_path, capsys, bad
+):
+    linux = tmp_path / "corpus-ci-linux-x86_64/corpus/results.jsonl"
+    mac = tmp_path / "corpus-ci-darwin-arm64/corpus/results.jsonl"
+    linux.parent.mkdir(parents=True)
+    mac.parent.mkdir(parents=True)
+    good = cell("a.cu", "hlsl", "invalid", "bad type")
+    linux.write_text(json.dumps(good))
+    old = issued(findings([cell("a.cu", "metal", "invalid", "broken declaration")]))
+    prefix = json.dumps(cell("a.cu", "metal", "usable")) + "\n"
+    if bad == "empty":
+        mac.write_text("")
+    elif bad == "duplicate":
+        mac.write_text(prefix + prefix)
+    elif bad == "truncated":
+        mac.write_text(prefix + "{")
+    else:
+        broken = cell("b.cu", "metal", "invalid", "bad compiler input")
+        broken[bad] = {"invalid": True}
+        mac.write_text(prefix + json.dumps(broken))
+    if bad != "empty":
+        with pytest.raises(ValueError):
+            cli._corpus_records([linux, mac], False)
+    records = cli._corpus_records([linux, mac], True)
+    assert records == [good]
+    assert (
+        "::warning::Skipped corpus profile corpus-ci-darwin-arm64"
+        in capsys.readouterr().out
+    )
+    assert not changes(findings(records), old, "close")
+    assert any("bad type" in issue.title for issue in findings(records)[0].findings)
+    assert (
+        cli.main(
+            [
+                "file",
+                "--corpus",
+                str(mac),
+                str(linux),
+                "--allow-partial",
+                "--show",
+                "corpus/",
+            ]
+        )
+        == 0
+    )
+    assert "bad type" in capsys.readouterr().out
+
+
+def test_an_ambiguous_corpus_result_neither_closes_nor_opens_an_issue(tmp_path, capsys):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    passed = cell("a.cu", "hlsl", "usable")
+    failed = cell("a.cu", "hlsl", "invalid", "bad type")
+    other = cell("b.cu", "metal", "usable")
+    first.write_text(json.dumps(passed))
+    second.write_text(json.dumps(failed) + "\n" + json.dumps(other))
+    original = issued(findings([failed]))
+    for paths in ([first, second], [second, first]):
+        records = cli._corpus_records(paths, True)
+        assert records == [other]
+        assert "conflicting corpus measurements" in capsys.readouterr().out
+        assert engine.plan(findings(records), original) == ([], 0)

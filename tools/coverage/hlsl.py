@@ -77,7 +77,8 @@ class HLSL(Dialect):
         lines = list(parts.get("prelude", ()))
         read_only = parts.get("read_only", ())
         lines += [
-            self.buffer(kind, name, binding, name in read_only)
+            (f"[[vk::binding({binding}, 0)]] " if parts.get("vk_bindings") else "")
+            + self.buffer(kind, name, binding, name in read_only)
             for binding, (kind, name) in enumerate(buffers)
         ]
         return lines + list(parts.get("declarations", ()))

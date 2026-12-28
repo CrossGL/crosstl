@@ -15,6 +15,7 @@ from .array_utils import (
 from .image_access_contracts import (
     record_explicit_image_metadata,
 )
+from .metal_array_copies import metal_array_extent
 from .metal_buffer_handle_values import metal_buffer_handle_pointer_type
 from .metal_entry_return import (
     metal_entry_return_semantic_key,
@@ -182,6 +183,11 @@ class MetalFunctionPartsMixin:
                     self.canonical_metal_semantic(semantic), mapped_type
                 )
             )
+        elif (
+            shader_type == "vertex"
+            and self.canonical_metal_semantic(semantic) == "clip_distance"
+        ):
+            output["clip_count"] = metal_array_extent(mapped_type)
         return output
 
     def metal_function_parameter_declarations(

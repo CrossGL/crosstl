@@ -452,6 +452,14 @@ def host_workgroup_defines(source: str) -> list[str]:
     ]
 
 
+def host_workgroup_constants(source: str) -> dict[str, int]:
+    """The host's WGSL workgroup dimensions by override id. Keep shader-defined values intact."""
+    return {
+        found[1]: int(HOST_WORKGROUP_SIZE)
+        for found in _HOST_WORKGROUP_OVERRIDE.finditer(source)
+    }
+
+
 def host_workgroup_overrides(source: str) -> list[str]:
     """naga's arguments that size a WGSL translation whose host chooses its workgroup size, or none for any other.
 
@@ -460,8 +468,8 @@ def host_workgroup_overrides(source: str) -> list[str]:
     """
     return [
         argument
-        for found in _HOST_WORKGROUP_OVERRIDE.finditer(source)
-        for argument in ("--override", f"{found[1]}={HOST_WORKGROUP_SIZE}")
+        for identifier, size in host_workgroup_constants(source).items()
+        for argument in ("--override", f"{identifier}={size}")
     ]
 
 

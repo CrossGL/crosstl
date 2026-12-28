@@ -30,9 +30,10 @@ from tools.coverage import (
     publish,
     runner,
 )
+from tools.coverage.report import successful_executions
 
 from .. import text
-from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
+from ..model import LABEL, MARKER, Finding, Issue, Scan, items_marker, make_key
 from . import probes, runtime
 
 ROWS = "Every feature"
@@ -208,6 +209,16 @@ def _refusal(
     )
 
 
+def _observed(entries: list[dict], left: str, right: str) -> frozenset[str]:
+    """A shorter feature inventory cannot establish that a missing operation now works."""
+    return frozenset(
+        f"{row[left]}/{row[right]}/{feature['name']}"
+        for row in entries
+        for feature in row["features"]
+        if feature["outcome"] in ("supported", "refused", "wrong")
+    )
+
+
 def rows(report: dict, repository: str) -> Scan:
     """One finding for each family and diagnostic code of each row's refusals."""
     findings = []
@@ -254,6 +265,7 @@ def rows(report: dict, repository: str) -> Scan:
         FIXED,
         frozenset(unmeasured),
         report.get("commit") or "",
+        observed=_observed(measured, "language", "direction"),
     )
 
 
@@ -313,10 +325,122 @@ def _silent(feature: dict) -> bool:
     )
 
 
+def _device_replay(source: str, target: str, feature: dict) -> list[str]:
+    """Replay the matrix comparison when translation alone cannot reproduce the diagnostic."""
+    if not execution.found(feature.get("detail") or ""):
+        return []
+    return [
+        "",
+        "Copy `coverage.json` and the full `features/` directory, including `features/pairs/`, from this"
+        " measurement into `published/`. Use the matrix revision and the compilers and runtime named"
+        " in the diagnostic.",
+        "",
+        "```bash",
+        f"python -m tools.coverage run --backend {target} --pairs published/coverage.json"
+        f" --feature {shlex.quote(feature['name'])} --execute --keep probes --output replay.json",
+        "```",
+        "",
+        f"Check the {text.code(source + ' to ' + target + ' ' + feature['name'])} line for the runtime diagnostic."
+        " A compile-only result leaves the device failure unverified.",
+    ]
+
+
 def _computes_otherwise(feature: dict) -> bool:
     """Whether ``feature`` is a construct whose translation computes something else than the target's own probe."""
     detail = feature.get("detail") or ""
     return execution.DIVERGED in detail and execution.STAND_IN in detail
+
+
+def _failure_runtime(detail: str) -> str:
+    """The runtime named by the execution harness, including on reports predating per-feature metadata."""
+    if execution.found(detail) and (
+        device := re.match(r"on ([a-z][a-z0-9-]*)(?:,| )", detail)
+    ):
+        return device[1]
+    return ""
+
+
+def _matrix_item(cell: dict, feature: dict) -> str:
+    item = f"{cell['source']}/{cell['target']}/{feature['name']}"
+    device = _failure_runtime(feature.get("detail") or "")
+    return f"runtime/{device}/{item}" if device else item
+
+
+def legacy_summary_measured(issue: Issue, scan: Scan) -> bool:
+    """Older matrix summaries list a score and gap count per source, but no item marker."""
+    target = issue.key.partition("/")[2]
+    body = issue.body.replace("\r\n", "\n")
+    header = "| From | Score | Gaps |\n| --- | --- | --- |\n"
+    table = body.partition(header)[2].partition("\n\n")[0]
+    closing = not any(f.key == issue.key for f in scan.findings)
+    measured = defaultdict(set)
+    for item in scan.observed or ():
+        source, _, rest = item.partition("/")
+        if rest.startswith(target + "/"):
+            measured[source].add(rest.partition("/")[2])
+
+    sources = {}
+    total = 0
+    for line in table.splitlines():
+        row = re.fullmatch(
+            r"\| \[([^\]]+)\]\(https://github\.com/[^/]+/[^/]+/blob/coverage/pairs/"
+            r"(\w+)-to-(\w+)\.md\) \| (\d{1,3}\.\d) % \| (\d{1,6}) \|",
+            line,
+        )
+        if not row:
+            return False
+        label, source, destination, score, count = row.groups()
+        if destination != target or label != text.name(source) or label in sources:
+            return False
+        sources[label] = source
+        gaps = int(count)
+        if not gaps:
+            continue
+        total += gaps
+        # For a fixed gap count the percentage increases with the number measured.
+        # A smaller score at the old count proves this rerun omitted some measurements.
+        size = len(measured[source])
+        if size < gaps or round(100.0 * (size - gaps) / size, 1) < float(score):
+            return False
+        # Newly listed features can replace earlier failures in the count. An untested
+        # feature on this route could still be the last gap in an unnamed group.
+        if closing and any(
+            item.startswith(f"{source}/{target}/") for item in scan.unmeasured
+        ):
+            return False
+    if (
+        not total
+        or issue.title
+        != f"Every language to {text.name(target)}: {text.count(total, 'gap')}"
+    ):
+        return False
+    # A list of individual refusals identifies probes even when the total is unchanged.
+    return all(
+        label in sources and name in measured[sources[label]]
+        for label, name in re.findall(r"^- ([^`\n]+) `([^`\n]+)`: ", body, re.M)
+    )
+
+
+def previous_matrix_items(
+    key: str, body: str, items: frozenset[str]
+) -> frozenset[str] | None:
+    """Older runtime issues named the device in the diagnostic and omitted it from the item marker."""
+    if key.count("/") != 2:
+        return items
+    diagnostic = body.replace("\r\n", "\n").partition("```text\n")[2].partition("\n")[0]
+    device = _failure_runtime(diagnostic)
+    if not device and not key.startswith("construct/") and " --execute " not in body:
+        return items
+    # An edited report without probe identities or an identifiable runtime cannot establish a fix.
+    if not items or (
+        not device and any(not item.startswith("runtime/") for item in items)
+    ):
+        return None
+    prefix = f"runtime/{device}/"
+    return frozenset(
+        item if item.count("/") < 2 or item.startswith("runtime/") else prefix + item
+        for item in items
+    )
 
 
 def _construct(
@@ -337,7 +461,7 @@ def _construct(
         text.body(
             [
                 MARKER.format(key),
-                items_marker(f"{source}/{c['target']}/{name}" for c, _ in gaps),
+                items_marker(_matrix_item(c, f) for c, f in gaps),
             ],
             [
                 [
@@ -362,6 +486,7 @@ def _construct(
                     "",
                     "Compare the output with the probe by reading: a changed operator, a lost reference parameter, a"
                     " narrower type or a member at another offset are the usual causes.",
+                    *_device_replay(source, target, first),
                 ],
                 [
                     "### Where to look",
@@ -410,6 +535,7 @@ def _matrix_cause(
     cause: str,
     gaps: list[tuple[dict, dict]],
     repository: str,
+    observed: frozenset[str],
 ) -> Finding:
     by_source: dict[str, list[dict]] = defaultdict(list)
     for cell, feature in gaps:
@@ -435,6 +561,10 @@ def _matrix_cause(
         if wrong
         else f"CrossTL refuses to write {text.name(target)}, with this diagnostic"
     )
+    items = {_matrix_item(c, f) for c, f in gaps}
+    marker, batched = probes.inventory_marker(items, observed)
+    if batched:
+        verdict += ". Recovery requires a full rerun of the affected routes with the same probe inventory"
     key = make_key("matrix", target, text.digest(outcome, cause))
     many = len(sources) > 3
     origin = (
@@ -453,10 +583,7 @@ def _matrix_cause(
         key,
         text.short(f"{origin} to {text.name(target)}: {said}"),
         text.body(
-            [
-                MARKER.format(key),
-                items_marker(f"{c['source']}/{target}/{f['name']}" for c, f in gaps),
-            ],
+            [MARKER.format(key), marker],
             [
                 [
                     f"{text.count(len(gaps), 'feature')} of the translation matrix"
@@ -480,6 +607,7 @@ def _matrix_cause(
                     f" --source-backend {runner.INPUT_BACKENDS[source]}"
                     f" --backend {runner.OUTPUT_BACKENDS[target]} --output -",
                     "```",
+                    *_device_replay(source, target, first),
                 ],
                 [
                     "### Where to look",
@@ -520,6 +648,7 @@ def _matrix_tracking(
     cells: list[dict],
     small: list[tuple[dict, dict]],
     repository: str,
+    observed: frozenset[str],
 ) -> Finding:
     key = matrix_key(target)
     table = ["| From | Score | Gaps |", "| --- | --- | --- |"]
@@ -554,11 +683,24 @@ def _matrix_tracking(
                 *text.bullets(listed, 150),
             ]
         )
+    items = {
+        _matrix_item(cell, feature)
+        for cell in cells
+        for feature in cell["features"]
+        if feature["outcome"] in _GAPS
+    }
+    marker, batched = probes.inventory_marker(items, observed)
+    if batched:
+        sections.append(
+            [
+                "Recovery requires a full rerun of the affected routes with the same probe inventory."
+            ]
+        )
     return Finding(
         key,
         f"Every language to {text.name(target)}: {text.count(gaps, 'gap')}",
         text.body(
-            [MARKER.format(key)],
+            [MARKER.format(key), marker],
             sections,
             repository,
             f"every measured feature reaches {text.name(target)}",
@@ -593,9 +735,14 @@ def matrix(report: dict, repository: str) -> Scan:
         _construct(source, name, gaps, repository)
         for (source, name), gaps in sorted(constructs.items())
     ]
+    observed = _observed(cells, "source", "target") | frozenset(
+        f"runtime/{device}/{cell['source']}/{cell['target']}/{feature['name']}"
+        for cell in cells
+        for feature, device in successful_executions(cell)
+    )
     small: dict[str, list] = defaultdict(list)
     for (target, outcome, cause), gaps in sorted(groups.items()):
-        finding = _matrix_cause(target, outcome, cause, gaps, repository)
+        finding = _matrix_cause(target, outcome, cause, gaps, repository, observed)
         findings.append(finding)
         if outcome == "refused" and len(gaps) == 1:
             small[target] += gaps
@@ -604,7 +751,9 @@ def matrix(report: dict, repository: str) -> Scan:
         by_target[cell["target"]].append(cell)
     for target, found in sorted(by_target.items()):
         if any(c["counts"]["refused"] + c["counts"]["wrong"] for c in found):
-            findings.append(_matrix_tracking(target, found, small[target], repository))
+            findings.append(
+                _matrix_tracking(target, found, small[target], repository, observed)
+            )
     unmeasured = frozenset(
         f"{cell['source']}/{cell['target']}/{feature['name']}"
         for cell in cells
@@ -618,21 +767,23 @@ def matrix(report: dict, repository: str) -> Scan:
         for cell in cells
         if cell.get("executed") and execution.stands_in(cell["source"], cell["target"])
     }
-    stamp = report.get("matrix") or {}
+    stamp = report.get("matrix")
     return Scan(
         "translation matrix",
         findings,
         tuple(f"{key}/" for key in measured) + measured + tuple(sorted(ran)),
         "No cell of the translation matrix fails this way any more, so the issue is closed.",
         unmeasured,
-        stamp.get("commit") or report.get("commit") or "",
+        stamp.get("commit", "") if isinstance(stamp, dict) else "",
+        observed=probes.observations(observed),
     )
 
 
-def scan(report: dict, repository: str) -> list[Scan]:
+def scan(report: dict, repository: str, *, published: bool = False) -> list[Scan]:
+    """The daily tracker verifies all published sections together after extracting their findings."""
     return [
         rows(report, repository),
         matrix(report, repository),
-        *probes.scan(report, repository),
-        *runtime.scan(report, repository),
+        *probes.scan(report, repository, published=published),
+        *runtime.scan(report, repository, published=published),
     ]

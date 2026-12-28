@@ -177,27 +177,90 @@ def test_main_fails_on_output_that_does_not_validate(one_example, monkeypatch, c
     assert "Output file too small" in capsys.readouterr().err
 
 
-def test_main_accepts_a_listed_rejection(one_example, monkeypatch, capsys):
-    monkeypatch.setattr(
-        one_example,
-        "EXPECTED_REJECTIONS",
-        {("graphics", "SimpleShader", "metal"): "the target cannot express it"},
+@pytest.fixture
+def listed_case(one_example):
+    one_example.EXPECTED_REJECTIONS[("graphics", "SimpleShader", "metal")] = (
+        "project.translate.metal-stage-unsupported"
     )
-    monkeypatch.setattr(one_example.crosstl, "translate", refuse)
+    return one_example
 
-    assert one_example.main([]) == 0
+
+def test_main_accepts_a_listed_rejection(listed_case, monkeypatch, capsys):
+    def refuse_stage(*args, **kwargs):
+        error = ValueError("the target cannot express it")
+        error.project_diagnostic_code = "project.translate.metal-stage-unsupported"
+        raise error
+
+    monkeypatch.setattr(listed_case.crosstl, "translate", refuse_stage)
+    assert listed_case.main([]) == 0
     assert "0 passed, 1 rejected as expected, 0 failed" in capsys.readouterr().out
 
 
 def test_main_fails_when_a_listed_rejection_translates(
-    one_example, monkeypatch, capsys
+    listed_case, monkeypatch, capsys
 ):
-    monkeypatch.setattr(
-        one_example,
-        "EXPECTED_REJECTIONS",
-        {("graphics", "SimpleShader", "metal"): "the target cannot express it"},
-    )
-    monkeypatch.setattr(one_example.crosstl, "translate", write_valid_output)
-
-    assert one_example.main([]) == 1
+    monkeypatch.setattr(listed_case.crosstl, "translate", write_valid_output)
+    assert listed_case.main([]) == 1
     assert "delete its EXPECTED_REJECTIONS entry" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "error,code",
+    [
+        (AssertionError("crash"), None),
+        (PermissionError("save failed"), None),
+        (ValueError("untyped"), None),
+        (ValueError("wrong diagnostic"), "project.translate.unrelated"),
+    ],
+)
+def test_listed_rejection_cannot_hide_a_failure(
+    listed_case, monkeypatch, capsys, error, code
+):
+    if code:
+        error.project_diagnostic_code = code
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(listed_case.crosstl, "translate", fail)
+    assert listed_case.main([]) == 1
+    report = capsys.readouterr()
+    assert "0 rejected as expected, 1 failed" in report.out
+    assert str(error) in report.err
+
+
+def test_previous_output_cannot_stand_in_for_an_unwritten_shader(
+    one_example, monkeypatch, tmp_path, capsys
+):
+    old = tmp_path / "metal/graphics/SimpleShader.metal"
+    old.parent.mkdir(parents=True)
+    old.write_text("x" * 120, encoding="utf-8")
+    monkeypatch.setattr(one_example.crosstl, "translate", lambda *a, **kw: "returned")
+    assert one_example.main(["--output-root", str(tmp_path)]) == 1
+    assert "did not write SimpleShader.metal" in capsys.readouterr().err
+    assert old.read_text(encoding="utf-8") == "x" * 120
+
+
+@pytest.mark.parametrize(
+    "names", [(), ("first",), ("first", "unexpected"), ("first", "second")]
+)
+def test_every_repeated_stage_needs_its_own_output(
+    one_example, monkeypatch, tmp_path, names
+):
+    def split(*args, **kwargs):
+        raise one_example.OpenGLRepeatedStageEntryError("compute", ("first", "second"))
+
+    def translate_entries(source, backend, entries):
+        assert entries == ["first", "second"]
+        return {name: "x" * 120 for name in names}
+
+    monkeypatch.setattr(one_example.crosstl, "translate", split)
+    monkeypatch.setattr(one_example.crosstl, "translate_entries", translate_entries)
+    monkeypatch.setattr(one_example, "BACKENDS", {"opengl": ".glsl"})
+    monkeypatch.setattr(one_example, "BACKEND_COMPATIBILITY", {"graphics": ["opengl"]})
+    complete = names == ("first", "second")
+    assert one_example.main(["--output-root", str(tmp_path)]) == int(not complete)
+    outputs = sorted((tmp_path / "opengl/graphics").glob("*.glsl"))
+    assert [p.name for p in outputs] == (
+        ["SimpleShader.first.glsl", "SimpleShader.second.glsl"] if complete else []
+    )

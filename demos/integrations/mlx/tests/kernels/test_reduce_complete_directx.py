@@ -58,22 +58,22 @@ REDUCE_DIRECTX_CONTRACT_PATH = (
     / "reduce.directx-translation.json"
 )
 REDUCE_DIRECTX_CONTRACT_SHA256 = (
-    "c2715da544962d24a5e2d7bae809283b6f5dfba6f13c767cc734dc3545f4b6e2"
+    "877acd3baaf397ae1c975e401b74b35412d3519066d83b77de4816ffed28f1be"
 )
-REDUCE_DIRECTX_CONTRACT_SIZE_BYTES = 1798345
-REDUCE_DIRECTX_SPECIALIZATION_COUNT = 9216
+REDUCE_DIRECTX_CONTRACT_SIZE_BYTES = 1799231
+REDUCE_DIRECTX_SPECIALIZATION_COUNT = 7418
 REDUCE_DIRECTX_REFLECTED_RESOURCE_COUNT = 27382
-REDUCE_DIRECTX_GENERATED_SIZE_BYTES_TOTAL = 37884036
-REDUCE_DIRECTX_DXIL_SIZE_BYTES_TOTAL = 24201972
+REDUCE_DIRECTX_GENERATED_SIZE_BYTES_TOTAL = 37828245
+REDUCE_DIRECTX_DXIL_SIZE_BYTES_TOTAL = 24419228
 REDUCE_DIRECTX_GENERATED_SIZE_MINIMUM = ("init_reduce_minbool_", 1976)
 REDUCE_DIRECTX_GENERATED_SIZE_MAXIMUM = (
     "row_reduce_looped_large_5_reduce_mincomplex64",
-    30222,
+    31461,
 )
 REDUCE_DIRECTX_DXIL_SIZE_MINIMUM = ("init_reduce_andbool_", 2852)
 REDUCE_DIRECTX_DXIL_SIZE_MAXIMUM = (
-    "row_reduce_small_large_5_reduce_maxcomplex64",
-    18760,
+    "col_reduce_2pass_large_5_32_32_reduce_maxcomplex64",
+    18912,
 )
 DXC_SHA256 = "db50584b967fba011f571a6b63e63ae9d14a04418a52d57ff3600750b1c9940d"
 RESOURCE_ABI_FIELDS = ("name", "kind", "type", "set", "binding", "access")
@@ -287,6 +287,16 @@ def test_current_mlx_reduce_directx_contract_is_complete_and_classified() -> Non
             "sizeBytes": REDUCE_DIRECTX_GENERATED_SIZE_MAXIMUM[1],
         },
     }
+    # Compare the native size summary with the individual modules as well as the reviewed totals.
+    lengths = {row["entryPoint"]: row["dxilSizeBytes"] for row in entries}
+    assert sum(lengths.values()) == artifact["dxilSizeBytesTotal"]
+    for field, bound in (("minimum", min), ("maximum", max)):
+        record = artifact["dxilSizeRange"][field]
+        assert (
+            lengths[record["entryPoint"]]
+            == record["sizeBytes"]
+            == bound(lengths.values())
+        )
     assert artifact["dxilSizeBytesTotal"] == REDUCE_DIRECTX_DXIL_SIZE_BYTES_TOTAL
     assert artifact["dxilSizeRange"] == {
         "minimum": {
@@ -381,6 +391,27 @@ def test_reduce_artifact_refresh_preserves_compiled_identities() -> None:
                 "changedDxilCompilerVersion": "1.9.0.5191",
                 "compiledBodiesIdentical": False,
                 "changedDxilEntryCount": 112,
+                "unchangedSourceAndInterfaceContracts": True,
+                "numericalReferencesUnchanged": True,
+                "numericalExecution": False,
+                "fullUpstreamSuite": False,
+            },
+            {
+                "reason": (
+                    "Refresh reduction identities from the 24 DirectX shards at "
+                    "2bd604137. Independent DXC builds reproduce every retained module."
+                ),
+                "previousContractSha256": (
+                    "c2715da544962d24a5e2d7bae809283b6f5dfba6f13c767cc734dc3545f4b6e2"
+                ),
+                "changedEntryCount": 1974,
+                "unaffectedEntryCount": 422,
+                "reviewedBodyCount": 2396,
+                "nativeCompiledChangedEntryCount": 1974,
+                "changedDxilCompilerVersion": "1.9.0.5191",
+                "compiledBodiesIdentical": False,
+                "changedDxilEntryCount": 1800,
+                "changedDxilWithUnchangedHlslCount": 80,
                 "unchangedSourceAndInterfaceContracts": True,
                 "numericalReferencesUnchanged": True,
                 "numericalExecution": False,

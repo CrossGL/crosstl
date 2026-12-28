@@ -40,6 +40,23 @@ def _shared_argument_names(program):
     }
 
 
+# Skip nested declarations and open block scopes according to the concrete node
+# type. Nodes of the same type need not share children or even the same fields.
+_SKIP, _SCOPED, _PLAIN = range(3)
+_WALK_KINDS = {type(None): _SKIP}
+
+
+def _walk_kind(node_type):
+    if issubclass(node_type, (A.FunctionNode, A.StructNode)):
+        kind = _SKIP
+    elif issubclass(node_type, (A.BlockNode, A.ForNode)):
+        kind = _SCOPED
+    else:
+        kind = _PLAIN
+    _WALK_KINDS[node_type] = kind
+    return kind
+
+
 class ScopedWalker:
     """Visits every node of every function body after its children, tracking declarations in a :class:`TypeScope`.
 
@@ -116,19 +133,23 @@ class ScopedWalker:
         scope.pop()
 
     def _walk(self, node):
-        if node is None or isinstance(node, (A.FunctionNode, A.StructNode)):
+        kind = _WALK_KINDS.get(type(node))
+        if kind is None:
+            kind = _walk_kind(type(node))
+        if kind == _SKIP:
             return
-        scoped = isinstance(node, (A.BlockNode, A.ForNode))
-        if scoped:
+        if kind == _SCOPED:
             self.scope.push()
         for field, key in child_slot_list(node):
-            self._walk(get_child(node, field, key))
+            self._walk(
+                getattr(node, field) if key is None else get_child(node, field, key)
+            )
         if isinstance(node, A.VariableNode):
             self.visit_declaration(node)
             self.declare(node)
         else:
             self.visit(node)
-        if scoped:
+        if kind == _SCOPED:
             self.scope.pop()
 
     def declare(self, node):

@@ -33,6 +33,7 @@ from ..import_refusals import SlangImportRefused
 
 __all__ = [
     "SLANG_CORE_FUNCTION_IMPORTS",
+    "check_abort_arguments",
     "crossgl_half_unpack_call",
     "crossgl_pi_function_call",
     "crossgl_ray_hit_call",
@@ -42,7 +43,6 @@ __all__ = [
 
 # Functions and types of the core module that CrossGL has no form of.
 _UNWRITABLE = {
-    "abort": "ending the whole dispatch with a message",
     "__dispatch_kernel": "starting a CUDA kernel from a shader",
     "__requireComputeDerivative": "an execution mode chosen by a call",
     "__requireMaximallyReconverges": "an execution mode chosen by a call",
@@ -95,6 +95,28 @@ _HALF_UNPACKS = {
     "unpackUnorm2x16ToHalf": ("unpackUnorm2x16", "f16vec2"),
     "unpackUnorm4x8ToHalf": ("unpackUnorm4x8", "f16vec4"),
 }
+
+
+def check_abort_arguments(target, arguments) -> None:
+    """Keep the message overload of Slang v2026.20 hlsl.meta.slang for a Slang round trip.
+
+    Only the literal-message overload maps to OpAbortKHR. The separate HLSL abort() declaration
+    has no message and cannot be implemented by silently introducing an empty one.
+    """
+    if (
+        not arguments
+        or not isinstance(arguments[0], str)
+        or not arguments[0].startswith('"')
+    ):
+        raise SlangImportRefused(
+            ["Slang abort requires a literal message for VK_KHR_shader_abort"]
+        )
+    if target not in (None, "cgl", "crossgl", "slang"):
+        raise SlangImportRefused(
+            [
+                f"Slang abort requires VK_KHR_shader_abort, which the {target} generator cannot emit"
+            ]
+        )
 
 
 def crossgl_ray_hit_call(name, rendered_args):

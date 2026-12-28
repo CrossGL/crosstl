@@ -1,0 +1,1 @@
+OpenCL C output supports bit reversal, insertion and signed or unsigned extraction at all four integer widths, using native extended bit operations where available and inline unsigned arithmetic elsewhere.

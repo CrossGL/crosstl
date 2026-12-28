@@ -367,10 +367,10 @@ class _Views(ScopedWalker):
         if function.body is None:
             # A declaration without a definition, such as a kernel that only instantiates a template.
             return
-        self.locals = _private_names(function)
+        self.locals = _private_cast_names(function)
         self.pointers = {}
         self.function = function
-        if not self.locals or not _has_casts(function):
+        if not self.locals:
             return
         self.kept = set()
         self.unwritten = {}
@@ -768,7 +768,8 @@ def _nodes(root):
     while pending:
         node = pending.pop()
         yield node
-        pending.extend(get_child(node, f, k) for f, k in child_slot_list(node))
+        for field, key in child_slot_list(node):
+            pending.append(get_child(node, field, key))
 
 
 def _has_casts(function):
@@ -777,20 +778,31 @@ def _has_casts(function):
     )
 
 
-def _private_names(function):
-    """The names of the by-value parameters and private locals of ``function`` that it declares once."""
-    names = {}
+def _private_cast_names(function):
+    """Unshadowed private names, or none when no cast can refer to private storage."""
+    names, sources = {}, []
     for parameter in function.parameters or []:
         private = not _SHARED & {str(q) for q in parameter.qualifiers or []}
         names.setdefault(parameter.name, []).append(
             private and not getattr(parameter, "attributes", None)
         )
-    for node in _nodes(function.body) if function.body is not None else ():
+    for node in _nodes(function.body):
+        if isinstance(node, A.PointerReinterpretNode):
+            sources.append(node.expression)
         if isinstance(node, A.VariableNode):
             names.setdefault(node.name, []).append(
                 not _SHARED & {str(q) for q in node.qualifiers or []}
             )
-    return {name for name, private in names.items() if private == [True]}
+    locals_ = {name for name, flags in names.items() if flags == [True]}
+    # _place only accepts a direct identifier in locals_. A pointer alias
+    # needs a private cast before it can be used by another cast. Keep all
+    # compound addresses for _place to resolve in their actual scopes.
+    if any(
+        not isinstance(source, A.IdentifierNode) or source.name in locals_
+        for source in sources
+    ):
+        return locals_
+    return set()
 
 
 def _only_dereferenced(function, name):
