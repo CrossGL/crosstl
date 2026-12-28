@@ -7,7 +7,7 @@ import struct
 from dataclasses import replace
 from pathlib import Path
 
-from . import gles_atomics, gles_image_atomics, gles_samplers
+from . import gles_atomics, gles_images, gles_samplers
 from .model import Result
 
 RUNTIME = "opengles-llvmpipe"
@@ -51,8 +51,8 @@ def _extra_resources(source, feature, *, native=False):
         source = gles_atomics.checked_header(source, feature, native=native)
         if source is None:
             return True
-    if feature in gles_image_atomics.OPERATIONS:
-        source = gles_image_atomics.remaining(source, feature, native=native)
+    if feature in gles_images.PROBES:
+        source = gles_images.remaining(source, feature, native=native)
         if source is None:
             return True
     if feature in gles_samplers.PROBES:
@@ -123,7 +123,7 @@ def _interface(source: str, count: int) -> bool:
     )
 
 
-def _dispatch(context, shader, inputs, initial, constants):
+def _dispatch(context, shader, inputs, initial, constants, *, groups=None):
     """Run one invocation per group. Keep fresh storage for every dispatch, including the reference."""
     from . import execution
 
@@ -137,7 +137,7 @@ def _dispatch(context, shader, inputs, initial, constants):
         if constants is not None:
             uniform = context.buffer(constants)
             uniform.bind_to_uniform_block(3)
-        shader.run(group_x=execution.THREADS)
+        shader.run(group_x=execution.THREADS if groups is None else groups)
         context.memory_barrier()
         context.finish()
         output = buffers[-1].read()
@@ -224,25 +224,19 @@ def compare(
     native, translated = sources
     if not _interface(translated, len(names)) or _extra_resources(translated, feature):
         return {"unrun": "the translation needs a different dispatch or resources"}
-    image = feature in gles_image_atomics.OPERATIONS
-    if image and (driver is None or tuple(names) != ("iin", "uin")):
-        return {"unrun": "missing ES image context or atomic input buffers"}
+    image = feature in gles_images.PROBES
+    if image and (driver is None or tuple(names) != gles_images.input_names(feature)):
+        return {"unrun": "missing ES image context or input buffers"}
     # Attach to the GLES context the worker already made current. A standalone context would
     # silently run the shader as desktop OpenGL instead.
     role = "its native probe"
     try:
         context = moderngl.get_context()
         if image:
-            if detail := gles_image_atomics.difference(
-                context, driver, native, feature
-            ):
-                return {
-                    "unrun": (
-                        f"native image atomic probe failed the host check: {detail}"
-                    )
-                }
+            if detail := gles_images.difference(context, driver, native, feature):
+                return {"unrun": f"native image probe failed the host check: {detail}"}
             role = "the translation"
-            detail = gles_image_atomics.difference(
+            detail = gles_images.difference(
                 context, driver, translated, feature, output=output
             )
             return {"wrong": detail} if detail else {"matched": True}

@@ -21,9 +21,14 @@ _FORMATS = {
 
 def expected(feature: Feature) -> tuple[float, tuple[str, str, int, bytes]] | None:
     """Select a representable input and the exact bytes it must write."""
-    if feature.category != "resource" or feature.name not in _FORMATS:
+    return by_name(feature.name) if feature.category == "resource" else None
+
+
+def by_name(name: str) -> tuple[float, tuple[str, str, int, bytes]] | None:
+    """The corresponding expectation for a worker that receives the resource name."""
+    if name not in _FORMATS:
         return None
-    dimension, image_format = _FORMATS[feature.name]
+    dimension, image_format = _FORMATS[name]
     if image_format == "rgba8":
         value = 83 / 255
         texel = bytes([83]) * 4

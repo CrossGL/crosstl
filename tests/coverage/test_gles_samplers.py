@@ -51,8 +51,17 @@ def test_only_known_texture_resources_are_dispatched():
     ):
         source = native.replace("void main", extra + "\nvoid main")
         assert not execution.executable(replace(case, sources=(source, source)))
-    for name in ("texture-3d", "texture-cube", "texture-2d-array", "storage-image"):
+    for name in (
+        "texture-3d",
+        "texture-cube",
+        "texture-2d-array",
+        "storage-texel-buffer",
+    ):
         assert not execution.executable(_row(name))
+    # Storage images have their own dispatch, never the sampler contract.
+    storage = _row("storage-image")
+    assert execution.executable(storage)
+    assert not execution.executable(replace(case, sources=storage.sources))
 
 
 def test_texel_fetch_uses_valid_coordinates_at_every_mip_and_projection_is_defined():

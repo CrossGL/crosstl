@@ -142,6 +142,11 @@ owns one distinct interior texel in a fresh R32UI image. The host verifies the l
 the uploaded data, every returned word and all image contents after the dispatch. A write to a
 different texel is observable even if the value returned by the operation is correct.
 
+For the five 2D storage resource probes the destination is always texel zero, so the worker
+dispatches exactly one invocation. It checks the unsigned, normalized or floating-point result
+in the declared format, every untouched texel and the output buffer. The two-image case must
+read the first image, preserve it in full and update only the second image.
+
 The 2D sampler probes use a 32 by 16 floating-point texture with a distinct pattern at every mip
 level. The native and round-trip programs must retain their explicit units. The standalone CrossGL
 probe allocates its first OpenGL texture at unit zero. The worker checks the linked sampler type,

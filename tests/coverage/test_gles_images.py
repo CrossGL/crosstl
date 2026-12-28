@@ -1,21 +1,29 @@
-"""Verify both sides of the GLSL ES image atomic operations."""
+"""Verify image atomics, storage writes and read-modify-write operations in GLSL ES."""
 
 from dataclasses import replace
 
 import pytest
 
-from tools.coverage import execution, gles_compute, gles_image_atomics, probes, runner
+from tools.coverage import execution, gles_compute, gles_images, probes, runner
 from tools.coverage.model import Feature, Param, Result, Signature, Type
 
 
-def _row(name="imageAtomicAdd"):
+def _atomic(name):
     uint = Type("uint")
     args = (Type("", opaque="uimage2D"), Type("int", (2,)), uint)
     if name == "imageAtomicCompSwap":
         args += (uint,)
     signature = Signature(uint, tuple(Param(t) for t in args))
-    feature = Feature(
+    return Feature(
         "gles", "function", name, signature, group="image-functions", crossgl=name
+    )
+
+
+def _row(name="imageAtomicAdd"):
+    feature = (
+        _atomic(name)
+        if name in gles_images.OPERATIONS
+        else Feature("gles", "resource", name, None)
     )
     native = probes.build(feature, "gles").source
     return Result(feature, "input", "supported", sources=(native, native))
@@ -60,9 +68,9 @@ def test_compare_requires_the_current_es_driver():
     assert "missing ES image context" in response["unrun"]
 
 
-def test_all_generated_image_atomics_return_and_store_the_expected_words():
+def test_all_generated_image_probes_return_and_store_the_expected_words():
     cases = []
-    for name in sorted(gles_image_atomics.OPERATIONS):
+    for name in sorted(gles_images.PROBES):
         row = _row(name)
         native = probes.build(row.feature, "gles")
         imported = runner.translate(
@@ -102,4 +110,49 @@ def test_detect_old_value_only_updates_wrong_locations_and_corrupt_guards():
         wrong, ("texel", "previous", "texel (0, 0)", "outside", execution.REBOUND)
     ):
         assert result.outcome == "wrong" and marker in result.detail, result
-    assert not unknown.runtime and "native image atomic" in unknown.unrun
+    assert not unknown.runtime and "native image probe" in unknown.unrun
+
+
+def test_storage_image_probe_checks_the_loaded_texel_and_both_images():
+    cases = []
+    for name, before, after in (
+        ("array-of-images", "imageLoad(img[0]", "imageLoad(img[1]"),
+        (
+            "array-of-images",
+            "outp[i] = 0.0;",
+            "imageStore(img[0], ivec2(1, 0), vec4(0.0)); outp[i] = 0.0;",
+        ),
+        (
+            "read-write-image",
+            "imageLoad(img, ivec2(0, 0))",
+            "imageLoad(img, ivec2(1, 0))",
+        ),
+        ("integer-storage-image", "uint(fin[i])", "uint(fin[i] + 1.0)"),
+        ("unorm-storage-image", "vec4(fin[i])", "vec4(fin[i], fin[i], fin[i], 0.5)"),
+        ("storage-image", "ivec2(0, 0)", "ivec2(1, 0)"),
+    ):
+        row = _row(name)
+        native = row.sources[0]
+        fault = native.replace(before, after)
+        assert native != fault
+        cases.append(replace(row, sources=(native, fault)))
+    for result in _run(cases):
+        assert result.outcome == "wrong" and execution.DIVERGED in result.detail, result
+
+
+def test_format_single_invocation_and_storage_image_reference_are_mandatory():
+    row = _row("storage-image")
+    native = row.sources[0]
+    changed_format = native.replace("rgba32f", "rgba8")
+    extra_word = native.replace("outp[i] = 0.0;", "outp[i] = 0.0; outp[1] = 0.0;")
+    wrong = native.replace("vec4(fin[i])", "vec4(0.0)")
+    moved, guard, invalid = _run(
+        [
+            replace(row, sources=(native, changed_format)),
+            replace(row, sources=(native, extra_word)),
+            replace(row, sources=(wrong, wrong)),
+        ]
+    )
+    assert moved.outcome == "wrong" and execution.REBOUND in moved.detail
+    assert guard.outcome == "wrong" and "outside" in guard.detail
+    assert not invalid.runtime and "native image probe" in invalid.unrun
