@@ -188,6 +188,29 @@ def test_only_an_empty_compute_entry_can_prove_a_probe_write_was_lost(
     assert not check(empty + "\n" + declaration + " { store(); }")
 
 
+@pytest.mark.parametrize("statement", ["pass", "return"])
+def test_a_single_empty_mojo_function_cannot_perform_the_output_write(statement):
+    source = f"from max.gpu import *\ndef probe() -> None:\n    {statement}  # stub\n"
+    assert entries.OUTPUT in entries.missing(
+        "mojo", "compute", source, probe="outp[i] = Float32(0)"
+    )
+    assert not entries.missing("mojo", "compute", source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def probe():\n    pass\n    output()\n",
+        "def probe():\n    output()\n    return\n",
+        "def probe():\n    if flag:\n        pass\n",
+        "def compute_main():\n    output()\ndef helper():\n    pass\n",
+        "@external\ndef probe():\n    pass\n",
+    ],
+)
+def test_mojo_helpers_and_other_function_bodies_are_not_proof_of_loss(source):
+    assert not entries.missing("mojo", "compute", source, probe="outp[i] = value")
+
+
 def test_missing_entries_share_one_cause_and_a_compiler_accepted_reproduction():
     row = backend_row(
         "opencl",
