@@ -5,6 +5,7 @@ name: Coverage
 # job measures GLSL, GLSL ES 3.x, WebGL (GLSL ES 3.00), HLSL, SPIR-V, WGSL and Slang with glslang, DXC, spirv-val, naga,
 # Tint and slangc (and nvcc for the Slang functions only CUDA has, and DXC's Shader Model 6.10 preview for the HLSL
 # intrinsics that need shader model 6.10), and OpenCL C with the runner image's clang-18, and
+# runs selected WebGL 2 graphics probes in headless Chrome on SwiftShader. The Linux job also
 # runs the GLSL and SPIR-V compute probes on Mesa's llvmpipe and lavapipe, and the HLSL, Slang and WGSL ones on lavapipe
 # as the SPIR-V DXC, slangc and naga write for them. Three more Linux jobs measure CUDA, HIP and Mojo with nvcc, hipcc
 # and the Mojo compiler, one measures Rust with rust-gpu and runs the Rust compute probes on lavapipe as the SPIR-V
@@ -184,6 +185,21 @@ jobs:
           tests/coverage/test_tint.py::test_election_readback_catches_an_inverted_result
           tests/coverage/test_tint.py::test_workgroup_readback_checks_the_first_lane_and_the_trailing_guard
           tests/coverage/test_tint.py::test_all_wgsl_workgroup_array_probes_run_in_both_directions
+
+      # Use the runner's Chrome when available. The locked playwright-core version fixes the
+      # headless shell revision for runners without Chrome. Both must identify SwiftShader.
+      - name: Activate the WebGL 2 browser worker
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/webgpu/node_modules/playwright-core"
+          echo "CROSSTL_COVERAGE_PLAYWRIGHT=$package" >> "$GITHUB_ENV"
+          if ! command -v google-chrome && ! command -v chromium; then
+            node "$package/cli.js" install --only-shell chromium
+          fi
+
+      - name: Check WebGL 2 draw and transform feedback readbacks
+        timeout-minutes: 3
+        run: python -m tools.pytest_required -q -rs tests/coverage/test_webgl_readback.py
 
       # The release tools/coverage/upstream.py reads Slang's standard library from.
       - name: Install slangc ${{ env.SLANG_VERSION }}
