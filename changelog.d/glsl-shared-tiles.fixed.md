@@ -1,0 +1,1 @@
+OpenGL now packs wide half and bfloat16 workgroup arrays into 32-bit words when widened declarations exceed 32 KiB. Adjacent writers preserve each other's lanes, including through Metal threadgroup accessors.
