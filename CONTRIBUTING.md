@@ -124,12 +124,18 @@ language and device, and missing matrix tools by toolchain. When a matrix
 reference runs but validation or the harness stops the translated shader,
 the tracker groups the affected routes by target and device. A matching
 diagnostic on the target's own probe stays with that probe's report.
-Reproduce a probe with the command in its issue and check the reference compiler or
-runtime first. An output that compiles still needs its own runtime check
-before an execution gap can close. A mismatch proves that the comparison
-ran and is tracked separately as a wrong result. A matrix failure found by running the
-translation stays open until that feature succeeds on the same runtime.
-Running a different probe in the same language pair leaves it pending.
+
+A damaged native readback on OpenCL, GLSL ES or WebGPU also leaves the
+comparison unverified. The tracker distinguishes a failed readback from a
+missing device. For `short-circuit-logic` it checks the expected pattern of
+writes, including the lanes meant to stay untouched.
+
+Reproduce a probe with the command in its issue and check the reference
+compiler or runtime first. An output that compiles still needs its own
+runtime check before an execution gap can close. A mismatch proves that the
+comparison ran and is tracked separately as a wrong result. A matrix failure
+found by running the translation stays open until that feature succeeds on
+the same runtime. Running a different probe in the same pair leaves it pending.
 
 The daily tracker checks the measured commits of the coverage rows and the
 translation matrix separately. An older result can identify a new issue even

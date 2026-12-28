@@ -168,6 +168,119 @@ def test_setup_and_driver_failures_retain_reproduction_and_first_diagnostic():
     assert _rows(_row(_untested("x", "dxc is not installed"))).findings
 
 
+@pytest.mark.parametrize(
+    "language,device,name,reason",
+    [
+        (
+            "wgsl",
+            "webgpu-vulkan",
+            "shared-memory",
+            "invalid native readback at lane 63",
+        ),
+        ("wgsl", "webgpu-vulkan", "subgroupElect", "invalid native readback"),
+        (
+            "gles",
+            "opengles-llvmpipe",
+            "addition",
+            "its native probe leaves output lanes unwritten",
+        ),
+        (
+            "gles",
+            "opengles-llvmpipe",
+            "addition",
+            "its native probe did not produce a valid readback",
+        ),
+        ("gles", "opengles-llvmpipe", "addition", "the harness recorded no readback"),
+        (
+            "opencl",
+            "opencl-pocl",
+            "addition",
+            "native probe did not produce a complete bounded output",
+        ),
+        (
+            "opencl",
+            "opencl-pocl",
+            "addition",
+            "native probe changed an input or a guard",
+        ),
+        ("opencl", "opencl-pocl", "addition", "native probe interrupted"),
+        (
+            "opencl",
+            "opencl-pocl",
+            "short-circuit-logic",
+            "native conditional writes differ from the expected pattern",
+        ),
+        (
+            "gles",
+            "opengles-llvmpipe",
+            "short-circuit-logic",
+            "native conditional writes differ from the expected pattern",
+        ),
+    ],
+)
+def test_direct_readbacks_need_the_original_device_and_directions(
+    language, device, name, reason
+):
+    link = {"linked": device} if language == "gles" else {}
+    failed = _supported(name, unrun=[f"on {device}, {reason}"], **link)
+
+    def rows(feature):
+        return [
+            _row(feature, language=language, direction=d) for d in ("input", "output")
+        ]
+
+    scan = _rows(*rows(failed))
+    (finding,) = scan.findings
+    assert finding.key == f"probe/{language}/runtime/{device}"
+    assert finding.weight == 2
+    assert reason in finding.body and f"--execute --runtimes {device}" in finding.body
+    for damaged in ({"executes": False}, {"executed": -1}, {"executed": True}):
+        assert not _rows(rows(failed)[0] | damaged).findings
+    if link:
+        assert not _rows(rows(failed)[0] | {"linked": 0}).findings
+    issue = _issue(finding)
+    assert _plan(scan, issue) == []
+    assert _plan(_rows(*rows(_supported(name, **link))), issue) == []
+    assert _plan(_rows(*rows(_supported(name, runtime="another", **link))), issue) == []
+    restored = rows(_supported(name, runtime=device, **link))
+    assert _plan(_rows(restored[0]), issue) == []
+    assert _plan(_rows(*restored), issue)[0].kind == "close"
+
+
+@pytest.mark.parametrize(
+    "language,device,message",
+    [
+        ("opencl", "opencl-pocl", "no PoCL CPU device with a compiler"),
+        ("opencl", "opencl-pocl", "no result from the OpenCL worker"),
+        ("opencl", "opencl-pocl", "native probe failed: unsupported extension"),
+        ("wgsl", "webgpu-vulkan", "Dawn is unavailable"),
+        ("wgsl", "webgpu-vulkan", "invalid native readback at lane unknown"),
+        (
+            "gles",
+            "opengles-llvmpipe",
+            "the translation needs a different dispatch or resources",
+        ),
+        ("gles", "opengles-llvmpipe", "its native probe leaves output lanes unwritten"),
+        (
+            "opencl",
+            "opencl-pocl",
+            "native probe did not produce a complete bounded output",
+        ),
+        ("opencl", "other", "native probe changed an input or a guard"),
+        ("wgsl", "opencl-pocl", "native probe interrupted"),
+    ],
+)
+def test_missing_hosts_and_legacy_conditional_skips_leave_no_readback_issue(
+    language, device, message
+):
+    feature = _supported(
+        "short-circuit-logic",
+        linked=device if language == "gles" else "",
+        unrun=[f"on {device}, {message}"],
+    )
+    assert not _rows(_row(feature, language=language)).findings
+
+
 def _matrix(*cells):
     return probes.matrix(
         coverage_report() | {"matrix": {"commit": "m"}, "pairs": cells}, "o/r"

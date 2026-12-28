@@ -252,7 +252,51 @@ def _devices(value: str) -> set[str]:
     return {device.strip() for device in value.split(",")} - {""}
 
 
-def _missing_checks(feature: dict, probe: _Probe) -> Iterator[_Probe]:
+def _executing(row: dict) -> bool:
+    return (
+        row.get("executes") is True
+        and type(row.get("executed")) is int
+        and row["executed"] >= 0
+    )
+
+
+def _readback_failure(
+    probe: _Probe, device: str, message: str, observed: set[str]
+) -> bool:
+    """A direct host tried the reference but could not verify its output."""
+    host = probe.language, device
+    if host == ("wgsl", "webgpu-vulkan"):
+        return bool(
+            re.fullmatch(r"invalid native readback(?: at lane [0-9]+)?", message)
+        )
+    if host == ("gles", "opengles-llvmpipe"):
+        if replace(probe, runtime=device, check="linked").item not in observed:
+            return False
+        if message in {
+            "its native probe did not produce a valid readback",
+            "the harness recorded no readback",
+        }:
+            return True
+        partial = "its native probe leaves output lanes unwritten"
+    elif host == ("opencl", "opencl-pocl"):
+        if message in {
+            "native probe changed an input or a guard",
+            "native probe interrupted",
+        }:
+            return True
+        partial = "native probe did not produce a complete bounded output"
+    else:
+        return False
+    # Older hosts marked the conditional probe as incomplete because it deliberately
+    # leaves two lanes untouched. Only an explicit mismatch of its write pattern counts.
+    if probe.name == "short-circuit-logic":
+        return message == "native conditional writes differ from the expected pattern"
+    return message == partial
+
+
+def _missing_checks(
+    feature: dict, probe: _Probe, *, observed: set[str] | None = None
+) -> Iterator[_Probe]:
     """A missing verdict on one runtime can coexist with a measured result on another."""
     reasons = feature.get("unrun", [])
     if (
@@ -294,6 +338,9 @@ def _missing_checks(feature: dict, probe: _Probe) -> Iterator[_Probe]:
             actionable = (
                 _EXECUTION.fullmatch(message)
                 and "No second run repeats the kernel" not in reason
+            ) or (
+                observed is not None
+                and _readback_failure(probe, device, message, observed)
             )
         # Conflicting fields do not establish either a missing check or a recovery.
         if (
@@ -332,6 +379,7 @@ def rows(
             continue
         if not row.get("offered"):
             continue
+        executing = _executing(row)
         # Even a mismatch proves the checker ran. Require the same counters as the translation bug trackers.
         for field, verdicts in (
             ("runtime", execution_verdicts),
@@ -361,7 +409,9 @@ def rows(
             if feature["outcome"] in _MEASURED:
                 observed.add(probe.item)
                 if feature["outcome"] == "supported" and feature.get("unrun"):
-                    for missing in _missing_checks(feature, probe):
+                    for missing in _missing_checks(
+                        feature, probe, observed=observed if executing else None
+                    ):
                         key = make_key(
                             "probe", language, missing.check, missing.runtime
                         )
@@ -401,11 +451,7 @@ def matrix(
                 check="runtime",
             )
             observed.add(measured.item)
-        executing = (
-            cell.get("executes") is True
-            and type(cell.get("executed")) is int
-            and cell["executed"] >= 0
-        )
+        executing = _executing(cell)
         for feature in cell["features"]:
             reason = feature.get("detail") or ""
             probe = _Probe(
