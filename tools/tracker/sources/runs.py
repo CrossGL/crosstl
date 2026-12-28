@@ -7,7 +7,7 @@ of its workflow. A successful job must also have passed every step known to have
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
 
@@ -55,6 +55,66 @@ def failures(jobs: list[dict]) -> dict[str, str]:
 
 def _key(path: Path, job: str) -> str:
     return make_key("run", path.stem, text.digest(job))
+
+
+def _examples(run: dict, jobs: list[dict], repository: str) -> dict[str, str]:
+    """Point to one observed failure without fetching logs or trusting URLs in job data."""
+    number, sha = run["id"], run.get("head_sha")
+    if (
+        type(number) is not int
+        or number < 1
+        or not isinstance(sha, str)
+        or not re.fullmatch("[0-9a-f]{40}", sha)
+        or not re.fullmatch(r"[\w.-]+/[\w.-]+", repository)
+    ):
+        return {}
+    base = f"https://github.com/{repository}/actions/runs/{number}"
+    names = Counter(job["name"] for job in jobs)
+    examples = {}
+    for job in jobs:
+        name, identifier = job["name"], job.get("id")
+        if (
+            names[name] != 1
+            or job["conclusion"] not in _FAILED
+            or type(identifier) is not int
+            or identifier < 1
+            or job.get("run_id") != number
+            or job.get("head_sha", sha) != sha
+        ):
+            continue
+        step = next(
+            (
+                s.get("number")
+                for s in job.get("steps") or ()
+                if s.get("conclusion") in _FAILED
+            ),
+            None,
+        )
+        anchor = f"#step:{step}:1" if type(step) is int and step > 0 else ""
+        examples[name] = (
+            f"- [Example failure]({base}/job/{identifier}{anchor}) and "
+            f"[run artifacts]({base}#artifacts) for {text.code(sha)}."
+        )
+    return examples
+
+
+_EXAMPLE = re.compile(
+    r"(?<=### Where to look\n\n)^- \[Example failure\]\("
+    r"(?P<run>https://github\.com/(?P<repo>[\w.-]+/[\w.-]+)/actions/runs/[1-9][0-9]*)"
+    r"/job/[1-9][0-9]*(?:#step:[1-9][0-9]*:1)?\) and \[run artifacts\]\((?P=run)#artifacts\) for `[0-9a-f]{40}`\.\n",
+    re.MULTILINE,
+)
+
+
+def same_failure(existing: str, proposed: str) -> bool:
+    """Keep the example that led to the issue if only the run, job or commit changed."""
+    example = _EXAMPLE.search(existing)
+    if (
+        not example
+        or f"https://github.com/{example['repo']}/actions/workflows/" not in proposed
+    ):
+        return False
+    return _EXAMPLE.sub("", existing, count=1) == _EXAMPLE.sub("", proposed, count=1)
 
 
 def previous_steps(key: str, body: str) -> frozenset[str] | None:
@@ -158,6 +218,7 @@ def _finding(
     matrix: str = "",
     members: tuple[str, ...] = (),
     different_steps: tuple[str, ...] = (),
+    example: str = "",
     legacy: bool = False,
     previous: tuple[Finding, ...] = (),
 ) -> Finding:
@@ -206,6 +267,7 @@ def _finding(
                 [
                     "### Where to look",
                     "",
+                    *([example] if example else []),
                     f"- The [scheduled runs]({history}): open the newest and the job's log",
                     f"- The workflow: `.github/workflows/{path.name}`, whose first comment says what it checks",
                     "- `.github/TESTING.md` describes every workflow and how to run its checks locally",
@@ -259,6 +321,7 @@ def _repeated(
     failed: list[dict[str, str]],
     shards: _Shards,
     repository: str,
+    examples: dict[str, str],
 ) -> list[Finding]:
     findings = []
     groups = defaultdict(list)
@@ -269,7 +332,14 @@ def _repeated(
         if not shard:
             different = tuple(sorted(steps)) if not step and "" not in steps else ()
             findings.append(
-                _finding(path, name, step, repository, different_steps=different)
+                _finding(
+                    path,
+                    name,
+                    step,
+                    repository,
+                    different_steps=different,
+                    example=examples.get(name, ""),
+                )
             )
         elif step:
             matrix, family = shard
@@ -289,6 +359,9 @@ def _repeated(
                 repository,
                 matrix=matrix,
                 members=tuple(members),
+                example=next(
+                    (examples[name] for name in members if name in examples), ""
+                ),
                 previous=tuple(previous),
             )
         )
@@ -324,7 +397,13 @@ def scan(
                 failed = [failures(current)] + [
                     failures(jobs(run["id"])) for run in latest[1:]
                 ]
-                findings = _repeated(path, failed, shards, repository)
+                findings = _repeated(
+                    path,
+                    failed,
+                    shards,
+                    repository,
+                    _examples(latest[0], current, repository),
+                )
                 measured.update(finding.key for finding in findings)
         scans.append(
             Scan(

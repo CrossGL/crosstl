@@ -572,6 +572,68 @@ def test_a_job_that_failed_twice_in_a_row_is_an_issue(workflow):
     assert scan.owned == (found.key,)
 
 
+def failure_example(name, number, run_id, step="Prove native parity"):
+    result = job(name, step=step)
+    result.update(id=number, run_id=run_id, html_url="https://untrusted.invalid/job")
+    result["steps"][0]["number"] = 16
+    return result
+
+
+def test_scheduled_native_failure_links_the_right_job_without_daily_edits(workflow):
+    name = "MLX current-tree native parity (windows-latest, attention)"
+
+    def failed(n, step="Prove native parity"):
+        latest = failure_example(name, n * 10, n, step)
+        latest["steps"].append(
+            {"name": "Upload", "number": 17, "conclusion": "failure"}
+        )
+        history = [dict(run(n, "failure"), head_sha=f"{n:040x}"), run(n - 1, "failure")]
+        return scan_runs(
+            workflow, history, {n: [latest], n - 1: [job(name, step=step)]}
+        )
+
+    first = failed(3)
+    (create,), _ = engine.plan([first], [])
+    assert "https://github.com/o/r/actions/runs/3/job/30#step:16:1" in create.body
+    assert "https://github.com/o/r/actions/runs/3#artifacts" in create.body
+    assert f"{3:040x}" in create.body and "untrusted.invalid" not in create.body
+    issues = engine.applied([], [(create, 1, 1)])
+    assert engine.plan([failed(4)], issues) == ([], 0)
+    (update,), _ = engine.plan([failed(5, "Compile")], issues)
+    assert update.kind == "edit" and "/runs/5/job/50" in update.body
+    assert "/runs/3/job/30" not in update.body
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"id": False}, {"id": 0}, {"id": "1"}, {"run_id": 31}, {"head_sha": "0" * 40}],
+)
+def test_invalid_job_links_do_not_hide_a_failure(workflow, change):
+    failed = failure_example("Native", 97, 3) | change
+    history = [dict(run(3, "failure"), head_sha="f" * 40), run(2, "failure")]
+    (finding,) = scan_runs(
+        workflow, history, {3: [failed], 2: [job("Native", step="Prove native parity")]}
+    ).findings
+    assert "Prove native parity" in finding.body
+    assert "/actions/runs/" not in finding.body
+
+
+def test_ambiguous_job_names_do_not_point_to_an_arbitrary_failure(workflow):
+    jobs = [failure_example("Compile", n, 3) for n in (10, 11)]
+    history = [dict(run(3, "failure"), head_sha="a" * 40), run(2, "failure")]
+    (finding,) = scan_runs(workflow, history, {3: jobs, 2: jobs}).findings
+    assert "/actions/runs/" not in finding.body
+
+
+def test_missing_step_number_can_only_link_the_job(workflow):
+    row = failure_example("Build", 25, 3)
+    row["steps"][0]["number"] = "16:1) unexpected"
+    history = [dict(run(3, "failure"), head_sha="a" * 40), run(2, "failure")]
+    (finding,) = scan_runs(workflow, history, {3: [row], 2: [row]}).findings
+    assert "https://github.com/o/r/actions/runs/3/job/25)" in finding.body
+    assert "unexpected" not in finding.body and "#step:" not in finding.body
+
+
 @pytest.mark.parametrize(
     "conclusions",
     [["success", "failure"], ["failure", "success"], ["failure"], []],
@@ -1029,6 +1091,41 @@ def test_target_groups_recognize_old_and_step_marked_job_reports(target_groups):
     passed[1] = job(b, "success", step)
     complete = scan_runs(target_groups, [run(5, "success")], {5: passed})
     assert [a.number for a in engine.plan([complete], state)[0]] == [1]
+
+
+def test_one_trace_per_group_keeps_the_step_checks_and_migration_guards(target_groups):
+    names = ["Upstream (opengl, blas)", "Upstream (opengl, blas-wide)"]
+    failed = [failure_example(n, i, 4, "Translate") for i, n in enumerate(names, 10)]
+    history = [dict(run(4, "failure"), head_sha="a" * 40), run(3, "failure")]
+    scan = scan_runs(target_groups, history, {4: failed[::-1], 3: failed})
+    (finding,) = scan.findings
+    assert finding.body.count("[Example failure]") == 1
+    assert "/runs/4/job/10#step:16:1" in finding.body
+    assert items_of(finding.body) == {text.digest(n, "Translate") for n in names}
+
+    # Existing individual issues can predate the matrix grouping.
+    old = []
+    for n, row in enumerate(failed, 1):
+        example = runs._examples(history[0], [row], "o/r")[row["name"]]
+        report = runs._finding(
+            target_groups, row["name"], "Translate", "o/r", example=example
+        )
+        old.append(shard_report(n, report))
+    actions, waiting = engine.plan([scan], list(map(issue_from, old)), new=0)
+    assert not waiting
+    assert [(a.kind, a.number) for a in actions] == [("edit", 1), ("close", 2)]
+    second = old[1]
+    for changed in (
+        second["body"] + "\nReviewed.",
+        second["body"].replace("/o/r/actions/runs/", "/other/r/actions/runs/"),
+    ):
+        kept, _ = engine.plan(
+            [scan], [issue_from(old[0]), issue_from(second | {"body": changed})]
+        )
+        assert [(a.kind, a.number) for a in kept] == [("edit", 1)]
+    # Even a valid change of example between planning and writing blocks retirement.
+    altered = second | {"body": second["body"].replace("/job/11", "/job/12")}
+    assert not engine._untouched(issue_from(altered), issue_from(second))
 
 
 # --- Wording shared by every source
