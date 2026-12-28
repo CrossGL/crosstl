@@ -572,6 +572,12 @@ def build(
             "CrossGL has no spelling for this operation"
             + (f": {feature.note}" if feature.note else "")
         )
+    if feature.language == "rust" and feature.group == "byte_addressable_buffer":
+        from . import rust_byte_buffers
+
+        source = rust_byte_buffers.kernel(feature, dialect, baseline)
+        reads = ("uint[]", f"-> {Type('uint')!r}")
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     # A method is called on an object of its type, which the feature's group names.
     receiver = (
         Receiver(feature.group, dialect, feature.spelling)
