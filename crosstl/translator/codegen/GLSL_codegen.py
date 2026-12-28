@@ -3459,6 +3459,7 @@ class GLSLCodeGen(
             self.glsl_resource_binding_layouts_supported(version_line)
         )
         self.glsl_vulkan_resources.activate(self, version_line)
+        extra_lines = self.glsl_vulkan_resources.es_precisions(extra_lines)
         exact_subgroup_width = self.glsl_stage_exact_subgroup_width(ast, target_stage)
         self.current_glsl_exact_subgroup_width = exact_subgroup_width
         self.set_glsl_stage_group_vote_suffix(ast, target_stage)

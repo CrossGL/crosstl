@@ -378,8 +378,77 @@ pub fn probe(
     assert assembly.count("OpSampledImage") == 2
 
 
+def test_shared_glsl_es_sampler_has_separate_vulkan_descriptors(tmp_path):
+    glsl = translate(tmp_path, SHARED, "shared.cgl", backend="gles")
+    assert glsl.startswith("#version 310 es")
+    assert "layout(binding = 2) uniform sampler smp;" in glsl
+    plain = opengl_text(glsl)
+    for binding, texture in enumerate(("texa", "texb")):
+        assert f"layout(binding = {binding}) uniform sampler2D {texture};" in plain
+        assert f"layout(binding = {binding + 3}) uniform texture2D {texture};" in glsl
+        assert f"textureLod({texture}," in plain
+    assert "texture2D" not in plain and "highp sampler;" not in plain
+    assembly = compile_both(tmp_path, glsl)
+    assert assembly.count("OpTypeSampler") == 1
+    assert assembly.count("OpSampledImage") == 2
+
+
+def test_es_round_trip_keeps_explicit_precision_and_descriptor_placements(tmp_path):
+    source = """#version 320 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision mediump texture2D;
+precision highp sampler;
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 1, std430) buffer B { float outp[]; };
+layout(set = 0, binding = 3) uniform texture2D texa;
+layout(set = 0, binding = 4) uniform texture2D texb;
+layout(set = 1, binding = 5) uniform sampler smp;
+void main() {
+    outp[0] = textureLod(sampler2D(texa, smp), vec2(0.5), 0.0).x
+        + textureLod(sampler2D(texb, smp), vec2(0.5), 0.0).y;
+}
+"""
+    glsl = translate(tmp_path, source, "read.comp", backend="gles")
+    assert glsl.startswith("#version 320 es")
+    assert glsl.count("precision mediump texture2D;") == 1
+    assert "precision highp texture2D;" not in glsl
+    assert glsl.count("precision highp sampler;") == 1
+    assert "layout(set = 1, binding = 5) uniform sampler smp;" in glsl
+    plain = opengl_text(glsl)
+    assert "precision highp sampler2D;" in plain
+    assert "texture2D" not in plain and "highp sampler;" not in plain
+    assembly = compile_both(tmp_path, glsl)
+    assert assembly.count("OpSampledImage") == 2
+    assert "OpDecorate %smp DescriptorSet 1" in assembly
+    assert "OpDecorate %smp Binding 5" in assembly
+
+
+def test_es_texture_with_two_samplers_uses_one_image_for_vulkan(tmp_path):
+    glsl = translate(tmp_path, SPLIT, "split.cgl", backend="gles")
+    plain = opengl_text(glsl)
+    assert "layout(binding = 0) uniform sampler2D albedo;" in plain
+    assert "layout(binding = 1) uniform sampler2D albedo_linear;" in plain
+    assembly = compile_both(tmp_path, glsl)
+    assert assembly.count("OpTypeImage") == 1
+    assert assembly.count("OpSampledImage") == 2
+    assert "OpDecorate %point Binding 2" in assembly
+    assert "OpDecorate %linear Binding 3" in assembly
+
+
+@pytest.mark.parametrize("source", [SIZE_QUERY, HELPER])
+def test_es_unpaired_uses_keep_the_combined_uniform(tmp_path, source):
+    shader = translate(tmp_path, source, "unpaired.cgl", backend="gles")
+    assert "CROSSGL_SAMPLED" not in shader and "uniform sampler " not in shader
+    assert "OpTypeSampler" not in compile_both(tmp_path, shader)
+
+
 def test_webgl_and_versions_without_bindings_keep_one_form(tmp_path):
-    assert "VULKAN" not in translate(tmp_path, FRAGMENT, "web.cgl", backend="webgl")
+    web = translate(tmp_path, FRAGMENT, "web.cgl", backend="webgl")
+    assert web.startswith("#version 300 es")
+    assert "VULKAN" not in web
+    assert "uniform sampler2D texa;" in web
     # GLSL before 4.20 has no layout(binding), so a Vulkan compilation could not place the descriptors.
     glsl = translate(tmp_path, "#version 330 core\n" + FRAGMENT, "old.cgl")
     assert "layout(binding" not in glsl
