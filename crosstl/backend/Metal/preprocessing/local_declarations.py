@@ -104,7 +104,7 @@ class MetalLocalDeclarationMixin:
         static_member_constants: Optional[Callable[[str, Dict[str, str]], str]],
     ) -> Dict[str, List[_MetalIntegralConstantBinding]]:
         raw_declarations: List[Tuple[int, str, _MetalDataMember, bool]] = []
-        parameter_bindings: List[Tuple[int, str, int, int]] = []
+        parameter_bindings: List[Tuple[int, str, int]] = []
         seen_declarations: Set[Tuple[int, str]] = set()
         lexical_scopes = self._find_lexical_brace_scopes(code)
         selected_owner_spans = sorted(owner_spans)
@@ -142,6 +142,7 @@ class MetalLocalDeclarationMixin:
                     (declaration_position, name, member, file_scope_only)
                 )
 
+        parameter_names: Dict[str, List[str]] = {}
         template_spans = self._find_template_declaration_spans(code)
         for function in self._find_non_template_function_definitions(
             code,
@@ -160,35 +161,32 @@ class MetalLocalDeclarationMixin:
             if parameter_span is None:
                 continue
             parameter_start, parameter_end = parameter_span
-            for parameter in self._split_top_level_commas(
-                header[parameter_start + 1 : parameter_end]
-            ):
-                declaration = self._strip_metal_attributes(parameter)
-                name = self._declared_data_member_name(declaration)
-                if name and name != "void":
-                    parameter_bindings.append(
-                        (
-                            function.body_span[0],
-                            name,
-                            function.body_span[0],
-                            function.body_span[1],
-                        )
-                    )
+            parameters = header[parameter_start + 1 : parameter_end]
+            names = parameter_names.get(parameters)
+            if names is None:
+                names = parameter_names[parameters] = []
+                for parameter in self._split_top_level_commas(parameters):
+                    declaration = self._strip_metal_attributes(parameter)
+                    name = self._declared_data_member_name(declaration)
+                    if name and name != "void":
+                        names.append(name)
+            start, end = function.body_span
+            parameter_bindings.extend((start, name, end) for name in names)
 
         if not raw_declarations and not parameter_bindings:
             return {}
-        bindings = IntegralBindingTable()
+        bindings = IntegralBindingTable(collecting=True)
         ordered_parameters = iter(sorted(parameter_bindings))
         pending_parameter = next(ordered_parameters, None)
 
         def record_parameters_through(position: int) -> None:
             nonlocal pending_parameter
             while pending_parameter is not None and pending_parameter[0] <= position:
-                declaration_position, name, scope_start, scope_end = pending_parameter
+                scope_start, name, scope_end = pending_parameter
                 bindings.add(
                     name,
                     _MetalIntegralConstantBinding(
-                        declaration_position=declaration_position,
+                        declaration_position=scope_start,
                         scope_start=scope_start,
                         scope_end=scope_end,
                         value=None,
@@ -379,6 +377,7 @@ class MetalLocalDeclarationMixin:
                         ),
                     )
         record_pending_through(len(code))
+        bindings.finish()
         return bindings
 
     def _local_data_member_declarations(
