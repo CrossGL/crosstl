@@ -8915,12 +8915,25 @@ def test_translate_project_reports_excess_opengl_aggregate_elements(tmp_path):
     )
 
 
-def test_translate_project_reports_unsupported_opengl_scalar_conversion(tmp_path):
+@pytest.mark.parametrize(
+    "pragma,code,capability",
+    [
+        ("", "crossgl-invalid-conversion", "batch.translation"),
+        (
+            "#pragma cgl_rules(wrap)\n",
+            "opengl-scalar-conversion-unsupported",
+            "opengl.scalar-conversion-lowering",
+        ),
+    ],
+)
+def test_translate_project_reports_invalid_crossgl_conversion(
+    tmp_path, pragma, code, capability
+):
     repo = tmp_path / "repo"
     shader_dir = repo / "shaders"
     shader_dir.mkdir(parents=True)
     (shader_dir / "conversion.cgl").write_text(
-        textwrap.dedent("""
+        pragma + textwrap.dedent("""
             shader InvalidScalarConversion {
                 float invalid(vec2 value) {
                     return value;
@@ -8944,13 +8957,11 @@ def test_translate_project_reports_unsupported_opengl_scalar_conversion(tmp_path
 
     assert payload["summary"]["translatedCount"] == 0
     assert payload["summary"]["failedCount"] == 1
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.opengl-scalar-conversion-unsupported": 1
-    }
+    assert payload["summary"]["diagnosticsByCode"] == {f"project.translate.{code}": 1}
     diagnostic = payload["diagnostics"][0]
     assert diagnostic["target"] == "opengl"
     assert diagnostic["location"]["file"] == "shaders/conversion.cgl"
-    assert diagnostic["missingCapabilities"] == ["opengl.scalar-conversion-lowering"]
+    assert diagnostic["missingCapabilities"] == [capability]
     assert diagnostic["details"] == {
         "scalarConversion": {
             "reason": "vector-to-scalar",

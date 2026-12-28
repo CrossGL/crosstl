@@ -39,7 +39,7 @@ from .. import ast as A
 from ..host_workgroup_size import is_compute_function_entry
 from .hub_types import TypeScope, call_name, type_from_node
 from .rewrite import child_slots, clone, get_child, is_pure, set_child
-from .single_exit import single_exit_body
+from .single_exit import can_write_single_exit, single_exit_body
 
 __all__ = [
     "HelperInliner",
@@ -775,8 +775,7 @@ def _called_functions(program, helpers, warp):
 
 def _returns_early(function):
     """Whether ``function`` has a ``return`` that cannot be written as its last statement."""
-    body = _statements_of(function.body)
-    return single_exit_body(function, body, str) is None
+    return not can_write_single_exit(_statements_of(function.body))
 
 
 def _function_lists(program):

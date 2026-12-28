@@ -367,6 +367,7 @@ class RustCodeGen(
         self.sync_map = dict(RUST_SYNC_MAP)
         self.variable_types = {}
         self.local_variable_names = set()
+        self.acceleration_locals = None
         self.lazy_static_names = set()
         self.glsl_buffer_block_accesses = {}
         self.glsl_buffer_block_layouts = {}
@@ -487,6 +488,7 @@ class RustCodeGen(
         refuse_outside_rust_gpu_subset(self, ast)
         self.variable_types = {}
         self.local_variable_names = set()
+        self.acceleration_locals = None
         self.lazy_static_names = set()
         self.glsl_buffer_block_accesses = {}
         self.glsl_buffer_block_layouts = {}
@@ -802,9 +804,11 @@ class RustCodeGen(
         code += "  " * indent
         saved_variable_types = self.variable_types.copy()
         saved_local_variable_names = self.local_variable_names.copy()
+        saved_acceleration_locals = self.acceleration_locals
         saved_glsl_buffer_block_accesses = self.glsl_buffer_block_accesses.copy()
         saved_glsl_buffer_block_layouts = self.glsl_buffer_block_layouts.copy()
         self.local_variable_names = set()
+        self.acceleration_locals = None
         saved_return_type = self.current_return_type
         saved_shader_type = self.current_shader_type
         saved_generic_param_names = self.current_generic_param_names
@@ -1062,6 +1066,7 @@ class RustCodeGen(
         code += "  " * indent + "}\n\n"
         self.variable_types = saved_variable_types
         self.local_variable_names = saved_local_variable_names
+        self.acceleration_locals = saved_acceleration_locals
         self.glsl_buffer_block_accesses = saved_glsl_buffer_block_accesses
         self.glsl_buffer_block_layouts = saved_glsl_buffer_block_layouts
         self.current_return_type = saved_return_type

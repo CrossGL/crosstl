@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import constructs, execution, lanes, uniform_probes
+from . import constructs, execution, lanes, ray_addresses, uniform_probes
 from .dialect import Buffer, Dialect, NoSpelling, ProbeError
 from .languages import DIALECTS
 from .model import (
@@ -27,6 +27,8 @@ from .model import (
     tuple_element,
 )
 from .objects import Receiver, Uniforms, local_object
+from .rust_rotations import EXPRESSIONS as ROTATIONS
+from .rust_rotations import kernel as rotation_kernel
 
 __all__ = ["DIALECTS", "NoSpelling", "Probe", "ProbeError", "build", "spell"]
 _BUFFERS = {"float": "fin", "int": "iin", "uint": "uin"}
@@ -418,7 +420,12 @@ class _Builder:
                 self.lines.append(f"{item} = {self.value(element.element)};")
 
     def body(
-        self, name: str, signature: Signature, baseline: bool = False
+        self,
+        name: str,
+        signature: Signature,
+        baseline: bool = False,
+        *,
+        address_query: bool = False,
     ) -> tuple[list[str], Type]:
         """Statements that call ``name`` once, and the element type of the output buffer."""
         dialect = self.dialect
@@ -440,7 +447,11 @@ class _Builder:
         call = assigned[1] if assigned else dialect.call(name, arguments)
         reading = dialect.reading(result.opaque) if result.opaque else None
         held = dialect.holding(result.opaque) if result.opaque else ""
-        if output is None and reading:
+        if address_query:
+            setup, consume = ray_addresses.query(dialect.language, call)
+            output, stores = self._kept(Type("bool"), consume)
+            stores = setup + stores
+        elif output is None and reading:
             kind, read = reading
             output, stores = self._stored(kind, read.format(call))
         elif output is None and held:
@@ -449,7 +460,7 @@ class _Builder:
         elif output is None and result == VOID and self.mutated:
             # A method that changes its receiver in place returns nothing, so the probe stores the receiver.
             kind, local = self.mutated
-            output, kept = self._kept(kind, local)
+            output, kept = self._updated(kind, local)
             stores = [dialect.statement(call), *kept]
         elif (
             dimensions
@@ -480,6 +491,24 @@ class _Builder:
                     stores += dialect.retain(kind, local, keep)
                 stores.append(keep)
         return self.lines + stores, output
+
+    def _updated(self, kind: Type, local: str) -> tuple[Type, list[str]]:
+        """Observe every component of a changed receiver, including those the method should preserve."""
+        dialect = self.dialect
+        if kind.scalar == "bool" and len(kind.shape) == 1:
+            output = Type("int")
+            values = [
+                dialect.to_int(f"{local}.{axis}") for axis in "xyzw"[: kind.shape[0]]
+            ]
+        elif kind == Type("float", (4, 4)):
+            output = Type("float", (4,))
+            values = [dialect.part(local, i) for i in range(4)]
+        else:
+            return self._kept(kind, local)
+        return output, [
+            f"outp[i * {len(values)} + {i}] = {value};"
+            for i, value in enumerate(values)
+        ]
 
     def _kept(self, kind: Type, value: str) -> tuple[Type, list[str]]:
         """Statements that store ``value``, of type ``kind``, and the output buffer's element type: a boolean as an
@@ -570,6 +599,11 @@ def build(
     absent = dialect.absent(feature.stage)
     if absent:
         raise NoSpelling(absent)
+    if feature.language == "rust" and feature.name in ROTATIONS:
+        if crossgl and not feature.crossgl:
+            raise NoSpelling("no CrossGL rotation expression")
+        source, reads = rotation_kernel(feature, dialect, baseline)
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     # A probe variant can override the native spelling after feature discovery.
     # The execution-only counterpart is valid only for MAX's default call.
     if (
@@ -585,6 +619,12 @@ def build(
             "CrossGL has no spelling for this operation"
             + (f": {feature.note}" if feature.note else "")
         )
+    if feature.language == "rust" and feature.group == "byte_addressable_buffer":
+        from . import rust_byte_buffers
+
+        source = rust_byte_buffers.kernel(feature, dialect, baseline)
+        reads = ("uint[]", f"-> {Type('uint')!r}")
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     # A method is called on an object of its type, which the feature's group names.
     receiver = (
         Receiver(feature.group, dialect, feature.spelling)
@@ -605,7 +645,15 @@ def build(
     signature = feature.signature
     if crossgl and feature.counterpart:
         signature = feature.counterpart
-    body, output = builder.body(name, signature, baseline)
+    body, output = builder.body(
+        name,
+        signature,
+        baseline,
+        address_query=(
+            dialect.language in {"rust", "crossgl"}
+            and ray_addresses.synthetic_address(feature)
+        ),
+    )
     buffers = [
         (dialect.type(Type(scalar)), _BUFFERS[scalar])
         for scalar in ("float", "int", "uint")

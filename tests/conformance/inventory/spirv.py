@@ -30,7 +30,7 @@ import tempfile
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
-from . import DATA, InventoryError, download, dumps, validate
+from . import DATA, InventoryError, download_file, dumps, validate
 
 CORE = "spirv.core.grammar.json"
 GLSL450 = "extinst.glsl.std.450.grammar.json"
@@ -613,8 +613,7 @@ def read_inputs(directory):
 
 def fetch(directory):
     for name, (repository, commit, path, _) in INPUTS.items():
-        url = f"https://raw.githubusercontent.com/{repository}/{commit}/{path}"
-        (Path(directory) / name).write_bytes(download(url))
+        (Path(directory) / name).write_bytes(download_file(repository, commit, path))
 
 
 def main(argv=None):
