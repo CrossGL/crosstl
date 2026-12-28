@@ -1,6 +1,7 @@
 """What each measurement becomes: the findings of :mod:`tools.tracker.sources`."""
 
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -156,6 +157,7 @@ def test_the_matrix_files_only_what_no_row_has(matrix_report):
     wrong = next(f for f in causes_ if "member" in f.title)
     assert {"bug", "priority:medium", "backend:metal"} <= set(wrong.labels)
     assert "--source-backend cuda --backend metal" in wrong.body
+    assert all("--execute" not in f.body for f in causes_)
     tracking = by_key(scan)["matrix/metal"]
     # The index also lists the gaps still waiting behind the filing limit.
     assert "CUDA `g`: `alone`" in tracking.body
@@ -228,6 +230,42 @@ def test_output_the_reference_tool_accepts_but_that_computes_something_else_is_u
     )
     assert coverage._silent({"detail": detail})
     assert not coverage._silent({"detail": "probe.rs:3:4: error: no"})
+
+
+@pytest.mark.parametrize(
+    ("source", "name", "failure", "stand_in"),
+    [
+        ("glsl", "findLSB", execution.DIVERGED, False),
+        ("rust", "a feature's name", execution.REJECTED, False),
+        ("mojo", "signed-division", execution.DIVERGED, True),
+    ],
+)
+def test_matrix_runtime_issues_replay_the_device_check(
+    matrix_report, source, name, failure, stand_in
+):
+    detail = f"on vulkan-lavapipe, the translation {failure}"
+    if stand_in:
+        detail += (
+            f"\n{execution.STAND_IN}, because no {source} probe runs on this runtime."
+        )
+    matrix_report["pairs"] = [matrix_cell(source, "spirv", gap(name, detail, "wrong"))]
+    scan = coverage.matrix(matrix_report, "o/r")
+    [finding] = [f for f in scan.findings if not f.structural]
+    assert finding.key.startswith("construct/" if stand_in else "matrix/")
+    assert "python -m crosstl translate " in finding.body
+    [replay] = [
+        shlex.split(line)
+        for line in finding.body.splitlines()
+        if line.startswith("python -m tools.coverage run ") and "--execute" in line
+    ]
+    assert replay[replay.index("--backend") + 1] == "spirv"
+    assert replay[replay.index("--pairs") + 1] == "published/coverage.json"
+    assert replay[replay.index("--feature") + 1] == name
+    assert replay[replay.index("--output") + 1] == "replay.json"
+    # Strict mode could discard the report when a different source has an idle probe of the same name.
+    assert "--strict" not in replay and "--direction" not in replay
+    assert "`features/pairs/`" in finding.body
+    assert f"{source} to spirv {name}" in finding.body
 
 
 def test_a_construct_that_computes_something_else_is_one_issue_for_all_targets(
