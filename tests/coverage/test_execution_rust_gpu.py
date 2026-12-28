@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from tools.coverage import execution, probes
-from tools.coverage.model import Feature, Param, Signature, Type
+from tools.coverage.model import Feature, Param, Result, Signature, Type
 
 INT = Type("int")
 UINT = Type("uint")
@@ -152,6 +152,61 @@ def test_only_a_rust_probe_lowered_to_spirv_has_exact_saturations():
 def test_other_rust_methods_must_write_the_native_probe_s_words(feature):
     assert execution.saturations(feature) is None
     assert execution.exact_words(feature, "spirv", "") is None
+
+
+@pytest.mark.parametrize("name", ["cbrt", "powi"])
+def test_negative_bases_require_the_real_result_even_if_rust_gpu_agrees(name):
+    value = Type("float")
+    params = (value, INT) if name == "powi" else (value,)
+    feature = method(f"Float::{name}", value, *params)
+    result = Result(feature, "output", "supported")
+    expected = execution.exact_words(feature, "spirv", "")
+    negatives = np.flatnonzero(
+        execution.probe_inputs(feature, "fin")[: len(expected)] < 0
+    )
+    good = np.append(expected, np.uint32(0x12345678))
+    native = good.copy()
+    native.view(np.float32)[negatives] = np.nan
+    record = {"outcome": "preserved", "runtime": "vulkan-lavapipe"}
+
+    def judge(words):
+        outputs = {"00000-native": native, "00000-translated": words}
+        return execution._judge(
+            result,
+            record,
+            record,
+            outputs,
+            False,
+            "",
+            True,
+            expected,
+            None,
+            0,
+            floating=True,
+        )
+
+    assert judge(good).outcome == "supported"
+    for wrong in (np.nan, np.inf, 0.0):
+        index = negatives[-1]
+        native.view(np.float32)[index] = wrong
+        copied = good.copy()
+        copied[index] = native[index]
+        bad = judge(copied)
+        assert bad.outcome == "wrong"
+        assert execution.failure(bad.detail) == execution.DIVERGED
+        assert "GLSL.std.450 Pow" in bad.detail and f"word {index}" in bad.detail
+
+    guard = good.copy()
+    guard[-1] += np.uint32(1)
+    assert judge(guard).outcome == "wrong"
+
+
+def test_an_infinite_exact_value_does_not_give_a_finite_translation_infinite_tolerance():
+    native = np.array([np.nan], np.float32).view(np.uint32)
+    written = np.array([np.finfo(np.float32).max], np.float32).view(np.uint32)
+    exact = np.array([np.inf], np.float32).view(np.uint32)
+    assert execution.difference(native, written, exact, exact_within=1e-6)
+    assert not execution.difference(native, exact, exact, exact_within=1e-6)
 
 
 @pytest.mark.parametrize("name", ["cbrt", "exp_m1", "ln_1p", "powi"])

@@ -67,8 +67,8 @@ saturate where the sum is exact. Where a Rust native probe calls one of them, a 
 is the exact saturated sum or difference (:func:`saturations`), and one of a ``checked_add`` or ``checked_sub``, which
 the flag makes ``None``, when it is the exact one (:func:`checked_sums`). rust-gpu also lowers ``f32``'s ``cbrt``, ``exp_m1``,
 ``ln_1p`` and ``powi`` to less precise instructions that are undefined for a negative base, so a translated word matches
-there when it is the function's exact value within :data:`_FUNCTION_ERROR` (:func:`functions`). Any other word still
-differs.
+there when it is the function's exact value within :data:`_FUNCTION_ERROR` (:func:`functions`). For a negative
+base, ``cbrt`` and ``powi`` must meet this bound even when the native probe writes the same word.
 
 The two probes of a translation matrix cell come from different compilers, which may compute a function that need not
 round correctly, such as ``normalize``, in other steps, and may lose the sign of a zero. Vulkan allows both, so a cell's
@@ -662,14 +662,36 @@ def functions(feature: Feature):
         or signature.result != Type("float")
     ):
         return None
-    x = inputs("fin")[:THREADS].astype(np.float64)
+    x = probe_inputs(feature, "fin")[:THREADS].astype(np.float64)
     if name == "powi":
-        exact = x ** inputs("iin")[:THREADS]
+        exact = x ** probe_inputs(feature, "iin")[:THREADS]
     else:
         exact = {"cbrt": np.cbrt, "exp_m1": np.expm1, "ln_1p": np.log1p}[name](
             np.where((name == "ln_1p") & (x < -1.0), np.nan, x)
         )
     return exact.astype(np.float32).view(np.uint32)
+
+
+def _negative_power_error(feature: Feature, translated, exact) -> str:
+    """Require the mathematical result where rust-gpu's floating-point Pow has undefined behavior."""
+    if feature.language != "rust" or feature.name not in ("Float::cbrt", "Float::powi"):
+        return ""
+
+    import numpy as np
+
+    negative = probe_inputs(feature, "fin")[: len(exact)] < 0
+    actual = translated[: len(exact)].view(np.float32)
+    expected = exact.view(np.float32).astype(np.float64)
+    wrong = negative & ~np.isclose(actual, expected, rtol=_FUNCTION_ERROR, atol=0)
+    if not wrong.any():
+        return ""
+    word = int(np.argmax(wrong))
+    return (
+        f"{DIVERGED}'s mathematical definition\n"
+        f"rust-gpu lowers {feature.name} to GLSL.std.450 Pow, undefined for a negative base. "
+        f"At word {word} the translation writes {int(translated[word]):#010x}, "
+        f"expected {int(exact[word]):#010x}."
+    )
 
 
 def _elementwise_float(kind: Type) -> bool:
@@ -755,8 +777,9 @@ def difference(
             )
         if floating and exact_within:
             values = exact.view(np.float32).astype(np.float64)
-            error = np.abs(written.view(np.float32) - values)
-            differ[:count] &= ~(error <= exact_within * np.abs(values))
+            differ[:count] &= ~np.isclose(
+                written.view(np.float32), values, rtol=exact_within, atol=0
+            )
     if floating and within is not None:
         wide = [np.where(np.isfinite(f), f, np.nan).astype(np.float64) for f in floats]
         largest = np.fmax(np.fmax(np.abs(wide[0]), np.abs(wide[1])), _LARGEST_DOT)
@@ -1071,6 +1094,13 @@ def _judge(
         _FUNCTION_ERROR if functions(result.feature) is not None else 0.0,
         floating=floating,
     )
+    if exact is not None:
+        found = (
+            _negative_power_error(
+                result.feature, outputs[f"{index:05d}-translated"], exact
+            )
+            or found
+        )
     if found:
         first, _, rest = found.partition("\n")
         detail = f"{where}, the translation {first}\n{rest}{stand_in}"
