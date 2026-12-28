@@ -3,7 +3,7 @@
 import os
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Pattern, Set, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
 from crosstl.translator.diagnostics import SourceSpan
 from crosstl.translator.preprocessor.engine import (
@@ -99,7 +99,7 @@ class HLSLPreprocessor:
     """
 
     macro_dialect: MacroDialect = HLSL_MACROS
-    toolkit_headers: Pattern[str] = HLSL_HEADERS
+    toolkit_headers: FrozenSet[str] = HLSL_HEADERS
 
     def __init__(
         self,
@@ -563,7 +563,7 @@ class HLSLPreprocessor:
         included = self._handle_include(operand, file_path)
         if included is None and operand.startswith('"'):
             header = operand[1:].partition('"')[0]
-            if not self.toolkit_headers.fullmatch(header):
+            if header not in self.toolkit_headers:
                 raise self._include_error(f"'{header}' file not found", origin)
             included = self._handle_include(f"<{header}>", file_path)
         if included is None:

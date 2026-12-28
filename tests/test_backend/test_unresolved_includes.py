@@ -95,10 +95,22 @@ def test_directive_in_a_skipped_group_is_not_followed(tmp_path):
     [
         ("k.cu", "cuda_runtime.h"),
         ("k.cu", "math.h"),
+        ("k.cu", "complex.h"),
+        ("k.cu", "string_view"),
+        ("k.cu", "cooperative_groups.h"),
+        ("k.cu", "cuda_pipeline.h"),
+        ("k.cu", "cuda_fp4.h"),
+        ("k.cu", "cuda/atomic"),
+        ("k.cu", "cuda/std/type_traits"),
+        ("k.cu", "thrust/device_vector.h"),
+        ("k.cu", "cub/block/block_scan.cuh"),
         ("k.hip", "hip/hip_runtime.h"),
+        ("k.hip", "rocprim/rocprim.hpp"),
         ("k.metal", "metal_stdlib"),
         ("k.metal", "simd/simd.h"),
+        ("k.metal", "metal/metal_atomic"),
         ("k.cl", "opencl-c.h"),
+        ("k.cl", "CL/cl_half.h"),
         ("k.hlsl", "dx/linalg.h"),
     ],
 )
@@ -107,6 +119,46 @@ def test_quoted_toolkit_header_reads_like_a_system_one(tmp_path, name, header):
     assert quoted == translate(tmp_path, name, f"#include <{header}>")
 
 
-def test_own_header_with_a_toolkit_prefix_is_still_refused(tmp_path):
-    with pytest.raises(PreprocessorError, match="'cuda_helpers.h' file not found"):
-        translate(tmp_path, "k.cu", '#include "cuda_helpers.h"')
+@pytest.mark.parametrize(
+    "name, header",
+    [
+        ("k.cu", "cuda_helpers.h"),
+        ("k.cu", "cuda/helpers.h"),
+        ("k.cu", "cub/missing.cuh"),
+        ("k.cu", "crt/missing.h"),
+        ("k.cu", "nvtx3/missing.h"),
+        ("k.cu", "thrust/missing.h"),
+        ("k.hip", "hip/hip_helpers.h"),
+        ("k.hip", "hipcub/missing.hpp"),
+        ("k.hip", "rocprim/missing.hpp"),
+        ("k.hip", "thrust/missing.h"),
+        ("k.hlsl", "dx/shader_utils.hlsli"),
+        ("k.hlsl", "vk/missing.h"),
+        ("k.metal", "metal/missing.h"),
+        ("k.metal", "metal_helpers"),
+        ("k.metal", "simd/missing.h"),
+        ("k.cl", "CL/absent.h"),
+    ],
+)
+def test_unknown_header_under_a_toolkit_prefix_is_refused(tmp_path, name, header):
+    with pytest.raises(PreprocessorError, match=f"'{header}' file not found"):
+        translate(tmp_path, name, f'#include "{header}"')
+    translate(tmp_path, name, f"#include <{header}>")
+
+
+@pytest.mark.parametrize(
+    "name, header",
+    [
+        ("k.cu", "cuda_pipeline.h"),
+        ("k.cu", "complex.h"),
+        ("k.cu", "string_view"),
+        ("k.cu", "cuda/atomic"),
+        ("k.cl", "CL/cl.h"),
+    ],
+)
+def test_local_file_with_a_toolkit_name_is_read(tmp_path, name, header):
+    local = tmp_path / header
+    local.parent.mkdir(exist_ok=True)
+    local.write_text('#include "absent.h"\n')
+    with pytest.raises(PreprocessorError, match="'absent.h' file not found"):
+        translate(tmp_path, name, f'#include "{header}"')
