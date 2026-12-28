@@ -889,10 +889,9 @@ class MetalSourceOverloadMixin:
             return []
         prefix = f"{self.sanitize_identifier(resolved_type)}__operator_"
         candidates = []
-        for function_name, overloads in self.user_function_overloads_by_name.items():
-            if not str(function_name).startswith(prefix):
-                continue
-            for function in overloads:
+        overloads = self.user_function_overloads_by_name
+        for function_name in self.metal_free_operator_helper_names(overloads, prefix):
+            for function in overloads[function_name]:
                 parameters = list(getattr(function, "params", []) or [])
                 if len(parameters) != 1:
                     continue
@@ -1056,11 +1055,11 @@ class MetalSourceOverloadMixin:
     def metal_free_operator_helper_names(self, overloads_by_name, prefix):
         """Return the overload names that start with ``prefix``, in mapping order.
 
-        Every binary and unary operator asks for its helper candidates, and a
-        large translation unit has thousands of functions, so scanning every
-        name per operator dominated code generation. Names are only ever added
-        to the overload mapping (or the mapping is replaced), so the mapping's
-        identity and size identify its key set and key the cached lists.
+        Binary, unary and lowered conversion operators share this scan. Cache
+        only names because overloads can be appended to an existing list and
+        resolving a conversion can depend on the current scope. A mapping is
+        replaced or extended with new names, so its identity and size suffice
+        to detect a change in the keys.
         """
         cache = getattr(self, "_metal_free_operator_helper_name_cache", None)
         if (
@@ -1075,7 +1074,7 @@ class MetalSourceOverloadMixin:
                 [
                     name
                     for name in overloads_by_name
-                    if str(name).startswith(helper_prefix)
+                    if str(name).startswith(helper_prefix) or "__operator_" in str(name)
                 ],
                 {},
             )

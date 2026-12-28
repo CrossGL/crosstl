@@ -166,6 +166,7 @@ class MetalProgramRenderingMixin:
             if isinstance(function, FunctionNode) and function.name
         }
         self.user_function_overloads_by_name = {}
+        self._metal_free_operator_helper_name_cache = None
         self.unread_operators = getattr(ast, "unread_operators", frozenset())
         self.runtime_names_by_function = {}
         for function in effective_functions:
