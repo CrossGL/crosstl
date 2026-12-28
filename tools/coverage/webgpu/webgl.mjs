@@ -118,7 +118,7 @@ function draw({ requests, positions }) {
     return Array.from(data);
   }
 
-  function uniformRows(program, names, block, samples) {
+  function uniformRows(program, names, block, { samples, wordInputs, wordOutputs }) {
     // Native and direct shaders use loose arrays. The round trip groups them
     // into one std140 block in source order, with a 16-byte stride per element.
     const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
@@ -127,10 +127,11 @@ function draw({ requests, positions }) {
     if (count !== names.length || blocks !== Number(block)) return mismatch;
     const active = Array.from({ length: count }, (_, i) => gl.getActiveUniform(program, i));
     const indices = names.map(key => active.findIndex(item => item.name === key + '[0]'));
-    const arrays = names.map(key => key === 'iin' ? Int32Array : Float32Array);
+    const types = { fin: gl.FLOAT, iin: gl.INT, uin: gl.UNSIGNED_INT };
+    const arrays = names.map(key => ({ fin: Float32Array, iin: Int32Array, uin: Uint32Array })[key]);
     for (const [j, index] of indices.entries()) {
       const info = active[index];
-      if (!info || info.size !== 32 || info.type !== (names[j] === 'iin' ? gl.INT : gl.FLOAT)) {
+      if (!info || info.size !== 32 || info.type !== types[names[j]]) {
         return mismatch;
       }
     }
@@ -163,15 +164,18 @@ function draw({ requests, positions }) {
     for (let k = 0; k < 16; ++k) {
       for (const [i, ArrayType] of arrays.entries()) {
         const data = block ? new ArrayType(storage, 512 * i, 128) : new ArrayType(32);
+        // Keep the original bits of signed zeros, infinities and NaNs across JSON.
+        const elements = wordInputs ? new Uint32Array(data.buffer, data.byteOffset, data.length) : data;
         const row = samples && samples[names[i]][k];
         for (let j = 0; j < 32; ++j) {
           const sample = j === 0 ? k : (k + 1 + j % 15) % 16;
           const value = names[i] === 'iin' ? sample : (5 * sample % 16) * 0.5 - 3.75;
           // Keep sentinels beyond the arguments to detect an incorrect index.
-          data[j * (block ? 4 : 1)] = row ? (row[j] ?? 8 + sample) : value;
+          elements[j * (block ? 4 : 1)] = row ? (row[j] ?? 8 + sample) : value;
         }
         if (!block) {
           if (names[i] === 'iin') gl.uniform1iv(locations[i], data);
+          else if (names[i] === 'uin') gl.uniform1uiv(locations[i], data);
           else gl.uniform1fv(locations[i], data);
         }
       }
@@ -183,10 +187,11 @@ function draw({ requests, positions }) {
     if (block) gl.deleteBuffer(buffer);
     const values = new Float32Array(64);
     gl.readPixels(0, 0, 16, 1, gl.RGBA, gl.FLOAT, values);
-    return { values: Array.from(values) };
+    return { values: Array.from(wordOutputs ? new Uint32Array(values.buffer) : values) };
   }
 
-  function read({ name, vertex, inputs, samples, roundTrip }, source, index) {
+  function read(request, source, index) {
+    const { name, vertex, inputs, roundTrip } = request;
     if (!vertex && !renderable) return { unrun: 'no floating-point framebuffer' };
     const program = gl.createProgram();
     const size = name === 'point-size';
@@ -217,7 +222,7 @@ function draw({ requests, positions }) {
         return { rejected: gl.getProgramInfoLog(program) || 'link failed' };
       }
       gl.useProgram(program);
-      if (inputs.length) return uniformRows(program, inputs, roundTrip && index === 1, samples);
+      if (inputs.length) return uniformRows(program, inputs, roundTrip && index === 1, request);
       return { values: vertex ? feedback(size) : pixels(name) };
     } finally {
       gl.deleteProgram(program);

@@ -4,6 +4,7 @@ import math
 import operator
 from functools import lru_cache
 
+from . import webgl_encoding
 from .model import Param, Signature, Type
 
 _COMPARE = {
@@ -23,11 +24,21 @@ def _signature(result, *inputs):
 # A newly selected overload can read different offsets or write a different
 # number of components. Keep the unprojected probe until it has its own cases.
 _F = Type("float")
+_I3 = Type("int", (3,))
+_U = Type("uint")
+_U3 = Type("uint", (3,))
 _V2 = Type("float", (2,))
 _V3 = Type("float", (3,))
 _B3 = Type("bool", (3,))
 _M2 = Type("float", (2, 2))
 _OVERLOADS = {
+    _signature(_I3, _V3): {"floatBitsToInt"},
+    _signature(_U3, _V3): {"floatBitsToUint"},
+    _signature(_V3, _I3): {"intBitsToFloat"},
+    _signature(_V3, _U3): {"uintBitsToFloat"},
+    _signature(_B3, _V3): {"isinf", "isnan"},
+    _signature(_U, _V2): {"packHalf2x16", "packUnorm2x16", "packSnorm2x16"},
+    _signature(_V2, _U): {"unpackHalf2x16", "unpackUnorm2x16", "unpackSnorm2x16"},
     _signature(_V3, _V3): {
         "abs",
         "ceil",
@@ -61,6 +72,12 @@ def projection(feature):
     if feature.counterpart or feature.name not in _OVERLOADS.get(feature.signature, ()):
         return ""
     result = feature.signature.result
+    if result in {_I3, _U3}:
+        return webgl_encoding.integer_color()
+    if result == _U:
+        return "vec4(float(outp[0] & 65535u), float(outp[0] >> 16u), 2.0, 3.0)"
+    if result == _V2:
+        return "vec4(outp[0], 2.0, 3.0)"
     if result == _B3:
         # The standard function probe only stores the first boolean.
         return "vec4(float(outp[0]), r.y ? 1.0 : 0.0, r.z ? 1.0 : 0.0, 3.0)"
@@ -128,7 +145,7 @@ def _vectors(k):
         x if (k + j) % 4 == 0 else ((7 * k + 3 * j) % 16 - 8) * 0.5
         for j, x in enumerate(a)
     )
-    data = {**_matrices(k), **_geometry(k, a, b)}
+    data = {**webgl_encoding.values(k), **_matrices(k), **_geometry(k, a, b)}
     for name, compare in _COMPARE.items():
         data[name] = a + b, (*map(compare, a, b), 3)
     bits = tuple(x > 0 for x in a)

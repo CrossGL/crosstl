@@ -18,7 +18,7 @@ from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
-from . import webgl_control, webgl_operators, webgl_types, webgl_vectors
+from . import webgl_control, webgl_encoding, webgl_operators, webgl_types, webgl_vectors
 from .model import Result
 
 RUNTIME = "webgl2-swiftshader"
@@ -66,6 +66,8 @@ def scalar_results(category):
 
 def projection(feature):
     """The observable color for the exact row template, before translation."""
+    if feature.language != "webgl" or feature.target:
+        return ""
     if feature.stage == "fragment" and feature.category == "function":
         return webgl_vectors.projection(feature)
     if feature.stage != "compute" or feature.category not in _SCALARS:
@@ -80,14 +82,26 @@ def projection(feature):
 def _uniform_inputs(result):
     color = projection(result.feature)
     if color and f"color = {color};" in result.sources[0]:
-        return re.findall(r"uniform (?:float|int) (fin|iin)\[32\];", result.sources[0])
+        return re.findall(
+            r"uniform (?:float|int|uint) (fin|iin|uin)\[32\];", result.sources[0]
+        )
     return []
 
 
 def accepts(result: Result) -> bool:
     """The other WebGL templates lack observable results or need different draw state."""
     feature = result.feature
-    if _uniform_inputs(result) in (["iin"], ["fin"], ["fin", "iin"]):
+    if (
+        feature.language != "webgl"
+        or feature.target
+        or result.into
+        or result.direction not in ("input", "output")
+    ):
+        return False
+    names = _uniform_inputs(result)
+    if feature.category == "function":
+        return bool(names) and names == [_function_input(feature)]
+    if names in (["iin"], ["fin"], ["fin", "iin"]):
         return True
     return (feature.stage == "vertex" and feature.name in VERTEX) or (
         feature.stage == "fragment" and feature.name in FRAGMENT
@@ -130,10 +144,15 @@ def _pixels(name):
                     yield from (u, v, 0, 1)
 
 
+def _function_input(feature):
+    scalar = feature.signature.params[0].type.scalar
+    return {"int": "iin", "uint": "uin"}.get(scalar, "fin")
+
+
 def _samples(feature):
     name = feature.name
-    if feature.category == "function" and name in webgl_vectors.cases():
-        return {"fin": webgl_vectors.cases()[name][0]}
+    if feature.category == "function" and webgl_vectors.projection(feature):
+        return {_function_input(feature): webgl_vectors.cases()[name][0]}
     if name != "short-circuit-logic":
         return None
     from . import execution
@@ -156,6 +175,8 @@ def _readbacks(items):
         {
             "name": r.feature.name,
             "samples": _samples(r.feature),
+            "wordInputs": r.feature.name in webgl_encoding.WORD_INPUTS,
+            "wordOutputs": r.feature.name in webgl_encoding.WORD_OUTPUTS,
             "vertex": r.feature.stage == "vertex",
             "inputs": _uniform_inputs(r),
             "roundTrip": r.direction == "input",

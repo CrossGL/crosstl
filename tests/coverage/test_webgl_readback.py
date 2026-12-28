@@ -365,7 +365,7 @@ def test_webgl_functions_only_project_observable_rows():
 
     examples = webgl_vectors.cases()
     features = _vector_features()
-    assert len(features) == len(examples) == 38
+    assert len(features) == len(examples) == 50
     for feature in features:
         unknown = replace(feature, signature=None)
         assert not webgl.projection(unknown)
@@ -402,4 +402,50 @@ def test_webgl_vector_lanes_matrix_columns_and_out_arguments():
         ("modf", "1.0, 16.0, 256.0", "1.0, 16.0, 0.0", 3),
         ("mix", "fin[(i + 6u)]", "fin[(i + 5u)]", 4),
     ]
+    mutations.extend(
+        [
+            ("floatBitsToInt", "outp[i] = r;", "outp[i] = r ^ ivec3(0, 0, 1);", 2),
+            (
+                "floatBitsToUint",
+                "outp[i] = r;",
+                "outp[i] = r ^ uvec3(0u, 2147483648u, 0u);",
+                3,
+            ),
+            ("isinf", "isinf(a0)", "isnan(a0)", 1),
+            (
+                "uintBitsToFloat",
+                "uintBitsToFloat(a0)",
+                "uintBitsToFloat(a0 ^ uvec3(2147483648u, 0u, 0u))",
+                0,
+            ),
+            ("packHalf2x16", "outp[i] = r;", "outp[i] = r ^ 65536u;", 1),
+            ("unpackSnorm2x16", "uin[(i + 0u)]", "uin[(i + 31u)]", 0),
+        ]
+    )
     _check_uniform_mutations("function", mutations)
+
+
+def test_webgl_bits_require_the_exact_uniform_and_fragment_target():
+    from tools.coverage import webgl_vectors
+
+    feature = next(f for f in _vector_features() if f.name == "uintBitsToFloat")
+    native = runner._row_probe(feature, "webgl").source
+    row = Result(feature, "input", "supported", sources=(native, "target"))
+    assert execution.executable(row)
+    for changed in (
+        replace(feature, target="spirv"),
+        replace(feature, stage="vertex"),
+        replace(feature, language="gles"),
+    ):
+        assert not webgl.projection(changed)
+        assert not webgl.accepts(replace(row, feature=changed))
+    assert not webgl.accepts(replace(row, direction="pair"))
+    assert not execution.executable(
+        replace(row, sources=(native.replace("uin[", "iin["), "target"))
+    )
+    samples, pixels = webgl_vectors.cases()[feature.name]
+    assert pixels[:4] == [0, samples[0][1], samples[0][2], 0x40400000]
+    assert pixels[4] == 0x80000000
+    for name in ("isinf", "isnan"):
+        values = webgl_vectors.cases()[name][1]
+        assert all(set(values[lane::4]) == {0, 1} for lane in range(3))
