@@ -11,7 +11,7 @@ native probe and CrossTL's translation of every supported probe of :data:`CONTEX
   GLSL 4.60 shader to. Compute probes run in :mod:`.execution` instead, so only the graphics stages link here.
 - GLSL ES and WebGL in an OpenGL ES 3.2 context, every stage: a WebGL 2 shader is GLSL ES 3.00, which OpenGL ES 3.2
   compiles, and a WebGL probe is a vertex or fragment shader (:func:`.validators.suffix`). The compute pass calls
-  :func:`readbacks` for eligible GLSL ES compute and fragment probes before the remaining probes link.
+  :func:`readbacks` for eligible GLSL ES compute and graphics probes before the remaining probes link.
 
 Each probe holds one stage, and links on its own as a separable program (OpenGL 4.6 and OpenGL ES 3.2, section 7.4,
 "Program Pipeline Objects"), so no other stage has to be written for it. The ray tracing, mesh and task stages, and
@@ -211,7 +211,8 @@ def readbacks(items: list[tuple[int, Result]], root: Path, workers: int):
     for index, result in items:
         verdict = verdicts.get(index)
         linked = _judge(result, verdict, context)
-        if linked.linked and linked.outcome == "supported":
+        # Extension rows can already have a link verdict from driver validation.
+        if linked.linked and linked.outcome == "supported" and not linked.unrun:
             linked = gles_compute.judge(linked, verdict.get("readback", {}))
         yield index, linked
 
@@ -475,10 +476,11 @@ def _serve(request: Path, answers: Path) -> int:
                 and identity == gles_compute.RUNTIME
                 and native["status"] == translated["status"] == "linked"
             ):
-                if job["stage"] == "fragment":
-                    from . import gles_fragments
+                if job["stage"] in ("vertex", "fragment"):
+                    from . import gles_feedback, gles_fragments
 
-                    verdict["readback"] = gles_fragments.compare(
+                    draw = gles_feedback if job["stage"] == "vertex" else gles_fragments
+                    verdict["readback"] = draw.compare(
                         job["sources"], job["feature"], context
                     )
                 else:

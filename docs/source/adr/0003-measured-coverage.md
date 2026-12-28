@@ -403,6 +403,11 @@ For direct ES derivatives, three smooth input planes have distinct, nonzero slop
 axis. Per-pixel outputs expose every signed derivative or absolute width and an independent
 varying in alpha. Pair and IR checks keep the original buffer-based probes.
 
+The vertex checks use transform feedback before clipping. Three positions across two instances
+expose both indices, all four position components, point size and signed clip or cull distances.
+Four guard words catch extra writes. Each extension still requires its independent driver
+validation. Position values alone cannot verify an invariant declaration.
+
 The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a
 fused multiply-add gives the same value. Constants should sum exactly before an input joins the sum, because Mesa

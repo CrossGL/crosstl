@@ -74,6 +74,9 @@ def test_both_sources_must_link_with_the_extension_and_the_driver_is_reported(
     assert len(jobs) == 1 and jobs[0]["extension"] == extension
     native, translated = jobs[0]["sources"]
     assert native == probes.build(feature, "gles").source
+    if feature.stage == "vertex":
+        assert result.sources == (native, translated)
+        assert not result.runtime
     assert f"#extension {extension} : require" in translated
     data = report.build([result], ["gles"], [result.direction])
     (item,) = data["backends"][0]["features"]

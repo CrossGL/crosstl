@@ -4,24 +4,18 @@ import ctypes
 import re
 from contextlib import ExitStack
 
+from . import gles_draw
 from .model import Param, Signature, Type
 
 _U, _I, _F = ctypes.c_uint, ctypes.c_int, ctypes.c_float
 _PTR = ctypes.c_void_p
-_RENDER = 0x8D41
-_FRAMEBUFFER, _RGBA32F, _COMPLETE = 0x8D40, 0x8814, 0x8CD5
-_COLOR0, _COLOR = 0x8CE0, 0x1800
+_COLOR = 0x1800
 _RGBA, _FLOAT = 0x1908, 0x1406
-_SIDE = 6
+_SIDE = gles_draw.SIDE
 _CLEAR = (-8.0, -7.0, -6.0, -5.0)
 
 
-_VERTEX_SHADER, _FRAGMENT_SHADER = 0x8B31, 0x8B30
-_COMPILE_STATUS, _LINK_STATUS = 0x8B81, 0x8B82
 _TRIANGLES = 4
-# Blending, depth, scissor, culling, rasterizer discard, stencil,
-# sample coverage and alpha-to-coverage would invalidate the pixel oracle.
-_DISABLED = (0x0BE2, 0x0B71, 0x0C11, 0x0B44, 0x8C89, 0x0B90, 0x80A0, 0x809E)
 
 
 def _vertex(version, flat):
@@ -42,74 +36,9 @@ void main() {{
 """
 
 
-def _save(driver, stack):
-    """Require an idle link context and restore the viewport and program after the draw."""
-    gl = driver._gl
-    get = gl("glGetIntegerv", None, _U, _PTR)
-
-    def values(key, n=1):
-        results = (_I * n)()
-        get(key, results)
-        return results
-
-    # Every draw precedes the first compute dispatch on a new link worker.
-    # Keep inactive framebuffer, VAO and program bindings empty. In particular
-    # a program marked for deletion cannot be restored once it is unbound.
-    if any(
-        values(key)[0]
-        for key in (
-            0x8CA6,
-            0x8CAA,
-            0x8CA7,  # draw and read framebuffers, renderbuffer
-            0x85B5,
-            0x8B8D,  # vertex array and program
-            0x88ED,
-            0x0D02,
-            0x0D03,
-            0x0D04,  # pixel pack buffer, row length and skips
-        )
-    ):
-        raise RuntimeError(
-            "fragment readback requires idle draw and pixel pack bindings"
-        )
-    if (
-        any(gl("glIsEnabled", ctypes.c_ubyte, _U)(flag) for flag in _DISABLED)
-        or tuple(values(0x0C23, 4)) != (1, 1, 1, 1)
-        or values(0x0B46)[0] != 0x0901
-    ):
-        raise RuntimeError(
-            "fragment readback requires the link worker's default raster state"
-        )
-    stack.callback(gl("glUseProgram", None, _U), 0)
-    viewport = gl("glViewport", None, _I, _I, _I, _I)
-    stack.callback(viewport, *values(0x0BA2, 4))
-    viewport(1, 1, 4, 4)
-
-
 def _program(driver, stack, fragment, flat):
     vertex = _vertex(fragment.splitlines()[0], flat)
-    program = driver.glCreateProgram()
-    stack.callback(driver.glDeleteProgram, program)
-    for kind, text in ((_VERTEX_SHADER, vertex), (_FRAGMENT_SHADER, fragment)):
-        shader = driver.glCreateShader(kind)
-        stack.callback(driver.glDeleteShader, shader)
-        source = ctypes.c_char_p(text.encode())
-        driver.glShaderSource(shader, 1, ctypes.byref(source), None)
-        driver.glCompileShader(shader)
-        status = _I()
-        driver.glGetShaderiv(shader, _COMPILE_STATUS, ctypes.byref(status))
-        if not status.value:
-            log = ctypes.create_string_buffer(512)
-            driver.glGetShaderInfoLog(shader, 512, None, log)
-            raise RuntimeError(log.value.decode(errors="replace"))
-        driver.glAttachShader(program, shader)
-    driver.glLinkProgram(program)
-    driver.glGetProgramiv(program, _LINK_STATUS, ctypes.byref(status))
-    if not status.value:
-        log = ctypes.create_string_buffer(512)
-        driver.glGetProgramInfoLog(program, 512, None, log)
-        raise RuntimeError(log.value.decode(errors="replace"))
-    driver._gl("glUseProgram", None, _U)(program)
+    program = gles_draw.program(driver, stack, vertex, fragment)
     loc = driver._gl("glGetUniformLocation", _I, _U, ctypes.c_char_p)(
         program, b"reverse"
     )
@@ -122,34 +51,6 @@ def _program(driver, stack, fragment, flat):
     return loc
 
 
-def _targets(driver, stack, count):
-    gl = driver._gl
-
-    def new(kind):
-        value = _U()
-        gl("glGen" + kind, None, _I, _PTR)(1, ctypes.byref(value))
-        stack.callback(gl("glDelete" + kind, None, _I, _PTR), 1, ctypes.byref(value))
-        return value.value
-
-    # Deleting these objects releases the temporary bindings.
-    gl("glBindVertexArray", None, _U)(new("VertexArrays"))
-    gl("glBindFramebuffer", None, _U, _U)(_FRAMEBUFFER, new("Framebuffers"))
-    locations = (_U * count)(*range(_COLOR0, _COLOR0 + count))
-    for location in locations:
-        image = new("Renderbuffers")
-        gl("glBindRenderbuffer", None, _U, _U)(_RENDER, image)
-        gl("glRenderbufferStorage", None, _U, _U, _I, _I)(
-            _RENDER, _RGBA32F, _SIDE, _SIDE
-        )
-        gl("glFramebufferRenderbuffer", None, _U, _U, _U, _U)(
-            _FRAMEBUFFER, location, _RENDER, image
-        )
-    gl("glDrawBuffers", None, _I, _PTR)(count, locations)
-    if gl("glCheckFramebufferStatus", _U, _U)(_FRAMEBUFFER) != _COMPLETE:
-        raise RuntimeError("RGBA32F fragment framebuffer incomplete")
-    return locations
-
-
 def _read(driver, fragment, name):
     import numpy as np
 
@@ -157,9 +58,9 @@ def _read(driver, fragment, name):
     count = 2 if name == "multiple-render-targets" else 1
     result = np.full((2, count, _SIDE, _SIDE, 4), np.nan, dtype=np.float32)
     with ExitStack() as stack:
-        _save(driver, stack)
+        gles_draw.prepare(driver, stack)
         loc = _program(driver, stack, fragment, name == "flat-interpolation")
-        locations = _targets(driver, stack, count)
+        locations = gles_draw.targets(driver, stack, count)
         for reverse, frame in enumerate(result):
             for index in range(count):
                 gl("glClearBufferfv", None, _U, _I, _PTR)(
@@ -315,7 +216,11 @@ def compare(sources, name, driver):
         return {"unrun": str(error)}
     if driver is None:
         return {"unrun": "missing ES fragment context"}
-    if name not in PROBES or not all(_shape(t, name) for t in sources):
+    if (
+        len(sources) != 2
+        or name not in PROBES
+        or not all(_shape(t, name) for t in sources)
+    ):
         return {"unrun": "the translation needs a different fragment interface"}
     target = _expected(name)
     bits = target.view(np.uint32)

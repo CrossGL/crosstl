@@ -382,7 +382,7 @@ def _writes_floats(native: str, language: str = "spirv") -> bool:
 
 def executable(result: Result) -> bool:
     """Whether a native host can evaluate this row, or the compute harness can supply its input buffers.
-    WebGL 2 runs graphics probes on its browser host. GLES can draw selected fragment rows.
+    WebGL 2 runs graphics probes on its browser host. GLES draws selected vertex and fragment rows.
 
     A translation matrix cell runs both modules as SPIR-V (:func:`runs_pair`), so :func:`_execute` compares the
     inputs the two modules bind there (:func:`bound_inputs`) instead of the names in the sources. A translation need
@@ -394,10 +394,14 @@ def executable(result: Result) -> bool:
         return True
     if result.feature.language == "webgl":
         return not result.into and webgl.accepts(result)
-    if result.feature.language == "gles" and result.feature.stage == "fragment":
-        from . import gles_fragments
+    if result.feature.language == "gles" and result.feature.stage in (
+        "vertex",
+        "fragment",
+    ):
+        from . import gles_feedback, gles_fragments
 
-        return gles_fragments.accepts(result)
+        draw = gles_feedback if result.feature.stage == "vertex" else gles_fragments
+        return draw.accepts(result)
     if result.feature.stage != "compute" or ray_addresses.synthetic_address(
         result.feature
     ):
