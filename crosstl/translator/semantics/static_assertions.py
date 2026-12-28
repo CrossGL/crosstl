@@ -18,7 +18,8 @@ it computes, constants included, must lie in ``[0, 2**31 - 1]``: there a value m
 unsigned integer type of 32 bits or more, so the result does not depend on the usual arithmetic conversions
 (C++17 [expr]/11), on wrap-around or on the sign of a quotient. Anything else, a negative or larger value included,
 is unresolved. A block-scope condition may name the integer ``const`` locals declared before it in its block or an
-enclosing one. One that names another parameter or local of some function is unresolved, since that name may shadow
+enclosing one. A structure assertion can read earlier static integral constants of that structure.
+One that names another parameter or local of some function is unresolved, since that name may shadow
 the program's constant.
 """
 
@@ -28,6 +29,7 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .binding_constants import _AMBIGUOUS, INTEGER_TYPES, _ConstantTable, _type_name
 from .constant_calls import program_evaluators
+from .hub_types import iter_structs
 from .integral_types import convert_to_integer_type
 from .storage_blocks import _declared_names, _walk
 
@@ -105,8 +107,12 @@ class _Evaluator:
         self.calls = next(iter(program_evaluators(program)))[1]
         self.values = {}
         self.pending = set()
-        # The locals a block-scope condition may name: ``{name: (declaration, the locals its initializer may name)}``.
+        # Locals carry the declarations their initializer may name. For a
+        # structure, one ordered table and a cut-off give each member its
+        # earlier declarations without copying a growing dictionary per field.
         self.scope = {}
+        self.member_limit = None
+        self.member_values = {}
 
     def _local(self, name):
         declaration, scope = self.scope[name]
@@ -123,9 +129,39 @@ class _Evaluator:
         finally:
             self.scope = enclosing
 
+    def _member(self, declaration, index):
+        qualifiers = {attribute.name for attribute in declaration.attributes}
+        type_name = self.table.aliases.resolve(_type_name(declaration.member_type))
+        if (
+            "static" not in qualifiers
+            or not qualifiers & {"const", "constant", "constexpr"}
+            or qualifiers - {"static", "const", "constant", "constexpr"}
+            or declaration.resource_qualifiers
+            or type_name not in INTEGER_TYPES
+            or declaration.default_value is None
+        ):
+            raise _Unresolved(f"{declaration.name} is not a static integer constant")
+        enclosing, self.member_limit = self.member_limit, index
+        try:
+            value = self.evaluate(declaration.default_value)
+            return _checked(convert_to_integer_type(value, type_name))
+        finally:
+            self.member_limit = enclosing
+
     def lookup(self, name):
         if name in self.scope:
-            return self._local(name)
+            declaration, index = self.scope[name]
+            if not isinstance(declaration, A.StructMemberNode):
+                return self._local(name)
+            if self.member_limit is None or index < self.member_limit:
+                # Each initializer has its own fixed lexical scope. A chain
+                # like k1 = k0 + k0 would otherwise double the work at each step.
+                key = id(declaration)
+                if key not in self.member_values:
+                    self.member_values[key] = self._member(declaration, index)
+                return self.member_values[key]
+            if index == self.member_limit:
+                raise _Unresolved(f"{name} is defined in terms of itself")
         if name in self.values:
             return self.values[name]
         entry = self.table.entries.get(name)
@@ -138,6 +174,9 @@ class _Evaluator:
         if id(entry) in self.pending:
             raise _Unresolved(f"{name} is defined in terms of itself")
         self.pending.add(id(entry))
+        # A program constant's initializer cannot see the locals or members
+        # of the assertion which first asks for its value.
+        enclosing, self.scope = self.scope, {}
         try:
             if entry[0] == "const":
                 value = _checked(
@@ -146,6 +185,7 @@ class _Evaluator:
             else:
                 value = self._enumerator(entry)
         finally:
+            self.scope = enclosing
             self.pending.discard(id(entry))
         self.values[name] = value
         return value
@@ -326,6 +366,36 @@ def _visible_locals(program):
     return visible
 
 
+def _member_scope(program, assertion):
+    """Earlier members of this structure, each with its own initializer scope."""
+    context = assertion.get_annotation("member_scope")
+    if not context:
+        return {}
+    token, names = context
+    structures = [
+        node
+        for node in iter_structs(program)
+        if isinstance(node, A.StructNode)
+        and node.get_annotation("assertion_scope_token") == token
+    ]
+    if len(structures) != 1:
+        raise _Unresolved("cannot identify the declaring structure")
+    owner = structures[0]
+    members = {
+        member.name: member
+        for member in owner.members
+        if isinstance(member, A.StructMemberNode)
+    }
+    scope = {}
+    for index, name in enumerate(names):
+        if name in scope or name not in members:
+            raise _Unresolved(
+                f"cannot identify the declaration of {owner.name}::{name}"
+            )
+        scope[name] = (members[name], index)
+    return scope
+
+
 def resolve_static_assertions(program, target) -> int:
     """Check and remove every ``static_assert`` of ``program``; returns how many held.
 
@@ -351,8 +421,10 @@ def resolve_static_assertions(program, target) -> int:
     for assertion in [*declared, *in_blocks]:
         condition = assertion.condition
         text = _condition_text(condition)
-        evaluator.scope = visible.get(id(assertion), {})
         try:
+            evaluator.scope = visible.get(id(assertion)) or _member_scope(
+                program, assertion
+            )
             if id(assertion) in block_ids:
                 names = {
                     node.name
