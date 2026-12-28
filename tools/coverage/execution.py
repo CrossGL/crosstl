@@ -456,6 +456,15 @@ def runs(language: str) -> bool:
     return language in _DIRECT or language in SUFFIXES or language in VIA_SPIRV
 
 
+def reserves_input_slot(language: str) -> bool:
+    """Only fixed-slot hosts bind an unread input before the output.
+
+    OpenCL dispatches by positional kernel arguments. Adding a buffer to a
+    no-input probe would also change the signatures used by its device tests.
+    """
+    return language == "gles" or language in SUFFIXES or language in VIA_SPIRV
+
+
 def languages(result: Result) -> tuple[str, str]:
     """The languages of ``result``'s native probe and of its translation: the feature's own for a row's result, and
     the cell's source and target for a translation matrix result (:mod:`.pairs`), whose native probe is the target's

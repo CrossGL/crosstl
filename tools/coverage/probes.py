@@ -702,7 +702,11 @@ def build(
     ]
     # The conformance harness binds an input buffer at slot 0 and the output at slot 1, so a compute probe whose
     # call reads no argument still declares an input, unread, for :mod:`.execution` to run it.
-    if not buffers and feature.stage == "compute" and execution.runs(feature.language):
+    if (
+        not buffers
+        and feature.stage == "compute"
+        and execution.reserves_input_slot(feature.language)
+    ):
         buffers.append((dialect.type(Type("float")), _BUFFERS["float"]))
     atomic = signature.atomic
     buffers.append((dialect.buffer_element(output, atomic), "outp"))
