@@ -662,8 +662,8 @@ jobs:
           CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
         run: python -m tools.coverage run --strict --execute --jobs 3 --backend metal --output coverage-metal.json
 
-      # A spirv-to-metal probe is compiled from a GLSL probe and disassembled (tools/coverage/spirv_input.py). macOS has
-      # no DXC, so the few constructs only HLSL spells stay untested in that cell.
+      # Compile GLSL probes here. For constructs only HLSL or Slang can spell, revalidate the published
+      # Linux input with SPIRV-Tools before translating it and checking the result with the Metal compiler.
       - name: Install pinned glslang and SPIRV-Tools for the matrix
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         uses: ./.github/actions/install-shader-validators
