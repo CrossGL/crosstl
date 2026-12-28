@@ -13,8 +13,8 @@ A vector of 64-bit integers becomes a structure of pairs, and its operations cal
 functions (:mod:`.wide_integer_vectors`).
 
 What the pass cannot rewrite is refused with :class:`WideIntegerUnsupportedError`: atomics on 64-bit integers, vectors
-of them as members of a structure, whose alignment WGSL cannot give them, and a call or an operand whose type is not
-known.
+of them as members of a structure, whose alignment WGSL cannot give them, a buffer whose pairs would not keep the bytes
+that HLSL gives the integers (:mod:`.wide_integer_places`), and a call or an operand whose type is not known.
 """
 
 from __future__ import annotations
@@ -49,6 +49,7 @@ from .rewrite import (
     is_pure,
     set_child,
 )
+from .wide_integer_places import keep_places, placed_words
 from .wide_integer_vectors import LANES, STRUCTURE
 
 __all__ = ["WideIntegerUnsupportedError", "legalize_wide_integers"]
@@ -1120,7 +1121,15 @@ def legalize_wide_integers(program, target) -> bool:
         _renamed(program, hidden)
     found = _mentions(program)
     if found:
+        places = placed_words(program)
         WideLegalizer(program, target).run()
+        moved = keep_places(program, places)
+        if moved is not None:
+            raise WideIntegerUnsupportedError(
+                target,
+                f"'{moved.name}', whose 64-bit integers HLSL aligns to 8 bytes and the pairs of words to 4",
+                getattr(moved, "source_location", None),
+            )
     if hidden:
         _renamed(program, {new: old for old, new in hidden.items()})
     return found
