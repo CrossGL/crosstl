@@ -18,8 +18,15 @@ pre-commit install
 
 `pre-commit` runs black, isort, ruff and the repository checks on the files
 you commit. Run `pre-commit run --all-files` before your first push if you
-installed it late. The Lint check runs the same pinned hooks on every file a
-pull request changes, and the merge queue runs them again.
+installed it late. GitHub Actions runs the pinned formatting and lint hooks
+on changed files in pull requests and the merge queue. Lint checks the whole
+tree weekly, on manual runs and when the hook configuration changes. The test
+workflows cover the local test hooks.
+
+Lint shows the diff when a hook rewrites a file. Run the hooks locally, review
+the diff and commit the fixes on your branch. Leave the shared pre-commit.ci
+integration disabled. To refresh hook versions, run `pre-commit autoupdate`
+and review the full-tree check before merging the update.
 
 Native validators are optional. Tests that need glslang, DXC, SPIRV-Tools or
 the Metal toolchain are skipped when the tool is missing, and CI runs them on
