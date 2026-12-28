@@ -252,6 +252,7 @@ from .template_template_parameters import (
     flatten_template_template_parameters,
     template_argument_user_names,
 )
+from .trait_base_values import declare_inherited_values
 from .typedef_declarators import normalize_typedef_declarators
 from .unreachable_constrained_callers import unreachable_caller_scope
 from .unreferenced_constrained_templates import (
@@ -499,6 +500,7 @@ class MetalPreprocessor(
         code = normalize_typedef_declarators(code)
         code = flatten_template_template_parameters(self, code)
         code = lift_member_types(distinct_struct_homonyms(code))
+        code = declare_inherited_values(code)
         return unqualified_enumerations(code)
 
     def name_function_specializations(self, code: str) -> str:

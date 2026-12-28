@@ -2,6 +2,7 @@
 
 from itertools import count
 
+from ..base_structures import refuse_inherited_members
 from ..bit_field_members import has_dependent_bit_fields, with_bit_fields
 from ..color_attachments import (
     enumerator_index_values,
@@ -254,6 +255,7 @@ class MetalProgramRenderingMixin:
             if isinstance(struct_node, StructNode)
             and getattr(struct_node, "name", None)
         }
+        refuse_inherited_members(self, ast)
         lower_struct_packing(self, ast, structs)
         self.anonymous_member_paths = {
             name: paths
