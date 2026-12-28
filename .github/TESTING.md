@@ -244,6 +244,16 @@ resolve it. The tracker groups findings by input language under
 Add `--timings measured/conformance/translation-times.json` to the command
 above and use `--show fixture-latency/` to preview these issues.
 
+The corpus tracker groups slow translations and timeouts by source language
+under `latency/`. It also checks whether the same typed refusal for one
+pinned input consumes more than ten CPU seconds across at least three
+feasible targets. The fastest CPU sample times the number of affected
+targets must exceed the limit. A single slow run cannot trigger this check.
+Reports link to the existing refusal when available. The comparison uses
+the translator's `cpuSeconds` in `results.jsonl` and excludes checker time.
+An incomplete rerun or a missing clock reading cannot clear an earlier
+finding. No additional corpus run is needed.
+
 ### Previously supported fixture routes
 
 `tests/conformance/fixture-support.jsonl` records the source SHA-256 and

@@ -251,6 +251,13 @@ def plan(
     ]
     created = waiting = 0
     for finding in sorted(wanted.values(), key=_rank):
+        for key in finding.references:
+            linked = managed.get(key)
+            if linked is not None and linked.state == "open":
+                finding = replace(
+                    finding,
+                    body=finding.body.replace(text.code(key), f"#{linked.number}"),
+                )
         issue = managed.get(finding.key)
         previous = _previous(finding, managed)
         if issue is None and previous:
