@@ -17,6 +17,14 @@ APPROXIMATE_MATH = {
     )
     for op in operations.split()
 }
+# The portable spelling used by both direct imports and the second half
+# of a translation through a saved CrossGL file. Division is an operator.
+PORTABLE_MATH = {
+    name: {"rsqrt": "inversesqrt", "recip": "rcp"}.get(op, op)
+    for name in APPROXIMATE_MATH
+    for op in (name.split("_", 1)[1],)
+    if op != "divide"
+}
 OPENCL_MATH = {
     **APPROXIMATE_MATH,
     "fract": 2,

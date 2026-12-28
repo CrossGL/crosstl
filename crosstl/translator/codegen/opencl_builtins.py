@@ -101,7 +101,7 @@ _FLOAT_NARY = {
     "step": ("step", 2),
     "smoothstep": ("smoothstep", 3),
     "fma": ("fma", 3),
-    "mad": ("fma", 3),
+    "mad": ("mad", 3),
     "fmin": ("fmin", 2),
     "fmax": ("fmax", 2),
     "fdim": ("fdim", 2),
