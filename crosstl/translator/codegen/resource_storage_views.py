@@ -1,4 +1,4 @@
-"""Narrowing integer views of storage buffers inside resource handles.
+"""Storage buffer and workgroup views inside resource handles.
 
 C++-style sources reinterpret a word buffer as bytes (``(const device
 uint8_t*)words``) and keep the byte pointer in an aggregate. Resource-aggregate
@@ -20,7 +20,12 @@ not divide is misaligned for its type, and using it is undefined. Its handles
 keep naming the word buffer, so loads through them read words directly. A byte
 handle may also name a byte binding; a word handle widened from it then names
 that binding too, and a load combines the four adjacent bytes of the word,
-lowest first. Widening views are read-only, so no store splits a word.
+lowest first. These integer views are read-only.
+
+Workgroup float words backed by pairs of 16-bit elements also divide a
+properly aligned offset by two. An aligned word covers exactly two lanes,
+so a write replaces both in place without racing adjacent word writers.
+The original allocation stays visible through every narrow alias.
 """
 
 from copy import deepcopy
@@ -28,6 +33,7 @@ from dataclasses import dataclass
 
 from ..ast import (
     ArrayAccessNode,
+    AssignmentNode,
     BinaryOpNode,
     FunctionCallNode,
     IdentifierNode,
@@ -137,3 +143,44 @@ def combined_load(view, storage, index):
             element = BinaryOpNode(element, "<<", shift)
         value = element if value is None else BinaryOpNode(value, "|", element)
     return value
+
+
+def workgroup_word_view(storage, element, space):
+    """A float32 view of two adjacent 16-bit workgroup elements."""
+    if (
+        space == "threadgroup"
+        and storage in {"float16", "bfloat16"}
+        and element == "float"
+    ):
+        return StorageView(element, storage, 2, 16)
+    return None
+
+
+def _word_lanes(storage, index):
+    # Both index and value are helper arguments, already evaluated once. The
+    # view offset is measured in words, including after pointer arithmetic.
+    low = BinaryOpNode(index, "*", _position(2))
+    high = BinaryOpNode(deepcopy(low), "+", _position(1))
+    return ArrayAccessNode(storage, low), ArrayAccessNode(deepcopy(storage), high)
+
+
+def workgroup_word_load(storage, index):
+    """Join the exact little-endian payloads, including binary16 NaN bits."""
+    low, high = (
+        _call("uint", [_call("as_type<uint16>", [lane])])
+        for lane in _word_lanes(storage, index)
+    )
+    upper = BinaryOpNode(high, "<<", _call("uint", [_integer(16)]))
+    return _call("as_type<float>", [BinaryOpNode(low, "|", upper)])
+
+
+def workgroup_word_store(element, storage, index, value):
+    """Store both lanes of an aligned word without touching neighboring words."""
+    low, high = _word_lanes(storage, index)
+    bits = _call("as_type<uint>", [value])
+    upper = BinaryOpNode(deepcopy(bits), ">>", _call("uint", [_integer(16)]))
+
+    def lane(word):
+        return _call(f"as_type<{element}>", [_call("uint16", [word])])
+
+    return [AssignmentNode(low, lane(bits)), AssignmentNode(high, lane(upper))]

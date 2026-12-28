@@ -1065,11 +1065,10 @@ class HLSLCodeGen(
             **HLSL_GLSL_SYSTEM_VALUES,
         }
 
-    def _generate_program_attempt(self, ast, target_stage, early_exits, owned=False):
-        self.hlsl_function_body_scans = HlslFunctionBodyScans(self)
-        self.hlsl_program_functions = None
+    def _lower_shared_views(self, ast, owned):
         ast = lower_resource_aggregates(
             ast,
+            workgroup_float_views=True,
             workgroup_access_assertions=getattr(
                 self, "workgroup_access_assertions", ()
             ),
@@ -1081,6 +1080,12 @@ class HLSLCodeGen(
         # Metal helpers whose pointer parameters merely carry [[buffer(n)]]
         # attributes take the storage-pointer offset ABI instead.
         ast = lower_helper_buffer_parameters(ast, self.stage_entry_types())
+        return ast
+
+    def _generate_program_attempt(self, ast, target_stage, early_exits, owned=False):
+        self.hlsl_function_body_scans = HlslFunctionBodyScans(self)
+        self.hlsl_program_functions = None
+        ast = self._lower_shared_views(ast, owned)
         self.hlsl_type_aliases = {
             node.name: getattr(node, "var_type", None)
             for node in getattr(ast, "global_variables", []) or []

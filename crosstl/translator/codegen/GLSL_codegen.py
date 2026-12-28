@@ -2835,9 +2835,10 @@ class GLSLCodeGen(
             name = name[len("hlsl_") :]
         return name == "wavesize"
 
-    def _generate_program_attempt(self, ast, target_stage, early_exits):
+    def _lower_shared_views(self, ast):
         ast = lower_resource_aggregates(
             ast,
+            workgroup_float_views=True,
             storage_pointer_parameters=True,
             workgroup_access_assertions=self.workgroup_access_assertions,
         )
@@ -2846,6 +2847,10 @@ class GLSLCodeGen(
         # Shared arrays cannot alias another element type, so views of
         # another width share one array of 32-bit words.
         ast = lower_glsl_groupshared_word_views(ast)
+        return ast
+
+    def _generate_program_attempt(self, ast, target_stage, early_exits):
+        ast = self._lower_shared_views(ast)
         separate_ast = ast
         ast, self.combined_sampler_records = lower_combined_sampler_pairs(
             ast, self.LOWERING_REFUSAL_TYPE.label
