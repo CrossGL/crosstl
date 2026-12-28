@@ -1,11 +1,14 @@
 """Metal renderings of the CrossGL expression forms that ``MetalCodeGen.generate_expression`` dispatches on: source strings, identifiers, variables, operators, array literals, subscripts, constructors, member accesses, conditional expressions and literal nodes."""
 
+from copy import copy
+
 from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
     AssignmentNode,
     BinaryOpNode,
     CastNode,
+    NamedType,
     PointerReinterpretNode,
     TernaryOpNode,
     UnaryOpNode,
@@ -13,6 +16,7 @@ from ..ast import (
 from ..refusals import (
     MetalRefusal,
 )
+from ..semantics.rewrite import is_pure
 from .array_utils import (
     split_array_type_suffix,
 )
@@ -25,6 +29,8 @@ from .enum_utils import (
 )
 from .generic_struct_utils import (
     generate_struct_constructor_expression,
+    named_struct_constructor_arguments,
+    struct_constructor_fields,
 )
 from .hlsl_buffer_block_increments import metal_buffer_block_increment
 from .metal_comparison_signs import (
@@ -344,6 +350,36 @@ class MetalExpressionFormMixin:
         index = self.generate_expression(expr.index)
         return f"{array}[{index}]"
 
+    def metal_struct_constructor(self, expr):
+        """Look up fields through a struct alias without rewriting the source AST."""
+        declared = expr.constructor_type
+        if not self.metal_type_aliases or getattr(declared, "generic_args", None):
+            return expr
+        name = getattr(declared, "name", declared)
+        if not isinstance(name, str) or name not in self.metal_type_aliases:
+            return expr
+        target = self.resolve_metal_type_alias(name)
+        if target not in self.structs_by_name:
+            return expr
+        canonical = copy(expr)
+        canonical.constructor_type = canonical.expression_type = canonical.vtype = (
+            NamedType(target)
+        )
+        if expr.named_arguments:
+            fields = struct_constructor_fields(self, target)
+            args = named_struct_constructor_arguments(target, expr, fields)
+            source = [*expr.arguments, *expr.named_arguments.values()]
+            ordered = [value for value, _ in args]
+            if any(a is not b for a, b in zip(ordered, source)) and not all(
+                map(is_pure, ordered)
+            ):
+                raise MetalRefusal(
+                    f"Metal cannot reorder effectful fields of {name} to initialize {target}"
+                )
+            canonical.arguments = ordered
+            canonical.named_arguments = {}
+        return canonical
+
     def generate_metal_constructor_expression(
         self,
         expr,
@@ -359,7 +395,9 @@ class MetalExpressionFormMixin:
         enum_constructor = generate_enum_constructor_expression(self, expr)
         if enum_constructor is not None:
             return enum_constructor
-        constructor = generate_struct_constructor_expression(self, expr)
+        constructor = generate_struct_constructor_expression(
+            self, self.metal_struct_constructor(expr)
+        )
         if constructor is not None:
             return constructor
         constructor_type = getattr(expr, "constructor_type", None)

@@ -2787,7 +2787,9 @@ class MetalCodeGen(
         if isinstance(expr, ConstructorNode):
             aggregate_type = infer_enum_constructor_type(
                 self, expr
-            ) or infer_struct_constructor_type(self, expr)
+            ) or infer_struct_constructor_type(
+                self, self.metal_struct_constructor(expr)
+            )
             if aggregate_type is not None:
                 return aggregate_type
             constructor_type = getattr(expr, "constructor_type", None)
