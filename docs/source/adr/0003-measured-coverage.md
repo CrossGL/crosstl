@@ -51,8 +51,8 @@ sources at their pinned commits, checks their digests and caches them. No featur
 ### 3. Each feature is checked by the target's reference validator
 
 For every feature the engine generates a minimal probe, in CrossGL for output and in the source language for input.
-SPIR-V is compiler output rather than a language people write, so its input probe is the module glslang compiles the
-feature's GLSL probe to.
+The SPIR-V input probe is the module glslang compiles from GLSL. Where GLSL cannot express a construct,
+DXC compiles the HLSL probe or slangc compiles its Slang equivalent.
 It translates the probe and validates the result with `glslangValidator` (GLSL), DXC (HLSL), `spirv-val`
 (SPIR-V), naga or Tint (WGSL), `xcrun metal` on a macOS runner (Metal), nvcc (CUDA), hipcc (HIP), slangc
 compiling to SPIR-V, or to HLSL that DXC checks for a function SPIR-V lacks or slangc cannot write as valid SPIR-V,
@@ -61,6 +61,13 @@ rustc with the rust-gpu backend (Rust) or clang for its SPIR target (OpenCL C); 
 Input probes are validated by emitting the imported CrossGL back to the source language. Clang 18 checks OpenCL C 3.0 for SPIR
 on both the native round trip and the separate CrossGL output probes. Older reports checked OpenCL C input by
 translating to HLSL. The OpenCL C to HLSL cell now measures that translation separately with DXC.
+
+The SPIR-V to Metal cell builds the GLSL inputs locally. When DXC or slangc is absent on macOS,
+it can reuse the original assembly from a supported Linux compute input. The published input row
+keeps at most 16 modules of up to 16 KiB each. A digest binds each module to the current probe source,
+entry point, compiler version and lowering recipe. The worker checks the compute entry point and runs
+`spirv-as` and `spirv-val` again. Missing or mismatched inputs stay untested. The worker translates the
+module afresh and checks the result with `xcrun metal`. This cell measures compilation only.
 Slang's eight OptiX traversal queries need the SDK headers in addition to slangc and nvcc. To check them,
 set `CROSSTL_COVERAGE_OPTIX_INCLUDE` to the SDK's `include` directory containing `optix.h` and `optix_device.h`.
 For example, with the [OptiX 9.1.0 headers](https://github.com/NVIDIA/optix-dev/tree/v9.1.0/include) installed

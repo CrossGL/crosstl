@@ -255,7 +255,12 @@ def _run_pairs(args: argparse.Namespace) -> int:
         lambda language: features.load(language, offline=args.offline)
     )
     measured = pairs.plan(
-        rows["backends"], targets, catalog, args.feature or (), hosts=hosts
+        rows["backends"],
+        targets,
+        catalog,
+        args.feature or (),
+        hosts=hosts,
+        versions=rows.get("validators"),
     )
     results = runner.run(measured.jobs, args.jobs or None, keep=args.keep)
     results += measured.results

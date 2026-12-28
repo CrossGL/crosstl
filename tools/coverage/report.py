@@ -27,7 +27,7 @@ from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
-from . import execution, ir, linking, lowering, upstream, validators
+from . import execution, ir, linking, lowering, spirv_fallback, upstream, validators
 from .features import metal
 from .model import DIRECTIONS, OUTCOMES, PAIR, Result, Score
 
@@ -220,6 +220,11 @@ def build(
             )
             if not group:
                 continue
+            retained = (
+                spirv_fallback.retain(group)
+                if (language, direction) == ("spirv", "input") and not execution_only
+                else {}
+            )
             backends.append(
                 {
                     "language": language,
@@ -237,6 +242,11 @@ def build(
                         {
                             **_verdict(r),
                             "group": r.feature.group,
+                            **(
+                                {"native_spirv": retained[r.feature.key]}
+                                if r.feature.key in retained
+                                else {}
+                            ),
                             **({"semantic": r.semantic} if r.semantic else {}),
                             **({"expressed": r.expressed} if r.expressed else {}),
                             **(
@@ -263,9 +273,9 @@ def build(
         # HLSL features that need shader model 6.10 are checked by DXC's Shader Model 6.10 preview.
         | ({"dxc-preview"} if "hlsl" in languages else set())
         | ({"spirv-dis"} if set(languages) & set(lowering.SPIRV_COMPILERS) else set())
-        # SPIR-V input probes are glslang's output, and DXC's for the constructs GLSL cannot spell.
+        # GLSL constructs use glslang. The rest use DXC or slangc.
         | (
-            {"glslangValidator", "dxc", "spirv-dis"}
+            {"glslangValidator", "dxc", "slangc", "spirv-dis"}
             if "spirv" in languages and "input" in directions
             else set()
         )
