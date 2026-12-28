@@ -1,0 +1,1 @@
+CUDA and HIP `atan2f` now preserves signed-zero quadrants, infinities and tiny angles on GLSL and SPIR-V. The shared binary32 approximation also improves DirectX accuracy near the former range-reduction boundary.
