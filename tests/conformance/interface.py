@@ -67,6 +67,38 @@ def _strip_comments(text):
     return re.sub(r"//[^\n]*|/\*.*?\*/", " ", text, flags=re.S)
 
 
+def _native_push_constants(text, target):
+    """Read the native arm of the generator's dual push-constant declaration.
+
+    GLSL here is compiled for OpenGL and HLSL for DXIL. The Vulkan paths
+    discover bindings from SPIR-V instead. Match only plain generated guards
+    with the push declaration in the first arm. Leave other conditionals and
+    potentially redefined macros to the normal, conservative interface checks.
+    The compiler still receives the original, complete artifact.
+    """
+    if "push_constant" not in text:
+        return text
+    if target == "glsl":
+        guard = "VULKAN"
+        declaration = r"\blayout\s*\([^)]*\bpush_constant\b[^)]*\)\s*uniform\b"
+    elif target == "hlsl":
+        guard = "__spirv__"
+        declaration = r"\[\[vk::push_constant\]\]\s*ConstantBuffer\s*<"
+    else:
+        return text
+    if "\\\n" in text or re.search(
+        rf"^[ \t]*#[ \t]*(?:include\b|(?:define|undef)\s+{guard}\b)", text, re.M
+    ):
+        return text
+    pattern = rf"^#ifdef {guard}[ \t]*\n([^#]*)" r"^#else[ \t]*\n([^#]*)^#endif[ \t]*$"
+    return re.sub(
+        pattern,
+        lambda m: m[2] if re.search(declaration, m[1]) else m[0],
+        text,
+        flags=re.M,
+    )
+
+
 def _parameter_list(text, start):
     depth, index = 1, start
     while depth and index < len(text):
@@ -499,7 +531,7 @@ def interface(
     """
     slots = _ordered_slots(input_count, slots)
     source = Path(path).read_text()
-    text = _strip_comments(source)
+    text = _native_push_constants(_strip_comments(source), target)
     options = {}
     if target == "metal":
         # Imported here, because a worker process imports this module for every job it runs and never reads Metal text.
