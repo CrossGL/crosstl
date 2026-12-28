@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from tests.coverage.issue_cases import backend_row, coverage_report, feature_entry
-from tools.coverage import execution
+from tools.coverage import execution, linking
 from tools.tracker import engine
 from tools.tracker.model import items_marker, items_of
 from tools.tracker.sources import coverage
@@ -296,3 +296,41 @@ def test_malformed_device_identifier_does_not_produce_a_replay_command():
         detail=f"on unknown runtime, the translation {execution.DIVERGED}",
     )
     assert coverage._device_replay("hlsl", "wgsl", malformed) == []
+
+
+def test_matrix_driver_rejection_requires_the_same_feature_to_link_on_the_same_driver():
+    device = "opengles-llvmpipe"
+    name = "clip-distance"
+
+    def es(feature, **counts):
+        return scan("glsl", feature, target="gles", **counts)
+
+    error = f"on {device}, the translation {linking.DRIVER}\ninvalid expression"
+    failed = es(feature_entry(name, "wrong", detail=error))
+    parent, defect = issues(failed)
+    assert (
+        items_of(parent.body)
+        == items_of(defect.body)
+        == {f"linked/{device}/glsl/gles/{name}"}
+    )
+    assert (
+        "--backend gles --pairs published/coverage.json --feature clip-distance"
+        in defect.body
+    )
+    assert "linked" in defect.body and "--execute" not in defect.body
+    compiled = feature_entry(name, "supported")
+    verified = compiled | {"linked": device}
+    for partial in (
+        es(compiled),
+        es(compiled, linked=1, linker=device),
+        es(verified),
+        es(verified, linked=True, linker=device),
+        es(verified, linked=2, linker=device),
+        es(verified, linked=1, linker="another-driver"),
+        es(compiled | {"linked": "another-driver"}, linked=1, linker="another-driver"),
+        es(verified | {"name": "cull-distance"}, linked=1, linker=device),
+    ):
+        assert engine.plan([partial], [parent, defect]) == ([], 0)
+    restored = es(verified, linked=1, linker=device)
+    actions, _ = engine.plan([restored], [parent, defect])
+    assert [action.kind for action in actions] == ["close", "close"]

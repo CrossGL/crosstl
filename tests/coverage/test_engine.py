@@ -309,6 +309,45 @@ def test_kept_verdicts_carry_over_for_the_same_tool(monkeypatch, tmp_path):
     assert calls[4:] == ["good"]
 
 
+@pytest.mark.parametrize("operation", ["read", "touch", "publish"])
+def test_competing_verdict_workers_still_report_the_compiler_result(
+    monkeypatch, tmp_path, operation
+):
+    calls = []
+    _counting_validator(monkeypatch, calls, {"dxc": "dxcompiler.dll: 1.8"})
+    monkeypatch.setenv(runner.VERDICTS, str(tmp_path))
+    expected = validators.Verdict(False, "error: bad probe")
+    if operation == "publish":
+        # Windows refuses to rename over a verdict a second worker just published.
+        def competing_rename(partial, destination):
+            destination.write_bytes(partial.read_bytes())
+            raise FileExistsError(destination)
+
+        monkeypatch.setattr(runner.Path, "rename", competing_rename)
+        monkeypatch.setattr(runner.Path, "replace", competing_rename)
+    else:
+        assert runner.run(["bad"], workers=1) == [expected]
+        (path,) = tmp_path.iterdir()
+        owner, method = (
+            (runner.Path, "read_text") if operation == "read" else (os, "utime")
+        )
+        original = getattr(owner, method)
+
+        def denied(file, *args, **kwargs):
+            if file == path:
+                raise PermissionError(path)
+            return original(file, *args, **kwargs)
+
+        monkeypatch.setattr(owner, method, denied)
+    assert runner.run(["bad"], workers=1) == [expected]
+    assert calls == ["bad"] * (2 if operation == "read" else 1)
+    (path,) = tmp_path.iterdir()
+    assert len(path.name) == 64 and path.read_bytes().splitlines() == [
+        b"0",
+        b"error: bad probe",
+    ]
+
+
 def test_kept_verdicts_are_only_those_the_last_run_used(monkeypatch, tmp_path):
     calls = []
     _counting_validator(monkeypatch, calls, {"dxc": "dxcompiler.dll: 1.8"})

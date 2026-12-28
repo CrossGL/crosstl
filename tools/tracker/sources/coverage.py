@@ -30,6 +30,7 @@ from tools.coverage import (
     pairs,
     placeholders,
     publish,
+    report,
     runner,
 )
 from tools.coverage.report import execution_verdicts
@@ -216,11 +217,18 @@ def _refusal(
 
 def _observed(entries: list[dict], left: str, right: str) -> frozenset[str]:
     """A shorter feature inventory cannot establish that a missing operation now works."""
-    return frozenset(
+    observed = frozenset(
         f"{row[left]}/{row[right]}/{feature['name']}"
         for row in entries
         for feature in row["features"]
         if feature["outcome"] in ("supported", "refused", "wrong")
+    )
+    if right != "target":
+        return observed
+    return observed | frozenset(
+        f"linked/{device}/{cell['source']}/{cell['target']}/{feature['name']}"
+        for cell in entries
+        for feature, device in report.successful_links(cell)
     )
 
 
@@ -333,9 +341,17 @@ def _silent(feature: dict) -> bool:
 
 def _device_replay(source: str, target: str, feature: dict) -> list[str]:
     """Replay the matrix comparison when translation alone cannot reproduce the diagnostic."""
-    runtime = _failure_runtime(feature.get("detail") or "")
-    if not runtime:
+    detail = feature.get("detail") or ""
+    check = issues.device_check(detail)
+    if not check:
         return []
+    runtime = check[1] if check[0] == "runtime" else ""
+    options = f" --runtimes {runtime} --execute" if runtime else ""
+    proof = (
+        "A compile-only result leaves the device failure unverified."
+        if runtime
+        else f"Confirm the feature's `linked` field names {text.code(check[1])} after the fix."
+    )
     return [
         "",
         "Copy `coverage.json` and the full `features/` directory, including `features/pairs/`, from this"
@@ -344,11 +360,10 @@ def _device_replay(source: str, target: str, feature: dict) -> list[str]:
         "",
         "```bash",
         f"python -m tools.coverage run --backend {target} --pairs published/coverage.json"
-        f" --feature {shlex.quote(feature['name'])} --runtimes {runtime} --execute --keep probes --output replay.json",
+        f" --feature {shlex.quote(feature['name'])}{options} --keep probes --output replay.json",
         "```",
         "",
-        f"Check the {text.code(source + ' to ' + target + ' ' + feature['name'])} line for the runtime diagnostic."
-        " A compile-only result leaves the device failure unverified.",
+        f"Check the {text.code(source + ' to ' + target + ' ' + feature['name'])} line for the runtime diagnostic. {proof}",
     ]
 
 
@@ -366,8 +381,8 @@ def _failure_runtime(detail: str) -> str:
 
 def _matrix_item(cell: dict, feature: dict) -> str:
     item = f"{cell['source']}/{cell['target']}/{feature['name']}"
-    device = _failure_runtime(feature.get("detail") or "")
-    return f"runtime/{device}/{item}" if device else item
+    check = issues.device_check(feature.get("detail") or "")
+    return f"{check[0]}/{check[1]}/{item}" if check else item
 
 
 def legacy_summary_measured(issue: Issue, scan: Scan) -> bool:

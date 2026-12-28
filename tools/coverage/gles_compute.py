@@ -87,7 +87,7 @@ def _dispatch(context, source, inputs, initial):
         shader.release()
 
 
-def compare(sources: list[str], names: list[str]) -> dict:
+def compare(sources: list[str], names: list[str], feature: str) -> dict:
     """Compare the linked sources. A missing or invalid reference never establishes a wrong translation."""
     from . import execution
 
@@ -104,28 +104,37 @@ def compare(sources: list[str], names: list[str]) -> dict:
     role = "its native probe"
     try:
         context = moderngl.get_context()
-        inputs = [execution.inputs(name).tobytes() for name in names]
+        inputs = [execution.direct_inputs(feature, name).tobytes() for name in names]
         kind = _OUTPUT.search(native)[1]
         stride = _STRIDE.get(kind)
         count = execution.THREADS * (stride or execution.WORDS)
-        initial = np.full(count + execution.WORDS, 0xA5A5A5A5, dtype=np.uint32)
+        initial = np.full(
+            count + execution.WORDS, execution._UNWRITTEN, dtype=np.uint32
+        )
         data = initial.tobytes()
         end = count * 4
         reference, touched = _dispatch(context, native, inputs, data)
-        written = (
-            np.frombuffer(reference, dtype=np.uint32, count=count) != initial[:count]
-        )
-        # A struct can have padding at arbitrary offsets. Require at least one word per invocation
-        # in total for these probes, and a written word at every known scalar or vector stride.
-        complete = (
-            written.reshape(execution.THREADS, stride).any(axis=1).all()
-            if stride
-            else written.sum() >= execution.THREADS
-        )
         if touched or reference[end:] != data[end:]:
             return {"unrun": "its native probe did not produce a valid readback"}
-        if not complete:
-            return {"unrun": "its native probe leaves output lanes unwritten"}
+        words = np.frombuffer(reference, dtype=np.uint32, count=count)
+        if feature == "short-circuit-logic":
+            if not execution.short_circuit_writes(kind, words):
+                return {
+                    "unrun": (
+                        "native conditional writes differ from the expected pattern"
+                    )
+                }
+        else:
+            # A struct can have padding at arbitrary offsets. Require at least one word per invocation
+            # in total for these probes, and a written word at every known scalar or vector stride.
+            written = words != initial[:count]
+            complete = (
+                written.reshape(execution.THREADS, stride).any(axis=1).all()
+                if stride
+                else written.sum() >= execution.THREADS
+            )
+            if not complete:
+                return {"unrun": "its native probe leaves output lanes unwritten"}
         role = "the translation"
         actual, touched = _dispatch(context, translated, inputs, data)
     except (RuntimeError, ValueError, moderngl.Error) as error:

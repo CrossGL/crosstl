@@ -59,6 +59,7 @@ from .array_extents import (
     integral_constant_declaration_value,
 )
 from .deduced_types import DeducedTypes, names_deduced_types
+from .function_constants import member_scope, resolve_function_constants
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
 from .member_templates import MemberTemplates, member_templates
@@ -234,6 +235,9 @@ class _Instances:
             if isinstance(item, FunctionNode) and isinstance(item.name, str)
         ]
         self.aliases = type_aliases(program)
+        self.function_pointers = {
+            name for name, text in self.aliases.items() if text.endswith("(*)")
+        }
         self.constants = IntegerConstants(getattr(program, "functions", None))
         self.templates, self.special = {}, {}
         self.requested = list(getattr(program, "explicit_instantiations", None) or [])
@@ -509,6 +513,9 @@ class _Instances:
             if self.parsed is not None:
                 DeducedTypes(self.types, self.parsed).rewrite(function)
             self.records.rewrite(function)
+            resolve_function_constants(
+                function, self.function_pointers, self.records.instances, self.callback
+            )
             if self.records.active or self.members.records:
                 for node in _operands_first(function.body):
                     self.deduce_auto(node, function)
@@ -537,6 +544,28 @@ class _Instances:
             self.constants.declare(node.name, value)
         for name in values:
             self.constants.declare(name, values[name])
+
+    def callback(self, target, calls, owner):
+        """The function named by taking its address, independent of the types at later calls."""
+        match = _TEMPLATED.fullmatch(target)
+        if not match or len(self.templates.get(match["base"], ())) != 1:
+            return None
+        template = self.templates[match["base"]][0]
+        given = self.explicit(match)
+        if (
+            _has_pack(template)
+            or _is_kernel(template)
+            or len(given) != len(template_parameters(template))
+            or any(len(call.args or []) != len(template.params or []) for call in calls)
+        ):
+            return None
+        previous = self.constants
+        try:
+            if owner is not None:
+                self.constants = member_scope(previous, owner)
+            return self.instance(match["base"], given, [], None)
+        finally:
+            self.constants = previous
 
     def rewrite_call(self, node, function):
         name = _callee(node)

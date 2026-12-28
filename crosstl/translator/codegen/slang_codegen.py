@@ -130,6 +130,7 @@ from .slang_declaration_modifiers import (
 )
 from .slang_declarations import SlangDeclarationsMixin
 from .slang_device_memory import slang_device_memory_type
+from .slang_dynamic_objects import SlangDynamicObjects
 from .slang_entry_bindings import SlangEntryBindings
 from .slang_expression_nodes import (
     HIT_TRIANGLE_VERTEX_POSITIONS,
@@ -342,6 +343,7 @@ class SlangCodeGen(
         self.workgroup_atomics = SlangWorkgroupAtomics(self, ())
         self.indent_str = "    "
         self.variable_types = {}
+        self.slang_constant_references = {}
         self.local_variable_types = self.variable_types
         self.image_resource_types = {}
         self.image_resource_accesses = {}
@@ -357,6 +359,7 @@ class SlangCodeGen(
         self.current_shader_type = None
         self.current_expression_expected_type = None
         self.slang_expected_value_node = None
+        self.slang_dynamic_objects = SlangDynamicObjects()
         self.user_function_names = set()
         self.user_functions_by_name = {}
         self.user_function_return_types = {}
@@ -554,6 +557,7 @@ class SlangCodeGen(
         self.slang_foreign_type_names = set()
         try:
             code = self.generate_program(ast)
+            code = "".join(self.slang_dynamic_objects.interfaces.values()) + code
             refuse_written_slang_foreign_types(self, code)
         finally:
             self.slang_foreign_type_names = None
@@ -626,6 +630,7 @@ class SlangCodeGen(
             self.current_expression_expected_type = None
             self.slang_expected_value_node = None
             self.collect_function_tables(ast)
+            self.slang_dynamic_objects = SlangDynamicObjects(ast)
             user_structs = self.collect_user_structs(ast)
             self.user_struct_names = {
                 struct.name for struct in user_structs if getattr(struct, "name", None)
@@ -1201,7 +1206,9 @@ class SlangCodeGen(
             return ""
         if getattr(node, "name", None) in self.glsl_buffer_block_struct_names:
             return ""
-        result = f"struct {node.name}\n{{\n"
+        result = (
+            f"struct {node.name}{self.slang_dynamic_objects.bases(node.name)}\n{{\n"
+        )
         self.indent_level += 1
 
         members = getattr(node, "members", [])
@@ -1255,6 +1262,7 @@ class SlangCodeGen(
             declaration = prefix + self.format_declaration(member_type, member.name)
             result += f"{self.indent()}{declaration}{semantic_str};\n"
 
+        result += self.slang_dynamic_objects.members(node.name, self.indent())
         self.indent_level -= 1
         result += "};"
         return result

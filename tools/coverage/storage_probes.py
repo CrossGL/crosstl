@@ -25,19 +25,29 @@ _BYTE_SLOTS = {"ByteAddressBuffer": 4, "RWByteAddressBuffer": 8}
 _LOAD_WIDTHS = {"Load": 1, "Load2": 2, "Load3": 3, "Load4": 4}
 # Keep even a mistaken Load4 at word index four in bounds.
 _BYTE_WORDS = (43, 0x11223344, 0x81FF0001, 0x3F800001, 0x01234567, 47, 91, 121, 151)
-# DXC, WGSL and direct SPIR-V use the first free binding. Slang and GLSL
+# DXC, Rust, WGSL and direct SPIR-V use the first free binding. Slang and GLSL
 # put the counter immediately after the queue.
-_COUNTER = {"glsl": 9, "slang": 9, "spirv": 2, "wgsl": 2}
+_COUNTER = {"glsl": 9, "rust": 2, "slang": 9, "spirv": 2, "wgsl": 2}
+
+
+class _BufferLayout:
+    """By default the two shaders use the same buffers and return the same words."""
+
+    def translated(self, data):
+        return self, data
+
+    def comparable_words(self, native):
+        return native
 
 
 @dataclass(frozen=True)
-class CounterProbe:
+class CounterProbe(_BufferLayout):
     operation: str
     queue: int
     counter: int
 
     threads = out_count = 1
-    writable_inputs = (1, 2)
+    writable_inputs: tuple[int, ...] = (1, 2)
     description = "the result, three queue elements, the counter and its guard"
 
     def slots(self, translated: bool) -> tuple[int, ...]:
@@ -74,8 +84,28 @@ class CounterProbe:
         return True, {}
 
 
+class IsolatedCounterProbe(CounterProbe):
+    """IncrementCounter in Rust binds only the counter and result.
+
+    The queue and the placeholder input have no reads or writes. DXC keeps both
+    bindings, so check the native queue even though Rust cannot access it.
+    """
+
+    description = "the result, the counter and its guard"
+
+    def slots(self, translated: bool) -> tuple[int, ...]:
+        return (self.counter, 1) if translated else super().slots(False)
+
+    def translated(self, data):
+        return replace(self, writable_inputs=(0,)), (data[2],)
+
+    def comparable_words(self, native):
+        # The reference checked all three queue words before this comparison.
+        return native[[0, 4, 5]]
+
+
 @dataclass(frozen=True)
-class ByteWriteProbe:
+class ByteWriteProbe(_BufferLayout):
     """Input operands and the expected old and new words of a raw buffer write."""
 
     arguments: tuple[int, ...]
@@ -155,7 +185,7 @@ _WRITES = {
 
 
 @dataclass(frozen=True)
-class ReadProbe:
+class ReadProbe(_BufferLayout):
     receiver: int
     translated_receiver: int
     expected: tuple[int, ...] = (7, 4)
@@ -233,6 +263,8 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
         and result.into in _COUNTER
         and name in (_APPEND, _INCREMENT)
     ):
+        if name == _INCREMENT and result.into == "rust":
+            return IsolatedCounterProbe(name, 8, _COUNTER[result.into])
         return CounterProbe(name, 8, _COUNTER[result.into])
     if result.direction in DIRECTIONS and not result.into:
         # A round trip preserves u8. The CrossGL output declares its receiver

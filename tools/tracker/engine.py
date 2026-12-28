@@ -66,6 +66,20 @@ def _maintained(label: str) -> bool:
     return not label.startswith(TRIAGE) and label not in INVITATIONS
 
 
+def _matches_report(issue: Issue, expected: Finding | Issue) -> bool:
+    if issue.title != expected.title:
+        return False
+    existing, desired = issue.body.strip(), expected.body.strip()
+    if existing == desired:
+        return True
+    # Rechecking an issue before retiring a duplicate still requires its exact body.
+    if isinstance(expected, Finding) and issue.key.startswith("run/"):
+        from .sources.runs import same_failure
+
+        return same_failure(existing, desired)
+    return False
+
+
 def _ensure(finding: Finding, issue: Issue) -> Action | None:
     """The action that brings ``issue`` in line with ``finding``, or None when it already is."""
     if settled(issue):
@@ -87,11 +101,7 @@ def _ensure(finding: Finding, issue: Issue) -> Action | None:
             milestone,
             "This was measured again, so the issue is reopened.",
         )
-    if (
-        (issue.title, issue.body.strip()) == (finding.title, finding.body.strip())
-        and not missing
-        and not milestone
-    ):
+    if _matches_report(issue, finding) and not missing and not milestone:
         return None
     return Action(
         "edit",
@@ -201,8 +211,7 @@ def _untouched(issue: Issue, old: Finding | Issue) -> bool:
         and LABEL in issue.labels
         and LIMITATION not in issue.labels
         and issue.key == old.key
-        and issue.title == old.title
-        and issue.body.strip() == old.body.strip()
+        and _matches_report(issue, old)
     )
 
 
@@ -251,6 +260,13 @@ def plan(
     ]
     created = waiting = 0
     for finding in sorted(wanted.values(), key=_rank):
+        for key in finding.references:
+            linked = managed.get(key)
+            if linked is not None and linked.state == "open":
+                finding = replace(
+                    finding,
+                    body=finding.body.replace(text.code(key), f"#{linked.number}"),
+                )
         issue = managed.get(finding.key)
         previous = _previous(finding, managed)
         if issue is None and previous:

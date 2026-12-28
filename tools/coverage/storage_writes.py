@@ -1,0 +1,36 @@
+"""Host expectations for the write-only storage resource templates."""
+
+from __future__ import annotations
+
+import struct
+
+from .model import Feature
+
+# Each template writes texel zero. An array writes layer one. Distinct
+# inputs avoid both the initial value and an out-of-range uint conversion.
+_FORMATS = {
+    "storage-image": ("2D", "rgba32f"),
+    "storage-image-1d": ("1D", "rgba32f"),
+    "storage-image-3d": ("3D", "rgba32f"),
+    "storage-image-array": ("2DArray", "rgba32f"),
+    "storage-texel-buffer": ("Buffer", "rgba32f"),
+    "unorm-storage-image": ("2D", "rgba8"),
+    "integer-storage-image": ("2D", "r32ui"),
+}
+
+
+def expected(feature: Feature) -> tuple[float, tuple[str, str, int, bytes]] | None:
+    """Select a representable input and the exact bytes it must write."""
+    if feature.category != "resource" or feature.name not in _FORMATS:
+        return None
+    dimension, image_format = _FORMATS[feature.name]
+    if image_format == "rgba8":
+        value = 83 / 255
+        texel = bytes([83]) * 4
+    elif image_format == "r32ui":
+        value = 137.75
+        texel = struct.pack("<I", 137)
+    else:
+        value = -2.25
+        texel = struct.pack("<4f", value, value, value, value)
+    return value, (dimension, image_format, int(dimension == "2DArray"), texel)

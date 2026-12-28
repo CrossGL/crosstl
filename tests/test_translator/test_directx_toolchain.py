@@ -109,6 +109,33 @@ def test_exact_wave_size_raises_profiles_to_6_6_without_lowering(profile, expect
     assert dxc_profile_for_source(profile, EXACT_WAVE_SIZE_SOURCE) == expected
 
 
+@pytest.mark.parametrize(
+    "semantic", ["SV_StartVertexLocation", "sv_startinstancelocation0"]
+)
+def test_draw_base_inputs_require_directx_12_and_shader_model_6_8(semantic):
+    source = f"struct Input {{ uint base : /* draw */ {semantic}; }};"
+    assert directx_target_profiles_for_source(source) == ("directx-12",)
+    assert dxc_profile_for_source("vs_6_0", source) == "vs_6_8"
+    assert dxc_profile_for_source("lib_6_3", source) == "lib_6_8"
+    assert dxc_profile_for_source("vs_6_10", source) == "vs_6_10"
+    assert dxc_profile_for_source("ps_6_0", source) == "ps_6_0"
+    assert dxc_profile_for_source("cs_6_0", source + EXACT_WAVE_SIZE_SOURCE) == "cs_6_6"
+    assert dxc_profile_for_source("vs_6_0", source + NATIVE_16_BIT_SOURCE) == "vs_6_8"
+    assert dxc_compiler_arguments_for_source(source) == ()
+
+
+def test_draw_base_detection_ignores_comments_strings_and_names():
+    source = """
+    // int first : SV_StartVertexLocation
+    string label = ": SV_StartInstanceLocation";
+    int SV_StartVertexLocation = 1;
+    int value = draw::SV_StartVertexLocation;
+    int id : SV_StartInstanceLocationSuffix;
+    """
+    assert dxc_profile_for_source("vs_6_0", source) == "vs_6_0"
+    assert directx_target_profiles_for_source(source) == ("directx-11", "directx-12")
+
+
 def test_exact_wave_size_ignores_comments_and_literals():
     source = '// [WaveSize(32)]\nstring marker = "[WaveSize(32)]";'
 

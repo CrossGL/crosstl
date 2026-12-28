@@ -144,11 +144,31 @@ toolchain pins and timeouts.
 
 ### Issue tracker measurements
 
+A job that fails on consecutive scheduled runs can produce an issue.
+If a job is cancelled between two failures, the tracker can still report
+the two failures. It requires three first attempts of the same scheduled
+workflow on `main` and a unique match for the job and step in all three.
+The cancelled step supplies no evidence of a failure or recovery.
+Missing or skipped jobs and repeated cancellations do not qualify.
+When the job is uniquely identified, its issue links to an example and
+the run's artifacts at the measured commit. A matrix report links to one
+of its affected jobs. Check that step's log for the command and
+the artifact name before downloading a large suite of results. Repeated
+failures keep the original example until the report changes. A passing
+job that skipped the affected step cannot resolve the issue.
+
 The daily tracker reads the published coverage branch and the newest
 completed scheduled or manual run on `main` with usable artifacts for each
 of Corpus and Fuzz. A run that failed its checks can still supply results.
 `tools.tracker.artifacts` downloads each candidate separately so a partial
 download cannot mix revisions. The job summary records the runs and commits.
+
+Scheduled Corpus and Conformance jobs check the uploaded results against
+every cell in their platform's committed scoreboard. A smaller selection of
+corpus inputs, missing generated kernels or a compile-only run in place of
+a required runtime can otherwise pass the checks for the selected scope.
+The jobs still upload partial results on failure. Pull requests and manual
+runs keep their selected scope.
 
 Within a priority, the tracker files directly observed regressions, unstable
 translations and incorrect device results before ranking other reports by
@@ -244,6 +264,16 @@ resolve it. The tracker groups findings by input language under
 Add `--timings measured/conformance/translation-times.json` to the command
 above and use `--show fixture-latency/` to preview these issues.
 
+The corpus tracker groups slow translations and timeouts by source language
+under `latency/`. It also checks whether the same typed refusal for one
+pinned input consumes more than ten CPU seconds across at least three
+feasible targets. The fastest CPU sample times the number of affected
+targets must exceed the limit. A single slow run cannot trigger this check.
+Reports link to the existing refusal when available. The comparison uses
+the translator's `cpuSeconds` in `results.jsonl` and excludes checker time.
+An incomplete rerun or a missing clock reading cannot clear an earlier
+finding. No additional corpus run is needed.
+
 ### Previously supported fixture routes
 
 `tests/conformance/fixture-support.jsonl` records the source SHA-256 and
@@ -323,7 +353,10 @@ DXC and Mesa failures can be reproduced in Docker on Linux.
 Scheduled and manually dispatched Linux coverage runs check OpenGL and
 Vulkan resource readbacks after uploading the measurements. The checks
 include intentionally changed texels, shadow references, counter operations,
-image sample counts and texture layers. With Mesa, glslang, SPIRV-Tools,
+image sample counts and texture layers. For OpenGL and Vulkan single-texel writes,
+one invocation writes a float, uint or normalized texel. The host compares
+the whole image or texel buffer, including every untouched texel.
+With Mesa, glslang, SPIRV-Tools,
 DXC and naga installed,
 set `CROSSTL_CONFORMANCE_MESA=host` and `CROSSTL_CONFORMANCE_NATIVE=1`
 and run the `tools.pytest_required` command in the Mesa readback step of

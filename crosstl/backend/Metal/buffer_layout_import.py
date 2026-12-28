@@ -275,6 +275,9 @@ class MetalBufferLayoutImport:
                     f"{context}: the layout of the packed constant type {raw[:-1].strip()} cannot be determined"
                 )
             return None
+        while node.form == "array":
+            # ``constant array<T, N>&`` is ``constant T (&)[N]``.
+            node = node.element
         if node.form != "struct":
             return None
         metal = _layout(node, "metal")

@@ -26,6 +26,15 @@ float __ovld work_group_broadcast(float, size_t local_id);
 CATALOG = {f.name: opencl.counterpart(f, set()) for f in opencl.parse(HEADER)}
 
 
+def test_no_input_kernels_keep_their_positional_device_signature():
+    feature = CATALOG["get_sub_group_size"]
+    assert execution.runs("opencl")
+    for language in ("opencl", "crossgl"):
+        source = probes.build(feature, language).source
+        assert "outp" in source and "fin" not in source
+    assert "fin" in probes.build(CATALOG["sub_group_reduce_add"], "opencl").source
+
+
 @pytest.mark.parametrize(
     "name,native,spelled",
     (

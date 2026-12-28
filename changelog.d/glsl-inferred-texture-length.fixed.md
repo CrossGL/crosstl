@@ -1,1 +1,0 @@
-GLSL output keeps runtime-sized texture arrays from Metal argument buffers and other sources when compiled for Vulkan. An array length inferred from a nonuniform index now applies only to OpenGL (#5941).

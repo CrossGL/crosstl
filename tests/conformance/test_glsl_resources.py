@@ -12,7 +12,7 @@ import struct
 
 import pytest
 
-from . import glsl_resources
+from . import glsl_resources, storage_controls, vulkan_resources
 from .interface import InterfaceChanged, interface
 from .runtimes import RUNTIMES, provision
 
@@ -160,6 +160,51 @@ def test_vulkan_only_declarations_are_left_to_the_driver(declaration, what):
         glsl_resources.bind(entries)
 
 
+@pytest.mark.parametrize(
+    "image_type, dimension, image_format, packed, size",
+    [
+        (
+            "image2DArray",
+            "2DArray",
+            "rgba32f",
+            struct.pack("<4f", 1.0, 2.0, 3.0, 4.0),
+            512,
+        ),
+        (
+            "imageBuffer",
+            "Buffer",
+            "rgba32f",
+            struct.pack("<4f", 1.0, 2.0, 3.0, 4.0),
+            1024,
+        ),
+        ("uimage2D", "2D", "r32ui", struct.pack("<I", 137), 64),
+        ("image2D", "2D", "rgba8", bytes([83]) * 4, 64),
+    ],
+)
+def test_a_storage_readback_uses_the_internal_component_count_and_width(
+    image_type, dimension, image_format, packed, size
+):
+    text = f"layout({image_format}, binding = 0) uniform writeonly {image_type} img;"
+    records = glsl_resources.declarations(text)
+    storage = vulkan_resources.storage_from_glsl(records)
+    expected = vulkan_resources.after_store(storage, dimension, image_format, 0, packed)
+    assert len(expected) == size
+    assert expected.startswith(packed)
+    assert records[0]["type"] == image_type
+    with pytest.raises(InterfaceChanged, match="Expected one"):
+        vulkan_resources.after_store(storage, dimension, "r32f", 0, packed)
+
+
+def test_a_sampler_or_an_extra_binding_cannot_stand_in_for_a_written_image():
+    image = glsl_resources.declarations(
+        "layout(rgba8, binding = 0) uniform image2D img;"
+    )
+    sampler = glsl_resources.declarations("layout(binding = 2) uniform sampler2D t;")
+    for records in ([], sampler, image + sampler):
+        with pytest.raises(InterfaceChanged, match="Expected one OpenGL"):
+            vulkan_resources.storage_from_glsl(records)
+
+
 def test_two_resources_on_one_unit_are_refused():
     records = glsl_resources.declarations(
         "layout(binding = 3) uniform sampler2D tex[2];\n"
@@ -257,7 +302,7 @@ _TWO_SAMPLE = (
 )
 
 
-def _run(native, translated, name):
+def _run(native, translated, name="", *, storage=None):
     from tools.coverage import execution
     from tools.coverage.model import Feature, Result
 
@@ -265,7 +310,11 @@ def _run(native, translated, name):
     provided = provision(runtime)
     if not provided.available:
         pytest.skip(provided.reason)
-    feature = Feature("glsl", "construct", name, None)
+    feature = (
+        Feature("glsl", "resource", storage, None)
+        if storage
+        else Feature("glsl", "construct", name, None)
+    )
     [result], used = execution.run(
         [Result(feature, "output", "supported", sources=(native, translated))],
         runtimes=runtime.id,
@@ -378,3 +427,12 @@ def _run(native, translated, name):
 def test_coverage_compares_resource_reads_on_llvmpipe(native, translated, expected):
     result = _run(native, translated, "sampled-texture")
     assert result.outcome == expected, result
+
+
+@pytest.mark.skipif(
+    not _NATIVE,
+    reason="set CROSSTL_CONFORMANCE_NATIVE=1 to execute on native runtimes",
+)
+@pytest.mark.parametrize("name, before, after", storage_controls.MUTATIONS)
+def test_llvmpipe_compares_storage_writes(name, before, after):
+    storage_controls.compare_writes(_run, name, before, after)
