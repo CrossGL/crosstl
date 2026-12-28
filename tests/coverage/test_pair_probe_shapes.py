@@ -290,7 +290,8 @@ def test_a_uniform_shaped_cell_into_webgl_is_supported(source):
     ), result.detail
 
 
-def test_a_source_without_a_uniform_shaped_dialect_is_untested():
+def test_a_source_without_a_uniform_shaped_dialect_is_untested(monkeypatch):
+    monkeypatch.delitem(uniform_probes.DIALECTS, "rust", raising=False)
     feature = Feature(
         "rust", "method", "Derivative::dfdx", DERIVATIVE, stage="fragment"
     )
@@ -300,6 +301,59 @@ def test_a_source_without_a_uniform_shaped_dialect_is_untested():
         "the rust probe reads and writes storage buffers, and GLSL ES 3.00 has no storage buffers: its storage "
         "qualifiers have no buffer (section 4.3); no uniform-shaped rust probe yet"
     )
+
+
+@pytest.mark.parametrize(
+    "name, operation",
+    [
+        ("Derivative::dfdx", "dFdx"),
+        ("Derivative::dfdy", "dFdy"),
+        ("Derivative::fwidth", "fwidth"),
+        ("SampledImage::sample", "texture"),
+    ],
+)
+def test_rust_uniform_fragment_probes_reach_webgl(name, operation):
+    try:
+        source = {f.name: f for f in features.load("rust", offline=True)}[name]
+        partner = {f.name: f for f in features.load("webgl", offline=True)}[operation]
+    except UpstreamError:
+        pytest.skip("the Rust or WebGL feature sources are not cached")
+    native = probes.build(source, "rust")
+    shaped = probes.build(source, "rust", uniforms=True)
+    assert "storage_buffer" in native.source and "storage_buffer" not in shaped.source
+    assert (
+        "#[spirv(uniform, descriptor_set = 0, binding = 0)] fin: &[Vec4; 8]"
+        in shaped.source
+    )
+    assert "fin[0].x" in shaped.source and "outp[i] = r;" in shaped.source
+    if operation == "texture":
+        assert "Vec2::new(fin[0].x, fin[0].y)" in shaped.source
+        assert "binding = 8)] u0: &SampledImage" in shaped.source
+        assert "*color = outp[i];" in shaped.source
+    else:
+        assert "*color = Vec4::splat(outp[i]);" in shaped.source
+    translated = runner.translate(shaped.source, shaped.suffix, "webgl", "rust")
+    assert f" = {operation}(" in translated and "outp[i] = r;" in translated
+    color = "outp[i]" if operation == "texture" else "vec4(outp[i])"
+    assert f"fragColor = {color};" in translated
+    assert "vec4 fin[8];" in translated
+    for feature in (source, partner):
+        if not validators.available(feature.language, feature.target):
+            pytest.skip(
+                f"{validators.missing(feature.language, feature.target)} is not installed"
+            )
+    result = pairs.run_pair(source, "rust", "webgl", partner)
+    assert result.outcome == "supported", result.detail
+
+
+def test_rust_uniform_probes_preserve_the_packed_vector_stride_and_input_limit():
+    dialect = uniform_probes.DIALECTS["rust"]
+    assert dialect.read("fin", 5) == "fin[1].y"
+    assert dialect.read("fin", 31) == "fin[7].w"
+    with pytest.raises(probes.ProbeError, match="float inputs"):
+        dialect.fragment([("u32", "uin"), ("f32", "outp")], [])
+    with pytest.raises(probes.ProbeError, match="Vec4 result"):
+        dialect.fragment([("f32", "fin"), ("i32", "outp")], [])
 
 
 def test_only_a_fragment_function_has_a_uniform_shaped_probe():
