@@ -579,6 +579,86 @@ def test_interface_reads_the_workgroup_size_builtin_and_size_ids(tmp_path):
     assert interface(path, "spirv", 1)["group"] == (4, 1, 1)
 
 
+_GROUP_X = _module(
+    "OpDecorate %x SpecId 0\nOpDecorate %size BuiltIn WorkgroupSize\n",
+    "%v3 = OpTypeVector %uint 3\n%one = OpConstant %uint 1\n%x = OpSpecConstant %uint 1\n"
+    "%size = OpSpecConstantComposite %v3 %x %one %one\n",
+)
+
+
+def test_specialized_group_x_preserves_the_invocation_count(tmp_path):
+    from .native import _groups
+
+    path = tmp_path / "probe.spvasm"
+    path.write_text(_GROUP_X)
+    default = interface(path, "spirv", 1)
+    assert "specialization" not in default
+    assert _groups(dict(default, threads=64)) == 64
+    for width in (1, 4, 128):
+        abi = interface(path, "spirv", 1, spec_id_zero=width, specialize_group_x=True)
+        assert abi["specialization"] == width and abi["group"] == (width, 1, 1)
+        assert _groups(dict(abi, threads=128)) * width == 128
+
+
+def test_group_x_override_requires_the_exact_axis_and_fixed_other_dimensions(tmp_path):
+    path = tmp_path / "probe.spvasm"
+    for before, after in (
+        ("SpecId 0", "SpecId 1"),
+        ("%x %one %one", "%one %x %one"),
+        ("%x %one %one", "%x %one %x"),
+        ("OpConstant %uint 1", "OpConstant %uint 2"),
+        ("OpSpecConstant %uint 1", "OpSpecConstant %uint 8"),
+        ("OpTypeInt 32 0", "OpTypeInt 32 1"),
+        ("OpSpecConstantComposite", "OpConstantComposite"),
+        ("OpDecorate %size BuiltIn WorkgroupSize", ""),
+    ):
+        assert before in _GROUP_X
+        path.write_text(_GROUP_X.replace(before, after))
+        with pytest.raises(InterfaceChanged):
+            interface(path, "spirv", 1, spec_id_zero=4, specialize_group_x=True)
+    path.write_text(_GROUP_X)
+    for width in (None, False, 4.0, -1, 0, 129):
+        with pytest.raises(InterfaceChanged):
+            interface(path, "spirv", 1, spec_id_zero=width, specialize_group_x=True)
+
+
+def test_incomplete_specialized_workgroups_are_never_dispatched(tmp_path):
+    import numpy as np
+
+    from . import runner
+    from .cases import Case
+
+    path = tmp_path / "probe.spvasm"
+    path.write_text(_GROUP_X)
+    case = Case(
+        "size",
+        "coverage",
+        "size",
+        "size",
+        np.arange(64, dtype=np.float32),
+        np.float32,
+        src=path,
+        lang="spirv",
+        group=1,
+        threads=64,
+        out_count=64,
+        spec_id_zero=3,
+        specialize_group_x=True,
+    )
+    cell = runner.prepare(
+        case,
+        "spirv",
+        "reference",
+        "default",
+        path,
+        {"status": "reference"},
+        environment="",
+        profile="",
+    )
+    assert cell.outcome == "harness-error"
+    assert "whole workgroups" in cell.base["message"]
+
+
 def test_image_atomics_run_ordered(tmp_path):
     path = tmp_path / "probe.spvasm"
     path.write_text(

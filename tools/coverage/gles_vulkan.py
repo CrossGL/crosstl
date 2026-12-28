@@ -27,7 +27,9 @@ OFFSETS = {
 
 # The first dispatch uses the module default. The second supplies this
 # independently typed value to Vulkan at pipeline creation, without recompiling.
+GROUP_X = "specialization-workgroup-size"
 SPECIALIZATIONS = {
+    GROUP_X: 4,
     "specialization-constant": 5,
     "specialization-constant-bool": False,
     "specialization-constant-expression": 5,
@@ -42,7 +44,9 @@ def specialization_words(name, inputs, overridden):
     """Evaluate the two fixture contracts directly on exact binary32 inputs."""
     import numpy as np
 
-    if name == "specialization-constant-bool":
+    if name == GROUP_X:
+        expected = inputs * (4 if overridden else 1)
+    elif name == "specialization-constant-bool":
         expected = inputs if overridden else -inputs
     elif name == "specialization-constant-float":
         expected = inputs * (-2.25 if overridden else 1.5)
@@ -163,13 +167,15 @@ def layout_error(
             1,
             constants=name in OFFSETS,
             spec_id_zero=SPECIALIZATIONS.get(name),
+            specialize_group_x=name == GROUP_X,
         )
     except InterfaceChanged as error:
         return str(error)
     if name in SPECIALIZATIONS and not _shared_layout(name, text, defined):
         return "unexpected shared storage for the specialization"
-    if layout["group"] != (1, 1, 1):
-        return "expected a single invocation"
+    group = SPECIALIZATIONS[GROUP_X] if name == GROUP_X else 1
+    if layout["group"] != (group, 1, 1):
+        return f"expected {group} invocations per workgroup"
     if name == SHARED_SAMPLER:
         error = _sampler_layout(layout.get("resources", []), output)
         if error:

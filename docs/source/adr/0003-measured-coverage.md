@@ -399,6 +399,11 @@ typed override for ID 0 at Vulkan pipeline creation. The host checks the scalar 
 width, the shared array length when present, and 64 exact values in each readback. A
 default-only execution cannot establish that the translation preserved specialization.
 
+The workgroup-size probe checks a three-component unsigned `WorkgroupSize` with only X
+controlled by ID 0. Its module default launches 64 groups of one invocation. The override
+launches 16 groups of four, so both dispatches cover exactly 64 lanes. Unrecognized group
+layouts are rejected before creating either pipeline.
+
 Use `--execute --runtimes vulkan-lavapipe` to replay a Vulkan comparison on Linux. For a mixed
 WGSL comparison, use the recorded runtime name as described above.
 

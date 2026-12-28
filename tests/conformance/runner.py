@@ -167,7 +167,12 @@ def prepare(
             slots=case.slots,
             omitted_input=case.omitted_input,
             spec_id_zero=case.spec_id_zero,
+            specialize_group_x=case.specialize_group_x,
         )
+        if case.specialize_group_x and (
+            case.threads <= 0 or case.threads % abi["group"][0]
+        ):
+            raise InterfaceChanged("Specialized dispatch needs whole workgroups")
         if case.writable_inputs and case.threads % abi["group"][0]:
             raise InterfaceChanged(
                 "A writable buffer fixture must dispatch whole workgroups"

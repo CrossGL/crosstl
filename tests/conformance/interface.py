@@ -410,7 +410,7 @@ def _spirv_group(text, entry):
 
     A constant decorated ``BuiltIn WorkgroupSize`` overrides the ``LocalSize`` or ``LocalSizeId`` execution mode
     (SPIR-V 1.6, section 3.21, ``WorkgroupSize``). A specialization constant has the default value the module gives
-    it. An explicit pipeline override must not change the dispatch shape.
+    it. Only an explicit X-dimension override below changes the dispatch shape.
     """
     values = dict(
         re.findall(
@@ -451,13 +451,54 @@ def _spirv_group(text, entry):
     return constant(identified.groups(), "LocalSizeId operands")
 
 
-def _specialization_word(text, value):
+def _group_override(text, dimensions, constant, value):
+    """glslang's uvec3(SpecId 0, 1, 1). Limit X to Vulkan's guaranteed minimum."""
+    if type(value) is not int or not 1 <= value <= 128:
+        raise InterfaceChanged("Specialized workgroup X must be an integer in 1..128")
+    if len(dimensions) != 1 or "OpExecutionModeId" in text:
+        raise InterfaceChanged("Expected one WorkgroupSize built-in")
+    size = re.escape(dimensions[0])
+    shape = re.search(
+        rf"^\s*{size} = OpSpecConstantComposite (%\S+) {re.escape(constant)} (%\S+) (%\S+)$",
+        text,
+        re.M,
+    )
+    width = re.search(
+        rf"^\s*{re.escape(constant)} = OpSpecConstant (%\S+) 1$", text, re.M
+    )
+    if not shape or not width:
+        raise InterfaceChanged(
+            "Expected a specialization of workgroup X alone, default 1"
+        )
+    scalar = re.escape(width[1])
+    vector, y, z = shape.groups()
+    if (
+        not re.search(
+            rf"^\s*{re.escape(vector)} = OpTypeVector {scalar} 3$", text, re.M
+        )
+        or not re.search(rf"^\s*{scalar} = OpTypeInt 32 0$", text, re.M)
+        or any(
+            not re.search(
+                rf"^\s*{re.escape(axis)} = OpConstant {scalar} 1$", text, re.M
+            )
+            for axis in (y, z)
+        )
+    ):
+        raise InterfaceChanged(
+            "Expected an unsigned workgroup size with Y and Z fixed at 1"
+        )
+    return value
+
+
+def _specialization_word(text, value, group_x):
     """Check the reflected ID and type. Vulkan silently ignores an absent ID."""
     ids = re.findall(r"^\s*OpDecorate (%\S+) SpecId (\d+)$", text, re.M)
     if len(ids) != 1 or ids[0][1] != "0":
         raise InterfaceChanged("Expected only specialization ID 0")
     # A specialized local size would invalidate the group count used by the host.
     dimensions = re.findall(r"^\s*OpDecorate (%\S+) BuiltIn WorkgroupSize$", text, re.M)
+    if group_x:
+        return _group_override(text, dimensions, ids[0][0], value)
     if "OpExecutionModeId" in text or any(
         not re.search(rf"^\s*{re.escape(name)} = OpConstantComposite ", text, re.M)
         for name in dimensions
@@ -550,6 +591,7 @@ def interface(
     slots=None,
     omitted_input=False,
     spec_id_zero=None,
+    specialize_group_x=False,
 ):
     """Entry point, one-dimensional workgroup size, ordered storage slots and constants block of an artifact.
 
@@ -583,10 +625,13 @@ def interface(
             raise InterfaceChanged("The omitted SPIR-V input binding 0 must be vacant")
     expected = slots[1:] if omitted_input else slots
     found = DISCOVER[target](text, (source_group, 1, 1), constants, expected, **options)
-    if spec_id_zero is not None:
+    if spec_id_zero is not None or specialize_group_x:
         if target != "spirv":
             raise InterfaceChanged("Specialization requires Vulkan")
-        found["specialization"] = _specialization_word(text, spec_id_zero)
+        word = _specialization_word(text, spec_id_zero, specialize_group_x)
+        found["specialization"] = word
+        if specialize_group_x:
+            found["group"] = (word, 1, 1)
     if omitted_input:
         found["bindings"] = slots
     block = found["constants"]

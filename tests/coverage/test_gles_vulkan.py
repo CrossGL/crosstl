@@ -263,6 +263,7 @@ def test_shared_sampler_needs_two_images_and_both_payloads(direction):
         ("specialization-constant-in-helper", (3, 1), (5, 1)),
         ("specialization-constant-vector", (4, 0), (6, 0)),
         ("specialization-array-size", (4, 4), (6, 6)),
+        ("specialization-workgroup-size", (1, 0), (4, 0)),
     ],
 )
 def test_specialization_needs_both_exact_readbacks(name, default, override):
@@ -297,7 +298,7 @@ def test_vulkan_uses_the_module_default_and_a_real_override(direction):
         name: action(Feature("gles", "compute", name, None, target="vulkan"), "gles")
         for name in gles_vulkan.SPECIALIZATIONS
     }
-    assert len(rows) == 7 and all(r.outcome == "supported" for r in rows.values())
+    assert len(rows) == 8 and all(r.outcome == "supported" for r in rows.values())
     scalar = rows["specialization-constant"]
     native, generated = scalar.sources
     # Both mutants keep a working specification ID. Only the last invocation
@@ -331,4 +332,31 @@ def test_vulkan_uses_the_module_default_and_a_real_override(direction):
         assert r.outcome == "wrong" and execution.DIVERGED in r.detail
     for r in (relocated, fixed_size):
         assert r.outcome == "wrong" and execution.REBOUND in r.detail
+    assert not missing.runtime and "unexpected native specialization" in missing.unrun
+
+
+@pytest.mark.parametrize("direction", DIRECTIONS)
+def test_workgroup_size_is_observed_and_bound_to_x(direction):
+    _vulkan()
+    action = runner.run_input if direction == "input" else runner.run_output
+    row = action(
+        Feature("gles", "compute", gles_vulkan.GROUP_X, None, target="vulkan"), "gles"
+    )
+    native, generated = row.sources
+    frozen = generated.replace("gl_WorkGroupSize.x", "1u")
+    moved = generated.replace("local_size_x_id", "local_size_y_id")
+    reference = native.replace("gl_WorkGroupSize.x", "1u")
+    assert generated != frozen and generated != moved and reference != native
+    (wrong, rebound, missing), used = execution.run(
+        [
+            replace(row, sources=(native, frozen)),
+            replace(row, sources=(native, moved)),
+            replace(row, sources=(reference, generated)),
+        ],
+        _VULKAN,
+        workers=1,
+    )
+    assert used == [_VULKAN]
+    assert wrong.outcome == "wrong" and execution.DIVERGED in wrong.detail
+    assert rebound.outcome == "wrong" and execution.REBOUND in rebound.detail
     assert not missing.runtime and "unexpected native specialization" in missing.unrun

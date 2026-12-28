@@ -97,6 +97,8 @@ class Case:
     sampled_image_seed: int = 0
     # Vulkan pipeline specialization, ID 0. None keeps the module default.
     spec_id_zero: bool | int | float | None = None
+    # Opt in only when ID 0 controls the workgroup's X dimension.
+    specialize_group_x: bool = False
 
     @property
     def input_buffers(self):

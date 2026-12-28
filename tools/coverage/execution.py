@@ -1386,6 +1386,9 @@ def _execute(
                 if receiver.operation == gles_vulkan.SHARED_SAMPLER:
                     alternate.sampled_image_seed = gles_vulkan.SECOND_SEED
                 elif receiver.operation in gles_vulkan.SPECIALIZATIONS:
+                    alternate.specialize_group_x = (
+                        receiver.operation == gles_vulkan.GROUP_X
+                    )
                     alternate.spec_id_zero = gles_vulkan.SPECIALIZATIONS[
                         receiver.operation
                     ]
