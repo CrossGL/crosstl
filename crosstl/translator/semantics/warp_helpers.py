@@ -44,6 +44,7 @@ from .single_exit import single_exit_body
 __all__ = [
     "HelperInliner",
     "drop_uncalled_functions",
+    "fresh_warp_name",
     "inline_warp_helpers",
     "refuse_returning_warp_helpers",
 ]
@@ -206,6 +207,20 @@ def _assigned_names(body):
     return names
 
 
+def fresh_warp_name(stem, taken, next_index):
+    """Take the first unused numeric suffix for ``stem`` in a growing set of names.
+
+    Earlier suffixes stay taken, including those occupied by source declarations. Another pass may
+    reserve more names in the same set, so the next suffix is a starting point only.
+    """
+    index = next_index.get(stem, 0)
+    while (name := f"{stem}_{index}") in taken:
+        index += 1
+    taken.add(name)
+    next_index[stem] = index + 1
+    return name
+
+
 class HelperInliner:
     """Writes the calls of selected functions out where they stand (module docstring).
 
@@ -217,6 +232,7 @@ class HelperInliner:
         self.is_intrinsic = is_intrinsic
         self.refuse = refuse
         self.names = names
+        self.next_index = {}
         self.scope = TypeScope(program)
         self.local_functions = []
 
@@ -455,12 +471,7 @@ class HelperInliner:
         return is_pure(node)
 
     def fresh(self, stem):
-        index = 0
-        while f"{stem}_{index}" in self.names:
-            index += 1
-        name = f"{stem}_{index}"
-        self.names.add(name)
-        return name
+        return fresh_warp_name(stem, self.names, self.next_index)
 
     def resolve(self, node, base, arguments):
         candidates = [
