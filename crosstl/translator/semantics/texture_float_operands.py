@@ -21,7 +21,7 @@ from ..codegen.image_access_contracts import (
 )
 from .hub_types import call_name, element_type_node
 from .memory_places import literal_int
-from .rewrite import call
+from .rewrite import call, child_slot_list, get_child
 from .scoped_walk import ScopedWalker
 
 __all__ = ["convert_texture_operands", "coordinate_position", "resource_type_name"]
@@ -68,10 +68,57 @@ def coordinate_position(scope, arguments):
     return None
 
 
+def _base_level_reads(body):
+    """Single reads of top-level float locals initialized to zero.
+
+    A reference before declaration, another declaration, a write, taking the address
+    or passing the variable anywhere else all disqualify the name. Count occurrences
+    even when two expressions share an identifier node.
+    """
+    levels = {}
+    excluded = set()
+
+    def visit(node):
+        if isinstance(node, A.IdentifierNode):
+            if node.name in levels and levels[node.name] is None:
+                levels[node.name] = node
+            else:
+                excluded.add(node.name)
+            return
+        if isinstance(node, A.VariableNode):
+            excluded.add(node.name)
+        for field, key in child_slot_list(node):
+            visit(get_child(node, field, key))
+
+    for statement in getattr(body, "statements", None) or []:
+        if (
+            isinstance(statement, A.VariableNode)
+            and statement.name not in levels
+            and isinstance(statement.var_type, A.PrimitiveType)
+            and statement.var_type.name == "float"
+            and not statement.attributes
+            and not statement.qualifiers
+            and not statement.resource_qualifiers
+            and isinstance(statement.initial_value, A.LiteralNode)
+            and type(statement.initial_value.value) in (int, float)
+            and statement.initial_value.value == 0
+        ):
+            levels[statement.name] = None
+        else:
+            visit(statement)
+    return {name: use for name, use in levels.items() if name not in excluded}
+
+
 class _Conversions(ScopedWalker):
     def __init__(self, program, target):
         super().__init__(program)
         self.converts_levels = target not in _LEVEL_CONVERTING_TARGETS
+        self.metal = target == "metal"
+
+    def run(self, function, stage):
+        self.body = function.body
+        self.base_levels = None
+        super().run(function, stage)
 
     def visit(self, node):
         if not isinstance(node, A.FunctionCallNode):
@@ -101,6 +148,20 @@ class _Conversions(ScopedWalker):
             self._convert(arguments, position + 1, gradient)
             position += 2
         elif "Lod" in name:
+            if (
+                self.metal
+                and name == "textureLod"
+                and gradient == 1
+                and len(arguments) == position + 1
+                and isinstance(arguments[position], A.IdentifierNode)
+            ):
+                # Only Metal kernel sampling can use the base level here.
+                # Its generator checks the stages before accepting a literal zero.
+                if self.base_levels is None:
+                    self.base_levels = _base_level_reads(self.body)
+                level = arguments[position]
+                if self.base_levels.get(level.name) is level:
+                    arguments[position] = A.LiteralNode(0.0, A.PrimitiveType("float"))
             self._convert_level(arguments, position)
             position += 1
         position += "Offset" in name
