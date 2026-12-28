@@ -171,6 +171,14 @@ def prepare(
             raise InterfaceChanged(
                 "A writable buffer fixture must dispatch whole workgroups"
             )
+        if case.sampled_image_seed:
+            from . import vulkan_resources
+
+            if target != "spirv":
+                raise InterfaceChanged("Sampled image patterns require Vulkan")
+            vulkan_resources.seed_sampled_images(
+                abi.get("resources", []), case.sampled_image_seed
+            )
         if target == "spirv" and case.row_texture_source is not None:
             from . import vulkan_resources
 

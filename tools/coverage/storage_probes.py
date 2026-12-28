@@ -288,15 +288,23 @@ class ReadProbe(_BufferLayout):
 
 
 @dataclass(frozen=True)
-class ConstantProbe(_BufferLayout):
+class VulkanESProbe(_BufferLayout):
     operation: str
 
     threads = out_count = gles_vulkan.THREADS
     writable_inputs: tuple[int, ...] = ()
-    description = "two sets of 64 binary32 values computed with different constants"
     rotated: bool = False
 
-    def alternate(self, data: bytes):
+    @property
+    def description(self):
+        resource = (
+            "textures" if self.operation == gles_vulkan.SHARED_SAMPLER else "constants"
+        )
+        return f"two sets of 64 binary32 values computed with different {resource}"
+
+    def alternate(self, data: bytes | None):
+        if self.operation == gles_vulkan.SHARED_SAMPLER:
+            return replace(self, rotated=True), None
         # Cycle two words to replace both scale and bias. No upload depends
         # on the reflected offsets, which are separately checked.
         return replace(self, rotated=True), data[8:] + data[:8]
@@ -307,12 +315,21 @@ class ConstantProbe(_BufferLayout):
     def inputs(self):
         import numpy as np
 
+        if self.operation == gles_vulkan.SHARED_SAMPLER:
+            # Cover every nearest column in and outside [0, 1] away from boundaries.
+            return ((np.arange(self.threads, dtype=np.float32) - 31.5) / 16,)
         # Small multiples of 1/8 make both the product and the sum exact.
         return ((np.arange(self.threads, dtype=np.float32) - 32) * 0.125,)
 
     def check_native(self, words):
         import numpy as np
 
+        if self.operation == gles_vulkan.SHARED_SAMPLER:
+            seed = gles_vulkan.SECOND_SEED if self.rotated else 0
+            expected = gles_vulkan.sample_words(self.inputs()[0], seed)
+            if not np.array_equal(words, expected):
+                return False, {"reason": "unexpected native shared-sampler readback"}
+            return True, {}
         from .execution import CONSTANTS
 
         constants = np.frombuffer(CONSTANTS, "<f4")
@@ -326,13 +343,13 @@ class ConstantProbe(_BufferLayout):
         return True, {}
 
 
-BufferProbe = CounterProbe | ByteWriteProbe | ReadProbe | ConstantProbe
+BufferProbe = CounterProbe | ByteWriteProbe | ReadProbe | VulkanESProbe
 
 
 def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | None:
     """Use only probes with known operations and layouts on both ends."""
     if via_spirv and gles_vulkan.accepts(result):
-        return ConstantProbe(result.feature.name)
+        return VulkanESProbe(result.feature.name)
     feature = result.feature
     if feature.language != "hlsl" or feature.category != "method" or result.reference:
         return None

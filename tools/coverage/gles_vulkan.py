@@ -13,6 +13,10 @@ from pathlib import Path
 from .model import DIRECTIONS, Result
 
 THREADS = 64
+SHARED_SAMPLER = "shared-sampler"
+# At coordinate y = 0.5, the original texture pair gives the same result
+# for a.x + b.y and b.x + a.y. Patterns five and six distinguish the orders.
+SECOND_SEED = 5
 # The descriptor-set probe reads scale alone, both push blocks also read bias.
 OFFSETS = {
     "push-constant": (0, 4),
@@ -29,7 +33,7 @@ def accepts(result: Result) -> bool:
         and feature.target == "vulkan"
         and feature.stage == "compute"
         and feature.category == "resource"
-        and feature.name in OFFSETS
+        and (feature.name in OFFSETS or feature.name == SHARED_SAMPLER)
         and feature.signature is None
         and not feature.extension
         and result.direction in DIRECTIONS
@@ -38,24 +42,75 @@ def accepts(result: Result) -> bool:
     )
 
 
-def layout_error(name: str, path: Path, text: str, defined: dict) -> str:
+def sample_words(coordinates, seed):
+    """The nearest repeated texels of two RGBA32F images at LOD zero."""
+    import numpy as np
+
+    from tests.conformance import glsl_resources
+
+    width, height = glsl_resources.extents("2D", 0)
+    x = np.floor(np.mod(coordinates, 1) * width).astype(int)
+    record = {"dimension": "2D", "format": "rgba32f"}
+
+    def channel(index):
+        data = glsl_resources.texels(record, seed + index)
+        image = np.frombuffer(data, "<f4").reshape(height, width, 4)
+        return image[height // 2, x, index]
+
+    return (channel(0) + channel(1)).view(np.uint32)
+
+
+def _sampler_layout(resources, output: bool) -> str:
+    from tests.conformance.vulkan_resources import SAMPLED, SAMPLER
+
+    # Each native source explicitly places the sampler at 5. The independent
+    # CrossGL output allocates it immediately after the two storage buffers.
+    sampler = 2 if output else 5
+    expected = {(SAMPLED, 3), (SAMPLED, 4), (SAMPLER, sampler)}
+    if (
+        len(resources) != 3
+        or {(r["type"], r["binding"]) for r in resources} != expected
+    ):
+        return f"expected separate sampled images at 3 and 4 and a shared sampler at {sampler}"
+    for record in resources:
+        if record["set"] != 0 or record["count"] != 1 or record.get("compares"):
+            return "expected single, non-comparison descriptors in set zero"
+        if record["type"] == SAMPLED and (
+            record["dimension"] != "2D"
+            or record["format"] != "rgba32f"
+            or record["ordinal"] != record["binding"] - 3
+        ):
+            return "expected two RGBA32F textures in binding order"
+    return ""
+
+
+def layout_error(
+    name: str, path: Path, text: str, defined: dict, *, output: bool
+) -> str:
     """Check decorations on the compiled blocks, independent of source or debug names."""
     from tests.conformance.interface import InterfaceChanged, interface
 
     if not re.search(r"^\s*OpSource ESSL (?:310|320)$", text, re.M):
         return "expected a GLSL ES compute module"
     try:
-        layout = interface(path, "spirv", 1, constants=True)
+        layout = interface(path, "spirv", 1, constants=name in OFFSETS)
     except InterfaceChanged as error:
         return str(error)
-    if layout["group"] != (1, 1, 1) or layout.get("resources"):
-        return "expected a single invocation and no image or sampler resources"
-    uniform = name == "descriptor-set"
-    expected = (
-        {"kind": "uniform", "set": 1, "slot": 3}
-        if uniform
-        else {"kind": "push", "slot": None}
-    )
+    if layout["group"] != (1, 1, 1):
+        return "expected a single invocation"
+    if name == SHARED_SAMPLER:
+        error = _sampler_layout(layout.get("resources", []), output)
+        if error:
+            return error
+    elif layout.get("resources"):
+        return "expected no image or sampler resources"
+    expected = None
+    if name in OFFSETS:
+        expected = (
+            {"kind": "uniform", "set": 1, "slot": 3}
+            if name == "descriptor-set"
+            else {"kind": "push", "slot": None}
+        )
     if layout["constants"] != expected:
         return f"expected {expected}, found {layout['constants']}"
 
@@ -98,7 +153,7 @@ def layout_error(name: str, path: Path, text: str, defined: dict) -> str:
             if opcode != "OpTypeRuntimeArray":
                 return "expected a runtime storage array"
         else:
-            wanted = OFFSETS[name]
+            wanted = OFFSETS.get(name, ())
             actual = tuple(offsets.get((block, i)) for i in range(len(members)))
             if actual != wanted:
                 return f"expected constant offsets {wanted}, found {actual}"

@@ -383,11 +383,16 @@ GLSL ES compute pairs run on Vulkan alongside GLSL, HLSL, Rust, Slang, SPIR-V an
 glslang reads the original ES version and precision declarations when lowering either end.
 The runtime records the Vulkan device that performed the comparison. An ES probe never
 stands in for another source. The GLSL ES rows use the ES context for ordinary shaders.
-Three resource probes explicitly target Vulkan. The host checks both compiled layouts for the
+For the Vulkan constant probes, the host checks both compiled layouts for the
 push constants at offsets 0 and 4, the block at offsets 16 and 20, or the uniform in descriptor
 set 1 at binding 3. It dispatches with two different constant uploads, checks each native
 result against 64 exact binary32 values, and compares both readbacks. These results carry
 the Vulkan runtime and provide no evidence of an ES link or dispatch.
+
+The Vulkan `shared-sampler` probe binds two separate sampled images and one sampler. It uses
+two distinct sets of texels because the default images alone give equal sums when swapped.
+The host checks every nearest sample against the texture data and verifies the descriptor
+set, binding and format of each resource before dispatch.
 Use `--execute --runtimes vulkan-lavapipe` to replay a Vulkan comparison on Linux. For a mixed
 WGSL comparison, use the recorded runtime name as described above.
 

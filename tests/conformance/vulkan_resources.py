@@ -468,6 +468,22 @@ def after_store(
     return initial[:offset] + texel + initial[offset + len(texel) :]
 
 
+def seed_sampled_images(records: list[dict], seed: int) -> None:
+    """Select another deterministic payload for each sampled image, retaining every slot and ordinal."""
+    images = [record for record in records if record["type"] == SAMPLED]
+    if (
+        type(seed) is not int
+        or seed < 0
+        or not images
+        or any("MS" in r["dimension"] for r in images)
+    ):
+        raise InterfaceChanged(
+            "Expected a nonnegative seed and single-sample image descriptors"
+        )
+    for image in images:
+        image["texel_seed"] = seed
+
+
 def manifest(records: list[dict], directory: Path) -> Path:
     """Write the data of every record and the manifest ``vkrun`` reads them from; return the manifest's path.
 
@@ -492,9 +508,10 @@ def manifest(records: list[dict], directory: Path) -> Path:
         multisampled = "MS" in record["dimension"]
         path = directory / f"resource{index}.bin"
         if not multisampled:
+            first = record["ordinal"] + record.get("texel_seed", 0)
             path.write_bytes(
                 b"".join(
-                    element_bytes(record, record["ordinal"] + element)
+                    element_bytes(record, first + element)
                     for element in range(record["count"])
                 )
             )

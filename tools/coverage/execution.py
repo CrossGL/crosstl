@@ -117,7 +117,7 @@ from . import (
 )
 from .model import PAIR, Feature, Result, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
-from .storage_probes import BufferProbe, ConstantProbe, buffer_probe
+from .storage_probes import BufferProbe, VulkanESProbe, buffer_probe
 from .storage_writes import expected as expected_storage_write
 
 # Row comparators with their own native host. Each decides which two-source probes
@@ -1304,13 +1304,19 @@ def _execute(
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
             paths.append(path)
-        profiled = isinstance(receiver, ConstantProbe)
+        profiled = isinstance(receiver, VulkanESProbe)
         if profiled:
             native_error, changed = (
                 gles_vulkan.layout_error(
-                    result.feature.name, path, text, _spirv_buffers(text)[0]
+                    result.feature.name,
+                    path,
+                    text,
+                    _spirv_buffers(text)[0],
+                    output=output,
                 )
-                for path, text in zip(paths, texts)
+                for path, text, output in zip(
+                    paths, texts, (False, result.direction == "output")
+                )
             )
             if native_error:
                 skipped[index] = f"its native probe has an unexpected Vulkan interface\n{native_error}"
@@ -1319,7 +1325,11 @@ def _execute(
                 # Reflected bindings could silently follow a misplaced block.
                 # Establish a native verdict before reporting the static disagreement.
                 rebound[index] = f"Translation not dispatched: {changed}"
-        block = profiled or declares_constants(runs_as, paths[0], input_count=len(data))
+        block = (
+            receiver.operation in gles_vulkan.OFFSETS
+            if profiled
+            else declares_constants(runs_as, paths[0], input_count=len(data))
+        )
         constants = CONSTANTS if block else None
         # A subgroup operation's probes run as one workgroup (:mod:`.lanes`), every other probe one per invocation.
         group = THREADS if lanes.cooperative(result.feature) else 1
@@ -1359,22 +1369,23 @@ def _execute(
                 language=runs_as, source=text
             )
             if profiled:
-                # A second upload catches a constant folded into the shader.
+                # A second upload catches hard-coded constants or exchanged image bindings.
                 second = repeats[identity] = f"alternate-{identity}"
                 probe, payload = receiver.alternate(constants)
-                cases.append(
-                    _case(
-                        second,
-                        path,
-                        runs_as,
-                        data,
-                        payload,
-                        outputs,
-                        group,
-                        slots=case.slots,
-                        receiver=probe,
-                    )
+                alternate = _case(
+                    second,
+                    path,
+                    runs_as,
+                    data,
+                    payload,
+                    outputs,
+                    group,
+                    slots=case.slots,
+                    receiver=probe,
                 )
+                if receiver.operation == gles_vulkan.SHARED_SAMPLER:
+                    alternate.sampled_image_seed = gles_vulkan.SECOND_SEED
+                cases.append(alternate)
                 environments[second] = environments[identity]
         if profiled:
             continue  # Both interfaces were checked before dispatch.

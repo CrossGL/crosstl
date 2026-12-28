@@ -402,6 +402,30 @@ def test_manifest_lists_every_descriptor_with_its_texels(tmp_path):
     assert len((tmp_path / "resource1.bin").read_bytes()) == (16 + 4) * 16
 
 
+def test_alternate_texture_payload_does_not_reorder_descriptors(tmp_path):
+    records = vulkan_resources.declarations(_SEPARATE)
+    original = vulkan_resources.manifest(records, tmp_path).read_bytes()
+    paths = [tmp_path / f"resource{i}.bin" for i in (0, 1)]
+    before = [p.read_bytes() for p in paths]
+    vulkan_resources.seed_sampled_images(records, 5)
+    assert vulkan_resources.manifest(records, tmp_path).read_bytes() == original
+    assert "texel_seed" not in records[2]
+    for i, path in enumerate(paths):
+        assert records[i]["ordinal"] == i
+        assert before[i] == vulkan_resources.element_bytes(records[i], i)
+        assert path.read_bytes() == vulkan_resources.element_bytes(records[i], i + 5)
+        assert path.read_bytes() != before[i]
+
+
+@pytest.mark.parametrize("seed", [-1, True, 0.5])
+def test_invalid_image_seeds_are_rejected(seed):
+    records = vulkan_resources.declarations(_SEPARATE)
+    with pytest.raises(InterfaceChanged):
+        vulkan_resources.seed_sampled_images(records, seed)
+    with pytest.raises(InterfaceChanged):
+        vulkan_resources.seed_sampled_images(records[2:], 5)
+
+
 @pytest.mark.parametrize("depth, array", [(0, 1), (1, 0), (1, 1)])
 def test_widened_textures_keep_the_source_rows_and_mip_levels(tmp_path, depth, array):
     source = _SEPARATE.replace("2D 0 0", f"1D {depth} {array}")

@@ -183,3 +183,71 @@ def test_second_upload_failure_is_not_a_match():
     second = {"case": "alternate", "outcome": "timeout"}
     [found] = gles_vulkan.combine([first, second], {}, {"primary": "alternate"})
     assert found == {**first, "outcome": "timeout"}
+
+
+def test_shared_sampler_payloads_detect_an_image_exchange():
+    from tests.conformance import glsl_resources
+
+    probe = buffer_probe(_row("shared-sampler"))
+    (coordinates,) = probe.inputs()
+    assert np.min(coordinates) < 0 and np.max(coordinates) > 1
+    x = np.floor((coordinates % 1) * 4).astype(int)
+    assert set(x) == {0, 1, 2, 3}
+
+    def texels(seed):
+        record = {"dimension": "2D", "format": "rgba32f"}
+        data = glsl_resources.texels(record, seed)
+        return np.frombuffer(data, "<f4").reshape(4, 4, 4)[2, x]
+
+    for current, seed in (
+        (probe, 0),
+        (probe.alternate(None)[0], gles_vulkan.SECOND_SEED),
+    ):
+        a, b = texels(seed), texels(seed + 1)
+        actual = (a[:, 0] + b[:, 1]).view(np.uint32)
+        swapped = (b[:, 0] + a[:, 1]).view(np.uint32)
+        assert current.check_native(actual) == (True, {})
+        assert current.check_native(swapped)[0] == (seed == 0)
+
+
+def _swap_images(source):
+    assert "binding = 3)" in source and "binding = 4)" in source
+    return (
+        source.replace("binding = 3)", "binding = 9)")
+        .replace("binding = 4)", "binding = 3)")
+        .replace("binding = 9)", "binding = 4)")
+    )
+
+
+@pytest.mark.parametrize("direction", DIRECTIONS)
+def test_shared_sampler_needs_two_images_and_both_payloads(direction):
+    _vulkan()
+    action = runner.run_input if direction == "input" else runner.run_output
+    row = action(_feature("shared-sampler"), "gles")
+    assert row.outcome == "supported", row.detail
+    native, generated = row.sources
+    assert not linking.linkable(row)
+    sampler = 2 if direction == "output" else 5
+    relocated = generated.replace(
+        f"binding = {sampler}) uniform sampler ", "binding = 6) uniform sampler "
+    )
+    combined = generated.replace("#ifdef VULKAN", "#if 0")
+    assert generated != relocated and generated != combined
+    cases = [
+        row,
+        replace(row, sources=(native, _swap_images(generated))),
+        replace(row, sources=(native, relocated)),
+        replace(row, sources=(native, combined)),
+        replace(row, sources=(_swap_images(native), generated)),
+    ]
+    (same, swapped, moved, joined, bad_native), used = execution.run(
+        cases, _VULKAN, workers=1
+    )
+    assert used == [_VULKAN] and same.runtime == _VULKAN and same.outcome == "supported"
+    assert swapped.outcome == "wrong" and execution.DIVERGED in swapped.detail
+    for wrong in (moved, joined):
+        assert wrong.outcome == "wrong" and execution.REBOUND in wrong.detail
+    assert (
+        not bad_native.runtime
+        and "unexpected native shared-sampler" in bad_native.unrun
+    )

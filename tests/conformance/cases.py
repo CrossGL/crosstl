@@ -93,6 +93,8 @@ class Case:
     storage_write: tuple[str, str, int, bytes] | None = None
     # Source compilation policy required by the case's oracle, independent of target flags.
     source_options: dict = field(default_factory=dict)
+    # Vary deterministic Vulkan sampled-image payloads without changing the descriptor layout.
+    sampled_image_seed: int = 0
 
     @property
     def input_buffers(self):
