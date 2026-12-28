@@ -1,1 +1,0 @@
-`crosstl shader.metal --backend metal` without `--output` stops with an error instead of replacing the input file with the translation. The same goes for every other language whose output extension is the input's.

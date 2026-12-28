@@ -5,7 +5,7 @@ import re
 import pytest
 
 import crosstl
-from tests.kernel_value_helpers import run_code
+from tests.kernel_value_helpers import kernel_values, run_code
 
 HEADER = "#include <metal_stdlib>\nusing namespace metal;\n"
 STRUCTURES = HEADER + """
@@ -43,6 +43,7 @@ def translated(tmp_path, source, target):
     return crosstl.translate(str(path), backend=target, format_output=False)
 
 
+@pytest.mark.parametrize("target", ["vulkan", "wgsl"])
 @pytest.mark.parametrize(
     "source, constants",
     [
@@ -53,10 +54,20 @@ def translated(tmp_path, source, target):
     ],
     ids=["structures", "halves", "half-and-float", "shared"],
 )
-def test_the_second_kernel_reads_its_own_buffers(tmp_path, source, constants):
-    code = translated(tmp_path, source, "vulkan")
+def test_the_second_kernel_reads_its_own_buffers(tmp_path, source, constants, target):
+    code = translated(tmp_path, source, target)
+    name = "two"
+    if target == "wgsl":
+        from tools.coverage import execution, validators
+
+        if not (validators.available("wgsl") and validators.command("spirv-as")):
+            pytest.skip("needs the WGSL compiler and SPIR-V tools")
+        # WGSL assigns stage names in source order. The last kernel is
+        # always two, including the file with three kernels.
+        name = re.findall(r"@compute\s+@workgroup_size\([^)]+\)\s+fn (\w+)", code)[-1]
+        code = execution.as_spirv("wgsl", code)
     entries = re.findall(r"^\s*OpEntryPoint .*\n", code, re.M)
-    (second,) = (entry for entry in entries if '"two"' in entry)
+    (second,) = (entry for entry in entries if f'"{name}"' in entry)
     rest = "".join(entry for entry in entries if entry != second)
     code = code.replace("".join(entries), second + rest)
     # A uniform block takes 16 bytes at least.
@@ -71,4 +82,23 @@ def test_the_second_kernel_reads_its_own_buffers(tmp_path, source, constants):
 @pytest.mark.parametrize("source", [STRUCTURES, HALVES, HALF_AND_FLOAT, SHARED])
 @pytest.mark.parametrize("target", ["wgsl", "slang", "rust", "directx"])
 def test_other_targets_take_the_kernels(tmp_path, source, target):
-    assert "two" in translated(tmp_path, source, target)
+    code = translated(tmp_path, source, target)
+    if target == "wgsl":
+        assert code.count("@compute") == source.count("kernel void")
+    else:
+        assert "two" in code
+
+
+@pytest.mark.parametrize("target", ["vulkan", "wgsl", "slang", "directx", "rust"])
+def test_a_variable_hides_a_constant_in_its_own_braces(tmp_path, target):
+    source = HEADER + """
+struct Narrow { half a; short b; };
+kernel void k(device float* o [[buffer(0)]], constant Narrow& s [[buffer(1)]], constant half& t [[buffer(2)]]) {
+    float r = s.a + s.b + float(t);
+    { Narrow s = {4.0h, 5}; half t = 7.0h; r += s.a * 10 + s.b * 100 + float(t) * 1000; }
+    o[0] = r;
+}
+"""
+    buffers = [("f", [0.0]), ("H", [HALF_3, 2] + [0] * 6), ("H", [HALF_4] + [0] * 7)]
+    stored = kernel_values(tmp_path, source, target, buffers, 1)
+    assert stored[0] == [7549.0]

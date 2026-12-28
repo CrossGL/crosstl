@@ -18,7 +18,10 @@ from ..builtin_definitions import define_builtin_functions
 from ..constant_block_bytes import mark_narrow_references, read_constant_block_bytes
 from ..constant_buffer_layouts import hoist_constant_buffer_layouts
 from ..constant_buffer_values import wrap_constant_buffer_values
-from ..constant_reference_buffers import declare_constant_references_as_buffers
+from ..constant_reference_buffers import (
+    declare_constant_references_as_buffers,
+    declare_reference_arrays_as_buffers,
+)
 from ..constant_reference_layouts import hoist_constant_reference_layouts
 from ..default_buffer_layouts import mark_default_buffer_layouts
 from ..function_table_calls import refuse_function_table_calls
@@ -26,6 +29,7 @@ from ..glsl_buffer_array_parameters import bind_buffer_array_parameters
 from ..member_array_arguments import pass_member_arrays_by_value
 from ..member_placements import refuse_unplaced_member_offsets
 from ..memory_pointers import has_struct_pointers, index_struct_pointers
+from ..memory_views import layout_rules
 from ..narrow_storage import (
     keep_source_bytes,
     legalize_narrow_storage,
@@ -115,6 +119,7 @@ def run(program, report, entry_point=None) -> None:
     legalize_unsized_arrays(program, report.target)
     bind_buffer_array_parameters(program, report.target)
     read_buffers_from_textures(program, report.source, report.target)
+    declare_reference_arrays_as_buffers(program, report.target)
     legalize_narrow_storage(program, report.source, report.target)
     mark_default_buffer_layouts(program, report.target)
     pass_member_arrays_by_value(program, report.target)
@@ -125,6 +130,10 @@ def run(program, report, entry_point=None) -> None:
     _lay_out_buffers(program, report.source, report.target)
     materialize_buffer_strides(program, report.target)
     wrap_constant_buffer_values(program, report.target)
+    if layout_rules(report.source) == "cuda":
+        read_constant_block_bytes(
+            program, report.target, report.source, arguments=False
+        )
     read_narrow_uniforms(program, report.target, report.source)
     refuse_unplaced_member_offsets(program, report.target)
     mark_push_constant_layouts(program, report.target)
