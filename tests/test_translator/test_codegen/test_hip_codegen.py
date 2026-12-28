@@ -7547,6 +7547,36 @@ class TestHipCodeGen:
         assert "imageLoad(" not in hip_code
         assert "imageStore(" not in hip_code
 
+    def test_hip_cube_array_texels_compile_with_separate_layers_and_faces(
+        self, tmp_path
+    ):
+        source = """
+        shader Cube {
+            imageCubeArray colors;
+            iimageCubeArray signedValues;
+            uimageCubeArray counters;
+            compute {
+                @workgroup_size(1)
+                void main() {
+                    ivec4 fromCoord = ivec4(11, 13, 3, 7);
+                    ivec4 toCoord = ivec4(5, 9, 2, 1);
+                    vec4 color = imageLoad(colors, fromCoord);
+                    int delta = imageLoad(signedValues, fromCoord);
+                    uint count = imageLoad(counters, fromCoord);
+                    imageStore(colors, toCoord, color);
+                    imageStore(signedValues, toCoord, delta);
+                    imageStore(counters, toCoord, count);
+                }
+            }
+        }
+        """
+        code = HipCodeGen().generate(Parser(Lexer(source).tokens).parse())
+        assert "cgl_cube_array_load<int>(signedValues, fromCoord)" in code
+        assert "cgl_cube_array_store<int>(signedValues, toCoord, delta)" in code
+        assert "return __hipMapFrom<T>(texel);" in code
+        assert "__hipMapTo<float4::Native_vec_>(value)" in code
+        compile_hip_if_hipcc_available(code, tmp_path)
+
     def test_cube_array_image_ir_calls_emit_hip_surface_helpers_or_diagnostics(self):
         cube_array_ast = ShaderNode(
             "CubeArrayImages",
@@ -7627,29 +7657,25 @@ class TestHipCodeGen:
 
         assert "hipSurfaceObject_t cubeLayers;" in hip_code
         assert "hipSurfaceObject_t cubeCounters;" in hip_code
+        assert hip_code.count("__ockl_image_load_CMa(") == 1
+        assert hip_code.count("__ockl_image_store_CMa(") == 1
         assert (
-            "__device__ T cgl_surfCubemapLayeredread"
-            "(hipSurfaceObject_t surfObj, int x, int y, int face, int layer)"
+            hip_code.count("make_int4(coord.x, coord.y, coord.w, 0).data, coord.z") == 2
+        )
+        assert "_lod_CM(" not in hip_code
+        assert (
+            hip_code.count("coord.x * sizeof(T), coord.y, 6 * coord.w + coord.z") == 2
+        )
+        assert (
+            "float4 cubeLayer = cgl_cube_array_load<float4>(cubeLayers, coord);"
             in hip_code
         )
+        assert "cgl_cube_array_store<float4>(cubeLayers, coord, cubeLayer);" in hip_code
         assert (
-            "float4 cubeLayer = cgl_surfCubemapLayeredread<float4>"
-            "(cubeLayers, coord.x * sizeof(float4), coord.y, coord.z, "
-            "coord.w);" in hip_code
+            "unsigned int counter = cgl_cube_array_load<uint>(cubeCounters, coord);"
+            in hip_code
         )
-        assert (
-            "surfCubemapLayeredwrite(cubeLayer, cubeLayers, "
-            "coord.x * sizeof(float4), coord.y, coord.z, coord.w);" in hip_code
-        )
-        assert (
-            "unsigned int counter = cgl_surfCubemapLayeredread<uint>"
-            "(cubeCounters, coord.x * sizeof(uint), coord.y, coord.z, "
-            "coord.w);" in hip_code
-        )
-        assert (
-            "surfCubemapLayeredwrite(counter, cubeCounters, "
-            "coord.x * sizeof(uint), coord.y, coord.z, coord.w);" in hip_code
-        )
+        assert "cgl_cube_array_store<uint>(cubeCounters, coord, counter);" in hip_code
         assert (
             "float4 badLayer = /* unsupported HIP image resource call: "
             "imageLoad coordinate rank on imageCubeArray */ "
