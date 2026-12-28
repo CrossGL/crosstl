@@ -27,6 +27,7 @@ from ..semantics.opencl_intrinsics import (
     OPENCL_FUNCTIONS,
     OPENCL_MATH,
     PACKED_DOTS,
+    PIPE_FUNCTIONS,
     POINTER_FUNCTIONS,
     VECTOR_MEMORY,
     WORK_ITEM_QUERIES,
@@ -37,6 +38,7 @@ from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
 from .opencl_integer_dot import integer_dot, is_byte_vector
 from .opencl_math import lower_math
 from .opencl_ordered_atomics import lower_default_atomic, lower_fence
+from .opencl_pipes import lower_pipe_function
 from .opencl_pointer_functions import lower_event_function, lower_pointer_function
 from .opencl_printf import lower_print
 from .opencl_refusals import refuse
@@ -361,6 +363,8 @@ def lower_builtin_call(gen, name, arguments):
         return lower_data_call(gen, name, arguments)
     if name in EVENT_FUNCTIONS or name == "event_t":
         return lower_event_function(gen, name, arguments)
+    if name in PIPE_FUNCTIONS:
+        return lower_pipe_function(gen, name, arguments)
     if name in POINTER_FUNCTIONS:
         return lower_pointer_function(gen, name, arguments)
     if name in VECTOR_MEMORY:

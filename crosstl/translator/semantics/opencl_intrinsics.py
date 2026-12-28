@@ -133,8 +133,25 @@ POINTER_FUNCTIONS = frozenset(
 EVENT_FUNCTIONS = frozenset(
     {"async_work_group_copy", "async_work_group_strided_copy", "wait_group_events"}
 )
+# Section 6.15.18. A collective reservation and its commit use the same scope.
+PIPE_FUNCTIONS = frozenset(
+    {
+        "read_pipe",
+        "write_pipe",
+        "get_pipe_num_packets",
+        "get_pipe_max_packets",
+        "is_valid_reserve_id",
+    }
+    | {
+        f"{scope}{op}_{access}_pipe"
+        for scope in ("", "work_group_", "sub_group_")
+        for op in ("reserve", "commit")
+        for access in ("read", "write")
+    }
+)
 OPENCL_FUNCTIONS = (
     EVENT_FUNCTIONS
+    | PIPE_FUNCTIONS
     | POINTER_FUNCTIONS
     | IMAGE_FORMAT_QUERIES
     | {f"opencl_{name}" for name in DEFAULT_ATOMICS}

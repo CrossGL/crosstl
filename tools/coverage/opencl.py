@@ -7,7 +7,15 @@ import re
 from .dialect import Buffer, Dialect, Handle, ProbeError
 from .model import OPENCL_ATOMICS as ATOMIC_TYPES
 from .model import OPENCL_ENUMERATIONS as ENUMERATIONS
-from .model import OPENCL_FENCE_ARGUMENTS, STRING, VOID, Param, Signature, Type
+from .model import (
+    OPENCL_FENCE_ARGUMENTS,
+    OPENCL_PIPE_FUNCTIONS,
+    STRING,
+    VOID,
+    Param,
+    Signature,
+    Type,
+)
 
 # The OpenCL C handle types a built-in makes, and the call a probe makes one with. An event_t is zero where no copy
 # made it (OpenCL C 3.0, section 6.15.11); the others come from the device-side enqueue functions (section 6.15.16).
@@ -17,10 +25,6 @@ _HANDLES = {
     "clk_event_t": "create_user_event()",
     "ndrange_t": "ndrange_1D(1)",
 }
-# A reservation of packets in a pipe, which the kernel takes as an argument (section 6.15.17).
-_PIPE = "read_only pipe int"
-# A function that commits a reservation, and so takes the reservation of its own kind on the pipe it is given.
-_COMMIT = re.compile(r"((?:work_group_|sub_group_)?)commit_(read|write)_pipe")
 # A block, which the device-side enqueue functions run or query; the probe's block does nothing.
 _BLOCK = "void (^block)(void)"
 # A pointer into one named address space, a generic pointer, and a constant array, as the header spells them.
@@ -50,8 +54,8 @@ class OpenCL(Dialect):
     }
     _HALF = re.compile(r"\bhalf\d*\b")
     _FP16 = "#pragma OPENCL EXTENSION cl_khr_fp16 : enable"
-    # An image or a pipe is a kernel argument, declared with its access qualifier.
-    _IMAGE = re.compile(r"(?:read_only|write_only|read_write) (?:image|pipe)")
+    # An image is a kernel argument, declared with its access qualifier.
+    _IMAGE = re.compile(r"(?:read_only|write_only|read_write) image")
     # A sampler every image read accepts: integer and floating-point coordinates, and integer image formats.
     _SAMPLER = (
         "CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP_TO_EDGE | CLK_FILTER_NEAREST"
@@ -136,7 +140,7 @@ class OpenCL(Dialect):
         return f"__local {self.type(kind.element)} {name}{count};"
 
     def holding(self, opaque: str) -> str:
-        return opaque if opaque in _HANDLES or opaque == "reserve_id_t" else ""
+        return opaque if opaque in _HANDLES else ""
 
     def reading(self, opaque: str) -> tuple[Type, str] | None:
         # An enumeration is an unsigned integer: get_fence returns the cl_mem_fence_flags of a pointer.
@@ -148,23 +152,8 @@ class OpenCL(Dialect):
             return Type("uint"), "(uint)({} != 0)"
         return None
 
-    def assignment(
-        self, name: str, kind: Type, arguments: list[str]
-    ) -> tuple[list[str], str] | None:
-        # A commit takes a reservation that the reserve function of its kind made on the same pipe; :meth:`handle`
-        # leaves the reservation to be made here.
-        commit = _COMMIT.fullmatch(name)
-        if not commit:
-            return None
-        prefix, access = commit.groups()
-        pipe, reservation = arguments
-        line = (
-            f"reserve_id_t {reservation} = {prefix}reserve_{access}_pipe({pipe}, 1u);"
-        )
-        return [line], f"{name}({pipe}, {reservation})"
-
     def handle(self, kind: Type, name: str) -> Handle | None:
-        """A handle the built-in that makes it returns; an image or a pipe the kernel takes; a ``__local`` pointer
+        """A handle the built-in that makes it returns; an image the kernel takes; a ``__local`` pointer
         to a work-group array, or a ``__global`` one into the output buffer; a generic pointer to a handle; and a
         constant array of ones."""
         spelling = kind.opaque
@@ -174,14 +163,6 @@ class OpenCL(Dialect):
             return Handle(name, (f"{spelling} {name} = {_HANDLES[spelling]};",))
         if spelling == _BLOCK:
             return Handle("^{}")
-        if spelling == "reserve_id_t" and name not in ("", "a0"):
-            # A reservation that follows the call's pipe, the probe's first argument, is made on that pipe by the
-            # reserve function the call pairs with (:meth:`assignment`).
-            return Handle(name)
-        if spelling == "reserve_id_t":
-            pipe = f"{name}_pipe"
-            line = f"reserve_id_t {name} = reserve_read_pipe({pipe}, 1u);"
-            return Handle(name, (line,), (f"{_PIPE} {pipe};",))
         if self._IMAGE.match(spelling):
             return Handle(name, declarations=(f"{spelling} {name};",))
         space = _SPACE_POINTER.fullmatch(spelling)
@@ -331,3 +312,75 @@ def event_kernel(dialect: Dialect, name: str, signature: Signature, baseline: bo
         declarations=[f"{space} float tile[3];"],
     )
     return kernel, ("float", f"-> {Type('float')!r}")
+
+
+def pipe_kernel(dialect: Dialect, name: str, signature: Signature, baseline: bool):
+    """Move one int per successful reservation and commit at its original scope.
+
+    A one-item work-group lets every member of each collective execute the same
+    reservation and commit, and gives the only lane exclusive use of index zero.
+    """
+    calls = OPENCL_PIPE_FUNCTIONS[name]
+    read = "write_pipe" not in calls
+    mode = "read" if read else "write"
+    packet = Type("int")
+    reservation = Type.other("reserve_id_t")
+    pipe = Param(Type.other(f"{mode}_only pipe int"))
+    query = name.startswith("get_pipe_")
+    valid = name == "is_valid_reserve_id"
+    if query:
+        expected = Signature(Type("uint"), (pipe,))
+    elif valid:
+        expected = Signature(Type("bool"), (Param(reservation),))
+    elif len(calls) == 1:
+        expected = Signature(
+            packet, (pipe, Param(packet, "out" if read else "address"))
+        )
+    elif "reserve_" in name:
+        expected = Signature(reservation, (pipe, Param(Type("uint"))))
+    else:
+        expected = Signature(VOID, (pipe, Param(reservation)))
+    if signature != expected:
+        raise ProbeError(f"no bounded pipe probe for this {name} overload")
+
+    arg, rid = ("a0_pipe", "a0") if valid else ("a0", "a1")
+    scalar = "uint" if query else "int"
+    body = []
+    if query:
+        result = "i" if baseline else f"{name}({arg})"
+    else:
+        body = ["int item = iin[i];", "int status = -1;"]
+        if not baseline:
+            if len(calls) == 1:
+                body.append(f"status = {name}({arg}, &item);")
+            else:
+                reserve, check, move, commit = calls
+                body += [
+                    f"reserve_id_t {rid} = {reserve}({arg}, 1u);",
+                    f"if ({check}({rid})) {{",
+                    f"    status = {move}({arg}, {rid}, 0u, &item);",
+                    f"    {commit}({arg}, {rid});",
+                    "}",
+                ]
+        result = "item" if baseline else "status == 0 ? item : status"
+    body.append(f"outp[i] = {result};")
+    buffers = [] if query else [("int", "iin")]
+    buffers.append((scalar, "outp"))
+    if dialect.language == "opencl":
+        kernel = dialect.kernel(buffers, body, params=[f"{mode}_only pipe int {arg}"])
+    else:
+        params = [
+            f"@group(0) @binding({slot}) var<storage, read_write> {buffer}: array<{kind}>"
+            for slot, (kind, buffer) in enumerate(buffers)
+        ]
+        params.append(f"opencl_{mode}_pipe<int> {arg}")
+        lines = [
+            "@compute @workgroup_size(1, 1, 1)",
+            f"fn {dialect.entry}({', '.join(params)}) {{",
+            "    uint i = gl_GlobalInvocationID.x;",
+            *(f"    {line}" for line in body),
+            "}",
+        ]
+        kernel = "\n".join(lines) + "\n"
+    inputs = () if query else ("int",)
+    return kernel, (*inputs, f"-> {Type(scalar)!r}")

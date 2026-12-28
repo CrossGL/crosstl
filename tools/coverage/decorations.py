@@ -29,6 +29,7 @@ from .features.opencl import DEFAULT_ATOMICS
 from .model import (
     OPENCL_EVENT_FUNCTIONS,
     OPENCL_FENCE_ARGUMENTS,
+    OPENCL_PIPE_FUNCTIONS,
     OPENCL_POINTER_FUNCTIONS,
     Feature,
 )
@@ -373,6 +374,14 @@ def lost(feature: Feature, language: str, source: str, imported: str = "") -> st
             for required in (transfer, "wait_group_events"):
                 if not re.search(rf"\b{required}\s*\(", code):
                     return f"{LOSES} OpenCL C {required}"
+    if (
+        feature.language == language == "opencl"
+        and feature.name in OPENCL_PIPE_FUNCTIONS
+    ):
+        code = _opencl_code(source)
+        for required in OPENCL_PIPE_FUNCTIONS[feature.name]:
+            if not re.search(rf"\b{required}\s*\(", code):
+                return f"{LOSES} OpenCL C {required}"
     if feature.language == language == "opencl" and (
         feature.name in DEFAULT_ATOMICS
         or feature.name in OPENCL_POINTER_FUNCTIONS

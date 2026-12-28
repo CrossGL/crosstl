@@ -160,6 +160,30 @@ OPENCL_ENUMERATIONS = {
 OPENCL_EVENT_FUNCTIONS = frozenset(
     {"async_work_group_copy", "async_work_group_strided_copy", "wait_group_events"}
 )
+# Calls which must survive together in each pipe probe. Never reserve a packet without
+# transferring it and committing the reservation at the same scope.
+OPENCL_PIPE_FUNCTIONS = {
+    name: (name,)
+    for name in (
+        "get_pipe_num_packets",
+        "get_pipe_max_packets",
+        "read_pipe",
+        "write_pipe",
+    )
+}
+for _prefix in ("", "work_group_", "sub_group_"):
+    for _move in ("read_pipe", "write_pipe"):
+        _reserve = f"{_prefix}reserve_{_move}"
+        _commit = f"{_prefix}commit_{_move}"
+        OPENCL_PIPE_FUNCTIONS[_reserve] = OPENCL_PIPE_FUNCTIONS[_commit] = (
+            _reserve,
+            "is_valid_reserve_id",
+            _move,
+            _commit,
+        )
+OPENCL_PIPE_FUNCTIONS["is_valid_reserve_id"] = OPENCL_PIPE_FUNCTIONS[
+    "reserve_read_pipe"
+]
 OPENCL_POINTER_FUNCTIONS = frozenset(
     {"get_fence", "to_global", "to_local", "to_private", "prefetch"}
 )

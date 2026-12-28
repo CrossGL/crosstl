@@ -505,7 +505,7 @@ def undeclared_identifier_uses(program, target=None, entry_point=None):
     structs = _struct_members(program)
     module = _module_names(program, structs)
     if target == "opencl":
-        module.update(FENCE_FLAGS, MEMORY_SCOPES)
+        module.update(FENCE_FLAGS, MEMORY_SCOPES, {"CLK_NULL_RESERVE_ID"})
     module |= set((getattr(program, "annotations", None) or {}).get(EXTENT_MACROS, ()))
     every_stage = set()
     stage_names = {}

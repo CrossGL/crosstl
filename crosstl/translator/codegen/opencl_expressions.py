@@ -36,6 +36,7 @@ from .opencl_types import (
     BOOL,
     FLOAT,
     NULL,
+    RESERVE_ID,
     UINT,
     CLType,
     convert_type,
@@ -144,6 +145,8 @@ class OpenCLExpressionMixin:
             symbol = self.lookup(node.name)
             if symbol is None:
                 refuse(f"assignment: '{node.name}' is not a variable")
+            if symbol.type.kind == "pipe":
+                refuse("assignment: OpenCL pipes are not assignable")
             if symbol.kind in ("uniform", "constant"):
                 refuse(f"assignment: '{node.name}' is read-only")
             return symbol.text, symbol.type, symbol.space
@@ -233,6 +236,8 @@ class OpenCLExpressionMixin:
         symbol = self.lookup(name)
         if symbol is not None:
             return unpack(symbol.text, symbol.type)
+        if name == "CLK_NULL_RESERVE_ID":
+            return name, RESERVE_ID
         builtin = self.work_item_builtin(name)
         if builtin is not None:
             return self.work_item(builtin, None)

@@ -151,6 +151,12 @@ class OpenCLFenceScopeUnsupportedError(TranslationDiagnostic):
     code = CODE_PREFIX + "opencl-fence-scope-unsupported"
 
 
+class OpenCLPipeAccessError(TranslationDiagnostic):
+    """OpenCL C requires a single read or write direction for each pipe."""
+
+    code = CODE_PREFIX + "opencl-pipe-access"
+
+
 class OpenCLBlockUnsupportedError(TranslationDiagnostic):
     """An OpenCL C block (``^(float x) { ... }``, OpenCL C 3.0, "Blocks"), which CrossGL has no closure for."""
 
@@ -2021,7 +2027,18 @@ class OpenCLToCrossGLConverter(
             return "pipe"
 
         mapped_element_type = self.convert_hip_type_to_crossgl(element_type)
-        return f"pipe_{self.sanitize_opencl_type_identifier(mapped_element_type)}"
+        access = {part.strip("_") for part in parts[:pipe_index]} & {
+            "read_only",
+            "write_only",
+            "read_write",
+        }
+        if len(access) > 1 or "read_write" in access:
+            raise OpenCLPipeAccessError(
+                "an OpenCL pipe must be read_only or write_only"
+            )
+        # A pipe without an explicit access qualifier is read-only (OpenCL C 6.15.18).
+        mode = "write" if "write_only" in access else "read"
+        return f"opencl_{mode}_pipe<{mapped_element_type}>"
 
     def is_opencl_pipe_type(self, type_name):
         return "pipe" in str(type_name).split()
@@ -2086,9 +2103,11 @@ class OpenCLToCrossGLConverter(
             "&&",
             *self.OPENCL_ADDRESS_SPACE_QUALIFIERS,
         }
-        stripped = " ".join(
-            part for part in str(type_name).split() if part not in qualifiers
-        )
+        parts = str(type_name).split()
+        if "pipe" in parts:
+            # The access mode is part of the type, even behind a typedef.
+            qualifiers -= {"read_only", "write_only", "read_write"}
+        stripped = " ".join(part for part in parts if part not in qualifiers)
         return self.strip_opencl_elaborated_type_keyword(stripped)
 
     def strip_opencl_elaborated_type_keyword(self, type_name):
