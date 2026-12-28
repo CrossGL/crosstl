@@ -5,11 +5,14 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
+from ...translator.codegen.array_utils import evaluate_literal_int_expression
+from .member_enums import _literal_value
 from .text_scanners import mask_comments_and_literals
 
 __all__ = [
     "ENUM",
     "EnumDeclaration",
+    "arithmetic_base",
     "enumerator_types",
     "enumerators",
     "namespace_enums",
@@ -53,6 +56,35 @@ def enumerators(masked: str, start: int, code: str | None = None):
                 return found
         elif depth == 0:
             return None
+    return None
+
+
+def arithmetic_base(masked: str, match: re.Match) -> str | None:
+    """The declared base, or the promoted integer type when every value is known."""
+    if match["scoped"]:
+        return None
+    if match["type"]:
+        return match["type"][1:].strip()
+    members = enumerators(masked, match.end() - 1)
+    if members is None:
+        return None
+    number, low, high = -1, 0, 0
+    known = {}
+    for name, expression in members:
+        if expression is None:
+            number += 1
+        else:
+            number = _literal_value(expression)
+            if number is None:
+                number = evaluate_literal_int_expression(expression, known)
+            if number is None:
+                return None
+        known[name] = number
+        low, high = min(low, number), max(high, number)
+    if -(1 << 31) <= low and high < 1 << 31:
+        return "int"
+    if low >= 0 and high < 1 << 32:
+        return "uint"
     return None
 
 
