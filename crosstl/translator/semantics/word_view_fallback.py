@@ -34,6 +34,7 @@ from ..codegen.glsl_float_atomic_storage import OpenGLFloatAtomicStorageError
 from ..codegen.glsl_refusals import OpenGLLoweringRefused
 from ..codegen.glsl_union_storage import OpenGLUnionLayoutError
 from ..codegen.hlsl_refusals import DirectXLoweringRefused
+from ..codegen.hlsl_shared_array_outputs import DirectXSharedArrayOverflow
 from ..codegen.opencl_memory import BLOCK_ADDRESS
 from ..codegen.opencl_refusals import OpenCLLoweringRefused
 from ..codegen.opengl_values import (
@@ -331,7 +332,7 @@ def generate_or_view_words(program, generate, reimport):
     except ValueError as error:
         # These say what the program asks that the target cannot answer in any form.
         if getattr(error, "reason", "") == "buffer-identity" or isinstance(
-            error, ResourceArrayIndexUnboundedError
+            error, (ResourceArrayIndexUnboundedError, DirectXSharedArrayOverflow)
         ):
             raise
         raise refusal from None

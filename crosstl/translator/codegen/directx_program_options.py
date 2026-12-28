@@ -69,6 +69,7 @@ from .hlsl_entry_arguments import (
 from .hlsl_fragment_interlock import lower_hlsl_fragment_interlocks
 from .hlsl_intrinsic_functions import rename_hlsl_intrinsic_functions
 from .hlsl_keyword_names import legalize_hlsl_keyword_names
+from .hlsl_shared_array_outputs import check_shared_array_outputs
 from .hlsl_specialized_workgroup_size import name_specialized_workgroup_sizes
 from .hlsl_vk_locations import validate_vulkan_points
 from .hlsl_work_graph_nodes import pin_hlsl_node_names
@@ -680,6 +681,10 @@ class DirectXProgramOptionMixin:
             )
         finally:
             self.written_foreign_type_names = None
+        if (getattr(ast, "annotations", None) or {}).get("cuda_shared_arrays"):
+            check_shared_array_outputs(
+                ast, self.hlsl_software_subgroup_stage_entries(ast, target_stage)
+            )
         return code
 
     def render_hlsl_program(self, ast, target_stage=None):
