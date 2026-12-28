@@ -207,6 +207,14 @@ def test_widening_an_unsigned_workgroup_size_keeps_its_low_word(tmp_path):
     assert "outp[6] = uint64_t((int(gl_WorkGroupSize.x) - 9));" in code
 
 
+def test_fixed_workgroup_size_keeps_the_direct_conversion(tmp_path):
+    fixed = WIDEN.replace("@host_workgroup_size", "@workgroup_size(8, 1, 1)")
+    code = _translate(tmp_path, fixed, "opengl", "fixed.cgl")
+    assert "layout(local_size_x = 8," in code
+    assert "outp[0] = uint64_t(gl_WorkGroupSize.x);" in code
+    assert "0xFFFFFFFFul" not in code
+
+
 def _validated_module(tmp_path, code, api, environment):
     if not GLSLANG or not shutil.which("spirv-val"):
         pytest.skip("glslangValidator and spirv-val are required")

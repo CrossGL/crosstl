@@ -78,6 +78,14 @@ def widen_workgroup_size(generator, expression, rendered, destination):
     """
     if destination not in ("uint64_t", "int64_t") or "gl_WorkGroupSize" not in rendered:
         return None
+    # A fixed layout never needs the workaround. Helpers can use the
+    # workgroup size too, so consider the entries in the translated program.
+    program = getattr(generator, "glsl_lowered_program", None)
+    if program is not None and not any(
+        is_host_sized_workgroup(config) or has_specialized_workgroup_size(config)
+        for _, _, config in generator.glsl_software_subgroup_stage_entries(program.root)
+    ):
+        return None
     source = generator.glsl_value_type_info(
         generator.glsl_source_expression_type(expression)
     )
