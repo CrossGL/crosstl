@@ -40,6 +40,7 @@ from .translator.semantics.narrow_storage import (
     check_narrow_buffer_layout,
     request_narrow_buffer_layout,
 )
+from .translator.semantics.pointer_members import refused_pointer_members
 from .translator.semantics.rule_pragmas import rule_pragma
 from .translator.semantics.subgroup_matrices import keep_native_matrices
 from .translator.semantics.word_view_fallback import (
@@ -508,8 +509,12 @@ def _target_program(
 
         target.kernel_entries = imported_kernel_entries(program)
         entry_points = [name for _, name in target.kernel_entries]
-    whole = not (entry_points or entry_point)
-    if word_views or needs_word_views(program, normalized_backend, whole):
+    if (
+        word_views
+        or needs_word_views(program, normalized_backend)
+        or not (entry_points or entry_point)
+        and refused_pointer_members(program, normalized_backend)
+    ):
         request_word_views(program)
     request_narrow_buffer_layout(program, narrow_buffer_layout, normalized_backend)
     keep_native_matrices(program, requested_backend)

@@ -50,7 +50,6 @@ from ..codegen.spirv_values import UnsupportedSPIRVFeatureError
 from .builtin_input_reads import stage_entries
 from .hub_types import call_name, element_type_node
 from .memory_pointers import WORD_VIEWS
-from .pointer_members import refused_pointer_members
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
 from .structured_layouts import StructuredLayoutUnsupportedError
 
@@ -249,15 +248,10 @@ def _record_views(program, stages, target):
     )
 
 
-def needs_word_views(program, target, whole=True) -> bool:
-    """Whether HLSL or GLSL requires a word view for the call of an entry point or for a pointer in a structure.
-
-    ``whole`` tells that the output holds every entry point of ``program``.
-    """
+def needs_word_views(program, target) -> bool:
+    """Whether an entry point's call requires a word view in HLSL or GLSL."""
     if target not in ("directx", "opengl") or not isinstance(program, A.ShaderNode):
         return False
-    if whole and refused_pointer_members(program, target):
-        return True
     calls = _UntypedArguments(program)
     moved_buffers = target == "directx" and program.structs and program.global_variables
     if not calls.untyped and not moved_buffers:
