@@ -36,11 +36,81 @@ def test_an_empty_module_is_not_a_shader(language):
             "@/*stage*/compute @workgroup_size(1) fn f() {}",
         ),
         ("wgsl", "@vertex fn f() {}", "// /*\n@compute @workgroup_size(1) fn f() {}"),
+        (
+            "wgsl",
+            "/* //* nested */ @compute */ fn helper() {}",
+            "/* //* inner */ @vertex */ @compute @workgroup_size(1) fn f() {}",
+        ),
+        ("mojo", "from std.math import *\n", "def probe() -> None:\n    pass\n"),
     ],
 )
 def test_the_entry_must_be_defined_outside_comments(language, library, shader):
     assert entries.MISSING in entries.missing(language, "compute", library)
     assert not entries.missing(language, "compute", shader)
+
+
+@pytest.mark.parametrize(
+    ("language", "stage", "module"),
+    [
+        ("slang", "fragment", '[shader("pixel")] float4 ps() : SV_Target {return 0;}'),
+        (
+            "slang",
+            "tessellation-evaluation",
+            '[shader("hull")] void hs() {}\n[shader("domain")] void ds() {}',
+        ),
+        ("rust", "task", "#[spirv(task_ext)] pub fn main() {}"),
+        ("rust", "closest-hit", "#[spirv(closest_hit)] pub fn main() {}"),
+        ("spirv", "mesh", 'OpEntryPoint MeshEXT %mesh "main"'),
+        (
+            "spirv",
+            "compute",
+            'OpEntryPoint GLCompute %cs "f"\nOpEntryPoint Vertex %vs "v"',
+        ),
+    ],
+)
+def test_explicit_stage_aliases_and_multiple_entry_points(language, stage, module):
+    assert not entries.missing(language, stage, module)
+    assert entries.MISSING in entries.missing(language, "geometry", module)
+
+
+def test_slang_can_get_its_stage_from_the_compiler_command():
+    source = '// [shader("vertex")]\n[numthreads(1, 1, 1)] void main() {}'
+    assert not entries.missing("slang", "compute", source)
+
+
+@pytest.mark.parametrize(
+    ("language", "source"),
+    [
+        (
+            "rust",
+            "#![no_std]\nuse spirv_std::spirv;\n#[spirv(fragment)] pub fn main() {}",
+        ),
+        ("slang", '[shader("vertex")] float4 main() : SV_Position { return 0; }'),
+        (
+            "wgsl",
+            "/* //* nested */ @compute */ @vertex fn f() -> @builtin(position) vec4f {return vec4f(1);}",
+        ),
+        (
+            "spirv",
+            """OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main"
+OpExecutionMode %main OriginUpperLeft
+%void = OpTypeVoid
+%fun = OpTypeFunction %void
+%main = OpFunction %void None %fun
+%label = OpLabel
+OpReturn
+OpFunctionEnd
+""",
+        ),
+    ],
+)
+def test_a_valid_graphics_shader_does_not_satisfy_a_compute_probe(language, source):
+    if not validators.available(language):
+        pytest.skip(f"{validators.TOOLS[language]} is not installed")
+    assert validators.validate(language, source, "compute").accepted
+    assert entries.MISSING in entries.missing(language, "compute", source)
 
 
 @pytest.mark.parametrize(
