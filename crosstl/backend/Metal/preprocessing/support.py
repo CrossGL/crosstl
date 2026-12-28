@@ -828,6 +828,7 @@ class _MetalDataMember:
     initializer_style: str = "="
     array_suffix: str = ""
     span: Optional[Tuple[int, int]] = None
+    width: str = ""
 
     @property
     def is_pointer(self) -> bool:

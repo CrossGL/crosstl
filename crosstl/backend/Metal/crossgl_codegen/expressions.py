@@ -14,6 +14,7 @@ from ..aggregate_scalar_conversions import (
     render_explicit_aggregate_scalar_conversion,
 )
 from ..array_members import import_array_member_call
+from ..bit_field_members import promote_bit_fields, promote_selected_bit_fields
 from ..half_texels import render_half_texel_operand
 from ..imageblocks import import_imageblock_call
 from ..implicit_constructor_conversions import convert_user_call_arguments
@@ -65,6 +66,8 @@ class MetalExpressionMixin:
         )
         if comma is not None:
             return comma
+        if expr.op not in {"&&", "||"}:
+            promote_bit_fields(self, expr, "left", "right")
         free_operator_call = self.generate_metal_free_operator_call(
             expr.op,
             (expr.left, expr.right),
@@ -726,6 +729,8 @@ class MetalExpressionMixin:
 
     def generate_unary_expression(self, expr, is_main=False):
         """Render a Metal unary operator expression as CrossGL syntax."""
+        if expr.op in {"-", "+", "~"}:
+            promote_bit_fields(self, expr, "operand")
         free_operator_call = self.generate_metal_free_operator_call(
             expr.op,
             (expr.operand,),
@@ -811,6 +816,7 @@ class MetalExpressionMixin:
 
     def generate_ternary_expression(self, expr, is_main=False):
         """Render a Metal conditional expression as CrossGL syntax."""
+        promote_selected_bit_fields(self, expr)
         wide_vector = self.wide_vector_expression_info(
             expr.true_expr
         ) or self.wide_vector_expression_info(expr.false_expr)

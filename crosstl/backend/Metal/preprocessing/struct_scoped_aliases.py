@@ -12,6 +12,7 @@ from typing import (
     Tuple,
 )
 
+from ..aggregate_layouts import without_functions
 from ..name_patterns import any_name
 from ..pattern_cache import pattern as _cached_pattern
 from ..qualified_alias_rules import QualifiedAliasRules
@@ -71,6 +72,8 @@ class MetalStructScopedAliasMixin:
         for match in re.finditer(r"\b(?P<aggregate_kind>struct|class|union)\s+", code):
             start = match.start()
             if self._containing_span(start, template_spans) is not None:
+                continue
+            if re.search(r"\benum\s+$", code[max(0, start - 32) : start]):
                 continue
             name_start, head_alignments = skip_struct_head_specifiers(code, match.end())
             name, consumed = self._read_identifier(code, name_start)
@@ -139,7 +142,11 @@ class MetalStructScopedAliasMixin:
             natural_alignment = alignment_is_natural(head_alignments)
             nested = any("{" in member.type_text for member in ordered_members)
             layout_text = (
-                body if natural_alignment and (nested or not layout_supported) else ""
+                without_functions(
+                    body, body_start + 1, [*methods, *template_methods, *constructors]
+                )
+                if natural_alignment and (nested or not layout_supported)
+                else ""
             )
             layout_supported = layout_supported and natural_alignment
             definitions.append(

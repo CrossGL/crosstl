@@ -4,6 +4,7 @@ import re
 
 from ....translator.codegen.array_utils import evaluate_literal_int_expression
 from ....translator.semantics.metal_runtime_types import METAL_RUNTIME_ENUMERATORS
+from ..bit_field_members import storage_members
 from ..initialized_array_extents import declarator_array_parts
 from ..MetalAst import (
     EnumNode,
@@ -527,7 +528,7 @@ class MetalIdentifierMixin:
         offset = 0
         aggregate_alignment = 1
         is_union = getattr(struct_node, "aggregate_kind", None) == "union"
-        for member in getattr(struct_node, "members", []) or []:
+        for member in storage_members(self, struct_node):
             if not isinstance(member, VariableNode):
                 if isinstance(
                     member,

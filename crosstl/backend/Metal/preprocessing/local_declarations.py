@@ -32,7 +32,7 @@ from ..local_decltypes import (
     complete_declared_type,
     substitute_local_decltypes_in,
 )
-from ..member_declarator_lists import split_member_declarator_list
+from ..member_declarator_lists import split_bit_fields, split_member_declarator_list
 from ..name_patterns import any_name
 from ..reopened_namespaces import ReopenedNamespaceIndex
 from ..signed_type_spellings import fold_integer_type_spellings
@@ -1191,6 +1191,19 @@ class MetalLocalDeclarationMixin:
         # suffix (used by the pointer-member scalar-replacement path). Strip both
         # assignment and direct-list defaults before deriving the member name:
         # otherwise `uint index{0}` ends in `}` and is silently omitted.
+        fields = split_bit_fields(declaration)
+        if fields is not None:
+            for member, width in fields:
+                if self._record_data_member(
+                    member,
+                    data_member_names,
+                    data_member_types,
+                    ordered_members,
+                    declaration_span,
+                ):
+                    ordered_members[-1].width = width
+            # Bit-fields share their storage, so the members alone do not give the layout.
+            return False
         members = split_member_declarator_list(declaration)
         if members is not None:
             recorded = [
