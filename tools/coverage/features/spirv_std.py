@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import re
 
+from .. import rustgpu
 from ..model import STRING, VOID, Feature, Param, Signature, Type
 from ..spellings import SUBSCRIPT
 from .common import prototype
@@ -402,6 +403,9 @@ def _feature(
         group="image",
         crossgl=spelled,
         stage="fragment" if fragment else "compute",
+        # spirv-std loads the coordinate from a pointer. Inline the genuine method
+        # to obtain the constant zero VUID-StandaloneSpirv-SubpassData-04660 requires.
+        target=rustgpu.OPTIMIZED if name == "Image::read_subpass" else "",
         note="" if image else "no probe image has the type the method is defined for",
         spelling=f"{'unsafe ' if unsafe else ''}.{bare}",
         counterpart=counterpart,

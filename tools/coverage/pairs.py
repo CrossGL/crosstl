@@ -596,7 +596,15 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
 
     def result(outcome: str, detail: str = "") -> Result:
         tool = validators.TOOLS[target] if outcome in ("supported", "wrong") else ""
-        verdict = Result(feature, DIRECTION, outcome, detail, tool, into=target)
+        verdict = Result(
+            feature,
+            DIRECTION,
+            outcome,
+            detail,
+            tool,
+            into=target,
+            partner_target=partner.target,
+        )
         return driver.judge(verdict, translated, partner=partner) if driver else verdict
 
     uniforms = uniform_shaped(feature, source, target)

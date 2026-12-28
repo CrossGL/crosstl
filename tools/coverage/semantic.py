@@ -229,10 +229,11 @@ def lower(feature: Feature) -> tuple[str, str]:
         return f"GLSL.std.450:{feature.name}", ""
     if (feature.language, feature.group) in UNIDENTIFIED:
         return "", UNIDENTIFIED[feature.language, feature.group]
-    # A probe checked for another target than the usual one has no SPIR-V the usual compiler writes, except an HLSL
-    # probe that DXC checks as SPIR-V, as for printf.
+    # A specialized target normally has no SPIR-V. DXC's SPIR-V target and rust-gpu's
+    # optimized Vulkan profile both produce SPIR-V for the probe and the baseline.
     spirv = (feature.language, feature.target) == ("hlsl", validators.HLSL_SPIRV)
-    if feature.target and not spirv:
+    profile = feature.target if feature.language == "rust" else ""
+    if feature.target and not (spirv or profile):
         return "", f"probed for {feature.target}, not SPIR-V"
     if feature.language not in lowering.SPIRV_COMPILERS:
         return "", f"no SPIR-V compiler for {feature.language}"
@@ -245,14 +246,17 @@ def lower(feature: Feature) -> tuple[str, str]:
     except probes.ProbeError as error:
         return "", str(error)
     stage = feature.stage
-    lowered, log = lowering.lower(feature.language, probe.source, probe.entry, stage)
+    options = {"rust_profile": profile} if profile else {}
+    lowered, log = lowering.lower(
+        feature.language, probe.source, probe.entry, stage, **options
+    )
     if not lowered:
         return (
             "",
             f"does not lower to SPIR-V: {validators.first_error(log, feature.language)}",
         )
     reference, log = lowering.lower(
-        feature.language, baseline.source, baseline.entry, stage
+        feature.language, baseline.source, baseline.entry, stage, **options
     )
     if not reference:
         return (
