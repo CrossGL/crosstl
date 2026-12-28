@@ -46,6 +46,7 @@ from .narrow_storage import (
     keeps_source_layout,
     reports_constant_layouts,
 )
+from .structured_layouts import StructuredLayoutUnsupportedError, _Shapes
 
 __all__ = ["TARGETS", "mark_narrow_references", "read_constant_block_bytes"]
 
@@ -82,8 +83,33 @@ def _is_narrow(value_type, structs, active=(), bits=16):
     )
 
 
+def _spaces_elements(shape):
+    """Whether ``shape`` has an array of vectors or structures that are not a multiple of 16 bytes apart."""
+    if shape.form == "array":
+        element = shape.element
+        return _spaces_elements(element) or (
+            element.form not in ("array", "scalar") and element.stride % 16 != 0
+        )
+    return any(_spaces_elements(member) for _name, member, _at in shape.members)
+
+
+def _is_no_uniform(value_type, shapes):
+    """Whether WGSL has no uniform of ``value_type``: it allows a stride of 16 bytes only (WGSL section 14.4.4).
+
+    The importer marks a reference where a member lies elsewhere than under std140. In ``struct Args { float2 a[1];
+    float4 b; }`` none does, since an array of one element has no second one. The generator pads arrays of scalars.
+    """
+    try:
+        return _spaces_elements(shapes.of(value_type, "a constant reference"))
+    except StructuredLayoutUnsupportedError:
+        return False
+
+
 def mark_narrow_references(program, target, source="") -> None:
-    """Mark the constant references of ``program`` that hold narrow values with the layout of MSL."""
+    """Mark the constant references of ``program`` that hold narrow values with the layout of MSL.
+
+    Those that WGSL refuses for the stride of an array are marked too, and are then read from registers.
+    """
     if not isinstance(program, A.ShaderNode) or layout_rules(source) != "metal":
         return
     # HLSL has types of 16 bits, and none of 8.
@@ -96,6 +122,7 @@ def mark_narrow_references(program, target, source="") -> None:
         elif target != "opengl" or not keeps_source_layout(program):
             return
     structs = {struct.name: struct for struct in iter_structs(program)}
+    shapes = _Shapes(program, "metal") if target == "wgsl" else None
     entries = stage_entry_ids(program)
     for function in iter_functions(program):
         if not is_stage_entry(function, entries):
@@ -106,10 +133,13 @@ def mark_narrow_references(program, target, source="") -> None:
             held = parameter.param_type.referenced_type
             value = type_from_node(held)
             if (
-                (value is None or value.scalar != BOOL)  # see bool_storage.py
+                value != BOOL  # see bool_storage.py
                 and declared_buffer_layout(parameter.attributes) is None
                 and not getattr(parameter.param_type, "is_mutable", False)
-                and _is_narrow(held, structs, bits=bits)
+                and (
+                    _is_narrow(held, structs, bits=bits)
+                    or (shapes is not None and _is_no_uniform(held, shapes))
+                )
             ):
                 parameter.attributes = [
                     *(parameter.attributes or []),

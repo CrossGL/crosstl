@@ -178,6 +178,56 @@ struct S { packed_float2 a; Lobe lobe; float b; Lobe lobes[2]; };"""
 
 @pytest.mark.parametrize("target", TARGETS)
 @pytest.mark.parametrize(
+    "vector, flags",
+    [("bool2", (0, 1)), ("bool3", (1, 0, 1)), ("bool4", (0, 1, 1, 0))],
+)
+def test_a_constant_vector_of_flags(tmp_path, target, vector, flags):
+    """The host fills one byte for each flag, and the bytes behind them can hold anything."""
+    lanes = [f"s.{lane}" for lane, _flag in zip("xyzw", flags)]
+    data = bytes(flags).ljust(16, b"\xff")
+    parameter = f"constant {vector}& s"
+    assert _read(
+        tmp_path,
+        target,
+        "",
+        parameter,
+        [*lanes, "s[i + 1]"],
+        data,
+        **_source_layout(target),
+    ) == [*flags, flags[1]]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize(
+    "structures, member, element",
+    [
+        ("struct Part { float a; };", "Part list[1]", "list[0].a"),
+        ("struct Part { float b[1]; float a; };", "Part list[1]", "list[i].a"),
+        ("struct Part { float a; };", "Part list[1][1]", "list[0][i].a"),
+        ("", "float2 list[1]", "list[i].y"),
+        ("", "float2x2 list[1]", "list[i][1].y"),
+        ("", "float list[1]", "list[i]"),
+    ],
+)
+def test_an_array_of_one_element_in_a_constant_structure(
+    tmp_path, target, structures, member, element
+):
+    """Metal keeps the elements less than 16 bytes apart, which WGSL allows in no uniform."""
+    at = {"float list[1]": 0, "float2x2 list[1]": 3}.get(member, 1)
+    at = 0 if structures == "struct Part { float a; };" else at
+    values = [float(value) for value in range(1, 9)]
+    assert _read(
+        tmp_path,
+        target,
+        f"{structures} struct S {{ {member}; float4 last; }};",
+        "constant S& s",
+        [f"s.{element}", "s.last.z"],
+        struct.pack("<8f", *values),
+    ) == [values[at], 7.0]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize(
     "parameter, value", [("constant S& s", "s"), ("constant S* s", "s[0]")]
 )
 def test_aligned_structures_in_structures(tmp_path, target, parameter, value):
