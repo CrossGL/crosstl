@@ -118,6 +118,69 @@ function draw({ requests, positions }) {
     return Array.from(data);
   }
 
+  function bindTextures(program, { sampler, kind, count, width, height, levels }, textures) {
+    const types = {
+      '2D': [gl.TEXTURE_2D, gl.SAMPLER_2D, 1],
+      '3D': [gl.TEXTURE_3D, gl.SAMPLER_3D, 3],
+      'CUBE': [gl.TEXTURE_CUBE_MAP, gl.SAMPLER_CUBE, 6],
+      '2D_ARRAY': [gl.TEXTURE_2D_ARRAY, gl.SAMPLER_2D_ARRAY, 3],
+    };
+    const [target, type, depth] = types[kind];
+    const name = j => count === 1 ? sampler : sampler + '[' + j + ']';
+    const active = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
+    const info = Array.from({ length: active }, (_, j) => gl.getActiveUniform(program, j))
+      .find(item => item.name === name(0));
+    if (!info || info.type !== type || info.size !== count) return false;
+
+    // A distinct exact RGBA32F pattern for each face, layer, mip and unit.
+    function texels(unit, level, first, layers, w, h) {
+      const data = new Float32Array(w * h * layers * 4);
+      let i = 0;
+      for (let z = first; z < first + layers; ++z) {
+        for (let y = 0; y < h; ++y) {
+          for (let x = 0; x < w; ++x) {
+            const v = 1 + x + 8*y + 40*z + 64*(level + unit);
+            data.set([v / 256, (2*v - 480) / 256, 1 + v / 256, 1 - v / 256], i);
+            i += 4;
+          }
+        }
+      }
+      return data;
+    }
+
+    for (let unit = 0; unit < count; ++unit) {
+      const location = gl.getUniformLocation(program, name(unit));
+      if (!location) return false;
+      // Move off default unit zero so the shader cannot accidentally sample
+      // a framebuffer attachment. Check both locations of a sampler array.
+      gl.uniform1i(location, unit + 1);
+      if (gl.getUniform(program, location) !== unit + 1) return false;
+      gl.activeTexture(gl.TEXTURE1 + unit);
+      const texture = gl.createTexture();
+      textures.push(texture);
+      gl.bindTexture(target, texture);
+      gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_NEAREST);
+      gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(target, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      if (target === gl.TEXTURE_3D || target === gl.TEXTURE_2D_ARRAY) {
+        gl.texStorage3D(target, levels, gl.RGBA32F, width, height, depth);
+        gl.texSubImage3D(target, 0, 0, 0, 0, width, height, depth, gl.RGBA, gl.FLOAT,
+          texels(unit, 0, 0, depth, width, height));
+      } else {
+        gl.texStorage2D(target, levels, gl.RGBA32F, width, height);
+        for (let level = 0; level < levels; ++level) {
+          const w = Math.max(1, width >> level), h = Math.max(1, height >> level);
+          for (let face = 0; face < depth; ++face) {
+            const image = target === gl.TEXTURE_2D ? target : gl.TEXTURE_CUBE_MAP_POSITIVE_X + face;
+            gl.texSubImage2D(image, level, 0, 0, w, h, gl.RGBA, gl.FLOAT, texels(unit, level, face, 1, w, h));
+          }
+        }
+      }
+    }
+    return true;
+  }
+
   function paramsIndex(program, active, params, translated) {
     const block = gl.getUniformBlockIndex(program, 'Params');
     if (block === gl.INVALID_INDEX ||
@@ -144,14 +207,14 @@ function draw({ requests, positions }) {
     return block;
   }
 
-  function uniformRows(program, names, block, { samples, wordInputs, wordOutputs, params }, translated) {
+  function uniformRows(program, names, block, { samples, wordInputs, wordOutputs, params, texture }, translated) {
     // Native and direct shaders use loose arrays. The round trip groups them
     // into one std140 block in source order, with a 16-byte stride per element.
     const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
     const blocks = gl.getProgramParameter(program, gl.ACTIVE_UNIFORM_BLOCKS);
     const mismatch = { rebound: 'unexpected WebGL uniform layout' };
     const fieldCount = params ? (translated && params.registers ? 1 : params.fields.length) : 0;
-    if (count !== names.length + fieldCount || blocks !== Number(block) + Number(Boolean(params))) return mismatch;
+    if (count !== names.length + fieldCount + Number(Boolean(texture)) || blocks !== Number(block) + Number(Boolean(params))) return mismatch;
     const active = Array.from({ length: count }, (_, i) => gl.getActiveUniform(program, i));
     const indices = names.map(key => active.findIndex(item => item.name === key + '[0]'));
     const types = { fin: gl.FLOAT, iin: gl.INT, uin: gl.UNSIGNED_INT };
@@ -244,7 +307,8 @@ function draw({ requests, positions }) {
   }
 
   function read(request, source, index) {
-    const { name, vertex, inputs, roundTrip } = request;
+    const { name, vertex, inputs, roundTrip, texture } = request;
+    const textures = [];
     if (!vertex && !renderable) return { unrun: 'no floating-point framebuffer' };
     const program = gl.createProgram();
     const size = name === 'point-size';
@@ -275,9 +339,14 @@ function draw({ requests, positions }) {
         return { rejected: gl.getProgramInfoLog(program) || 'link failed' };
       }
       gl.useProgram(program);
+      if (texture && !bindTextures(program, texture, textures)) {
+        return { rebound: 'unexpected WebGL sampler type, length or unit' };
+      }
       if (inputs.length) return uniformRows(program, inputs, roundTrip && index === 1, request, index === 1);
       return { values: vertex ? feedback(size) : pixels(name) };
     } finally {
+      for (const bound of textures) gl.deleteTexture(bound);
+      if (textures.length) gl.activeTexture(gl.TEXTURE0);
       gl.deleteProgram(program);
       check();
     }

@@ -149,7 +149,12 @@ Twenty-six uniform-block probes check each active field's type, offset, array an
 matrix strides and matrix orientation before drawing. The browser binds the parameter
 block separately from round-trip input arrays. For three translations that store
 packed registers it verifies the register array and the exact byte extent before
-uploading the same bytes as for the native shader. A browser rejection of a native probe (such as a conditional between two structures)
+uploading the same bytes as for the native shader. Fifteen texture functions and seven
+resource probes sample known RGBA32F texels. The browser checks each sampler's
+type, array length and texture unit. Distinct patterns expose changes to the
+selected mip, layer, cube face or channel. Offset probes use a nonzero, in-bounds
+constant for both observable shaders.
+A browser rejection of a native probe (such as a conditional between two structures)
 remains visible as an unrun comparison. The pair matrix keeps its original
 probe shapes. Templates that write only a local array receive no execution credit.
 

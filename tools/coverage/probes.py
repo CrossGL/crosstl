@@ -455,11 +455,17 @@ class _Builder:
         baseline: bool = False,
         *,
         address_query: bool = False,
+        texture_offset: bool = False,
         array_shape: tuple[int, ...] = (),
     ) -> tuple[list[str], Type]:
         """Statements that call ``name`` once, and the element type of the output buffer."""
         dialect = self.dialect
         arguments, output = self._arguments(signature, array_result=bool(array_shape))
+        if texture_offset:
+            if signature.params[-1] != Param(Type("int", (2,)), "const"):
+                raise ProbeError("expected a constant two-component texel offset")
+            # A dropped offset must affect the WebGL fragment readback.
+            arguments[-1] = dialect.construct(signature.params[-1].type, ["1", "-1"])
         if (
             name.startswith(("vload", "vstore"))
             and len(signature.params) >= 2
@@ -792,6 +798,11 @@ def build(
         name,
         signature,
         baseline,
+        texture_offset=bool(
+            fragment_color
+            and feature.language == "webgl"
+            and feature.name.endswith("Offset")
+        ),
         array_shape=(
             glam_arrays.dimensions(signature.result, execution.WORDS)
             if feature.language == "rust" and dialect.language in {"rust", "crossgl"}

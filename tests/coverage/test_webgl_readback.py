@@ -351,12 +351,12 @@ def test_webgl_checks_value_copies_and_indexed_lanes():
 
 
 def _vector_features():
-    from tools.coverage import features
+    from tools.coverage import features, webgl_vectors
 
     return [
         f
         for f in features.load("webgl", offline=True)
-        if f.category == "function" and webgl.projection(f)
+        if f.category == "function" and f.name in webgl_vectors.cases()
     ]
 
 
@@ -549,6 +549,99 @@ def test_webgl_parameter_values_and_reflected_layouts():
     for result in results[: len(rows)]:
         assert result.runtime == webgl.RUNTIME and result.outcome == "supported", result
     for result, (_, _, _, _, failure) in zip(results[len(rows) : -1], mutations):
+        assert (
+            result.outcome == "wrong" and execution.failure(result.detail) == failure
+        ), result
+    assert not results[-1].runtime and "native probe diverged" in results[-1].unrun
+
+
+def _texture_rows():
+    from tools.coverage import features, webgl_textures
+
+    return {
+        f.name: f
+        for f in features.load("webgl", offline=True)
+        if f.name in webgl_textures.NAMES
+    }
+
+
+def test_webgl_texture_rows_require_the_expected_stage_and_exact_overload():
+    from tools.coverage import webgl_textures
+
+    features = _texture_rows()
+    assert len(features) == len(webgl_textures.NAMES) == 22
+    for name, feature in features.items():
+        native = runner._row_probe(feature, "webgl").source
+        row = Result(feature, "input", "supported", sources=(native, "target"))
+        assert execution.executable(row)
+        assert not execution.executable(replace(row, into="gles", direction="pair"))
+        assert not webgl.projection(replace(feature, stage="vertex"))
+        assert not webgl.projection(replace(feature, target="other"))
+        assert not webgl.projection(replace(feature, category="type"))
+        if feature.signature:
+            alternate = replace(feature.signature, params=())
+            assert not webgl.projection(replace(feature, signature=alternate))
+            assert not webgl.projection(replace(feature, counterpart=alternate))
+        samples, pixels = webgl_textures.cases(name)
+        assert len(pixels) == 64 and len(set(pixels[::4])) > 1
+        for dialect in ("webgl", "crossgl-es"):
+            ordinary = probes.build(feature, dialect).source
+            assert f"color = {webgl.projection(feature)};" not in ordinary
+            if name.endswith("Offset"):
+                assert "ivec2(1, -1)" in runner._row_probe(feature, dialect).source
+                assert "ivec2(1, -1)" not in ordinary
+        if name == "texelFetchOffset":
+            for x, y, level in samples["iin"]:
+                assert 0 <= x < x + 1 < 8 >> level and 0 <= y - 1 < y < 4 >> level
+
+
+def test_webgl_texture_bindings_projections_mips_and_texels():
+    if not os.environ.get(webgl.PACKAGE):
+        pytest.skip("WebGL 2 browser worker is not configured")
+    rows = {
+        (name, d): _uniform_row(f, d)
+        for name, f in _texture_rows().items()
+        for d in ("input", "output")
+    }
+    mutations = [
+        ("texelFetchOffset", "input", "ivec2(1, (-1))", "ivec2(0)", execution.DIVERGED),
+        (
+            "textureProj",
+            "output",
+            "textureProj(u0, a1)",
+            "texture(u0, a1.xy)",
+            execution.DIVERGED,
+        ),
+        ("textureLod", "input", "u0, a1, a2", "u0, a1, 3.0 - a2", execution.DIVERGED),
+        ("textureGrad", "output", "a2, a3", "vec2(0.0), a3", execution.DIVERGED),
+        ("textureGrad", "input", "a2, a3", "a2, vec2(0.0)", execution.DIVERGED),
+        ("textureSize", "output", "u0, a1", "u0, 3 - a1", execution.DIVERGED),
+        ("texture-2d-array", "output", "0.5, 1.0", "0.5, 2.0", execution.DIVERGED),
+        ("texture-3d", "input", "0.5, 0.5", "0.5, 0.125", execution.DIVERGED),
+        ("texture-cube", "input", "0.5, 1.0", "0.5, -1.0", execution.DIVERGED),
+        ("array-of-textures", "output", ").y", ").x", execution.DIVERGED),
+        ("texture", "input", "outp[i] = r;", "outp[i] = r.rgbb;", execution.DIVERGED),
+        ("texture", "input", "u0", "other", execution.REBOUND),
+        ("texture", "output", "[32]", "[31]", execution.REBOUND),
+    ]
+    cases = list(rows.values())
+    for name, d, old, new, _ in mutations:
+        row = rows[name, d]
+        native, shader = row.sources
+        assert old in shader
+        cases.append(replace(row, sources=(native, shader.replace(old, new))))
+    row = rows["array-of-textures", "output"]
+    native, shader = row.sources
+    changed = shader.replace("tex[2]", "tex[3]").replace("tex[1]", "tex[2]")
+    cases.append(replace(row, sources=(native, changed)))
+    cases.append(replace(row, sources=(native.replace(").y", ").x"), shader)))
+    results, used = execution.run(cases, webgl.RUNTIME)
+    assert used == [webgl.RUNTIME], results[0].unrun
+    assert len(results) == len(cases)
+    for result in results[: len(rows)]:
+        assert result.runtime == webgl.RUNTIME and result.outcome == "supported", result
+    failures = [m[-1] for m in mutations] + [execution.REBOUND]
+    for result, failure in zip(results[len(rows) : -1], failures):
         assert (
             result.outcome == "wrong" and execution.failure(result.detail) == failure
         ), result

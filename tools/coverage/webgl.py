@@ -22,6 +22,7 @@ from . import (
     webgl_control,
     webgl_encoding,
     webgl_operators,
+    webgl_textures,
     webgl_types,
     webgl_uniforms,
     webgl_vectors,
@@ -75,6 +76,8 @@ def projection(feature):
     """The observable color for the exact row template, before translation."""
     if feature.language != "webgl" or feature.target:
         return ""
+    if feature.name in webgl_textures.NAMES:
+        return webgl_textures.projection(feature)
     if feature.stage == "fragment" and feature.category == "function":
         return webgl_vectors.projection(feature)
     if (
@@ -113,6 +116,8 @@ def accepts(result: Result) -> bool:
     ):
         return False
     names = _uniform_inputs(result)
+    if feature.name in webgl_textures.NAMES:
+        return names == [webgl_textures.input_name(feature.name)]
     if feature.category == "function":
         return bool(names) and names == [_function_input(feature)]
     if feature.category == "resource" and feature.name in webgl_uniforms.NAMES:
@@ -170,6 +175,8 @@ def _function_input(feature):
 
 def _samples(feature):
     name = feature.name
+    if name in webgl_textures.NAMES:
+        return webgl_textures.cases(name)[0]
     if feature.category == "function" and webgl_vectors.projection(feature):
         return {_function_input(feature): webgl_vectors.cases()[name][0]}
     if name != "short-circuit-logic":
@@ -194,6 +201,11 @@ def _readbacks(items):
         {
             "name": r.feature.name,
             "samples": _samples(r.feature),
+            "texture": (
+                webgl_textures.descriptor(r.feature.name)
+                if r.feature.name in webgl_textures.NAMES
+                else None
+            ),
             "params": (
                 webgl_uniforms.parameters(r.feature.name, r.direction)
                 if r.feature.name in webgl_uniforms.NAMES
@@ -251,7 +263,9 @@ def _judge(result, identity, pair):
     ):
         return replace(result, unrun=f"on {RUNTIME}, incomplete WebGL 2 comparison")
     name = result.feature.name
-    if result.feature.category == "function" and name in webgl_vectors.cases():
+    if name in webgl_textures.NAMES:
+        expected = webgl_textures.cases(name)[1]
+    elif result.feature.category == "function" and name in webgl_vectors.cases():
         expected = webgl_vectors.cases()[name][1]
     elif result.feature.category == "resource" and name in webgl_uniforms.NAMES:
         expected = webgl_uniforms.expected(name)
