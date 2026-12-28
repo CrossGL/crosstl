@@ -5,6 +5,7 @@ import pytest
 from crosstl.translator import parse
 from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
+from crosstl.translator.refusals import DirectXRefusal, OpenGLRefusal
 from tests.kernel_value_helpers import run_code
 from tests.test_translator.test_directx_cooperative_matrix import MATRIX
 
@@ -88,8 +89,39 @@ def test_exchange_is_selected_by_budget_and_preserves_barriers(target):
     assert compact.count(barrier) == ordinary.count(barrier) > 0
     # Half-word padding differs between native and packed tiles.
     assert "[128];" not in emit(15747)
-    # Compact scratch could not bring a larger tile under the limit.
-    assert "[128];" not in emit(16002)
+
+
+@pytest.mark.parametrize(
+    "target,refusal", [("glsl", OpenGLRefusal), ("hlsl", DirectXRefusal)]
+)
+@pytest.mark.parametrize("kind", ["float16", "bfloat16"])
+def test_exchange_overflow_is_reported_before_driver_compilation(target, refusal, kind):
+    # One word beyond 32 KiB even with three exchange words per lane.
+    ast = parse(_source(kind, 16002))
+    with pytest.raises(
+        refusal, match="32004 bytes.*768 more.*32772 bytes.*32768 bytes"
+    ):
+        _generator(target).generate_stage(ast, "compute")
+
+
+@pytest.mark.parametrize("target", ["glsl", "hlsl"])
+def test_hardware_subgroups_need_no_software_exchange(target):
+    ast = parse("""shader Hardware {
+        threadgroup float16 samples[16002];
+        RWStructuredBuffer<float> outputWords @register(u0);
+        compute {
+            @numthreads(64, 1, 1)
+            void main(uint lane @gl_LocalInvocationIndex) {
+                samples[lane] = float16(lane);
+                workgroupBarrier();
+                float16 reflected = samples[63u - lane];
+                outputWords[lane] = WaveActiveSum(float(reflected));
+            }
+        }
+    }""")
+    generator = GLSLCodeGen() if target == "glsl" else HLSLCodeGen()
+    code = generator.generate_stage(ast, "compute")
+    assert ("subgroupAdd(" if target == "glsl" else "WaveActiveSum(") in code
 
 
 @pytest.mark.parametrize("target", ["glsl", "hlsl"])

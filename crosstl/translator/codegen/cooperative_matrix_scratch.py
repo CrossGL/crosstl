@@ -7,7 +7,8 @@ word only when every product takes its right input from the same verified
 narrow format. The accumulator and all products remain float32.
 """
 
-from ..ast import ArrayType
+from ..ast import ArrayType, ShaderStage
+from ..refusals import DirectXRefusal, OpenGLRefusal
 from .array_utils import evaluate_literal_int_expression
 
 
@@ -32,7 +33,11 @@ def exchange_plan(program, right_types):
             if count is None or count <= 0 or count % 2:
                 return None
             size += count * 2
-    return next(iter(right_types)), size
+    # A multi-stage program can contain workgroup allocations from separate
+    # entries. Their sum cannot prove that this particular entry overflows.
+    stages = tuple(program.stages.values())
+    single_compute = len(stages) == 1 and stages[0].stage == ShaderStage.COMPUTE
+    return next(iter(right_types)), size, single_compute
 
 
 def compact_kind(generator, *, glsl):
@@ -56,10 +61,21 @@ def compact_kind(generator, *, glsl):
         helpers = generator.required_hlsl_software_subgroup_helpers
     if not count or helpers != {("WaveShuffleXor", "float")}:
         return None
-    kind, size = plan
+    kind, size, single_compute = plan
     # Two float2 operands plus one shuffle word per lane become three words.
-    if size + 12 * count <= 32 * 1024 < size + 20 * count:
+    limit = 32 * 1024
+    if size + 20 * count <= limit:
+        return None
+    scratch = 12 * count
+    if size + scratch <= limit:
         return kind
+    if single_compute:
+        refusal = OpenGLRefusal if glsl else DirectXRefusal
+        raise refusal(
+            f"Shared narrow tiles need {size} bytes and the compact software "
+            f"matrix exchange needs {scratch} more per workgroup, totaling at "
+            f"least {size + scratch} bytes. The portable limit is {limit} bytes."
+        )
     return None
 
 
