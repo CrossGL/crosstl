@@ -12,6 +12,7 @@ from . import constructs, validators
 
 MISSING = "CrossTL dropped the probe's entry point"
 EMPTY_IMPORT = "CrossTL returned an empty CrossGL import"
+OUTPUT = "CrossTL no longer writes the probe's expected output"
 
 # Ignore comments and string literals even when they quote a complete kernel. A declaration ending in a
 # semicolon is not a definition. These are the qualifiers CrossTL emits, including OpenCL's two spellings.
@@ -77,8 +78,8 @@ def empty_import(source: str) -> bool:
     return not _IGNORED.sub(" ", source).strip()
 
 
-def missing(language: str, stage: str, source: str) -> str:
-    """A diagnostic for an accepted translation with no code or no entry for the probe's stage."""
+def missing(language: str, stage: str, source: str, *, probe: str = "") -> str:
+    """A diagnostic for missing code, a lost shader entry or an empty output-producing kernel."""
     if language == "spirv":
         code = re.sub(r";[^\n]*", "", source)
     elif language == "mojo":
@@ -106,4 +107,16 @@ def missing(language: str, stage: str, source: str) -> str:
         and not _COMPUTE[language].search(code)
     ):
         return f"{MISSING}\nThe translation defines no compute kernel."
+    # Empty kernels compile. Require a generated buffer write in the original and a
+    # single unambiguous entry. A call to a helper can perform the write on its own.
+    pattern = _MAIN if language in {"glsl", "gles"} else _COMPUTE.get(language)
+    if stage == "compute" and pattern and probe:
+        entry = pattern.search(code)
+        if (
+            entry
+            and re.match(r"\s*(?:return\s*;\s*)?\}", code[entry.end() :])
+            and not pattern.search(code, entry.end())
+            and re.search(r"\boutp\[i\]\s*=(?!=)", _IGNORED.sub(" ", probe))
+        ):
+            return f"{OUTPUT}\nThe compute entry is empty."
     return ""

@@ -161,6 +161,33 @@ def test_a_blank_import_is_caught_before_a_round_trip_can_hide_it(monkeypatch):
     assert (result.outcome, result.detail) == ("wrong", entries.EMPTY_IMPORT)
 
 
+@pytest.mark.parametrize(
+    ("language", "declaration"),
+    [
+        ("cuda", 'extern "C" __global__ void f()'),
+        ("hip", "__global__ void f()"),
+        ("opencl", "__kernel void probe(__global int* data)"),
+        ("glsl", "void main(void)"),
+        ("gles", "void main()"),
+    ],
+)
+def test_only_an_empty_compute_entry_can_prove_a_probe_write_was_lost(
+    language, declaration
+):
+    write = "outp[i] = fin[i];"
+
+    def check(module, probe=write):
+        return entries.missing(language, "compute", module, probe=probe)
+
+    empty = declaration + " { /* store(); */ return; }"
+    assert entries.OUTPUT in check(empty)
+    assert entries.OUTPUT in check(declaration + "{}")
+    assert not check(empty, "// " + write)
+    assert not check(empty, "outp[i] == 3")
+    assert not check(declaration + " { store(); }")
+    assert not check(empty + "\n" + declaration + " { store(); }")
+
+
 def test_missing_entries_share_one_cause_and_a_compiler_accepted_reproduction():
     row = backend_row(
         "opencl",

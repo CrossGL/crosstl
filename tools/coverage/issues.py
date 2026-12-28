@@ -464,6 +464,11 @@ def bug_body(
             f"CrossTL translates the generated {probe} and {tool} accepts the result, but CrossTL wrote a "
             "placeholder for the feature instead of raising a typed diagnostic."
         )
+    elif entries.OUTPUT in (first.get("detail") or "").partition("\n")[0]:
+        what = (
+            f"{tool} accepts the translated {chart.name(language)} module, but its kernel "
+            "cannot write the output buffer as the probe requires. The check compares the generated sources."
+        )
     elif entries.MISSING in (first.get("detail") or "").partition("\n")[0]:
         what = (
             f"{tool} accepts the translated {chart.name(language)} module, but the probe's shader entry point "

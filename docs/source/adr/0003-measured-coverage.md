@@ -187,6 +187,12 @@ it. A library can compile without a kernel in CUDA, HIP or OpenCL C, without `ma
 a top-level function in Mojo. The requested stage must also survive in WGSL and in the explicit entry points
 of Rust, Slang and SPIR-V modules. Losing the probe's entry point counts as a wrong result.
 
+For CUDA, HIP, OpenCL C, GLSL and GLSL ES, the checker also catches an empty compute entry when the
+original probe writes an output. The OpenCL C rows compare known scalar buffer layouts before dispatch.
+A missing output argument, an unused read-only output or a direct vector store at the scalar index
+counts as a wrong result even if Clang accepts the kernel. These source checks give no execution credit.
+Different launch shapes and unrecognised storage layouts alone do not establish a failure.
+
 Each probe ends in one outcome: `supported` (translates, validates and, when executed, matches), `refused` (CrossTL
 raises a typed diagnostic), `wrong` (invalid or divergent output, or output with a comment saying CrossTL wrote a
 placeholder) or `untested` (no validator available). The score
