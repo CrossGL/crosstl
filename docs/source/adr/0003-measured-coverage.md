@@ -355,6 +355,9 @@ issues per run. A driver link or execution failure needs a verdict from the same
 feature and direction before the reconciler can retire the bug. If only part of a group runs, its issue keeps the
 unmeasured features alongside any newly confirmed failures. A run that measured a commit without the fix that
 closed an issue does not reopen it. A run on a commit that contains the fix does.
+The tracking issues for translation pairs between CUDA, GLSL, HLSL and Metal keep the affected features and
+devices with the checklist. A partial run can add new failures and clear checks it measured. Compiler acceptance
+alone cannot clear a previous runtime mismatch, and unrelated untested features do not block a confirmed fix.
 Every managed issue carries `<!-- crosstl-coverage key=... -->`, and the
 reconciler never touches an issue without that marker. Pull requests run it with `--dry-run`; `main` and the nightly
 run apply it. Issues are closed, never deleted.
