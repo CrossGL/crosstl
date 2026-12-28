@@ -340,11 +340,12 @@ def run_output(feature: Feature, language: str) -> Result:
     lost = decorations.lost(feature, language, translated)
     if lost:
         return result("wrong", lost)
-    ignored = (
-        spirv_input.ignores_nan(feature, translated) if language == "spirv" else ""
-    )
-    if ignored:
-        return result("wrong", ignored)
+    if language == "spirv":
+        missing = spirv_input.missing_struct_result(
+            feature, translated
+        ) or spirv_input.ignores_nan(feature, translated)
+        if missing:
+            return result("wrong", missing)
     # A graphics probe never runs; its Metal must keep the native probe's interface (tools/coverage/metal_reflection.py).
     moved = (
         metal_reflection.output_difference(feature, translated)

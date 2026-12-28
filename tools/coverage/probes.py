@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from . import constructs, execution, lanes, ray_addresses, uniform_probes
 from .dialect import Buffer, Dialect, NoSpelling, ProbeError
+from .features.spirv import STRUCT_FORMS
 from .languages import DIALECTS
 from .model import (
     ATOMIC_OPERANDS,
@@ -124,10 +125,12 @@ class _Builder:
         payload: bool = False,
         tracing: bool = False,
         half_grid: bool = False,
+        struct_result: bool = False,
     ):
         self.dialect = dialect
         # Whether a 16-bit float argument is converted from a float input on :data:`_HALF_GRID`.
         self.half_grid = half_grid
+        self.struct_result = struct_result
         self.receiver = receiver
         self.interpolant = interpolant
         # Whether the probe declares a payload (:data:`_PAYLOAD_STAGES`).
@@ -475,6 +478,15 @@ class _Builder:
         elif output is None and reading:
             kind, read = reading
             output, stores = self._stored(kind, read.format(call))
+        elif self.struct_result:
+            # GLSL.std.450 FrexpStruct and ModfStruct. The two vec2s occupy disjoint
+            # lanes, so dropping either the return value or the out argument is observable.
+            output = Type("float", (4,))
+            second = dialect.cast(result, arguments[1])
+            stores = [
+                dialect.declare(result, "r", call),
+                dialect.store(dialect.construct(output, ["r", second])),
+            ]
         elif output is None and held:
             output = Type("uint")
             stores = [f"{held} r = {call};", dialect.store(dialect.literal(output))]
@@ -669,6 +681,7 @@ def build(
         feature.stage in _PAYLOAD_STAGES,
         feature.stage == _TRACING_STAGE,
         feature.language in _TOWARD_ZERO,
+        struct_result=feature.group == "glsl-std-450" and feature.name in STRUCT_FORMS,
     )
     signature = feature.signature
     if crossgl and feature.counterpart:
