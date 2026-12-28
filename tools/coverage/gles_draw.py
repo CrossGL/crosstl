@@ -119,3 +119,43 @@ def targets(driver, stack, count):
     if gl("glCheckFramebufferStatus", _U, _U)(_FRAMEBUFFER) != _COMPLETE:
         raise RuntimeError("RGBA32F fragment framebuffer incomplete")
     return locations
+
+
+def depth_columns(driver, stack):
+    """Prime a binary32 depth image with the exact fragment depth expected at each column."""
+    gl = driver._gl
+    get = gl("glGetIntegerv", None, _U, _PTR)
+    mask, previous, box = _I(), _I(), (_I * 4)()
+    get(0x0B72, ctypes.byref(mask))
+    if not mask.value:
+        raise RuntimeError("fragment depth requires an enabled depth write mask")
+    get(0x0B74, ctypes.byref(previous))
+    get(0x0C10, box)
+    scissor = gl("glScissor", None, _I, _I, _I, _I)
+    stack.callback(gl("glDepthFunc", None, _U), previous.value)
+    stack.callback(scissor, *box)
+    image = new(gl, stack, "Renderbuffers")
+    gl("glBindRenderbuffer", None, _U, _U)(_RENDER, image)
+    gl("glRenderbufferStorage", None, _U, _U, _I, _I)(_RENDER, 0x8CAC, SIDE, SIDE)
+    gl("glFramebufferRenderbuffer", None, _U, _U, _U, _U)(
+        _FRAMEBUFFER, 0x8D00, _RENDER, image
+    )
+    if gl("glCheckFramebufferStatus", _U, _U)(_FRAMEBUFFER) != _COMPLETE:
+        raise RuntimeError("DEPTH_COMPONENT32F framebuffer incomplete")
+
+    # prepare() verified that scissoring and depth testing were disabled.
+    enable, disable = gl("glEnable", None, _U), gl("glDisable", None, _U)
+    enable(0x0C11)
+    try:
+        for column in range(4):
+            scissor(column + 1, 0, 1, SIDE)
+            depth = ctypes.c_float((column + 0.5) / 8 + 0.25)
+            gl("glClearBufferfv", None, _U, _I, _PTR)(0x1801, 0, ctypes.byref(depth))
+    finally:
+        disable(0x0C11)
+    # The expected depth stays immutable across all four comparisons.
+    depth_mask = gl("glDepthMask", None, ctypes.c_ubyte)
+    depth_mask(0)
+    stack.callback(depth_mask, 1)
+    enable(0x0B71)
+    stack.callback(disable, 0x0B71)
