@@ -16,6 +16,7 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_functions
+from .opencl_intrinsics import ENQUEUE_BLOCKS
 from .rewrite import child_slots, get_child
 
 __all__ = ["VoidValueError", "refuse_void_values"]
@@ -53,7 +54,8 @@ def _void_callees(program) -> frozenset[str]:
 
 
 class _Checker:
-    def __init__(self, target, void_callees):
+    def __init__(self, target, void_callees, child_blocks):
+        self.child_blocks = child_blocks
         self.target = target
         self.void_callees = void_callees
         self.parents = {}
@@ -122,6 +124,19 @@ class _Checker:
                 return
             if isinstance(parent, A.FunctionCallNode) and call_name(parent) == "void":
                 return
+            if (
+                self.child_blocks
+                and isinstance(parent, A.FunctionCallNode)
+                and call_name(parent) == "opencl_block"
+            ):
+                # Each operand of a child block is an expression statement inside
+                # the block, never an argument evaluated by the parent.
+                owner, _ = self.parents.get(id(parent), (None, None))
+                if (
+                    isinstance(owner, A.FunctionCallNode)
+                    and call_name(owner) in ENQUEUE_BLOCKS
+                ):
+                    return
             if isinstance(parent, A.CommaExpressionNode):
                 if parent.expressions and parent.expressions[-1] is not node:
                     return
@@ -152,6 +167,9 @@ def refuse_void_values(program, target) -> None:
     void_callees = _void_callees(program)
     if not void_callees:
         return
-    checker = _Checker(target, void_callees)
+    child_blocks = target == "opencl" and not any(
+        getattr(f, "name", None) == "opencl_block" for f in iter_functions(program)
+    )
+    checker = _Checker(target, void_callees, child_blocks)
     for function in iter_functions(program):
         checker.check_function(function)

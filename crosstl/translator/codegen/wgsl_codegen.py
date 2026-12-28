@@ -190,7 +190,7 @@ from .wgsl_vector_initializers import (
     wgsl_vector_array_initializer,
     wgsl_vector_initializer,
 )
-from .wgsl_workgroup_locals import hoist_workgroup_locals
+from .wgsl_workgroup_locals import hoist_workgroup_locals, workgroup_array_storage
 from .wgsl_workgroup_size_inputs import lower_workgroup_size_inputs
 
 
@@ -972,6 +972,8 @@ class WGSLCodeGen(
         self._uniform_buffer_struct_names = set()
         self._uniform_scalar_array_wrappers = {}
         self._module_variable_types = {}
+        self._scalar_workgroup_arrays = set()
+        self._private_workgroup_arrays = set()
         self._module_storage_access_modes = {}
         self._used_access_mode_identifiers = set()
         self._read_only_module_names = set()
@@ -1072,6 +1074,9 @@ class WGSLCodeGen(
             enums,
             constants,
         ) = self.collect_wgsl_program_tables(ast, target_stage)
+        self._scalar_workgroup_arrays, self._private_workgroup_arrays = (
+            workgroup_array_storage(ast, self, global_variable_nodes)
+        )
         self.collect_wgsl_module_types_and_bindings(
             all_function_nodes,
             cbuffers,
@@ -1579,6 +1584,11 @@ class WGSLCodeGen(
         if isinstance(expr, SwizzleNode):
             return f"{self.postfix_operand(expr.vector_expr)}.{expr.components}"
         if isinstance(expr, ArrayAccessNode):
+            if (
+                isinstance(expr.array_expr, IdentifierNode)
+                and expr.array_expr.name in self._scalar_workgroup_arrays
+            ):
+                return self.module_identifier_name(expr.array_expr.name)
             array_binding = self.sampled_texture_array_element_binding(expr)
             if array_binding is not None:
                 return array_binding["texture_name"]
@@ -1596,6 +1606,18 @@ class WGSLCodeGen(
                     f"(*{pointer_name})"
                     f"[{self.generate_expression(expr.index_expr)}]"
                 )
+            # Naga can reject a constant subscript of a vector of overrides
+            # during specialization. Read the selected u32 component directly.
+            if (
+                isinstance(expr.array_expr, IdentifierNode)
+                and expr.array_expr.name in self.WORKGROUP_SIZE_IDENTIFIER_ALIASES
+                and expr.array_expr.name not in self._enum_variant_constants
+                and isinstance(expr.index_expr, LiteralNode)
+                and self._current_workgroup_size is not None
+            ):
+                index = self.literal_integer_value(expr.index_expr)
+                if type(index) is int and 0 <= index < 3:
+                    return self.u32_literal(self._current_workgroup_size[index])
             access = (
                 f"{self.postfix_operand(expr.array_expr)}"
                 f"[{self.generate_expression(expr.index_expr)}]"

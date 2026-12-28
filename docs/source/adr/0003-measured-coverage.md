@@ -68,9 +68,9 @@ harness's `run_suite`, and a translation that binds other resources or writes ot
 debug information that a producer may drop, so a SPIR-V probe's inputs are its storage buffers in binding order, known
 by the scalar type of each runtime array. For HLSL, Slang, WGSL and Rust the harness normally
 compiles both probes to SPIR-V with the language's reference compiler (DXC, slangc,
-naga or rust-gpu) and runs both on lavapipe. A probe that compiler cannot lower, whose SPIR-V declares a 16-bit float
-(lavapipe skips rounding through it), or whose SPIR-V leaves out an input the probe never reads (rust-gpu does), keeps
-its validation result.
+naga or rust-gpu) and runs both on lavapipe. On a backend row, a probe keeps its validation result if the
+compiler cannot lower it, if its SPIR-V declares a 16-bit float (lavapipe skips rounding through it), or if
+rust-gpu omits the probe's unused input. The matrix can independently verify that last case as described below.
 
 naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
 translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
@@ -100,7 +100,18 @@ give each row the number of probes that ran, or mark it compile-only when the ha
 compiles and links the native probe and the translation of each supported GLSL graphics probe in an OpenGL 4.5 core
 context, and of each GLSL ES and WebGL 2 probe in an OpenGL ES 3.2 context, on llvmpipe, one stage at a time as a
 separable program; a translation the driver rejects or cannot link, where the native probe links, is wrong, and the
-row gives the number linked. The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
+row gives the number linked.
+
+For GLSL ES, the Linux job also dispatches eligible buffer-only compute shaders in the same OpenGL ES
+3.2 context. The input row compares the native probe with its round trip through CrossGL. The output row
+compares the native probe with the GLSL ES generated from the corresponding CrossGL probe. Each shader
+gets fresh input buffers and a guarded output buffer. Both dispatches must produce comparable evidence
+before the row gets execution credit. A missing context or invalid reference cannot establish a wrong
+translation. These checks use one invocation per workgroup and exclude uniforms, textures, shared
+memory and atomics. Graphics and WebGL probes retain their link verdicts. Select this runtime directly
+with `--execute --runtimes opengles-llvmpipe`.
+
+The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a
 fused multiply-add gives the same value. Constants should sum exactly before an input joins the sum, because Mesa
 reassociates additions that the SPIR-V does not mark `NoContraction`.
@@ -108,6 +119,12 @@ The remainder is the one exception. CrossGL's `fmod` is the exact remainder of C
 table gives SPIR-V's `OpFRem` the error inherited from `x - y * trunc(x / y)`, which lavapipe computes. So where the
 native probe of an `fmod` runs as SPIR-V that uses `OpFRem`, a translated word also matches when it is the exact
 remainder of the probe's arguments.
+
+If glslang specifically rejects `GL_EXT_clip_cull_distance` or
+`GL_OES_viewport_array` as unsupported, the ES clip-distance, cull-distance and viewport-index probes
+can instead use an ES driver advertising that exact extension. Both original and translated shaders must
+compile and link in the same ES 3.2 context without source changes. Each feature records the driver's name
+and version alongside the glslang diagnostic. Without such a driver these probes stay untested.
 
 A separate OpenCL C device test checks one-dimensional dispatch, global invocation IDs and two typed global buffers.
 With PyOpenCL and a device that supports kernel compilation (such as PoCL), run
@@ -132,6 +149,28 @@ for a backend and direction is `supported / (supported + refused + wrong)`; `unt
 `python -m tools.coverage run [--backend B] [--direction input|output]` runs the probes locally and writes
 `coverage.json`. A language whose reference tool is missing comes out untested; `python -m tools.coverage tools`
 shows which tools a local run will find.
+
+For a Vulkan matrix comparison the reference and translated shader must both produce SPIR-V.
+If the reference compiles and the translation fails this step, the feature's `unrun` entry
+identifies the target compiler and quotes up to six lines of the diagnostic. It identifies a
+target-language reference when one stands in for the source. These probes keep their original
+validation verdict and receive no execution credit.
+
+For CUDA, HIP and OpenCL kernels the importers reserve bindings for program-scope constants
+before the kernel's storage parameters. The matrix derives this offset from the original
+probe declarations. It binds the translated shader at those slots and the target-language
+reference at its own slots. The host checks both interfaces and compares the same input
+bytes. An unexpected slot still prevents the comparison. Running the target pair provides
+no evidence of native execution on the source platform.
+
+Some generated compute probes declare a float input at binding 0 solely for the host.
+Rust can omit that unused declaration. A matrix comparison can still run if the original
+probe has no input reads and the other module's SPIR-V uses the descriptor only in its
+declaration and metadata. Binding 0 must be vacant in the Rust module. Both outputs must
+remain at binding 1. The host supplies the same guarded buffers without changing either shader.
+Slang probes that need only those two buffers pin the slots explicitly when the input
+is unread. The check recognizes Slang's nonsemantic debug record for a global variable.
+An actual buffer access still prevents omission.
 
 ### 4. The CrossGL IR is measured as its own row
 

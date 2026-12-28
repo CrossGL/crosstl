@@ -38,8 +38,13 @@ RENAMED = {
 # Instructions that are not operations of their own, with the reason.
 UNREACHABLE = {
     "IMix": "reserved by the GLSL.std.450 specification, not a valid instruction",
-    "ModfStruct": "alternative encoding of Modf, chosen by the compiler",
-    "FrexpStruct": "alternative encoding of Frexp, chosen by the compiler",
+}
+# GLSL 4.60 section 8.3. Both members of the GLSL.std.450 result fit in a single vec4
+# for the two-component overload. The pointer forms keep the usual three-component probe.
+_VEC2, _IVEC2 = Type("float", (2,)), Type("int", (2,))
+STRUCT_FORMS = {
+    "FrexpStruct": ("frexp", Signature(_VEC2, (Param(_VEC2), Param(_IVEC2, "out")))),
+    "ModfStruct": ("modf", Signature(_VEC2, (Param(_VEC2), Param(_VEC2, "out")))),
 }
 # NaN-aware instructions, which no GLSL built-in lowers to: the GLSL built-in whose signature the probe uses, and the
 # CrossGL spelling. CrossGL's fmin and fmax return the operand that is not NaN, as C's and MSL's do, and GLSL.std.450
@@ -186,6 +191,14 @@ def parse(grammar_text: str, glsl_text: str) -> list[Feature]:
     for instruction in grammar["instructions"]:
         opname = instruction["opname"]
         group = "glsl-std-450"
+        if opname in STRUCT_FORMS:
+            name, signature = STRUCT_FORMS[opname]
+            features.append(
+                Feature(
+                    "spirv", "function", opname, signature, group=group, crossgl=name
+                )
+            )
+            continue
         if opname in UNREACHABLE:
             features.append(
                 Feature(

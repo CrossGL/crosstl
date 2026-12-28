@@ -17,6 +17,7 @@ from .image_access_contracts import (
     is_texel_fetch_operation,
     is_texture_sampling_operation,
 )
+from .metal_bit_scans import BIT_SCAN_FUNCTIONS, metal_bit_scan_types
 from .metal_constructor_names import (
     METAL_CONSTRUCTOR_RESULT_TYPE_NAMES,
 )
@@ -158,6 +159,13 @@ class MetalCallResultTypeMixin:
         bitcast_result_type = self.metal_bitcast_result_type(func_name, args)
         if bitcast_result_type is not None:
             return bitcast_result_type
+        if (
+            func_name in BIT_SCAN_FUNCTIONS
+            and func_name not in self.user_function_names
+            and len(args or ()) == 1
+        ):
+            _, result = metal_bit_scan_types(self, self.expression_result_type(args[0]))
+            return result
         integer_bit_result_type = self.metal_integer_bit_result_type(func_name, args)
         if integer_bit_result_type is not None:
             return integer_bit_result_type

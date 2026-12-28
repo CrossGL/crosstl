@@ -1358,8 +1358,8 @@ class OpenGLGlobalInitializerMixin:
         return " ".join(parts)
 
     def type_name_string(self, vtype):
-        if vtype is None:
-            return None
+        if vtype is None or type(vtype) is str:
+            return vtype
         if (
             isinstance(vtype, (PointerType, ReferenceType))
             or hasattr(vtype, "name")

@@ -24,6 +24,12 @@ class Source:
 SOURCES = (
     Source("corpus", "corpus-*", ("results.jsonl",)),
     Source("fuzz", "fuzz-findings", ("summary.json",)),
+    Source(
+        "demo",
+        "open-source-porting-demo-reports-*",
+        ("*-native.json",),
+        ("push", "workflow_dispatch"),
+    ),
     # Conformance runs all three platforms on pushes to main as well as overnight.
     Source(
         "conformance",
@@ -45,7 +51,7 @@ def _fresh(candidates: list[dict]) -> list[dict]:
 
 def _warn_missing_profiles(source: Source, folder: Path, run: int) -> None:
     """Report missing native legs, while leaving every file in this run available for inspection."""
-    if source.name == "fuzz":
+    if source.name not in ("corpus", "conformance"):
         return
     suite = Path("tests/conformance")
     results = ("translated/results.jsonl",)
