@@ -16,11 +16,12 @@ program once, ahead of the program's functions, with the support functions it ca
 vector operand calls a per-component lift of the helper, and GLSL's two-operand ``atan(y, x)`` is ``atan2(y, x)``.
 
 The helpers are ``precise`` (no contraction or reassociation: GLSL, HLSL and Slang ``precise``, SPIR-V and Rust
-``NoContraction``) and use only binary64 addition, subtraction, multiplication, division, comparison and
+``NoContraction``, OpenCL C ``FP_CONTRACT OFF``) and use only binary64 addition, subtraction, multiplication, division, comparison and
 conversion, 32-bit integer arithmetic and the exact word access of ``packDouble2x32``/``unpackDouble2x32``. Their
 error bound assumes correctly rounded binary64 operations with subnormals.
 
-Targets whose math library has binary64 versions (CUDA, HIP, OpenCL C, Mojo) keep the call, and targets
+OpenCL C uses the helpers only for sine and cosine carrying a stricter source accuracy contract.
+Targets with native binary64 math (CUDA, HIP, OpenCL C, Mojo) otherwise keep the call. Targets
 without ``double`` (Metal, WGSL, WebGL) refuse the program elsewhere. A call of a function the program defines
 itself under one of these names is left alone, and a program that defines a function with a helper's reserved name
 is refused with :class:`Binary64MathError`.
@@ -96,9 +97,11 @@ FUNCTIONS = {
     # The round_away rule family's hub intrinsic (rule_table.py), which lower.py keeps for binary64 operands.
     "__cgl_round_away": (rounding.ROUND_AWAY, 1),
 }
-# Target -> the functions that only this target lacks for binary64 values. HLSL declares them for ``float``, and DXC
+# Functions with target-specific binary64 requirements. HLSL declares them for ``float``, and DXC
 # converts a ``double`` operand with a warning at most.
 TARGET_FUNCTIONS = {
+    # OpenCL C 3.0 Table 68 allows four ulps for double sin and cos. CUDA's libm contract allows two.
+    "opencl": {name: FUNCTIONS[name] for name in ("__cgl_libm_sin", "__cgl_libm_cos")},
     "directx": {
         "floor": (rounding.FLOOR, 1),
         "ceil": (rounding.CEIL, 1),
@@ -107,7 +110,7 @@ TARGET_FUNCTIONS = {
         "roundEven": (rounding.ROUND_EVEN, 1),
         "rint": (rounding.ROUND_EVEN, 1),
         "sqrt": (roots.SQRT, 1),
-    }
+    },
 }
 # Built-ins with a second form of another arity: (name, arity) -> the FUNCTIONS entry it computes.
 _ALTERNATE_FORMS = {("atan", 2): "atan2"}
@@ -214,7 +217,7 @@ class _Calls(ScopedWalker):
         super().__init__(program)
         self.target = target
         self.user_names = user_names
-        self.functions = dict(FUNCTIONS)
+        self.functions = dict(FUNCTIONS) if target in BINARY64_TARGETS else {}
         if not (target == "directx" and source in ("directx", "hlsl")):
             # A program's own ``sqrt(d)`` in HLSL computes in ``float``.
             self.functions.update(TARGET_FUNCTIONS.get(target, {}))
@@ -288,7 +291,7 @@ def _order_key(key, order):
 def lower_binary64_math(program, target, source=None) -> int:
     """Rewrite the binary64 calls of the FUNCTIONS built-ins for ``target``; returns their count."""
     target = str(target or "").lower()
-    if target not in BINARY64_TARGETS:
+    if target not in BINARY64_TARGETS and target not in TARGET_FUNCTIONS:
         return 0
     functions = list(iter_functions(program))
     existing = {function.name: function for function in functions}

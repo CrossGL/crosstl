@@ -172,6 +172,7 @@ def test_every_cooperative_matrix_contract_field_has_a_label():
         "fragment_provenance",
         "fragment_mapping",
         "fragment_mapping_provenance",
+        "spirv_variant",
     }
     assert set(COOPERATIVE_MATRIX_FIELD_LABELS) == contract_fields
     assert hasattr(parser, "merge_cooperative_matrix_field")

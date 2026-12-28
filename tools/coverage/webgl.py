@@ -1,0 +1,200 @@
+"""Run unmodified graphics probes in headless Chromium on WebGL 2 and SwiftShader.
+
+Set CROSSTL_COVERAGE_PLAYWRIGHT to the playwright-core package installed by
+tools/coverage/webgpu/package-lock.json. Use the system Chrome or Chromium,
+or the matching headless shell installed by that package. Only a browser
+readback with an independently checked reference earns execution credit.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import replace
+from pathlib import Path
+
+from .model import Result
+
+RUNTIME = "webgl2-swiftshader"
+PACKAGE = "CROSSTL_COVERAGE_PLAYWRIGHT"
+SCRIPT = Path(__file__).with_name("webgpu") / "webgl.mjs"
+VERTEX = {"vertex", "vertex-index", "instance-index", "point-size"}
+FRAGMENT = {
+    "fragment",
+    "discard",
+    "fragment-coordinate",
+    "front-facing",
+    "flat-interpolation",
+    "multiple-render-targets",
+    "point-coordinate",
+    "fragment-depth",
+}
+_POSITIONS = (
+    (-0.25, 0.5, -0.75, 1),
+    (0.25, -0.125, 0.375, 0.5),
+    (0.625, -0.625, 0.125, 2),
+)
+
+
+def accepts(result: Result) -> bool:
+    """The other WebGL templates lack observable results or need different draw state."""
+    feature = result.feature
+    return (feature.stage == "vertex" and feature.name in VERTEX) or (
+        feature.stage == "fragment" and feature.name in FRAGMENT
+    )
+
+
+def _positions(name):
+    for instance in range(2):
+        for vertex, (x, y, z, w) in enumerate(_POSITIONS):
+            offset = {"vertex-index": vertex, "instance-index": instance}.get(name, 0)
+            yield from (2 * x + offset, 2 * y, 2 * z, 2 * w)
+            if name == "point-size":
+                yield 2
+    yield from (-99,) * 4  # untouched words after the transform feedback data
+
+
+def _pixels(name):
+    # All pixel centers, interpolants and depth values are exactly representable.
+    # A second image captures the other face orientation or color attachment.
+    count = {"front-facing": 2, "multiple-render-targets": 2, "fragment-depth": 4}.get(
+        name, 1
+    )
+    for image in range(count):
+        for y in range(4):
+            for x in range(4):
+                u, v = (x + 0.5) / 4, (y + 0.5) / 4
+                if (name == "discard" and u < 0.5) or (
+                    name == "fragment-depth" and x != image
+                ):
+                    yield from (-1, -2, -3, -4)  # discarded or failed the depth test
+                elif name == "fragment-coordinate":
+                    yield from (3 * u, 3 * v, 0.5, 1)
+                elif name == "flat-interpolation":
+                    yield from (0, 2, 0, 1)
+                elif name == "point-coordinate":
+                    yield from (u, 1 - v, 0.75, 1)
+                elif image and name in ("front-facing", "multiple-render-targets"):
+                    yield from (v, u, 1, 1)
+                else:
+                    yield from (u, v, 0, 1)
+
+
+def _readbacks(items):
+    configured = os.environ.get(PACKAGE)
+    node = shutil.which("node")
+    if not node or not configured or not (Path(configured) / "index.mjs").is_file():
+        raise RuntimeError(
+            f"WebGL 2 needs Node and {PACKAGE} pointing to playwright-core"
+        )
+    chrome = shutil.which("google-chrome") or shutil.which("chromium") or ""
+    requests = [
+        {
+            "name": r.feature.name,
+            "vertex": r.feature.stage == "vertex",
+            "sources": r.sources,
+        }
+        for _, r in items
+    ]
+    # The Vulkan conformance worker may pin lavapipe. Do not redirect ANGLE's
+    # own Vulkan loader, and check what the browser actually selected below.
+    env = os.environ.copy()
+    for key in ("VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"):
+        env.pop(key, None)
+    process = subprocess.run(
+        [node, str(SCRIPT), configured, chrome],
+        input=json.dumps({"requests": requests, "positions": _POSITIONS}),
+        text=True,
+        capture_output=True,
+        env=env,
+        timeout=60,
+    )
+    if process.returncode:
+        raise RuntimeError(process.stderr[:600] or "the WebGL 2 worker stopped")
+    data = json.loads(process.stdout)
+    if not isinstance(data, dict):
+        raise RuntimeError("incomplete WebGL 2 results")
+    version, renderer, browser = data["version"], data["renderer"], data["browser"]
+    if (
+        not isinstance(version, str)
+        or not version.startswith("WebGL 2.0")
+        or not isinstance(renderer, str)
+        or "SwiftShader" not in renderer
+        or not isinstance(browser, str)
+        or not browser
+    ):
+        raise RuntimeError("expected WebGL 2 on SwiftShader")
+    if not isinstance(data["results"], list) or len(data["results"]) != len(items):
+        raise RuntimeError("incomplete WebGL 2 results")
+    return f"Chromium {browser}. {version}. {renderer}.", data["results"]
+
+
+def _judge(result, identity, pair):
+    from . import execution
+
+    if (
+        not isinstance(pair, list)
+        or len(pair) != 2
+        or not all(isinstance(r, dict) for r in pair)
+    ):
+        return replace(result, unrun=f"on {RUNTIME}, incomplete WebGL 2 comparison")
+    name = result.feature.name
+    expected = list(_positions(name) if name in VERTEX else _pixels(name))
+    for index, record in enumerate(pair):
+        role = "the translation" if index else "its native probe"
+        rejected = record.get("rejected")
+        if rejected and index:
+            message = f"{execution.REJECTED}\n{rejected[:400]}"
+        elif (
+            rejected
+            or record.get("unrun")
+            or not isinstance(record.get("values"), list)
+            or len(record["values"]) != len(expected)
+        ):
+            reason = rejected or record.get("unrun") or "incomplete readback"
+            return replace(
+                result, unrun=f"on {RUNTIME}, {role} did not run: {reason[:400]}"
+            )
+        else:
+            values = record["values"]
+            if values == expected:
+                continue
+            slot = next(i for i, (x, y) in enumerate(zip(values, expected)) if x != y)
+            detail = f"Component {slot} is {values[slot]}, expected {expected[slot]}."
+            if not index:
+                return replace(
+                    result,
+                    unrun=f"on {RUNTIME}, {role} failed the host check. {detail}",
+                )
+            message = f"{execution.DIVERGED}\n{detail}"
+        return replace(
+            result,
+            outcome="wrong",
+            runtime=RUNTIME,
+            detail=f"on {RUNTIME}, the translation {message}\n{identity}",
+        )
+    return replace(
+        result,
+        runtime=RUNTIME,
+        detail="\n".join(filter(None, (result.detail, identity))),
+    )
+
+
+def run(items, root, workers):
+    """One isolated, time-bounded browser worker serves the entire batch."""
+    try:
+        identity, pairs = _readbacks(items)
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        subprocess.TimeoutExpired,
+    ) as error:
+        for index, result in items:
+            yield index, replace(result, unrun=f"on {RUNTIME}, {error}")
+        return
+    for (index, result), pair in zip(items, pairs):
+        yield index, _judge(result, identity, pair)

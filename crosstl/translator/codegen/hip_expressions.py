@@ -157,7 +157,13 @@ class HipExpressionMixin:
                 return lowered
             return f"!{prefix_unary_operand('!', operand)}"
         elif node.op in ["++", "--"]:
-            if getattr(node, "is_postfix", getattr(node, "postfix", False)):
+            is_postfix = getattr(node, "is_postfix", getattr(node, "postfix", False))
+            increment = self.lower_vector_increment(
+                node.operand, operand, node.op, is_postfix
+            )
+            if increment is not None:
+                return increment
+            if is_postfix:
                 return f"{postfix_operand(operand)}{node.op}"
             else:
                 return f"{node.op}{prefix_unary_operand(node.op, operand)}"

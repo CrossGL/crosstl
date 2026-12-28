@@ -45,6 +45,7 @@ from .half_helpers import helper_source as half_helper_source
 from .helpers import HELPER_MARK, is_helper
 from .hub_types import (
     BOOL,
+    FLOAT32,
     INT32,
     UINT32,
     HubType,
@@ -100,7 +101,7 @@ MISSING = {
     "cuda": _names(_CUDA),
     "hip": _names(_CUDA),
     "opencl": _names(
-        f"{_THREE} rcp findLSB findMSB {_EXTENDED} {_PACKS} {_WORD_PAIRS} modf frexp sincos {_PARTS} {_BESSEL}"
+        f"{_THREE} rcp findLSB findMSB {_EXTENDED} {_PACKS} {_WORD_PAIRS} modf frexp sincos remquof sincospi sincospif {_BESSEL}"
     ),
     "rust": _names(
         f"{_THREE} {_LONG_BITS_VECTORS} roundEven rint findLSB findMSB {_FIELDS} {_EXTENDED} faceforward outerProduct not modf frexp ldexp "
@@ -116,7 +117,7 @@ MISSING = {
         f"{_THREE} {_LONG_BITS} rcp rint mad sincos tanpi {_ARC} {_SPECIAL} {_BESSEL}"
     ),
     "opengl": _names(
-        f"{_THREE} {_HALF_CASTS} {_LONG_BITS} sincos tanpi {_ARC} {_SPECIAL} {_BESSEL}"
+        f"{_THREE} {_HALF_CASTS} {_LONG_BITS} modf sincos tanpi {_ARC} {_SPECIAL} {_BESSEL}"
     ),
     "directx": _names(f"{_THREE} {_LONG_BITS} fma tanpi {_ARC} {_SPECIAL} {_BESSEL}"),
     "metal": _names(f"rcp mad {_ARC} {_SPECIAL} {_BESSEL}"),
@@ -884,6 +885,7 @@ class _Calls(ScopedWalker):
     def __init__(self, program, target, user_names, source):
         super().__init__(program)
         self.missing = MISSING[target]
+        self.signed_modf = target == "opengl"
         if target == "directx" and source in ("directx", "hlsl"):
             # The program's own ``frac(d)`` computes in ``float``.
             self.missing = self.missing - HLSL_DOUBLES
@@ -903,6 +905,14 @@ class _Calls(ScopedWalker):
         arguments = list(node.arguments or [])
         types = [self.scope.infer(argument) for argument in arguments]
         if not types or any(value is None for value in types):
+            return
+        # Some GLSL drivers lower modf to x - trunc(x), losing the sign
+        # at negative integers. The signed helper covers binary32 only.
+        if (
+            self.signed_modf
+            and name == "modf"
+            and (len(types) != 2 or types[0].scalar != FLOAT32 or types[0] != types[1])
+        ):
             return
         if name == "mix":
             name = "mix.b" if types[-1].kind == "b" else name

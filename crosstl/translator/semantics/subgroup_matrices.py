@@ -63,7 +63,9 @@ __all__ = [
 SUBGROUP_MATRIX_NODES = frozenset({"CooperativeMatrixOpNode", "CooperativeMatrixType"})
 
 # The target profiles whose generator declares the matrices themselves.
-_NATIVE_PROFILES = frozenset({"vulkan-khr-cooperative-matrix"})
+_NATIVE_PROFILES = frozenset(
+    {"vulkan-khr-cooperative-matrix", "vulkan-cooperative-matrix"}
+)
 _NATIVE = "native_subgroup_matrices"
 # The targets whose generator can write matrices with a named lane mapping, for software subgroups.
 _FRAGMENT_TARGETS = frozenset({"directx", "opengl"})
@@ -199,7 +201,8 @@ def matrices_can_be_written(program, target, mappings=None):
             unspecified = value.UNSPECIFIED_FRAGMENT_CONTRACT
             if (
                 value.scope != "subgroup"
-                or {value.use, value.layout} != {unspecified}
+                or value.layout != unspecified
+                or (value.use != unspecified and value.spirv_variant != "KHR")
                 or literal_int(value.rows) is None
                 or literal_int(value.cols) is None
             ):

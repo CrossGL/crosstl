@@ -1257,8 +1257,10 @@ class MetalStatementMixin:
 
     def metal_safe_math_call(self, expr, func_name):
         """Whether a builtin call takes ``metal::precise::`` to keep IEEE semantics (metal_safe_math.py)."""
+        # The plain fmod loses the dividend's zero sign under Metal's
+        # default math mode. An explicit fast:: call was handled first.
         if (
-            not getattr(self, "metal_safe_math", False)
+            (func_name != "fmod" and not getattr(self, "metal_safe_math", False))
             or func_name in self.user_function_names
             or self.metal_function_name_is_shadowed(func_name)
         ):

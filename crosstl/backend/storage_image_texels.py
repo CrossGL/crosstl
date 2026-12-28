@@ -1,4 +1,4 @@
-"""CrossGL format and texel metadata for HLSL and Slang storage images.
+"""CrossGL format and texel metadata for HLSL, Slang and Metal storage images.
 
 A typed UAV such as ``RWTexture2D<unorm float4>`` declares its texel type, and
 the view bound at run time decides its format. Unless the source names the
@@ -13,11 +13,20 @@ to support, and whether the image can be an atomic's target.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
-from crosstl.translator.codegen.image_access_contracts import SUPPORTED_IMAGE_FORMATS
+from crosstl.translator.codegen.hlsl_image_formats import NORMALIZED_FORMAT_MODIFIERS
+from crosstl.translator.codegen.image_access_contracts import (
+    SUPPORTED_IMAGE_FORMATS,
+    image_format_channel_count,
+    image_format_component_kind,
+)
+from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 
 __all__ = [
     "IMAGE_FORMAT_ATTRIBUTES",
+    "StorageImageFormats",
+    "StorageImageFormatError",
     "crossgl_image_format",
     "storage_image_element_type",
     "texel_attribute_arguments",
@@ -98,3 +107,85 @@ def texel_attribute_arguments(element_type):
         return None
     texel = kind if count == 1 else f"{prefix}{count}"
     return f"{modifier}, {texel}" if modifier else texel
+
+
+class StorageImageFormatError(TranslationDiagnostic):
+    """An invalid or contradictory host storage image binding."""
+
+    code = CODE_PREFIX + "storage-image-format"
+
+
+class StorageImageFormats:
+    """Formats of the views the host binds, keyed by source declaration name.
+
+    The shader can give a value type without fixing a pixel format. A Metal
+    write of a uint4, for instance, can be to either R32Uint or RGBA32Uint.
+    Refuse misspellings instead of silently using another storage layout.
+    """
+
+    def __init__(self, formats):
+        if not isinstance(formats, Mapping):
+            raise StorageImageFormatError(
+                "storage_image_formats must map resource names to formats"
+            )
+        self.formats = {}
+        for name, value in formats.items():
+            if not isinstance(name, str) or not name.strip():
+                raise StorageImageFormatError(
+                    "storage_image_formats requires nonempty resource names"
+                )
+            fmt = value.strip().lower() if isinstance(value, str) else None
+            if fmt not in SUPPORTED_IMAGE_FORMATS:
+                raise StorageImageFormatError(
+                    f"Unknown storage image format {value!r} for '{name}'"
+                )
+            self.formats[name] = fmt
+        self.used = set()
+
+    def render(self, importer, ast):
+        """Check the names against this translation, even for a reused importer."""
+        self.used.clear()
+        result = importer.refusals.run(importer.render_program, ast)
+        missing = self.formats.keys() - self.used
+        if missing:
+            raise StorageImageFormatError(
+                "No storage image declaration for " + ", ".join(sorted(missing))
+            )
+        return result
+
+    def metal(self, name, scalar):
+        fmt = self.formats.get(name)
+        if fmt is None:
+            return None
+        kind = "float" if scalar == "half" else scalar
+        if image_format_component_kind(fmt) != kind:
+            raise StorageImageFormatError(
+                f"'{name}' uses {scalar} texels, incompatible with {fmt}"
+            )
+        self.used.add(name)
+        return fmt
+
+    def hlsl(self, name, element, declared=None):
+        fmt = self.formats.get(name)
+        if fmt is None:
+            return declared
+        if declared and fmt != declared:
+            raise StorageImageFormatError(
+                f"'{name}' declares {declared}, incompatible with {fmt}"
+            )
+        text = " ".join(str(element or "").split())
+        match = _TEXEL_TYPE.fullmatch(text) or _TEXEL_VECTOR.fullmatch(text)
+        if (
+            not match
+            or _TEXEL_SCALARS[match["scalar"]][0] != image_format_component_kind(fmt)
+            or int(match["count"] or 1) != image_format_channel_count(fmt)
+            or (
+                match["modifier"]
+                and match["modifier"] != NORMALIZED_FORMAT_MODIFIERS.get(fmt)
+            )
+        ):
+            raise StorageImageFormatError(
+                f"'{name}' uses {text} texels, incompatible with {fmt}"
+            )
+        self.used.add(name)
+        return fmt

@@ -221,6 +221,8 @@ class RustResultTypeMixin:
                         func_expr, "object_expr", getattr(func_expr, "object", None)
                     )
                 )
+                if func_expr.member == "map" and self.vector_type_info(receiver_type):
+                    return receiver_type
                 if receiver_type is not None and func_expr.member in {
                     "add",
                     "sub",

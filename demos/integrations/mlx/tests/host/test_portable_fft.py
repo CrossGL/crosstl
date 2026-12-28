@@ -3,6 +3,7 @@
 import ctypes
 import json
 import struct
+import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,10 +15,120 @@ from demos.integrations.mlx.portable_host import (
     fft_layout,
     fft_packages,
     lazy_package_evidence,
+    matmul_packages,
     runtime,
+    verify_upstream_ops,
 )
 
 HOST = Path(fft_layout.__file__).parent
+
+
+def _failed_fft(entry, target):
+    route = {"sourceBackend": "metal", "target": target}
+    message = "Private pointer view exceeds the backing array"
+    return {
+        "summary": {"failedCount": 1},
+        "artifacts": [
+            {
+                **route,
+                "source": fft_layout.SOURCE,
+                "entryPoint": {"source": fft_layout.source_entry(entry)},
+                "status": "failed",
+                "error": message,
+            }
+        ],
+        "diagnostics": [
+            {
+                **route,
+                "severity": "error",
+                "code": f"project.translate.{target}-private-pointer-unsupported",
+                "message": message,
+                "location": {"file": "/home/runner/work/example/fft.metal"},
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("target", ["opengl", "directx", "metal"])
+def test_fft_translation_error_keeps_a_replay_of_the_exact_pipeline(
+    tmp_path, monkeypatch, target
+):
+    entry = "fft_mem_256_float2_float2_n13_inv_0"
+    payload = _failed_fft(entry, target)
+    report = SimpleNamespace(write_json=lambda path: None, to_json=lambda: payload)
+    monkeypatch.setattr(matmul_packages, "translate_project", lambda *a, **kw: report)
+    cache = fft_packages.FftPackageCache(tmp_path, tmp_path / "packages", target)
+
+    def dispatch():
+        try:
+            cache._build(entry, tmp_path / "failed")
+        except ValueError as error:
+            raise RuntimeError(f"CrossTL native FFT failed: {error}") from None
+
+    result = unittest.FunctionTestCase(dispatch).run()
+    record = verify_upstream_ops._test_record(
+        "test_fft.TestFFT.test_fft_shared_mem", result, None, 55, 7
+    )
+    diagnostic = record["diagnostic"]
+    assert matmul_packages.COMMIT in diagnostic
+    assert payload["diagnostics"][0]["code"] in diagnostic
+    assert "/home/runner" not in diagnostic and diagnostic.endswith("`.")
+    command = diagnostic.split("`")[1].split()
+    assert command[:3] == ["python", "-m", fft_packages.__name__]
+    builds = []
+    monkeypatch.setattr(
+        fft_packages, "build_entries", lambda *args: builds.append(args) or []
+    )
+    assert fft_packages.main(command[3:]) == 0
+    assert builds == [
+        (Path("mlx-upstream"), Path(".mlx-fft-repro"), target, [entry], 1)
+    ]
+    config = fft_packages.project_config(tmp_path, "out", target, builds[0][3][0])
+    assert config.freeze_specialization_constants
+    assert config.specialization_constants["radix_13_steps_"] == 1
+    assert config.specialization_constants["radix_11_steps_"] == 0
+
+
+@pytest.mark.parametrize(
+    "field, change",
+    [
+        ("artifacts", {"target": None}),
+        ("diagnostics", {"target": None}),
+        ("diagnostics", {"target": "directx"}),
+        ("artifacts", {"sourceBackend": "glsl"}),
+        ("artifacts", {"entryPoint": {"source": "another_entry"}}),
+        ("artifacts", {"status": "success"}),
+        (
+            "diagnostics",
+            {"code": "project.translate.directx-private-pointer-unsupported"},
+        ),
+        ("diagnostics", {"code": "project.translate.opengl-rejected\nother"}),
+        ("diagnostics", {"message": "Private pointer view…"}),
+        ("diagnostics", {"message": "Private pointer"}),
+    ],
+)
+def test_fft_does_not_infer_a_command_from_incomplete_evidence(tmp_path, field, change):
+    entry = "fft_mem_256_float2_float2_n13_inv_0"
+    cache = fft_packages.FftPackageCache(tmp_path, tmp_path / "packages", "opengl")
+    payload = _failed_fft(entry, "opengl")
+    payload[field][0].update(change)
+    assert not cache.translation_replay(entry, payload)
+
+
+def test_fft_replay_requires_one_complete_failure_for_one_target(tmp_path):
+    entry = "fft_mem_256_float2_float2_n13_inv_0"
+    cache = fft_packages.FftPackageCache(tmp_path, tmp_path / "packages", "opengl")
+    payload = _failed_fft(entry, "opengl")
+    errors = payload["diagnostics"]
+    errors.append({"severity": "warning", "target": "directx"})
+    assert not cache.translation_replay(entry, payload)
+    errors.pop()
+    payload["artifacts"][0]["error"] = errors[0]["message"] = "Truncated…"
+    assert not cache.translation_replay(entry, payload)
+    payload = _failed_fft(entry, "opengl")
+    payload["diagnostics"].clear()
+    assert not cache.translation_replay(entry, payload)
+
 
 # plan_fft and compute_elems_per_thread of the pinned fft.cpp, compiled and
 # printed for these sizes: (stockham, rader, rader_n, bluestein_n,

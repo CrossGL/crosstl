@@ -730,6 +730,60 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # Exercise the optional frontend checks with coverage's pinned compiler.
+  # Keep failures separate from the jobs that publish the coverage matrix.
+  frontend-smoke:
+    name: Native frontend (${{ matrix.compiler }})
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [nvcc]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install CrossTL and pytest
+        run: python -m pip install -e . pytest==9.2.0
+
+      - name: Install nvcc 13.0
+        if: matrix.compiler == 'nvcc'
+        uses: ./.github/actions/install-nvcc
+
+      - name: Verify the compiler
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          command -v "$COMPILER"
+          "$COMPILER" --version
+
+      - name: Compile samples with nvcc
+        if: matrix.compiler == 'nvcc'
+        timeout-minutes: 5
+        run: >-
+          python -m tools.pytest_required -q -rs --junitxml=frontend-smoke.xml
+          tests/test_backend/test_CUDA/test_nvcc_smoke.py
+          tests/test_backend/test_CUDA/test_parameter_defaults.py::test_the_cuda_round_trip_compiles_with_nvcc
+          tests/test_backend/test_CUDA/test_struct_methods.py::test_the_cuda_round_trip_compiles_with_nvcc
+          'tests/test_backend/test_HIP/test_struct_methods.py::test_the_round_trip_compiles[cuda]'
+
+      - name: Keep failing compiler diagnostics
+        if: failure() && hashFiles('frontend-smoke.xml') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-smoke-${{ matrix.compiler }}
+          path: frontend-smoke.xml
+          retention-days: 14
+
   compiler-smoke-macos:
     name: Compiler Smoke (macOS Metal)
     needs: plan
@@ -801,7 +855,7 @@ jobs:
     # The one check per workflow that branch protection and the merge queue require.
     name: Complete Test Suite result
     if: always()
-    needs: [plan, pytest, shader-validators, runtime-parity, directx-native-runtime-smoke, compiler-smoke-linux, compiler-smoke-macos]
+    needs: [plan, pytest, shader-validators, runtime-parity, directx-native-runtime-smoke, compiler-smoke-linux, compiler-smoke-macos, frontend-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

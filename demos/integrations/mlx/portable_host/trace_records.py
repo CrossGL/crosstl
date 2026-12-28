@@ -5,6 +5,7 @@ import json
 import math
 import sys
 from array import array
+from contextlib import nullcontext
 from pathlib import Path
 
 from crosstl.project.runtime_values import exact_types_within, scalar_types
@@ -209,10 +210,13 @@ def write_trace(host, event, *, prepared=False):
         event = compact_trace_values(event)
     line = json.dumps(event) + "\n"
     audit = getattr(host, "trace_audit", None)
-    if audit is not None:
-        line = audit(event, line)
-    with host.trace.open("a", encoding="utf-8") as handle:
-        handle.write(line)
+    # Concurrent callbacks must append in the order in which the audit records
+    # package owners, native identity checks and the digest of the full lines.
+    with getattr(audit, "write_lock", nullcontext()):
+        if audit is not None:
+            line = audit(event, line)
+        with host.trace.open("a", encoding="utf-8") as handle:
+            handle.write(line)
 
 
 def read_trace_summary(path, keys=SUMMARY_KEYS):
