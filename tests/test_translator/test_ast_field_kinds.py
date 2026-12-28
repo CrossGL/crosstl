@@ -149,6 +149,35 @@ def test_slot_list_snapshots_mixed_fields_and_rechecks_a_new_leaf_type():
     assert child_slot_list(node) == [("label", None), ("items", 1)]
 
 
+@pytest.mark.parametrize("slots", [child_slots, child_slot_list])
+def test_alias_checks_distinguish_equal_containers_and_late_aliases(slots):
+    node = A.ASTNode()
+    child = _leaf("x")
+    node.a = [child]
+    node.b = [child]
+    node.c = [child]
+    node.d = [child]
+    node.alias_c = node.c
+    node.alias_b = node.b
+    node.alias_a = node.a
+    node.alias_d = node.d
+    assert list(slots(node)) == [("a", 0), ("b", 0), ("c", 0), ("d", 0)]
+
+
+def test_child_slots_keep_original_fields_but_visit_live_list_items():
+    node = A.ASTNode()
+    node.first = _leaf("first")
+    node.items = [_leaf("old"), None]
+    node.last = _leaf("last")
+    slots = child_slots(node)
+    assert next(slots) == ("first", None)
+    node.last = node.first
+    node.extra = _leaf("extra")
+    node.items[0] = None
+    node.items[1] = _leaf("new")
+    assert list(slots) == [("items", 1), ("last", None)]
+
+
 def test_declared_type_walk_children_keep_aliases_and_skip_sets():
     node = _node_with_every_field_kind()
     assert _names(D._children(node)) == [
