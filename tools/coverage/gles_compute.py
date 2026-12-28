@@ -7,7 +7,7 @@ import struct
 from dataclasses import replace
 from pathlib import Path
 
-from . import gles_atomics, gles_samplers
+from . import gles_atomics, gles_image_atomics, gles_samplers
 from .model import Result
 
 RUNTIME = "opengles-llvmpipe"
@@ -49,6 +49,10 @@ def _shape(source: str, kind: str) -> tuple[int, int]:
 def _extra_resources(source, feature, *, native=False):
     if feature in gles_atomics.OPERATIONS:
         source = gles_atomics.checked_header(source, feature, native=native)
+        if source is None:
+            return True
+    if feature in gles_image_atomics.OPERATIONS:
+        source = gles_image_atomics.remaining(source, feature, native=native)
         if source is None:
             return True
     if feature in gles_samplers.PROBES:
@@ -207,7 +211,7 @@ def _readbacks(
 
 
 def compare(
-    sources: list[str], names: list[str], feature: str, *, output=False
+    sources: list[str], names: list[str], feature: str, *, output=False, driver=None
 ) -> dict:
     """Compare the linked sources. A missing or invalid reference never establishes a wrong translation."""
     from . import execution
@@ -220,11 +224,28 @@ def compare(
     native, translated = sources
     if not _interface(translated, len(names)) or _extra_resources(translated, feature):
         return {"unrun": "the translation needs a different dispatch or resources"}
+    image = feature in gles_image_atomics.OPERATIONS
+    if image and (driver is None or tuple(names) != ("iin", "uin")):
+        return {"unrun": "missing ES image context or atomic input buffers"}
     # Attach to the GLES context the worker already made current. A standalone context would
     # silently run the shader as desktop OpenGL instead.
     role = "its native probe"
     try:
         context = moderngl.get_context()
+        if image:
+            if detail := gles_image_atomics.difference(
+                context, driver, native, feature
+            ):
+                return {
+                    "unrun": (
+                        f"native image atomic probe failed the host check: {detail}"
+                    )
+                }
+            role = "the translation"
+            detail = gles_image_atomics.difference(
+                context, driver, translated, feature, output=output
+            )
+            return {"wrong": detail} if detail else {"matched": True}
         atomic = feature in gles_atomics.OPERATIONS
         sampled = feature if feature in gles_samplers.PROBES else None
         if sampled:

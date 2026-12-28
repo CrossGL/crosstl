@@ -137,6 +137,11 @@ owns one output word. The host checks every native update against a 32-bit calcu
 wraparound and both outcomes of compare-and-swap. These probes measure final values only and make
 no claim about contention, ordering or the previous value returned by an operation.
 
+The eight unsigned image atomic functions also return the previous texel value. Each invocation
+owns one distinct interior texel in a fresh R32UI image. The host verifies the linked image unit,
+the uploaded data, every returned word and all image contents after the dispatch. A write to a
+different texel is observable even if the value returned by the operation is correct.
+
 The 2D sampler probes use a 32 by 16 floating-point texture with a distinct pattern at every mip
 level. The native and round-trip programs must retain their explicit units. The standalone CrossGL
 probe allocates its first OpenGL texture at unit zero. The worker checks the linked sampler type,

@@ -469,7 +469,11 @@ def _serve(request: Path, answers: Path) -> int:
                 and native["status"] == translated["status"] == "linked"
             ):
                 verdict["readback"] = gles_compute.compare(
-                    job["sources"], job["inputs"], job["feature"], output=job["output"]
+                    job["sources"],
+                    job["inputs"],
+                    job["feature"],
+                    output=job["output"],
+                    driver=context,
                 )
             if job.get("lowered"):
                 verdict["lowered"] = True
