@@ -330,6 +330,8 @@ def _native_rejection(feature: Feature, language: str) -> tuple[Feature, str]:
 
 def _runs(feature: Feature, language: str) -> bool:
     """Whether :mod:`.execution` can run ``feature``'s probes in ``language``, or :mod:`.linking` link them."""
+    if feature.language == language and execution.vulkan_fragments.supports(feature):
+        return True
     return (feature.stage == "compute" and execution.runs(language)) or linking.links(
         feature, language
     )
@@ -419,7 +421,7 @@ def run_output(feature: Feature, language: str) -> Result:
         ) or spirv_input.ignores_nan(feature, translated)
         if missing:
             return result("wrong", missing)
-    # A graphics probe never runs; its Metal must keep the native probe's interface (tools/coverage/metal_reflection.py).
+    # The Metal host checks graphics interfaces through reflection (tools/coverage/metal_reflection.py).
     moved = (
         metal_reflection.output_difference(feature, translated)
         if language == "metal"
@@ -562,7 +564,7 @@ def run_input(feature: Feature, language: str) -> Result:
     lost = decorations.lost(feature, language, translated, imported=language)
     if lost:
         return result("wrong", f"after the round trip: {lost}")
-    # A graphics probe never runs, so a Metal round trip that moves a binding, a vertex attribute or a stage value
+    # A Metal graphics round trip that moves a binding, a vertex attribute or a stage value
     # still validates; its entry points must keep the interface of the probe's (tools/coverage/metal_reflection.py).
     moved = (
         metal_reflection.round_trip_difference(probe.source, translated)

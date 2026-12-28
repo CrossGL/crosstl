@@ -1,0 +1,319 @@
+"""Vulkan fragment comparisons with a fixed, descriptor-free graphics interface."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from . import lowering, validators
+from .model import DIRECTIONS, Feature, Result
+
+LANGUAGES = frozenset({"glsl", "hlsl", "slang", "spirv", "wgsl"})
+PROBES = {
+    "fragment": "stage",
+    "discard": "control-flow",
+    "front-facing": "graphics",
+    "fragment-coordinate": "graphics",
+    "multiple-render-targets": "graphics",
+}
+NOT_SELECTED = "no Vulkan runtime was selected for a fragment draw"
+
+
+def supports(feature: Feature) -> bool:
+    return (
+        feature.language in LANGUAGES
+        and feature.stage == "fragment"
+        and feature.signature is None
+        and not feature.target
+        and not feature.extension
+        and not feature.counterpart
+        and PROBES.get(feature.name) == feature.category
+    )
+
+
+def accepts(result: Result) -> bool:
+    return (
+        supports(result.feature)
+        and result.direction in DIRECTIONS
+        and not result.into
+        and not result.reference
+    )
+
+
+def expected(name: str):
+    """Expected RGBA32F words in attachment, row, column and channel order."""
+    import numpy as np
+
+    values = []
+    for attachment in range(2 if name == "multiple-render-targets" else 1):
+        for y in range(4):
+            for x in range(4):
+                u, v = (x + 0.5) / 4, (y + 0.5) / 4
+                if name == "discard" and x < 2:
+                    values.extend((-11, -12, -13, -14))
+                elif name == "fragment-coordinate":
+                    values.extend((u + (x + 0.5) / 2, v + (y + 0.5) / 2, 0.375, 1))
+                elif attachment or (name == "front-facing" and x >= 2):
+                    values.extend((v, u, 1, 1))
+                else:
+                    values.extend((u, v, 0, 1))
+    return np.asarray(values, dtype="<f4").view("<u4")
+
+
+def entry(text: str, name: str) -> str:
+    """Reject added descriptors and changed stage interfaces before creating a pipeline."""
+    from tests.conformance.interface import InterfaceChanged
+
+    entries = re.findall(r'^\s*OpEntryPoint (\w+) %\S+ "([^"]+)"(.*)$', text, re.M)
+    modes = re.findall(r"^\s*OpExecutionMode(?:Id)? %\S+ (\S+)", text, re.M)
+    if len(entries) != 1 or entries[0][0] != "Fragment" or modes != ["OriginUpperLeft"]:
+        raise InterfaceChanged("Expected one upper-left fragment entry")
+    _, symbol, slots = entries[0]
+
+    # Naga preserves offsets on local structures and DXC can mark the
+    # FrontFacing built-in flat. Neither changes the interpolated UV input.
+    decorations = re.findall(r"^\s*OpDecorate (%\S+) (\S+)(.*)$", text, re.M)
+    location = {}
+    for key, kind, value in decorations:
+        if kind in ("Location", "BuiltIn"):
+            if key in location:
+                raise InterfaceChanged("Duplicate fragment interface decoration")
+            location[key] = kind, value.strip()
+        elif kind != "Flat":
+            raise InterfaceChanged(f"Unexpected fragment decoration {kind}")
+    if any(
+        kind == "Flat" and location.get(key) != ("BuiltIn", "FrontFacing")
+        for key, kind, _ in decorations
+    ) or re.search(
+        r"^\s*Op(?:MemberDecorate %\S+ \d+ (?!Offset )|DecorateId|GroupDecorate|GroupMemberDecorate)",
+        text,
+        re.M,
+    ):
+        raise InterfaceChanged("Unexpected fragment layout or interpolation")
+    definitions = {}
+    for line in text.splitlines():
+        match = lowering.DEFINITION.match(line)
+        if match:
+            definitions[match[1]] = (match[2], match[3].split())
+    attributes = []
+    for key, (op, words) in definitions.items():
+        if op != "OpVariable" or words[1] in ("Private", "Function"):
+            continue
+        pointer, kind = words[:2]
+        if (
+            kind not in ("Input", "Output")
+            or key not in slots.split()
+            or key not in location
+        ):
+            raise InterfaceChanged("Expected only located fragment inputs and outputs")
+        opcode, args = definitions[pointer]
+        if opcode != "OpTypePointer" or args[0] != kind:
+            raise InterfaceChanged("Expected a fragment interface pointer")
+        opcode, args = definitions[args[1]]
+        if opcode == "OpTypeBool":
+            width = 0
+        elif opcode == "OpTypeVector" and definitions[args[0]] == (
+            "OpTypeFloat",
+            ["32"],
+        ):
+            width = int(args[1])
+        else:
+            raise InterfaceChanged("Expected binary32 fragment vectors or front facing")
+        attributes.append((kind, *location[key], width))
+    wanted = [("Input", "Location", "0", 2), ("Output", "Location", "0", 4)]
+    if name == "front-facing":
+        wanted.append(("Input", "BuiltIn", "FrontFacing", 0))
+    if name == "fragment-coordinate":
+        wanted.append(("Input", "BuiltIn", "FragCoord", 4))
+    if name == "multiple-render-targets":
+        wanted.append(("Output", "Location", "1", 4))
+    if sorted(attributes) != sorted(wanted):
+        raise InterfaceChanged(f"Expected {wanted}, found {attributes}")
+    return symbol
+
+
+def _vertex(root: Path):
+    """Build the common vertex stage once, then validate the exact binary passed to Vulkan."""
+    from tests.conformance import vulkan_draw
+
+    source, binary = root / "tiles.vert", root / "tiles.spv"
+    source.write_text(vulkan_draw.VERTEX)
+    for tool, args in (
+        ("glslangValidator", ["-V", source, "-o", binary]),
+        ("spirv-val", [binary]),
+    ):
+        command = validators.command(tool)
+        if not command:
+            return None, f"the vertex fixture requires {tool}"
+        verdict = validators.run(
+            [*command, "--target-env", validators.SPIRV_ENVIRONMENT, *args], str(root)
+        )
+        if not verdict.accepted:
+            return None, f"the vertex fixture failed {tool}\n{verdict.log[:400]}"
+    return binary, ""
+
+
+def _lower(language: str, source: str):
+    if language == "spirv":
+        return source, ""
+    if not lowering.can_lower(language):
+        return "", f"the {language} compiler or spirv-dis is unavailable"
+    symbol = "main"
+    if language == "hlsl":
+        symbol = validators.hlsl_entry(source, "fragment")
+    elif language == "slang":
+        symbol = validators.slang_entry(source, "fragment")
+    return lowering.lower(
+        language,
+        source,
+        symbol,
+        stage="fragment",
+        debug=False,
+        keep_bindings=True,
+    )
+
+
+def _module(folder: Path, language: str, source: str, name: str):
+    """Only validated, reflected SPIR-V without host resource requirements can be drawn."""
+    from tests.conformance import validators as checks
+    from tests.conformance.interface import InterfaceChanged
+
+    text, reason = _lower(language, source)
+    if not text:
+        return None, {"outcome": "unavailable", "message": reason}
+    folder.mkdir()
+    path = folder / "fragment.spvasm"
+    binary = folder / "fragment.spv"
+    path.write_text(text)
+    results, _ = checks.validate(
+        path, "spirv", binary, "main", environment=validators.spirv_environment([text])
+    )
+    if results[-1].status != "accepted":
+        status = results[-1].status
+        return None, {
+            "outcome": "invalid" if status == "rejected" else status,
+            "validation": [result.to_json() for result in results],
+        }
+    # Inspect the same binary as the driver. In particular an assembly probe
+    # may use symbolic IDs, comments or arbitrary instruction whitespace.
+    module = folder / "checked.spvasm"
+    dis = validators.command("spirv-dis")
+    if not dis:
+        return None, {"outcome": "unavailable", "message": "needs spirv-dis"}
+    verdict = validators.run([*dis, "--raw-id", binary, "-o", module], str(folder))
+    if not verdict.accepted or not module.is_file():
+        return None, {"outcome": "harness-error", "message": verdict.log}
+    assembly = module.read_text()
+    # vkrun does not enable arbitrary Vulkan extensions. Only the core
+    # graphics capability is needed to render these templates.
+    if re.findall(r"^\s*OpCapability (\w+)", assembly, re.M) != ["Shader"] or re.search(
+        r"^\s*OpExtension ", assembly, re.M
+    ):
+        return None, {
+            "outcome": "unavailable",
+            "message": (
+                "fragment draw needs additional Vulkan capabilities or extensions"
+            ),
+        }
+    try:
+        symbol = entry(assembly, name)
+    except InterfaceChanged as error:
+        return None, {"outcome": "interface-changed", "message": str(error)}
+    return (binary, symbol), {}
+
+
+def _readback(job, record, key, outputs, name, runtime):
+    import numpy as np
+
+    if record["status"] != "executed":
+        return dict(outcome=record["status"], execution=record)
+    if record.get("runtime") != runtime.id or runtime.expect not in record.get(
+        "device", ""
+    ):
+        return dict(outcome="harness-error", message="wrong Vulkan device")
+    path = job.parent / "pixels.bin"
+    data = path.read_bytes() if path.is_file() else b""
+    inputs = expected(name)
+    if len(data) != inputs.nbytes:
+        return dict(outcome="harness-error", message="incomplete fragment readback")
+    words = np.frombuffer(data, "<u4")
+    outputs[key] = words
+    if key.endswith("-native") and not np.array_equal(words, inputs):
+        i = int(np.flatnonzero(words != inputs)[0])
+        target, pixel = divmod(i // 4, 16)
+        reason = (
+            f"color {target} pixel ({pixel%4}, {pixel//4}) component {i%4}: "
+            f"expected {inputs[i]:#010x}, observed {words[i]:#010x}"
+        )
+        return dict(
+            outcome="diverged",
+            numericalMatch=False,
+            comparison={"reason": reason},
+            execution=record,
+        )
+    return dict(outcome="preserved", execution=record)
+
+
+def run(items, selection, root: Path):
+    """Return separate draw records. Only immutable compiled modules may be reused."""
+    from tests.conformance import runner, runtimes, vulkan_draw
+
+    def unavailable(reason):
+        return {}, "", {i: reason for i, _ in items}
+
+    if selection != "available" and not any(
+        s.startswith("vulkan-") for s in selection.split(",")
+    ):
+        return unavailable(NOT_SELECTED)
+    available = [
+        (runtime, device)
+        for runtime, device in runner.select_runtimes(selection, ["spirv"])["spirv"]
+        if device.available
+    ]
+    if not available:
+        return unavailable("no Vulkan device for fragment comparisons")
+    runtime, device = available[0]
+    root.mkdir()
+    vertex, reason = _vertex(root)
+    if not vertex:
+        return unavailable(reason)
+    modules, jobs, records, outputs = {}, {}, {}, {}
+    for i, row in items:
+        name = row.feature.name
+        for side, text in zip(("native", "translated"), row.sources):
+            label = f"{i:05d}-{side}"
+            key = (row.feature.language, text, name)
+            if key not in modules:
+                modules[key] = _module(root / f"module-{len(modules)}", *key)
+            module, problem = modules[key]
+            records[label] = {
+                "runtime": runtime.id,
+                "outcome": "harness-error",
+                **problem,
+            }
+            if module is None:
+                if side == "native":
+                    records[f"{i:05d}-translated"] = {"outcome": "unavailable"}
+                    break
+                continue
+            binary, symbol = module
+            job = vulkan_draw.stage(
+                root / label,
+                runtime,
+                vertex,
+                binary,
+                symbol,
+                2 if name == "multiple-render-targets" else 1,
+            )
+            jobs[job] = (label, name)
+    if jobs:
+        for path, result in zip(jobs, runtimes.execute(device, list(jobs), root)):
+            label, name = jobs[path]
+            records[label].update(
+                _readback(path, result, label, outputs, name, runtime)
+            )
+    found = {
+        i: (records[f"{i:05d}-native"], records[f"{i:05d}-translated"], outputs)
+        for i, _ in items
+    }
+    return found, runtime.id, {}
