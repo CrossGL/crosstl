@@ -934,12 +934,6 @@ def _execute(
     }
 
 
-def _stand_in(result: Result) -> str:
-    if not result.reference:
-        return ""
-    return f"\n{STAND_IN}, because no {result.feature.language} probe runs on this runtime."
-
-
 def _judge(
     result: Result,
     native,
@@ -974,7 +968,9 @@ def _judge(
     where = f"on {runtime}" + (
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""
     )
-    stand_in = _stand_in(result)
+    stand_in = ""
+    if result.reference:
+        stand_in = f"\n{STAND_IN}, because no {result.feature.language} probe runs on this runtime."
     if rebound:
         if result.reference and result.feature.language not in _STATES_BINDINGS:
             return replace(result, unrun=f"the translation {REBOUND}\n{rebound}")
@@ -1124,11 +1120,16 @@ def _run_webgpu(result: Result) -> Result:
     if matches:
         return replace(result, runtime=runtime)
     reason = REJECTED if detail.startswith("invalid WebGPU translation:") else DIVERGED
+    if result.reference:
+        detail += (
+            f"\n{STAND_IN}. WebGPU runs both WGSL shaders here. "
+            f"The {result.feature.language} source is translated without running it."
+        )
     return replace(
         result,
         runtime=runtime,
         outcome="wrong",
-        detail=f"on {runtime}, the translation {reason}\n{detail}{_stand_in(result)}",
+        detail=f"on {runtime}, the translation {reason}\n{detail}",
     )
 
 

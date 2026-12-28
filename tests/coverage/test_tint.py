@@ -408,7 +408,8 @@ def test_webgpu_only_compares_shared_arrays_with_a_wgsl_reference(monkeypatch, s
     (wrong,), used = execution.run([pair])
     assert used == ["webgpu-vulkan"] and wrong.outcome == "wrong"
     assert execution.failure(wrong.detail) == execution.DIVERGED
-    assert execution.STAND_IN in wrong.detail and f"no {source} probe" in wrong.detail
+    assert execution.STAND_IN in wrong.detail and "both WGSL shaders" in wrong.detail
+    assert f"The {source} source is translated without running it." in wrong.detail
     assert not execution._webgpu(replace(pair, into="glsl", reference="glsl"))
     assert not execution._webgpu(replace(pair, reference=""))
     for name in (
