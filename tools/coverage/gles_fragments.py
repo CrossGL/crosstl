@@ -30,7 +30,28 @@ def _vertex(fragment, name):
         version += "\n#extension GL_OVR_multiview2 : require\nlayout(num_views = 2) in;"
     if name == "flat-interpolation":
         qualifier += "flat "
-    if name == "point-coordinate":
+    kind = "vec2"
+    if name == "noperspective-interpolation":
+        # Match the actual qualifier so dropping it produces an observable
+        # perspective-correct value, rather than a mismatched stage interface.
+        if "noperspective in vec2 uv;" in fragment:
+            version += "\n#extension GL_NV_shader_noperspective_interpolation : require"
+            qualifier += "noperspective "
+        # Two unclipped triangles keep exact viewport coordinates even with
+        # unequal w. Clipping a larger triangle would round the varying.
+        body = """    int i = gl_VertexID % 3;
+    vec2 p = vec2(float((i << 1) & 2), float(i & 2)) * 0.5;
+    if (gl_VertexID >= 3) p = vec2(1.0) - p;
+    uv = reverse ? p.yx : p;
+    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0) * float(1 << i);"""
+    elif name == "interpolateAtOffset":
+        kind = "float"
+        body = """    int i = gl_VertexID;
+    vec2 p = vec2(float((i << 1) & 2), float(i & 2));
+    vec2 q = reverse ? p.yx : p;
+    uv = q.x + 2.0 * q.y;
+    gl_Position = vec4(q * 2.0 - 1.0, 0.0, 1.0);"""
+    elif name == "point-coordinate":
         body = """    uv = reverse ? vec2(0.75, 0.5) : vec2(0.25, 0.5);
     gl_PointSize = reverse ? 2.0 : 4.0;
     gl_Position = vec4(0.0, 0.0, 0.0, 1.0);"""
@@ -46,7 +67,7 @@ def _vertex(fragment, name):
     return f"""{version}
 precision highp float;
 uniform bool reverse;
-{qualifier}out vec2 uv;
+{qualifier}out {kind} uv;
 void main() {{
 {body}
 }}
@@ -126,7 +147,10 @@ def _read(driver, fragment, name, output=False):
             if name == "point-coordinate":
                 draw(_POINTS, 0, 1)
             else:
-                draw(_TRIANGLES, 0, 6 if reverse and name == "primitive-id" else 3)
+                two = name == "noperspective-interpolation" or (
+                    reverse and name == "primitive-id"
+                )
+                draw(_TRIANGLES, 0, 6 if two else 3)
             for index, (location, image) in enumerate(zip(locations, frame)):
                 if texture is not None:
                     gles_views.select(gl, texture, index)
@@ -161,6 +185,12 @@ def _expected(name):
         pixels[..., 2:] = (0, 1)
         if name in gles_fragment_textures.SIGNATURES:
             pixels[:] = gles_fragment_textures.expected(name, reverse)
+        if name == "interpolateAtOffset":
+            # The varying changes by 1/4 horizontally and 1/2 vertically.
+            scalar = u + 2 * v
+            pixels[..., 0] = scalar - 1 / 16
+            pixels[..., 1] = scalar + 5 / 32
+            pixels[..., 2] = scalar
         if name in DERIVATIVES:
             pixels[..., :3] = DERIVATIVES[name]
             pixels[..., 3] = u * 0.5 + v
@@ -204,20 +234,47 @@ DERIVATIVES = {
 _VEC3 = Type("float", (3,))
 
 
-def derivative(feature):
+_SCALAR = Type("float")
+OFFSET = Signature(_SCALAR, (Param(_SCALAR), Param(Type("float", (2,)))))
+
+
+def _overload(feature, signature):
     return (
         feature.language == "gles"
-        and feature.name in DERIVATIVES
         and feature.name == feature.crossgl
-        and feature.category == "function"
         and feature.stage == "fragment"
-        and feature.signature == Signature(_VEC3, (Param(_VEC3),))
+        and feature.category == "function"
+        and feature.signature == signature
         and not (
             feature.spelling
             or feature.target
-            or feature.extension
             or feature.counterpart
+            or feature.extension
         )
+    )
+
+
+def offset(feature):
+    return feature.name == "interpolateAtOffset" and _overload(feature, OFFSET)
+
+
+def offset_source(dialect):
+    """Read two distinct offsets without writing the same SSBO word from every fragment."""
+    uv = dialect.stage_input("uv")
+    return dialect.fragment(
+        [],
+        [
+            f"float first = interpolateAtOffset({uv}, vec2(0.25, -0.25));",
+            f"float second = interpolateAtOffset({uv}, vec2(-0.125, 0.375));",
+        ],
+        inputs=[("float", "uv")],
+        fragment_color=f"vec4(first, second, {uv}, 1.0)",
+    )
+
+
+def derivative(feature):
+    return feature.name in DERIVATIVES and _overload(
+        feature, Signature(_VEC3, (Param(_VEC3),))
     )
 
 
@@ -248,11 +305,13 @@ PROBES = {
     "fragment-depth": "graphics",
     "front-facing": "graphics",
     "flat-interpolation": "graphics",
+    "noperspective-interpolation": "graphics",
+    "interpolateAtOffset": "function",
     "multiple-render-targets": "graphics",
 }
 _OUTPUT = re.compile(r"layout\(location = (\d+)\) out vec4 (\w+);")
 _INPUT = re.compile(
-    r"(?:layout\(location = 0\)|CROSSGL_LOCATION\(0\)) (flat )?in vec2 uv;"
+    r"(?:layout\(location = 0\)|CROSSGL_LOCATION\(0\)) (flat |noperspective )?in (vec2|float) uv;"
 )
 _EXTRA = re.compile(
     r"\b(?:uniform|buffer|inout|shared|atomic\w*|sampler\w*|image\w*|gl_SampleMask|for|while|do)\b"
@@ -270,8 +329,16 @@ def _shape(text, name, output=False):
             return False
     if name != "fragment-depth" and "gl_FragDepth" in text:
         return False
-    if _EXTRA.search(text) or _INPUT.findall(text) != (
-        ["flat "] if name == "flat-interpolation" else [""]
+    inputs = _INPUT.findall(text)
+    kind = "float" if name == "interpolateAtOffset" else "vec2"
+    allowed = {"flat "} if name == "flat-interpolation" else {""}
+    if name == "noperspective-interpolation":
+        allowed.add("noperspective ")
+    if (
+        _EXTRA.search(text)
+        or len(inputs) != 1
+        or inputs[0][0] not in allowed
+        or inputs[0][1] != kind
     ):
         return False
     if len(re.findall(r"\bin\b", text)) != 1:
@@ -286,8 +353,13 @@ def _shape(text, name, output=False):
 
 
 def _known(feature):
-    if feature.name in gles_views.PROBES and (feature.spelling or feature.crossgl):
+    if (
+        feature.name in gles_views.PROBES
+        or feature.name == "noperspective-interpolation"
+    ) and (feature.spelling or feature.crossgl):
         return False
+    if feature.name == "interpolateAtOffset":
+        return offset(feature)
     if feature.name in DERIVATIVES:
         return derivative(feature)
     if feature.name in gles_fragment_textures.SIGNATURES:
