@@ -650,12 +650,18 @@ def _index_bound(signature: Signature, param: Param) -> int | None:
 
 
 def build(
-    feature: Feature, language: str, *, baseline: bool = False, uniforms: bool = False
+    feature: Feature,
+    language: str,
+    *,
+    baseline: bool = False,
+    uniforms: bool = False,
+    fragment_color: str = "",
 ) -> Probe:
     """The probe for ``feature`` in ``language``, a key of :data:`DIALECTS`: CrossGL (``crossgl``, or for WebGL
     ``crossgl-es``) for the output direction, the feature's own language for input and for lowering to SPIR-V.
 
     With ``uniforms``, the probe of a function or a method is uniform-shaped (:mod:`.uniform_probes`).
+    The WebGL row passes ``fragment_color`` to make local results observable in a draw.
     """
     dialect = DIALECTS[language]
     if uniforms:
@@ -670,7 +676,9 @@ def build(
     if constructs.is_construct(feature):
         if baseline:
             raise ProbeError("language-level features have no baseline probe")
-        source, entry, suffix = constructs.build(feature, dialect)
+        source, entry, suffix = constructs.build(
+            feature, dialect, fragment_color=fragment_color
+        )
         return Probe(language, source, entry, suffix)
     if feature.language == "slang" and feature.target == "optix":
         if baseline:
@@ -830,6 +838,8 @@ def build(
                 "the Rust slice copy profile requires a fixed output extent"
             )
         extra["output_count"] = count
+    if fragment_color:
+        extra["fragment_color"] = fragment_color
     if builder.word_references:
         extra["word_references"] = builder.word_references
     if crossgl and builder.pointers and feature.language == "slang":

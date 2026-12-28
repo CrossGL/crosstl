@@ -282,15 +282,10 @@ def _native_verdict(
 def _row_probe(feature: Feature, language: str) -> probes.Probe:
     """Build a direct input or output probe. Pairs and IR comparisons keep the original templates."""
     if feature.language == "webgl" and language in ("webgl", "crossgl-es"):
-        from . import constructs, webgl
+        from . import webgl
 
         if color := webgl.projection(feature):
-            return probes.Probe(
-                language,
-                *constructs.build(
-                    feature, probes.DIALECTS[language], fragment_color=color
-                ),
-            )
+            return probes.build(feature, language, fragment_color=color)
     return probes.build(feature, language)
 
 

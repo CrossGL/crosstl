@@ -118,7 +118,7 @@ function draw({ requests, positions }) {
     return Array.from(data);
   }
 
-  function scalar(program, names, block, samples) {
+  function uniformRows(program, names, block, samples) {
     // Native and direct shaders use loose arrays. The round trip groups them
     // into one std140 block in source order, with a 16-byte stride per element.
     const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
@@ -163,12 +163,12 @@ function draw({ requests, positions }) {
     for (let k = 0; k < 16; ++k) {
       for (const [i, ArrayType] of arrays.entries()) {
         const data = block ? new ArrayType(storage, 512 * i, 128) : new ArrayType(32);
+        const row = samples && samples[names[i]][k];
         for (let j = 0; j < 32; ++j) {
           const sample = j === 0 ? k : (k + 1 + j % 15) % 16;
           const value = names[i] === 'iin' ? sample : (5 * sample % 16) * 0.5 - 3.75;
-          // The short-circuit probe uses the shared conditional-write cases.
-          const conditional = samples && (j ? 8 + sample : samples[names[i]][sample]);
-          data[j * (block ? 4 : 1)] = samples ? conditional : value;
+          // Keep sentinels beyond the arguments to detect an incorrect index.
+          data[j * (block ? 4 : 1)] = row ? (row[j] ?? 8 + sample) : value;
         }
         if (!block) {
           if (names[i] === 'iin') gl.uniform1iv(locations[i], data);
@@ -217,7 +217,7 @@ function draw({ requests, positions }) {
         return { rejected: gl.getProgramInfoLog(program) || 'link failed' };
       }
       gl.useProgram(program);
-      if (inputs.length) return scalar(program, inputs, roundTrip && index === 1, samples);
+      if (inputs.length) return uniformRows(program, inputs, roundTrip && index === 1, samples);
       return { values: vertex ? feedback(size) : pixels(name) };
     } finally {
       gl.deleteProgram(program);

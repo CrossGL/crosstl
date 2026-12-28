@@ -166,7 +166,10 @@ def test_webgl_draws_and_transform_feedback_in_both_directions():
 
 
 def _scalar(name, direction, category="operator"):
-    feature = Feature("webgl", category, name, None)
+    return _uniform_row(Feature("webgl", category, name, None), direction)
+
+
+def _uniform_row(feature, direction):
     native = runner._row_probe(feature, "webgl")
     if direction == "input":
         source = runner.translate(
@@ -272,13 +275,20 @@ def test_webgl_observes_only_complete_projections(category, count):
         assert expected["short-circuit-logic"][:24:4] == [1, 2, 2, -99, -99, 2]
 
 
-def _check_scalar_mutations(category, mutations):
+def _check_uniform_mutations(category, mutations):
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
 
+    if category == "function":
+        features = _vector_features()
+    else:
+        features = [
+            Feature("webgl", category, name, None)
+            for name in webgl.scalar_results(category)
+        ]
     cases = [
-        _scalar(name, direction, category)
-        for name in webgl.scalar_results(category)
+        _uniform_row(feature, direction)
+        for feature in features
         for direction in ("input", "output")
     ]
     input_rows = {row.feature.name: row for row in cases if row.direction == "input"}
@@ -325,7 +335,7 @@ def test_webgl_checks_control_flow_and_writebacks():
             2,
         ),
     ]
-    _check_scalar_mutations("control-flow", mutations)
+    _check_uniform_mutations("control-flow", mutations)
 
 
 def test_webgl_checks_value_copies_and_indexed_lanes():
@@ -337,4 +347,59 @@ def test_webgl_checks_value_copies_and_indexed_lanes():
         ("matrix-indexing", "c.x, c.y, m[0][0]", "c.x, c.y, m[1][0]", 3),
         ("struct-array-copy", "a[j].b, b[j].b,", "a[j].b, a[j].b,", 2),
     ]
-    _check_scalar_mutations("type", mutations)
+    _check_uniform_mutations("type", mutations)
+
+
+def _vector_features():
+    from tools.coverage import features
+
+    return [
+        f
+        for f in features.load("webgl", offline=True)
+        if f.category == "function" and webgl.projection(f)
+    ]
+
+
+def test_webgl_functions_only_project_observable_rows():
+    from tools.coverage import webgl_vectors
+
+    examples = webgl_vectors.cases()
+    features = _vector_features()
+    assert len(features) == len(examples) == 38
+    for feature in features:
+        unknown = replace(feature, signature=None)
+        assert not webgl.projection(unknown)
+        alternate = replace(feature, signature=replace(feature.signature, params=()))
+        assert not webgl.projection(alternate)
+        samples, pixels = examples[feature.name]
+        assert len(samples) == 16 and len(pixels) == 64
+        assert len(set(zip(*[pixels[i::4] for i in range(4)]))) > 1
+        for dialect in ("webgl", "crossgl-es"):
+            regular = probes.build(feature, dialect)
+            row = runner._row_probe(feature, dialect)
+            assert regular.suffix == row.suffix
+            assert webgl.projection(feature) not in regular.source
+            assert webgl.projection(feature) in row.source
+        pair = Result(
+            feature,
+            "pair",
+            "supported",
+            into="gles",
+            sources=(probes.build(feature, "webgl").source, "target"),
+        )
+        assert not execution.executable(pair)
+
+    # Rotate the incident direction through all axes and include total reflection.
+    assert all(set(examples["refract"][1][i::4]) == {-1, 0} for i in range(3))
+    assert all(set(examples["equal"][1][i::4]) == {0, 1} for i in range(3))
+
+
+def test_webgl_vector_lanes_matrix_columns_and_out_arguments():
+    mutations = [
+        ("floor", "outp[i] = r;", "outp[i] = r.zxy;", 0),
+        ("greaterThan", "r.z", "!r.z", 2),
+        ("transpose", "outp[0], r[1]", "outp[0], r[0]", 2),
+        ("modf", "1.0, 16.0, 256.0", "1.0, 16.0, 0.0", 3),
+        ("mix", "fin[(i + 6u)]", "fin[(i + 5u)]", 4),
+    ]
+    _check_uniform_mutations("function", mutations)

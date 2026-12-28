@@ -139,8 +139,11 @@ loop counters where available. The short-circuit test seeds the output so the tw
 without a write are observable. An early return that bypasses the projection stays
 link-only. The fifty-five type probes check indexing, conversions and aggregate values.
 Additional color channels expose both sides of a copy and vector or matrix lanes
-that the scalar result alone cannot distinguish. A browser rejection of a native probe (such as a conditional between two
-structures) remains visible as an unrun comparison. The pair matrix keeps its original
+that the scalar result alone cannot distinguish. Thirty-eight function probes also
+run on sixteen small, exactly representable input sets. The host checks every
+output lane, both matrix columns and the three integer parts written back by `modf`.
+A browser rejection of a native probe (such as a conditional between two structures)
+remains visible as an unrun comparison. The pair matrix keeps its original
 probe shapes. Templates that write only a local array receive no execution credit.
 
 For a local replay, install the locked Node packages with

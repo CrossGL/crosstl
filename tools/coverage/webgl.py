@@ -18,7 +18,7 @@ from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
-from . import webgl_control, webgl_operators, webgl_types
+from . import webgl_control, webgl_operators, webgl_types, webgl_vectors
 from .model import Result
 
 RUNTIME = "webgl2-swiftshader"
@@ -66,6 +66,8 @@ def scalar_results(category):
 
 def projection(feature):
     """The observable color for the exact row template, before translation."""
+    if feature.stage == "fragment" and feature.category == "function":
+        return webgl_vectors.projection(feature)
     if feature.stage != "compute" or feature.category not in _SCALARS:
         return ""
     if feature.name not in scalar_results(feature.category):
@@ -75,7 +77,7 @@ def projection(feature):
     return f"vec4(outp[0], {channels})"
 
 
-def _scalar_inputs(result):
+def _uniform_inputs(result):
     color = projection(result.feature)
     if color and f"color = {color};" in result.sources[0]:
         return re.findall(r"uniform (?:float|int) (fin|iin)\[32\];", result.sources[0])
@@ -85,7 +87,7 @@ def _scalar_inputs(result):
 def accepts(result: Result) -> bool:
     """The other WebGL templates lack observable results or need different draw state."""
     feature = result.feature
-    if _scalar_inputs(result) in (["iin"], ["fin"], ["fin", "iin"]):
+    if _uniform_inputs(result) in (["iin"], ["fin"], ["fin", "iin"]):
         return True
     return (feature.stage == "vertex" and feature.name in VERTEX) or (
         feature.stage == "fragment" and feature.name in FRAGMENT
@@ -128,13 +130,17 @@ def _pixels(name):
                     yield from (u, v, 0, 1)
 
 
-def _conditional_samples(name):
+def _samples(feature):
+    name = feature.name
+    if feature.category == "function" and name in webgl_vectors.cases():
+        return {"fin": webgl_vectors.cases()[name][0]}
     if name != "short-circuit-logic":
         return None
     from . import execution
 
     return {
-        key: execution.direct_inputs(name, key)[:16].tolist() for key in ("fin", "iin")
+        key: [[v] for v in execution.direct_inputs(name, key)[:16].tolist()]
+        for key in ("fin", "iin")
     }
 
 
@@ -149,9 +155,9 @@ def _readbacks(items):
     requests = [
         {
             "name": r.feature.name,
-            "samples": _conditional_samples(r.feature.name),
+            "samples": _samples(r.feature),
             "vertex": r.feature.stage == "vertex",
-            "inputs": _scalar_inputs(r),
+            "inputs": _uniform_inputs(r),
             "roundTrip": r.direction == "input",
             "sources": r.sources,
         }
@@ -200,7 +206,9 @@ def _judge(result, identity, pair):
     ):
         return replace(result, unrun=f"on {RUNTIME}, incomplete WebGL 2 comparison")
     name = result.feature.name
-    if _scalar_inputs(result):
+    if result.feature.category == "function" and name in webgl_vectors.cases():
+        expected = webgl_vectors.cases()[name][1]
+    elif _uniform_inputs(result):
         expected = scalar_results(result.feature.category)[name]
     else:
         expected = list(_positions(name) if name in VERTEX else _pixels(name))
