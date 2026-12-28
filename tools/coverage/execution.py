@@ -485,11 +485,13 @@ def as_spirv(
     source: str,
     *,
     dx_layout: bool = False,
+    rust_profile: str = "",
     diagnostics: list[str] | None = None,
 ) -> str:
     """The SPIR-V assembly ``language``'s reference compiler writes for a compute ``source``, or an empty string when
     it rejects the source. A SPIR-V ``source`` is its own assembly. ``dx_layout`` lowers HLSL with Direct3D's memory
     layout (:data:`.lowering.DX_LAYOUT`). Append any compiler error to ``diagnostics`` when supplied.
+    ``rust_profile`` retains the selected Rust compiler flags.
     """
     if language == "spirv":
         return source
@@ -508,6 +510,7 @@ def as_spirv(
         keep_bindings=True,
         dx_layout=dx_layout,
         shift_samplers=True,
+        **({"rust_profile": rust_profile} if rust_profile else {}),
     )
     if diagnostics is not None and not assembly and log.strip():
         diagnostics.append(_excerpt(log))
@@ -555,7 +558,7 @@ def probe_inputs(feature: Feature, buffer: str):
     if (
         buffer == "fin"
         and feature.language == "rust"
-        and feature.name == "Float::classify"
+        and feature.name in ("Float::classify", "Float::integer_decode")
     ):
         import numpy as np
 
@@ -577,6 +580,14 @@ def probe_inputs(feature: Feature, buffer: str):
         if feature.name == "IVec3::saturating_div":
             # Exercise the one quotient that saturates, a zero dividend and a negative quotient.
             data[:6] = (-(1 << 31), 0, -11, -1, 3, 2)
+    if (
+        buffer == "fin"
+        and feature.language == "rust"
+        and feature.name in {"Vec3::normalize_and_length", "Vec3::try_normalize"}
+    ):
+        # Invocation i reads i..i+2. Include zero, a length-five vector, and finite
+        # vectors whose squared length underflows or overflows single precision.
+        data[:13] = (0, 0, 0, 3, 4, 0, 0, 1e-30, 0, 0, 1e30, 0, 0)
     return data
 
 
@@ -1020,6 +1031,11 @@ def _execute(
                     text,
                     dx_layout=cell and (role == "native" or bool(result.reference)),
                     diagnostics=translation_errors if role == "translated" else None,
+                    **(
+                        {"rust_profile": result.rust_profile}
+                        if spoken == "rust" and result.rust_profile
+                        else {}
+                    ),
                 )
                 for role, spoken, text in zip(
                     ("native", "translated"), languages(result), result.sources

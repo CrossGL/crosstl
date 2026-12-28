@@ -241,6 +241,11 @@ def test_expression_spellings_name_what_they_call():
     ]
     assert spellings.named("clockRealtime2x32EXT().x") == ["clockRealtime2x32EXT"]
     assert spellings.named("pow({0}, float({1}))") == ["pow"]
+    assert spellings.named("{0}.map({1})") == []
+    assert spellings.named("{0}. method(abs({1})).next(gl_WorkGroupSize)") == [
+        "abs",
+        "gl_WorkGroupSize",
+    ]
     assert spellings.named("(3.40282347e38)") == []
     assert spellings.named("(uint64({0}) * uint64({1}))") == []
 

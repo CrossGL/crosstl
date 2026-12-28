@@ -121,6 +121,7 @@ def _verdict(result: Result) -> dict:
         "name": result.feature.name,
         "category": result.feature.category,
         "outcome": result.outcome,
+        **({"rust_profile": result.rust_profile} if result.rust_profile else {}),
         **({"detail": result.detail} if result.detail else {}),
         **({"runtime": result.runtime} if result.runtime else {}),
         **({"unrun": [result.unrun]} if result.unrun else {}),

@@ -12,7 +12,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import constructs, execution, lanes, optix, ray_addresses, uniform_probes
+from . import (
+    constructs,
+    execution,
+    glam_arrays,
+    lanes,
+    optix,
+    ray_addresses,
+    uniform_probes,
+)
 from .dialect import Buffer, Dialect, NoSpelling, ProbeError
 from .features.spirv import STRUCT_FORMS
 from .languages import DIALECTS
@@ -32,6 +40,7 @@ from .model import (
 from .objects import Receiver, Uniforms, local_object
 from .rust_rotations import EXPRESSIONS as ROTATIONS
 from .rust_rotations import kernel as rotation_kernel
+from .rustgpu import SLICE_COPY
 
 __all__ = ["DIALECTS", "NoSpelling", "Probe", "ProbeError", "build", "spell"]
 _BUFFERS = {"float": "fin", "int": "iin", "uint": "uin"}
@@ -248,11 +257,13 @@ class _Builder:
             f"{name}.TMax = 1.0;",
         ]
 
-    def _arguments(self, signature: Signature) -> tuple[list[str], Type | None]:
+    def _arguments(
+        self, signature: Signature, *, array_result: bool = False
+    ) -> tuple[list[str], Type | None]:
         dialect, arguments, output = self.dialect, [], None
         receiver = self.receiver
         result = signature.result
-        read = bool(
+        read = array_result or bool(
             result.opaque
             and (dialect.reading(result.opaque) or dialect.holding(result.opaque))
         )
@@ -431,10 +442,11 @@ class _Builder:
         baseline: bool = False,
         *,
         address_query: bool = False,
+        array_shape: tuple[int, ...] = (),
     ) -> tuple[list[str], Type]:
         """Statements that call ``name`` once, and the element type of the output buffer."""
         dialect = self.dialect
-        arguments, output = self._arguments(signature)
+        arguments, output = self._arguments(signature, array_result=bool(array_shape))
         if (
             name.startswith(("vload", "vstore"))
             and len(signature.params) >= 2
@@ -456,7 +468,9 @@ class _Builder:
             # to zero, which would also pass for a dropped call.
             arguments = ['"CrossGL"']
         assigned = dialect.assignment(name, result, arguments)
-        if assigned:
+        # A CrossGL assignment computes the operation itself. Keep it out of the
+        # baseline, unlike native setup such as an OpenCL pipe reservation.
+        if assigned and (not baseline or dialect.language != "crossgl"):
             self.lines += assigned[0]
         call = assigned[1] if assigned else dialect.call(name, arguments)
         if (
@@ -474,12 +488,18 @@ class _Builder:
             vector = Type("int", (2,))
             output, stores = self._stored(vector, dialect.construct(vector, pair))
             return self.lines + stores, output
-        reading = dialect.reading(result.opaque) if result.opaque else None
+        reading = dialect.call_reading(name, result.opaque) if result.opaque else None
         held = dialect.holding(result.opaque) if result.opaque else ""
         if address_query:
             setup, consume = ray_addresses.query(dialect.language, call)
             output, stores = self._kept(Type("bool"), consume)
             stores = setup + stores
+        elif array_shape:
+            output, stores = glam_arrays.stores(dialect.language, array_shape, call)
+        elif name == ".col_mut" and result.opaque == "&mut Vec4":
+            # Verify that changing the returned reference updates the original matrix.
+            output, kept = self._updated(signature.params[0].type, arguments[0])
+            stores = [f"let column = {call};", "*column = -*column;", *kept]
         elif output is None and reading:
             kind, read = reading
             output, stores = self._stored(kind, read.format(call))
@@ -734,6 +754,11 @@ def build(
         name,
         signature,
         baseline,
+        array_shape=(
+            glam_arrays.dimensions(signature.result, execution.WORDS)
+            if feature.language == "rust" and dialect.language in {"rust", "crossgl"}
+            else ()
+        ),
         address_query=(
             dialect.language in {"rust", "crossgl"}
             and ray_addresses.synthetic_address(feature)
@@ -761,6 +786,16 @@ def build(
         # slangc assigns implicit slots before removing unused buffers. A translation
         # that drops the unread input earlier must still put the output at slot 1.
         extra["vk_bindings"] = True
+    if dialect.language == "rust" and feature.target == SLICE_COPY:
+        # The fixed storage extent lets rust-gpu retain the destination array type.
+        count = next(
+            (p.type.count for p in signature.params if p.direction == "slice output"), 0
+        )
+        if not count:
+            raise ProbeError(
+                "the Rust slice copy profile requires a fixed output extent"
+            )
+        extra["output_count"] = count
     if builder.word_references:
         extra["word_references"] = builder.word_references
     if crossgl and feature.language in _STRUCTURED and output.shape == (3,):

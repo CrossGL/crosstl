@@ -396,6 +396,14 @@ class Result:
     # In matrix comparisons with a target-language reference, kernel-scope buffer parameters
     # follow the source's program-scope constant bindings. The reference keeps its own slots.
     storage_offset: int = 0
+    # A matrix translation must run with the compiler target of its output partner.
+    partner_target: str = ""
+
+    @property
+    def rust_profile(self) -> str:
+        if self.into == "rust":
+            return self.partner_target
+        return self.feature.target if self.feature.language == "rust" else ""
 
     def __post_init__(self):
         if self.outcome not in OUTCOMES:

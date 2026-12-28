@@ -226,6 +226,8 @@ def toolchain(language: str, target: str = "") -> tuple[str, ...]:
         return ("slangc", SLANG_SOURCE_TARGETS[target])
     if language == "hlsl" and target == HLSL_PREVIEW:
         return ("dxc-preview",)
+    if language == "rust" and target in (rustgpu.OPTIMIZED, rustgpu.SLICE_COPY):
+        return ("rust-gpu", "spirv-val")
     return {
         "spirv": ("spirv-as", "spirv-val"),
         "wgsl": ("naga", "tint"),
@@ -750,6 +752,29 @@ def _spirv(name: str, source: str, stage: str, scratch: str) -> Verdict:
     return run([*command("spirv-val"), *environment, "probe.spv"], scratch)
 
 
+def compile_rust(
+    stage: str, profile: str, arguments: list[str], scratch: str
+) -> Verdict:
+    """Use the selected profile for both validation and lowering. Never retry a rejected module."""
+    compiler = rustgpu.command(rustgpu.target(stage))
+    if not profile:
+        return run([*compiler, *arguments], scratch)
+    if profile == rustgpu.SLICE_COPY and stage == "compute":
+        compiler = tuple(flag for flag in compiler if flag != "-Zinline-mir=off")
+        flags = rustgpu.SLICE_COPY_FLAGS
+    elif profile == rustgpu.OPTIMIZED and stage in ("compute", "fragment"):
+        flags = rustgpu.OPTIMIZED_FLAGS
+    else:
+        return Verdict(False, f"unsupported Rust profile {profile} for {stage}")
+    validator = command("spirv-val")
+    if not validator:
+        return Verdict(False, "optimized Rust probes require spirv-val")
+    compiled = run([*compiler, *flags, *arguments], scratch)
+    if not compiled.accepted:
+        return compiled
+    return run([*validator, "--target-env", "vulkan1.1", "probe.spv"], scratch)
+
+
 def validate(
     language: str,
     source: str,
@@ -779,8 +804,7 @@ def validate(
             return _metal(name, stage, scratch)
         if language == "rust":
             Path(scratch, name).write_text(host_sized_rust(source))
-            compiler = rustgpu.command(rustgpu.target(stage))
-            return run([*compiler, name, "--out-dir", "."], scratch)
+            return compile_rust(stage, target, [name, "--out-dir", "."], scratch)
         if language == "slang":
             return _slang(name, source, stage, entry, target, scratch)
         return _spirv(name, source, stage, scratch)

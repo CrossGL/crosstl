@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import rustgpu, validators
+from . import validators
 from .validators import (
     GLSL_STAGES,
     HLSL_PROFILES,
@@ -124,6 +124,7 @@ def lower(
     debug: bool = True,
     dx_layout: bool = False,
     shift_samplers: bool = False,
+    rust_profile: str = "",
 ) -> tuple[str, str]:
     """Compile a probe to SPIR-V and disassemble it: ``(assembly, "")`` on success, ``("", log)`` if not.
 
@@ -132,7 +133,8 @@ def lower(
     numbers the stage inputs and outputs that have no location (:data:`AUTO_LOCATIONS`), ``debug`` adds the
     compiler's debug information (:data:`DEBUG_INFO`), ``dx_layout`` lays HLSL's resources out as Direct3D does
     (:data:`DX_LAYOUT`), and ``shift_samplers`` keeps HLSL's samplers off its buffers' bindings
-    (:data:`SAMPLER_SHIFT`). GLSL is lowered with the Vulkan names of its vertex and
+    (:data:`SAMPLER_SHIFT`). ``rust_profile`` selects the same rust-gpu settings used in validation.
+    GLSL is lowered with the Vulkan names of its vertex and
     instance index (:func:`vulkan_glsl`), and WGSL as naga reads it (:func:`.validators.naga_source`). A translation
     whose host chooses its workgroup size gets a size of one in each dimension, as its validation does. Call only
     when :func:`can_lower` is true.
@@ -174,12 +176,10 @@ def lower(
         relaxed = dx_layout and language in DX_LAYOUT
         if relaxed:
             filled += DX_LAYOUT[language]
-        compiler = (
-            rustgpu.command(rustgpu.target(stage))
-            if tool == "rust-gpu"
-            else validators.command(tool)
-        )
-        compiled = validators.run([*compiler, *filled], scratch)
+        if tool == "rust-gpu":
+            compiled = validators.compile_rust(stage, rust_profile, filled, scratch)
+        else:
+            compiled = validators.run([*validators.command(tool), *filled], scratch)
         if not compiled.accepted:
             return "", compiled.log
         try:

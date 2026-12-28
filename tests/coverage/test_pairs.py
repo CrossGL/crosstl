@@ -1,6 +1,6 @@
 import pytest
 
-from tools.coverage import ir, pairs, runner, validators
+from tools.coverage import ir, pairs, runner, rustgpu, validators
 from tools.coverage.model import Feature, Param, Signature, Type
 
 VEC3 = Type("float", (3,))
@@ -212,6 +212,22 @@ def test_a_webgl_probe_of_a_compute_feature_is_checked_as_a_fragment_shader(
     assert result.outcome == "supported"
     assert result.sources == ()
     assert checked == [("glsl", "compute", "main", ""), ("glsl", "fragment", "", "")]
+
+
+def test_rust_partner_uses_the_same_profile_at_run_time(checked):
+    rust = Feature(
+        "rust",
+        "function",
+        "abs",
+        ABS,
+        crossgl="abs",
+        spelling=".abs",
+        target=rustgpu.OPTIMIZED,
+    )
+    result = pairs.run_pair(GLSL_ABS, "glsl", "rust", rust)
+    assert result.outcome == "supported"
+    assert result.rust_profile == rustgpu.OPTIMIZED
+    assert [call[3] for call in checked] == [rustgpu.OPTIMIZED] * 2
 
 
 def test_the_partner_sets_the_compiler_target(checked):
