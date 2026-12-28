@@ -178,9 +178,43 @@ def test_feasibility_follows_target_stage_support():
     assert run.feasibility(("compute", "ray_intersection"), "metal") == "partial"
     assert run.feasibility(("geometry",), "metal") == "infeasible"
     assert run.feasibility(("mesh",), "glsl") == "infeasible"
+    assert run.checked_feasibility(("mesh", "fragment"), "glsl") == "partial"
+    assert run.checked_feasibility(("ray_intersection",), "metal") == "infeasible"
+    assert run.checked_feasibility(("vertex", "fragment"), "glsl") == "feasible"
     assert all(
         run.feasibility((stage,), "spirv") == "feasible" for stage in manifest.STAGES
     )
+
+
+def test_corpus_counts_glsl_stages_checked_with_vulkan(monkeypatch, tmp_path):
+    stages = sorted(manifest.RAY_TRACING | {"mesh", "task"})
+    units = [
+        Unit("s", "hlsl", "held-out", stage, "0" * 64, (stage,), tmp_path / stage)
+        for stage in stages
+    ]
+
+    def decline(jobs, *args):
+        return {
+            job["id"]: {"status": "refused", "diagnosticCode": "project.translate.x"}
+            for job in jobs
+        }
+
+    monkeypatch.setattr(run, "translate_all", decline)
+    rows = run.measure(units, ["glsl", "essl"], tmp_path, workers=1, timeout=10)
+    for row in rows:
+        assert checks.glsl_environment(row["stages"]) == ["--target-env", "vulkan1.2"]
+        assert row["outcome"] == "refused"
+        expected = "feasible" if row["target"] == "glsl" else "infeasible"
+        assert row["feasibility"] == expected
+
+    source = {
+        "language": "hlsl",
+        "units": [{"path": stage, "stages": [stage]} for stage in stages],
+    }
+    cells = {row["cell"]: "R" for row in rows}
+    pairs = run.pair_shares(cells, {"slices": {"s": source}})
+    assert set(pairs) == {"hlsl->glsl"}
+    assert pairs["hlsl->glsl"]["outcomes"] == {"refused": len(stages)}
 
 
 def test_classification_requires_acceptance_entry_and_no_fallback(tmp_path):
