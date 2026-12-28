@@ -32,6 +32,7 @@ from ..match_chains import join_match_arms
 from ..match_statements import lower_match_statements
 from ..matrix_scalar_operands import convert_matrix_scalar_operands
 from ..metal_math_spellings import lower_metal_math_spellings
+from ..narrow_list_values import convert_narrow_list_values
 from ..narrow_operands import convert_narrow_operands
 from ..non_uniform_indices import strip_non_uniform_qualifiers
 from ..numeric_traits import lower_numeric_traits
@@ -76,6 +77,7 @@ def run(program, report, entry_point=None) -> None:
     write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)
+    convert_narrow_list_values(program, report.target)
     check_values(program, report, entry_point)
     write_glsl_conversions(program, report.source, report.target)
     lower_composed_functions(program, report.target)
