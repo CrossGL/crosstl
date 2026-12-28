@@ -57,6 +57,69 @@ def legacy(issue):
     )
 
 
+def old_summary(measurement):
+    parent = issues(measurement)[0]
+    return replace(
+        parent, body=parent.body.replace(items_marker(items_of(parent.body)) + "\n", "")
+    )
+
+
+def test_old_matrix_summary_needs_every_affected_source_and_the_named_gap():
+    # The old summaries have per-source counts, and name single refusals in the list below.
+    gap = feature_entry(
+        "point-coordinate", "refused", detail="unsupported point coordinate"
+    )
+    parent = old_summary(scan("slang", gap))
+    assert not items_of(parent.body)
+    assert "Slang `point-coordinate`" in parent.body
+    passed = feature_entry("point-coordinate", "supported")
+    for partial in (
+        scan("gles", passed),  # The failing route is absent.
+        scan("slang", feature_entry("sin", "supported")),  # Same score, wrong feature.
+        scan(
+            "slang", passed | {"outcome": "untested"}, feature_entry("sin", "supported")
+        ),
+    ):
+        assert engine.plan([partial], [parent]) == ([], 0)
+    restored = scan("slang", passed)
+    [close] = engine.plan([restored], [parent])[0]
+    assert close.kind == "close"
+    for changed in (
+        parent.body.replace("slang-to-rust", "slang-to-metal"),
+        parent.body.replace(" | 1 |", " | 0 |"),
+        parent.body.replace("| From |", "| Edited |"),
+    ):
+        assert engine.plan([restored], [replace(parent, body=changed)]) == ([], 0)
+
+
+def test_partial_run_cannot_migrate_an_old_matrix_summary_and_forget_a_route():
+    failure = feature_entry("abs", "wrong", detail="compiler rejected the translation")
+    original = scan("glsl", failure, feature_entry("sin", "supported"))
+    parent = old_summary(original)
+    assert "66.7 % | 1 |" in parent.body
+    for partial in (
+        scan("glsl", feature_entry("abs", "supported")),  # Two of three measured.
+        scan("glsl", failure),
+        scan("glsl", failure, feature_entry("sin", "untested")),
+        scan(
+            "glsl",
+            feature_entry("abs", "untested"),
+            feature_entry("sin", "supported"),
+            feature_entry("new", "supported"),
+        ),
+        scan("hlsl", failure, feature_entry("sin", "supported")),
+    ):
+        actions, _ = engine.plan([partial], [parent])
+        assert all(a.number != parent.number for a in actions)
+        if any(f.key != parent.key for f in partial.findings):
+            assert any(a.kind == "create" for a in actions)
+    old = replace(parent, body=parent.body.replace("\n", "\r\n"))
+    actions, _ = engine.plan([original], [old])
+    edit = next(a for a in actions if a.number == parent.number)
+    assert edit.kind == "edit"
+    assert items_of(edit.body) == {"glsl/rust/abs"}
+
+
 @pytest.mark.parametrize(
     "source,cause",
     [

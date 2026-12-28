@@ -166,8 +166,14 @@ def _pending(scans: Iterable[Scan], issue: Issue) -> frozenset[str] | None:
     if issue.key.startswith("latency/"):
         items = frozenset(i if i.startswith("time/") else "time/" + i for i in items)
     if issue.key.startswith(("matrix/", "construct/")):
-        from .sources.coverage import previous_matrix_items
+        from .sources.coverage import legacy_summary_measured, previous_matrix_items
 
+        if not items and issue.key.startswith("matrix/") and issue.key.count("/") == 1:
+            scans = tuple(scans)
+            if not scans or not all(
+                legacy_summary_measured(issue, scan) for scan in scans
+            ):
+                return None
         items = previous_matrix_items(issue.key, issue.body, items)
         if items is None:
             return None

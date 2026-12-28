@@ -33,7 +33,7 @@ from tools.coverage import (
 from tools.coverage.report import successful_executions
 
 from .. import text
-from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
+from ..model import LABEL, MARKER, Finding, Issue, Scan, items_marker, make_key
 from . import probes, runtime
 
 ROWS = "Every feature"
@@ -364,6 +364,61 @@ def _matrix_item(cell: dict, feature: dict) -> str:
     item = f"{cell['source']}/{cell['target']}/{feature['name']}"
     device = _failure_runtime(feature.get("detail") or "")
     return f"runtime/{device}/{item}" if device else item
+
+
+def legacy_summary_measured(issue: Issue, scan: Scan) -> bool:
+    """Older matrix summaries list a score and gap count per source, but no item marker."""
+    target = issue.key.partition("/")[2]
+    body = issue.body.replace("\r\n", "\n")
+    header = "| From | Score | Gaps |\n| --- | --- | --- |\n"
+    table = body.partition(header)[2].partition("\n\n")[0]
+    closing = not any(f.key == issue.key for f in scan.findings)
+    measured = defaultdict(set)
+    for item in scan.observed or ():
+        source, _, rest = item.partition("/")
+        if rest.startswith(target + "/"):
+            measured[source].add(rest.partition("/")[2])
+
+    sources = {}
+    total = 0
+    for line in table.splitlines():
+        row = re.fullmatch(
+            r"\| \[([^\]]+)\]\(https://github\.com/[^/]+/[^/]+/blob/coverage/pairs/"
+            r"(\w+)-to-(\w+)\.md\) \| (\d{1,3}\.\d) % \| (\d{1,6}) \|",
+            line,
+        )
+        if not row:
+            return False
+        label, source, destination, score, count = row.groups()
+        if destination != target or label != text.name(source) or label in sources:
+            return False
+        sources[label] = source
+        gaps = int(count)
+        if not gaps:
+            continue
+        total += gaps
+        # For a fixed gap count the percentage increases with the number measured.
+        # A smaller score at the old count proves this rerun omitted some measurements.
+        size = len(measured[source])
+        if size < gaps or round(100.0 * (size - gaps) / size, 1) < float(score):
+            return False
+        # Newly listed features can replace earlier failures in the count. An untested
+        # feature on this route could still be the last gap in an unnamed group.
+        if closing and any(
+            item.startswith(f"{source}/{target}/") for item in scan.unmeasured
+        ):
+            return False
+    if (
+        not total
+        or issue.title
+        != f"Every language to {text.name(target)}: {text.count(total, 'gap')}"
+    ):
+        return False
+    # A list of individual refusals identifies probes even when the total is unchanged.
+    return all(
+        label in sources and name in measured[sources[label]]
+        for label, name in re.findall(r"^- ([^`\n]+) `([^`\n]+)`: ", body, re.M)
+    )
 
 
 def previous_matrix_items(
