@@ -8,14 +8,18 @@ from .dialect import Buffer, Dialect, Handle, ProbeError
 from .model import OPENCL_ATOMICS as ATOMIC_TYPES
 from .model import OPENCL_ENUMERATIONS as ENUMERATIONS
 from .model import (
+    OPENCL_EVENT_FUNCTIONS,
     OPENCL_FENCE_ARGUMENTS,
     OPENCL_PIPE_FUNCTIONS,
+    OPENCL_POINTER_FUNCTIONS,
     STRING,
     VOID,
+    Feature,
     Param,
     Signature,
     Type,
 )
+from .opencl_enqueue import ENQUEUE_SIGNATURES, enqueue_kernel
 
 # An event_t is zero when no copy made it. Device enqueue has its own
 # probes with explicit event ownership and child blocks.
@@ -203,6 +207,24 @@ class OpenCL(Dialect):
         if self._HALF.search(source) and self._FP16 not in source:
             source = f"{self._FP16}\n{source}"
         return source
+
+
+def special_kernel(dialect: Dialect, feature: Feature, baseline: bool):
+    """Build probes needing addressable storage or an explicit event or reservation lifetime."""
+    if feature.stage != "compute" or dialect.language not in {"opencl", "crossgl"}:
+        return None
+    name = feature.name
+    if name in ENQUEUE_SIGNATURES:
+        kernel = enqueue_kernel
+    elif name in OPENCL_PIPE_FUNCTIONS:
+        kernel = pipe_kernel
+    elif name in OPENCL_EVENT_FUNCTIONS:
+        kernel = event_kernel
+    elif name in OPENCL_POINTER_FUNCTIONS:
+        kernel = pointer_kernel
+    else:
+        return None
+    return kernel(dialect, name, feature.signature, baseline)
 
 
 def pointer_kernel(dialect: Dialect, name: str, signature: Signature, baseline: bool):
