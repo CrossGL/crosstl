@@ -122,6 +122,7 @@ def _verdict(result: Result) -> dict:
         "name": result.feature.name,
         "category": result.feature.category,
         "outcome": result.outcome,
+        **({"rust_profile": result.rust_profile} if result.rust_profile else {}),
         **(
             {"validator": result.validator}
             if result.validator and result.validator != validators.TOOLS.get(language)

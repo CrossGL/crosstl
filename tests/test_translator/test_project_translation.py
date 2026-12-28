@@ -22675,6 +22675,7 @@ def test_translate_project_emits_closed_portability_report_schema(tmp_path):
             "binary16RemainderProfile",
             "binary16WideningProfile",
             "narrowBufferLayout",
+            "binary32BooleanConversionProfile",
             "binary32ComparisonProfile",
             "binary32RemainderProfile",
             "binary32AdditiveProfile",

@@ -220,8 +220,16 @@ def test_rust_where_clauses_bound_type_parameters():
     mapped = features["Vec3::map"]
     assert mapped.signature.params[1] == Param(Type.other("Fn(f32) -> f32"))
     assert "a0.map(|x: f32| x + x)" in probes.build(mapped, "rust").source
-    with pytest.raises(probes.NoSpelling, match="no closures"):
-        probes.build(mapped, "crossgl")
+    crossgl = probes.build(mapped, "crossgl").source
+    assert "vec3 r = a0.map(lambda(float x, x + x));" in crossgl
+    assert ".map(" not in probes.build(mapped, "crossgl", baseline=True).source
+    # The pinned glam method accepts FnMut; our closure has no captures, so it also meets Fn.
+    mutable = rust.parse(
+        {}, FLOAT, WHERE_VEC3.replace("Fn(f32)", "FnMut(f32)"), frozenset()
+    )
+    mutable_map = next(f for f in mutable if f.name == "Vec3::map")
+    assert probes.build(mutable_map, "crossgl").source == crossgl
+    assert "a0.map(|x: f32| x + x)" in probes.build(mutable_map, "rust").source
     # A closure whose result differs from its argument has no probe.
     with pytest.raises(
         probes.ProbeError, match=r"parameters of type Fn\(f32\) -> bool"
