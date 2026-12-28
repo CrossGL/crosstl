@@ -67,6 +67,7 @@ from .member_templates import MemberTemplates, member_templates
 from .minifloats import MINIFLOAT
 from .numeric_limits import NUMERIC_LIMITS
 from .parameter_packs import expanded, pack_length
+from .record_reference_calls import exact_record_overload
 from .record_templates import RecordTemplates, is_record_template, strip_declarator
 from .record_types import walk
 from .std_array_types import array_parts, extents_spelling
@@ -574,6 +575,12 @@ class _Instances:
         if base not in self.templates:
             return
         match = _TEMPLATED.fullmatch(name)
+        if (
+            not match
+            and self.types.members
+            and exact_record_overload(node, function, self.types)
+        ):
+            return
         given = self.explicit(match) if match else []
         arguments = node.args or []
         types = [self.types.type_of(item, function) for item in arguments]
