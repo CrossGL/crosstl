@@ -160,6 +160,10 @@ def prepare(
             slots=case.slots,
             omitted_input=case.omitted_input,
         )
+        if case.writable_inputs and case.threads % abi["group"][0]:
+            raise InterfaceChanged(
+                "A writable buffer fixture must dispatch whole workgroups"
+            )
         if target == "spirv" and case.row_texture_source is not None:
             from . import vulkan_resources
 
@@ -240,15 +244,19 @@ def evaluate(cell, job, size, result):
     if result["status"] != "executed":
         return {"outcome": result["status"], "execution": result}
     output = (directory / "output.bin").read_bytes()
-    unchanged = all(
-        (directory / filename).read_bytes() == data.tobytes()
-        for filename, data in zip(
-            buffer_files(len(case.input_buffers)), case.input_buffers
-        )
-    )
+    unchanged, writable = True, []
+    files = buffer_files(len(case.input_buffers))
+    for index, (filename, data) in enumerate(zip(files, case.input_buffers)):
+        current = (directory / filename).read_bytes()
+        if index in case.writable_inputs:
+            writable.append(current)
+            unchanged &= len(current) == data.nbytes
+        else:
+            unchanged &= current == data.tobytes()
     guard = np.full(GUARD_WORDS, CANARY, dtype=np.uint32).tobytes()
     guarded = len(output) == size + len(guard) and output[size:] == guard
-    matched, detail = compare(case, output[:size])
+    extra = b"".join(writable)
+    matched, detail = compare(case, output[:size] + extra)
     outcome = (
         ("preserved" if matched else "diverged")
         if any(case.readings.values())
@@ -263,7 +271,8 @@ def evaluate(cell, job, size, result):
         comparison=detail,
         inputUnchanged=unchanged,
         outputGuardIntact=guarded,
-        outputSHA256=digest(output),
+        outputSHA256=digest(output + extra),
+        **({"writableInputs": list(case.writable_inputs)} if writable else {}),
     )
 
 

@@ -85,6 +85,9 @@ class Case:
     row_texture_source: Path | None = None
     # A SPIR-V probe can omit the harness's unused input at slot 0 while retaining its output at slot 1.
     omitted_input: bool = False
+    # Input indices whose final contents are also results. A custom check receives their
+    # bytes after the ordinary output, in input order and viewed as out_dtype.
+    writable_inputs: tuple[int, ...] = ()
 
     @property
     def input_buffers(self):
@@ -115,6 +118,22 @@ class Case:
                 raise ValueError(
                     "Case slots must be one distinct non-negative slot per input and one for the output"
                 )
+        if self.writable_inputs and (
+            self.check is None
+            or self.omitted_input
+            or not all(
+                isinstance(index, int)
+                and not isinstance(index, bool)
+                and 0 <= index < len(self.input_buffers)
+                and self.input_buffers[index].nbytes % np.dtype(self.out_dtype).itemsize
+                == 0
+                for index in self.writable_inputs
+            )
+            or self.writable_inputs != tuple(sorted(set(self.writable_inputs)))
+        ):
+            raise ValueError(
+                "Writable inputs require a check, no omitted input and distinct, ordered input indices with whole output elements"
+            )
         if self.src is None:
             d = CASES_DIR / self.id
             srcs = sorted(p for p in d.iterdir() if p.suffix in EXT_LANG)
@@ -2897,12 +2916,13 @@ BY_ID = {c.id: c for c in CASES}
 
 
 def compare(case: Case, got: bytes):
-    """Return (ok, detail) for a raw output buffer."""
-    arr = np.frombuffer(
-        got[: case.out_count * np.dtype(case.out_dtype).itemsize], dtype=case.out_dtype
-    )
-    if arr.size < case.out_count:
+    """Return (ok, detail) for the output and any additional writable buffers."""
+    size = case.out_count * np.dtype(case.out_dtype).itemsize
+    for index in case.writable_inputs:
+        size += case.input_buffers[index].nbytes
+    if len(got) < size:
         return False, {"reason": "short output"}
+    arr = np.frombuffer(got[:size], dtype=case.out_dtype)
     if case.check is not None:
         return case.check(case.inputs, arr)
     want = case.expected().astype(case.out_dtype)
