@@ -97,6 +97,68 @@ def test_metal_spells_bit_scans_through_helpers(tmp_path):
     assert "int2(31) - int2(clz(select(x, ~x, x < int2(0))));" in metal
     assert "uint(crosstl_findMSB_uint(x)) + uint(crosstl_findLSB_uint(x))" in metal
     assert "findMSB(" not in metal.replace("crosstl_findMSB", "")
+    _compile_metal(tmp_path, metal)
+
+
+@pytest.mark.parametrize("scalar", ["i32", "u32"])
+@pytest.mark.parametrize("lanes", [1, 2, 3, 4])
+def test_metal_keeps_the_width_of_wgsl_leading_zero_counts(tmp_path, scalar, lanes):
+    element = scalar if lanes == 1 else f"vec{lanes}<{scalar}>"
+    source = f"""
+@group(0) @binding(0) var<storage, read_write> data: array<{element}>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
+    data[id.x] = countLeadingZeros(data[id.x]);
+}}
+"""
+    metal = _translate(tmp_path, source, "metal", "count.wgsl")
+    # WGSL's 31 - findMSB(value) wraps through unsigned arithmetic. Each bit cast
+    # must have as many components as the scan, including for a signed input.
+    width = lanes if lanes > 1 else ""
+    assert (
+        f"as_type<int{width}>(31u - as_type<uint{width}>(crosstl_findMSB_uint{width}("
+        in metal
+    )
+    _compile_metal(tmp_path, metal)
+
+
+@pytest.mark.parametrize(
+    "outer,inner", [("findLSB", "findMSB"), ("findMSB", "findLSB")]
+)
+def test_a_metal_scan_returns_a_signed_component_per_lane(tmp_path, outer, inner):
+    source = f"""
+shader Nested {{
+    compute {{
+        layout(std430, binding = 0) buffer Data {{ ivec2 values[]; }};
+        void main() @ numthreads(1, 1, 1) {{
+            values[0] = {outer}({inner}(uvec2(values[1])));
+        }}
+    }}
+}}
+"""
+    metal = _translate(tmp_path, source, "metal", "nested.cgl")
+    assert f"crosstl_{outer}_int2(crosstl_{inner}_uint2(" in metal
+    _compile_metal(tmp_path, metal)
+
+
+def test_a_user_function_named_findMSB_keeps_its_scalar_result(tmp_path):
+    source = """
+shader Shadow {
+    int findMSB(uvec2 value) { return int(value.x); }
+    compute {
+        layout(std430, binding = 0) buffer Data { int result[]; };
+        void main() @ numthreads(1, 1, 1) {
+            result[0] = findLSB(findMSB(uvec2(result[1], result[2])));
+        }
+    }
+}
+"""
+    metal = _translate(tmp_path, source, "metal", "shadow.cgl")
+    assert "crosstl_findLSB_int(findMSB(" in metal
+    _compile_metal(tmp_path, metal)
+
+
+def _compile_metal(tmp_path, metal):
     if shutil.which("xcrun") is None:
         return
     path = tmp_path / "find.metal"
