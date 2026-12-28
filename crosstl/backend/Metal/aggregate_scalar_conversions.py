@@ -402,8 +402,12 @@ def _names_value(expression) -> bool:
     return not isinstance(expression, str)
 
 
-def render_condition(codegen, expression, is_main) -> str | None:
-    """``expression``, a value of a class with conversion operators, contextually converted to ``bool``, or ``None``."""
+def render_condition(codegen, expression, is_main, form="condition") -> str | None:
+    """Contextually convert a profiled float or a class with a conversion operator."""
+    if expression is not None and form in codegen.binary32_boolean_conversion_profile:
+        converted = codegen.profiled_boolean_value(expression, form, is_main)
+        if converted is not None:
+            return converted
     if expression is None or not _names_value(expression):
         return None
     return render_explicit_aggregate_scalar_conversion(

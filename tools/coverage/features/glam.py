@@ -16,8 +16,15 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from ..model import Feature, Param, Signature, Type
-from ..rust_spellings import PI, acos_approx, any_orthonormal, axis_angle
+from .. import glam_arrays
+from ..model import VOID, Feature, Param, Signature, Type
+from ..rust_spellings import (
+    PI,
+    acos_approx,
+    any_orthonormal,
+    axis_angle,
+    rotation_columns,
+)
 from ..rust_vector_options import READINGS as CHECKED_READINGS
 from ..rust_vector_options import SPELLINGS as CHECKED_SPELLINGS
 from . import rust
@@ -114,19 +121,6 @@ def _per_element(vector: str, template: str) -> str:
     return f"{vector}({', '.join(template.replace('#', c) for c in 'xyz')})"
 
 
-def _rotation(quat: str) -> list[str]:
-    """The three columns of the rotation the quaternion ``quat`` makes, as glam's ``quat_to_axes`` computes them."""
-    x, y, z, w = (f"{quat}.{c}" for c in "xyzw")
-    xx, xy, xz = (f"({x} * ({c} + {c}))" for c in (x, y, z))
-    yy, yz, zz = f"({y} * ({y} + {y}))", f"({y} * ({z} + {z}))", f"({z} * ({z} + {z}))"
-    wx, wy, wz = (f"({w} * ({c} + {c}))" for c in (x, y, z))
-    return [
-        f"vec3(1.0 - ({yy} + {zz}), {xy} + {wz}, {xz} - {wy})",
-        f"vec3({xy} - {wz}, 1.0 - ({xx} + {zz}), {yz} + {wx})",
-        f"vec3({xz} + {wy}, {yz} - {wx}, 1.0 - ({xx} + {yy}))",
-    ]
-
-
 def _axis_angle(axis: str, angle: str) -> list[list[str]]:
     """The columns of glam's ``Mat4::from_axis_angle``."""
     a = {c: f"{axis}.{c}" for c in "xyz"}
@@ -156,8 +150,8 @@ def _axis_angle(axis: str, angle: str) -> list[list[str]]:
 
 
 _IDENTITY_W = ["0.0", "0.0", "0.0", "1.0"]
-_ROTATED = _rotation("{1}")
-_ROTATED_FIRST = _rotation("{0}")
+_ROTATED = rotation_columns("{1}")
+_ROTATED_FIRST = rotation_columns("{0}")
 _INVERSE_FINITE = _each_column(4, "all(isfinite(inverse({0})[#]))")
 
 # glam's quaternion thresholds (src/f32/scalar/quat.rs) as the shortest decimals that round to them: slerp's
@@ -390,6 +384,9 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
     "Mat4::from_rows_array": (f"transpose(mat4({_listed(16)}))", _floats(16)),
     # Slices use the start of the probe's input or output buffer.
     "Mat4::from_cols_slice": f"mat4({_elements(16)})",
+    "Mat4::to_cols_array": glam_arrays.matrix(),
+    "Mat4::to_rows_array": glam_arrays.matrix(rows=True),
+    "Mat4::to_cols_array_2d": glam_arrays.matrix(nested=True),
     "Mat4::write_cols_to_slice": "; ".join(
         f"{{1}}[{4 * column + row}] = {{0}}[{column}][{row}]"
         for column in range(4)
@@ -453,7 +450,7 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
     "Mat4::from_axis_angle": _matrix(4, _axis_angle("{0}", "{1}")),
     "Mat4::from_quat": _matrix(4, [[c, "0.0"] for c in _ROTATED_FIRST] + [_IDENTITY_W]),
     "Mat4::from_rotation_translation": _matrix(
-        4, [[c, "0.0"] for c in _rotation("{0}")] + [["{1}", "1.0"]]
+        4, [[c, "0.0"] for c in rotation_columns("{0}")] + [["{1}", "1.0"]]
     ),
     "Mat4::from_scale_rotation_translation": (
         "mat4("
@@ -554,6 +551,7 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
     "Quat::from_xyzw": "vec4",
     "Quat::from_vec4": "vec4",
     "Quat::from_array": ("vec4", _floats(4)),
+    "Quat::to_array": glam_arrays.vector("xyzw"),
     "Quat::from_slice": f"vec4({_elements(4)})",
     "Quat::write_to_slice": rust.vector_slice_stores("xyzw"),
     "Quat::from_axis_angle": "vec4({0} * sin({1} * 0.5), cos({1} * 0.5))",
@@ -627,11 +625,6 @@ _OPTIONAL = "no CrossGL function returns an optional value"
 _UNSPELLED = {
     "IVec3::checked_mul": _OPTIONAL,
     "Mat4::try_inverse": _OPTIONAL,
-    "Mat4::col_mut": "CrossGL has no references to a matrix's columns",
-    "Mat4::to_cols_array": "no CrossGL function converts a matrix to an array",
-    "Mat4::to_rows_array": "no CrossGL function converts a matrix to an array",
-    "Mat4::to_cols_array_2d": "no CrossGL function converts a matrix to an array",
-    "Quat::to_array": "no CrossGL function converts a vector to an array",
 }
 _NO_BUILT_IN = "no CrossGL built-in computes it"
 
@@ -667,7 +660,14 @@ def _spelled(feature: Feature) -> Feature:
             feature.signature,
             params=(Param(receiver.type, "workgroup address"), *arguments),
         )
-        feature = replace(feature, signature=signature)
+        # The probe negates the selected column through the returned reference. CrossGL writes the
+        # same value back to the selected column directly, then stores all four columns.
+        return replace(
+            feature,
+            signature=signature,
+            crossgl="{0}[{1}] = -{0}[{1}]",
+            counterpart=Signature(VOID, feature.signature.params),
+        )
     spelled = SPELLINGS.get(feature.name, "")
     operands = None
     if isinstance(spelled, tuple):
@@ -682,6 +682,7 @@ def _spelled(feature: Feature) -> Feature:
                 feature,
                 crossgl=rust_rotations.EXPRESSIONS[feature.name],
                 counterpart=rust_rotations.counterpart(feature.name),
+                target=rust_rotations.profile(feature.name),
             )
         note = note or _UNSPELLED.get(feature.name, _NO_BUILT_IN)
     return replace(feature, crossgl=spelled, counterpart=counterpart, note=note)

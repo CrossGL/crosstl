@@ -668,7 +668,7 @@ def spelling(language: str, name: str, glsl_names: set[str] | frozenset[str]) ->
 
 # A CrossGL scalar conversion or vector constructor, which converts rather than names an operation.
 _CONSTRUCTOR = re.compile(r"(?:[biud]|f16)?vec[234]|float|double|u?int(?:64)?|bool")
-_NAMED = re.compile(r"\bgl_\w+|\b[A-Za-z_]\w*(?=\()")
+_NAMED = re.compile(r"(?:\.\s*)?\b(?:gl_\w+|[A-Za-z_]\w*(?=\())")
 
 
 def is_expression(spelled: str) -> bool:
@@ -678,4 +678,10 @@ def is_expression(spelled: str) -> bool:
 
 def named(spelled: str) -> list[str]:
     """The built-in functions an expression spelling calls and the built-in values it reads, in order."""
-    return [n for n in _NAMED.findall(spelled) if not _CONSTRUCTOR.fullmatch(n)]
+    # A method belongs to its receiver type. A vector's .map does not declare
+    # a global map built-in. Still count free calls inside the arguments.
+    return [
+        name
+        for name in _NAMED.findall(spelled)
+        if not name.startswith(".") and not _CONSTRUCTOR.fullmatch(name)
+    ]

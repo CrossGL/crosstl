@@ -398,6 +398,14 @@ class Result:
     storage_offset: int = 0
     # A failed matrix validation can outlive the exact shader the compiler rejected.
     rejected: dict[str, str] | None = field(default=None, repr=False)
+    # A matrix translation must run with the compiler target of its output partner.
+    partner_target: str = ""
+
+    @property
+    def rust_profile(self) -> str:
+        if self.into == "rust":
+            return self.partner_target
+        return self.feature.target if self.feature.language == "rust" else ""
 
     def __post_init__(self):
         if self.outcome not in OUTCOMES:

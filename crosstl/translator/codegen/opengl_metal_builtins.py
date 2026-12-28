@@ -415,6 +415,11 @@ class OpenGLMetalBuiltinMixin:
                     "signed-remainder-global-side-effects",
                 )
             return f"({left} - ({left} / {right}) * {right})"
+        if mapped == "int64_t":
+            # This is a function call, so a 32-bit literal needs the same
+            # explicit conversion as an argument of a user-defined helper.
+            left = self.glsl_wide_integer_literal_argument(node.left, left, mapped)
+            right = self.glsl_wide_integer_literal_argument(node.right, right, mapped)
         name = self.glsl_signed_remainder_helper_names.get(mapped)
         if name is None:
             used_names = self.glsl_module_used_identifier_names | getattr(

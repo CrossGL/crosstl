@@ -1,7 +1,7 @@
 """CUDA helpers returning fixed shared arrays through pointer output arguments.
 
-An address of an invocation's pointer cannot be made into a logical SPIR-V pointer to
-a workgroup pointer. When a helper only hands back its own shared arrays, the caller
+Neither GLSL nor logical SPIR-V can address an invocation-local pointer to
+workgroup storage. When a helper only hands back its own shared arrays, the caller
 can assign the addresses itself. A CUDA shared declaration denotes the same storage
 on every call in a block, so move it to module scope once per declaration.
 """
@@ -150,7 +150,7 @@ def _move_arrays(program, function, taken):
 
 
 def pass_workgroup_arrays(program):
-    """Expose static array addresses before the SPIR-V memory pass follows local pointers."""
+    """Expose static array addresses before the memory pass follows local pointers."""
     candidates = {}
     for function in program.functions or []:
         writes = _outputs(function)
