@@ -1,8 +1,7 @@
 """Link supported GLSL, GLSL ES and WebGL probes in a real OpenGL or OpenGL ES context.
 
-glslang checks one shader at a time, and :mod:`.execution` runs only compute probes, so before this step nothing but
-glslang judged a graphics probe, or any probe in a language the harness does not run: GLSL ES and WebGL 2 have no
-runtime there. A driver compiles a shader with its own front end and checks at link time what a lone compile does not:
+glslang checks one shader at a time. A driver compiles a shader with its own front end and checks at link time
+what a lone compile does not:
 a geometry shader must declare its input primitive, a tessellation evaluation shader its primitive mode and a
 tessellation control shader its output patch size (OpenGL 4.6, section 7.3, "Program Objects", and OpenGL ES 3.2,
 section 7.3), and the program must fit the driver's resource limits. So where Mesa's EGL can create the context, the
@@ -11,7 +10,8 @@ native probe and CrossTL's translation of every supported probe of :data:`CONTEX
 - GLSL in an OpenGL 4.5 core context, the version llvmpipe implements, which :func:`.execution.runnable` lowers a
   GLSL 4.60 shader to. Compute probes run in :mod:`.execution` instead, so only the graphics stages link here.
 - GLSL ES and WebGL in an OpenGL ES 3.2 context, every stage: a WebGL 2 shader is GLSL ES 3.00, which OpenGL ES 3.2
-  compiles, and a WebGL probe is a vertex or fragment shader (:func:`.validators.suffix`).
+  compiles, and a WebGL probe is a vertex or fragment shader (:func:`.validators.suffix`). The compute pass calls
+  :func:`readbacks` for eligible GLSL ES buffer probes before the remaining probes link.
 
 Each probe holds one stage, and links on its own as a separable program (OpenGL 4.6 and OpenGL ES 3.2, section 7.4,
 "Program Pipeline Objects"), so no other stage has to be written for it. The ray tracing, mesh and task stages, and
@@ -38,7 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import execution, validators
+from . import execution, gles_compute, validators
 from .model import Result
 
 # The context each language's probes link in: the EGL API, its version and whether it is a core profile.
@@ -66,6 +66,19 @@ _WORKERS = 4
 _SECONDS_PER_PROBE = 20
 DRIVER = "is rejected by the OpenGL driver"
 UNLINKED = "does not link"
+
+
+def missing_verdict(reason: str) -> bool:
+    """Whether the driver left the probe without a link verdict."""
+    return any(
+        phrase in reason.partition("\n")[0]
+        for phrase in (
+            "the driver stopped while linking",
+            "the driver compiles the translation only at a lower version",
+            DRIVER,
+            UNLINKED,
+        )
+    )
 
 
 def stage(result: Result) -> str:
@@ -126,6 +139,9 @@ def run(results: list[Result], workers: int = _WORKERS):
     results = list(results)
     jobs: dict[str, list[tuple[int, Result]]] = {}
     for index, result in enumerate(results):
+        # The compute pass linked the GLSL ES shaders it ran in this same worker.
+        if result.feature.language == "gles" and (result.linked or result.unrun):
+            continue
         if linkable(result):
             jobs.setdefault(CONTEXTS[result.feature.language][0], []).append(
                 (index, result)
@@ -134,7 +150,7 @@ def run(results: list[Result], workers: int = _WORKERS):
             reason = unlinkable(result)
             if reason and not result.runtime and not result.unrun:
                 results[index] = replace(result, unrun=reason)
-    used, failed = set(), set()
+    used, failed = {r.linked for r in results if r.linked}, set()
     with tempfile.TemporaryDirectory(prefix="crosstl-coverage-linking-") as scratch:
         for api, items in sorted(jobs.items()):
             verdicts, context = _link_all(api, items, Path(scratch, api), workers)
@@ -187,7 +203,27 @@ def found(detail: str) -> bool:
     )
 
 
-def _link_all(api: str, items: list[tuple[int, Result]], root: Path, workers: int):
+def readbacks(items: list[tuple[int, Result]], root: Path, workers: int):
+    """Link and run the eligible GLSL ES probes on the same OpenGL ES context."""
+    verdicts, context = _link_all("opengles", items, root, workers, readback=True)
+    if not context:
+        return
+    for index, result in items:
+        verdict = verdicts.get(index)
+        linked = _judge(result, verdict, context)
+        if linked.linked and linked.outcome == "supported":
+            linked = gles_compute.judge(linked, verdict.get("readback", {}))
+        yield index, linked
+
+
+def _link_all(
+    api: str,
+    items: list[tuple[int, Result]],
+    root: Path,
+    workers: int,
+    *,
+    readback=False,
+):
     """Link ``items`` in ``api`` contexts, ``workers`` processes at a time; return ``({index: verdict}, context)``,
     with an empty context when none could be made."""
     root.mkdir(parents=True)
@@ -202,6 +238,14 @@ def _link_all(api: str, items: list[tuple[int, Result]], root: Path, workers: in
                 "stage": link_stage,
                 "sources": texts,
                 "lowered": texts[1] != result.sources[1],
+                **(
+                    {
+                        "inputs": execution.input_buffers(texts[0]),
+                        "feature": result.feature.name,
+                    }
+                    if readback
+                    else {}
+                ),
             }
         )
     chunks = [jobs[n::workers] for n in range(workers) if jobs[n::workers]]
@@ -276,6 +320,7 @@ _GL_LINK_STATUS = 0x8B82
 _GL_PROGRAM_SEPARABLE = 0x8258
 _GL_RENDERER = 0x1F01
 _GL_VERSION = 0x1F02
+_GL_EXTENSIONS = 0x1F03
 _LOG_BYTES = 8192
 
 
@@ -402,15 +447,36 @@ def _serve(request: Path, answers: Path) -> int:
         context = _Context(api, *_api_version(api))
     except (OSError, RuntimeError):
         return 1
+    identity = context.identity(api)
     with answers.open("w") as out:
-        out.write(json.dumps({"context": context.identity(api)}) + "\n")
+        out.write(json.dumps({"context": identity}) + "\n")
         out.flush()
         for job in data["jobs"]:
+            extension = job.get("extension")
+            if extension:
+                available = context.glGetString(_GL_EXTENSIONS) or b""
+                if api != "opengles" or extension.encode() not in available.split():
+                    out.write(json.dumps({"id": job["id"]}) + "\n")
+                    out.flush()
+                    continue
             kind = SHADER_TYPES[job["stage"]]
             native, translated = (context.link(kind, text) for text in job["sources"])
             verdict = {"id": job["id"], "native": native, "translated": translated}
+            if (
+                "inputs" in job
+                and identity == gles_compute.RUNTIME
+                and native["status"] == translated["status"] == "linked"
+            ):
+                verdict["readback"] = gles_compute.compare(
+                    job["sources"], job["inputs"], job["feature"]
+                )
             if job.get("lowered"):
                 verdict["lowered"] = True
+            if extension:
+                verdict["extension"] = extension
+                verdict["version"] = context.glGetString(_GL_VERSION).decode(
+                    errors="replace"
+                )
             out.write(json.dumps(verdict) + "\n")
             out.flush()
     return 0

@@ -209,6 +209,30 @@ def test_wgsl_sizes_the_entry_by_overrides(tmp_path):
         _run(["naga", str(shader)])
 
 
+def test_wgsl_selects_only_literal_workgroup_size_components(tmp_path):
+    source = _source(
+        X_AND_Z,
+        "float(gl_WorkGroupSize[0] + gl_WorkGroupSize[1u] + gl_WorkGroupSize[2])",
+    )
+    code = _translate(tmp_path, source, "wgsl")
+    assert "((crossgl_workgroup_size_x + 1u) + crossgl_workgroup_size_z)" in code
+
+    dynamic = _source(X_AND_Z, "float(gl_WorkGroupSize[i % 3u])")
+    code = _translate(tmp_path, dynamic, "wgsl")
+    assert (
+        "vec3<u32>(crossgl_workgroup_size_x, 1u, crossgl_workgroup_size_z)[(i % 3u)]"
+        in code
+    )
+
+
+def test_wgsl_index_reads_a_signed_workgroup_size_as_unsigned(tmp_path):
+    source = _source("local_size_x_id = 4", "float(gl_WorkGroupSize[0])")
+    source = source.replace("{", "{\n    constant int width @constant_id(4) = 64;", 1)
+    code = _translate(tmp_path, source, "wgsl")
+    assert "@workgroup_size(width, 1, 1)" in code
+    assert "outp[i] = f32(u32(width));" in code
+
+
 def test_wgsl_refuses_an_id_beyond_its_pipeline_constant_range(tmp_path):
     with pytest.raises(SpecializedWorkgroupSizeError) as error:
         _translate(tmp_path, _source("local_size_x_id = 65536"), "wgsl")

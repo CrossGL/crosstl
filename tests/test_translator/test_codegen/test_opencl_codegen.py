@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.backend.OpenCL.target_lowering import OpenCLTargetUnsupportedError
 from crosstl.translator.codegen import get_backend
 from crosstl.translator.codegen.opencl_codegen import OpenCLLoweringRefused
 from crosstl.translator.codegen.opencl_names import cl_name
@@ -64,6 +65,34 @@ def test_the_backend_is_registered_for_cl_files():
     assert spec.name == "opencl"
     assert ".cl" in spec.file_extensions
     assert get_backend("cl").name == "opencl"
+
+
+def test_a_native_kernel_does_not_define_an_unused_prototype(tmp_path):
+    code = _translate(
+        tmp_path,
+        """
+        int unused(int value);
+        int twice(int value) { return value * 2; }
+        kernel void run(global int *outp) { outp[0] = twice(9); }
+        """,
+        "helpers.cl",
+    )
+    assert "unused" not in code
+    assert "twice(9)" in code
+    _compiles(tmp_path, code)
+
+
+def test_a_native_kernel_still_refuses_a_called_prototype(tmp_path):
+    with pytest.raises(OpenCLTargetUnsupportedError, match="missing"):
+        _translate(
+            tmp_path,
+            """
+            int missing(int value);
+            int twice(int value) { return missing(value) * 2; }
+            kernel void run(global int *outp) { outp[0] = twice(9); }
+            """,
+            "missing.cl",
+        )
 
 
 def test_a_compute_stage_becomes_a_kernel_with_buffer_and_value_arguments(tmp_path):
@@ -202,7 +231,10 @@ def test_atomics_take_the_address_of_buffer_and_workgroup_values(tmp_path):
             "        buffer int* counts;\n        shared uint total;",
         ),
     )
-    assert "atomic_add(&counts[i], 2)" in code
+    assert (
+        "atomic_fetch_add_explicit((volatile __global atomic_int*)&counts[i], 2, "
+        "memory_order_relaxed, memory_scope_device)" in code
+    )
     assert "atomic_cmpxchg(&total, 0u, 3u)" in code
     _compiles(tmp_path, code)
 

@@ -8,6 +8,7 @@ from ..ast import (
     MatchNode,
     MemberAccessNode,
 )
+from ..refusals import MojoRefusal
 from .array_utils import evaluate_literal_int_expression
 from .mojo_integer_promotion import promoted_type
 from .mojo_shared_memory import (
@@ -308,6 +309,12 @@ class MojoTypeMixin:
         vector_info = self.vector_type_info(array_type)
         array_element_type = self.array_element_type(array_type)
         pointer_element_type = self.pointer_element_type(array_type)
+        if pointer_element_type is not None:
+            info = self.mojo_buffer_object_info(expr.array)
+            if info is not None and info[0] == "AppendStructuredBuffer":
+                raise MojoRefusal(
+                    "Mojo cannot index an append-only AppendStructuredBuffer"
+                )
         array = accessed_pointer(self.generate_expression(expr.array))
         index = self.generate_array_index_expression(
             expr.index,

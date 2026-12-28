@@ -4,6 +4,7 @@ import re
 
 from crosstl.backend.HIP.HipAst import (
     ArrayAccessNode,
+    AssignmentNode,
     BinaryOpNode,
     CastNode,
     DesignatedInitializerNode,
@@ -21,6 +22,11 @@ from crosstl.backend.HIP.HipAst import (
 )
 from crosstl.backend.HIP.HipCrossGLCodeGen import HipToCrossGLConverter
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from crosstl.translator.semantics.opencl_intrinsics import (
+    DEFAULT_ATOMICS,
+    ENQUEUE_BLOCKS,
+    WORK_ITEM_QUERIES,
+)
 
 from ..assignment_operands import grouped_operand
 from ..import_refusals import OpenCLImportRefused
@@ -62,7 +68,7 @@ from .vector_components import (  # noqa: F401 - re-exported diagnostic
 from .vector_memory import OpenCLVectorMemoryMixin
 from .vector_relations import OpenCLVectorRelationMixin
 from .wide_vectors import expand_wide_vectors
-from .work_items import format_work_item_query
+from .work_items import format_work_item_query, uses_native_grid
 
 _DYNAMIC_LOCAL_MEMORY_FALLBACK_SIZE = 1024
 _OPENCL_ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/"})
@@ -106,21 +112,6 @@ _OPENCL_ARGUMENT_TYPE_BUILTINS = frozenset(
         "trunc",
     }
 )
-_OPENCL_WORK_ITEM_QUERIES = frozenset(
-    {
-        "get_enqueued_local_size",
-        "get_global_id",
-        "get_global_linear_id",
-        "get_global_offset",
-        "get_global_size",
-        "get_group_id",
-        "get_local_id",
-        "get_local_linear_id",
-        "get_local_size",
-        "get_num_groups",
-        "get_work_dim",
-    }
-)
 
 
 def _is_enclosed_in_parentheses(text):
@@ -162,6 +153,12 @@ class OpenCLFenceScopeUnsupportedError(TranslationDiagnostic):
     code = CODE_PREFIX + "opencl-fence-scope-unsupported"
 
 
+class OpenCLPipeAccessError(TranslationDiagnostic):
+    """OpenCL C requires a single read or write direction for each pipe."""
+
+    code = CODE_PREFIX + "opencl-pipe-access"
+
+
 class OpenCLBlockUnsupportedError(TranslationDiagnostic):
     """An OpenCL C block (``^(float x) { ... }``, OpenCL C 3.0, "Blocks"), which CrossGL has no closure for."""
 
@@ -184,7 +181,8 @@ class OpenCLPrintfValueUnsupportedError(TranslationDiagnostic):
     """An OpenCL C ``printf`` whose result is read.
 
     OpenCL C ``printf`` returns an ``int``, 0 when it ran and -1 otherwise (OpenCL C 3.0 section 6.15.14). CrossGL
-    ``printf`` is the Vulkan debug print, which returns nothing, so only a ``printf`` statement is imported.
+    ``printf`` is the Vulkan debug print, which returns nothing. Explicit CrossGL exports and OpenCL C
+    round trips carry a read status as ``opencl_printf``. Other targets can only import print statements.
     """
 
     code = CODE_PREFIX + "opencl-printf-value-unsupported"
@@ -315,6 +313,8 @@ class OpenCLToCrossGLConverter(
         "sampler_t": "sampler",
         "event_t": "i32",
         "clk_event_t": "u64",
+        "kernel_enqueue_flags_t": "i32",
+        "clk_profiling_info": "i32",
         "image1d_t": "image1D",
         "image1d_array_t": "image1DArray",
         "image1d_buffer_t": "imageBuffer",
@@ -477,6 +477,7 @@ class OpenCLToCrossGLConverter(
     def __init__(self, normalize_target_safe_cgl=False, threadgroup_size=None):
         super().__init__(threadgroup_size=threadgroup_size)
         self.normalize_target_safe_cgl = normalize_target_safe_cgl
+        self.native_grid = False
         self.opencl_image_access = {}
         self.opencl_sampler_states = {}
         self.opencl_printf_statements = set()
@@ -548,8 +549,15 @@ class OpenCLToCrossGLConverter(
 
     def visit_OpenCLProgramNode(self, node):
         """Render an OpenCL program AST as a CrossGL shader block."""
-        resolve_address_space_functions(node)
-        expand_event_copies(node)
+        self.native_grid = uses_native_grid(self, node)
+        self.native_memory = (
+            self.normalize_target_safe_cgl or getattr(self, "target", None) == "opencl"
+        )
+        resolve_address_space_functions(node, native=self.native_memory)
+        # The OpenCL C path can preserve the asynchronous operation and its event.
+        # Portable CrossGL keeps the cooperative copy and work-group barrier.
+        if getattr(self, "target", None) != "opencl":
+            expand_event_copies(node)
         self.opencl_sdk_reduce_materialize_op = self.is_opencl_sdk_reduce_shape(node)
         if self.normalize_target_safe_cgl and self.opencl_sdk_reduce_materialize_op:
             self.opencl_workgroup_pointer_helper_params = (
@@ -726,6 +734,36 @@ class OpenCLToCrossGLConverter(
         args = ", ".join(arg for arg in getattr(node, "args", []) if arg)
         suffix = f"({args})" if args else "()"
         self.emit(f"// OpenCL macro block: {node.name}{suffix}")
+
+    def describe_hip_runtime_call(self, node):
+        # Testing a call for a host-side HIP operation eagerly renders its arguments,
+        # outside the only context in which the child block can be represented.
+        if isinstance(node.name, str) and node.name in ENQUEUE_BLOCKS:
+            return None
+        return super().describe_hip_runtime_call(node)
+
+    def child_block(self, block):
+        # A closure is never evaluated on the parent. Keep its expressions together
+        # until the OpenCL emitter can render them in a child-kernel scope.
+        if block.statements is None or self.is_user_defined_function("opencl_block"):
+            raise OpenCLBlockUnsupportedError(
+                "this OpenCL child kernel cannot be represented by opencl_block"
+            )
+        expressions = []
+        for stmt in block.statements:
+            if isinstance(stmt, FunctionCallNode):
+                expressions.append(self.visit(stmt))
+            elif isinstance(stmt, AssignmentNode) and isinstance(
+                stmt.left, ArrayAccessNode
+            ):
+                expressions.append(
+                    f"{self.visit_lvalue_expression(stmt.left)} {stmt.operator} {self.visit(stmt.right)}"
+                )
+            else:
+                raise OpenCLBlockUnsupportedError(
+                    "an OpenCL child block currently accepts calls and writes to array elements"
+                )
+        return f"opencl_block({', '.join(expressions)})"
 
     def visit_OpenCLBlockLiteralNode(self, node):
         raise OpenCLBlockUnsupportedError(
@@ -1105,10 +1143,37 @@ class OpenCLToCrossGLConverter(
         if isinstance(func_name, str):
             raw_args = getattr(node, "args", []) or []
             if (
+                func_name == "capture_event_profiling_info"
+                and self.native_memory
+                and len(raw_args) == 3
+                and isinstance(raw_args[2], CastNode)
+                and self.strip_type_qualifiers(raw_args[2].target_type).replace(" ", "")
+                == "void*"
+                and not self.is_user_defined_function(func_name)
+            ):
+                # The native prototype converts the writable result pointer to global void*.
+                args = [*raw_args[:2], raw_args[2].expression]
+                return f"{func_name}({', '.join(self.visit(arg) for arg in args)})"
+            if (
+                func_name in ENQUEUE_BLOCKS
+                and self.native_memory
+                and raw_args
+                and isinstance(raw_args[-1], OpenCLBlockLiteralNode)
+                and not self.is_user_defined_function(func_name)
+            ):
+                args = [self.visit(arg) for arg in raw_args[:-1]]
+                args.append(self.child_block(raw_args[-1]))
+                return f"{func_name}({', '.join(args)})"
+            if (
                 func_name == "printf"
                 and id(node) not in self.opencl_printf_statements
                 and not self.is_user_defined_function(func_name)
             ):
+                if (
+                    self.normalize_target_safe_cgl
+                    or getattr(self, "target", None) == "opencl"
+                ) and not self.is_user_defined_function("opencl_printf"):
+                    return f"opencl_printf({', '.join(self.visit(arg) for arg in raw_args)})"
                 raise OpenCLPrintfValueUnsupportedError(
                     "OpenCL C printf returns an int (0, or -1 on failure), and CrossGL printf, the Vulkan "
                     "debug print, returns nothing, so its result cannot be read"
@@ -1276,8 +1341,18 @@ class OpenCLToCrossGLConverter(
         if func_name not in self.OPENCL_MEM_FENCE_FUNCTIONS or not args:
             return None
         if func_name == "atomic_work_item_fence":
-            # The memory order is dropped: the CrossGL fences are acquire-release
-            # fences and no target has a stronger one, so seq_cst lowers the same.
+            if (
+                self.normalize_target_safe_cgl
+                or getattr(self, "target", None) == "opencl"
+            ):
+                if self.is_user_defined_function(func_name):
+                    return None
+                if self.is_user_defined_function("opencl_atomic_work_item_fence"):
+                    raise OpenCLFenceScopeUnsupportedError(
+                        "opencl_atomic_work_item_fence is already declared"
+                    )
+                return f"opencl_atomic_work_item_fence({', '.join(self.visit(arg) for arg in args)})"
+            # The portable CrossGL fence uses acquire-release ordering.
             self.require_opencl_fence_scope(
                 func_name, args[2:], self.OPENCL_ATOMIC_DEVICE_SCOPES
             )
@@ -1382,7 +1457,7 @@ class OpenCLToCrossGLConverter(
             return
         if self.emit_opencl_vector_store(stmt):
             return
-        if self.is_opencl_prefetch_call(stmt):
+        if self.is_opencl_prefetch_call(stmt) and not self.native_memory:
             for arg in stmt.args:
                 self.emit_opencl_discarded_expression_effects(arg)
             return
@@ -1396,6 +1471,7 @@ class OpenCLToCrossGLConverter(
         return (
             isinstance(stmt, FunctionCallNode)
             and stmt.name == "prefetch"
+            and not self.is_user_defined_function("prefetch")
             and len(getattr(stmt, "args", []) or []) == 2
         )
 
@@ -1437,7 +1513,7 @@ class OpenCLToCrossGLConverter(
         if isinstance(expression, FunctionCallNode):
             if expression.name == "sizeof":
                 return []  # sizeof does not evaluate its operand
-            if expression.name in _OPENCL_WORK_ITEM_QUERIES:
+            if expression.name in WORK_ITEM_QUERIES:
                 return list(getattr(expression, "args", []) or [])
             return None
         if isinstance(expression, UnaryOpNode):
@@ -1712,7 +1788,37 @@ class OpenCLToCrossGLConverter(
         }
     )
 
+    def keeps_default_atomic(self, operation):
+        return (
+            operation in DEFAULT_ATOMICS
+            and (
+                self.normalize_target_safe_cgl
+                or getattr(self, "target", None) == "opencl"
+            )
+            and not self.is_user_defined_function(operation)
+        )
+
+    def format_default_atomic(self, operation, args):
+        """Pass the object and the expected value as lvalues, each evaluated once."""
+        name = f"opencl_{operation}"
+        if self.is_user_defined_function(name):
+            raise OpenCLAtomicFunctionUnsupportedError(
+                f"{operation}: {name} is already declared"
+            )
+        if len(args) != DEFAULT_ATOMICS[operation]:
+            raise OpenCLAtomicFunctionUnsupportedError(
+                f"{operation} takes {DEFAULT_ATOMICS[operation]} arguments"
+            )
+        values = [self.format_atomic_argument(args[0], 0)]
+        if len(args) == 3:
+            values.append(self.visit(self.opencl_pointed_value(operation, args[1])))
+        if len(args) >= 2:
+            values.append(self.visit(args[-1]))
+        return f"{name}({', '.join(values)})"
+
     def visit_AtomicOperationNode(self, node):
+        if self.keeps_default_atomic(node.operation):
+            return self.format_default_atomic(node.operation, node.args)
         if is_compare_exchange(node):
             return self.format_opencl_compare_exchange_value(node)
         node_args = list(node.args)
@@ -1785,6 +1891,8 @@ class OpenCLToCrossGLConverter(
         arity = self.OPENCL_ATOMIC_ACCESSES.get(plain)
         if arity is None or self.is_user_defined_function(func_name):
             return None
+        if self.keeps_default_atomic(func_name):
+            return self.format_default_atomic(func_name, args)
         if plain != func_name:
             args = self.opencl_relaxed_atomic_arguments(func_name, args, arity)
         if len(args) != arity:
@@ -1823,6 +1931,13 @@ class OpenCLToCrossGLConverter(
         return args[:arity]
 
     def format_opencl_builtin_call(self, func_name, args):
+        if func_name in WORK_ITEM_QUERIES:
+            if self.is_user_defined_function(func_name):
+                return None
+            if self.native_grid:
+                # Only the native enqueue knows the dimension, offsets and size
+                # of a partial group. Evaluate a dimension expression once.
+                return f"{func_name}({', '.join(self.visit(arg) for arg in args)})"
         if func_name == "get_global_size" and len(args) == 1:
             component = self.opencl_dimension_component(args[0])
             if component is not None:
@@ -1949,6 +2064,14 @@ class OpenCLToCrossGLConverter(
             return pipe_type
         if normalized in self.OPENCL_VECTOR_TYPE_MAPPING:
             return self.OPENCL_VECTOR_TYPE_MAPPING[normalized]
+        if normalized == "clk_event_t" and self.native_memory:
+            return normalized
+        if normalized.startswith("size_t[") and self.native_grid:
+            return self.convert_hip_array_type(normalized, {"size_t": "size_t"})
+        if normalized == "event_t" and getattr(self, "target", None) == "opencl":
+            return normalized
+        if normalized == "size_t" and self.native_grid:
+            return "size_t"
         if normalized in self.OPENCL_SCALAR_TYPE_MAPPING:
             return self.OPENCL_SCALAR_TYPE_MAPPING[normalized]
         return super().convert_hip_type_to_crossgl(normalized)
@@ -1964,7 +2087,18 @@ class OpenCLToCrossGLConverter(
             return "pipe"
 
         mapped_element_type = self.convert_hip_type_to_crossgl(element_type)
-        return f"pipe_{self.sanitize_opencl_type_identifier(mapped_element_type)}"
+        access = {part.strip("_") for part in parts[:pipe_index]} & {
+            "read_only",
+            "write_only",
+            "read_write",
+        }
+        if len(access) > 1 or "read_write" in access:
+            raise OpenCLPipeAccessError(
+                "an OpenCL pipe must be read_only or write_only"
+            )
+        # A pipe without an explicit access qualifier is read-only (OpenCL C 6.15.18).
+        mode = "write" if "write_only" in access else "read"
+        return f"opencl_{mode}_pipe<{mapped_element_type}>"
 
     def is_opencl_pipe_type(self, type_name):
         return "pipe" in str(type_name).split()
@@ -2029,9 +2163,11 @@ class OpenCLToCrossGLConverter(
             "&&",
             *self.OPENCL_ADDRESS_SPACE_QUALIFIERS,
         }
-        stripped = " ".join(
-            part for part in str(type_name).split() if part not in qualifiers
-        )
+        parts = str(type_name).split()
+        if "pipe" in parts:
+            # The access mode is part of the type, even behind a typedef.
+            qualifiers -= {"read_only", "write_only", "read_write"}
+        stripped = " ".join(part for part in parts if part not in qualifiers)
         return self.strip_opencl_elaborated_type_keyword(stripped)
 
     def strip_opencl_elaborated_type_keyword(self, type_name):

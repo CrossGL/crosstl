@@ -10,6 +10,7 @@ from crosstl.translator import ast as A
 from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
 from crosstl.translator.codegen.generic_pointer_spaces import (
     assign_generic_pointer_spaces,
+    function_body_nodes,
     written_generic_pointer_spellings,
 )
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
@@ -38,6 +39,27 @@ def specialize(code):
 
 def functions_by_name(program):
     return {function.name: function for function in program.functions}
+
+
+def test_body_walk_queues_siblings_once_and_skips_nested_bodies():
+    ptr = A.IdentifierNode("p")
+    index = A.IdentifierNode("i")
+    target = A.ArrayAccessNode(ptr, index)
+    value = A.IdentifierNode("v")
+    assignment = A.AssignmentNode(target, value)
+    nested = A.FunctionNode("inner", A.PrimitiveType("void"), [], A.BlockNode([value]))
+    closure = A.LambdaNode([], ptr)
+    body = A.BlockNode([assignment, nested, closure])
+    nodes = function_body_nodes(
+        A.FunctionNode("outer", A.PrimitiveType("void"), [], body)
+    )
+
+    assert next(nodes) is body
+    assert next(nodes) is assignment
+    assert next(nodes) is target
+    # The original right side was queued once, despite the legacy alias.
+    assignment.value = assignment.right = A.IdentifierNode("replacement")
+    assert list(nodes) == [ptr, index, value, nested, closure]
 
 
 def entry(body, parameters="", locals_=""):

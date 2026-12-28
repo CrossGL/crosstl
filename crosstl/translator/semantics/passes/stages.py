@@ -79,7 +79,11 @@ from ..slang_point_size import drop_fragment_point_sizes
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
 from ..static_members import drop_static_members
-from ..storage_buffer_objects import lower_buffer_objects
+from ..storage_buffer_objects import (
+    BUFFER_COUNTER_WORDS,
+    QUEUE_WORDS,
+    lower_buffer_objects,
+)
 from ..struct_constructor_conversions import convert_struct_constructor_arguments
 from ..struct_copies import unwrap_struct_copies
 from ..struct_scalar_splats import expand_struct_scalar_splats
@@ -93,6 +97,7 @@ from ..union_word_views import split_unions_after_pointers
 from ..unread_control_points import declare_unread_control_points
 from ..untyped_buffers import declare_untyped_buffers
 from ..vertex_input_positions import attribute_vertex_input_positions
+from ..warp import WARP_INTRINSICS
 from ..wave_operation_helpers import lower_missing_wave_operations
 from ..webgl_interface_blocks import split_webgl_interface_blocks
 from ..wgsl_mesh_stages import lower_wgsl_mesh_stages
@@ -129,7 +134,12 @@ def run(program, report, entry_point=None) -> None:
             # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.
             lower_partitioned_wave_operations(program, report.target)
             lower_wave_rotations(program, report.target)
-    pass_builtin_inputs(program, report.target, entry_point)
+    pass_builtin_inputs(
+        program,
+        report.target,
+        entry_point,
+        may_use_warps=report.may_use(WARP_INTRINSICS),
+    )
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
@@ -146,7 +156,10 @@ def run(program, report, entry_point=None) -> None:
     if report.target == "rust":
         place_threadgroup_memory(program, report.target)
     lower_atomic_counters(program, report.target)
-    lower_buffer_objects(program, report.target)
+    if report.target == "wgsl":
+        lower_buffer_objects(program, report.target)
+    elif report.target == "rust" and report.may_use(BUFFER_COUNTER_WORDS):
+        lower_buffer_objects(program, report.target, queues=report.may_use(QUEUE_WORDS))
     join_group_arrays(program, report.target)
     share_aliased_buffers(program, report.target, report.source)
     lower_byte_address_wide_atomics(program, report.target)
@@ -191,9 +204,13 @@ def run(program, report, entry_point=None) -> None:
     lower_wgsl_mesh_stages(program, report.target)
     if report.may_use_part("triangle"):
         write_hlsl_triangle_corners(program, report.target)
-    split_hit_object_declarations(program, report.target)
+    # MaybeReorderThread can require a diagnostic even without a hit object.
+    hit_objects = report.may_use_part("hitobject", "maybereorderthread")
+    if hit_objects:
+        split_hit_object_declarations(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
-    lower_hit_objects(program, report.target)
+    if hit_objects:
+        lower_hit_objects(program, report.target)
     if report.may_use_part("triangle"):
         read_triangle_corners(program, report.target)
     adapt_ray_queries(program, report.target)

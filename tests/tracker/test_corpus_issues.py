@@ -1,0 +1,261 @@
+"""Differences between a translation, its duration and the checker that verifies the output."""
+
+from __future__ import annotations
+
+import copy
+import json
+
+import pytest
+
+from tools.tracker import __main__ as cli
+from tools.tracker import engine, text
+from tools.tracker.model import items_of
+from tools.tracker.sources import corpus
+
+from .test_sources import MANIFEST, cell
+
+
+def findings(rows, manifest=MANIFEST):
+    return corpus.scan(rows, manifest, "o/r", "commit")
+
+
+def issued(scans):
+    actions, _ = engine.plan(scans, [], new=100)
+    return engine.applied([], [(a, n, n) for n, a in enumerate(actions, 1)])
+
+
+def changes(scans, issues, kind):
+    return {a.key for a in engine.plan(scans, issues)[0] if a.kind == kind}
+
+
+@pytest.mark.parametrize(
+    "outcome", ["validator-timeout", "unvalidated", "harness-error"]
+)
+def test_checker_gaps_are_distinct_from_translator_failures(outcome):
+    original = issued(findings([cell("a.cu", "hlsl", "invalid", "bad shape")]))
+    unchecked = [
+        cell(name, "hlsl", outcome, "tool unavailable") for name in ("a.cu", "b.cu")
+    ]
+    scans = findings(unchecked)
+    assert changes(scans, original, "close") == set()
+    (check,) = scans[0].findings
+    assert check.key == f"corpus-check/hlsl/{outcome}"
+    assert {"area:ci", "ci-failure", "backend:hlsl"} <= set(check.labels)
+    assert "tool unavailable" in check.body
+    assert "--units a.cu --targets hlsl" in check.body
+    issues = issued(scans)
+    assert engine.plan(findings(unchecked[::-1]), issues) == ([], 0)
+    # A typed refusal does not tell us whether the checker is available again.
+    again = findings([cell("a.cu", "hlsl", "usable"), cell("b.cu", "hlsl", "refused")])
+    assert changes(again, issues, "close") == set()
+    again = findings([cell("a.cu", "hlsl", "usable"), cell("b.cu", "hlsl", "invalid")])
+    assert changes(again, issues, "close") == {check.key}
+    assert any(
+        f.key.startswith("corpus/") and not f.structural for f in again[0].findings
+    )
+
+
+@pytest.mark.parametrize("feasibility", ["partial", "infeasible"])
+def test_unsupported_stages_allow_a_refusal_but_never_a_crash_or_timeout(feasibility):
+    row = cell("a.cu", "essl", "refused", feasibility=feasibility)
+    assert not findings([row])[0].findings
+    for outcome in ("translator-error", "worker-crash"):
+        failed = findings([dict(row, outcome=outcome, diagnosticCode=None)])
+        (issue,) = (f for f in failed[0].findings if not f.structural)
+        assert {"bug", "priority:high", "backend:webgl"} <= set(issue.labels)
+        assert changes(findings([row]), issued(failed), "close") >= {issue.key}
+    for slow in (dict(row, outcome="timeout"), dict(row, seconds=21)):
+        measured = findings([slow])
+        (issue,) = (f for f in measured[0].findings if not f.structural)
+        assert issue.key == "latency/cuda"
+        assert "GLSL ES 3.00" in issue.body
+
+
+def test_every_slow_target_is_listed_and_reproduced_in_the_same_bands():
+    rows = [
+        cell("a.cu", "hlsl", "timeout", seconds=300),
+        cell("a.cu", "glsl", "usable", seconds=45),
+        cell("b.cu", "metal", "usable", seconds=11),
+    ]
+    scans = findings(rows)
+    (issue,) = (f for f in scans[0].findings if f.key == "latency/cuda")
+    assert "over 30 s | timeout | —" in issue.body
+    assert "over 10 s" in issue.body
+    assert "--units a.cu --targets glsl,hlsl" in issue.body
+    assert issue.weight == 2
+    assert engine.plan(findings(rows[::-1]), issued(scans)) == ([], 0)
+    # A worker can crash before recording a time. It supplies no evidence for the earlier timeout.
+    incomplete = [dict(row, outcome="usable", seconds=1) for row in rows]
+    incomplete[0].update(outcome="worker-crash", seconds=None)
+    assert issue.key not in changes(findings(incomplete), issued(scans), "close")
+    incomplete[0].update(outcome="usable", seconds=0.8)
+    assert issue.key in changes(findings(incomplete), issued(scans), "close")
+
+
+def test_structured_checker_errors_update_a_generic_report_in_place():
+    row = cell("a.cu", "metal", "invalid", "fatal error: too many errors emitted")
+    issues = issued(findings([row]))
+    (old,) = (i for i in issues if i.key != "corpus/cuda")
+    details = dict(row, errors=["a constant is required", "invalid threadgroup size"])
+    actions, _ = engine.plan(findings([details]), issues)
+    (action,) = actions
+    assert (action.kind, action.key) == ("edit", old.key)
+    assert "a constant is required" in action.title
+    assert "invalid threadgroup size" in action.body
+    assert "too many errors" not in action.body
+
+
+def test_the_programs_list_shows_the_specific_targets_of_each_failure():
+    rows = [
+        cell("a.cu", "hlsl", "invalid", "some error"),
+        cell("b.cu", "metal", "invalid", "some error"),
+    ]
+    (issue,) = (f for f in findings(rows)[0].findings if not f.structural)
+    assert "(ours) to HLSL" in issue.body and "(ours) to Metal" in issue.body
+    assert "--units a.cu --targets hlsl --output" in issue.body
+
+
+def test_a_partial_rerun_cannot_clear_a_whole_slice_or_a_missing_target():
+    issue_list = issued(findings([cell("a.cu", "hlsl", "invalid", "bad type")]))
+    unrelated = [cell(name, "glsl", "usable") for name in ("a.cu", "b.cu", "c.cu")]
+    assert not changes(findings(unrelated), issue_list, "close")
+    partial = [cell("a.cu", "hlsl", "usable")]
+    assert "corpus/cuda" not in changes(findings(partial), issue_list, "close")
+    full = partial + [cell(name, "hlsl", "usable") for name in ("b.cu", "c.cu")]
+    assert changes(findings(full), issue_list, "close") == {i.key for i in issue_list}
+
+
+@pytest.mark.parametrize(
+    "field", ["cell", "language", "target", "outcome", "feasibility"]
+)
+def test_an_invalid_record_cannot_become_evidence_for_a_missing_program(
+    tmp_path, field
+):
+    path = tmp_path / "results.jsonl"
+    record = cell("a.cu", "glsl", "usable")
+    record[field] = "unknown"
+    path.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="Invalid corpus measurement"):
+        corpus.read([path])
+
+
+def test_large_outages_fit_and_require_evidence_from_the_omitted_programs():
+    manifest = copy.deepcopy(MANIFEST)
+    names = [f"some-long-project/src/real/program_{n}.cu" for n in range(1700)]
+    manifest["slices"]["ours"]["units"] = [{"path": name} for name in names]
+    rows = [cell(name, "metal", "unvalidated", seconds=15) for name in names]
+    scans = findings(rows, manifest)
+    issues = issued(scans)
+    assert {i.key for i in issues} == {"corpus-check/metal/unvalidated", "latency/cuda"}
+    for issue in issues:
+        assert items_of(issue.body)
+        assert len(issue.body) < text.BODY_LIMIT
+        assert "### Reproduce" in issue.body and "### Done when" in issue.body
+    resolved = [cell(name, "metal", "usable") for name in names]
+    assert not changes(findings(resolved[:-1], manifest), issues, "close")
+    assert changes(findings(resolved, manifest), issues, "close") == {
+        i.key for i in issues
+    }
+
+
+def test_large_checker_reports_keep_each_cell_through_an_incomplete_update():
+    manifest = copy.deepcopy(MANIFEST)
+    names = [f"real-project/directory/program_{n:05d}.cu" for n in range(10_000)]
+    manifest["slices"]["ours"]["units"] = [{"path": name} for name in names]
+    rows = [cell(name, "metal", "unvalidated") for name in names]
+    first = issued(findings(rows[:5000], manifest))
+    (issue,) = first
+    assert "### Reproduce" in issue.body
+    assert items_of(issue.body) == {"check/" + r["cell"] for r in rows[:5000]}
+    pending, _ = engine.plan(findings(rows[5000:], manifest), first)
+    (update,) = pending
+    assert (update.kind, update.number) == ("edit", issue.number)
+    assert len(update.body) <= text.BODY_LIMIT
+    assert "### Reproduce" in update.body
+    assert items_of(update.body) == {"check/" + r["cell"] for r in rows}
+    updated = engine.applied(first, [(update, issue.number, issue.id)])
+    measured = [dict(row, outcome="usable") for row in rows]
+    assert not changes(findings(measured[1:], manifest), updated, "close")
+    assert changes(findings(measured, manifest), updated, "close") == {issue.key}
+
+
+@pytest.mark.parametrize("seconds", [None, True, "1", -1, float("nan"), float("inf")])
+def test_a_legacy_latency_issue_needs_a_measured_time(seconds):
+    from dataclasses import replace
+
+    from tools.tracker.model import items_marker
+
+    row = cell("a.cu", "hlsl", "usable", seconds=12)
+    (issue,) = issued(findings([row]))
+    old = replace(issue, body=items_marker([row["cell"]]))
+    assert not changes(findings([dict(row, seconds=seconds)]), [old], "close")
+    assert changes(findings([dict(row, seconds=1)]), [old], "close") == {issue.key}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["truncated", "empty", "duplicate", "errors", "unit", "message", "diagnosticCode"],
+)
+def test_ci_keeps_complete_corpus_profiles_when_another_profile_is_damaged(
+    tmp_path, capsys, bad
+):
+    linux = tmp_path / "corpus-ci-linux-x86_64/corpus/results.jsonl"
+    mac = tmp_path / "corpus-ci-darwin-arm64/corpus/results.jsonl"
+    linux.parent.mkdir(parents=True)
+    mac.parent.mkdir(parents=True)
+    good = cell("a.cu", "hlsl", "invalid", "bad type")
+    linux.write_text(json.dumps(good))
+    old = issued(findings([cell("a.cu", "metal", "invalid", "broken declaration")]))
+    prefix = json.dumps(cell("a.cu", "metal", "usable")) + "\n"
+    if bad == "empty":
+        mac.write_text("")
+    elif bad == "duplicate":
+        mac.write_text(prefix + prefix)
+    elif bad == "truncated":
+        mac.write_text(prefix + "{")
+    else:
+        broken = cell("b.cu", "metal", "invalid", "bad compiler input")
+        broken[bad] = {"invalid": True}
+        mac.write_text(prefix + json.dumps(broken))
+    if bad != "empty":
+        with pytest.raises(ValueError):
+            cli._corpus_records([linux, mac], False)
+    records = cli._corpus_records([linux, mac], True)
+    assert records == [good]
+    assert (
+        "::warning::Skipped corpus profile corpus-ci-darwin-arm64"
+        in capsys.readouterr().out
+    )
+    assert not changes(findings(records), old, "close")
+    assert any("bad type" in issue.title for issue in findings(records)[0].findings)
+    assert (
+        cli.main(
+            [
+                "file",
+                "--corpus",
+                str(mac),
+                str(linux),
+                "--allow-partial",
+                "--show",
+                "corpus/",
+            ]
+        )
+        == 0
+    )
+    assert "bad type" in capsys.readouterr().out
+
+
+def test_an_ambiguous_corpus_result_neither_closes_nor_opens_an_issue(tmp_path, capsys):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    passed = cell("a.cu", "hlsl", "usable")
+    failed = cell("a.cu", "hlsl", "invalid", "bad type")
+    other = cell("b.cu", "metal", "usable")
+    first.write_text(json.dumps(passed))
+    second.write_text(json.dumps(failed) + "\n" + json.dumps(other))
+    original = issued(findings([failed]))
+    for paths in ([first, second], [second, first]):
+        records = cli._corpus_records(paths, True)
+        assert records == [other]
+        assert "conflicting corpus measurements" in capsys.readouterr().out
+        assert engine.plan(findings(records), original) == ([], 0)

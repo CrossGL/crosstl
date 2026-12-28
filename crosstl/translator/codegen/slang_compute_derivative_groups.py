@@ -57,6 +57,8 @@ SLANG_DERIVATIVE_BUILTINS = frozenset(
         "ddx_fine",
         "ddy_coarse",
         "ddy_fine",
+        "fwidth_coarse",
+        "fwidth_fine",
     }
 )
 

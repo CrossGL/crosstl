@@ -45,7 +45,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # Keep merge bases available for the three-dot diff. The selector
+          # reads the corpus manifest to select the Linux slices for a pull request.
           fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tests/__init__.py
+            /tests/conformance/__init__.py
+            /tests/conformance/ci_plan.py
+            /tests/conformance/corpus/manifest.json
           persist-credentials: false
       - name: Select legs
         id: select
@@ -132,7 +140,16 @@ jobs:
         run: >-
           python -m tests.conformance.corpus.run --output "$CORPUS_OUT" --targets "$TARGETS"
           ${SLICES:+--slices "$SLICES"} --workers "$(python -c 'import os; print(os.cpu_count() or 2)')"
+          --entry-workers "$(python -c 'import os; print(min(4, os.cpu_count() or 1))')"
           --scoreboard "$CORPUS_SCOREBOARD"
+
+      - name: Require complete scheduled measurements
+        if: ${{ success() && github.event_name == 'schedule' }}
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: >-
+          python -m tools.tracker.check_reports corpus "$CORPUS_OUT"
+          --targets "$TARGETS" --scoreboard "$CORPUS_SCOREBOARD"
 
       - name: Upload results
         if: ${{ !cancelled() }}

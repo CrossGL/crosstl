@@ -81,11 +81,12 @@ from .wave_lane_inputs import name_wave_lane_inputs
 
 __all__ = ["pass_builtin_inputs", "stage_entries"]
 
+_SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 # Targets whose fragment generators bind only gl_FragCoord (HLSL, Metal) or no built-in read by name (the rust-gpu
 # output), so every other fragment input is passed here.
 _FRAGMENT_BINDING_TARGETS = _HLSL_TARGETS | {"metal", "rust"}
-TARGETS = _FRAGMENT_BINDING_TARGETS | {"slang", "wgsl"}
+TARGETS = _FRAGMENT_BINDING_TARGETS | {"slang", "wgsl"} | _SPIRV_TARGETS
 _FRAGMENT_INPUTS = {
     "gl_FragCoord": "vec4",
     "gl_FrontFacing": "bool",
@@ -178,6 +179,8 @@ _WGSL_FRAGMENT_INPUTS = {
 
 def _stage_inputs(target, kind):
     if kind == "compute":
+        if target in _SPIRV_TARGETS:
+            return {_WORKGROUP_SIZE: "uvec3"}
         if target == "metal":
             return {**_COMPUTE_INPUTS, **_METAL_COMPUTE_INPUTS}
         if target == "wgsl":
@@ -570,15 +573,19 @@ def _declares_lane_input(entry):
     )
 
 
-def pass_builtin_inputs(program, target, entry_point=None) -> int:
+def pass_builtin_inputs(
+    program, target, entry_point=None, *, may_use_warps=True
+) -> int:
     """Pass the stage built-in inputs ``program`` reads by name as parameters; returns the stages changed.
 
     The device functions that use CUDA warp intrinsics are expanded into the compute entries that call them first,
-    so their built-in reads become the entry's own; ``entry_point`` names the entry a translation selects.
+    so their built-in reads become the entry's own. ``entry_point`` names the entry a translation selects.
+    Only a program whose words exclude every warp intrinsic can skip the helper scan.
     """
     target = str(target or "").lower()
     lower_metal_builtin_reads(program, target)
-    inline_cuda_warp_helpers(program, target, entry_point)
+    if may_use_warps:
+        inline_cuda_warp_helpers(program, target, entry_point)
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return 0
     program_names = _program_names(program)
@@ -587,7 +594,22 @@ def pass_builtin_inputs(program, target, entry_point=None) -> int:
     # by every stage, so a later stage that reads the same built-in passes it to the parameter already there.
     threaded = {}
     changed = 0
-    for kind, entry, helpers, stage in stage_entries(program):
+    entries = stage_entries(program)
+    if target in _SPIRV_TARGETS:
+        # One BuiltIn WorkgroupSize would override all of the module's LocalSize modes.
+        # An entry of a mixed-size module can instead pass its own size to shared code.
+        if len(entries) < 2 or _WORKGROUP_SIZE in program_names:
+            return 0
+        configs = []
+        for kind, entry, _, stage in entries:
+            if kind != "compute" or entry is None:
+                return 0
+            configs.append(getattr(stage or entry, "execution_config", None) or {})
+        if all(config == configs[0] for config in configs[1:]):
+            return 0
+        if any(_WORKGROUP_SIZE in index.declared(entry) for _, entry, _, _ in entries):
+            return 0
+    for kind, entry, helpers, stage in entries:
         inputs = _stage_inputs(target, kind)
         if inputs is None or not isinstance(getattr(entry, "body", None), A.BlockNode):
             continue
@@ -600,7 +622,11 @@ def pass_builtin_inputs(program, target, entry_point=None) -> int:
         if "gl_SampleMaskIn" in candidates:
             _read_sample_mask_word([entry, *helpers], index, target, program_names)
         # gather_stage_interface_variables turns a vertex or fragment stage's declared inputs into parameters.
-        declared_inputs = _declared_inputs(stage, inputs) if kind == "compute" else {}
+        declared_inputs = (
+            _declared_inputs(stage, inputs)
+            if kind == "compute" and target not in _SPIRV_TARGETS
+            else {}
+        )
         if target in {"wgsl", "rust"}:
             declared_inputs.update(
                 _entry_structures(program, entry, program_names, target)
@@ -663,6 +689,10 @@ def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
     earlier = set(threaded)
     sources, conversions = {}, []
     for builtin in builtins:
+        if target in _SPIRV_TARGETS:
+            # The generator already resolves a direct size read in this entry's scope.
+            sources[builtin] = A.IdentifierNode(builtin)
+            continue
         # An explicit workgroup-size parameter may hold only the x component.
         existing = (
             None

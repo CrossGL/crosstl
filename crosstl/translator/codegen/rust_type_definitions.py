@@ -492,6 +492,11 @@ class RustTypeDefinitionMixin:
     def generic_constraint_name(self, constraint):
         if hasattr(constraint, "name") or hasattr(constraint, "element_type"):
             constraint = self.convert_type_node_to_string(constraint)
+        # Slang's built-in IArithmetic describes numeric values. Rust needs Copy
+        # and the specific operator bounds inferred from the function body.
+        # A trait declared by the program keeps its own name and methods.
+        if constraint == "IArithmetic" and constraint not in self.trait_methods:
+            return "Copy"
         return self.map_type(str(constraint))
 
     def convert_type_node_to_string(self, type_node) -> str:

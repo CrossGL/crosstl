@@ -8915,12 +8915,25 @@ def test_translate_project_reports_excess_opengl_aggregate_elements(tmp_path):
     )
 
 
-def test_translate_project_reports_unsupported_opengl_scalar_conversion(tmp_path):
+@pytest.mark.parametrize(
+    "pragma,code,capability",
+    [
+        ("", "crossgl-invalid-conversion", "batch.translation"),
+        (
+            "#pragma cgl_rules(wrap)\n",
+            "opengl-scalar-conversion-unsupported",
+            "opengl.scalar-conversion-lowering",
+        ),
+    ],
+)
+def test_translate_project_reports_invalid_crossgl_conversion(
+    tmp_path, pragma, code, capability
+):
     repo = tmp_path / "repo"
     shader_dir = repo / "shaders"
     shader_dir.mkdir(parents=True)
     (shader_dir / "conversion.cgl").write_text(
-        textwrap.dedent("""
+        pragma + textwrap.dedent("""
             shader InvalidScalarConversion {
                 float invalid(vec2 value) {
                     return value;
@@ -8944,13 +8957,11 @@ def test_translate_project_reports_unsupported_opengl_scalar_conversion(tmp_path
 
     assert payload["summary"]["translatedCount"] == 0
     assert payload["summary"]["failedCount"] == 1
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.opengl-scalar-conversion-unsupported": 1
-    }
+    assert payload["summary"]["diagnosticsByCode"] == {f"project.translate.{code}": 1}
     diagnostic = payload["diagnostics"][0]
     assert diagnostic["target"] == "opengl"
     assert diagnostic["location"]["file"] == "shaders/conversion.cgl"
-    assert diagnostic["missingCapabilities"] == ["opengl.scalar-conversion-lowering"]
+    assert diagnostic["missingCapabilities"] == [capability]
     assert diagnostic["details"] == {
         "scalarConversion": {
             "reason": "vector-to-scalar",
@@ -22655,6 +22666,7 @@ def test_translate_project_emits_closed_portability_report_schema(tmp_path):
     assert set(artifact["provenance"]) == (
         project_pipeline.REPORT_ARTIFACT_PROVENANCE_FIELDS
         - {
+            "targetProfile",
             "dispatchRegion",
             "dispatchRegionProgram",
             "softwareSubgroupPolicy",
@@ -41476,27 +41488,33 @@ def test_metal_entry_scope_omits_unreachable_required_function_constant(
     assert runtime_artifact["hostInterface"]["specializationConstants"] == []
 
 
-def test_metal_directx_entry_scope_requires_reachable_function_constant(tmp_path):
-    _repo, missing_payload = _translate_entry_scoped_metal_specialization(
+def test_metal_directx_entry_scope_reads_reachable_function_constant(tmp_path):
+    repo, missing_payload = _translate_entry_scoped_metal_specialization(
         tmp_path,
         target="directx",
         entry_point="biased_float",
     )
 
-    assert missing_payload["summary"]["translatedCount"] == 0
-    assert missing_payload["summary"]["failedCount"] == 1
+    assert missing_payload["summary"]["translatedCount"] == 1
+    assert missing_payload["summary"]["failedCount"] == 0
     missing_artifact = missing_payload["artifacts"][0]
-    assert missing_artifact["status"] == "failed"
-    diagnostic = next(
-        diagnostic
-        for diagnostic in missing_payload["diagnostics"]
-        if diagnostic["code"] == "project.translate.specialization-value-required"
-    )
-    assert diagnostic["details"] == {
-        "name": "use_bias",
-        "id": 20,
-        "sourceType": "bool",
+    assert missing_artifact["specializationMaterialization"] == {
+        "status": "deferred",
+        "mode": "deferred",
+        "targetSupportsDeferredSpecialization": True,
+        "constantCount": 1,
+        "requiredCount": 1,
+        "overriddenCount": 0,
+        "concreteCount": 0,
+        "source": "shared-crossgl-specialization",
     }
+    constant = missing_artifact["specializationConstants"][0]
+    assert (constant["name"], constant["id"]) == ("use_bias", 20)
+    assert constant["status"] == "required"
+    generated = (repo / missing_artifact["path"]).read_text(encoding="utf-8")
+    assert "static const bool use_bias = (bool)(CROSSGL_SPECIALIZE_use_bias);" in (
+        generated
+    )
 
     repo, configured_payload = _translate_entry_scoped_metal_specialization(
         tmp_path,
@@ -42237,16 +42255,6 @@ def test_project_function_constant_deferred_metadata_distinguishes_required(
             {"mode": "not-an-int"},
             "directx",
             "project.translate.specialization-value-type-incompatible",
-            2,
-        ),
-        (
-            """shader MissingRequired {
-                bool enabled @function_constant(20);
-                fragment { vec4 main() @ gl_FragColor { return vec4(1.0); } }
-            }""",
-            {},
-            "directx",
-            "project.translate.specialization-value-required",
             2,
         ),
     ],
@@ -49093,8 +49101,8 @@ def test_translate_project_metal_matmul_buffers_lower_to_directx_resources(
     assert "RWStructuredBuffer<float> X : register(u3);" in output
     assert "void CSMain(uint3 id_dispatchThreadID : SV_DispatchThreadID)" in output
     assert "uint2 id = id_dispatchThreadID.xy;" in output
-    assert "A.Load(index_A)" in output
-    assert "B.Load(index_B)" in output
+    assert "A[index_A]" in output
+    assert "B[index_B]" in output
     assert "X[index] = sum;" in output
     assert "X.Store(" not in output
     assert "float* A" not in output
@@ -49158,11 +49166,11 @@ def test_translate_project_metal_matmul_device_buffers_do_not_emit_directx_param
     assert "uint2 id = id_dispatchThreadID.xy;" in output
     assert (
         "X[((row * col_dim_x) + col)] = "
-        "(A.Load(((row * inner_dim) + col)) + B.Load(col));" in output
+        "(A[((row * inner_dim) + col)] + B[col]);" in output
     )
     assert "X.Store(" not in output
-    assert "A.Load(((row * inner_dim) + col))" in output
-    assert "B.Load(col)" in output
+    assert "A[((row * inner_dim) + col)]" in output
+    assert "B[col]" in output
     assert "float* A" not in output
     assert "float* B" not in output
     assert "float* X" not in output
@@ -49240,8 +49248,8 @@ def test_translate_project_metal_matmul_unbound_device_buffers_lower_to_directx_
     assert "ConstantBuffer<MatMulParams> params : register(b3);" in output
     assert "void CSMain(uint3 id_dispatchThreadID : SV_DispatchThreadID)" in output
     assert "uint2 id = id_dispatchThreadID.xy;" in output
-    assert "A.Load(index_A)" in output
-    assert "B.Load(index_B)" in output
+    assert "A[index_A]" in output
+    assert "B[index_B]" in output
     assert "X[index] = sum;" in output
     assert "X.Store(" not in output
     assert "float* A" not in output

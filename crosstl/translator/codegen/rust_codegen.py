@@ -56,6 +56,7 @@ from .rust_gpu_mesh import (
     lower_rust_mesh_stages,
     rust_mesh_stage_attribute,
 )
+from .rust_gpu_optix import lower_rust_optix_reports
 from .rust_gpu_per_vertex import lower_per_vertex_builtins
 from .rust_gpu_ray_queries import (
     add_rust_gpu_ray_query_imports,
@@ -85,7 +86,7 @@ from .rust_gpu_tessellation import (
     refuse_rust_tessellation_entry,
     rust_tessellation_stage_attribute,
 )
-from .rust_gpu_workgroup_size import WORKGROUP_SIZE_KIND, RustWorkgroupSizeMixin
+from .rust_gpu_workgroup_size import RustWorkgroupSizeMixin
 from .rust_leading_type_arguments import split_rust_leading_type_arguments
 from .rust_literal_casts import type_negative_literal_casts
 from .rust_match_lowering import RustMatchMixin
@@ -367,6 +368,7 @@ class RustCodeGen(
         self.sync_map = dict(RUST_SYNC_MAP)
         self.variable_types = {}
         self.local_variable_names = set()
+        self.acceleration_locals = None
         self.lazy_static_names = set()
         self.glsl_buffer_block_accesses = {}
         self.glsl_buffer_block_layouts = {}
@@ -474,6 +476,7 @@ class RustCodeGen(
         ast = prepare_rust_gpu_images(self, ast)
         lower_rust_gpu_constant_blocks(self, ast)
         prepare_rust_gpu_ray_queries(self, ast)
+        lower_rust_optix_reports(self, ast)
         explicit_specialization_refusals(self, ast, "Rust")
         self.rust_referenced_names = referenced_identifier_names(ast)
         self.rust_free_names = free_identifier_names(ast)
@@ -487,6 +490,7 @@ class RustCodeGen(
         refuse_outside_rust_gpu_subset(self, ast)
         self.variable_types = {}
         self.local_variable_names = set()
+        self.acceleration_locals = None
         self.lazy_static_names = set()
         self.glsl_buffer_block_accesses = {}
         self.glsl_buffer_block_layouts = {}
@@ -802,9 +806,11 @@ class RustCodeGen(
         code += "  " * indent
         saved_variable_types = self.variable_types.copy()
         saved_local_variable_names = self.local_variable_names.copy()
+        saved_acceleration_locals = self.acceleration_locals
         saved_glsl_buffer_block_accesses = self.glsl_buffer_block_accesses.copy()
         saved_glsl_buffer_block_layouts = self.glsl_buffer_block_layouts.copy()
         self.local_variable_names = set()
+        self.acceleration_locals = None
         saved_return_type = self.current_return_type
         saved_shader_type = self.current_shader_type
         saved_generic_param_names = self.current_generic_param_names
@@ -956,15 +962,11 @@ class RustCodeGen(
                 f"{self.map_function_parameter_type_with_lifetime(param_type, reference_lifetime)}"
             )
             emitted_param_names.add(param_name)
-        for info in promoted_resource_params:
-            if info.get("kind") == WORKGROUP_SIZE_KIND:
-                local = self.rust_workgroup_size_local(
-                    info["node"].name, func, stage_node, shader_type
-                )
-            else:
-                local = self.add_rust_resource_parameter(params, info)
-            if local is not None:
-                local_alias_declarations.append(local)
+        local_alias_declarations.extend(
+            self.add_rust_entry_resources(
+                params, promoted_resource_params, func, stage_node, shader_type
+            )
+        )
 
         params_str = ", ".join(params) if params else ""
         self.retype_rust_workgroup_references()
@@ -1062,6 +1064,7 @@ class RustCodeGen(
         code += "  " * indent + "}\n\n"
         self.variable_types = saved_variable_types
         self.local_variable_names = saved_local_variable_names
+        self.acceleration_locals = saved_acceleration_locals
         self.glsl_buffer_block_accesses = saved_glsl_buffer_block_accesses
         self.glsl_buffer_block_layouts = saved_glsl_buffer_block_layouts
         self.current_return_type = saved_return_type

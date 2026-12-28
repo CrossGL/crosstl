@@ -15,6 +15,7 @@ from ..semantics.hub_types import type_from_name
 from ..semantics.rewrite import is_pure
 from ..semantics.sampler_states import is_sampler_constructor
 from .opencl_aggregates import RESULT
+from .opencl_barriers import join_image_barriers
 from .opencl_expressions import Symbol, call_name
 from .opencl_memory import ADDRESS_SPACES, WORKGROUP_QUALIFIERS
 from .opencl_names import cl_name
@@ -56,6 +57,8 @@ class OpenCLStatementMixin:
         if scoped:
             self.push_scope()
         lines = []
+        if self.read_write_images and statements:
+            statements = join_image_barriers(self, statements)
         for statement in statements or []:
             lines.extend(self.statement(statement, level))
         if scoped:
@@ -152,7 +155,7 @@ class OpenCLStatementMixin:
             refuse(
                 f"declaration: the local '{node.name}' is in another address space, which only a pointer may name"
             )
-        if t.kind == "void":
+        if t.kind in ("void", "pipe"):
             refuse(f"declaration: the local '{node.name}' has type {t.kind}")
         self.note_declared(t)
         name = cl_name(node.name)

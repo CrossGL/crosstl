@@ -38,13 +38,28 @@ runs:
         measured="$RUNNER_TEMP/measured"
         mode=()
         if [ "$APPLY" = true ]; then mode=(--apply); fi
-        sources=(--coverage "$measured/coverage/coverage.json" --conformance --runs)
-        mapfile -t corpus < <(find "$measured/corpus" -name results.jsonl 2> /dev/null | sort)
-        if [ "${#corpus[@]}" -gt 0 ]; then
-          sources+=(--corpus "${corpus[@]}" --corpus-commit "$(cat "$measured/corpus/commit.txt")")
+        sources=(--allow-partial --runs)
+        if [ -d "$measured/conformance" ]; then
+          sources+=(--conformance "$measured/conformance")
         fi
-        fuzz="$(find "$measured/fuzz" -name summary.json 2> /dev/null | head -n 1)"
-        if [ -n "$fuzz" ]; then sources+=(--fuzz "$(dirname "$fuzz")"); fi
+        if [ -d "$measured/demo" ]; then
+          sources+=(--demo "$measured/demo")
+        fi
+        if [ -f "$measured/coverage/coverage.json" ]; then
+          sources+=(--coverage "$measured/coverage/coverage.json")
+          if [ -f "$measured/matrix-replay.json" ]; then
+            sources+=(--matrix-replay "$measured/matrix-replay.json")
+          fi
+        fi
+        if [ -d "$measured/corpus" ]; then
+          mapfile -t corpus < <(find "$measured/corpus" -name results.jsonl | sort)
+          if [ "${#corpus[@]}" -gt 0 ]; then
+            sources+=(--corpus "${corpus[@]}" --corpus-commit "$(cat "$measured/corpus/commit.txt")")
+          fi
+        fi
+        if [ -d "$measured/fuzz" ]; then
+          sources+=(--fuzz "$measured/fuzz")
+        fi
         # The epics come first, because the issues are linked under them; the second pass places what was filed.
         {
           python -m tools.tracker --repository "$GITHUB_REPOSITORY" organise "${mode[@]}"

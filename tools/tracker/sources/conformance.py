@@ -1,13 +1,14 @@
-"""Conformance cases whose translation computes something else (``tests/conformance``).
+"""Conformance failures from the committed scoreboards and the latest measurements of main.
 
-The committed scoreboards record the best result each case has reached on each runtime, so a cell that is neither
-preserved nor refused there is a known wrong result that the conformance gate lets through. One finding per case.
-A typed refusal is a right answer here: some targets cannot express the case.
+The gate compares cells already in its scoreboard. New cases can fail on a successful run. Prefer actual translated
+results where available, including cells the gate has never seen. A reference result helps explain a failure but
+cannot open an issue. A typed refusal is allowed unless a working translation regressed to one.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path
@@ -24,13 +25,24 @@ _MEANING = {
     "driver-rejected": "passes the checker, but the driver rejects it",
     "interface-changed": "no longer binds the buffers or constants the source binds",
     "invalid": "is rejected by the target's checker",
-    "memory-corruption": "writes outside its output buffer",
+    "memory-corruption": "writes to an input buffer or outside its output buffer",
     "runtime-error": "fails when it runs",
     "timeout": "does not finish",
-    "translator-error": "is not produced: CrossTL fails without a typed diagnostic",
+    "translator-error": "CrossTL fails without a typed diagnostic",
+    "worker-error": "the worker exits without a result",
+    "regressed": "CrossTL now refuses a previously accepted program",
 }
-_SERIOUS = {"memory-corruption", "invalid", "translator-error"}
+_SERIOUS = {
+    "diverged",
+    "interface-changed",
+    "memory-corruption",
+    "invalid",
+    "translator-error",
+    "worker-error",
+    "regressed",
+}
 _LANGUAGES = {"cgl": "crossgl"}
+_GENERATED = re.compile(r"x_[a-z]+_[a-z]+_(\d+)")
 
 
 def read(paths: Iterable[Path]) -> dict[str, str]:
@@ -44,114 +56,325 @@ def read(paths: Iterable[Path]) -> dict[str, str]:
     return cells
 
 
-def scan(cells: dict[str, str], repository: str) -> list[Scan]:
-    found: dict[tuple[str, str], dict] = defaultdict(lambda: defaultdict(set))
-    for identity, outcome in cells.items():
-        case, language, target, config, route, _, runtime = identity.split("|")
-        # The reference route runs the source on its own compiler, which CrossTL has no part in.
-        if outcome not in _FINE and route == "translated":
-            found[(case, language)][(target, outcome)].add((runtime, config))
-    findings = []
-    for (case, language), results in sorted(found.items()):
-        language = _LANGUAGES.get(language, language)
-        targets = sorted({target for target, _ in results})
-        rows = [
-            "| Target | Result | Runtime | Compiler settings |",
-            "| --- | --- | --- | --- |",
-        ]
-        for (target, outcome), runs in sorted(results.items()):
-            runtimes = ", ".join(sorted({runtime for runtime, _ in runs}))
-            configs = ", ".join(sorted({config for _, config in runs}))
-            meaning = _MEANING.get(outcome, outcome)
-            rows.append(f"| {text.name(target)} | {meaning} | {runtimes} | {configs} |")
-        outcomes = {outcome for _, outcome in results}
-        key = make_key("conformance", case)
-        findings.append(
-            Finding(
-                key,
-                text.short(
-                    f"{text.name(language)} case `{case}` changes meaning in {text.names(text.name(t) for t in targets)}"
-                ),
-                text.body(
-                    [MARKER.format(key), items_marker([case])],
-                    [
-                        [
-                            f"The conformance case `{case}` translates from {text.name(language)}, but the result is"
-                            " not equivalent to the source:",
-                        ],
-                        rows,
-                        [
-                            "### Reproduce",
-                            "",
-                            "```bash",
-                            f"python -m tests.conformance.runner --cases {case} --targets {','.join(targets)}"
-                            " --configs strict,relaxed --output conformance-out",
-                            "```",
-                            "",
-                            f"The source is in `{CASES}/{case}/`. The run uses whichever of the runtimes above the"
-                            " machine has and leaves the translation in `conformance-out`.",
-                        ],
-                        [
-                            "### Where to look",
-                            "",
-                            *text.paths(
-                                importers=(
-                                    [language] if language in text.IMPORTERS else ()
-                                ),
-                                generators=targets,
-                            ),
-                            "- The source rule and expected values: `tests/conformance/cases.py`",
-                        ],
-                        [
-                            "### Done when",
-                            "",
-                            "Each result above is preserved, or refused with a typed diagnostic where the target cannot"
-                            " guarantee it, and the scoreboards in `tests/conformance/scoreboards` record it. Where the"
-                            " difference is a driver's own bug, say so here and a maintainer will add `limitation`.",
-                        ],
-                    ],
-                    repository,
-                    "the committed scoreboards record every result as preserved or refused",
-                ),
-                (
-                    LABEL,
-                    "bug",
-                    "conformance",
-                    *(text.backend_label(t) for t in targets),
-                    "area:codegen",
-                    f"priority:{'high' if outcomes & _SERIOUS else 'medium'}",
-                    "effort:medium",
-                    "help wanted",
-                ),
-                parent="conformance",
-                milestone=MILESTONE,
-                weight=len(results),
+def results(path: Path) -> dict[str, dict]:
+    """One raw results file. The candidate scoreboard also contains stale cells from previous runs."""
+    from tests.conformance import scoreboard
+
+    records = {}
+    for record in scoreboard.read_results(path):
+        if record["route"] != path.parent.name:
+            raise ValueError(f"Unexpected route in {path}")
+        if not all(
+            re.fullmatch(r"[\w.+-]+", record[name])
+            for name in scoreboard.KEYS
+            if name != "runtime"
+        ) or not re.fullmatch(r"[\w.@+-]+", record["runtime"]):
+            raise ValueError(f"Invalid conformance cell in {path}")
+        identity = scoreboard.key(record)
+        if identity in records:
+            raise ValueError(f"Repeated cell {identity}")
+        if record["target"] not in text.GENERATORS:
+            raise ValueError(f"Unknown target in {identity}")
+        if (
+            record["language"] not in text.IMPORTERS
+            and record["language"] not in _LANGUAGES
+        ):
+            raise ValueError(f"Unknown source language in {identity}")
+        if not isinstance(record["outcome"], str):
+            raise ValueError(f"Invalid outcome for {identity}")
+        records[identity] = record
+    return records
+
+
+def _detail(record: dict) -> str:
+    """A stable excerpt, without process arguments, timing or device descriptions."""
+    comparison = record.get("comparison") or {}
+    if (
+        record.get("outcome") == "diverged"
+        and {"first_index", "want", "got", "mismatches", "n"} <= comparison.keys()
+    ):
+        return (
+            f"First difference at {comparison['first_index']}. Expected {comparison['want']},"
+            f" got {comparison['got']} ({comparison['mismatches']} of {comparison['n']})."
+        )
+    for validation in record.get("validation", ()):
+        if validation.get("status") == "rejected":
+            log = validation.get("log") or ""
+            return next(
+                (line for line in log.splitlines() if "error" in line.lower()), log
             )
+    for part in (record, record.get("translation"), record.get("execution")):
+        if part and part.get("message"):
+            return part["message"]
+        if part and part.get("status") == "worker-error":
+            job = part.get("process") or {}
+            if job.get("returncode") is not None:
+                return f"Worker exit code {job['returncode']}."
+    return ""
+
+
+def _heldout(identities: Iterable[str]) -> int:
+    """The generator numbers each family's kernels from zero."""
+    indices = (
+        _GENERATED.fullmatch(identity.partition("|")[0]) for identity in identities
+    )
+    return max((int(match.group(1)) + 1 for match in indices if match), default=0)
+
+
+def _reproduce(
+    case: str, profiles: dict[tuple[str, str, str], set[str]], heldout: int
+) -> list[str]:
+    if _GENERATED.fullmatch(case):
+        # Generated cases are not in the runner's --cases lookup. The count affects the seeded program sequence.
+        selection = f"--heldout-per-family {heldout}"
+        source = f"The runner generates `{case}` under `heldout-sources/{case}/` in each output directory."
+    else:
+        selection = f"--cases {case}"
+        source = f"The source is in `{CASES}/{case}/`."
+    lines = [
+        "### Reproduce",
+        "",
+        f"{source} Choose the command for your platform. Check `{case}` in the output's `results.jsonl`."
+        " An `unavailable` or `compiled-only` result gives no evidence of device execution.",
+    ]
+    # The runner defaults to any available runtime and can silently compile a device test without running it.
+    # Commands for different devices may need different hosts. Each also needs a fresh output directory.
+    for (target, runtime, environment), configs in sorted(profiles.items()):
+        selected = "none" if runtime.startswith("compile-only@") else runtime
+        lines += [
+            "",
+            "```bash",
+            f"python -m tests.conformance.runner {selection} --targets {target} --runtimes {selected}"
+            f" --environment {environment} --configs {','.join(sorted(configs))}"
+            f" --output conformance-out/{target}-{runtime}-{environment}",
+            "```",
+        ]
+    return lines
+
+
+def _measured_failure(outcome: str, record: dict) -> bool:
+    """Require a live refusal of a working cell or a completed run with a failed comparison or guard."""
+    if outcome == "regressed":
+        return record.get("outcome") == "refused"
+    execution = record.get("execution")
+    if not (
+        isinstance(execution, dict)
+        and execution.get("status") == "executed"
+        and execution.get("runtime") == record.get("runtime")
+    ):
+        return False
+    if outcome == "memory-corruption":
+        return (
+            record.get("inputUnchanged") is False
+            or record.get("outputGuardIntact") is False
+        )
+    return outcome == "diverged" and record.get("numericalMatch") is False
+
+
+def _case(
+    case: str,
+    failures: dict[str, str],
+    items: set[str],
+    records: dict[str, dict],
+    heldout: int,
+    repository: str,
+) -> Finding:
+    groups = defaultdict(set)
+    profiles = defaultdict(set)
+    details = {}
+    same_failure = False
+    urgent = False
+    direct_evidence = False
+    for identity, outcome in sorted(failures.items()):
+        _, source, target, config, _, environment, runtime = identity.split("|")
+        profiles[target, runtime, environment].add(config)
+        record = records.get(identity, {})
+        native = records.get(identity.replace("|translated|", "|reference|"), {})
+        reference = None
+        if record and all(
+            record.get(k) == native.get(k)
+            for k in ("sourceSHA256", "inputSHA256", "constantsSHA256")
+        ):
+            reference = native.get("outcome")
+        groups[(target, outcome, runtime, reference or "—")].add(config)
+        same_failure |= reference == outcome
+        urgent |= outcome in _SERIOUS and reference != outcome
+        if not native or reference == "preserved":
+            direct_evidence |= _measured_failure(outcome, record)
+        detail = _detail(record)
+        if detail:
+            details.setdefault(
+                (target, outcome),
+                f"{text.name(target)} on {text.code(runtime)} ({config}) reported {text.code(text.short(detail, 350))}",
+            )
+    language = _LANGUAGES.get(source, source)
+    targets = sorted({target for target, *_ in groups})
+    rows = [
+        "| Target | Result | Runtime | Compiler settings | Source check |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for (target, outcome, runtime, reference), configs in sorted(groups.items()):
+        rows.append(
+            f"| {text.name(target)} | {_MEANING[outcome]} | {text.code(runtime)} | {', '.join(sorted(configs))} | {reference} |"
+        )
+    if same_failure:
+        rows += [
+            "",
+            "The source also failed on the same runtime. Check the source rule and driver before changing the translation.",
+        ]
+    if details:
+        rows += ["", *text.bullets(details.values())]
+    key = make_key("conformance", case)
+    verdict = (
+        "changes meaning"
+        if "diverged" in failures.values() and not same_failure
+        else "fails conformance"
+    )
+    return Finding(
+        key,
+        text.short(
+            f"{text.name(language)} case `{case}` {verdict} in {text.names(text.name(t) for t in targets)}"
+        ),
+        text.body(
+            [MARKER.format(key), items_marker(items)],
+            [
+                [
+                    f"The conformance checks for `{case}` from {text.name(language)} found the following failures."
+                    " The source column shows the result without translation when that check ran.",
+                ],
+                rows,
+                _reproduce(case, profiles, heldout),
+                [
+                    "### Where to look",
+                    "",
+                    *text.paths(
+                        importers=[language] if language in text.IMPORTERS else (),
+                        generators=targets,
+                    ),
+                    "- The CrossGL translator in `crosstl/translator`",
+                    "- The source rule and expected values in `tests/conformance/cases.py`",
+                    f"- [Conformance runs on main](https://github.com/{repository}/actions/workflows/conformance.yml?query=branch%3Amain)",
+                ],
+                [
+                    "### Done when",
+                    "",
+                    "Each check passes again. Preserve working translations and use a typed diagnostic when a target"
+                    " cannot express a new case. Record improvements in `tests/conformance/scoreboards`."
+                    " For a driver limitation, document the evidence here so a maintainer can add `limitation`.",
+                ],
+            ],
+            repository,
+            "the affected cells pass again",
+        ),
+        (
+            LABEL,
+            "bug",
+            "conformance",
+            *dict.fromkeys(text.backend_label(t) for t in [language, *targets]),
+            "area:codegen",
+            f"priority:{'high' if urgent else 'medium'}",
+            "effort:medium",
+            "help wanted",
+        ),
+        parent="conformance",
+        milestone=MILESTONE,
+        weight=len(failures),
+        direct_evidence=direct_evidence and not same_failure,
+    )
+
+
+def scan(
+    cells: dict[str, str],
+    repository: str,
+    *,
+    records: dict[str, dict] | None = None,
+    commit: str = "",
+) -> list[Scan]:
+    # A local scoreboard-only scan is explicit. In a live scan the board is an expectation, never evidence.
+    identities = cells.keys() if records is None else records.keys()
+    records = records or {}
+    found = defaultdict(dict)
+    items = defaultdict(set)
+    observed = set()
+    generated = _heldout(records)
+    baseline = _heldout(cells)
+    scope = defaultdict(set)
+    for identity in cells.keys() | records.keys():
+        case, _, _, _, route, _, _ = identity.split("|")
+        if route == "translated":
+            scope[case].add(identity)
+    for identity in sorted(identities):
+        case, _, _, _, route, _, runtime = identity.split("|")
+        if route != "translated":
+            continue
+        expected = cells.get(identity)
+        outcome = records[identity]["outcome"] if identity in records else expected
+        if outcome not in _FINE and outcome not in _MEANING:
+            continue  # An unavailable runtime or broken harness says nothing about the translation.
+        if outcome == "compiled-only" and not runtime.startswith("compile-only@"):
+            continue
+        if outcome == "worker-error":
+            # If a runtime container fails to start, its whole batch has no individual results.
+            process = records.get(identity, {}).get("execution", {}).get("process", {})
+            if "batch" in process and process.get("returncode") is None:
+                continue
+        # Earlier issues used just the case name. A failure found by running a new cell, including a regression
+        # of a cell whose scoreboard is green, needs a matching measurement before it can be cleared.
+        observed.add(identity)
+        live = (
+            f"run/{generated}/{identity}"
+            if _GENERATED.fullmatch(case)
+            else f"run/{identity}"
+        )
+        if identity in records:
+            observed.add(live)
+        if outcome == "refused" and expected in {
+            "preserved",
+            "compiled-only",
+            "observed",
+        }:
+            outcome = "regressed"
+        if outcome in _FINE:
+            continue
+        found[case][identity] = outcome
+        items[case].add(live if identity in records else identity)
+
+    # A legacy case marker does not name the failing profile. Every expected cell must be accounted for.
+    observed.update(case for case, keys in scope.items() if keys <= observed)
+    findings = []
+    for case, failures in sorted(found.items()):
+        heldout = generated if failures.keys() & records.keys() else baseline
+        findings.append(
+            _case(case, failures, items[case], records, heldout, repository)
         )
     if findings:
-        findings.append(_tracking(len(findings), repository))
+        findings.append(
+            _tracking(len(findings), repository, set().union(*items.values()))
+        )
     return [
         Scan(
             "conformance",
             findings,
-            ("conformance", "conformance/") if cells else (),
-            "The committed scoreboards record every result of this case as preserved or refused, so the issue is"
-            " closed.",
+            ("conformance", "conformance/") if observed else (),
+            "The conformance checks no longer report these failures, so the issue is closed.",
+            commit=commit,
+            observed=frozenset(observed),
         )
     ]
 
 
-def _tracking(cases: int, repository: str) -> Finding:
+def _tracking(cases: int, repository: str, items: set[str]) -> Finding:
     return Finding(
         "conformance",
         "Every conformance case keeps its meaning in every target",
         text.body(
-            [MARKER.format("conformance")],
+            [MARKER.format("conformance"), items_marker(items)],
             [
                 [
                     "The conformance suite runs small programs with known results before and after translation, on"
-                    " software and hardware runtimes. The scoreboards in `tests/conformance/scoreboards` record where"
-                    " a translation runs but computes something else. Each such case is a sub-issue.",
+                    " software and hardware runtimes. The tracker checks the committed scoreboards and the translated"
+                    " results from the latest run on `main`, including cases outside the scoreboards."
+                    " Each failing case is a sub-issue.",
                 ],
                 [
                     "```bash",

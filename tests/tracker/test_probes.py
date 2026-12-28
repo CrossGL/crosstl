@@ -1,0 +1,1045 @@
+"""A missing verdict can be investigated independently of translation defects."""
+
+from collections import Counter
+
+import pytest
+
+from tests.coverage.issue_cases import backend_row, coverage_report, feature_entry
+from tools.coverage import report
+from tools.tracker import engine, text
+from tools.tracker.model import Issue, items_of
+from tools.tracker.sources import probes
+
+REJECTED = "the probe itself is rejected: unsupported intrinsic"
+INVALID = "on vulkan-lavapipe, its native probe did not run (invalid)\ninvalid layout"
+MISSING = "slangc or spirv-dis is not installed"
+
+
+def _row(*features, language="rust", direction="output"):
+    row = backend_row(language, direction, list(features))
+    runtimes = Counter(
+        name.strip()
+        for feature in features
+        for name in feature.get("runtime", "").split(",")
+        if name.strip()
+    )
+    linked = [f["linked"] for f in features if f.get("linked")]
+    return {
+        **row,
+        "executes": True,
+        "executions": dict(runtimes),
+        "executed": sum(bool(f.get("runtime")) for f in features),
+        "linker": ", ".join(sorted(set(linked))),
+        "linked": len(linked),
+    }
+
+
+def _untested(name, reason=REJECTED):
+    return feature_entry(name, "untested", detail=reason)
+
+
+def _supported(name, **fields):
+    return {**feature_entry(name, "supported"), **fields}
+
+
+def _rows(*rows):
+    return probes.rows(coverage_report(*rows), "o/r")
+
+
+def _issue(finding):
+    return Issue(1, finding.key, "open", finding.title, finding.body, finding.labels)
+
+
+def _plan(scan, issue):
+    actions, waiting = engine.plan([scan], [issue])
+    assert not waiting
+    return actions
+
+
+def test_unscored_rows_and_unmeasured_ir_share_one_validator_issue():
+    output = _row(_untested("sqrt"))
+    source = _row(_untested("sqrt"), direction="input")
+    ir = _row(
+        {**_untested("root"), "members": ["rust/sqrt"]},
+        language="crossgl",
+        direction="ir",
+    )
+    assert output["score"] is None
+    scan = _rows(output, ir, source)
+    (finding,) = scan.findings
+    assert finding.key == "probe/rust/validator"
+    assert finding.weight == 2
+    assert "backend:crossgl" in finding.labels
+    assert "backend:rust" in finding.labels
+    assert items_of(finding.body) == {
+        "rust/input/function/sqrt",
+        "rust/output/function/sqrt",
+    }
+    assert "--backend rust --direction input --feature sqrt" in finding.body
+    assert scan.findings == _rows(source, ir, output).findings
+    assert _plan(scan, _issue(finding)) == []
+    assert _plan(_rows(_row(_supported("sqrt"))), _issue(finding)) == []
+    (close,) = _plan(
+        _rows(_row(_supported("sqrt")), _row(_supported("sqrt"), direction="input")),
+        _issue(finding),
+    )
+    assert close.kind == "close"
+
+
+def test_known_exclusions_and_translation_failures_do_not_create_probe_issues():
+    row = _row(
+        _untested(
+            "reserved",
+            "reserved by the GLSL.std.450 specification, not a valid instruction",
+        ),
+        _untested("modf", "alternative encoding of Modf, chosen by the compiler"),
+        _supported(
+            "clock",
+            unrun=[
+                "on vulkan-lavapipe, it reads a clock or a ray query, which no second run repeats"
+            ],
+        ),
+        _supported("mesh", unrun=["llvmpipe's OpenGL has no mesh stage"]),
+        _supported(
+            "half", unrun=["on vulkan-lavapipe, its SPIR-V declares a 16-bit float"]
+        ),
+        feature_entry("bad", "wrong", detail=REJECTED),
+        feature_entry("refused", "refused", detail=REJECTED),
+    )
+    assert _rows(row).findings == []
+
+
+def test_unbuilt_parameter_probes_group_with_validation_and_their_ir_members():
+    from tools.coverage.dialect import Dialect, ProbeError
+    from tools.coverage.model import Type
+
+    def missing(name, parameter):
+        with pytest.raises(ProbeError) as error:
+            Dialect().type(Type("uint", opaque=parameter))
+        return _untested(name, str(error.value))
+
+    output = _row(
+        missing("async_work_group_copy", "event_t"),
+        missing("reserve_write_pipe", "write_only pipe int"),
+        missing("to_global", "__global int *"),
+        missing("get_kernel_work_group_size", "void (^block)(void)"),
+        language="opencl",
+    )
+    ir = _row(
+        {**_untested("operation"), "members": ["opencl/async_work_group_copy"]},
+        language="crossgl",
+        direction="ir",
+    )
+    scan = _rows(output, ir)
+    (finding,) = scan.findings
+    assert finding.key == "probe/opencl/validator" and finding.weight == 4
+    assert "backend:crossgl" in finding.labels
+    assert "backend:opencl" in finding.labels
+    assert (
+        "--backend opencl --direction output --feature async_work_group_copy"
+        in finding.body
+    )
+    assert "tools/coverage/dialect.py" in finding.body
+    issue = _issue(finding)
+    assert _plan(scan, issue) == []
+    names = [f["name"] for f in output["features"]]
+    checked = [_supported(name) for name in names]
+    assert (
+        _plan(_rows(_row(*checked, language="opencl", direction="input")), issue) == []
+    )
+    assert _plan(_rows(_row(*checked[:-1], language="opencl")), issue) == []
+    mixed = _row(*checked[:-1], _untested(names[-1]), language="opencl")
+    (edit,) = _plan(_rows(mixed), issue)
+    assert edit.kind == "edit" and edit.key == issue.key
+    assert items_of(edit.body) == {f"opencl/output/function/{names[-1]}"}
+    (close,) = _plan(_rows(_row(*checked, language="opencl")), issue)
+    assert close.kind == "close"
+
+
+def test_construction_reports_require_an_explicit_untested_parameter_type():
+    message = "no probe for parameters of type atomic_int"
+    row = _row(
+        _untested("missing-type", "no probe for parameters of type "),
+        _untested("truncated", message + "\ncompiler output"),
+        _untested("quoted", "unsupported device: " + message),
+        _untested("not-applicable", "no probe for this stage"),
+        feature_entry("declined", "refused", detail=message),
+        feature_entry("broken", "wrong", detail=message),
+    )
+    assert _rows(row).findings == []
+    resource = _row(_untested("image_load", message), _untested("compiler"))
+    (finding,) = _rows(resource).findings
+    assert finding.key == "probe/rust/validator" and finding.weight == 2
+    assert "backend:crossgl" not in finding.labels
+
+
+def test_native_execution_requires_the_same_probe_and_device_even_after_compilation():
+    first = _supported("abs", runtime="d3d12-warp", unrun=[INVALID, INVALID])
+    second = _supported("cos", unrun=[INVALID])
+    scan = _rows(_row(first, second, language="hlsl"))
+    (finding,) = scan.findings
+    assert finding.key == "probe/hlsl/runtime/vulkan-lavapipe"
+    assert (
+        finding.weight == 2 and "--execute --runtimes vulkan-lavapipe" in finding.body
+    )
+    issue = _issue(finding)
+    for partial in (
+        _rows(),
+        _rows(_row(_supported("abs"), language="hlsl")),
+        _rows(_row(_supported("abs", runtime="d3d12-warp"), language="hlsl")),
+    ):
+        assert _plan(partial, issue) == []
+    (update,) = _plan(_rows(_row(first, language="hlsl")), issue)
+    assert update.kind == "edit"
+    assert items_of(update.body) == items_of(issue.body)
+    fixed = _row(
+        _supported("abs", runtime="d3d12-warp, vulkan-lavapipe"),
+        _supported("cos", runtime="vulkan-lavapipe"),
+        language="hlsl",
+    )
+    (close,) = _plan(_rows(fixed), issue)
+    assert close.kind == "close"
+
+
+def test_linking_and_execution_on_one_device_give_distinct_verdicts():
+    device = "opengl-llvmpipe"
+    failure = f"on {device}, its native probe is rejected by the OpenGL driver"
+    (finding,) = _rows(_row(_supported("x", unrun=[failure]), language="glsl")).findings
+    issue = _issue(finding)
+    assert "/linked/" in issue.key
+    run = _row(_supported("x", runtime=device), language="glsl")
+    assert _plan(_rows(run), issue) == []
+    linked = _row(_supported("x", linked=device), language="glsl")
+    assert _plan(_rows(linked), issue)[0].kind == "close"
+
+
+def test_setup_and_driver_failures_retain_reproduction_and_first_diagnostic():
+    row = _row(
+        _untested(
+            "x", "needs the OptiX SDK headers, which the CUDA toolkit does not include"
+        ),
+        _supported("y", unrun=["on vulkan-lavapipe, slangc writes no SPIR-V for it"]),
+        _supported(
+            "z",
+            unrun=["on vulkan-lavapipe, the translation did not run (harness-error)"],
+        ),
+        language="slang",
+    )
+    runtime, validator = _rows(row).findings
+    assert runtime.weight == 2 and "priority:medium" in runtime.labels
+    assert "no SPIR-V" in runtime.body
+    assert "OptiX" in validator.body
+    assert _rows(_row(_untested("x", "dxc is not installed"))).findings
+
+
+@pytest.mark.parametrize(
+    "language,device,name,reason",
+    [
+        (
+            "wgsl",
+            "webgpu-vulkan",
+            "shared-memory",
+            "invalid native readback at lane 63",
+        ),
+        ("wgsl", "webgpu-vulkan", "subgroupElect", "invalid native readback"),
+        (
+            "gles",
+            "opengles-llvmpipe",
+            "addition",
+            "its native probe leaves output lanes unwritten",
+        ),
+        (
+            "gles",
+            "opengles-llvmpipe",
+            "addition",
+            "its native probe did not produce a valid readback",
+        ),
+        ("gles", "opengles-llvmpipe", "addition", "the harness recorded no readback"),
+        (
+            "opencl",
+            "opencl-pocl",
+            "addition",
+            "native probe did not produce a complete bounded output",
+        ),
+        (
+            "opencl",
+            "opencl-pocl",
+            "addition",
+            "native probe changed an input or a guard",
+        ),
+        ("opencl", "opencl-pocl", "addition", "native probe interrupted"),
+        (
+            "opencl",
+            "opencl-pocl",
+            "short-circuit-logic",
+            "native conditional writes differ from the expected pattern",
+        ),
+        (
+            "gles",
+            "opengles-llvmpipe",
+            "short-circuit-logic",
+            "native conditional writes differ from the expected pattern",
+        ),
+    ],
+)
+def test_direct_readbacks_need_the_original_device_and_directions(
+    language, device, name, reason
+):
+    link = {"linked": device} if language == "gles" else {}
+    failed = _supported(name, unrun=[f"on {device}, {reason}"], **link)
+
+    def rows(feature):
+        return [
+            _row(feature, language=language, direction=d) for d in ("input", "output")
+        ]
+
+    scan = _rows(*rows(failed))
+    (finding,) = scan.findings
+    assert finding.key == f"probe/{language}/runtime/{device}"
+    assert finding.weight == 2
+    assert reason in finding.body and f"--execute --runtimes {device}" in finding.body
+    for damaged in ({"executes": False}, {"executed": -1}, {"executed": True}):
+        assert not _rows(rows(failed)[0] | damaged).findings
+    if link:
+        assert not _rows(rows(failed)[0] | {"linked": 0}).findings
+    issue = _issue(finding)
+    assert _plan(scan, issue) == []
+    assert _plan(_rows(*rows(_supported(name, **link))), issue) == []
+    assert _plan(_rows(*rows(_supported(name, runtime="another", **link))), issue) == []
+    restored = rows(_supported(name, runtime=device, **link))
+    assert _plan(_rows(restored[0]), issue) == []
+    assert _plan(_rows(*restored), issue)[0].kind == "close"
+
+
+@pytest.mark.parametrize(
+    "language,device,message",
+    [
+        ("opencl", "opencl-pocl", "no PoCL CPU device with a compiler"),
+        ("opencl", "opencl-pocl", "no result from the OpenCL worker"),
+        ("opencl", "opencl-pocl", "native probe failed: unsupported extension"),
+        ("wgsl", "webgpu-vulkan", "Dawn is unavailable"),
+        ("wgsl", "webgpu-vulkan", "invalid native readback at lane unknown"),
+        (
+            "gles",
+            "opengles-llvmpipe",
+            "the translation needs a different dispatch or resources",
+        ),
+        ("gles", "opengles-llvmpipe", "its native probe leaves output lanes unwritten"),
+        (
+            "opencl",
+            "opencl-pocl",
+            "native probe did not produce a complete bounded output",
+        ),
+        ("opencl", "other", "native probe changed an input or a guard"),
+        ("wgsl", "opencl-pocl", "native probe interrupted"),
+    ],
+)
+def test_missing_hosts_and_legacy_conditional_skips_leave_no_readback_issue(
+    language, device, message
+):
+    feature = _supported(
+        "short-circuit-logic",
+        linked=device if language == "gles" else "",
+        unrun=[f"on {device}, {message}"],
+    )
+    assert not _rows(_row(feature, language=language)).findings
+
+
+def _matrix(*cells):
+    return probes.matrix(
+        coverage_report() | {"matrix": {"commit": "m"}, "pairs": cells}, "o/r"
+    )
+
+
+def _cell(target, *features):
+    return {"target": target, "source": "spirv", "features": features}
+
+
+def _runtime_cell(target, *features, source="spirv"):
+    row = _row(*features)
+    return {
+        **_cell(target, *features),
+        "source": source,
+        "executes": True,
+        "executed": row["executed"],
+        "executions": row["executions"],
+    }
+
+
+TRANSLATED = INVALID.replace("its native probe", "the translation")
+
+
+def test_invalid_reference_spirv_follows_the_source_checker_across_targets():
+    reason = INVALID.replace(
+        "invalid layout", "error: line 33: Invalid explicit layout decorations"
+    )
+    missing = _supported("shared-memory", category="compute", unrun=[reason])
+    cells = [
+        _runtime_cell(target, missing, source="wgsl") for target in ("glsl", "hlsl")
+    ]
+    (finding,) = _matrix(*cells).findings
+    assert finding.key == "pair-check/wgsl/runtime/vulkan-lavapipe"
+    assert "WGSL" in finding.title
+    assert "native reference" in finding.body
+    assert "--backend glsl --pairs published/coverage.json" in finding.body
+    assert "--runtimes vulkan-lavapipe" in finding.body
+    assert items_of(finding.body) == {
+        f"runtime/vulkan-lavapipe/wgsl/{target}/compute/shared-memory"
+        for target in ("glsl", "hlsl")
+    }
+    assert finding.recheck_after
+    # A translated WGSL module rejected by the same validator belongs on the same report.
+    emitted = _runtime_cell("wgsl", _supported("tile", unrun=[TRANSLATED]))
+    (combined,) = _matrix(emitted, *cells).findings
+    assert combined.key == finding.key and combined.weight == 3
+    assert combined.recheck_after and combined.independent
+    assert combined.independent.weight == 1
+    assert combined.independent == _matrix(emitted).findings[0]
+    commands = [
+        line for line in combined.body.splitlines() if line.startswith("python ")
+    ]
+    assert len(commands) == 2
+    assert "--backend wgsl" in commands[0] and "--feature tile" in commands[0]
+    assert "--backend glsl" in commands[1] and "--feature shared-memory" in commands[1]
+    assert "--keep reference-probes --output reference-check.json" in commands[1]
+    issue = _issue(finding)
+    assert not _plan(_matrix(*cells), issue)
+    passed = missing | {"unrun": [], "runtime": "vulkan-lavapipe"}
+    done = [_runtime_cell(target, passed, source="wgsl") for target in ("glsl", "hlsl")]
+    assert not _plan(_matrix(done[0]), issue)
+    assert _plan(_matrix(*done), issue)[0].kind == "close"
+
+
+def test_invalid_reference_requires_the_same_host_and_an_unreported_direct_source():
+    reason = INVALID.replace("invalid layout", "error: line 17: invalid pointer")
+    missing = _supported("copy", unrun=[reason])
+    pair = _runtime_cell("glsl", missing, source="rust")
+    (finding,) = _matrix(pair).findings
+    assert finding.key == "pair-check/rust/runtime/vulkan-lavapipe"
+    for language in ("rust", "glsl"):
+        diagnosed = set()
+        row = coverage_report(_row(missing, language=language))
+        probes.rows(row, "o/r", diagnosed=diagnosed)
+        scan = probes.matrix(row | {"pairs": [pair]}, "o/r", diagnosed=diagnosed)
+        assert bool(scan.findings) == (language != "rust")
+        assert not _plan(scan, _issue(finding))
+    for source, reason_text in (
+        ("cuda", reason),  # A stand-in is not the source.
+        ("wgsl", reason.replace("vulkan-lavapipe", "webgpu-vulkan")),
+        ("wgsl", reason.replace("invalid)", "driver-rejected)")),
+        ("wgsl", reason.replace("17: invalid pointer", "0: ")),
+        ("wgsl", reason.splitlines()[0]),
+    ):
+        cell = _runtime_cell("glsl", missing | {"unrun": [reason_text]}, source=source)
+        assert not _matrix(cell).findings
+    assert not _matrix(pair | {"executes": False}).findings
+    assert not _matrix(
+        _runtime_cell("glsl", missing | {"runtime": "vulkan-lavapipe"}, source="rust")
+    ).findings
+
+
+def test_a_missing_webgpu_stand_in_readback_needs_the_original_comparison():
+    device = "webgpu-vulkan"
+    reason = f"on {device}, invalid native readback at lane 63"
+    missing = _supported("shared-memory", category="compute", unrun=[reason])
+    cells = [_runtime_cell("wgsl", missing, source=s) for s in ("cuda", "opencl")]
+    scan = _matrix(*cells)
+    (finding,) = scan.findings
+    assert finding.key == "pair-check/wgsl/runtime/webgpu-vulkan"
+    assert "--runtimes webgpu-vulkan" in finding.body
+    assert "WGSL reference" in finding.body
+    assert items_of(finding.body) == {
+        f"runtime/{device}/{s}/wgsl/compute/shared-memory" for s in ("cuda", "opencl")
+    }
+    diagnosed = set()
+    row = coverage_report(_row(missing, language="wgsl"))
+    assert probes.rows(row, "o/r", diagnosed=diagnosed).findings
+    data = row | {"pairs": cells}
+    duplicate = probes.matrix(data, "o/r", diagnosed=diagnosed)
+    assert not duplicate.findings
+    issue = _issue(finding)
+    assert not _plan(duplicate, issue)
+    assert not _plan(scan, issue)
+
+    def checked(source, runtime):
+        feature = _supported("shared-memory", category="compute", runtime=runtime)
+        return _runtime_cell("wgsl", feature, source=source)
+
+    first = checked("cuda", device)
+    assert not _plan(_matrix(first, checked("opencl", "vulkan-lavapipe")), issue)
+    assert not _plan(_matrix(first, checked("metal", device)), issue)
+    assert _plan(_matrix(first, checked("opencl", device)), issue)[0].kind == "close"
+
+
+def test_webgpu_stand_in_requires_a_measured_compute_reference_on_the_right_host():
+    def cell(message, source="cuda", **fields):
+        feature = _supported("shared-memory", category="compute", unrun=[message])
+        return _runtime_cell("wgsl", feature | fields, source=source)
+
+    invalid = "on webgpu-vulkan, invalid native readback at lane 64"
+    assert _matrix(cell(invalid)).findings
+    for other in (
+        cell(invalid, source="glsl"),
+        cell(invalid, category="function"),
+        cell(invalid, runtime="webgpu-vulkan"),
+        cell(invalid, runtime_failures={"webgpu-vulkan": "timeout"}),
+        cell(invalid) | {"executes": False},
+        cell(invalid.replace("64", "65")),
+        cell(invalid.replace("webgpu-vulkan", "vulkan-lavapipe")),
+        cell("on webgpu-vulkan, Dawn is unavailable"),
+        cell("on webgpu-vulkan, invalid native readback"),
+    ):
+        assert not _matrix(other).findings
+
+
+@pytest.mark.parametrize(
+    "target,compiler,diagnostic",
+    [
+        ("hlsl", "dxc", "fatal error: generated SPIR-V is invalid: AtomicExchange"),
+        ("hlsl", "dxc", "Internal Compiler error: incompatible type"),
+        (
+            "slang",
+            "slangc",
+            "error[E99997]: Slang compilation aborted due to an exception",
+        ),
+        (
+            "wgsl",
+            "naga",
+            "Entry point main at Compute is invalid:\n    Expression [14] can't be introduced - it's already in scope",
+        ),
+    ],
+)
+def test_translated_emission_failure_shares_the_device_checker_report(
+    target, compiler, diagnostic
+):
+    failure = f"on vulkan-lavapipe, {compiler} writes no SPIR-V for the translation\n{diagnostic}"
+    emitted = _runtime_cell(target, _supported("switch", unrun=[failure]))
+    invalid = _runtime_cell(
+        target, _supported("cross", unrun=[TRANSLATED]), source="glsl"
+    )
+    (finding,) = _matrix(emitted, invalid).findings
+    assert finding.key == f"pair-check/{target}/runtime/vulkan-lavapipe"
+    assert finding.weight == 2 and "reference compiled" in finding.body
+    assert diagnostic.splitlines()[0] in finding.body
+    assert "reference ran" not in finding.body
+    issue = _issue(finding)
+    restored = _runtime_cell(
+        target, _supported("cross", runtime="vulkan-lavapipe"), source="glsl"
+    )
+    assert _plan(_matrix(restored), issue) == []
+    complete = _runtime_cell(target, _supported("switch", runtime="vulkan-lavapipe"))
+    assert _plan(_matrix(restored, complete), issue)[0].kind == "close"
+
+
+def test_ambiguous_or_unsupported_emission_does_not_imply_a_translation_failure():
+    reasons = [
+        "dxc writes no SPIR-V for it",
+        "dxc writes no SPIR-V for the translation\nInternal compiler error: wrong tool",
+        "naga writes no SPIR-V for it\nInternal compiler error: reference failed",
+        "naga writes no SPIR-V for the translation\n",
+        "naga writes no SPIR-V for the translation\nspirv-dis timed out after 60 s",
+        "naga writes no SPIR-V for the translation\nEntry point main at Compute is invalid:\nUnsupported capability",
+    ]
+    features = [
+        _supported(str(i), unrun=[f"on vulkan-lavapipe, {message}"])
+        for i, message in enumerate(reasons)
+    ]
+    assert not _matrix(_runtime_cell("wgsl", *features)).findings
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/tmp/crosstl-coverage-{token}/probe.slang:6:6",
+        r"C:\Temp\crosstl-coverage-execution-{token}\probe.hlsl:6:6",
+    ],
+)
+def test_scratch_directory_changes_do_not_edit_the_report(path):
+    def scan(token, location=path, message="invalid layout"):
+        detail = f"{message} at {location.format(token=token)}"
+        reason = INVALID.replace("invalid layout", detail)
+        return _rows(_row(_supported("size", unrun=[reason]), language="slang"))
+
+    (finding,) = scan("ab0_q123").findings
+    issue = _issue(finding)
+    assert "ab0_q123" not in finding.body and ":6:6" in finding.body
+    assert _plan(scan("xyz98765"), issue) == []
+    for updated in (
+        scan("xyz98765", path.replace("probe.", "other.")),
+        scan("xyz98765", path.replace(":6:6", ":7:6")),
+        scan("xyz98765", message="invalid stride"),
+    ):
+        assert _plan(updated, issue)[0].kind == "edit"
+
+
+def test_stable_paths_are_used_for_matrix_summaries_and_matching_row_diagnostics():
+    def failure(token, template):
+        reason = f"{template} /tmp/crosstl-coverage-{token}/probe.slang:7:2"
+        return _supported("size", unrun=[reason])
+
+    row = _row(failure("aaa12345", INVALID), language="slang")
+    first = _runtime_cell("slang", failure("bbb12345", TRANSLATED))
+    again = _runtime_cell("slang", failure("ccc12345", TRANSLATED))
+    (finding,) = _matrix(first).findings
+    assert _plan(_matrix(again), _issue(finding)) == []
+    data = {
+        "backends": [row],
+        "pairs": [first],
+        "commit": "a" * 40,
+        "matrix": {"commit": "a" * 40},
+    }
+    rows, pairs = probes.scan(data, "o/r", published=True)
+    assert rows.findings and not pairs.findings
+    # Ordinary shader names that resemble scratch directories must survive.
+    name = "crosstl-coverage-abcdefgh.slang"
+    (native,) = _rows(_row(_untested("x", REJECTED + " " + name))).findings
+    assert name in native.body
+
+
+def test_matrix_validation_needs_a_comparison_on_each_original_route_and_device():
+    failing = _supported("shared-memory", unrun=[TRANSLATED, TRANSLATED])
+    one = _runtime_cell("wgsl", failing)
+    two = _runtime_cell("wgsl", failing, source="slang")
+    (finding,) = _matrix(two, one).findings
+    assert finding.key == "pair-check/wgsl/runtime/vulkan-lavapipe"
+    assert finding.weight == 2
+    assert items_of(finding.body) == {
+        f"runtime/vulkan-lavapipe/{source}/wgsl/function/shared-memory"
+        for source in ("spirv", "slang")
+    }
+    assert "invalid layout" in finding.body
+    assert "--backend wgsl --pairs published/coverage.json" in finding.body
+    assert (
+        "--feature shared-memory --execute --runtimes vulkan-lavapipe" in finding.body
+    )
+    issue = _issue(finding)
+    assert _plan(_matrix(one, two), issue) == []
+    good = _supported("shared-memory", runtime="vulkan-lavapipe")
+    restored = _runtime_cell("wgsl", good)
+    other = _runtime_cell("wgsl", good, source="slang")
+    for unmeasured in (
+        _runtime_cell("wgsl", _supported("shared-memory")),
+        _runtime_cell("wgsl", _supported("shared-memory", runtime="webgpu-dawn")),
+        _runtime_cell("slang", good),
+        restored | {"executed": 2},
+        restored | {"executions": {}},
+        _runtime_cell("wgsl", good | {"unrun": [TRANSLATED]}),
+    ):
+        assert _plan(_matrix(unmeasured, other), issue) == []
+    # A wrong value belongs to the wrong-result report. It proves the checker ran.
+    wrong = _runtime_cell("wgsl", good | {"outcome": "wrong"})
+    assert _plan(_matrix(wrong, other), issue)[0].kind == "close"
+
+
+def test_matrix_ignores_native_failures_unsupported_devices_and_conflicting_evidence():
+    def translated(status):
+        return TRANSLATED.replace("invalid)", status + ")")
+
+    missing = _supported("cross", unrun=[translated("harness-error")])
+    cell = _runtime_cell(
+        "slang",
+        _supported("native", unrun=[INVALID]),
+        _supported("no-message", unrun=[TRANSLATED.splitlines()[0]]),
+        _supported("unavailable", unrun=[translated("driver-rejected")]),
+        _supported("timeout", unrun=[translated("timeout")]),
+        _supported(
+            "unrepeatable", unrun=[TRANSLATED + " No second run repeats the kernel"]
+        ),
+        _supported("malformed", unrun=[TRANSLATED, None]),
+        _supported(
+            "conflicting",
+            unrun=[TRANSLATED],
+            runtime_failures={"vulkan-lavapipe": "runtime-error"},
+        ),
+        missing | {"outcome": "refused"},
+    )
+    assert not _matrix(cell).findings
+    failed = _runtime_cell("slang", missing)
+    for fields in ({"executes": False}, {"executed": True}, {"executed": -1}):
+        assert not _matrix(failed | fields).findings
+    (finding,) = _matrix(failed).findings
+    assert "harness-error" in finding.body
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "its native probe diverged from the expected output\nunexpected native queue, counter or output",
+        "its native probe changed an input or the output guard",
+    ],
+)
+def test_failed_reference_checks_share_a_row_issue_and_need_proof_of_recovery(message):
+    feature = _supported("size", unrun=[f"on vulkan-lavapipe, {message}"])
+    row = _row(feature, language="hlsl")
+    cell = _runtime_cell("wgsl", feature, source="hlsl")
+    diagnosed = set()
+    rows = probes.rows(coverage_report(row), "o/r", diagnosed=diagnosed)
+    (failure,) = rows.findings
+    assert failure.key == "probe/hlsl/runtime/vulkan-lavapipe"
+    assert "native reference shader ran" in failure.body
+    assert "--runtimes vulkan-lavapipe" in failure.body
+    assert _plan(rows, _issue(failure)) == []
+    # HLSL is the native source, even though WGSL is the matrix target.
+    pairs = coverage_report() | {"pairs": [cell]}
+    assert not probes.matrix(pairs, "o/r", diagnosed=diagnosed).findings
+    (matrix_failure,) = _matrix(cell).findings
+    assert matrix_failure.key == "pair-check/wgsl/runtime/vulkan-lavapipe"
+    assert "native reference shader ran" in matrix_failure.body
+    assert "checker could not compare the translated shader" not in matrix_failure.body
+    assert (
+        _plan(_rows(_row(_supported("size"), language="hlsl")), _issue(failure)) == []
+    )
+    measured = _supported("size", runtime="vulkan-lavapipe")
+    fixed = _rows(_row(measured, language="hlsl"))
+    assert _plan(fixed, _issue(failure))[0].kind == "close"
+    other = _runtime_cell("wgsl", measured, source="slang")
+    assert not _plan(_matrix(other), _issue(matrix_failure))
+    restored = _runtime_cell("wgsl", measured, source="hlsl")
+    assert _plan(_matrix(restored), _issue(matrix_failure))[0].kind == "close"
+
+
+def test_reference_reports_distinguish_sources_and_require_consistent_evidence():
+    fault = "on vulkan-lavapipe, its native probe changed an input or the output guard"
+    feature = _supported("size", unrun=[fault])
+    diagnosed = set()
+    probes.rows(
+        coverage_report(_row(feature, language="wgsl")), "o/r", diagnosed=diagnosed
+    )
+    # A native Slang reference is independent of the WGSL row. A CUDA comparison
+    # uses a WGSL stand-in and can share the matching WGSL checker report.
+    direct = _runtime_cell("wgsl", feature, source="slang")
+    stand_in = _runtime_cell("wgsl", feature, source="cuda")
+    data = coverage_report() | {"pairs": [direct, stand_in]}
+    (failure,) = probes.matrix(data, "o/r", diagnosed=diagnosed).findings
+    assert items_of(failure.body) == {
+        "runtime/vulkan-lavapipe/slang/wgsl/function/size"
+    }
+    for row in (
+        _row(feature) | {"executes": False},
+        _row(feature) | {"executed": False},
+        _row(feature | {"runtime": "vulkan-lavapipe"}),
+        _row(feature | {"runtime_failures": {"vulkan-lavapipe": "timeout"}}),
+        _row(
+            _supported(
+                "size",
+                unrun=[
+                    "on vulkan-lavapipe, its native probe diverged from the expected output"
+                ],
+            )
+        ),
+    ):
+        assert not _rows(row).findings
+
+
+def test_only_an_active_row_with_the_same_target_and_diagnostic_covers_a_matrix_gap(
+    monkeypatch,
+):
+    old, current = "1" * 40, "2" * 40
+    matrix = _runtime_cell(
+        "slang", _supported("size", unrun=[TRANSLATED + "\nOpExecutionModeId %new"])
+    )
+    native = _row(
+        _supported("size", unrun=[INVALID + "\nOpExecutionModeId %old"]),
+        language="slang",
+    )
+    data = {
+        "commit": current,
+        "backends": [native],
+        "matrix": {"commit": old},
+        "pairs": [matrix],
+    }
+    monkeypatch.setenv("GITHUB_SHA", old)
+    (alone,) = probes.scan(data, "o/r")
+    (finding,) = alone.findings
+    rows, pairs = probes.scan(data, "o/r", published=True)
+    assert rows.findings and not pairs.findings
+    assert _plan(pairs, _issue(finding)) == []
+    for row in (
+        native | {"language": "spirv"},
+        native | {"offered": False},
+        _row(_supported("size", unrun=[INVALID + " changed"]), language="slang"),
+        _row(
+            _supported("size", unrun=[INVALID.replace("vulkan-lavapipe", "another")]),
+            language="slang",
+        ),
+    ):
+        _, pairs = probes.scan(dict(data, backends=[row]), "o/r", published=True)
+        assert pairs.findings == [finding]
+
+
+def test_matrix_excludes_dependent_row_failures_and_groups_setup_by_checker():
+    a = _cell(
+        "metal",
+        _untested("sqrt", MISSING),
+        _untested("max", "untested in the spirv input row"),
+    )
+    b = _cell(
+        "cuda",
+        _untested("abs", MISSING),
+        _untested("min", "the target's own probe is rejected: unknown"),
+    )
+    scan = _matrix(a, b)
+    assert scan.commit == "m"
+    (finding,) = scan.findings
+    assert items_of(finding.body) == {
+        "spirv/metal/function/sqrt",
+        "spirv/cuda/function/abs",
+    }
+    assert "--pairs published/coverage.json" in finding.body
+    assert {"backend:cuda", "backend:metal", "backend:spirv"} <= set(finding.labels)
+    issue = _issue(finding)
+    good = _cell("cuda", _supported("abs"))
+    assert _plan(_matrix(good), issue) == []
+    assert (
+        _plan(_matrix(good, _cell("metal", _supported("sqrt"))), issue)[0].kind
+        == "close"
+    )
+
+
+def test_missing_uniform_probes_require_a_new_measurement_of_the_same_cell(monkeypatch):
+    from tools.coverage import pairs, uniform_probes
+    from tools.coverage.model import Feature
+
+    monkeypatch.delitem(uniform_probes.DIALECTS, "rust", raising=False)
+    partner = Feature("webgl", "function", "dFdx", None, stage="fragment")
+    entries = []
+    for name in ("Derivative::dfdx", "Derivative::dfdy"):
+        feature = Feature("rust", "function", name, None, stage="fragment")
+        result = pairs.run_pair(feature, "rust", "webgl", partner)
+        assert result.outcome == "untested"
+        entries.append(_untested(name, result.detail))
+
+    def cell(*features, source="rust", target="webgl"):
+        return dict(_cell(target, *features), source=source)
+
+    scan = _matrix(cell(*entries))
+    (finding,) = scan.findings
+    assert finding.key == "pair-check/rust/uniform" and finding.weight == 2
+    assert {"backend:rust", "backend:webgl"} <= set(finding.labels)
+    assert "tools/coverage/uniform_probes.py" in finding.body
+    assert (
+        "--backend webgl --pairs published/coverage.json --feature Derivative::dfdx"
+        in finding.body
+    )
+    assert finding.recheck_after == ("tools/coverage/",) and finding.independent is None
+    issue = _issue(finding)
+    fixed = [_supported(f["name"]) for f in entries]
+    assert _plan(scan, issue) == []
+    assert _plan(_matrix(cell(fixed[0])), issue) == []
+    assert _plan(_matrix(cell(*fixed, source="wgsl")), issue) == []
+    assert _plan(_matrix(cell(*fixed, target="glsl")), issue) == []
+    assert _plan(_matrix(cell(*fixed)), issue)[0].kind == "close"
+    assert not _matrix(cell(*entries, source="wgsl")).findings
+    assert not _matrix(cell(*entries, target="glsl")).findings
+
+
+def test_uniform_source_rejections_do_not_duplicate_missing_tools_or_row_checks():
+    rejected = "the uniform-shaped glsl probe is rejected: "
+    features = [
+        _untested("dFdx", rejected + "ERROR: 0:3: 'B0'"),
+        _untested("dFdy", rejected),
+        _untested("fwidth", "the target's own probe is rejected: unsupported"),
+        _untested("sqrt", "untested in the glsl input row: " + REJECTED),
+        _untested(
+            "cos",
+            "glslangValidator is not installed to check the uniform-shaped glsl probe",
+        ),
+    ]
+    scan = _matrix(dict(_cell("webgl", *features), source="glsl"))
+    assert {f.key: items_of(f.body) for f in scan.findings} == {
+        "pair-check/glsl/uniform": {"glsl/webgl/function/dFdx"},
+        "pair-check/glslangValidator": {"glsl/webgl/function/cos"},
+    }
+
+
+def test_device_diagnostics_are_bounded_and_cannot_escape_code_fences():
+    reason = INVALID + "\n```\n@someone " + "x" * 50000
+    (finding,) = _rows(_row(_supported("dot", unrun=[reason]))).findings
+    assert finding.body.count("```") == 4
+    assert len(finding.body) < text.BODY_LIMIT
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "its native probe did not run (driver-rejected)\nunsupported shader model",
+        "its native probe did not run (harness-error)\nNo second run repeats the kernel: atomics",
+        "its native probe is rejected by the OpenGL driver\nerror: extension GL_X unsupported in compute shader",
+        "the translation did not run (timeout)",
+        "the translation did not run (runtime-error)",
+        "its native probe did not run (unavailable)",
+        "translation refused",
+    ],
+)
+def test_expected_exclusions_and_translated_faults_do_not_open_probe_reports(reason):
+    row = _row(_supported("sqrt", unrun=[f"on vulkan-lavapipe, {reason}"]))
+    assert _rows(row).findings == []
+
+
+def test_missing_native_and_translated_execution_are_distinct_reports():
+    device = "vulkan-lavapipe"
+    (finding,) = _rows(_row(_supported("sqrt", unrun=[INVALID]))).findings
+    issue = _issue(finding)
+    # The separate execution tracker owns a positive translated runtime failure.
+    result = _supported(
+        "sqrt", unrun=[INVALID], runtime_failures={device: "runtime-error"}
+    )
+    assert _plan(_rows(_row(result)), issue) == []
+    # A successful comparison on the same feature name in a different category is also insufficient.
+    other = _row(_supported("sqrt", category="construct", runtime=device))
+    assert _plan(_rows(other), issue) == []
+    contradictory = _row(
+        _supported("sqrt", runtime=device, unrun=[INVALID, INVALID + " again"])
+    )
+    assert _plan(_rows(contradictory), issue) == []
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"executes": False},
+        {"executed": 0},
+        {"executed": True},
+        {"executions": {}},
+        {"executions": {"vulkan-lavapipe": True}},
+        {"executions": {"vulkan-lavapipe": 2}},
+    ],
+)
+def test_absent_or_inconsistent_execution_totals_cannot_close_a_gap(fields):
+    (finding,) = _rows(_row(_supported("sqrt", unrun=[INVALID]))).findings
+    row = _row(_supported("sqrt", runtime="vulkan-lavapipe"))
+    assert _plan(_rows(row | fields), _issue(finding)) == []
+
+
+@pytest.mark.parametrize(
+    "field,device,reason,passing",
+    [
+        ("runtime", "vulkan-lavapipe", INVALID, report.successful_executions),
+        (
+            "linked",
+            "opengl-llvmpipe",
+            "on opengl-llvmpipe, the driver stopped while linking it",
+            report.successful_links,
+        ),
+    ],
+)
+def test_probe_recovery_requires_consistent_feature_files(
+    tmp_path, field, device, reason, passing
+):
+    (finding,) = _rows(_row(_supported("sqrt", unrun=[reason]))).findings
+    issue = _issue(finding)
+    checked = _supported("sqrt", **{field: device})
+    row = _row(checked, _supported("cos", **{field: device}))
+    # A shorter feature file can still name the missing probe and its device.
+    partial = coverage_report(row | {"features": [checked]})
+    for name, data in report.site(partial).items():
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(data, encoding="utf-8")
+    loaded = report.load(tmp_path / "coverage.json")
+    assert _plan(probes.rows(loaded, "o/r"), issue) == []
+    assert _plan(_rows(row), issue)[0].kind == "close"
+    # A wrong translation proves the checker works, but cannot resolve a translation bug.
+    wrong = _row(checked | {"outcome": "wrong"})
+    assert _plan(_rows(wrong), issue)[0].kind == "close"
+    assert not list(passing(wrong))
+
+
+def test_probe_recovery_requires_an_exact_count_per_device():
+    (finding,) = _rows(_row(_supported("sqrt", unrun=[INVALID]))).findings
+    row = _row(
+        _supported("sqrt", runtime="vulkan-lavapipe, d3d12-warp"),
+        _supported("cos", runtime="d3d12-warp"),
+    )
+    row["executions"]["vulkan-lavapipe"] = 2
+    assert _plan(_rows(row), _issue(finding)) == []
+
+
+def test_link_and_execution_checks_on_one_driver_have_separate_verdicts():
+    device = "opengles-llvmpipe"
+    reason = f"on {device}, the driver stopped while linking it"
+    name = "short-circuit-logic"
+    (finding,) = _rows(_row(_supported(name, unrun=[reason]), language="gles")).findings
+    skipped = f"on {device}, its native probe leaves output lanes unwritten"
+    row = _row(_supported(name, linked=device, unrun=[skipped]), language="gles")
+    assert _plan(_rows(row), _issue(finding))[0].kind == "close"
+    assert not list(report.execution_verdicts(row))
+    row["features"][0]["unrun"] = [reason]
+    assert not _plan(_rows(row), _issue(finding))
+
+
+def test_missing_link_evidence_and_unknown_verdict_are_not_recoveries():
+    device = "opengl-llvmpipe"
+    failure = f"on {device}, the driver stopped while linking it"
+    (finding,) = _rows(_row(_supported("sqrt", unrun=[failure]))).findings
+    row = _row(_supported("sqrt", linked=device))
+    for fields in ({"linker": "unrelated"}, {"linked": False}, {"linked": 0}):
+        assert _plan(_rows(row | fields), _issue(finding)) == []
+    (validator,) = _rows(_row(_untested("sqrt"))).findings
+    row["features"][0]["outcome"] = "unknown"
+    assert _plan(_rows(row), _issue(validator)) == []
+    assert _plan(_rows(row), _issue(finding)) == []
+
+
+def test_rows_and_matrix_use_their_own_commit_for_new_and_existing_reports(monkeypatch):
+    old, current = "1" * 40, "2" * 40
+    data = {
+        "commit": current,
+        "backends": [_row(_untested("sqrt"))],
+        "matrix": {"commit": old},
+        "pairs": [_cell("metal", _untested("abs", MISSING))],
+    }
+    monkeypatch.delenv("GITHUB_SHA", raising=False)
+    rows, pairs = probes.scan(data, "o/r")
+    assert len(rows.findings) == len(pairs.findings) == 1
+    monkeypatch.setenv("GITHUB_SHA", current)
+    assert probes.scan(data, "o/r") == [rows]
+    data["pairs"] = [_cell("metal", _supported("abs"))]
+    issue = _issue(pairs.findings[0])
+    assert not any(scan.owns(issue.key) for scan in probes.scan(data, "o/r"))
+    for stamp in ({}, None, {"commit": "not a revision"}):
+        assert probes.scan({**data, "matrix": stamp}, "o/r") == [rows]
+    monkeypatch.setenv("GITHUB_SHA", old)
+    (measured,) = probes.scan(data, "o/r")
+    assert _plan(measured, issue)[0].kind == "close"
+
+
+def test_a_large_native_outage_requires_every_measured_probe_before_closure():
+    names = [f"long-storage-buffer-workgroup-intrinsic-{i}" for i in range(1800)]
+    failure = _row(*(_supported(name, unrun=[INVALID]) for name in names))
+    (finding,) = _rows(failure).findings
+    assert len(items_of(finding.body)) == len(names)
+    assert len(finding.body) < text.BODY_LIMIT and "### Reproduce" in finding.body
+    issue = _issue(finding)
+    ok = [_supported(name, runtime="vulkan-lavapipe") for name in names]
+    assert _plan(_rows(_row(*ok[:-1])), issue) == []
+    assert _plan(_rows(_row(*ok)), issue)[0].kind == "close"
+
+
+def test_matrix_outage_recovers_only_with_the_same_complete_route_inventory():
+    names = [text.digest(str(i)) for i in range(6000)]
+    missing = [_untested(name, MISSING) for name in names]
+    observed = _supported("existing")
+    (finding,) = _matrix(_cell("metal", *missing, observed)).findings
+    assert len(finding.body) < text.BODY_LIMIT and "### Reproduce" in finding.body
+    issue = _issue(finding)
+    restored = [_supported(name) for name in names]
+    partial = _cell("metal", *restored[:-1], observed)
+    assert _plan(_matrix(partial), issue) == []
+    unrelated = _cell("hlsl", restored[-1])
+    assert _plan(_matrix(partial, unrelated), issue) == []
+    full = _cell("metal", *reversed(restored), observed)
+    assert _plan(_matrix(full), issue)[0].kind == "close"
+
+
+@pytest.mark.parametrize("field", ["runtime", "linked", "runtime_failures", "unrun"])
+def test_corrupt_device_metadata_cannot_drop_other_issues_or_confirm_recovery(field):
+    (finding,) = _rows(_row(_supported("sqrt", unrun=[INVALID]))).findings
+    row = _row(_supported("sqrt", unrun=[INVALID]), _supported("cos", unrun=[INVALID]))
+    row["features"][0][field] = None
+    [edit] = _plan(_rows(row), _issue(finding))
+    assert edit.kind == "edit"
+    assert items_of(edit.body) == {
+        f"runtime/vulkan-lavapipe/rust/output/function/{name}"
+        for name in ("sqrt", "cos")
+    }

@@ -37,6 +37,7 @@ def fake_harness(
     runtime="metal-apple",
     environments=None,
     message="",
+    native_word=0,
 ):
     """Make run_suite report the native probe as run and the translation as ``translated_outcome``.
 
@@ -69,7 +70,7 @@ def fake_harness(
             assert "#version 460" not in case.src.read_text()
             role = case.id.split("-")[1]
             outcome = "preserved" if role == "native" else translated_outcome
-            words = np.zeros(case.out_count, dtype=np.uint32)
+            words = np.full(case.out_count, native_word, dtype=np.uint32)
             if role == "translated":
                 words[:] = written
             if outcome in ("preserved", "memory-corruption"):
@@ -116,5 +117,5 @@ CALLS = {
     "hlsl": ("WaveGetLaneIndex", Type("uint")),
     "slang": ("WaveGetLaneIndex", Type("uint")),
     "wgsl": ("workgroupBarrier", VOID),
-    "rust": ("workgroup_memory_barrier_with_group_sync", VOID),
+    "rust": ("workgroup_memory_barrier", VOID),
 }

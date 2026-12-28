@@ -26,6 +26,7 @@ __all__ = [
     "element_type",
     "is_pure_value",
     "pointer_type",
+    "pointer_element",
     "scalar_and_width",
     "vector_type",
 ]
@@ -81,13 +82,23 @@ def vector_type(scalar: str, width: int) -> str | None:
     return f"{prefix}{width}" if prefix and 2 <= width <= 4 else None
 
 
+def pointer_element(type_name) -> str | None:
+    """The element of a device or shared pointer, keeping its address space on the pointer."""
+    if not isinstance(type_name, str):
+        return None
+    if type_name.startswith("threadgroup ") and type_name.endswith("*"):
+        return type_name[len("threadgroup ") : -1]
+    match = _POINTER.match(type_name)
+    return match.group(1) if match else None
+
+
 def element_type(type_name) -> str | None:
     """The type of ``value[index]`` for a pointer, array or vector ``value``, else ``None``."""
     if not isinstance(type_name, str):
         return None
-    pointer = _POINTER.match(type_name)
+    pointer = pointer_element(type_name)
     if pointer:
-        return pointer.group(1)
+        return pointer
     array = _ARRAY.match(type_name)
     if array:
         return array.group("element") + array.group("rest")
@@ -294,7 +305,7 @@ class MojoValueTypes:
             return "bool"
         left = self.expression_type(node.left)
         right = self.expression_type(node.right)
-        if isinstance(left, str) and left.startswith("ptr<"):
+        if pointer_element(left) is not None:
             return left
         if node.op in _SHIFTS and left != "int literal":
             return left
@@ -327,7 +338,7 @@ class MojoValueTypes:
         allocation = shared_stack_allocation(node)
         if allocation:
             element = self.value_type_of(allocation[1])
-            return f"ptr<{element}>" if element else None
+            return f"threadgroup {element}*" if element else None
         return None if allocation is False else self.value_type_of(node.type_name)
 
     def _type_of_FunctionCallNode(self, node):

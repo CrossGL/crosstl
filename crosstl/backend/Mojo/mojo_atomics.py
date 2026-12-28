@@ -17,7 +17,7 @@ it is a statement of its own: the old value is kept, compared, and assigned.
 
 from __future__ import annotations
 
-from .mojo_value_types import scalar_and_width
+from .mojo_value_types import pointer_element, scalar_and_width
 
 __all__ = [
     "ATOMIC_RULES",
@@ -35,7 +35,7 @@ def pointed_memory(converter, node):
     """``(text, type)`` of the memory the pointer expression ``node`` addresses, ``p[i]`` for ``p + i``."""
     offsets = []
     while type(node).__name__ == "BinaryOpNode" and node.op == "+":
-        if str(converter.expression_type(node.left)).startswith("ptr<"):
+        if pointer_element(converter.expression_type(node.left)) is not None:
             offsets.insert(0, node.right)
             node = node.left
         else:
@@ -43,11 +43,11 @@ def pointed_memory(converter, node):
             node = node.right
     if type(node).__name__ not in {"VariableNode", "MemberAccessNode"}:
         return None
-    kind = converter.expression_type(node)
-    if not isinstance(kind, str) or not kind.startswith("ptr<"):
+    element = pointer_element(converter.expression_type(node))
+    if element is None:
         return None
     index = " + ".join(converter.generate_expression(offset) for offset in offsets)
-    return f"{converter.generate_expression(node)}[{index or '0'}]", kind[4:-1]
+    return f"{converter.generate_expression(node)}[{index or '0'}]", element
 
 
 def _address(converter, call):
@@ -198,7 +198,7 @@ def atomic_values_are_read(program):
 
 
 def atomic_statement(converter, statement):
-    """The CrossGL statements of ``statement`` when it is an atomic operation that needs more than one, else ``None``.
+    """The CrossGL statements of an atomic operation needing fences, an explicit type or an exchange, else ``None``.
 
     ``statement`` is a bare call, ``_ = call``, ``x = call`` or ``var x = call``.
     """
@@ -221,13 +221,17 @@ def atomic_statement(converter, statement):
     call = converter.library_call(value)
     if call is None or call.name not in ATOMIC_RULES:
         return None
-    exchange = call.name == "Atomic.compare_exchange"
+    method = call.name.split(".")[1]
+    exchange = method == "compare_exchange"
+    # An unannotated local takes the pointee type, including on a relaxed
+    # load or fetch. The CrossGL call alone can lose that type downstream.
+    infer_result = target and target.startswith("var ") and method in _RETURNING
     orders = (
         {_order(call, "success_ordering"), _order(call, "failure_ordering")}
         if exchange
         else {_order(call)}
     )
-    if not exchange and orders == {"RELAXED"}:
+    if not exchange and orders == {"RELAXED"} and not infer_result:
         return None
     memory = _memory(converter, call)
     if memory is None:
@@ -236,10 +240,9 @@ def atomic_statement(converter, statement):
     ordered = converter.atomic_values_read and not orders <= {"RELAXED"}
     fences = ["memoryBarrier()"] if ordered else []
     if not exchange:
-        method = call.name.split(".")[1]
         function = {**_RETURNING, **_VOID}[method]
         text = _call_text(converter, call, function, memory)
-        if target and target.startswith("var ") and method in _RETURNING:
+        if infer_result:
             target = f"{memory[1]} {target[4:]}"
         return [*fences, f"{target} = {text}" if target else text, *fences]
     return _exchange_statements(converter, call, memory, target, fences)

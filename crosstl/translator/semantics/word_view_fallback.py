@@ -96,7 +96,11 @@ _SPIRV_POINTER_REFUSAL = re.compile(
     r"|^cannot point SPIR-V pointer \S+ into another resource"
     r"|^Pointer-bearing aggregate member|^runtime-array aggregate values cannot be loaded"
 )
-_POINTER_CONSTRUCTS = ("generic pointer:", "comparison of buffer pointer")
+_POINTER_CONSTRUCTS = (
+    "generic pointer:",
+    "comparison of buffer pointer",
+    "difference of buffer pointer",
+)
 
 
 def request_word_views(program):
@@ -153,15 +157,112 @@ def _points_to_void(type_node):
     return getattr(pointee, "name", None) == "void"
 
 
+def _record_cast(value, destination, buffers, records):
+    if not (
+        isinstance(value, A.PointerReinterpretNode)
+        and isinstance(value.expression, A.IdentifierNode)
+        and value.expression.name in buffers
+        and isinstance(value.target_type, A.PointerType)
+    ):
+        return False
+    record = value.target_type.pointee_type
+    expected = element_type_node(destination)
+    return (
+        isinstance(record, A.NamedType)
+        and record.name in records
+        and isinstance(expected, A.NamedType)
+        and expected.name == record.name
+    )
+
+
+def _casts_entry_buffer(entry, records, functions, resources, stage):
+    """A top-level local pointer or helper argument directly backed by an untyped entry buffer."""
+    body = getattr(entry, "body", None)
+    if not isinstance(body, A.BlockNode):
+        return False
+    buffers = set(resources.get(entry.name, ()))
+    for local in getattr(stage, "local_variables", None) or ():
+        buffers.discard(getattr(local, "name", None))
+    for param in entry.parameters or ():
+        buffers.discard(param.name)
+        typ = parameter_type(param)
+        if isinstance(typ, A.ArrayType) and typ.size is None and _points_to_void(typ):
+            buffers.add(param.name)
+    # A cast in a nested block may never reach the generator, or refer
+    # to a shadowing local. Only inspect the entry's own declarations and calls.
+    for statement in body.statements or ():
+        if not buffers:
+            break
+        if isinstance(statement, A.VariableNode):
+            buffers.discard(statement.name)
+            if _record_cast(
+                statement.initial_value, statement.var_type, buffers, records
+            ):
+                return True
+        elif isinstance(statement, A.ExpressionStatementNode):
+            call = statement.expression
+            if not isinstance(call, A.FunctionCallNode):
+                continue
+            callee = functions.get(call_name(call))
+            if (
+                callee is not None
+                and callee.body is not None
+                and any(
+                    _record_cast(arg, parameter_type(param), buffers, records)
+                    for arg, param in zip(call.arguments or (), callee.parameters or ())
+                )
+            ):
+                return True
+        elif isinstance(statement, A.ReturnNode):
+            break
+    return False
+
+
+def _record_views(program, stages, target):
+    """Both HLSL and GLSL require scalar backing elements for typed views. A void buffer cannot supply one."""
+    records = {s.name for s in program.structs or () if isinstance(s, A.StructNode)}
+    if not records:
+        return False
+    resources = {}
+    if target == "directx":
+        # HLSL moves storage parameters to module scope. Two entries can
+        # have identically named arguments with different element types.
+        for decl in program.global_variables or ():
+            owner = (getattr(decl, "annotations", None) or {}).get("entry_argument")
+            typ = getattr(decl, "var_type", None)
+            if (
+                isinstance(owner, str)
+                and isinstance(typ, A.NamedType)
+                and typ.name in {"StructuredBuffer", "RWStructuredBuffer"}
+                and _points_to_void(typ)
+            ):
+                resources.setdefault(owner, set()).add(decl.name)
+    functions = {}
+    for function in _functions(program):
+        # An overloaded helper needs resolution before its parameter type is known.
+        functions[function.name] = function if function.name not in functions else None
+    return all(
+        kind == "compute"
+        and _casts_entry_buffer(entry, records, functions, resources, stage)
+        for kind, entry, _helpers, stage in stages
+    )
+
+
 def needs_word_views(program, target) -> bool:
-    """Whether the HLSL or GLSL generator is sure to refuse ``program``: an entry point's call loses a pointer's type."""
+    """Whether an entry point's call requires a word view in HLSL or GLSL."""
     if target not in ("directx", "opengl") or not isinstance(program, A.ShaderNode):
         return False
     calls = _UntypedArguments(program)
+    moved_buffers = target == "directx" and program.structs and program.global_variables
+    if not calls.untyped and not moved_buffers:
+        return False
+    stages = stage_entries(program)
+    if len(stages) > 1 and _record_views(program, stages, target):
+        return True
     if not calls.untyped:
         return False
     calls.run_program()
-    entries = {entry[1].name for entry in stage_entries(program) if entry[1]}
+    entries = {entry.name for _, entry, _, _ in stages if entry is not None}
     pending = [name for name, (_, untyped) in calls.callers.items() if untyped]
     seen = set()
     while pending:

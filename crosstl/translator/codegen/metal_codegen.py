@@ -2503,6 +2503,12 @@ class MetalCodeGen(
         """
         target_type = self.type_name_string(self.expression_result_type(target))
         value_type = self.type_name_string(self.expression_result_type(value))
+        return self.metal_registered_structure_conversion(
+            target_type, value, value_type
+        )
+
+    def metal_registered_structure_conversion(self, target_type, value, value_type):
+        """Apply the same conversion contract in assignments and one-argument constructors."""
         if not target_type or not value_type:
             return None
         mapped_target = self.map_type(target_type)
@@ -2781,7 +2787,9 @@ class MetalCodeGen(
         if isinstance(expr, ConstructorNode):
             aggregate_type = infer_enum_constructor_type(
                 self, expr
-            ) or infer_struct_constructor_type(self, expr)
+            ) or infer_struct_constructor_type(
+                self, self.metal_struct_constructor(expr)
+            )
             if aggregate_type is not None:
                 return aggregate_type
             constructor_type = getattr(expr, "constructor_type", None)
@@ -2830,7 +2838,7 @@ class MetalCodeGen(
             return wide_atomic
         expr = self.metal_matrix_builtins.step(expr) or expr
         if isinstance(expr, (AssignmentNode, BackendAssignmentNode)):
-            return self.generate_assignment(expr)
+            return self.generate_assignment(expr, as_expression=True)
         if is_comma_expression(expr):
             return c_family_comma_expression(
                 expr,
@@ -3055,7 +3063,9 @@ class MetalCodeGen(
         elif isinstance(expr, BinaryOpNode):
             return self.generate_metal_binary_expression(expr)
         elif isinstance(expr, (AssignmentNode, BackendAssignmentNode)):
-            return assignment_value_expression(self.generate_assignment(expr))
+            return assignment_value_expression(
+                self.generate_assignment(expr, as_expression=True)
+            )
         elif is_comma_expression(expr):
             return c_family_comma_expression(
                 expr, self.generate_expression, self.generate_discarded_expression

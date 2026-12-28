@@ -111,8 +111,8 @@ class RustDeclarationMixin:
             self.register_grouped_use_aliases(path, items)
             return
 
-        self.register_imported_constants(path)
         alias = getattr(use_stmt, "alias", None)
+        self.register_imported_constants(path, alias)
         if not alias or not path or "*" in path or "{" in path:
             return
 
@@ -129,11 +129,13 @@ class RustDeclarationMixin:
         for item in items:
             alias = item.get("alias")
             item_path = item.get("path")
-            self.register_imported_constants(f"{base_path}::{item_path}")
+            # ``a::b::{self}`` names ``a::b``.
+            path = f"{base_path}::{item_path}".removesuffix("::self")
+            self.register_imported_constants(path, alias)
             if not alias or not item_path or "*" in item_path or "{" in item_path:
                 continue
 
-            self.register_import_alias(alias, f"{base_path}::{item_path}")
+            self.register_import_alias(alias, path)
 
     def register_import_alias(self, alias, path):
         if self.is_imported_type_path(path):
@@ -575,17 +577,19 @@ class RustDeclarationMixin:
 
     def generate_const_statement(self, node, indent):
         indent_str = "    " * indent
-        declarator = self.format_typed_declarator(node.vtype, node.name)
         self.expect_type(node.value, node.vtype)
         value = self.generate_expression(node.value)
+        name = self.declare_local_constant(node)
+        declarator = self.format_typed_declarator(node.vtype, name)
         return f"{indent_str}const {declarator} = {value};\n"
 
     def generate_static_statement(self, node, indent):
         indent_str = "    " * indent
         mutability = "mut " if node.is_mutable else ""
-        declarator = self.format_typed_declarator(node.vtype, node.name)
         self.expect_type(node.value, node.vtype)
         value = self.generate_expression(node.value)
+        name = self.declare_local_constant(node)
+        declarator = self.format_typed_declarator(node.vtype, name)
         return f"{indent_str}static {mutability}{declarator} = {value};\n"
 
     def generate_let_statement(self, stmt, indent, loop_contexts=None):
@@ -611,8 +615,9 @@ class RustDeclarationMixin:
 
         if self.bind_byte_slice(stmt):
             return ""
-        if self.is_mutable_reference_let(stmt):
-            return self.generate_mutable_reference_let(stmt, indent)
+        target = self.mutable_reference_target(stmt)
+        if target is not None:
+            return self.generate_mutable_reference_let(stmt, target, indent)
 
         if self.is_nontrivial_let_pattern(stmt.name):
             return self.generate_pattern_let_statement(stmt, indent, loop_contexts)
@@ -1226,6 +1231,10 @@ class RustDeclarationMixin:
         indent_str = "    " * indent
 
         if stmt.operator == "=":
+            if self.is_borrowed_name(stmt.left):
+                return self.refuse_import(
+                    f"rebinding the mutable reference '{stmt.left}'"
+                )
             if isinstance(stmt.left, TupleNode):
                 return self.generate_tuple_assignment(stmt, indent, loop_contexts)
             self.expect_type(stmt.right, self.infer_value_type(stmt.left))

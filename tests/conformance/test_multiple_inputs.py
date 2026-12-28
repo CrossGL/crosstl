@@ -186,6 +186,28 @@ def test_interface_rejects_invalid_input_counts(tmp_path, count):
         interface(case.src, "glsl", 1, input_count=count)
 
 
+def test_omitted_input_still_requires_the_original_output_slot(tmp_path):
+    shader = tmp_path / "probe.spvasm"
+    program = """OpEntryPoint GLCompute %main "main"
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %outp DescriptorSet 0
+OpDecorate %outp Binding 1
+"""
+    shader.write_text(program)
+    with pytest.raises(InterfaceChanged, match="SPIR-V binding"):
+        interface(shader, "spirv", 1)
+    assert interface(shader, "spirv", 1, omitted_input=True)["bindings"] == (0, 1)
+    for target, count in (("glsl", 1), ("spirv", 2)):
+        with pytest.raises(InterfaceChanged, match="single SPIR-V input"):
+            interface(shader, target, 1, input_count=count, omitted_input=True)
+    shader.write_text(program.replace("Binding 1", "Binding 2"))
+    with pytest.raises(InterfaceChanged, match="SPIR-V binding"):
+        interface(shader, "spirv", 1, omitted_input=True)
+    shader.write_text(program + "OpDecorate %image Binding 0\n")
+    with pytest.raises(InterfaceChanged, match="binding 0 must be vacant"):
+        interface(shader, "spirv", 1, omitted_input=True)
+
+
 def test_constants_do_not_replace_a_storage_binding(tmp_path):
     case = make_case(tmp_path, "metal")
     text = METAL.replace("uint i [[", "constant uint& scale [[buffer(3)]], uint i [[")
@@ -239,6 +261,71 @@ def test_stage_and_evaluate_check_every_buffer(tmp_path, corrupt):
     assert result["outcome"] == ("memory-corruption" if corrupt else "preserved")
     assert result["inputUnchanged"] == (corrupt in (None, "output.bin"))
     assert result["outputGuardIntact"] == (corrupt != "output.bin")
+
+
+def test_writable_inputs_are_results_and_other_inputs_stay_protected(tmp_path):
+    cell, path, size = staged(tmp_path, count=3)
+    expected = cell.case.expected().tobytes()
+    output = path.parent / "output.bin"
+    output.write_bytes(expected + output.read_bytes()[size:])
+    queue = path.parent / "input1.bin"
+    counter = path.parent / "input2.bin"
+    queue.write_bytes(struct.pack("=4i", 10, 20, 30, 40))
+    counter.write_bytes(struct.pack("=4I", 1, 2, 3, 4))
+    readback = expected + queue.read_bytes() + counter.read_bytes()
+    cell.case = replace(
+        cell.case,
+        check=lambda _, words: (words.tobytes() == readback, {}),
+        writable_inputs=(1, 2),
+    )
+
+    def evaluate():
+        return runner.evaluate(cell, path, size, {"status": "executed"})
+
+    good = evaluate()
+    assert good["outcome"] == "preserved" and good["writableInputs"] == [1, 2]
+    counter.write_bytes(struct.pack("=4I", 2, 2, 3, 4))
+    wrong = evaluate()
+    assert wrong["outcome"] == "diverged"
+    assert good["outputSHA256"] != wrong["outputSHA256"]
+    (path.parent / "input.bin").write_bytes(bytes(size))
+    assert evaluate()["outcome"] == "memory-corruption"
+    (path.parent / "input.bin").write_bytes(cell.case.input_buffers[0].tobytes())
+    queue.write_bytes(b"")
+    assert evaluate()["outcome"] == "memory-corruption"
+
+
+def test_only_checked_buffers_can_be_writable(tmp_path):
+    case = make_case(tmp_path)
+    with pytest.raises(ValueError, match="Writable inputs"):
+        replace(case, writable_inputs=(1,))
+    with pytest.raises(ValueError, match="Writable inputs"):
+        replace(
+            case, writable_inputs=(1,), omitted_input=True, check=lambda *_: (True, {})
+        )
+    for indices in ((1, 1), (1, 0), (-1,), (2,), (True,)):
+        with pytest.raises(ValueError, match="Writable inputs"):
+            replace(case, writable_inputs=indices, check=lambda *_: (True, {}))
+
+
+def test_writable_buffers_require_whole_workgroups(tmp_path):
+    case = make_case(tmp_path)
+    case.src.write_text(
+        case.src.read_text().replace("local_size_x = 1", "local_size_x = 2")
+    )
+    case = replace(case, threads=1, writable_inputs=(1,), check=lambda *_: (True, {}))
+    cell = runner.prepare(
+        case,
+        "glsl",
+        "reference",
+        "strict",
+        case.src,
+        {"status": "reference"},
+        environment="vulkan1.1",
+        profile="test",
+    )
+    assert cell.outcome == "harness-error"
+    assert "whole workgroups" in cell.base["message"]
 
 
 def test_prepare_passes_the_input_count_and_hashes_ordered_buffers(

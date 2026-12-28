@@ -349,10 +349,16 @@ class OpenGLFunctionSignatureMixin:
         rendered_index_type = self.type_name_string(index_type) or "unknown"
         indexed_value = expression_debug_name(indexed_expr)
         target_profile = self.glsl_index_target_profile()
+        advice = (
+            "; state the range in index_range_assertions, or trust the source with "
+            'index_ranges = "assumed"'
+            if range_status == "unproven" and self.index_ranges == "proved"
+            else ""
+        )
         raise self.GLSL_INDEX_RANGE_ERROR(
             f"{self.GLSL_TARGET_DISPLAY_NAME} cannot preserve subscript index type "
             f"'{rendered_index_type}' for '{indexed_value}': "
-            f"{reason.replace('-', ' ')}",
+            f"{reason.replace('-', ' ')}{advice}",
             index_type=rendered_index_type,
             target_index_type=target_index_type,
             target_profile=target_profile.name,
@@ -515,6 +521,7 @@ class OpenGLFunctionSignatureMixin:
         if source_range is None:
             source_range = self.glsl_index_value_range(index_expr)
         base_range = binding = None
+        starts_the_buffer = False
         if indexed_expr is not None and not isinstance(indexed_expr, str):
             binding = self.glsl_storage_pointer_binding(
                 indexed_expr, self.glsl_storage_pointer_aliases()
@@ -585,7 +592,8 @@ class OpenGLFunctionSignatureMixin:
                     )
                 # A proved zero base is an ordinary subscript. Keep explicit
                 # assertion provenance rather than treating it as a rebase proof.
-                if base != (0, 0):
+                starts_the_buffer = base == (0, 0)
+                if not starts_the_buffer:
                     base_range = IntegerRange(*base)
                     if source_range is not None and (
                         source_range.minimum < 0
@@ -620,6 +628,17 @@ class OpenGLFunctionSignatureMixin:
         )
         target_type = decision.target_type.name if decision.target_type else None
         if not decision.accepted:
+            if (
+                starts_the_buffer
+                and source_range is not None
+                and source_range.status == "asserted"
+                and 0 <= source_range.minimum
+                and source_range.maximum < 1 << 32
+                and decision.reason == "index-range-out-of-target-range"
+            ):
+                # The project says that the buffer's own subscript, which is a uint, holds this index. Its sum with
+                # an offset of zero is right modulo 2^32 as well.
+                return f"int({rendered})"
             if base_range is not None:
                 asserted = asserted_rebased_subscript()
                 if asserted is not None:
@@ -658,6 +677,8 @@ class OpenGLFunctionSignatureMixin:
         return f"{target_type}({rendered})"
 
     def glsl_resource_array_index_expression(self, expr):
+        if id(expr) in getattr(self, "glsl_invocation_output_accesses", ()):
+            return "gl_InvocationID"
         index_expr = getattr(expr, "index", getattr(expr, "index_expr", None))
         array_expr = getattr(expr, "array", getattr(expr, "array_expr", None))
         literal_index = self.literal_int_value(index_expr, self.literal_int_constants)

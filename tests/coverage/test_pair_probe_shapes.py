@@ -7,17 +7,19 @@ the modes GLSL states in the shader to the render pipeline.
 
 import pytest
 
+from tools.coverage import __main__ as cli
 from tools.coverage import (
     features,
     lowering,
     pairs,
     probes,
+    report,
     runner,
     spirv_input,
     uniform_probes,
     validators,
 )
-from tools.coverage.model import PAIR, Feature, Param, Signature, Type
+from tools.coverage.model import PAIR, Feature, Param, Result, Signature, Type
 from tools.coverage.upstream import UpstreamError
 
 FLOAT = Type("float")
@@ -151,6 +153,51 @@ def test_a_function_into_webgl_is_translated_from_its_uniform_shaped_probe():
     assert not pairs.uniform_shaped(WEBGL_DFDX, "webgl", "webgl")
 
 
+def test_the_split_matrix_validates_metal_to_webgl_once_on_the_metal_host(
+    monkeypatch, tmp_path, capsys
+):
+    source = tmp_path / "rows.json"
+    report.write({"backends": rows()}, source)
+    monkeypatch.setattr(
+        features, "load", lambda language, offline=False: CATALOG[language]
+    )
+    monkeypatch.setattr(validators, "version", lambda tool: "test")
+    checked = []
+
+    def run(jobs, workers, keep):
+        checked.extend((f.language, target, f.name) for f, _, target, _ in jobs)
+        return [Result(f, PAIR, "supported", into=target) for f, _, target, _ in jobs]
+
+    monkeypatch.setattr(runner, "run", run)
+    args = ["run", "--pairs", str(source), "--group-by-compiler", "--strict"]
+    monkeypatch.setattr(validators, "available", lambda language: language == "metal")
+    assert cli.main([*args, "--backend", "metal"]) == 2
+    assert "webgl (glslangValidator)" in capsys.readouterr().err
+    assert not checked
+    reports = []
+    for backend in ("webgl", "metal"):
+        installed = {"webgl", backend}
+        monkeypatch.setattr(validators, "available", installed.__contains__)
+        path = tmp_path / f"{backend}.json"
+        assert cli.main([*args, "--backend", backend, "--output", str(path)]) == 0
+        reports.append(report.load(path))
+    [linux, apple] = reports
+    assert {(c["source"], c["target"]) for c in linux["pairs"]} == {("glsl", "webgl")}
+    assert {(c["source"], c["target"]) for c in apple["pairs"]} == {
+        ("glsl", "metal"),
+        ("metal", "webgl"),
+    }
+    assert apple["validators"].keys() >= {"metal", "glslangValidator"}
+    expected = pairs.plan(rows(), ["metal", "webgl"], CATALOG.__getitem__)
+    assert sorted(checked) == sorted(
+        (f.language, target, f.name) for f, _, target, _ in expected.jobs
+    )
+    merged = report.merge(reports)
+    assert [(c["source"], c["target"]) for c in merged["pairs"]] == expected.cells
+    assert cli.main(["run", "--group-by-compiler"]) == 2
+    assert "needs --pairs" in capsys.readouterr().err
+
+
 # The group each source's feature list files its derivative under. With DERIVATIVES this gives the feature
 # features.load returns, so the probe-shape tests need no cached upstream sources;
 # test_the_derivative_features_are_the_pinned_ones checks the copies against the sources when they are cached.
@@ -229,7 +276,7 @@ def test_the_source_compiler_accepts_the_uniform_shaped_probe(source):
     assert pairs._shaped_rejection(feature, source, shaped) == ""
 
 
-@pytest.mark.parametrize("source", ["glsl", "gles", "spirv"])
+@pytest.mark.parametrize("source", ["glsl", "gles", "spirv", "metal"])
 def test_a_uniform_shaped_cell_into_webgl_is_supported(source):
     feature = _pinned(source)
     for language, target in ((source, feature.target), ("webgl", "")):
@@ -243,7 +290,8 @@ def test_a_uniform_shaped_cell_into_webgl_is_supported(source):
     ), result.detail
 
 
-def test_a_source_without_a_uniform_shaped_dialect_is_untested():
+def test_a_source_without_a_uniform_shaped_dialect_is_untested(monkeypatch):
+    monkeypatch.delitem(uniform_probes.DIALECTS, "rust", raising=False)
     feature = Feature(
         "rust", "method", "Derivative::dfdx", DERIVATIVE, stage="fragment"
     )
@@ -253,6 +301,59 @@ def test_a_source_without_a_uniform_shaped_dialect_is_untested():
         "the rust probe reads and writes storage buffers, and GLSL ES 3.00 has no storage buffers: its storage "
         "qualifiers have no buffer (section 4.3); no uniform-shaped rust probe yet"
     )
+
+
+@pytest.mark.parametrize(
+    "name, operation",
+    [
+        ("Derivative::dfdx", "dFdx"),
+        ("Derivative::dfdy", "dFdy"),
+        ("Derivative::fwidth", "fwidth"),
+        ("SampledImage::sample", "texture"),
+    ],
+)
+def test_rust_uniform_fragment_probes_reach_webgl(name, operation):
+    try:
+        source = {f.name: f for f in features.load("rust", offline=True)}[name]
+        partner = {f.name: f for f in features.load("webgl", offline=True)}[operation]
+    except UpstreamError:
+        pytest.skip("the Rust or WebGL feature sources are not cached")
+    native = probes.build(source, "rust")
+    shaped = probes.build(source, "rust", uniforms=True)
+    assert "storage_buffer" in native.source and "storage_buffer" not in shaped.source
+    assert (
+        "#[spirv(uniform, descriptor_set = 0, binding = 0)] fin: &[Vec4; 8]"
+        in shaped.source
+    )
+    assert "fin[0].x" in shaped.source and "outp[i] = r;" in shaped.source
+    if operation == "texture":
+        assert "Vec2::new(fin[0].x, fin[0].y)" in shaped.source
+        assert "binding = 8)] u0: &SampledImage" in shaped.source
+        assert "*color = outp[i];" in shaped.source
+    else:
+        assert "*color = Vec4::splat(outp[i]);" in shaped.source
+    translated = runner.translate(shaped.source, shaped.suffix, "webgl", "rust")
+    assert f" = {operation}(" in translated and "outp[i] = r;" in translated
+    color = "outp[i]" if operation == "texture" else "vec4(outp[i])"
+    assert f"fragColor = {color};" in translated
+    assert "vec4 fin[8];" in translated
+    for feature in (source, partner):
+        if not validators.available(feature.language, feature.target):
+            pytest.skip(
+                f"{validators.missing(feature.language, feature.target)} is not installed"
+            )
+    result = pairs.run_pair(source, "rust", "webgl", partner)
+    assert result.outcome == "supported", result.detail
+
+
+def test_rust_uniform_probes_preserve_the_packed_vector_stride_and_input_limit():
+    dialect = uniform_probes.DIALECTS["rust"]
+    assert dialect.read("fin", 5) == "fin[1].y"
+    assert dialect.read("fin", 31) == "fin[7].w"
+    with pytest.raises(probes.ProbeError, match="float inputs"):
+        dialect.fragment([("u32", "uin"), ("f32", "outp")], [])
+    with pytest.raises(probes.ProbeError, match="Vec4 result"):
+        dialect.fragment([("f32", "fin"), ("i32", "outp")], [])
 
 
 def test_only_a_fragment_function_has_a_uniform_shaped_probe():

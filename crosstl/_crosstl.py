@@ -1,7 +1,6 @@
 """High-level translation API and command-line entry point for CrossGL Translator."""
 
 import argparse
-import copy
 import functools
 import importlib
 import importlib.util
@@ -14,11 +13,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
-from .backend.OpenCL.target_lowering import (
-    normalize_opencl_intermediate_for_target,
-    validate_opencl_intermediate_for_target,
-)
-from .backend.SPIRV.binary_module import assembly_from_binary, is_binary_module
 from .output_target import target_for_output
 from .translator.codegen import (
     backend_names,
@@ -54,6 +48,7 @@ from .translator.semantics.word_view_fallback import (
     request_word_views,
 )
 from .translator.semantics.written_stage_inputs import copy_written_uniform_arguments
+from .translator.source_import import imported_crossgl
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
     SOURCE_REGISTRY,
@@ -156,13 +151,15 @@ def _read_shader_source(file_path: str, source_name: str) -> str:
     with open(file_path, "rb") as file:
         shader_bytes = file.read()
 
-    # Some tools write the assembly text to a ``.spv`` file; text has no zero byte.
-    if source_name == "vulkan" and (
-        is_binary_module(shader_bytes)
-        or file_path.lower().endswith(_BINARY_SPIRV_EXTENSIONS)
-        and (b"\0" in shader_bytes or b"Op" not in shader_bytes)
-    ):
-        return assembly_from_binary(shader_bytes)
+    if source_name == "vulkan":
+        from .backend.SPIRV.binary_module import assembly_from_binary, is_binary_module
+
+        # Some tools write the assembly text to a ``.spv`` file; text has no zero byte.
+        if is_binary_module(shader_bytes) or (
+            file_path.lower().endswith(_BINARY_SPIRV_EXTENSIONS)
+            and (b"\0" in shader_bytes or b"Op" not in shader_bytes)
+        ):
+            return assembly_from_binary(shader_bytes)
 
     return shader_bytes.decode("utf-8", errors="replace")
 
@@ -294,12 +291,35 @@ class _TargetProgram:
     program: Any = None
     code: Optional[str] = None
     index_ranges: str = "assumed"
+    kernel_entries: tuple = ()
 
 
 def _linked_source_backend(path, file_path, source_backend):
     """The language of a linked file: that of the file it is linked with, or the one its own suffix names."""
     same = os.path.splitext(path)[1] == os.path.splitext(file_path)[1]
     return source_backend if same else None
+
+
+def _normalize_import(program, source, target):
+    """Load OpenCL normalization only for imports that use it."""
+    opencl = source == "opencl" and target != "webgl"
+    if not (
+        opencl
+        or (source in {"cuda", "mojo"} and target in {"directx", "metal", "vulkan"})
+        or (source == "hip" and target == "directx")
+    ):
+        return program
+
+    from .backend.OpenCL.target_lowering import (
+        normalize_opencl_intermediate_for_target,
+        validate_opencl_intermediate_for_target,
+    )
+
+    if opencl:
+        program = normalize_opencl_intermediate_for_target(program, target)
+        validate_opencl_intermediate_for_target(program, target)
+        return program
+    return normalize_opencl_intermediate_for_target(program)
 
 
 def _target_program(
@@ -312,6 +332,7 @@ def _target_program(
     source_options,
     entry_point,
     entry_points=None,
+    split_kernels=False,
     word_views=False,
     narrow_buffer_layout="widened",
     imported_only=False,
@@ -394,22 +415,24 @@ def _target_program(
             defines = materialized_source.defines
             source_options = materialized_source.source_options
 
-    ast = source_spec.parse(
-        shader_code,
-        file_path=file_path,
-        include_paths=include_paths,
-        defines=defines,
-        source_options=source_options,
-    )
+    def parsed():
+        return source_spec.parse(
+            shader_code,
+            file_path=file_path,
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
+        )
 
     target = _TargetProgram(requested_backend, normalized_backend)
     if source_spec.name == "cgl":
+        program = parsed()
         if normalized_backend in ["cgl", "crossgl"]:
             target.code = shader_code
             return target
-        program = ast
     else:
         if normalized_backend in ["cgl", "crossgl"]:
+            ast = parsed()
             codegen = source_spec.create_reverse_codegen(source_options)
             if codegen is None:
                 raise ValueError(f"Reverse translation not supported for: {file_path}")
@@ -430,38 +453,34 @@ def _target_program(
                 generated_code,
             )
             if source_spec.name == "opencl":
+                from .backend.OpenCL.target_lowering import (
+                    validate_opencl_intermediate_for_target,
+                )
+
                 validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
             target.code = generated_code
             return target
-        reverse_codegen = source_spec.create_reverse_codegen(source_options)
-        if reverse_codegen is None:
+        # Translate to CrossGL first, then to target backend
+        intermediate_code = imported_crossgl(
+            source_spec,
+            shader_code,
+            file_path=file_path,
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
+            target=normalized_backend,
+        )
+        if intermediate_code is None:
             raise ValueError(
                 f"Unsupported translation scenario: {file_path} to {backend}"
             )
-        if source_spec.name == "slang":
-            reverse_codegen.target = normalized_backend
-        # Translate to CrossGL first, then to target backend
-        lower_default_arguments(ast)
-        intermediate_code = reverse_codegen.generate(ast)
         cgl_spec = SOURCE_REGISTRY.get("cgl")
         if not cgl_spec:
             raise ValueError("CrossGL parser not available for intermediate step")
         cgl_ast = cgl_spec.parse(intermediate_code)
         if source_spec.name == "hip":
             copy_written_uniform_arguments(cgl_ast)
-        if source_spec.name == "opencl" and normalized_backend != "webgl":
-            cgl_ast = normalize_opencl_intermediate_for_target(
-                cgl_ast, normalized_backend
-            )
-            validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
-        if source_spec.name in {"cuda", "mojo"} and normalized_backend in {
-            "directx",
-            "metal",
-            "vulkan",
-        }:
-            cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
-        if source_spec.name == "hip" and normalized_backend == "directx":
-            cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
+        cgl_ast = _normalize_import(cgl_ast, source_spec.name, normalized_backend)
         program = cgl_ast
     if imported_only:
         target.program = program
@@ -482,6 +501,11 @@ def _target_program(
             imported_only=True,
         ).program,
     )
+    if split_kernels:
+        from .translation_artifacts import imported_kernel_entries
+
+        target.kernel_entries = imported_kernel_entries(program)
+        entry_points = [name for _, name in target.kernel_entries]
     if word_views or needs_word_views(program, normalized_backend):
         request_word_views(program)
     request_narrow_buffer_layout(program, narrow_buffer_layout, normalized_backend)
@@ -585,48 +609,31 @@ def translate_entries(
     source_options: Optional[Mapping[str, Any]] = None,
     narrow_buffer_layout: str = "widened",
     index_ranges: str = "assumed",
+    max_workers: int = 1,
 ) -> dict:
     """Translate each of ``entry_points`` to its own artifact, reading and importing the source once.
 
     Each artifact is what :func:`translate` with that ``entry_point`` returns; a target whose compilation unit
     holds one entry per stage, such as GLSL, refuses a whole file with two entries of a stage and needs this.
-    Returns the artifacts by entry name, in the order given.
+    Returns the artifacts by entry name, in the order given. For large GLSL batches, set
+    ``max_workers`` to opt into parallel generation from an importable main module.
     """
     names = [_validated_entry_point(name) for name in entry_points]
-    import_target = functools.lru_cache(maxsize=None)(
-        lambda word_views=False: _target_program(
-            file_path,
-            backend,
-            source_backend,
-            include_paths=include_paths,
-            defines=defines,
-            source_options=source_options,
-            entry_point=names[0] if names else None,
-            entry_points=names,
-            narrow_buffer_layout=narrow_buffer_layout,
-            word_views=word_views,
-        )
-    )
-    target = import_or_view_words(import_target)
-    copies = callable(
-        getattr(get_codegen(target.requested_backend), "entry_scoped_ast", None)
-    )
-    check_index_ranges(index_ranges)
-    target.index_ranges = index_ranges
-    artifacts = {}
-    for name in names:
+    from .translation_artifacts import render_entries
 
-        def generate(program, name=name):
-            # A generator legalizes the program it is given in place; entry_scoped_ast returns a copy instead.
-            program = program if copies else copy.deepcopy(program)
-            return _generate_for_target(target, name, program)
-
-        code, _codegen = generate_or_view_words(
-            target.program, generate, lambda: import_target(True).program
-        )
-        artifacts[name] = _finish_output(
-            code, target.normalized_backend, format_output, None
-        )
+    artifacts, _ = render_entries(
+        file_path,
+        backend,
+        source_backend,
+        names,
+        format_output,
+        include_paths=include_paths,
+        defines=defines,
+        source_options=source_options,
+        narrow_buffer_layout=narrow_buffer_layout,
+        index_ranges=index_ranges,
+        max_workers=max_workers,
+    )
     return artifacts
 
 
@@ -686,6 +693,16 @@ def _run_single_file(args):
         stdout = not args.output or _is_stdout_output(args.output)
         backend = "cgl" if stdout else target_for_output(args.output)
     output_path = args.output or _derive_single_file_output(args.input, backend)
+    if (
+        not args.output
+        and os.path.exists(output_path)
+        and os.path.samefile(args.input, output_path)
+    ):
+        print(
+            f"Error: Translating {args.input} to {backend} would overwrite the input file; "
+            "name the output file with --output"
+        )
+        return 1
     write_stdout = _is_stdout_output(output_path)
     defines = _parse_project_define_overrides(getattr(args, "define", None))
     layout = args.narrow_buffer_layout

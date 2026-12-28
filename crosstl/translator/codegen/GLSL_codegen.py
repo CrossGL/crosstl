@@ -142,6 +142,7 @@ from .glsl_hlsl_precise import GLSLHlslPreciseMixin
 from .glsl_hlsl_resources import GLSLHlslResourceMixin
 from .glsl_hlsl_structured import GLSLHlslStructuredBuffers
 from .glsl_hlsl_values import GLSLHlslValueMixin
+from .glsl_host_workgroup_size import widen_workgroup_size
 from .glsl_invariant_builtins import invariant_builtin_redeclarations
 from .glsl_lane_queries import LANE_QUERY, reads_system_input
 from .glsl_lane_symmetry import LaneSymmetryFacts, lane_symmetry_facts
@@ -3119,6 +3120,8 @@ class GLSLCodeGen(
         self.glsl_shared_dimension_constants = {}
         self.current_target_stage = target_stage
         self.glsl_tessellation_input_extents = {}
+        self.glsl_tessellation_control_outputs = {"gl_out"}
+        self.glsl_invocation_output_accesses = set()
         self.current_glsl_extensions = self.glsl_preprocessor_extensions(ast)
         self.glsl_fragment_interlock_plan = plan_fragment_interlock(
             self, ast, target_stage
@@ -4642,9 +4645,9 @@ class GLSLCodeGen(
         self.validate_glsl_function_call_graph()
         return finish_glsl_program_requirements(self, code)
 
-    def annotate_glsl_control_flow_intervals(self, function):
+    def annotate_glsl_control_flow_intervals(self, function, *, lexical=None):
         constants = self.initial_literal_int_constants(function)
-        lexical = self.glsl_scalar_array_view_lexical_bindings(function)
+        lexical = lexical or self.glsl_scalar_array_view_lexical_bindings(function)
         replay_depth = 0
         replay_budget = 4096
         replay_intervals = {}
@@ -4694,15 +4697,9 @@ class GLSLCodeGen(
             if source_types is None:
                 return None
             with self.glsl_lexical_source_type_scope(source_types):
-                interval = self.glsl_checked_private_pointer_interval(
-                    expression, intervals, constants
+                return self.glsl_checked_private_pointer_interval(
+                    expression, intervals, constants, destination_type=destination_type
                 )
-                if interval is None and destination_type is not None:
-                    # Unsigned wrap is exact modulo the destination width.
-                    interval = self.glsl_congruent_storage_interval(
-                        expression, intervals, constants, destination_type
-                    )
-                return interval
 
         def checked_components(expression, vector_type, intervals):
             source_types = lexical_source_types(expression)
@@ -8778,7 +8775,7 @@ class GLSLCodeGen(
         if shader_type is not None:
             self.validate_function_return_semantic(func, shader_type)
             if shader_type == "tessellation_control":
-                self.validate_glsl_tessellation_control_entry_barriers(func)
+                self.prepare_glsl_tessellation_control_entry(func)
         elif stage_context == "tessellation_control":
             barrier_name = self.glsl_tessellation_control_first_native_barrier(
                 getattr(func, "body", [])
@@ -8952,6 +8949,8 @@ class GLSLCodeGen(
         body = getattr(func, "body", [])
         self.current_glsl_resource_function_call_semantic_locations = (
             self.glsl_resource_function_call_semantic_locations(func)
+            if self.glsl_resource_function_semantic_call_plans
+            else {}
         )
         for copy_type, copy_name, input_name in precise_parameter_copies:
             declaration = format_c_style_array_declaration(copy_type, copy_name)
@@ -9985,12 +9984,16 @@ class GLSLCodeGen(
                 else None
             )
             converted = (
-                self.generate_glsl_integer_float_conversion(
-                    expr, generated, integer, expected["mapped"]
+                (
+                    self.generate_glsl_integer_float_conversion(
+                        expr, generated, integer, expected["mapped"]
+                    )
+                    if integer is not None
+                    else None
                 )
-                if integer is not None
-                else None
-            ) or f"{expected['mapped']}({generated})"
+                or widen_workgroup_size(self, expr, generated, expected["mapped"])
+                or f"{expected['mapped']}({generated})"
+            )
 
         if narrow is not None:
             return self.glsl_apply_narrow_integer_contract(

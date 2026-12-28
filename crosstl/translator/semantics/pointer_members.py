@@ -893,6 +893,18 @@ def _held_pointers(program):
 
 def _in_shared_memory(program, structs):
     """Whether a global variable or a constant block of ``program`` holds one of ``structs``."""
+    blocks = [
+        *(getattr(program, "cbuffers", None) or []),
+        *(
+            block
+            for stage in program_stages(program)
+            for block in getattr(stage, "local_cbuffers", None) or []
+        ),
+    ]
+    # A constant block is itself a structure. A pointer declared directly in it occupies a host-supplied
+    # slot, just like one nested inside another member. Splitting it would leave the slot's reads unbound.
+    if any(block.name in structs for block in blocks):
+        return True
     declarations = [
         *(getattr(program, "global_variables", None) or []),
         *(
@@ -902,7 +914,7 @@ def _in_shared_memory(program, structs):
         ),
         *(
             member
-            for block in getattr(program, "cbuffers", None) or []
+            for block in blocks
             for member in getattr(block, "members", None) or []
         ),
     ]

@@ -81,6 +81,16 @@ class Case:
     note: str = ""
     lang: str = ""
     src: Path | None = None
+    # Native SPIR-V whose one-dimensional textures the translation binds as single-row images.
+    row_texture_source: Path | None = None
+    # A SPIR-V probe can omit the harness's unused input at slot 0 while retaining its output at slot 1.
+    omitted_input: bool = False
+    # Input indices whose final contents are also results. A custom check receives their
+    # bytes after the ordinary output, in input order and viewed as out_dtype.
+    writable_inputs: tuple[int, ...] = ()
+    # A single write to the first texel of a storage image layer or texel buffer.
+    # The tuple gives the dimension, format, layer and packed little-endian texel.
+    storage_write: tuple[str, str, int, bytes] | None = None
 
     @property
     def input_buffers(self):
@@ -111,6 +121,22 @@ class Case:
                 raise ValueError(
                     "Case slots must be one distinct non-negative slot per input and one for the output"
                 )
+        if self.writable_inputs and (
+            self.check is None
+            or self.omitted_input
+            or not all(
+                isinstance(index, int)
+                and not isinstance(index, bool)
+                and 0 <= index < len(self.input_buffers)
+                and self.input_buffers[index].nbytes % np.dtype(self.out_dtype).itemsize
+                == 0
+                for index in self.writable_inputs
+            )
+            or self.writable_inputs != tuple(sorted(set(self.writable_inputs)))
+        ):
+            raise ValueError(
+                "Writable inputs require a check, no omitted input and distinct, ordered input indices with whole output elements"
+            )
         if self.src is None:
             d = CASES_DIR / self.id
             srcs = sorted(p for p in d.iterdir() if p.suffix in EXT_LANG)
@@ -2893,12 +2919,13 @@ BY_ID = {c.id: c for c in CASES}
 
 
 def compare(case: Case, got: bytes):
-    """Return (ok, detail) for a raw output buffer."""
-    arr = np.frombuffer(
-        got[: case.out_count * np.dtype(case.out_dtype).itemsize], dtype=case.out_dtype
-    )
-    if arr.size < case.out_count:
+    """Return (ok, detail) for the output and any additional writable buffers."""
+    size = case.out_count * np.dtype(case.out_dtype).itemsize
+    for index in case.writable_inputs:
+        size += case.input_buffers[index].nbytes
+    if len(got) < size:
         return False, {"reason": "short output"}
+    arr = np.frombuffer(got[:size], dtype=case.out_dtype)
     if case.check is not None:
         return case.check(case.inputs, arr)
     want = case.expected().astype(case.out_dtype)
@@ -2920,13 +2947,14 @@ def compare(case: Case, got: bytes):
         # ULP distance on the monotone integer line (sign-magnitude -> two's complement ordering)
         a = np.where(a < 0, -(a & 0x7FFFFFFF), a)
         b = np.where(b < 0, -(b & 0x7FFFFFFF), b)
+        # Infinity is one encoding past the largest finite value. Only finite pairs have a ULP tolerance.
+        finite = np.isfinite(a32) & np.isfinite(b32)
         both_nan = np.isnan(a32) & np.isnan(b32)
-        bad = (np.abs(a - b) > k) & ~both_nan
-        bad |= np.isnan(a32) != np.isnan(b32)
-    if sign:  # a zero result must carry the oracle's sign bit
+        bad = np.where(finite, np.abs(a - b) > k, (a32 != b32) & ~both_nan)
+    if sign:  # A required signed zero must be exact, including its sign.
         a32, b32 = arr.astype(np.float32), want.astype(np.float32)
         zero = b32 == 0
-        bad |= zero & (np.signbit(a32) != np.signbit(b32))
+        bad |= zero & (a32.view(np.uint32) != b32.view(np.uint32))
     bad = np.nonzero(bad)[0]
     detail = {"mismatches": int(bad.size), "n": int(want.size)}
     if bad.size:

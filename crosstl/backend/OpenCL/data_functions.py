@@ -96,7 +96,17 @@ class OpenCLDataFunctionMixin:
         if call is None:
             return None
         key, result, parameters, body = call
-        name = self.declare_opencl_data_helper(key, result, parameters, body)
+        # Keep the native instruction when returning to OpenCL C. Other outputs
+        # still need the portable helper, as do two-lane short dot products.
+        if getattr(self, "target", None) == "opencl" and (
+            func_name in _SHUFFLES
+            or func_name == "upsample"
+            or _PACKED_DOT.fullmatch(func_name)
+            or (func_name in ("dot", "dot_acc_sat") and parameters[0][0] == 4)
+        ):
+            name = func_name
+        else:
+            name = self.declare_opencl_data_helper(key, result, parameters, body)
         return f"{name}({', '.join(self.visit(arg) for arg in args)})"
 
     def opencl_data_result_type(self, func_name, args):

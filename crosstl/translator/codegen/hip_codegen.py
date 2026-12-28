@@ -120,6 +120,7 @@ from .value_array_parameters import (
 from .vector_arithmetic import VectorArithmeticMixin
 from .written_function_names import (
     CUDA_CALLABLE_FUNCTION_NAMES,
+    CUDA_TEMPLATED_CALLABLE_FUNCTION_NAMES,
     refuse_written_foreign_calls,
 )
 from .written_type_names import refuse_written_foreign_types
@@ -328,7 +329,12 @@ class HipCodeGen(
         try:
             output = self.render_program(node)
             refuse_written_foreign_types(output, self.written_foreign_type_names, "HIP")
-            refuse_written_foreign_calls(output, CUDA_CALLABLE_FUNCTION_NAMES, "HIP")
+            refuse_written_foreign_calls(
+                output,
+                CUDA_CALLABLE_FUNCTION_NAMES,
+                "HIP",
+                templated_callable_names=CUDA_TEMPLATED_CALLABLE_FUNCTION_NAMES,
+            )
         finally:
             self.written_foreign_type_names = None
         return output
@@ -404,27 +410,7 @@ class HipCodeGen(
             }
         )
         self.reject_unsupported_generic_functions(node)
-        (
-            self.query_resource_names,
-            self.query_metadata_function_params,
-        ) = self.collect_resource_query_requirements(node)
-        (
-            self.structured_buffer_length_names,
-            self.structured_buffer_length_function_params,
-        ) = self.collect_structured_buffer_length_requirements(node)
-        self.query_functions_by_name = {
-            getattr(func, "name", None): func
-            for func in self.query_collect_functions(node)
-        }
-        self.query_functions_by_name = {
-            name: func for name, func in self.query_functions_by_name.items() if name
-        }
-        function_names = [
-            getattr(func, "name", None) for func in self.query_collect_functions(node)
-        ]
-        self.overloaded_function_names = {
-            name for name in function_names if name and function_names.count(name) > 1
-        }
+        self.prepare_resource_query_metadata(node)
         self.reserve_explicit_hip_resource_bindings(node)
 
         self.add_includes()

@@ -2,7 +2,8 @@
 
 import pytest
 
-from tools.coverage import lowering, probes, validators
+from tests.conformance import interface, vulkan_resources
+from tools.coverage import lowering, probes, runner, validators
 from tools.coverage.features.common import prototype
 from tools.coverage.model import (
     STRING,
@@ -28,6 +29,53 @@ def method(owner, name, result, *params):
     )
 
 
+def dimensions_query(owner, width):
+    return Feature(
+        "hlsl",
+        "method",
+        f"{owner}.GetDimensions",
+        Signature(VOID, (Param(Type("uint"), "out"),) * width),
+        group=owner,
+        crossgl="GetDimensions",
+        spelling="GetDimensions",
+    )
+
+
+@pytest.mark.parametrize(
+    ("owner", "width"),
+    [
+        ("Buffer", 1),
+        ("StructuredBuffer", 2),
+        ("Texture3D", 3),
+        ("RWTexture2DMSArray", 4),
+    ],
+)
+@pytest.mark.parametrize(
+    ("language", "vector"), [("hlsl", "uint"), ("crossgl", "uvec")]
+)
+def test_get_dimensions_stores_every_output_in_declaration_order(
+    owner, width, language, vector
+):
+    query = dimensions_query(owner, width)
+    probe = probes.build(query, language)
+    values = ", ".join(f"a{i}" for i in range(width))
+    call = f"obj.GetDimensions({values});"
+    result = values if width == 1 else f"{vector}{width}({values})"
+    assert probe.source.count(call) == 1
+    assert probe.source.index(call) < probe.source.index(f"outp[i] = {result};")
+    assert call not in probes.build(query, language, baseline=True).source
+
+
+@pytest.mark.skipif(
+    not lowering.can_lower("hlsl"), reason="dxc or spirv-dis is not installed"
+)
+def test_get_dimensions_keeps_the_native_buffer_query_live():
+    probe = probes.build(dimensions_query("Buffer", 1), "hlsl")
+    assembly, log = lowering.lower("hlsl", probe.source, probe.entry)
+    assert assembly, log
+    assert "OpImageQuerySize" in assembly
+
+
 def test_64_bit_integers_are_read_through_32_bit_buffers_in_hlsl():
     exchange = method(
         "RWByteAddressBuffer",
@@ -44,6 +92,28 @@ def test_64_bit_integers_are_read_through_32_bit_buffers_in_hlsl():
     )
 
 
+@pytest.mark.parametrize("language", ["hlsl", "crossgl"])
+@pytest.mark.parametrize(
+    "name,index", [("InterlockedExchange", 2), ("InterlockedCompareExchange", 3)]
+)
+def test_byte_address_exchange_stores_original_value(language, name, index):
+    owner = "RWByteAddressBuffer"
+    word = Type("uint")
+    exchange = Feature(
+        "hlsl",
+        "method",
+        f"{owner}.{name}",
+        Signature(VOID, (Param(word),) * index + (Param(word, "out"),)),
+        group=owner,
+        crossgl=name,
+        spelling=name,
+    )
+    shader = probes.build(exchange, language).source
+    assert shader.count(f"obj.{name}(") == 1
+    assert shader.index(f"obj.{name}(") < shader.index(f"outp[i] = a{index};")
+    assert name not in probes.build(exchange, language, baseline=True).source
+
+
 SAMPLE_LEVEL = method(
     "Texture2D",
     "SampleLevel",
@@ -56,7 +126,7 @@ SAMPLE_LEVEL = method(
 
 def test_method_probe_declares_its_object_and_sampler():
     source = probes.build(SAMPLE_LEVEL, "hlsl").source
-    assert "Texture2D<float4> obj : register(t0);" in source
+    assert "Texture2D<float4> obj : register(t4);" in source
     assert "SamplerState smp : register(s0);" in source
     assert "float4 r = obj.SampleLevel(smp, a1, a2);" in source
     crossgl = probes.build(SAMPLE_LEVEL, "crossgl").source
@@ -66,6 +136,55 @@ def test_method_probe_declares_its_object_and_sampler():
 
 
 VEC4 = Type("float", (4,))
+BUFFER_LOAD = method("Buffer", "Load", VEC4, Type("int"))
+
+
+@pytest.mark.parametrize(
+    ("feature", "input_name", "descriptors"),
+    [
+        (
+            SAMPLE_LEVEL,
+            "fin",
+            {2: vulkan_resources.SAMPLER, 4: vulkan_resources.SAMPLED},
+        ),
+        (BUFFER_LOAD, "iin", {4: vulkan_resources.UNIFORM_TEXEL}),
+    ],
+    ids=["sample", "texel-buffer"],
+)
+def test_method_probes_keep_the_harness_buffer_slots(
+    tmp_path, feature, input_name, descriptors
+):
+    probe = probes.build(feature, "hlsl")
+    rust = runner.translate(probe.source, probe.suffix, "rust", "directx")
+    assert (
+        f"#[spirv(storage_buffer, descriptor_set = 0, binding = 0)] {input_name}:"
+        in rust
+    )
+    assert "#[spirv(storage_buffer, descriptor_set = 0, binding = 1)] outp:" in rust
+    assert "#[spirv(descriptor_set = 0, binding = 4)] obj: &Image!" in rust
+    path = tmp_path / "probe.spvasm"
+    path.write_text(runner.translate(probe.source, probe.suffix, "vulkan", "directx"))
+    found = interface.interface(path, "spirv", 1)
+    assert found["bindings"] == (0, 1)
+    assert {r["binding"]: r["type"] for r in found["resources"]} == descriptors
+
+
+def test_a_colliding_texture_register_still_displaces_the_probe_buffers(tmp_path):
+    # t0 wins over u0 even when the buffers are declared first. The host must reject the displaced buffers.
+    probe = probes.build(SAMPLE_LEVEL, "hlsl")
+    source = probe.source.replace("register(t4)", "register(t0)")
+    rust = runner.translate(source, probe.suffix, "rust", "directx")
+    assert "#[spirv(descriptor_set = 0, binding = 0)] obj: &Image!" in rust
+    assert "#[spirv(storage_buffer, descriptor_set = 0, binding = 1)] fin:" in rust
+    assert "#[spirv(storage_buffer, descriptor_set = 0, binding = 2)] outp:" in rust
+    path = tmp_path / "probe.spvasm"
+    path.write_text(runner.translate(source, probe.suffix, "vulkan", "directx"))
+    with pytest.raises(
+        interface.InterfaceChanged, match=r"slots \[0, 1\], found \[1, 2\]"
+    ):
+        interface.interface(path, "spirv", 1)
+
+
 TEXTURE_LOD = feature(
     "textureLod", VEC4, Type.other("sampler2D"), Type("float", (2,)), Type("float")
 )
@@ -233,7 +352,7 @@ FEEDBACK_LEVEL = method(
 
 def test_gather_raw_reads_a_uint_texture():
     source = probes.build(GATHER_RAW, "hlsl").source
-    assert "Texture2D<uint> obj : register(t0);" in source
+    assert "Texture2D<uint> obj : register(t4);" in source
     assert "Texture2D<uint> obj;" in probes.build(GATHER_RAW, "crossgl").source
 
 
@@ -242,7 +361,7 @@ def test_feedback_probe_declares_the_texture_it_records():
     assert (
         "FeedbackTexture2DArray<SAMPLER_FEEDBACK_MIN_MIP> obj : register(u8);" in source
     )
-    assert "Texture2DArray<float4> tex : register(t0);" in source
+    assert "Texture2DArray<float4> tex : register(t4);" in source
     assert "obj.WriteSamplerFeedbackLevel(tex, smp, a2, a3);" in source
 
 
@@ -379,3 +498,34 @@ def test_a_counterpart_stands_in_for_a_signature_only_in_the_crossgl_probe():
     assert "vec3 r = frexp(a0, a1);" in source
     with pytest.raises(probes.ProbeError, match="no signature"):
         probes.build(feature, "wgsl")
+
+
+def test_hlsl_normalized_storage_probe_keeps_its_format_through_crossgl():
+    from .construct_grammar import construct_feature
+
+    feature = construct_feature("hlsl", "unorm-storage-image")
+    source = probes.build(feature, "hlsl").source
+    assert "RWTexture2D<unorm float4> img : register(u3);" in source
+    imported = runner.translate(source, ".hlsl", "cgl", "directx")
+    assert "@ format(rgba8)" in imported
+    translated = runner.translate(imported, ".cgl", "directx", "cgl")
+    assert '[[vk::image_format("rgba8")]]' in translated
+    assert "RWTexture2D<unorm float4>" in translated
+
+
+@pytest.mark.parametrize("language", ["hlsl", "slang"])
+def test_normalized_storage_probe_compiles_to_a_vulkan_rgba8_image(language):
+    from .construct_grammar import construct_feature
+
+    if not lowering.can_lower(language):
+        pytest.skip(f"no {language} compiler or spirv-dis")
+    feature = construct_feature(language, "unorm-storage-image")
+    source = probes.build(feature, language).source
+    verdict = validators.validate(language, source)
+    assert verdict.accepted, verdict.log
+    assert "ignored" not in verdict.log
+    assembly, log = lowering.lower(language, source, keep_bindings=True)
+    assert assembly, log
+    [image] = vulkan_resources.declarations(assembly)
+    assert image["type"] == vulkan_resources.STORAGE_IMAGE
+    assert image["format"] == "rgba8"

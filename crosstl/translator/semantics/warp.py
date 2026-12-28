@@ -65,6 +65,7 @@ from .hub_types import (
 from .local_bindings import local_bindings
 from .rewrite import (
     call,
+    child_slot_list,
     child_slots,
     clone,
     field_slots,
@@ -74,7 +75,11 @@ from .rewrite import (
 )
 from .uniform_functions import uniform_functions
 from .warp_exits import divided_branches, returns_before
-from .warp_helpers import inline_warp_helpers, refuse_returning_warp_helpers
+from .warp_helpers import (
+    fresh_warp_name,
+    inline_warp_helpers,
+    refuse_returning_warp_helpers,
+)
 
 __all__ = [
     "ORDERED_WORKGROUP_BARRIER",
@@ -295,9 +300,11 @@ class WarpLegalizer:
             c.name: _literal_int(getattr(c, "value", None))
             for c in getattr(program, "constants", None) or []
         }
+        # The final barrier check emits no variables.
+        self.next_index = {}
         self.names = {
             value
-            for node in program.walk()
+            for node in (() if self.is_final else program.walk())
             for value in (
                 getattr(node, "name", None),
                 getattr(node, "identifier", None),
@@ -310,6 +317,8 @@ class WarpLegalizer:
         # The intrinsic whose barrier may be out of some invocations' reach.
         self.unproven = None
         self.strict = False
+        self.escapes = _ESCAPES[:2] if target in _WAITS_FOR_RUNNING else _ESCAPES
+        self.may_exit = self.has_syncwarp = self.has_combine = False
         self.exchanges = {}
         self.declarations = []
         self.early_returns = set()
@@ -349,12 +358,7 @@ class WarpLegalizer:
         )
 
     def fresh(self, stem):
-        index = 0
-        while f"{stem}_{index}" in self.names:
-            index += 1
-        name = f"{stem}_{index}"
-        self.names.add(name)
-        return name
+        return fresh_warp_name(stem, self.names, self.next_index)
 
     def run(self):
         if not self.mentions(self.program):
@@ -369,8 +373,8 @@ class WarpLegalizer:
         )
         reached = _reached_functions(self.program, self.selected)
         for function in getattr(self.program, "functions", None) or []:
-            if is_compute_function_entry(function) and self.mentions(function):
-                if self.selected(function):
+            if is_compute_function_entry(function):
+                if self.selected(function) and self._prepare_entry(function):
                     self.entry(function, function)
                 continue
             if reached is None or id(function) in reached:
@@ -385,9 +389,9 @@ class WarpLegalizer:
                         function, "a function other than the entry point"
                     )
             entry = getattr(stage, "entry_point", None)
-            if not isinstance(entry, A.FunctionNode) or not self.mentions(entry):
+            if not isinstance(entry, A.FunctionNode) or not self.selected(entry):
                 continue
-            if not self.selected(entry):
+            if not self._prepare_entry(entry):
                 continue
             kind = getattr(getattr(stage, "stage", None), "value", stage.stage)
             if str(kind) != "compute":
@@ -441,6 +445,23 @@ class WarpLegalizer:
         """Whether the last warp may hold fewer than 32 lanes."""
         return self.is_host_sized or self.lanes % WARP_SIZE != 0
 
+    def _prepare_entry(self, entry):
+        """Find the warp operations and possible exits before rewriting one entry."""
+        # Neither lowering nor checking a warp operation adds a break, continue or return.
+        # Check once per entry before the uniformity analysis visits each loop repeatedly.
+        self.may_exit = self.has_syncwarp = self.has_combine = False
+        found = False
+        for node in entry.walk():
+            if isinstance(node, self.escapes):
+                self.may_exit = True
+            elif isinstance(node, A.FunctionCallNode):
+                if call_name(node) == SYNCWARP:
+                    self.has_syncwarp = True
+                if self.is_warp_call(node):
+                    found = True
+                    self.has_combine = self.has_combine or self.combines(node)
+        return found
+
     def entry(self, stage, entry):
         self.lanes = self.workgroup_lanes(stage, entry)
         # Several warps may take different paths, so their shared barrier needs workgroup-uniform control flow. CUDA
@@ -450,10 +471,7 @@ class WarpLegalizer:
             self.is_final  # Only a barrier that has to be proved is marked.
             or self.target == "wgsl"
             or self.lanes > WARP_SIZE
-            or any(
-                isinstance(node, A.FunctionCallNode) and call_name(node) == SYNCWARP
-                for node in entry.walk()
-            )
+            or self.has_syncwarp
         )
         self.exchanges, self.declarations = {}, []
         self.scope.push()
@@ -505,10 +523,14 @@ class WarpLegalizer:
         """Find what differs between lanes, and the returns and branches that leave a vote or reduction to others."""
         strict, self.strict = self.strict, True
         self.nonuniform = self.nonuniform_locals(body)
-        self.early_returns = returns_before(
-            body, self.combines, self._uniform_expression, self.divergent_exit
-        )
-        self.divided = divided_branches(body, self.combines, self._uniform_expression)
+        self.early_returns, self.divided = set(), {}
+        if self.has_combine:
+            self.early_returns = returns_before(
+                body, self.combines, self._uniform_expression, self.divergent_exit
+            )
+            self.divided = divided_branches(
+                body, self.combines, self._uniform_expression
+            )
         self.strict = strict
         self.running = None
         if self.early_returns or self.divided:
@@ -703,7 +725,7 @@ class WarpLegalizer:
             lazy = {"right"}
         elif isinstance(node, A.TernaryOpNode):
             lazy = {"true_expr", "false_expr"}
-        for field, key in list(child_slots(node)):
+        for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             replacement = self.expression(
                 child, prelude, results, conditional or field in lazy
@@ -1141,16 +1163,17 @@ class WarpLegalizer:
         are told apart; a name that resolves to no local of the original body (a global, a parameter, or a node
         this pass created) is keyed by the name, and is non-uniform when any variable of that name is.
         """
-        declared = {
-            node.name for node in _walk(body) if isinstance(node, A.VariableNode)
-        }
+        declared = set()
+        writes = []
+        _collect_writes(body, declared, writes)
         self.locals = frozenset(declared)
         self.bindings = local_bindings(body)
         self.nonuniform = set()
         self.nonuniform_names = set()
         while True:
             before = len(self.nonuniform)
-            self._writes(body, False)
+            for _, node, children in writes:
+                self._writes(node, children, False)
             if len(self.nonuniform) == before:
                 return self.nonuniform
 
@@ -1173,13 +1196,7 @@ class WarpLegalizer:
         self.nonuniform.add(key)
         self.nonuniform_names.add(name)
 
-    def _writes(self, node, divergent):
-        if node is None:
-            return
-        if isinstance(node, list):
-            for item in node:
-                self._writes(item, divergent)
-            return
+    def _writes(self, node, children, divergent):
         if isinstance(node, A.VariableNode):
             if divergent or (
                 node.initial_value is not None
@@ -1212,18 +1229,17 @@ class WarpLegalizer:
             )
         elif isinstance(node, A.SwitchNode):
             nested = divergent or not self._uniform_expression(node.expression)
-        for field, key in child_slots(node):
-            child = get_child(node, field, key)
-            self._writes(child, nested if field != "condition" else divergent)
+        for field, child, subtree in children:
+            self._writes(child, subtree, divergent if field == "condition" else nested)
 
     def divergent_exit(self, body):
         """True when a break, continue or return in ``body`` sits under a non-uniform condition (strict mode only).
 
         Where barriers wait for the invocations that have not returned, a return leaves the others in step.
         """
-        if not self.strict:
+        if not self.strict or not self.may_exit:
             return False
-        escapes = _ESCAPES[:2] if self.target in _WAITS_FOR_RUNNING else _ESCAPES
+        escapes = self.escapes
 
         def search(node, divergent):
             if isinstance(node, escapes) and divergent:
@@ -1245,13 +1261,29 @@ class WarpLegalizer:
         return body is not None and search(body, False)
 
 
-def _walk(node):
+def _collect_writes(node, declared, writes, field=None):
+    """Keep paths to potential writes, in structural order, for one fixed point.
+
+    Only the tree shape is stable. Each round must check expressions and divergent
+    exits on the original nodes with the facts known at that point in the walk.
+    """
     if isinstance(node, list):
         for item in node:
-            yield from _walk(item)
+            _collect_writes(item, declared, writes, field)
         return
-    if isinstance(node, A.ASTNode):
-        yield from _descendants(node)
+    if not isinstance(node, A.ASTNode):
+        return
+    if isinstance(node, A.VariableNode):
+        declared.add(node.name)
+    children = []
+    for name, key in child_slot_list(node):
+        _collect_writes(get_child(node, name, key), declared, children, name)
+    if (
+        children
+        or isinstance(node, (A.VariableNode, A.AssignmentNode))
+        or (isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"))
+    ):
+        writes.append((field, node, children))
 
 
 def _root_identifier(node):

@@ -16,10 +16,12 @@ from ..common_ast import (
 )
 from .RustAst import (
     ClosureNode,
+    ConstNode,
     ForNode,
     FunctionCallNode,
     LetNode,
     RangeNode,
+    StaticNode,
     TupleNode,
 )
 from .value_types import _is_unsuffixed_numeric_literal, walk_nodes
@@ -170,6 +172,8 @@ class RustLiteralLocalMixin:
                     statement.vtype = self.infer_literal_local_type(
                         statement, [*statements[index + 1 :], value]
                     )
+                self.infer_let_type(statement)
+            elif isinstance(statement, (ConstNode, StaticNode)):
                 self.infer_let_type(statement)
 
     def _expect_operand_types(self, node):

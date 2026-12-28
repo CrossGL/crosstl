@@ -76,6 +76,7 @@ from .enum_utils import (
     collect_struct_payload_enums,
     enum_value_expression,
     generic_enum_specialized_type_name,
+    generic_type_parts,
 )
 from .fixed_sampler_contracts import fixed_sampler_records, with_slang_fixed_samplers
 from .fragment_output_targets import frag_data_attachment_index
@@ -113,7 +114,10 @@ from .slang_buffer_block_types import SlangBufferBlockTypesMixin
 from .slang_builtin_input_members import lower_slang_builtin_input_members
 from .slang_byte_address_words import SlangThreeComponentAccess
 from .slang_call_expressions import SlangCallExpressionMixin
-from .slang_compute_derivative_groups import validate_slang_compute_derivative_group
+from .slang_compute_derivative_groups import (
+    SLANG_DERIVATIVE_BUILTINS,
+    validate_slang_compute_derivative_group,
+)
 from .slang_conservative_depth import slang_conservative_depth_semantic
 from .slang_control_flow import SlangControlFlowMixin
 from .slang_cull_distance import (
@@ -126,6 +130,7 @@ from .slang_declaration_modifiers import (
 )
 from .slang_declarations import SlangDeclarationsMixin
 from .slang_device_memory import slang_device_memory_type
+from .slang_dynamic_objects import SlangDynamicObjects
 from .slang_entry_bindings import SlangEntryBindings
 from .slang_expression_nodes import (
     HIT_TRIANGLE_VERTEX_POSITIONS,
@@ -338,6 +343,7 @@ class SlangCodeGen(
         self.workgroup_atomics = SlangWorkgroupAtomics(self, ())
         self.indent_str = "    "
         self.variable_types = {}
+        self.slang_constant_references = {}
         self.local_variable_types = self.variable_types
         self.image_resource_types = {}
         self.image_resource_accesses = {}
@@ -353,6 +359,7 @@ class SlangCodeGen(
         self.current_shader_type = None
         self.current_expression_expected_type = None
         self.slang_expected_value_node = None
+        self.slang_dynamic_objects = SlangDynamicObjects()
         self.user_function_names = set()
         self.user_functions_by_name = {}
         self.user_function_return_types = {}
@@ -550,6 +557,7 @@ class SlangCodeGen(
         self.slang_foreign_type_names = set()
         try:
             code = self.generate_program(ast)
+            code = "".join(self.slang_dynamic_objects.interfaces.values()) + code
             refuse_written_slang_foreign_types(self, code)
         finally:
             self.slang_foreign_type_names = None
@@ -622,6 +630,7 @@ class SlangCodeGen(
             self.current_expression_expected_type = None
             self.slang_expected_value_node = None
             self.collect_function_tables(ast)
+            self.slang_dynamic_objects = SlangDynamicObjects(ast)
             user_structs = self.collect_user_structs(ast)
             self.user_struct_names = {
                 struct.name for struct in user_structs if getattr(struct, "name", None)
@@ -1197,7 +1206,9 @@ class SlangCodeGen(
             return ""
         if getattr(node, "name", None) in self.glsl_buffer_block_struct_names:
             return ""
-        result = f"struct {node.name}\n{{\n"
+        result = (
+            f"struct {node.name}{self.slang_dynamic_objects.bases(node.name)}\n{{\n"
+        )
         self.indent_level += 1
 
         members = getattr(node, "members", [])
@@ -1251,6 +1262,7 @@ class SlangCodeGen(
             declaration = prefix + self.format_declaration(member_type, member.name)
             result += f"{self.indent()}{declaration}{semantic_str};\n"
 
+        result += self.slang_dynamic_objects.members(node.name, self.indent())
         self.indent_level -= 1
         result += "};"
         return result
@@ -1700,19 +1712,10 @@ class SlangCodeGen(
         if not isinstance(func_name, str) or func_name in self.user_function_names:
             return None
 
-        if func_name in {
+        if func_name in SLANG_DERIVATIVE_BUILTINS or func_name in {
             "fract",
             "bitfieldReverse",
             "reversebits",
-            "dFdx",
-            "dFdy",
-            "dFdxCoarse",
-            "dFdxFine",
-            "dFdyCoarse",
-            "dFdyFine",
-            "fwidth",
-            "fwidthCoarse",
-            "fwidthFine",
             "inversesqrt",
             "inverseSqrt",
         }:
@@ -2177,6 +2180,12 @@ class SlangCodeGen(
         mapped_type = type_map.get(type_name)
         if mapped_type is not None:
             return mapped_type
+
+        if type_name.startswith("Tuple<") and "Tuple" not in self.user_struct_names:
+            # Keep Slang's heterogeneous tuple and convert each member type
+            # in both a variable declaration and the matching constructor.
+            _, members = generic_type_parts(type_name)
+            return "Tuple<" + ", ".join(self.convert_type(t) for t in members) + ">"
 
         generic_resource_type = self.map_slang_generic_resource_type(type_name)
         if generic_resource_type is not None:

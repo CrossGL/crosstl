@@ -81,7 +81,7 @@ def test_tessellation_probes_state_each_languages_domain_spacing_and_patch_value
         (
             "rust",
             "tessellation-level-input",
-            "#[spirv(tess_level_inner)] inner: [f32; 2]",
+            '"OpDecorate %var BuiltIn TessLevelInner"',
         ),
         (
             "rust",
@@ -144,6 +144,18 @@ def test_tessellation_probes_state_each_languages_domain_spacing_and_patch_value
     for language, missing in absent.items():
         listed = {f.name for f in constructs.features(language, GRAMMAR)}
         assert listed & names == names - missing, language
+
+
+def test_slang_patch_probes_check_the_hull_and_domain_through_hlsl():
+    for direction, stage in (("input", "evaluation"), ("output", "control")):
+        feature = construct_feature("slang", f"tessellation-patch-{direction}")
+        assert (feature.target, feature.stage) == ("hlsl", f"tessellation-{stage}")
+        probe = probes.build(feature, "slang")
+        assert probe.entry == "main"
+        assert "output.extra = patch[0].position;" in probe.source
+        if direction == "input":
+            assert "constants.extra * coord.y" in probe.source
+    assert not construct_feature("slang", "tessellation-level-input").target
 
 
 def test_hlsl_and_slang_domain_probes_carry_the_hull_a_pipeline_pairs_them_with():
@@ -581,3 +593,31 @@ def test_metal_output_probes_translate_to_the_host_interface_of_the_native_probe
             construct_feature("glsl", "mesh-per-primitive-output"), "crossgl"
         ).source
     )
+
+
+def test_rust_tessellation_decorates_both_patch_levels():
+    for name in (
+        "tessellation-control",
+        "tessellation-control-spacing-fractional-even",
+        "tessellation-control-spacing-fractional-odd",
+        "tessellation-control-winding-ccw",
+        "tessellation-control-point-mode",
+        "tessellation-patch-vertices",
+        "tessellation-level-input",
+    ):
+        source = probes.build(construct_feature("rust", name), "rust").source
+        assert "#![feature(asm_experimental_arch)]" in source
+        assert source.count(' Patch"') == 2
+        for level in ("outer", "inner"):
+            if name == "tessellation-level-input":
+                assert f"OpDecorate %var BuiltIn TessLevel{level.title()}" in source
+                assert f"{level}[0]" in source
+            else:
+                assert (
+                    f'"OpDecorate {{level}} Patch", level = in(reg) {level}' in source
+                )
+                assert f"{level}[0] = 1.0;" in source
+        # Both levels must still reach the built-ins in the imported program.
+        crossgl = runner.translate(source, ".rs", "cgl", "rust")
+        for level in ("Outer", "Inner"):
+            assert f"gl_TessLevel{level}[0]" in crossgl

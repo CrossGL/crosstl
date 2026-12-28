@@ -14,11 +14,13 @@ from dataclasses import dataclass, replace
 from .. import ast as A
 from ..float_limit_constants import FLOAT_LIMIT_CONSTANTS
 from ..semantics.hub_types import type_from_name
+from ..semantics.opencl_intrinsics import ENQUEUE_CONSTANTS
 from ..semantics.rewrite import is_pure
 from ..standard_constants import standard_math_constant
 from .buffer_length_arguments import BUFFER_DIMENSIONS
 from .generic_pointer_spaces import is_null_pointer
 from .opencl_builtins import (
+    SUBGROUP_MASKS,
     WORK_ITEM_VALUES,
     common_type,
     convert,
@@ -26,14 +28,19 @@ from .opencl_builtins import (
     mask,
     work_item_read,
 )
+from .opencl_conversions import CONVERSION_PREFIXES, explicit_conversion
 from .opencl_device_memory import opencl_device_memory_call
 from .opencl_layouts import flat_element, pack, slot_element, unpack
 from .opencl_matrices import matrix_from_name
 from .opencl_refusals import refuse
 from .opencl_types import (
     BOOL,
+    CLK_EVENT,
     FLOAT,
     NULL,
+    QUEUE,
+    RESERVE_ID,
+    SIZE_T,
     UINT,
     CLType,
     convert_type,
@@ -142,6 +149,8 @@ class OpenCLExpressionMixin:
             symbol = self.lookup(node.name)
             if symbol is None:
                 refuse(f"assignment: '{node.name}' is not a variable")
+            if symbol.type.kind == "pipe":
+                refuse("assignment: OpenCL pipes are not assignable")
             if symbol.kind in ("uniform", "constant"):
                 refuse(f"assignment: '{node.name}' is read-only")
             return symbol.text, symbol.type, symbol.space
@@ -231,6 +240,14 @@ class OpenCLExpressionMixin:
         symbol = self.lookup(name)
         if symbol is not None:
             return unpack(symbol.text, symbol.type)
+        if name in ENQUEUE_CONSTANTS:
+            if name == "CLK_NULL_QUEUE":
+                return name, QUEUE
+            if name == "CLK_NULL_EVENT":
+                return name, CLK_EVENT
+            return name, _INT
+        if name == "CLK_NULL_RESERVE_ID":
+            return name, RESERVE_ID
         builtin = self.work_item_builtin(name)
         if builtin is not None:
             return self.work_item(builtin, None)
@@ -267,6 +284,12 @@ class OpenCLExpressionMixin:
         op = node.operator
         left, lt = self.expression(node.left)
         right, rt = self.expression(node.right)
+        if (
+            op in _EQUALITY
+            and QUEUE in (lt, rt)
+            and (lt == rt or is_null_pointer(node.left) or is_null_pointer(node.right))
+        ):
+            return f"({left} {op} {right})", BOOL
         if op in _ON_POINTERS and "array" in (lt.kind, rt.kind):
             # An array operand is the address of its first element (C99 6.3.2.1).
             left, lt = self.array_as_pointer(node.left, left, lt)
@@ -519,6 +542,7 @@ class OpenCLExpressionMixin:
             isinstance(base_node, A.IdentifierNode)
             and self.lookup(base_node.name) is None
             and self.work_item_builtin(base_node.name) is not None
+            and self.work_item_builtin(base_node.name) not in SUBGROUP_MASKS
         ):
             return self.work_item(self.work_item_builtin(base_node.name), node.member)
         text, t = self.stored_member(node)
@@ -634,6 +658,8 @@ class OpenCLExpressionMixin:
             return self.user_call(name, arguments, node)
         if name in self.structs:
             return self._struct_constructor(name, arguments)
+        if name.startswith(CONVERSION_PREFIXES):
+            return explicit_conversion(self, name, arguments)
         matrix = matrix_from_name(name)
         if matrix is not None:
             return self.matrix_constructor(matrix, arguments)
@@ -645,6 +671,12 @@ class OpenCLExpressionMixin:
         computed = self.matrix_call(name, arguments)
         if computed is not None:
             return computed
+        if name == "size_t":
+            # Native OpenCL casts arrive as calls. Keep the device's address width.
+            if len(arguments) != 1:
+                refuse("constructor: size_t takes one argument")
+            text, source = self.expression(arguments[0])
+            return convert(text, source, SIZE_T), SIZE_T
         constructed = type_from_name(name)
         if constructed is not None:
             return self._value_constructor(CLType("value", constructed), arguments)

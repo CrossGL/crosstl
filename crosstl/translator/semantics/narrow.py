@@ -347,6 +347,8 @@ def mentions_narrow(program) -> bool:
             "const_type",
         ):
             declared = getattr(node, field, None)
+            if declared is None:
+                continue
             if (
                 widened(declared) is not None
                 or narrow_of(element_type_node(declared)) is not None

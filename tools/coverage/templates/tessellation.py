@@ -15,8 +15,8 @@ translation to GLSL writes the hull's modes in the evaluation shader's layout. H
 per-patch values through the patch-constant structure, and has no system value for the control point count, which is
 the ``InputPatch`` size. Metal evaluates a triangle or a quad patch in a post-tessellation vertex function that reads
 its per-patch values as ``[[stage_in]]`` attributes; the partitioning and the winding are pipeline state, and Metal
-has neither isolines, point output, a control stage nor a built-in for the levels. rust-gpu has no ``Patch``
-decoration. GLSL ES 3.00, WGSL and the kernel languages have no tessellation stages.
+has neither isolines, point output, a control stage nor a built-in for the levels. rust-gpu uses inline SPIR-V to
+apply the required ``Patch`` decoration to the two level arrays. GLSL ES 3.00, WGSL and the kernel languages have no tessellation stages.
 
 CrossGL states a feature every target spells in the form of the tessellation stage probes of :mod:`..crossgl`, with
 the domain and the patch-constant structure on the stage, and a feature only GLSL and rust-gpu spell in the GLSL
@@ -306,11 +306,10 @@ def hlsl_domain_stage(slang: bool) -> Template:
 
 HLSL = _hlsl(slang=False)
 SLANG = _hlsl(slang=True)
-# slangc writes the per-patch value and the control point at the same output location when it targets SPIR-V, which
-# its own SPIR-V validation rejects, so the Slang probe of a per-patch output is checked as the HLSL slangc writes.
-SLANG["tessellation-patch-output"] = replace(
-    SLANG["tessellation-patch-output"], target="hlsl"
-)
+# Both probes include a hull shader. For SPIR-V, slangc assigns the patch constant and the
+# control point the same output location on that hull. Check both entries as HLSL with DXC.
+for _name in ("tessellation-patch-input", "tessellation-patch-output"):
+    SLANG[_name] = replace(SLANG[_name], target="hlsl")
 
 
 def _metal(domain: str, expression: str, extra: bool) -> Template:
@@ -345,10 +344,28 @@ METAL = {
 
 
 def _rust_program(model: str, params: str, body: str) -> Template:
+    assembly = (
+        "#![feature(asm_experimental_arch)]\nuse core::arch::asm;\n"
+        if "asm!(" in body
+        else ""
+    )
     return Template(
-        program="#![no_std]\nuse spirv_std::glam::*;\nuse spirv_std::spirv;\n\n"
+        program=f"#![no_std]\n{assembly}use spirv_std::glam::*;\nuse spirv_std::spirv;\n\n"
         f"#[spirv({model})]\npub fn main({params}) {{\n{body}}}\n",
         entry="main",
+    )
+
+
+def _rust_level(name: str, count: int) -> str:
+    # An input passed by value would decorate only its local copy.
+    return (
+        f"    let {name} = unsafe {{\n"
+        f"        let mut levels = [0.0f32; {count}];\n"
+        '        asm!("%var = OpVariable typeof{ptr} Input",\n'
+        f'             "OpDecorate %var BuiltIn TessLevel{name.title()}",\n'
+        '             "OpDecorate %var Patch", "%value = OpLoad _ %var",\n'
+        '             "OpStore {ptr} %value", ptr = in(reg) &mut levels);\n'
+        "        levels\n    };\n"
     )
 
 
@@ -357,13 +374,12 @@ def _rust_evaluation(
 ) -> Template:
     count = _DOMAINS[domain][2]
     params = f"#[spirv(tess_coord)] coord: Vec3, position: [Vec4; {count}], "
-    if levels:
-        params += "#[spirv(tess_level_outer)] outer: [f32; 4], #[spirv(tess_level_inner)] inner: [f32; 2], "
+    inputs = _rust_level("outer", 4) + _rust_level("inner", 2) if levels else ""
     position = _spelled(expression, "coord", "outer[0]", "inner[0]", "")
     return _rust_program(
         f"tessellation_evaluation({domain}, {modes})",
         params + "#[spirv(position)] out_position: &mut Vec4",
-        f"    *out_position = {position};\n",
+        f"{inputs}    *out_position = {position};\n",
     )
 
 
@@ -378,10 +394,13 @@ def _rust_control(modes: str, params: str = "", scale: str = "2.0") -> Template:
     return _rust_program(
         f"tessellation_control(output_vertices = 3{modes})",
         params + _RUST_CONTROL,
+        '    unsafe { asm!("OpDecorate {level} Patch", level = in(reg) outer); }\n'
+        '    unsafe { asm!("OpDecorate {level} Patch", level = in(reg) inner); }\n'
         f"    out_position[id as usize] = position[id as usize] * {scale};\n{_RUST_LEVELS}",
     )
 
 
+RUST_CONTROL = _rust_control("")
 RUST = {
     **{
         name: _rust_evaluation(

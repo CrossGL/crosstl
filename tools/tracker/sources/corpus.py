@@ -8,7 +8,9 @@ diagnostic code, for someone to separate what can be rewritten from what cannot 
 from __future__ import annotations
 
 import json
+import math
 import re
+import shlex
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from pathlib import Path
@@ -18,12 +20,18 @@ from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 
 MILESTONE = "Real programs"
 SPEED = "Fast and small"
-FIXED = "Every program this stopped translates now, so the issue is closed."
+FIXED = "The affected corpus checks have run again without this failure, so the issue is closed."
 MANIFEST = Path("tests/conformance/corpus/manifest.json")
 _GOOD = "usable"
-# These cells say nothing about CrossTL.
-_UNCHECKED = {"validator-timeout", "unvalidated", "harness-error"}
-_SLOW = {"timeout": "reached the time limit"}
+# These are gaps in the checks themselves. They cannot settle a translator issue.
+_UNCHECKED = {
+    "validator-timeout": "checker exceeded the time limit",
+    "unvalidated": "checker was unavailable",
+    "harness-error": "test harness failed",
+}
+_VALIDATED = {"usable", "degraded", "invalid"}
+_CRASHES = {"worker-crash", "translator-error"}
+_SLOW = {"timeout": "timeout"}
 # Seconds after which translating one program is a problem of its own.
 SLOW_SECONDS = 10
 _WEBGL = "essl"
@@ -37,11 +45,36 @@ _WRONG = {
 
 def read(paths: Iterable[Path]) -> list[dict]:
     """The cells of one or more ``results.jsonl`` files; the first file that has a cell wins."""
+    from tests.conformance.corpus.run import CODES, TARGETS
+
     cells: dict[str, dict] = {}
     for path in paths:
+        seen = set()
         for line in path.read_text(encoding="utf-8").splitlines():
             record = json.loads(line)
-            cells.setdefault(record["cell"], record)
+            identity = f"{record['slice']}:{record['unit']}|{record['target']}"
+            errors = record.get("errors", [])
+            if (
+                record["cell"] != identity
+                or identity in seen
+                or not all(
+                    isinstance(record[field], str) and record[field]
+                    for field in ("slice", "unit")
+                )
+                or any(
+                    record.get(field) is not None and not isinstance(record[field], str)
+                    for field in ("message", "diagnosticCode")
+                )
+                or not isinstance(errors, list)
+                or not all(isinstance(error, str) for error in errors)
+                or record["outcome"] not in CODES
+                or record["target"] not in TARGETS
+                or record["language"] not in text.IMPORTERS
+                or record["feasibility"] not in {"feasible", "partial", "infeasible"}
+            ):
+                raise ValueError(f"Invalid corpus measurement for {identity}")
+            seen.add(identity)
+            cells.setdefault(identity, record)
     return list(cells.values())
 
 
@@ -62,6 +95,15 @@ def _cause(record: dict) -> tuple[str, ...]:
     if record["target"] == _WEBGL:
         return (_WEBGL, record.get("diagnosticCode") or record["outcome"])
     return (record["outcome"], text.pattern(text.message(_said(record))))
+
+
+def _diagnostic(record: dict) -> str:
+    """The first structured checker error often falls outside the last 600 characters of its log.
+
+    Keep the older grouping in _cause so better excerpts edit existing reports in place.
+    """
+    errors = record.get("errors") or []
+    return text.message(errors[0] if errors else _said(record)) or record["outcome"]
 
 
 def _projects(manifest: dict) -> dict[str, dict]:
@@ -87,16 +129,38 @@ def _program(record: dict, projects: dict[str, dict]) -> str:
     return f"{unit} ({record['slice']})"
 
 
-def _command(record: dict, targets: Iterable[str]) -> list[str]:
+def _command(
+    record: dict, targets: Iterable[str], *, repeated: bool = False
+) -> list[str]:
+    output = "repeated-cost" if repeated else "corpus-out"
+    workers = " --workers 1" if repeated else ""
     return [
         "```bash",
-        f"python -m tests.conformance.corpus.run --slices {record['slice']} --units {record['unit']}"
-        f" --targets {','.join(sorted(targets))} --output corpus-out --no-gate",
+        f"python -m tests.conformance.corpus.run --slices {shlex.quote(record['slice'])} --units {shlex.quote(record['unit'])}"
+        f" --targets {shlex.quote(','.join(sorted(targets)))}{workers} --output {output} --no-gate",
         "```",
         "",
         "It downloads the pinned program, translates it and writes the result and the full diagnostic to"
-        " `corpus-out/results.jsonl`.",
+        f" `{output}/results.jsonl`.",
     ]
+
+
+def _route(record: dict) -> str:
+    return f"slice:{record['slice']}|{record['target']}"
+
+
+def _members(
+    records: list[dict], prefix: str = "", *, cpu: frozenset[str] = frozenset()
+) -> str:
+    """Large groups identify the affected slice and target. Clearing them requires a complete rerun of each."""
+
+    def item(record: dict) -> str:
+        return "time/cpu/" if record["cell"] in cpu else prefix
+
+    marker = items_marker(item(r) + r["cell"] for r in records)
+    if len(marker) > (48_000 if prefix == "check/" else 25_000):
+        marker = items_marker(item(r) + _route(r) for r in records)
+    return marker
 
 
 def _finding(records: list[dict], projects: dict[str, dict], repository: str):
@@ -107,13 +171,14 @@ def _finding(records: list[dict], projects: dict[str, dict], repository: str):
     programs: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for record in records:
         programs[(record["slice"], record["unit"])].append(record)
+    first_targets = {r["target"] for r in programs[(first["slice"], first["unit"])]}
     languages = Counter(group[0]["language"] for group in programs.values())
     main = languages.most_common(1)[0][0]
     ordered = sorted(languages, key=text.name)
     targets = sorted({r["target"] for r in records}, key=text.name)
     webgl = first["target"] == _WEBGL
     refused = first["outcome"] == "refused"
-    said = text.message(_said(first)) or first["outcome"]
+    said = _diagnostic(first)
     subject = f"Real {text.names(text.name(name) for name in ordered)} programs"
     if webgl and refused:
         code = cause[1].rsplit(".", 1)[-1].replace("-", " ")
@@ -141,11 +206,15 @@ def _finding(records: list[dict], projects: dict[str, dict], repository: str):
     listed = []
     for group in programs.values():
         line = _program(group[0], projects)
-        detail = text.message(_said(group[0]))
+        if len(targets) > 1:
+            line += " to " + text.names(text.name(r["target"]) for r in group)
+        detail = _diagnostic(group[0])
         if webgl or detail != said:
             line += f": {text.code(text.short(detail, 160))}"
         listed.append(line)
-    if len(programs) >= 5 or not refused:
+    if first["outcome"] in _CRASHES:
+        priority = "high"
+    elif len(programs) >= 5 or not refused:
         priority = "high" if not webgl else "medium"
     else:
         priority = "medium" if len(programs) > 1 else "low"
@@ -156,13 +225,19 @@ def _finding(records: list[dict], projects: dict[str, dict], repository: str):
         text.body(
             [
                 MARKER.format(key),
-                items_marker(r["cell"] for r in records),
+                _members(records),
             ],
             [
                 intro,
-                [text.fence(first.get("message") or first["outcome"])],
+                [
+                    text.fence(
+                        "\n".join(first.get("errors") or [])
+                        or first.get("message")
+                        or first["outcome"]
+                    )
+                ],
                 ["### Programs", "", *text.bullets(listed)],
-                ["### Reproduce", "", *_command(first, targets)],
+                ["### Reproduce", "", *_command(first, first_targets)],
                 [
                     "### Where to look",
                     "",
@@ -219,12 +294,15 @@ def _tracking(source: str, records: list[dict], repository: str) -> Finding:
         key,
         title,
         text.body(
-            [MARKER.format(key), items_marker(_slice(r["slice"]) for r in records)],
+            [
+                MARKER.format(key),
+                items_marker(_route(r) for r in records if r["outcome"] != _GOOD),
+            ],
             [
                 [
                     "The corpus holds shaders and kernels from public projects at pinned commits. A program counts as"
-                    " translated when the target's own checker accepts the output. Programs with a stage the target"
-                    " does not have are left out. Each cause of a failure is a sub-issue, the one that stops most"
+                    " translated when the target's own checker accepts the output. Unsupported stages only enter"
+                    " this table for crashes and timeouts. Each cause of a failure is a sub-issue, the one that stops most"
                     " programs first in priority.",
                 ],
                 table,
@@ -243,39 +321,188 @@ def _tracking(source: str, records: list[dict], repository: str) -> Finding:
     )
 
 
-def _slow(source: str, records: list[dict], projects, repository: str) -> Finding:
-    """Programs that take too long to translate, in bands, so that timing noise does not edit the issue."""
-    worst: dict[tuple[str, str], dict] = {}
-    for record in records:
-        unit = (record["slice"], record["unit"])
-        if unit not in worst or _band(record) > _band(worst[unit]):
-            worst[unit] = record
-    ordered = sorted(worst.values(), key=lambda r: (-_band(r), r["slice"], r["unit"]))
-    key = make_key("latency", source)
-    slowest = ordered[0]
+def _unchecked(
+    target: str, outcome: str, records: list[dict], projects: dict, repository: str
+) -> Finding:
+    """A missing native tool can affect a whole platform. Give it one issue, not one per program."""
+    records = sorted(records, key=lambda r: r["cell"])
+    first = records[0]
+    key = make_key("corpus-check", target, outcome)
+    reason = _UNCHECKED[outcome]
     return Finding(
         key,
-        f"{text.name(source)} programs that take over {SLOW_SECONDS} seconds to translate",
+        f"The {text.name(target)} corpus {reason}",
         text.body(
-            [MARKER.format(key), items_marker(r["cell"] for r in records)],
+            [MARKER.format(key), _members(records, "check/")],
             [
                 [
-                    f"{text.count(len(ordered), 'real program')} from {text.name(source)} took more than"
-                    f" {SLOW_SECONDS} seconds to translate, or reached the time limit, on the CI runner.",
+                    f"The {text.name(target)} {reason} for {text.count(len(records), 'program')}."
+                    " The corpus could not verify the generated shaders. Translator issues for these cells stay open."
+                ],
+                [text.fence(first.get("message") or outcome)],
+                [
+                    "### Affected programs",
+                    "",
+                    *text.bullets((_program(r, projects) for r in records), 12),
+                ],
+                ["### Reproduce", "", *_command(first, [target])],
+                [
+                    "### Where to look",
+                    "",
+                    "- The native checker in `tests/conformance/corpus/checks.py`",
+                    "- Tool installation and results in `.github/workflows/corpus.yml`",
                 ],
                 [
-                    "### Programs",
+                    "### Done when",
                     "",
-                    *text.bullets(
-                        f"{_program(r, projects)} to {text.name(r['target'])}: "
-                        + _SLOW.get(r["outcome"], f"over {_band(r)} seconds")
-                        for r in ordered
-                    ),
+                    "The checker returns a verdict for each affected program. Rejected shaders are tracked separately.",
                 ],
+            ],
+            repository,
+            "each affected shader has a checker verdict",
+        ),
+        (
+            LABEL,
+            "corpus",
+            "bug",
+            "ci-failure",
+            "area:ci",
+            text.backend_label(target),
+            "priority:medium",
+            "effort:medium",
+        ),
+        parent="epic/quality",
+        milestone="Production ready",
+        weight=len(records),
+    )
+
+
+def _check(record: dict) -> str:
+    """A checker verdict is independent of translation and timing."""
+    return "check/" + record["cell"]
+
+
+def _slow(
+    source: str,
+    records: list[dict],
+    projects,
+    repository: str,
+    repeated: list[list[dict]],
+) -> Finding:
+    """Show every slow target for a program, in bands so time fluctuations rarely edit the issue."""
+    programs = defaultdict(dict)
+    for record in records:
+        programs[(record["slice"], record["unit"])][record["target"]] = record
+    cpu = frozenset(r["cell"] for group in repeated for r in group)
+    related = set()
+    refusals = defaultdict(list)
+    for group in repeated:
+        refusals[(group[0]["slice"], group[0]["unit"])].append(group)
+    records = [*records, *(r for group in repeated for r in group)]
+    ordered = sorted(
+        programs.keys() | refusals.keys(),
+        key=lambda key: (
+            -max(map(_band, programs.get(key, {}).values()), default=0),
+            key,
+        ),
+    )
+    targets = sorted({r["target"] for r in records}, key=text.name)
+    table = [
+        "| Program | " + " | ".join(map(text.name, targets)) + " |",
+        "| --- |" + " --- |" * len(targets),
+    ]
+
+    def row(label: str, timings: dict[str, str]) -> str:
+        cells = [label, *(timings.get(t, "—") for t in targets)]
+        return "| " + " | ".join(cells) + " |"
+
+    # Leave room for the cell marker, instructions and any carried-over failures from an incomplete run.
+    room = text.BODY_LIMIT // 2
+    for index, unit in enumerate(ordered):
+        lines = []
+        if entries := programs.get(unit):
+            timings = {
+                target: _SLOW.get(entry["outcome"], f"over {_band(entry)} s")
+                for target, entry in entries.items()
+            }
+            lines.append(row(_program(next(iter(entries.values())), projects), timings))
+        # The same program can hit different diagnostics on disjoint sets of targets.
+        for group in refusals.get(unit, ()):
+            representative = group[0]
+            ref = make_key("corpus", text.digest(*_cause(representative)))
+            related.add(ref)
+            code = text.code(representative["diagnosticCode"])
+            label = (
+                _program(representative, projects)
+                + f" — {code}, refusal {text.code(ref)}"
+            )
+            # Rounding up could put the displayed bound above the fastest measurement.
+            bound = (100 * SLOW_SECONDS // len(group)) / 100
+            lines.append(
+                row(label, {r["target"]: f"over {bound:.2f} CPU s" for r in group})
+            )
+        line = "\n".join(lines)
+        if len(line) > room:
+            table += [
+                "",
+                f"See the [corpus artifacts](https://github.com/{repository}/actions/workflows/corpus.yml?query=branch%3Amain)"
+                f" for {len(ordered) - index} more programs.",
+            ]
+            break
+        table.append(line)
+        room -= len(line) + 1
+    key = make_key("latency", source)
+    title = f"{text.name(source)} programs that take over {SLOW_SECONDS} seconds to translate"
+    intro = []
+    reproduce = []
+    if programs:
+        dash = (
+            "A dash marks a target outside that row's group."
+            if repeated
+            else "A dash means the run reported no slow translation for that target."
+        )
+        intro.append(
+            f"{text.count(len(programs), 'real program')} from {text.name(source)} took more than"
+            f" {SLOW_SECONDS} seconds to process or reached the time limit on the CI runner. {dash}"
+            " Timing includes the time spent diagnosing unsupported inputs."
+        )
+        first = programs[ordered[0]]
+        reproduce = _command(next(iter(first.values())), first)
+    done = f"Every program takes under {SLOW_SECONDS} seconds with the same output or typed diagnostic,"
+    resolved = f"no program takes over {SLOW_SECONDS} seconds"
+    if repeated:
+        title = f"Reduce the cost of translating {text.name(source)} programs, including repeated refusals"
+        intro.append(
+            f"For {text.count(len(refusals), 'program')}, the translator spent more than {SLOW_SECONDS} CPU seconds"
+            " diagnosing the same refusal across at least three targets. Each row gives a lower bound"
+            " per target for one diagnostic. Check the related refusal before starting a fix."
+        )
+        if programs:
+            reproduce += ["", "Reproduce the repeated refusal separately.", ""]
+        group = repeated[0]
+        reproduce += [
+            *_command(group[0], (r["target"] for r in group), repeated=True),
+            "",
+            "Compare `diagnosticCode` and `cpuSeconds` across these targets. Multiply the shortest"
+            " CPU time by the number of targets reporting the same diagnostic.",
+        ]
+        done = (
+            f"Each translation takes under {SLOW_SECONDS} seconds. Repeated refusals cost at most"
+            f" {SLOW_SECONDS} CPU seconds per program across the listed targets,"
+        )
+        resolved = "the individual translations and repeated refusals are within the time limits"
+    return Finding(
+        key,
+        title,
+        text.body(
+            [MARKER.format(key), _members(records, "time/", cpu=cpu)],
+            [
+                intro,
+                ["### Programs", "", *table],
                 [
                     "### Reproduce",
                     "",
-                    *_command(slowest, [slowest["target"]]),
+                    *reproduce,
                     "",
                     "Run the translation under `python -m cProfile -s cumulative -m crosstl translate ...` to see"
                     " where the time goes.",
@@ -283,12 +510,12 @@ def _slow(source: str, records: list[dict], projects, repository: str) -> Findin
                 [
                     "### Done when",
                     "",
-                    f"Every program translates in under {SLOW_SECONDS} seconds with the same output, and"
-                    " `tests/conformance/corpus/budgets.json` is tightened to match.",
+                    done
+                    + " and `tests/conformance/corpus/budgets.json` is tightened to match.",
                 ],
             ],
             repository,
-            f"no program takes over {SLOW_SECONDS} seconds",
+            resolved,
         ),
         (
             LABEL,
@@ -299,6 +526,7 @@ def _slow(source: str, records: list[dict], projects, repository: str) -> Findin
             "effort:large",
         ),
         parent="epic/performance",
+        references=tuple(sorted(related)),
         milestone=SPEED,
         weight=len(ordered),
     )
@@ -309,34 +537,143 @@ def _slice(name: str) -> str:
     return f"slice:{name}"
 
 
+def _valid_time(seconds) -> bool:
+    return type(seconds) in (int, float) and math.isfinite(seconds) and seconds >= 0
+
+
 def _band(record: dict) -> int:
     if record["outcome"] in _SLOW:
         return 1_000_000
-    seconds = record.get("seconds") or 0
+    seconds = record.get("seconds")
+    if not _valid_time(seconds):
+        return 0
     return max(
         (limit for limit in (0, 10, 30, 60, 120, 300) if seconds > limit), default=0
     )
+
+
+def _cpu_measured(record: dict) -> bool:
+    """Only a working translation or a typed refusal can settle a repeated diagnosis."""
+    code = record.get("diagnosticCode")
+    return (
+        record["feasibility"] == "feasible"
+        and _valid_time(record.get("cpuSeconds"))
+        and _valid_time(record.get("seconds"))
+        and (
+            record["outcome"] == _GOOD
+            or (
+                record["outcome"] == "refused"
+                and isinstance(code, str)
+                and text.DIAGNOSTIC_CODE.fullmatch(code) is not None
+            )
+        )
+    )
+
+
+def _repeated_costs(
+    records: list[dict],
+) -> tuple[dict[str, list[list[dict]]], set[str]]:
+    """Find shared front-end costs that no single target's wall clock would report.
+
+    A single outlier must not lift an otherwise cheap group over the limit. Use the
+    fastest CPU sample as a lower bound for every target reporting the same cause.
+    """
+    groups = defaultdict(dict)
+    for row in records:
+        program = (row["language"], row["slice"], row["unit"])
+        if (
+            row["outcome"] == "refused"
+            and _cpu_measured(row)
+            and _band(row) < SLOW_SECONDS
+        ):
+            key = (program, row["diagnosticCode"], _cause(row))
+            groups[key][row["target"]] = row
+    repeated = defaultdict(list)
+    uncertain = set()
+    for (program, _, _), targets in sorted(groups.items()):
+        if len(targets) < 3:
+            continue
+        by_cost = sorted(
+            targets.values(), key=lambda row: (-row["cpuSeconds"], row["target"])
+        )
+        for n in range(len(by_cost), 2, -1):
+            if n * by_cost[n - 1]["cpuSeconds"] > SLOW_SECONDS:
+                repeated[program[0]].append(
+                    sorted(by_cost[:n], key=lambda r: r["target"])
+                )
+                break
+        else:
+            # Noise can also mask a continuing problem. Wait for a full recovery.
+            if sum(r["cpuSeconds"] for r in by_cost) > SLOW_SECONDS:
+                uncertain.update(r["cell"] for r in by_cost)
+    return repeated, uncertain
+
+
+def _evidence(
+    records: list[dict], manifest: dict, uncertain: set[str]
+) -> tuple[frozenset[str], frozenset[str]]:
+    """A result, a timing and a native checker verdict are independent observations."""
+    from tests.conformance.corpus.run import TARGETS
+
+    observed = set()
+    for r in records:
+        if r["outcome"] not in _UNCHECKED:
+            observed.add(r["cell"])
+        if r["outcome"] in _VALIDATED:
+            observed.add(_check(r))
+        seconds = r.get("seconds")
+        if r["outcome"] in _SLOW or _valid_time(seconds):
+            observed.add("time/" + r["cell"])
+        if _cpu_measured(r) and r["cell"] not in uncertain:
+            observed.add("time/cpu/" + r["cell"])
+
+    missing = set()
+    for name, part in manifest["slices"].items():
+        for target in TARGETS:
+            cells = {f"{name}:{u['path']}|{target}" for u in part["units"]}
+            missing.update(cells - observed)
+            if cells and cells <= observed:
+                observed.add(f"slice:{name}|{target}")
+            if cells and all("check/" + cell in observed for cell in cells):
+                observed.add(f"check/slice:{name}|{target}")
+            if cells and all("time/" + cell in observed for cell in cells):
+                observed.add(f"time/slice:{name}|{target}")
+            if cells and all("time/cpu/" + cell in observed for cell in cells):
+                observed.add(f"time/cpu/slice:{name}|{target}")
+        # Older parent issues recorded one marker for an entire slice.
+        if all(f"slice:{name}|{target}" in observed for target in TARGETS):
+            observed.add(_slice(name))
+        else:
+            missing.add(_slice(name))
+    return frozenset(observed), frozenset(missing)
 
 
 def scan(
     records: list[dict], manifest: dict, repository: str, commit: str = ""
 ) -> list[Scan]:
     projects = _projects(manifest)
-    cells = [
-        r
-        for r in records
-        if r["feasibility"] == "feasible" and r["outcome"] not in _UNCHECKED
-    ]
     causes: dict[tuple[str, ...], list[dict]] = defaultdict(list)
     slow: dict[str, list[dict]] = defaultdict(list)
     sources: dict[str, list[dict]] = defaultdict(list)
-    for record in cells:
+    unchecked: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for record in records:
+        outcome = record["outcome"]
+        if _band(record) >= SLOW_SECONDS:
+            slow[record["language"]].append(record)
+        # An unsupported stage can justify a refusal. It never justifies a crash or timeout.
+        if (
+            record["feasibility"] != "feasible"
+            and outcome not in _CRASHES
+            and outcome not in _SLOW
+        ):
+            continue
+        if outcome in _UNCHECKED:
+            unchecked[(record["target"], outcome)].append(record)
+            continue
         sources["webgl" if record["target"] == _WEBGL else record["language"]].append(
             record
         )
-        if _band(record) >= SLOW_SECONDS:
-            slow[record["language"]].append(record)
-        if record["outcome"] not in (_GOOD, *_SLOW):
+        if outcome not in (_GOOD, *_SLOW):
             causes[_cause(record)].append(record)
     findings = [_finding(group, projects, repository) for group in causes.values()]
     findings += [
@@ -344,26 +681,24 @@ def scan(
         for source, group in sorted(sources.items())
         if any(r["outcome"] != _GOOD for r in group)
     ]
+    repeated, uncertain = _repeated_costs(records)
     findings += [
-        _slow(source, group, projects, repository)
-        for source, group in sorted(slow.items())
+        _slow(source, slow[source], projects, repository, repeated[source])
+        for source in sorted(slow.keys() | repeated.keys())
     ]
-    # An issue stays open while one of its cells has no result in this run, such as a slice that was not run.
-    expected = {
-        f"{name}:{unit['path']}|{target}"
-        for name, part in manifest["slices"].items()
-        for unit in part["units"]
-        for target in ("metal", "hlsl", "glsl", "essl", "spirv")
-    }
-    skipped = set(manifest["slices"]) - {r["slice"] for r in cells}
-    unmeasured = expected - {r["cell"] for r in cells} | {_slice(s) for s in skipped}
+    findings += [
+        _unchecked(target, outcome, group, projects, repository)
+        for (target, outcome), group in sorted(unchecked.items())
+    ]
+    observed, unmeasured = _evidence(records, manifest, uncertain)
     return [
         Scan(
             "corpus",
             findings,
-            ("corpus/", "latency/") if cells else (),
+            ("corpus/", "latency/", "corpus-check/") if records else (),
             FIXED,
-            frozenset(unmeasured),
+            unmeasured,
             commit,
+            observed,
         )
     ]

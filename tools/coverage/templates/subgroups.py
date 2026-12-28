@@ -1,7 +1,7 @@
 """Subgroup-size, subgroup-invocation-id, num-subgroups, subgroup-id and workgroup-size probes: the compute built-ins
 that say how a workgroup is split into subgroups and how large it is.
 
-Each probe writes one built-in to its output as a float. GLSL reads ``gl_SubgroupSize``, ``gl_SubgroupInvocationID``,
+Each probe adds one built-in to its float input. GLSL reads ``gl_SubgroupSize``, ``gl_SubgroupInvocationID``,
 ``gl_NumSubgroups`` and ``gl_SubgroupID`` (GL_KHR_shader_subgroup_basic) and ``gl_WorkGroupSize``, and CrossGL the
 same names. HLSL has ``WaveGetLaneCount()`` and ``WaveGetLaneIndex()``; Slang adds ``WaveGetNumWaves()``,
 ``WaveGetWaveIndex()`` and ``WorkgroupSize()``. Metal uses the ``[[threads_per_simdgroup]]``,

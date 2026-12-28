@@ -97,3 +97,66 @@ def test_project_path_resolution_errors_are_not_treated_as_relative(error):
         _relpath(candidate, project)
     with pytest.raises(type(error), match=str(error)):
         _is_relative_to(candidate, project)
+
+
+@pytest.mark.parametrize("deleted_first", [False, True])
+def test_expected_outputs_use_one_snapshot_during_parallel_replacement(
+    monkeypatch, tmp_path, deleted_first
+):
+    from crosstl.project import pipeline
+
+    # On NTFS the old handle can resolve to the delete-pending directory
+    # while a second worker publishes the next version at the same path.
+    project = PureWindowsPath(r"C:\project")
+    deleted = PureWindowsPath(r"C:\$Extend\$Deleted\A17")
+    root = tmp_path.resolve()
+    calls = []
+
+    def resolve(path):
+        calls.append(path)
+        if path == root:
+            return project
+        # A second lookup must not invalidate a successful containment check.
+        if (calls.count(path) == 1) == deleted_first:
+            return deleted
+        return project / path.relative_to(root).as_posix()
+
+    monkeypatch.setattr(pipeline, "_resolved_comparison_path", resolve)
+    expected = pipeline._expected_artifact_identities(
+        root,
+        root / "out",
+        [{"path": "a.metal"}, {"path": "b.metal"}],
+        ["metal"],
+        [None],
+        set(),
+    )
+    assert expected == {
+        ("a.metal", "metal", "out/metal/a.metal", None),
+        ("b.metal", "metal", "out/metal/b.metal", None),
+    }
+    assert calls.count(root) == 1
+    for name in ("a.metal", "b.metal"):
+        assert calls.count(root / "out" / "metal" / name) == (2 if deleted_first else 1)
+
+
+def test_retry_does_not_let_a_replaced_output_escape_the_project(monkeypatch, tmp_path):
+    from crosstl.project import pipeline
+
+    root = tmp_path.resolve()
+    candidates = iter(
+        [
+            PureWindowsPath(r"C:\$Extend\$Deleted\A17"),
+            PureWindowsPath(r"C:\outside\k.metal"),
+        ]
+    )
+
+    def resolve(path):
+        return PureWindowsPath(r"C:\project") if path == root else next(candidates)
+
+    monkeypatch.setattr(pipeline, "_resolved_comparison_path", resolve)
+    assert (
+        pipeline._expected_artifact_identities(
+            root, root / "out", [{"path": "k.metal"}], ["metal"], [None], set()
+        )
+        == set()
+    )

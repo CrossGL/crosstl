@@ -104,6 +104,15 @@ def _is_pointer_reference(function, index):
 
 def aim_references(program):
     """Give the pointer locals of ``program`` that only a helper points somewhere the memory it points them into."""
+    # A direct assignment already excludes the local below. Only a
+    # call to a helper taking a pointer by reference can supply its root.
+    if not any(
+        _is_pointer_reference(function, index)
+        for function in program_function_nodes(program)
+        if isinstance(getattr(function, "body", None), A.BlockNode)
+        for index in range(len(function.parameters or ()))
+    ):
+        return
     helpers = _Helpers(program)
     for functions in helpers.named.values():
         for function in functions:

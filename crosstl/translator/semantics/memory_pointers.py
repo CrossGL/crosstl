@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import replace
+from functools import cached_property
 from typing import NamedTuple
 
 from .. import ast as A
@@ -113,6 +114,7 @@ from .rewrite import child_slots, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
+from .workgroup_pointer_outputs import pass_workgroup_arrays
 
 __all__ = [
     "TARGETS",
@@ -350,6 +352,56 @@ class PointerLowering:
                 # Nothing says what a library function's pointers point into.
                 raise _Unlowerable(info.function.name)
         self._find_zero_slots()
+        if (
+            self.viewed
+            and not self.pass_buffers
+            and not self.float_words
+            and not self.several
+        ):
+            self._entry_promotions()
+
+    def _entry_promotions(self):
+        """Find buffers that entries still need to promote, before rewriting the rest of the module."""
+        candidates = []
+        for instance in self.instances:
+            info = instance.info
+            if not info.entry:
+                continue
+            owned = [
+                name for name, (space, _) in info.storage.items() if space == "entry"
+            ]
+            if not owned:
+                continue
+            # An entry can name its own memory through a view, or through a conditional
+            # pointer even without a view. The latter needs the ordinary write.
+            if any((id(info.function), name) in self.viewed for name in owned):
+                candidates.append(instance)
+            elif any(isinstance(node, A.TernaryOpNode) for node in info.nodes):
+                return
+        if not candidates or len(candidates) == len(self.instances):
+            return
+        # Use the writer itself to see which operation the entry reaches first. A view
+        # might never be used, or another operation might require a different retry.
+        # Its temporary helpers, word choices and memory numbers must not escape.
+        probe = copy.copy(self)
+        probe.views = ViewWords(
+            self.program, self.views.rules, self.views.packed, self.views.blocks
+        )
+        probe.views.names = self.module_names | set(self.by_name) | set(self.globals)
+        probe.in_words, probe.wide = set(), {}
+        probe.numbers, probe.groups = self.numbers.copy(), self.groups.copy()
+        needs = []
+        for instance in candidates:
+            try:
+                InstanceWriter(probe, instance, probe.views.names).function()
+            except _NeedsGlobal as needed:
+                needs.append(needed)
+            except (_Unlowerable, _PointerFormError, _ViewError, *_NEEDS):
+                return
+            else:
+                return
+        # All the candidate entries require promotion. Keep their original order.
+        raise _Needs(needs)
 
     def instance(self, info, bindings, types):
         key = (id(info), tuple(sorted(bindings.items(), key=lambda item: item[0])))
@@ -506,8 +558,10 @@ class PointerLowering:
             if None not in known.members:
                 self._point_at_several(instance, name, (known,), null=True)
             return self._null(known)
-        place = self.pointer(instance, value)
         info = instance.info
+        place = self._untyped(
+            instance, info.pointers[name], self.pointer(instance, value)
+        )
         if place is not None and (
             name in info.stepped or place.viewed and self.moves(info, name)
         ):
@@ -613,7 +667,8 @@ class PointerLowering:
         for index, kind in callee.kinds.items():
             place = self._argument_place(instance, kind, call.arguments[index])
             if kind == "pointer":
-                place = self._untyped(instance, callee, index, place)
+                pointee = callee.pointers[callee.parameters[index].name]
+                place = self._untyped(instance, pointee, place)
             given[index] = place
         bindings, types, places, holders = {}, {}, {}, {}
         for index, place in given.items():
@@ -646,9 +701,8 @@ class PointerLowering:
                         (("+", slot),)
                     )
 
-    def _untyped(self, instance, callee, index, place):
-        """``place`` as the ``void*`` the parameter is, to which C and C++ convert every pointer to data."""
-        pointee = callee.pointers[callee.parameters[index].name]
+    def _untyped(self, instance, pointee, place):
+        """C and C++ convert data pointers to ``void*`` in assignments as well as calls."""
         if place is None or getattr(pointee, "name", None) != "void":
             return place
         return self._converted_to(instance, place, pointee)
@@ -795,10 +849,13 @@ class PointerLowering:
             return None
         return holder
 
+    @cached_property
+    def module_names(self):
+        """The names visible throughout this attempt, extended when buffers become global."""
+        return _global_names(self.program)
+
     def has_constant_size(self, value_type):
         """Whether every function can spell the size of the array type ``value_type``."""
-        names = _global_names(self.program)
-        names |= set(self.program.annotations.get(EXTENT_MACROS, ()))
 
         def constant(size):
             if isinstance(size, A.BinaryOpNode):
@@ -809,7 +866,10 @@ class PointerLowering:
                     for part in (size.condition, size.true_expr, size.false_expr)
                 )
             if isinstance(size, A.IdentifierNode):
-                return size.name in names
+                return (
+                    size.name in self.module_names
+                    or size.name in self.program.annotations.get(EXTENT_MACROS, ())
+                )
             converted, _ = integer_conversion(size)
             if converted is not None:
                 return constant(converted)
@@ -1312,7 +1372,7 @@ def _lost_reference(program, target):
 def _write(lowering):
     """Replace the program's functions by the lowering's instances of them."""
     program = lowering.program
-    names = _global_names(program)
+    names = lowering.module_names
     written = {}
     grouped = {}
     for instance in lowering.instances:
@@ -1362,7 +1422,7 @@ def _declare_globally(lowering, info, name):
     program, function = lowering.program, info.function
     if not info.entry:
         raise _Unlowerable(name)
-    taken = _global_names(program) | set(lowering.globals)
+    taken = lowering.module_names | set(lowering.globals)
     declarations, renames = [], {}
     if name in info.workgroup_locals:
         local = info.workgroup_locals[name]
@@ -1409,6 +1469,7 @@ def _declare_globally(lowering, info, name):
         *(getattr(program, "global_variables", None) or []),
         *declarations,
     ]
+    lowering.module_names.update(declaration.name for declaration in declarations)
 
 
 def _is_compute_entry(program, function):
@@ -1553,7 +1614,9 @@ def _declare_words(lowering):
     owners = [program, *_stages(program)]
     fields = ["global_variables", *["local_variables"] * len(owners[1:])]
     holders = {}
-    accessed = lowering.in_words | {root for root, _ in lowering.views.functions()}
+    # The writer has registered every helper. Parse each once for both its root and its body.
+    helpers = lowering.views.functions()
+    accessed = lowering.in_words | {root for root, _ in helpers}
     for owner, field in zip(owners, fields):
         for declaration in getattr(owner, field, None) or []:
             holders[declaration.name] = owner
@@ -1591,7 +1654,7 @@ def _declare_words(lowering):
     for block in getattr(program, "cbuffers", None) or []:
         if block.members and block.members[0].name in lowering.views.blocks:
             declare_block_words(block, lowering.views)
-    for root, function in reversed(lowering.views.functions()):
+    for root, function in reversed(helpers):
         owner = holders.get(root, program)
         if owner is program:
             program.functions = [function, *(program.functions or [])]
@@ -1609,7 +1672,10 @@ def _moved_buffers(program, function, helpers=None):
     if not _is_entry(program, function) or not getattr(function, "body", None):
         return []
     moved = set()
+    own = {parameter.name for parameter in function.parameters or []}
     for node in function_body_nodes(function):
+        if isinstance(node, A.VariableNode):
+            own.add(node.name)
         target = None
         if helpers and isinstance(node, A.FunctionCallNode):
             for given in helpers.get(call_name(node), []):
@@ -1623,11 +1689,6 @@ def _moved_buffers(program, function, helpers=None):
             moved.add(target.name)
     if not moved:
         return []
-    own = {parameter.name for parameter in function.parameters or []} | {
-        node.name
-        for node in function_body_nodes(function)
-        if isinstance(node, A.VariableNode)
-    }
     shared = [*(getattr(program, "global_variables", None) or [])]
     for stage in _stages(program):
         shared.extend(getattr(stage, "local_variables", None) or [])
@@ -1946,6 +2007,8 @@ def lowered_program(work, target, source, blocks=frozenset()):
         work
     )  # A pointer names its buffer, so ``src`` of two kernels has to be two names.
     separate_pointer_names(work)
+    if source == "cuda" and target in {"vulkan", "spirv"}:
+        pass_workgroup_arrays(work)
     aim_references(work)
     _point_references(work)
     _index_pointer_parameters(work)

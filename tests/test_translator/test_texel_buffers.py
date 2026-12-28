@@ -268,6 +268,35 @@ def test_spirv_texel_buffers_are_buffer_images_without_samplers(tmp_path):
     assert fetches and all(not operands.strip() for operands in fetches), fetches
 
 
+@pytest.mark.parametrize(
+    "prefix,scalar,texel_format",
+    [("", "float", "rgba32f"), ("i", "int", "rgba32i"), ("u", "uint", "rgba32ui")],
+)
+def test_hlsl_binds_unqualified_stage_local_texel_buffers(
+    tmp_path, prefix, scalar, texel_format
+):
+    # Rust shader arguments become resources in the stage, without a uniform
+    # qualifier. A buffer fetch takes a scalar index and no level of detail.
+    source = f"""shader test {{
+        compute probe {{
+            {prefix}samplerBuffer table @ set(0) @ binding(3);
+            {prefix}imageBuffer sink @ format({texel_format}) @ set(0) @ binding(4);
+            @ numthreads(1, 1, 1)
+            void main() {{
+                {prefix}vec4 pixel = texelFetch(table, 1);
+                imageStore(sink, 0, pixel);
+            }}
+        }}
+    }}"""
+    hlsl = _translate(tmp_path, source, ".cgl", "directx")
+    assert f"Buffer<{scalar}4> table : register(t3);" in hlsl
+    assert f"RWBuffer<{scalar}4> sink : register(u4);" in hlsl
+    assert f"{scalar}4 pixel = table.Load(1);" in hlsl
+    assert "sink[0] = pixel;" in hlsl
+    assert "SamplerState" not in hlsl
+    _compile_compute_hlsl(tmp_path, hlsl, "CSMain")
+
+
 def test_hlsl_declares_storage_texel_buffers_by_format_and_atomic_use(tmp_path):
     hlsl = _translate(tmp_path, GLSL_TEXEL_BUFFERS, ".comp", "directx")
     assert "Buffer<float4> inData : register(t0);" in hlsl

@@ -60,7 +60,10 @@ from .constrained_template_retention import (
     orphaned_specializations,
     removable_constrained_templates,
 )
-from .defaulted_template_arguments import canonical_struct_template_arguments
+from .defaulted_template_arguments import (
+    StructArgumentSpellings,
+    canonical_struct_template_arguments,
+)
 from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
@@ -1864,6 +1867,16 @@ class MetalPreprocessor(
         type_alias_fallback_position: Optional[int] = None,
         implicit_receiver_contract: Optional[_MetalReceiverContract] = None,
     ) -> Optional[Tuple[int, str]]:
+        # Most identifiers cannot start a call. Keep comments before subscripts,
+        # which the nested receiver scan accepts along with whitespace.
+        j = ident_end
+        while j < len(code) and code[j].isspace():
+            j += 1
+        if not code.startswith(("(", "{", "<", "::", ".", "->", "[", "/*", "//"), j):
+            return None
+        if self._is_member_identifier_context(code, ident_start):
+            return None
+
         # `field_variable_types` / `field_structs_by_name` cover EVERY struct/union
         # type (including method-less data carriers) and are used only to resolve
         # `obj.member` / `obj.member[i]` call arguments; call REWRITING still uses
@@ -1902,17 +1915,6 @@ class MetalPreprocessor(
         )
         if nested_member_rewrite is not None:
             return nested_member_rewrite
-        # Member access on a previous object (`a.var.m(...)`) is not a struct
-        # variable we tracked; skip when the identifier is a member access.
-        if self._is_member_identifier_context(code, ident_start):
-            return None
-
-        j = ident_end
-        while j < len(code) and code[j].isspace():
-            j += 1
-        if j >= len(code):
-            return None
-
         conversion_type = ident
         conversion_open = j
         if ident == "static_cast" and code[j] == "<":
@@ -2181,6 +2183,10 @@ class MetalPreprocessor(
                 reason="temporary-functor-overload-unresolved",
                 detail="no concrete operator() overload matches the call arguments",
             )
+
+        # Only an instance, an indexed instance or a functor can still match.
+        if code[j] not in ".([" or (code[j] == "(" and not operator_call_structs):
+            return None
 
         # Prefer the lexically visible declaration over the legacy positioned
         # type map. If the current declaration cannot be resolved, it must shadow
@@ -3377,6 +3383,9 @@ class MetalPreprocessor(
             Tuple[_MetalTemplateStruct, Dict[str, str]],
         ] = {}
         discovered_materialized_structs: Dict[str, Dict[Tuple[str, ...], str]] = {}
+        spellings = StructArgumentSpellings(
+            self, partial_match_type_aliases, concrete_structs_by_name
+        )
         resume = 0
         for match in named_identifiers(code, struct_templates_by_name):
             i = match.start()
@@ -3830,11 +3839,14 @@ class MetalPreprocessor(
             written_arguments = template_arguments
             if not (matching_partials or has_unmaterializable_partial):
                 template_arguments = canonical_struct_template_arguments(
-                    self,
+                    spellings,
                     primary_template,
                     template_arguments,
                     discovered_materialized_structs,
                     alias_types,
+                )
+                template_arguments = spellings.preferred(
+                    primary_template, template_arguments, i
                 )
             span_start = self._scoped_identifier_start(code, i)
             instantiations.append(

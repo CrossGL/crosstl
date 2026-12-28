@@ -19,7 +19,7 @@ just received.
 
 from typing import Any, Iterator
 
-from ..ast import NodeFacts
+from ..ast import FunctionNode, NodeFacts
 
 _SCALARS = (str, int, float, bool)
 _SEQUENCES = (list, tuple, set)
@@ -96,11 +96,34 @@ class WalkedProgram:
     """
 
     def __init__(self, root: Any):
+        # Only keep full walks of the program and its lowered functions.
+        # Saving every subtree would use quadratic space in a nested expression.
         self.root = root
-        self._nodes = None
+        self._program = list(walk_ast_values(root))
+        self._bodies = {
+            id(node.body): node.body
+            for node in self._program
+            if isinstance(node, FunctionNode) and node.body is not None
+        }
+        self._walks = {}
+        # Shared subtrees and parent links can make every body reach most of
+        # the program. Retain at most one more program's worth of references.
+        self._remaining = len(self._program)
 
-    def nodes(self) -> Iterator[Any]:
-        """What :func:`walk_ast_values` yields for the program, in the same order."""
-        if self._nodes is None:
-            self._nodes = list(walk_ast_values(self.root))
-        return iter(self._nodes)
+    def walk(self, root: Any) -> Iterator[Any]:
+        """Give each reader an independent iterator over the same node order."""
+        if root is self.root:
+            return iter(self._program)
+        key = id(root)
+        if key not in self._bodies:
+            # A specialized function or a replacement body can still change.
+            return walk_ast_values(root)
+        if key not in self._walks:
+            if self._remaining <= 0:
+                return walk_ast_values(root)
+            nodes = list(walk_ast_values(root))
+            self._remaining -= len(nodes)
+            if self._remaining < 0:
+                return iter(nodes)
+            self._walks[key] = nodes
+        return iter(self._walks[key])

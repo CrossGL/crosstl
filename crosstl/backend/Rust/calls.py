@@ -516,7 +516,7 @@ class RustCallMixin:
         args,
         mapped_resource_type,
     ):
-        if not mapped_resource_type.startswith("sampler"):
+        if not mapped_resource_type.startswith(self.SAMPLED_TYPE_PREFIXES):
             return None
 
         base_intrinsic = self.RUST_GPU_SAMPLE_WITH_METHOD_MAP.get(method_name)
@@ -544,7 +544,7 @@ class RustCallMixin:
     ):
         if method_name != "gather_with" or len(args) != 4:
             return None
-        if not mapped_resource_type.startswith("sampler"):
+        if not mapped_resource_type.startswith(self.SAMPLED_TYPE_PREFIXES):
             return None
 
         parsed_operand = self.parse_rust_gpu_sample_with_operand(args[-1])
@@ -565,12 +565,13 @@ class RustCallMixin:
         args,
         mapped_resource_type,
     ):
-        if not mapped_resource_type.startswith("sampler"):
+        if not mapped_resource_type.startswith(self.SAMPLED_TYPE_PREFIXES):
             return None
         if method_name == "fetch" and len(args) == 1:
             # OpImageFetch without an operand reads level 0, which a multisampled image and a texel buffer lack.
-            levels = "MS" not in mapped_resource_type and not (
-                mapped_resource_type.startswith("samplerBuffer")
+            levels = (
+                "MS" not in mapped_resource_type
+                and not mapped_resource_type.endswith("Buffer")
             )
             return (
                 f"texelFetch({', '.join([obj, args[0], *(['0'] if levels else [])])})"
@@ -617,8 +618,7 @@ class RustCallMixin:
 
     def rust_gpu_sample_with_intrinsic(self, base_intrinsic, operand_name):
         if operand_name == "bias":
-            if base_intrinsic.startswith("textureCompare"):
-                return None
+            # Compare forms also take the bias last, after the reference.
             return base_intrinsic
         if operand_name == "lod":
             return f"{base_intrinsic}Lod"
@@ -655,33 +655,21 @@ class RustCallMixin:
             return "imageLoad"
         if method_name == "write":
             return "imageStore"
+        sampled = mapped_resource_type.startswith(self.SAMPLED_TYPE_PREFIXES)
         if method_name == "fetch":
-            if mapped_resource_type.startswith("sampler"):
-                return "texelFetch"
-            return "imageLoad"
+            return "texelFetch" if sampled else "imageLoad"
         if method_name == "fetch_with_lod":
-            if mapped_resource_type.startswith("sampler"):
-                return "texelFetch"
-            return None
-        mapped_sample = self.RUST_GPU_SAMPLE_METHOD_MAP.get(method_name)
-        if mapped_sample is not None and mapped_resource_type.startswith("sampler"):
-            return mapped_sample
+            return "texelFetch" if sampled else None
         if method_name in {"query_size", "query_size_lod"}:
-            if mapped_resource_type.startswith("sampler"):
-                return "textureSize"
-            return "imageSize"
-        if method_name == "query_levels":
-            if mapped_resource_type.startswith("sampler"):
-                return "textureQueryLevels"
-            return None
-        if method_name == "query_lod":
-            if mapped_resource_type.startswith("sampler"):
-                return "textureQueryLod"
-            return None
+            return "textureSize" if sampled else "imageSize"
         if method_name == "query_samples":
-            if mapped_resource_type.startswith("sampler"):
-                return "textureSamples"
-            return "imageSamples"
+            return "textureSamples" if sampled else "imageSamples"
+        if sampled:
+            if method_name == "query_levels":
+                return "textureQueryLevels"
+            if method_name == "query_lod":
+                return "textureQueryLod"
+            return self.RUST_GPU_SAMPLE_METHOD_MAP.get(method_name)
         return None
 
     def map_resource_receiver_type(self, receiver_type, seen=None):
@@ -1055,6 +1043,16 @@ class RustCallMixin:
             return packing_call
         if "::" not in function_name:
             return None
+        address_type = self.acceleration_address_type(function_name)
+        if address_type is not None:
+            if (
+                len(args) != 1
+                or not arg_nodes
+                or self.map_type(self.infer_value_type(arg_nodes[0])) != address_type
+            ):
+                self.refuse_import(f"{function_name} takes one {address_type} address")
+                return ""
+            return f"accelerationStructureEXT({args[0]})"
         ray_flags = self.ray_flags_from_bits(function_name, args)
         if ray_flags is not None:
             return ray_flags

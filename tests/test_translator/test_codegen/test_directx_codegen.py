@@ -103,6 +103,7 @@ from crosstl.translator.cooperative_matrix import (
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.semantics import UnsizedArrayUnsupportedError
+from tests.kernel_value_helpers import kernel_values
 from tests.lowering_refusal_helpers import (
     emitter_refusal,
     hlsl_partial_output,
@@ -4050,8 +4051,8 @@ def test_hlsl_complex_compound_and_subgroup_operations_validate(tmp_path):
         "values[index], __crossgl_complex64_wave_read_lane_at(values[index],"
         in generated
     )
-    assert "return __crossgl_complex64_mul(beta, bias.Load(index));" in generated
-    assert "__crossgl_complex64_make(bias.Load(index), 0.0)" not in generated
+    assert "return __crossgl_complex64_mul(beta, bias[index]);" in generated
+    assert "__crossgl_complex64_make(bias[index], 0.0)" not in generated
     HLSLParser(HLSLLexer(generated).tokenize()).parse()
     assert_directx_compute_validates_if_available(generated, tmp_path)
 
@@ -8439,7 +8440,7 @@ def test_hlsl_structured_buffer_register_t0_and_rw_register_u0():
     assert (
         "RWStructuredBuffer<float4> outputPositions : register(u0);" in generated_code
     )
-    assert "float4 pos = inputPositions.Load(index);" in generated_code
+    assert "float4 pos = inputPositions[index];" in generated_code
     assert "outputPositions[index] = pos;" in generated_code
     assert "outputPositions.Store(" not in generated_code
 
@@ -9514,8 +9515,8 @@ def test_hlsl_metal_matmul_pointer_params_lower_to_resources(tmp_path):
     assert "float* A" not in generated_code
     assert "float* B" not in generated_code
     assert "float* X" not in generated_code
-    assert "A.Load(((row * params.inner_dim) + k))" in generated_code
-    assert "B.Load(((k * params.col_dim_x) + col))" in generated_code
+    assert "A[((row * params.inner_dim) + k)]" in generated_code
+    assert "B[((k * params.col_dim_x) + col)]" in generated_code
     assert "X[((row * params.col_dim_x) + col)] = sum;" in generated_code
     assert "X.Store(" not in generated_code
     HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
@@ -9800,7 +9801,7 @@ def test_hlsl_metal_scalar_constant_kernel_params_promote_to_cbuffers(tmp_path):
     assert "uint value" not in generated_code
     assert "index < input_coherent_size" in generated_code
     assert "timestamp[0] = fence_update_value;" in generated_code
-    assert "timestamp.Load(0) >= fence_wait_value" in generated_code
+    assert "timestamp[0] >= fence_wait_value" in generated_code
     HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
 
 
@@ -9925,7 +9926,7 @@ def test_hlsl_metal_resource_pointer_reference_offsets_write_back(tmp_path):
     )
     assert (
         "destination[uint((destination_offset + 0))] = "
-        "source.Load(uint((source_offset + 0)));" in generated
+        "source[uint((source_offset + 0))];" in generated
     )
     assert "inout StructuredBuffer" not in generated
     assert "inout RWStructuredBuffer" not in generated
@@ -13505,7 +13506,7 @@ def test_hlsl_metal_thread_array_accepts_extent_one_scalar_address(tmp_path):
     assert_directx_warnings_clean_if_available(generated, tmp_path)
 
 
-def test_hlsl_metal_private_pointer_local_alias_fails_closed(tmp_path):
+def test_hlsl_metal_private_pointer_local_alias_updates_the_variable(tmp_path):
     shader = """
     #include <metal_stdlib>
     using namespace metal;
@@ -13546,17 +13547,8 @@ def test_hlsl_metal_private_pointer_local_alias_fails_closed(tmp_path):
         assert result.returncode == 0, result.stdout + result.stderr
         assert air_path.stat().st_size > 0
 
-    with pytest.raises(DirectXPrivatePointerParameterError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    assert excinfo.value.function_name == "local_pointer_alias"
-    assert excinfo.value.parameter_name == "alias"
-    assert excinfo.value.reason == "local-pointer-declaration-unsupported"
+    values = kernel_values(tmp_path, shader, "directx", [("f", [0.0])], 1)
+    assert values == [[3.0]]
 
 
 def test_hlsl_metal_private_reference_local_alias_names_its_variable(tmp_path):
@@ -13944,7 +13936,7 @@ def test_hlsl_metal_multi_element_thread_array_scalar_address_is_transitive(tmp_
     assert_directx_warnings_clean_if_available(generated, tmp_path)
 
 
-def test_hlsl_metal_multi_element_thread_array_pointer_update_fails_closed(
+def test_hlsl_metal_multi_element_thread_array_pointer_update(
     tmp_path,
 ):
     shader = """
@@ -13962,20 +13954,8 @@ def test_hlsl_metal_multi_element_thread_array_pointer_update_fails_closed(
       output[0] = values[1];
     }
     """
-    shader_path = tmp_path / "unsupported_fixed_array_pointer_update.metal"
-    shader_path.write_text(shader)
-
-    with pytest.raises(DirectXPrivatePointerParameterError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    assert excinfo.value.function_name == "advance"
-    assert excinfo.value.parameter_name == "values"
-    assert excinfo.value.reason == "assignment-operator-unsupported"
+    values = kernel_values(tmp_path, shader, "directx", [("f", [0.0])], 1)
+    assert values == [[1.0]]
 
 
 def test_hlsl_metal_multi_element_thread_array_pointer_arithmetic_escape_fails_closed(
@@ -14575,7 +14555,7 @@ def test_hlsl_structured_buffer_fixed_width_aliases_map_resource_generics():
     assert "RWStructuredBuffer<uint16_t> counts : register(u3);" in generated_code
     assert "StructuredBuffer<int64_t> signedValues : register(t4);" in generated_code
     assert "RWStructuredBuffer<uint64_t> offsets : register(u5);" in generated_code
-    assert "uint16_t count = counts.Load(index);" in generated_code
+    assert "uint16_t count = counts[index];" in generated_code
     assert (
         "counts[index] = uint16_t((int(count) + int(uint16_t(1u))));" in generated_code
     )
@@ -14702,7 +14682,7 @@ def test_hlsl_structured_buffer_alias_arrays_infer_helper_parameter_sizes():
         "uint64_t readOffset(StructuredBuffer<uint64_t> localOffsets[2], uint which, uint index)"
         in generated_code
     )
-    assert "return localCounts[which].Load(index);" in generated_code
+    assert "return localCounts[which][index];" in generated_code
     assert (
         "counts[which][index] = uint16_t((int(count) + int(uint16_t(1u))));"
         in generated_code
@@ -14761,8 +14741,8 @@ def test_hlsl_unsized_structured_buffer_global_allows_multiple_fixed_helper_size
         "uint readFour(RWStructuredBuffer<uint> localCounts[4], uint index)"
         in generated_code
     )
-    assert "return localCounts[2].Load(index);" in generated_code
-    assert "return localCounts[3].Load(index);" in generated_code
+    assert "return localCounts[2][index];" in generated_code
+    assert "return localCounts[3][index];" in generated_code
     assert (
         "return (readThree(counts, index) + readFour(counts, index));" in generated_code
     )
@@ -14804,11 +14784,11 @@ def test_hlsl_structured_buffer_array_helpers_propagate_nested_fixed_sizes():
         "uint16_t readMid(RWStructuredBuffer<uint16_t> midCounts[3], uint index)"
         in generated_code
     )
-    assert "return leafCounts[2].Load(index);" in generated_code
+    assert "return leafCounts[2][index];" in generated_code
     assert "return readLeaf(midCounts, index);" in generated_code
     assert (
         "return uint16_t((int(readMid(counts, index)) + "
-        "int(afterCounts.Load(index))));" in generated_code
+        "int(afterCounts[index])));" in generated_code
     )
 
 
@@ -48196,7 +48176,7 @@ def test_structured_buffer_with_struct_element_type():
     assert (
         "RWStructuredBuffer<Particle> particleOutput : register(u0);" in generated_code
     )
-    assert "Particle p = particleInput.Load(index);" in generated_code
+    assert "Particle p = particleInput[index];" in generated_code
     assert "particleOutput[index] = p;" in generated_code
     assert "particleOutput.Store(" not in generated_code
     assert "struct Particle" in generated_code
@@ -48332,7 +48312,7 @@ def test_multiple_buffer_declarations_with_explicit_bindings():
     assert "RWByteAddressBuffer rawOutput : register(u3);" in generated_code
     assert "float4x4 viewProj;" in generated_code
     assert "float4 albedo;" in generated_code
-    assert "vertices.Load(index)" in generated_code
+    assert "vertices[index]" in generated_code
     assert "results[index] = value;" in generated_code
     assert "results.Store(" not in generated_code
     assert "rawData.Load(offset)" in generated_code

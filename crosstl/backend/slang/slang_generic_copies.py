@@ -184,8 +184,7 @@ class GenericCopies:
             inner = strip_array(element)
             return f"{inner}[{size}]{element[len(inner) :]}"
         if base == "Tuple":
-            self.declare_tuple(len(arguments))
-            base = f"Tuple{len(arguments)}"
+            base = self.declare_tuple(len(arguments))
         elif base == OPTIONAL and base not in self.generic_structs:
             self.declare_builtin_struct(
                 OPTIONAL, "<T>", [("bool", "hasValue"), ("T", "value")]
@@ -197,12 +196,18 @@ class GenericCopies:
         return self.instance(struct, arguments)
 
     def declare_tuple(self, count):
+        if count in self.tuple_structs:
+            return self.tuple_structs[count]
+        # A user can declare Tuple2<T, U> independently of Slang's Tuple<T, U>.
+        generic = self.unique(f"Tuple{count}")
         names = [f"T{index}" for index in range(count)]
         self.declare_builtin_struct(
-            f"Tuple{count}",
+            generic,
             f"<{', '.join(names)}>",
             [(name, f"_{index}") for index, name in enumerate(names)],
         )
+        self.tuple_structs[count] = generic
+        return generic
 
     def declare_builtin_struct(self, name, parameters, members):
         if name in self.generic_structs or name in self.structs:
@@ -481,7 +486,7 @@ class GenericCopies:
             return name
         base = split_generic(pattern)[0]
         generic, arguments = made
-        if re.fullmatch(r"Tuple\d+", generic) and base == "Tuple":
+        if base == "Tuple" and self.tuple_structs.get(len(arguments)) == generic:
             generic = "Tuple"
         return f"{generic}<{', '.join(arguments)}>"
 

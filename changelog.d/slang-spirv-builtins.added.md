@@ -1,1 +1,0 @@
-- Slang output reads `gl_SamplePosition`, `gl_FragSizeEXT`, `gl_FragInvocationCountEXT`, `gl_DeviceIndex`, `gl_FullyCoveredEXT` and the built-ins of `GL_NV_shader_sm_builtins` and `GL_AMD_shader_explicit_vertex_parameter` through inline SPIR-V. It refused them.

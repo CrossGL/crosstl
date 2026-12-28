@@ -99,7 +99,7 @@ MISSING = {
     "cuda": _names(_CUDA),
     "hip": _names(_CUDA),
     "opencl": _names(
-        f"{_THREE} rcp findLSB findMSB bitfieldReverse {_FIELDS} {_EXTENDED} {_PACKS} {_WORD_PAIRS} modf frexp sincos select {_PARTS} {_BESSEL}"
+        f"{_THREE} rcp findLSB findMSB {_EXTENDED} {_PACKS} {_WORD_PAIRS} modf frexp sincos {_PARTS} {_BESSEL}"
     ),
     "rust": _names(
         f"{_THREE} {_LONG_BITS_VECTORS} roundEven rint findLSB findMSB {_FIELDS} {_EXTENDED} faceforward outerProduct not modf frexp ldexp "
@@ -131,6 +131,8 @@ for _target in ("metal", "mojo", "opengl", "rust", "vulkan"):
     MISSING[_target] |= _names(f"bitCount.64 {_WIDE_BITS}")
 MISSING["opencl"] |= _names(_WIDE_BITS)
 for _target in MISSING:
+    if _target != "mojo":
+        MISSING[_target] |= {"scalb", "divmodQuotient", "divmodRemainder"}
     if _target != "metal":
         MISSING[_target] |= _names(_METAL)
     if _target != "opengl":
@@ -245,6 +247,57 @@ _COMPONENTS = {
     }
     exponent = int(field) - shift;
     return uintBitsToFloat((bits & 0x807FFFFFu) | 0x3F000000u);""",
+    ),
+    "divmodQuotient": ("f32", "T", "T x, T y", "return {p}divmod_pair(x, y).x;"),
+    "divmodRemainder": ("f32", "T", "T x, T y", "return {p}divmod_pair(x, y).y;"),
+    # Mojo std.math.scalb and POSIX scalb take a floating exponent. Normalize
+    # a subnormal base through its exact integer significand times 2^-149 so
+    # targets that flush subnormals still compute normal results. A subnormal
+    # result needs one round to nearest, ties to even.
+    "scalb": (
+        "f32",
+        "T",
+        "T x, T y",
+        """
+    uint xb = floatBitsToUint(x);
+    uint yb = floatBitsToUint(y);
+    uint sx = xb & 0x80000000u;
+    uint ax = xb & 0x7FFFFFFFu;
+    uint ay = yb & 0x7FFFFFFFu;
+    if (ax > 0x7F800000u) { return x; }
+    if (ay > 0x7F800000u) { return y; }
+    if (ay == 0x7F800000u) {
+        if (yb == ay) {
+            if (ax == 0u) { return uintBitsToFloat(0x7FC00000u); }
+            return uintBitsToFloat(sx | 0x7F800000u);
+        }
+        if (ax == 0x7F800000u) { return uintBitsToFloat(0x7FC00000u); }
+        return uintBitsToFloat(sx);
+    }
+    if (ay != 0u && (ay < 0x3F800000u || trunc(y) != y)) {
+        return uintBitsToFloat(0x7FC00000u);
+    }
+    if (ax == 0u || ax == 0x7F800000u) { return x; }
+    int e = int(ax >> 23u);
+    if (e == 0) {
+        ax = floatBitsToUint(float(ax));
+        e = int(ax >> 23u) - 149;
+    }
+    uint m = (ax & 0x7FFFFFu) | 0x800000u;
+    e = e + int(clamp(y, -65000.0, 65000.0));
+    if (e >= 255) { return uintBitsToFloat(sx | 0x7F800000u); }
+    if (e > 0) {
+        return uintBitsToFloat(sx | (uint(e) << 23u) | (m & 0x7FFFFFu));
+    }
+    if (e < -23) { return uintBitsToFloat(sx); }
+    uint k = uint(1 - e);
+    uint kept = m >> k;
+    uint rest = m & ((1u << k) - 1u);
+    uint halfway = 1u << (k - 1u);
+    if (rest > halfway || (rest == halfway && (kept & 1u) != 0u)) {
+        kept = kept + 1u;
+    }
+    return uintBitsToFloat(sx | kept);""",
     ),
     "ldexp": (
         "f32",
@@ -472,6 +525,42 @@ _HALF_VALUE = """float {p}half_value(uint bits) {
 
 _SHARED_FUNCTIONS = {
     **CORE_FUNCTIONS,
+    # Mojo 1.2 compiles independent SIMD.__divmod__ projections differently.
+    # [0] compares x with the rounded product q*y. [1] uses a fused x - q*y.
+    # Split each significand into 12-bit pieces to preserve low product bits
+    # even on targets that lower fma to separate operations.
+    "divmod_pair": (
+        """vec2 {p}divmod_pair(float x, float y) {
+    uint xb = floatBitsToUint(x);
+    uint yb = floatBitsToUint(y);
+    uint ax = xb & 0x7FFFFFFFu;
+    uint ay = yb & 0x7FFFFFFFu;
+    uint sx = xb & 0x80000000u;
+    uint sq = (xb ^ yb) & 0x80000000u;
+    if (ay == 0u) { return vec2(0.0); }
+    bool opposite = (sx != 0u && ax != 0u) != (yb != ay);
+    if (ax >= 0x7F800000u || ay >= 0x7F800000u) {
+        float invalid = uintBitsToFloat(0x7FC00000u);
+        if (ax == 0x7F800000u && ay < 0x7F800000u) {
+            return vec2(uintBitsToFloat(sq | 0x7F800000u), invalid);
+        }
+        if (ay == 0x7F800000u && ax < 0x7F800000u) {
+            return vec2(uintBitsToFloat(sq), invalid);
+        }
+        return vec2(invalid);
+    }
+    float q = trunc(x / y);
+    float qh = uintBitsToFloat(floatBitsToUint(q) & 0xFFFFF000u);
+    float yh = uintBitsToFloat(yb & 0xFFFFF000u);
+    float ql = q - qh;
+    float yl = y - yh;
+    float r = (((x - qh * yh) - qh * yl) - ql * yh) - ql * yl;
+    if ((floatBitsToUint(q) & 0x7FFFFFFFu) == 0x7F800000u) { r = x - q * y; }
+    if (opposite && x != q * y) { q = q - 1.0; }
+    if (opposite && r != 0.0) { r = r + y; }
+    return vec2(q == 0.0 ? uintBitsToFloat(sq) : q, r == 0.0 ? 0.0 : r);
+}"""
+    ),
     "half_bits": _HALF_BITS,
     "half_value": _HALF_VALUE,
     "reversed_word": (
@@ -980,7 +1069,9 @@ class _Calls(ScopedWalker):
                 argument.annotations["cgl_rule_type"] = wanted
             operands.append(argument)
         helper, definitions = _component_definitions(name, common)
-        if name in SPECIAL_FUNCTIONS and self.keeps_order:
+        if self.keeps_order and (
+            name in SPECIAL_FUNCTIONS or name in {"divmodQuotient", "divmodRemainder"}
+        ):
             definitions = {
                 defined: f"@precise\n{text}" for defined, text in definitions.items()
             }

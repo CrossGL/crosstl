@@ -21,7 +21,7 @@ compilers turn into the one instruction for it, and is put together from 16-bit 
 
 ``mul24`` and ``mad24`` need no helper: they are the multiplication and the addition.
 
-Metal output calls Metal's own functions. A call of a function the program defines itself under one of these names
+Metal and OpenCL C output use native functions. A call of a function the program defines itself under one of these names
 is left alone, and so is a call whose operand types are unknown or differ, which the target then refuses by name.
 """
 
@@ -63,9 +63,9 @@ FUNCTIONS = {
     "subsat": 2,
 }
 _PRODUCTS = frozenset({"mul24", "mad24"})
-_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "metal"})
+_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "metal", "opencl"})
 # Every device of these targets has 64-bit integers.
-_WIDE_PRODUCT_TARGETS = frozenset({"cuda", "hip", "mojo", "opencl"})
+_WIDE_PRODUCT_TARGETS = frozenset({"cuda", "hip", "mojo"})
 _MARK = "fixed_width_math"
 _LANE_NAMES = "xyzw"
 

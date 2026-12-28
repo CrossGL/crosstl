@@ -93,6 +93,7 @@ class Campaign:
 
     def _batch(self, batch):
         state = {"target": None, "until": None}
+        worker_error = None
 
         @settings(
             max_examples=BATCH,
@@ -106,6 +107,7 @@ class Campaign:
         @seed(self.seed * 1_000_003 + batch)
         @given(self.target.strategy())
         def probe(case):
+            nonlocal worker_error
             shrinking = state["target"] is not None
             if shrinking and time.monotonic() >= state["until"]:
                 raise _Stop()
@@ -114,7 +116,13 @@ class Campaign:
                     raise _Stop()
                 self.generated += 1
             for backend in self.backends:
-                outcome = run_job(self.worker, self.target.job(case, backend))
+                try:
+                    outcome = run_job(self.worker, self.target.job(case, backend))
+                except Exception as error:
+                    # A failed worker launch or broken protocol is a harness error. If Hypothesis retries
+                    # it, the next draw can hit the budget and make a failed batch look successful.
+                    worker_error = error
+                    raise _Stop() from error
                 if not shrinking:
                     self._count(case, backend, outcome)
                 key = outcome.get("signature")
@@ -129,8 +137,13 @@ class Campaign:
 
         try:
             probe()
-        except (_Found, _Stop, HypothesisException):
+        except (_Found, _Stop):
             pass
+        except HypothesisException:
+            if state["target"] is None:
+                raise
+        if worker_error is not None:
+            raise worker_error
         if state["target"]:
             self.known.add(state["target"])
 
@@ -266,6 +279,23 @@ def parse_arguments(argv):
     return arguments
 
 
+def _save_results(output, summary, findings):
+    """Checkpoint completed importers. A worker or tool failure later must not hide an earlier crash."""
+    for finding in findings.values():
+        (output / "findings" / reproducer_name(finding)).write_text(
+            finding["text"], encoding="utf-8"
+        )
+    snapshot = {
+        **summary,
+        "new": {
+            key: reproducer_name(finding) for key, finding in sorted(findings.items())
+        },
+    }
+    temporary = output / "summary.json.tmp"
+    temporary.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(output / "summary.json")
+
+
 def main(argv=None):
     arguments = parse_arguments(argv)
     output = Path(arguments.output)
@@ -278,6 +308,7 @@ def main(argv=None):
         fixed = replay(
             baseline, worker, arguments.importers, reproducers(arguments.baseline)
         )
+        summary["fixed"] = fixed
         for name in arguments.importers:
             started = time.monotonic()
             campaign = Campaign(
@@ -293,6 +324,7 @@ def main(argv=None):
             summary["importers"][name] = campaign.summary()
             summary["importers"][name]["seconds"] = round(time.monotonic() - started, 1)
             findings.update(campaign.findings)
+            _save_results(output, summary, findings)
             print(
                 f"{name}: {campaign.generated} inputs, {sum(campaign.crashes.values())} crashing, "
                 f"{len(campaign.findings)} new signatures",
@@ -300,17 +332,6 @@ def main(argv=None):
             )
     finally:
         worker.stop()
-    for key, finding in findings.items():
-        (output / "findings" / reproducer_name(finding)).write_text(
-            finding["text"], encoding="utf-8"
-        )
-    summary["fixed"] = fixed
-    summary["new"] = {
-        key: reproducer_name(finding) for key, finding in sorted(findings.items())
-    }
-    (output / "summary.json").write_text(
-        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
-    )
     for key in sorted(findings):
         print(f"NEW CRASH {key}: {findings[key]['message'][:160]!r}")
     for key, now in sorted(fixed.items()):

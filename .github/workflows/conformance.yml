@@ -99,7 +99,19 @@ jobs:
         env:
           BACKENDS: ${{ github.event_name == 'pull_request' && 'cgl,metal,directx,opengl,vulkan' || 'all' }}
           SEEDS: ${{ github.event_name == 'pull_request' && '0,1' || '0,1,4242' }}
-        run: python -m tests.conformance.determinism --backends "$BACKENDS" --seeds "$SEEDS"
+        run: |
+          python -m tests.conformance.determinism --backends "$BACKENDS" --seeds "$SEEDS" \
+            --report determinism.json --timings translation-times.json
+      - name: Upload per-seed results for the issue tracker
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: conformance-ci-determinism
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            determinism.json
+            translation-times.json
 
   legs:
     name: Select conformance legs
@@ -113,7 +125,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # Keep merge bases available for the three-dot diff. The selector
+          # reads file names from Git and needs only its own source on disk.
           fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tests/__init__.py
+            /tests/conformance/__init__.py
+            /tests/conformance/ci_plan.py
           persist-credentials: false
       - name: Select legs
         id: select
@@ -334,6 +353,14 @@ jobs:
             python -m tests.conformance.scoreboard "${results[@]}" --write "$candidate"
             echo "Candidate scoreboard: $candidate (artifact conformance-$CROSSTL_CONFORMANCE_PROFILE)"
           fi
+
+      - name: Require complete scheduled measurements
+        if: ${{ success() && github.event_name == 'schedule' }}
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: >-
+          python -m tools.tracker.check_reports conformance "$CONFORMANCE_OUT"
+          --targets "$TARGETS" --scoreboard "$CONFORMANCE_SCOREBOARD"
 
       - name: Upload results
         if: ${{ !cancelled() }}

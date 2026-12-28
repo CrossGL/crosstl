@@ -112,6 +112,20 @@ def _repeatable(term):
     )
 
 
+def _is_plain(term):
+    """Whether the index ``term`` reads no memory and has no side effects, so that it may be written twice."""
+    if isinstance(term, Scaled):
+        return all(_is_plain(part) for _sign, part in term.terms)
+    if not isinstance(term, A.ASTNode):
+        return isinstance(term, Slot)
+    return is_pure(term) and not any(
+        isinstance(node, A.ArrayAccessNode)
+        or call_name(node) == "buffer_load"
+        or (isinstance(node, A.UnaryOpNode) and node.operator == "*")
+        for node in (term, *term.walk())
+    )
+
+
 def _statement(node):
     return node if isinstance(node, A.BlockNode) else A.ExpressionStatementNode(node)
 
@@ -207,6 +221,17 @@ class ViewWriter:
         """The declared type of the memory ``place`` is in."""
         if place.space == "global":
             return self.lowering.globals[place.root]
+        binding = self.instance.bindings.get(place.root)
+        if binding is not None and binding.kind == "shared" and place.viewed:
+            # Several pointer arguments into one local array share a single inout parameter. Its
+            # declaration and every access must use the same storage as the caller.
+            declared = self.instance.types[place.root]
+            if not self.lowering.types.is_array(declared):
+                # Keep addresses into vectors for targets that can take them directly.
+                raise _PointerFormError(place.root)
+            if word_kind(declared) is not None:
+                return declared
+            return self._words(place.root, declared)
         if place.root not in self.info.storage:
             # A parameter that takes an array of the caller, which keeps the caller's type.
             raise _PointerFormError(place.root)
@@ -342,7 +367,11 @@ class ViewWriter:
 
     def _loaded(self, place, leaf, kind):
         self._need_words(place, leaf, kind)
-        if ViewWords.is_word(leaf):
+        # A word of a constant block takes its index twice, for the register and for the component.
+        block = place.space == "global" and place.root in self.lowering.views.blocks
+        if ViewWords.is_word(leaf) and not (
+            block and not all(_is_plain(term) for _factor, term in leaf.terms)
+        ):
             return converted(leaf.shape.kind, kind, self._word(place, leaf))
         if place.space == "local" and not leaf.swizzle:
             return self._part(place, leaf, kind)

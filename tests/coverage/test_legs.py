@@ -77,6 +77,11 @@ def _legs(*runs):
         ("crosstl/translator/codegen/metal_codegen.py", ["metal"]),
         ("crosstl/backend/Metal/__init__.py", ["metal"]),
         ("crosstl/backend/CUDA/__init__.py", ["compute"]),
+        ("crosstl/project/cuda_hip_runtime.py", ["compute"]),
+        ("crosstl/project/runtime_verification.py", ["compute"]),
+        ("tests/test_translator/test_cuda_hip_native_runtime.py", ["compute"]),
+        ("tools/pytest_required.py", ["compute"]),
+        (".github/actions/install-nvcc/action.yml", ["compute"]),
         # Imported inside a function, by the Metal generator only.
         ("crosstl/translator/codegen/texture_names.py", ["metal"]),
         ("crosstl/translator/codegen/pointer_math.py", ["compute"]),

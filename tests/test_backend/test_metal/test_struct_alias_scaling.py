@@ -6,6 +6,8 @@ string, and compiling a pattern for each, cost minutes per module; the result de
 string names.
 """
 
+from collections.abc import ValuesView
+
 from crosstl.backend.Metal import pattern_cache
 from crosstl.backend.Metal.preprocessor import MetalPreprocessor
 
@@ -94,3 +96,39 @@ def test_pattern_cache_compiles_each_pattern_once():
     source = r"(?<![A-Za-z0-9_:])value_t(?=::)"
     assert pattern_cache.pattern(source) is pattern_cache.pattern(source)
     assert pattern_cache.PATTERN_CACHE_SIZE > 512
+
+
+def test_plain_types_and_bodies_skip_module_wide_struct_scans():
+    class Definitions(ValuesView):
+        def __iter__(self):
+            raise AssertionError("unexpected module-wide lookup")
+
+    class Structs(dict):
+        def values(self):
+            return Definitions(self)
+
+    processor, definitions = _definitions()
+    structs = Structs((s.name, s) for s in definitions)
+    for text in ("int", "vec<float, 2>", "detail::Index"):
+        assert processor._canonicalize_struct_scoped_type(
+            text, definitions[0], structs
+        ) == processor._normalize_template_argument_text(text)
+    body = "using namespace metal; /* typedef Block0 B; */ return 0;"
+    assert processor._collect_struct_type_aliases(body, set(structs), [], structs) == {}
+
+
+def test_local_rewrites_can_expose_a_qualified_alias_template():
+    processor = MetalPreprocessor()
+    source = """
+        struct Owner { template <typename T> using Item = T; };
+        struct Use { using Local = Owner::Item<int>; };
+    """
+    structs = {s.name: s for s in processor._find_concrete_struct_definitions(source)}
+
+    assert (
+        processor._canonicalize_struct_scoped_type("Local", structs["Use"], structs)
+        == "int"
+    )
+    body = "using Local = Owner; Local receiver;"
+    aliases = processor._collect_struct_type_aliases(body, set(structs), [], structs)
+    assert aliases["Local"][0].target == "Owner"

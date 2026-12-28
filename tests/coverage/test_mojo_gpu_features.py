@@ -2,7 +2,7 @@
 
 import pytest
 
-from tools.coverage import probes, validators
+from tools.coverage import lanes, probes, validators
 from tools.coverage.execution import THREADS
 from tools.coverage.features import mojo, mojo_source
 from tools.coverage.model import REDUCE_CLOSURE, VOID, Param, Signature, Type
@@ -100,6 +100,14 @@ def match_any[
     mask_type: DType = (DType.uint32 if WARP_SIZE <= 32 else DType.uint64),
 ](value: Scalar[dtype]) -> Scalar[mask_type]:
     return 0
+
+
+def match_all[
+    dtype: DType,
+    //,
+    mask_type: DType = (DType.uint32 if WARP_SIZE <= 32 else DType.uint64),
+](value: Scalar[dtype]) -> Scalar[mask_type]:
+    return 0
 """
 
 MAX_SYNC_INIT = """
@@ -159,6 +167,7 @@ def test_mojo_reads_max_gpu_warp_and_sync_functions():
         "warp.max",
         "warp.vote",
         "warp.match_any",
+        "warp.match_all",
     }
     # max.gpu.sync's functions are those its __init__.mojo imports from the sync module; types are not functions.
     assert sync == {"barrier", "named_barrier", "syncwarp"}
@@ -184,20 +193,22 @@ def test_mojo_probes_warp_reductions_over_the_whole_warp():
     )
     assert features["warp.max"].crossgl == "subgroupMax"
     # A reduction over a function the kernel passes is probed with shuffle_xor and a function the probe defines, the
-    # sum of its two arguments; CrossGL has no operation that applies a passed function.
+    # sum of its two arguments. Over the full warp this gives each lane the sum.
     for name in ("warp.reduce", "warp.lane_group_reduce"):
         reduce = features[name]
         assert reduce.signature == Signature(
             Type("float"),
             (Param(Type("float")), Param(Type.other(REDUCE_CLOSURE))),
         )
-        assert reduce.crossgl == ""
-        assert (
-            reduce.note
-            == "no CrossGL warp reduction applies a function the kernel passes"
-        )
-        with pytest.raises(probes.NoSpelling, match="applies a function"):
-            probes.build(reduce, "crossgl")
+        assert reduce.crossgl == "subgroupAdd"
+        assert reduce.counterpart == features["warp.sum"].signature
+        native = probes.build(reduce, "mojo")
+        crossgl = probes.build(reduce, "crossgl")
+        assert native.reads and native.reads == crossgl.reads
+        assert lanes.cooperative(reduce) and not lanes.divergent(reduce)
+        assert f"local_size_x = {THREADS}," in crossgl.source
+        assert "if i %" not in native.source
+        assert "subgroupAdd(a0)" in crossgl.source
     assert features["warp.reduce"].spelling == "warp.reduce[shuffle=warp.shuffle_xor]"
     assert features["warp.lane_group_reduce"].spelling == (
         "warp.lane_group_reduce[shuffle=warp.shuffle_xor, num_lanes=warp.WARP_SIZE]"
@@ -229,6 +240,31 @@ def test_mojo_names_the_mask_type_of_votes_and_matches():
     match = features["warp.match_any"]
     assert match.spelling == "warp.match_any[mask_type=DType.uint32]"
     assert match.signature.result == Type("uint")
+
+
+def test_warp_match_all_compares_the_low_ballot_words_of_bitwise_matches():
+    feature = _gpu_features()["warp.match_all"]
+    assert feature.spelling == "warp.match_all[mask_type=DType.uint32]"
+    assert lanes.cooperative(feature) and not lanes.divergent(feature)
+    native = probes.build(feature, "mojo")
+    crossgl = probes.build(feature, "crossgl")
+    assert native.reads and native.reads == crossgl.reads
+    assert "warp.match_all[mask_type=DType.uint32](a0)" in native.source
+    assert f"local_size_x = {THREADS}," in crossgl.source
+    assert (
+        "subgroupBallot(floatBitsToUint(a0) == subgroupBroadcastFirst(floatBitsToUint(a0))).x "
+        "== subgroupBallot(true).x ? subgroupBallot(true).x : 0u" in crossgl.source
+    )
+
+
+def test_warp_match_all_probe_cannot_truncate_a_wider_vote():
+    warp = MAX_WARP.replace(
+        "DType.uint32 if WARP_SIZE <= 32 else DType.uint64", "DType.uint64"
+    )
+    feature = by_name(mojo.parse("", "", "", "", "", warp=warp))["warp.match_all"]
+    assert not feature.crossgl
+    with pytest.raises(probes.ProbeError, match="explicit UInt32 mask"):
+        probes.build(feature, "crossgl")
 
 
 def test_mojo_probes_import_the_gpu_module_they_call():
@@ -360,6 +396,20 @@ struct Atomic[T: Deinitable & Movable, *, scope: StaticString = ""]:
         return rhs
 
     @staticmethod
+    def compare_exchange[
+        dtype: DType,
+        *,
+        success_ordering: Ordering = _DEFAULT_COMPARISON_ORDERING,
+        failure_ordering: Ordering = _DEFAULT_COMPARISON_ORDERING,
+        weak: Bool = False,
+    ](
+        ptr: MutPointer[Scalar[dtype], _, address_space=_],
+        mut expected: Scalar[dtype],
+        desired: Scalar[dtype],
+    ) -> Bool where (Self.T == Scalar[dtype]):
+        return True
+
+    @staticmethod
     @inline(.always)
     def _xchg[
         dtype: DType, //, *, ordering: Ordering = _DEFAULT_MEMORY_ORDERING
@@ -452,6 +502,7 @@ def test_mojo_reads_atomic_static_methods_and_value_methods():
     # Private methods are skipped, and a name with a static and a value overload is probed through the static one.
     assert atomic == {
         "Atomic.load",
+        "Atomic.compare_exchange",
         "Atomic.fetch_add",
         "Atomic.fetch_sub",
         "Atomic.max",
@@ -494,6 +545,25 @@ def test_mojo_atomic_probes_pass_the_buffer_element_and_discard_the_result():
     crossgl = probes.build(features["Atomic.fetch_add"], "crossgl").source
     assert "atomicAdd(outp[i], a1);" in crossgl
     assert "import" not in crossgl
+
+
+def test_compare_exchange_updates_the_same_buffer_element_in_both_probes():
+    feature = _all_features()["Atomic.compare_exchange"]
+    scalar = Type("int")
+    assert feature.signature == Signature(
+        Type("bool"),
+        (Param(scalar, "inout"), Param(scalar, "address"), Param(scalar)),
+    )
+    native = probes.build(feature, "mojo").source
+    assert (
+        "_ = Atomic.compare_exchange[success_ordering=Ordering.RELAXED, "
+        "failure_ordering=Ordering.RELAXED](outp + i, a1, a2)" in native
+    )
+    assert feature.counterpart == Signature(
+        scalar, (Param(scalar, "inout"), Param(scalar), Param(scalar))
+    )
+    crossgl = probes.build(feature, "crossgl").source
+    assert "atomicCompSwap(outp[i], a1, a2);" in crossgl
 
 
 def test_mojo_atomic_value_methods_take_the_buffer_element_as_an_atomic():

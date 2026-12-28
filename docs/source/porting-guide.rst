@@ -129,6 +129,21 @@ Use these report fields to decide the next action:
      - Track manual runtime, binding, build-system, and backend integration
        follow-up work separately from translated shader/kernel artifacts.
 
+Binding arrays of uniform blocks on Metal
+-----------------------------------------
+
+A GLSL array of uniform blocks or HLSL ``ConstantBuffer<T> blocks[N]``
+binds a separate buffer for each descriptor. On Metal, bind a Tier 2
+argument buffer at the emitted ``[[buffer(n)]]`` index. Encode one
+``blocks_slot`` structure per descriptor in array order. Each ``elements``
+field points to the start of its read-only block, including any offset
+into a shared allocation. Keep the source block layout and declare the
+pointed-to buffers for read access on the command encoder.
+
+Provide ``N`` slots for a fixed array. For a runtime array, provide enough
+slots for every index the shader can reach. An ordinary array member
+inside a block remains part of that block's storage.
+
 Commands
 --------
 
@@ -203,6 +218,29 @@ builtins, defaulting to compute for generic ``.glsl`` outputs.
 Vulkan smoke checks validate binary ``.spv`` artifacts with ``spirv-val`` and
 assemble textual ``.spvasm`` artifacts with ``spirv-as -o`` pointed at the
 platform null device.
+
+Binding large texture arrays on Metal
+-------------------------------------
+
+Each element of a directly bound Metal array occupies a slot, starting at
+the emitted binding index. If the allocated range extends past the 16
+sampler slots or 128 texture slots, CrossTL uses an argument buffer for
+supported indexed arrays. The same layout applies to runtime-sized texture
+arrays. Check the emitted entry point for the actual ``[[buffer(n)]]``
+index, which can differ from the original texture binding.
+
+For example, a GLSL ``sampler2D entries[225]`` becomes a pointer to an array
+of 225 ``entries_slot`` structures. Encode the texture and its corresponding
+sampler state in the ``texture`` and ``sampler_state`` fields of each slot,
+in the original array order. A separate texture or sampler array has only
+its own field. Set ``MTLSamplerDescriptor.supportArgumentBuffers`` before
+creating the sampler states. Bind the argument buffer to slot ``n`` and
+declare the indirectly accessed textures to the command encoder with
+``useResource`` or the corresponding residency mechanism.
+
+Check the device's Tier 2 argument buffer support, its texture limits and
+``MTLDevice.maxArgumentBufferSamplerCount`` before using this layout.
+Translation cannot guarantee that all the resources fit on a particular GPU.
 
 Bounded Translation Concurrency
 -------------------------------
@@ -626,19 +664,25 @@ values fail as a conflicting contract rather than relying on table precedence.
 
 A declaration without a source initializer is required; one with an initializer
 has a source default. Explicit project or variant values override source
-defaults. Targets with native specialization retain required declarations for
-the host runtime to provide, while targets without it must receive a concrete
-configured value or a materializable source default.
+defaults. A required declaration without a configured value stays in the output
+of every target for the host to provide, and its report record stays
+``required``. Its form depends on the target: ``constant_id`` or ``SpecId``
+(OpenGL, Vulkan, Slang), ``function_constant`` (Metal), ``override`` (WGSL), a
+macro (DirectX), a ``__constant__`` variable (CUDA, HIP), or an entry parameter
+(OpenCL, Rust, Mojo).
 
 OpenGL defers specialization natively as
 ``layout(constant_id = N) const ...`` and does not lower these declarations to
 uniforms or resources. A required declaration without a source default receives
 only an encoding initializer needed for valid GLSL; its report record remains
 ``required`` and the host must provide the value before execution. DirectX
-instead materializes a concrete CrossGL variant before HLSL generation. It uses
-the selected variant override, project value, or source default and fails closed
-without emitting HLSL when a required value is missing, conflicting, or
-incompatible with the source type.
+instead materializes a concrete CrossGL variant before HLSL generation from the
+selected variant override, project value, or source default, and fails closed
+without emitting HLSL when a value is conflicting or incompatible with the
+source type. Direct3D has no specialization step, so a required declaration
+without a value reads the macro ``CROSSGL_SPECIALIZE_<name>``, which the host
+defines when it compiles the HLSL. An ``#error`` names a macro the host left
+out, and the native dispatch API takes the value in ``specialization_values``.
 
 ``project.workgroup_size`` defines one concrete local workgroup size as exactly
 three positive integers in X, Y, Z order. A named variant can override it with

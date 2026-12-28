@@ -702,10 +702,10 @@ def layouts_agree(program, type_node, source, rules, context, cache=None) -> boo
 
 def _packed_shape(shape, context):
     """``shape`` stored as MSL packed vectors: a vector, or an array of vectors, of a ``@ packed`` member."""
-    vector = shape.element if shape.form == "array" else shape
-    if vector.form == "vector" or vector.opaque[2:] in ((2, 0), (3, 0), (4, 0)):
-        packed = replace(vector, packed=True)
-        return replace(shape, element=packed) if vector is not shape else packed
+    if shape.form == "array":
+        return replace(shape, element=_packed_shape(shape.element, context))
+    if shape.form == "vector" or shape.opaque[2:] in ((2, 0), (3, 0), (4, 0)):
+        return replace(shape, packed=True)
     raise StructuredLayoutUnsupportedError(
         f"{context}: only vectors and arrays of vectors have a packed form"
     )

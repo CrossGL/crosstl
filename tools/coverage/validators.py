@@ -17,7 +17,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import rustgpu, tint
+from . import optix, rustgpu, tint
 from .model import RAYTRACING_STAGES
 
 TIMEOUT = 60
@@ -220,6 +220,8 @@ def version(name: str) -> str:
 
 def toolchain(language: str, target: str = "") -> tuple[str, ...]:
     """The tools that checking ``language`` probes for ``target`` runs."""
+    if language == "slang" and target == "optix":
+        return ("slangc", "nvcc")
     if language == "slang" and target in SLANG_SOURCE_TARGETS:
         return ("slangc", SLANG_SOURCE_TARGETS[target])
     if language == "hlsl" and target == HLSL_PREVIEW:
@@ -227,13 +229,13 @@ def toolchain(language: str, target: str = "") -> tuple[str, ...]:
     return {
         "spirv": ("spirv-as", "spirv-val"),
         "wgsl": ("naga", "tint"),
-        # An imported OpenCL C probe is checked as the HLSL it is emitted to (runner.ROUND_TRIPS).
-        "opencl": ("clang", "dxc"),
     }.get(language, (TOOLS[language],))
 
 
 def missing(language: str, target: str = "") -> str:
     """The first tool that checking ``language`` probes for ``target`` needs and this machine lacks, or ``""``."""
+    if language == "slang" and target == "optix" and not optix.include():
+        return optix.INCLUDE
     return next((tool for tool in toolchain(language, target) if not command(tool)), "")
 
 
@@ -454,6 +456,14 @@ def host_workgroup_defines(source: str) -> list[str]:
     ]
 
 
+def host_workgroup_constants(source: str) -> dict[str, int]:
+    """The host's WGSL workgroup dimensions by override id. Keep shader-defined values intact."""
+    return {
+        found[1]: int(HOST_WORKGROUP_SIZE)
+        for found in _HOST_WORKGROUP_OVERRIDE.finditer(source)
+    }
+
+
 def host_workgroup_overrides(source: str) -> list[str]:
     """naga's arguments that size a WGSL translation whose host chooses its workgroup size, or none for any other.
 
@@ -462,8 +472,8 @@ def host_workgroup_overrides(source: str) -> list[str]:
     """
     return [
         argument
-        for found in _HOST_WORKGROUP_OVERRIDE.finditer(source)
-        for argument in ("--override", f"{found[1]}={HOST_WORKGROUP_SIZE}")
+        for identifier, size in host_workgroup_constants(source).items()
+        for argument in ("--override", f"{identifier}={size}")
     ]
 
 
@@ -593,6 +603,19 @@ _SLANG_ATTRIBUTED_ENTRY = re.compile(
 _SLANG_STAGE_KINDS = {"fragment": ("pixel",)}
 
 
+def slang_conformance(source: str) -> tuple[str, ...]:
+    """Register just this probe's concrete type and its constant linker ID."""
+    from .slang_dynamic import CALL, INTERFACE, PAYLOAD
+
+    if (
+        CALL in source
+        and f"interface {INTERFACE}" in source
+        and f"struct {PAYLOAD} : {INTERFACE}" in source
+    ):
+        return "-conformance", f"{PAYLOAD}:{INTERFACE}=0"
+    return ()
+
+
 def slang_entry(source: str, stage: str = "") -> str:
     """The entry point of a Slang shader: the function a ``[shader(...)]`` attribute marks for ``stage``, else the
     first function such an attribute marks, or ``main``.
@@ -614,6 +637,9 @@ def _slang(
     # compiler target other than the usual one needs the entry named even so, and a translation keeps the entry
     # name of its source (a Metal probe's ``probe``), so the attributed function is the entry. For a source target
     # the output must follow the entry point it holds.
+    traversal = target == "optix"
+    if traversal:
+        target = "cuda"
     attributed = "[shader(" in source
     entry = entry or slang_entry(source, stage)
     entry_point = [
@@ -626,6 +652,7 @@ def _slang(
             *command("slangc"),
             name,
             *entry_point,
+            *slang_conformance(source),
             *host_workgroup_defines(source),
             "-target",
             target or SLANG_TARGET,
@@ -638,6 +665,30 @@ def _slang(
     )
     if target not in SLANG_SOURCE_TARGETS or not compiled.accepted:
         return compiled
+    if traversal:
+        # OptiX resolves its device operations when loading PTX. A regular CUDA
+        # object build would try to assemble them as standalone CUDA calls.
+        ptx = Path(scratch, "probe.ptx")
+        verdict = run(
+            [
+                *command("nvcc"),
+                f"-arch={CUDA_ARCH}",
+                "-std=c++17",
+                "-DSLANG_CUDA_ENABLE_OPTIX",
+                f"-I{optix.include()}",
+                "-ptx",
+                output,
+                "-o",
+                ptx.name,
+            ],
+            scratch,
+        )
+        if not verdict.accepted:
+            return verdict
+        if not ptx.is_file():
+            return Verdict(False, "error: nvcc produced no OptiX PTX")
+        error = optix.ptx_error(source, ptx.read_text())
+        return Verdict(False, f"error: {error}") if error else verdict
     if target == "cuda":
         arguments = (a.format(source=output) for a in COMPILE_ARGUMENTS["cuda"])
         return run([*command("nvcc"), *arguments], scratch)

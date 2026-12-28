@@ -14,6 +14,12 @@ from .RustAst import (
     UnsafeBlockNode,
 )
 
+# Only the qualified spirv-std macros have a known expansion. Their first
+# argument is a literal format and the remaining arguments are expressions.
+SPIRV_DEBUG_PRINTF_MACROS = frozenset(
+    {"spirv_std::debug_printf!", "spirv_std::debug_printfln!"}
+)
+
 RUST_NUMERIC_LITERAL_RE = re.compile(
     r"^(?P<body>"
     r"0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*|"

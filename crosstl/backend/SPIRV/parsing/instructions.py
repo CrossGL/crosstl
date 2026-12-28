@@ -7,11 +7,13 @@ import struct
 from crosstl.translator.refusals import SpirvSyntaxError
 
 from ..assembly_validation import (
+    SpirvInvalidModuleError,
     check_defined_ids,
     check_type_declaration_order,
     check_type_literal_operands,
     check_unique_result_ids,
 )
+from ..binary_module import minimum_assembly_operands
 
 
 class VulkanInstructionMixin:
@@ -25,6 +27,7 @@ class VulkanInstructionMixin:
         tokens = self.spirv_assembly_tokens(code)
         index = 0
         id_operands = []
+        minimum = minimum_assembly_operands()
 
         while index < len(tokens):
             instruction_start = index
@@ -55,6 +58,14 @@ class VulkanInstructionMixin:
                 raise SpirvSyntaxError(
                     "Expected SPIR-V opcode on line "
                     f"{instruction_line_number}, got {opcode}"
+                )
+            # Several module passes inspect metadata, types and function signatures before building a body.
+            # Check the fixed operands here, before any pass can index a truncated instruction.
+            required = minimum.get(opcode, 0)
+            if len(operands) < required:
+                raise SpirvInvalidModuleError(
+                    f"{opcode} on line {instruction_line_number} needs at least {required} "
+                    f"operand{'s' if required != 1 else ''}, got {len(operands)}"
                 )
             unquoted = [
                 (text, line_number)
@@ -365,7 +376,9 @@ class VulkanInstructionMixin:
         text, quoted, _line_number = tokens[index]
         if quoted:
             return False
-        return text.startswith("Op")
+        # The opcode prefix is followed by a capital letter. OpenCL, OpenCL_C and OpaqueKHR
+        # are operands, even when a line break separates them from the preceding operands.
+        return text.startswith("Op") and text[2:3].isupper()
 
     def is_spirv_assembly_result_instruction_start(self, tokens, index):
         if index + 2 >= len(tokens):

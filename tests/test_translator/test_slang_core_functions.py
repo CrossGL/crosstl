@@ -15,6 +15,8 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.backend.import_refusals import SlangImportRefused
+from crosstl.translator.codegen.hlsl_refusals import DirectXLoweringRefused
 from crosstl.translator.codegen.slang_codegen import SlangCodeGen
 from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
 from crosstl.translator.lexer import Lexer
@@ -290,6 +292,57 @@ def _slangc(tmp_path, source, stage):
         timeout=300,
     )
     assert completed.returncode == 0, (completed.stdout + completed.stderr)[-3000:]
+
+
+ABORT = r"""RWStructuredBuffer<uint> outp;
+[shader("compute")][numthreads(1,1,1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x;
+    if (i < 8) abort("Found\n%u v=%v2d", i, int2(i+1,i));
+    outp[i] = 0u;
+}"""
+
+
+def test_message_abort_round_trip_keeps_the_literal_and_operands(tmp_path):
+    text = _import(tmp_path, ABORT)
+    assert r'abort("Found\n%u v=%v2d", i, ivec2(i + 1, i));' in text
+    path = tmp_path / "message.cgl"
+    path.write_text(text)
+    output = crosstl.translate(str(path), backend="slang", format_output=False)
+    assert r'abort("Found\n%u v=%v2d", i, int2(i + 1, i));' in output
+    with pytest.raises(DirectXLoweringRefused, match="VK_KHR_shader_abort"):
+        crosstl.translate(str(path), backend="directx")
+
+
+@pytest.mark.parametrize("message", ["", "i"])
+def test_abort_without_a_literal_is_not_a_message_abort(tmp_path, message):
+    with pytest.raises(SlangImportRefused, match="literal message"):
+        _import(tmp_path, ABORT.replace(r'"Found\n%u v=%v2d", i, int2(i+1,i)', message))
+
+
+def test_abort_declared_by_the_program_remains_a_call_to_that_function(tmp_path):
+    source = "uint abort(uint x) {return x + 1u;}\n" + ABORT.replace(
+        r'abort("Found\n%u v=%v2d", i, int2(i+1,i));', "outp[i] = abort(i);"
+    )
+    assert "outp[i] = abort(i);" in _import(tmp_path, source)
+    hlsl = crosstl.translate(str(tmp_path / "probe.slang"), backend="directx")
+    assert "uint abort_fn(uint x)" in hlsl
+    assert "outp[i] = abort_fn(i);" in hlsl
+
+
+def test_slangc_emits_the_abort_instruction_before_and_after_import(tmp_path):
+    dis = shutil.which("spirv-dis")
+    if dis is None:
+        pytest.skip("spirv-dis is not installed")
+    path = tmp_path / "probe.slang"
+    path.write_text(ABORT)
+    for source in (ABORT, crosstl.translate(str(path), backend="slang")):
+        _slangc(tmp_path, source, "compute")
+        module = subprocess.check_output(
+            [dis, str(tmp_path / "out.spv")], text=True, timeout=30
+        )
+        assert 'OpExtension "SPV_KHR_abort"' in module
+        assert module.count("OpAbortKHR ") == 1
 
 
 def test_slang_output_compiles_with_slangc(tmp_path):

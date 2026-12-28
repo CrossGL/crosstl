@@ -107,8 +107,7 @@ kernel void convert(const device uint* values [[buffer(0)]],
         )
         generated.append(translate(str(source), backend="directx", format_output=False))
     assert (
-        "__crossgl_bfloat16_from_uint16(uint16_t(uint16_t(values.Load(i))))"
-        in generated[0]
+        "__crossgl_bfloat16_from_uint16(uint16_t(uint16_t(values[i])))" in generated[0]
     )
     assert f"asuint(__crossgl_bfloat16_to_float(uint({expression})))" in generated[0]
     assert generated[1] == generated[0]

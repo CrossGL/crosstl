@@ -257,9 +257,38 @@ def _sdk_icd(name):
     return path if path and path.is_file() else None
 
 
+def _configured_lavapipe():
+    """Find Mesa's software Vulkan driver in the loader's manifest search path."""
+    configured = os.environ.get(
+        "VK_DRIVER_FILES", os.environ.get("VK_ICD_FILENAMES", "")
+    )
+    for entry in filter(None, configured.split(os.pathsep)):
+        path = Path(entry)
+        manifests = sorted(path.glob("*.json")) if path.is_dir() else [path]
+        for manifest in manifests:
+            if not manifest.is_file():
+                continue
+            try:
+                driver = json.loads(manifest.read_text(encoding="utf-8"))["ICD"][
+                    "library_path"
+                ]
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if isinstance(driver, str):
+                library = Path(driver).name
+                if library == "libvulkan_lvp.so" or library.startswith(
+                    "libvulkan_lvp.so."
+                ):
+                    return manifest.absolute()
+    return None
+
+
 def _host_lavapipe_icd():
     if platform.system() != "Linux":
         return None
+    configured = _configured_lavapipe()
+    if configured:
+        return configured
     found = sorted(glob.glob("/usr/share/vulkan/icd.d/lvp_icd*.json"))
     return Path(found[0]) if found else None
 

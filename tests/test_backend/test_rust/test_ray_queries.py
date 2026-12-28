@@ -5,6 +5,9 @@ from __future__ import annotations
 import pytest
 
 import crosstl
+from crosstl.backend.import_refusals import RustImportRefused
+from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
+from tests.test_backend.test_rust.test_codegen import parse_and_generate
 from tests.test_translator.test_codegen.test_rust_codegen import (
     assert_generated_rust_smoke_compiles,
 )
@@ -160,3 +163,86 @@ def test_rust_output_keeps_the_template_flags_of_a_query_parameter(tmp_path):
     assert "query: &mut RayQuery" in code
     assert "| 0x1u32" in code
     assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "address, method", [("u64", "from_u64"), ("UVec2", "from_vec")]
+)
+@pytest.mark.parametrize("local", ["inline", "local", "block"])
+def test_query_from_device_address(tmp_path, address, method, local):
+    # A real consumer ensures the optimizer cannot simply drop the conversion.
+    source = PRELUDE + QUERY % {"body": TRAVERSAL, "helper": ""}
+    source = source.replace(
+        "#[spirv(descriptor_set = 0, binding = 0)] scene: &AccelerationStructure,",
+        f"#[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ids: &[{address}],",
+    )
+    handle = f"AccelerationStructure::{method}(ids[0])"
+    if local == "block":
+        init = f"let scene = unsafe {{ {handle} }}; query.initialize(&scene,"
+    elif local == "local":
+        init = f"let scene = {handle}; query.initialize(&scene,"
+    else:
+        init = f"query.initialize(&spirv_std::ray_tracing::{handle},"
+    source = source.replace("query.initialize(scene,", init)
+    path = tmp_path / "address.rs"
+    path.write_text(source)
+    crossgl = crosstl.translate(str(path), backend="cgl", format_output=False)
+    assert crossgl.count("accelerationStructureEXT(ids[0])") == 1
+    code = crosstl.translate(str(path), backend="rust", format_output=False)
+    assert code.count(handle) == 1
+    assert "query.initialize(" in code
+    if local != "inline":
+        assert "scene: AccelerationStructure" in code
+        assert "query.initialize((&scene)," in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+def test_address_constructor_follows_the_aliased_type_to_its_module():
+    shader = (
+        "use {module} as rt;"
+        "use rt::AccelerationStructure as Scene;"
+        "fn f(x: u64) {{ let s = unsafe {{ Scene::from_u64(x) }}; }}"
+    )
+    native = parse_and_generate(shader.format(module="spirv_std::ray_tracing"))
+    other = parse_and_generate(shader.format(module="other::ray_tracing"))
+    assert "accelerationStructureEXT(x)" in native
+    assert "accelerationStructureEXT(" not in other
+
+
+def test_address_constructor_respects_imports_and_user_types():
+    result = parse_and_generate(
+        "use spirv_std::ray_tracing::AccelerationStructure as Scene;"
+        "fn f(x: u64) { let s = unsafe { Scene::from_u64(x) }; }"
+    )
+    assert "accelerationStructureEXT(x)" in result
+    result = parse_and_generate(
+        "struct AccelerationStructure { p: u32 } "
+        "impl AccelerationStructure { fn from_u64(x: u64) -> u32 { 1 } } "
+        "fn f(x: u64) -> u32 { AccelerationStructure::from_u64(x) }"
+    )
+    assert "return AccelerationStructure_from_u64(x);" in result
+    assert "accelerationStructureEXT(x)" not in result
+
+
+@pytest.mark.parametrize(
+    "method, address", [("from_u64", "UVec2"), ("from_vec", "u64"), ("from_u64", "u32")]
+)
+def test_address_constructor_does_not_reinterpret_mismatched_operands(method, address):
+    with pytest.raises(RustImportRefused, match="takes one"):
+        parse_and_generate(
+            f"fn f(x: {address}) {{ let s = unsafe {{ AccelerationStructure::{method}(x) }}; }}"
+        )
+
+
+@pytest.mark.parametrize(
+    "operands", ["", "uint(1)", "vec2(1.0, 1.0)", "uvec2(1, 1), 0"]
+)
+def test_invalid_handle_conversions_are_refused(tmp_path, operands):
+    path = tmp_path / "address.cgl"
+    path.write_text(
+        "shader main { compute { void main() { accelerationStructureEXT("
+        + operands
+        + "); } } }"
+    )
+    with pytest.raises(RustLoweringRefused, match="requires one uint64_t or uvec2"):
+        crosstl.translate(str(path), backend="rust", format_output=False)

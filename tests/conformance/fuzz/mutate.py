@@ -34,6 +34,15 @@ VOCABULARY = {
         "groupshared", "float4", "min16float", "half", "uint3", "Texture2D", "SamplerState", "[unroll]",
         "WaveActiveSum", "InterlockedAdd", "row_major", "precise", "nointerpolation", "#pragma",
     ),
+    "wgsl": COMMON + (
+        "@group(0)", "@binding(0)", "@location(0)", "@builtin(position)", "@fragment", "@compute",
+        "@workgroup_size(1)", "var<storage, read_write>", "fn", "->", "let", "override", "loop", "continuing",
+        "vec3<f32>", "array<u32>", "texture_2d<f32>", "textureSample", "workgroupBarrier()",
+    ),
+    "webgl": COMMON + (
+        "#version 300 es", "precision", "mediump", "layout(location = 0)", "in", "out", "uniform",
+        "gl_Position", "gl_FragCoord", "vec4", "sampler2D", "texture", "discard",
+    ),
     "opengl": COMMON + (
         "#version", "450", "310 es", "layout", "local_size_x", "std430", "std140", "binding", "buffer",
         "uniform", "in", "out", "inout", "readonly", "writeonly", "shared", "vec4", "ivec2", "uvec3", "mat4",

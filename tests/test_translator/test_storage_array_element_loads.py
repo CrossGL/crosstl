@@ -32,10 +32,16 @@ def test_loads_read_the_wrapped_array(tmp_path, backend, tool, options):
     source = tmp_path / "loads.hlsl"
     source.write_text(SOURCE)
     code = crosstl.translate(str(source), backend=backend, format_output=False)
-    assert "float copy[2] = pairs.Load(1).v;" in code
-    assert "pairs.Load(2).v[1]" in code
-    assert "tables[2].Load(1).v[1]" in code
-    assert "grids.Load(0).v[1][2]" in code
+    if backend == "directx":
+        assert "float copy[2] = pairs[1].v;" in code
+        assert "pairs[2].v[1]" in code
+        assert "tables[2][1].v[1]" in code
+        assert "grids[0].v[1][2]" in code
+    else:
+        assert "float copy[2] = pairs.Load(1).v;" in code
+        assert "pairs.Load(2).v[1]" in code
+        assert "tables[2].Load(1).v[1]" in code
+        assert "grids.Load(0).v[1][2]" in code
     if shutil.which(tool) is None:
         pytest.skip(f"{tool} is not installed")
     output = tmp_path / ("out.hlsl" if backend == "directx" else "out.slang")

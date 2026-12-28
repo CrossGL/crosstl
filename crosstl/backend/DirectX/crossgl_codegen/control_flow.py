@@ -134,7 +134,7 @@ class ControlFlowMixin:
             )
             if storage_store is not None:
                 return storage_store
-        converted = self.wide_integer_compound_expression(node, is_main)
+        converted = self.converted_compound_expression(node, is_main)
         if converted is not None:
             return converted
         matrix_assignment = self.matrix_assignment_expression(node, is_main)

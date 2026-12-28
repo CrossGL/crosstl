@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from crosstl.project import build_native_loader_dispatch_request
+from crosstl.project.directx_toolchain import dxc_specialization_arguments
 from crosstl.project.runtime_verification import RuntimeExecutionState
 from tests.ci_helpers import assert_native_step_prerequisites, assert_paths_covered
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
@@ -171,6 +172,29 @@ def test_ordered_loop_updates_translate_and_compile(tmp_path, target, case):
     _compile(generated, target, tmp_path)
 
 
+def _compile_request(request, work, *, metal_compile_flags=()):
+    """Validate the same specialization that the native runtime will dispatch."""
+    target = request.artifact["target"]
+    source = request.artifact_path.read_text()
+    directx_compile_flags = ()
+    if target == "directx":
+        directx_compile_flags = dxc_specialization_arguments(
+            source,
+            {
+                binding.constant.constant_id: binding.value
+                for binding in request.execution_plan.constant_bindings
+                if binding.status == "bound"
+            },
+        )
+    return _compile(
+        source,
+        target,
+        work,
+        metal_compile_flags=metal_compile_flags,
+        directx_compile_flags=directx_compile_flags,
+    )
+
+
 def _execute(
     request,
     expected,
@@ -200,11 +224,8 @@ def _execute(
         validation = work / "validation"
         validation.mkdir()
         if validate is None:
-            _, module = _compile(
-                request.artifact_path.read_text(),
-                target,
-                validation,
-                metal_compile_flags=language_flags,
+            _, module = _compile_request(
+                request, validation, metal_compile_flags=language_flags
             )
         else:
             module = validate(request.artifact_path, validation, target)

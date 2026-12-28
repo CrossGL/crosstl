@@ -6,6 +6,7 @@ from ..dialect import (
     UNIFORM_ARRAY_LENGTH,
     Buffer,
     Dialect,
+    Handle,
     NoSpelling,
     ProbeError,
     uniform_read,
@@ -41,6 +42,7 @@ class CrossGL(Dialect):
     suffix = ".cgl"
     wide_integers = True
     narrow_scalars = True
+    byte_scalars = True
     packed_bytes = True
     pointer_sized = True
     string = "string"
@@ -52,11 +54,20 @@ class CrossGL(Dialect):
         "half": "float16",
         "int16": "int16",
         "uint16": "uint16",
+        "int8": "int8_t",
+        "uint8": "uint8_t",
         "int8x4_packed": "uint",
         "uint8x4_packed": "uint",
         "usize": "uint",
     }
-    _PREFIX = {**Dialect._PREFIX, "half": "f16", "int16": "i16", "uint16": "u16"}
+    _PREFIX = {
+        **Dialect._PREFIX,
+        "half": "f16",
+        "int16": "i16",
+        "uint16": "u16",
+        "int8": "i8",
+        "uint8": "u8",
+    }
 
     def scalar(self, scalar: str) -> str:
         return self._SCALARS.get(scalar, scalar)
@@ -84,29 +95,46 @@ class CrossGL(Dialect):
         layout = f"layout({qualifier}) " if qualifier else ""
         return f"{layout}uniform {spelling} {name};"
 
+    def handle(self, kind: Type, name: str) -> Handle | None:
+        if kind.opaque == "sampler_t":
+            # The same unnormalized pixel sampler as the native OpenCL C probe.
+            state = "sampler(coord::pixel, address::clamp_to_edge, filter::nearest)"
+            return Handle(name, (f"const sampler {name} = {state};",))
+        return None
+
     @staticmethod
     def _buffers(buffers: list[Buffer], parts: dict) -> list[str]:
         """The declarations of storage buffers in a stage block. ``parts["layouts"]`` maps the name of a buffer to
         the ``@buffer_layout`` rule it is marked with, where it is not CrossGL's default, and the buffers named in
         ``parts["read_only"]`` are ``readonly``."""
+        # Native slangc puts the device address uniforms in binding 0, ahead of the storage buffers.
+        references = parts.get("word_references")
         layouts = parts.get("layouts", {})
         read_only = parts.get("read_only", ())
         return [
             "        "
             + (f"@buffer_layout({layouts[name]}) " if name in layouts else "")
             + ("readonly " if name in read_only else "")
-            + f"buffer {kind}* {name};"
-            for kind, name in buffers
+            + f"buffer {kind}* {name}"
+            + (f" @binding({slot})" if references else "")
+            + ";"
+            for slot, (kind, name) in enumerate(buffers, 1)
         ]
 
     def kernel(self, buffers: list[Buffer], body: list[str], **parts) -> str:
         lines = ["shader Probe {"]
+        references = parts.get("word_references", ())
+        if references:
+            lines.append(
+                "    @buffer_reference(4) @buffer_layout(std430) struct Word { int value; };"
+            )
         lines += [f"    {line}" for line in parts.get("prelude", ())]
         lines += [
             "    compute {",
             f"        layout(local_size_x = {parts.get('lanes', 1)}, local_size_y = 1, local_size_z = 1) in;",
         ]
         lines += self._buffers(buffers, parts)
+        lines += [f"        uniform Word {name};" for name in references]
         lines += [f"        {line}" for line in parts.get("declarations", ())]
         lines += [
             "        void main() {",
@@ -404,6 +432,9 @@ class CrossGL(Dialect):
     _VOTE_MASKS = {"simd_vote": Type("uint64"), "quad_vote": Type("uint")}
 
     def reading(self, opaque: str) -> tuple[Type, str] | None:
+        if opaque == "FpCategory":
+            # The expression for Rust's float classification already computes the enum's discriminant.
+            return Type("uint"), "{}"
         if opaque in self._VOTE_MASKS:
             return self._VOTE_MASKS[opaque], "{}"
         element = coop_element(opaque)

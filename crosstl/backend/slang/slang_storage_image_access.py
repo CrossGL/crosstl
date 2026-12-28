@@ -19,6 +19,8 @@ image operations the HLSL importer writes:
   ``InterlockedCompareStoreFloatBitwise(dest, compare, value)`` on a ``float``
   location stay calls of those names, the CrossGL form the HLSL importer writes
   and the shared atomic canonicalization rewrites to a bitwise ``atomicCompSwap``.
+  Slang also declares the store for integer operands, where it is an ordinary
+  integer compare-exchange.
 
 Every other texel write (one inside an expression, an atomic on float texels)
 and every ``Interlocked*`` operation CrossGL has no atomic for is refused
@@ -411,6 +413,15 @@ class SlangStorageImageAccessMixin:
         if expr.name in self.user_function_names:
             return None
         args = list(expr.args or [])
+        if function_name == "InterlockedCompareStoreFloatBitwise" and len(args) == 3:
+            # Slang's hlsl.meta.slang declares the store over T: IAtomicable. On integer operands it
+            # calls the same __atomic_compare_exchange as InterlockedCompareStore. The similarly
+            # named InterlockedCompareExchangeFloatBitwise overloads are float-only.
+            shape = self.storage_image_value_shape(args[0])
+            if shape in (("int", 1), ("uint", 1)) and all(
+                self.storage_image_value_shape(arg) == shape for arg in args[1:]
+            ):
+                function_name = "InterlockedCompareStore"
         if function_name in _FLOAT_BITWISE:
             return self.float_bitwise_interlocked_call(function_name, args, is_main)
         location_atomic, image_atomic, value_count = self.interlocked_operation(

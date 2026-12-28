@@ -42,7 +42,7 @@ entry point binds its own. ``barrier()`` in a control stage is the ``OpControlBa
 to compute-like stages.
 
 Refused, with the value named: an entry point that keeps parameters or a result, ``patch in`` and ``patch out``
-values (rust-gpu has no ``Patch`` decoration), ``pow2`` partitioning (SPIR-V has no such spacing), interpolation
+user varyings (the level built-ins alone carry ``Patch``), ``pow2`` partitioning (SPIR-V has no such spacing), interpolation
 modes rust-gpu has no attribute for (``noperspective``, ``centroid``, ``sample``), a per-vertex value that is not an
 array, module-scope inputs and outputs in a program with another graphics stage (they would belong to no single
 entry point), a control stage without an output vertex count, and a program whose two stages both leave the domain
@@ -77,6 +77,7 @@ __all__ = [
     "plan_rust_tessellation_interface",
     "refuse_rust_tessellation_entry",
     "rust_tessellation_stage_attribute",
+    "rust_tessellation_level",
 ]
 
 CONTROL = "tessellation_control"
@@ -536,6 +537,34 @@ def plan_rust_tessellation_interface(generator, ast, stage_names) -> None:
             generator, ast, name, stages[name], other, stage_names, interface
         )
     generator.rust_stage_values.update(interface)
+
+
+def rust_tessellation_level(generator, params, info):
+    """The two level arrays are per patch, even though their elements are scalars.
+
+    rust-gpu has no Patch attribute. A control output is a reference to the
+    interface variable, so decorate it directly. An evaluation input would be
+    passed by value: decorating a borrow decorates the copy. Instead declare the
+    Input variable and its decorations together, then load its complete value.
+    """
+    name = generator.rust_identifier(info["node"].name)
+    if info["kind"] == STAGE_OUTPUT_KIND:
+        params.append(generator.generate_rust_resource_parameter(info))
+        return (
+            'unsafe { asm!("OpDecorate {level} Patch", ' f"level = in(reg) {name}); }}"
+        )
+    builtin, size = (
+        ("TessLevelOuter", 4)
+        if info["attribute"] == "tess_level_outer"
+        else ("TessLevelInner", 2)
+    )
+    return (
+        f"let {name} = unsafe {{ let mut levels = [0.0f32; {size}]; "
+        'asm!("%var = OpVariable typeof{ptr} Input", '
+        f'"OpDecorate %var BuiltIn {builtin}", '
+        '"OpDecorate %var Patch", "%value = OpLoad _ %var", '
+        '"OpStore {ptr} %value", ptr = in(reg) &mut levels); levels };'
+    )
 
 
 def rust_tessellation_stage_attribute(generator, shader_type) -> str:

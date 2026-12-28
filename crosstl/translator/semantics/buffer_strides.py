@@ -12,7 +12,7 @@ stride)`` into ``buffer_dimensions(b, count); stride = N;``, ``N`` being the ele
 
 * under the buffer's ``@buffer_layout`` (``hlsl_structured``, ``metal`` or ``std430``, with the rules of
   :mod:`.structured_layouts`);
-* else under the target's own buffer rules, std430 for GLSL and SPIR-V (GLSL 4.60 section 7.6.2.2) and for WGSL
+* else under the target's buffer rules, std430 for GLSL, SPIR-V, Rust (ADR 0005) and WGSL
   (WGSL's host-shareable layout aligns ``vec3`` to 16 bytes like std430), and MSL's for Metal;
 * for a buffer parameter, from the buffers its calls pass, whose strides must agree.
 
@@ -43,9 +43,10 @@ _TARGET_RULES = {
     "spirv": "std430",
     "wgsl": "std430",
     "webgpu": "std430",
+    "rust": "std430",
     "metal": "metal",
 }
-TARGETS = frozenset(_TARGET_RULES) | frozenset({"cuda", "hip", "mojo", "rust"})
+TARGETS = frozenset(_TARGET_RULES) | frozenset({"cuda", "hip", "mojo"})
 _LAYOUT_RULES = {"hlsl_structured": "hlsl", "metal": "metal", "std430": "std430"}
 _WRAPPERS = frozenset(
     {

@@ -8,7 +8,8 @@ arrays of images: ``texture2D tex[2]`` is the arguments ``tex_0`` and ``tex_1``,
 the reads.
 
 A kernel has no derivatives, so ``texture`` reads the base level as GLSL and MSL compute programs do. A constant level
-0 needs no level argument; another level needs ``cl_khr_mipmap_image``.
+0 needs no level argument. Another level or a mip-level count needs ``cl_khr_mipmap_image``. Multisampled
+textures use the samplerless, sample-indexed reads of ``cl_khr_gl_msaa_sharing``.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import re
 from dataclasses import replace
 
 from .. import ast as A
+from ..semantics.opencl_intrinsics import IMAGE_FORMAT_QUERIES
 from ..semantics.rewrite import is_pure
 from ..semantics.sampler_states import (
     SamplerState,
@@ -49,10 +51,13 @@ IMAGE_FUNCTIONS = frozenset(
         "textureLod",
         "texelFetch",
         "textureSize",
+        "textureSamples",
+        "textureQueryLevels",
         "imageLoad",
         "imageStore",
         "imageSize",
         *GATHERS,
+        *IMAGE_FORMAT_QUERIES,
     }
 )
 _ADDRESS = {
@@ -104,6 +109,7 @@ def image_accesses(functions, entries):
 
     An image a call passes on is one with the parameter it reaches, because OpenCL C requires an argument's access
     to be its parameter's. ``functions`` maps a written name to its function; ``entries`` are the kernel bodies.
+    Return the access lookup and whether any image is both read and written in the unit.
     """
     parents = {}
 
@@ -147,7 +153,11 @@ def image_accesses(functions, entries):
     result = {}
     for image, kinds in used.items():
         result.setdefault(find(image), set()).update(kinds)
-    return lambda function, name: result.get(find((function, name)), set())
+
+    def access(function, name):
+        return result.get(find((function, name)), set())
+
+    return access, any(kinds == {"load", "store"} for kinds in result.values())
 
 
 _IMAGE_ATTRIBUTES = frozenset(
@@ -174,6 +184,8 @@ class OpenCLImageMixin:
         """The image type ``t`` (or an array of it) with the access that ``kinds`` of use need."""
         if t.kind == "array":
             return replace(t, element=self.with_access(t.element, kinds, qualifiers))
+        if t.kind == "image" and t.name.endswith("_msaa"):
+            self.uses_multisampling = True
         if t.kind != "image" or t.space == "__read_only":
             return t
         if kinds == {"store"} or (not kinds and "writeonly" in qualifiers):
@@ -278,7 +290,7 @@ class OpenCLImageMixin:
     def _coordinate(self, node, t, element):
         """An image coordinate: three lanes take the space of four, and its lanes are ``element``'s."""
         text, source = self.expression(node)
-        lanes = _LANES[t.name]
+        lanes = _LANES[t.name.removesuffix("_msaa")]
         if not source.is_value or source.lanes != lanes:
             refuse(f"image: a coordinate of a {t.name} image has {lanes} lanes")
         text = self.converted(text, source, element.with_lanes(lanes))
@@ -295,11 +307,53 @@ class OpenCLImageMixin:
         if t.kind != "image":
             refuse(f"image: {name} of a sampler")
         rest = arguments[1:]
+        multisampled = t.name.endswith("_msaa")
+        if name in IMAGE_FORMAT_QUERIES:
+            if rest:
+                refuse(f"image: {name} takes one image")
+            return self._selected(names, index, lambda n: f"{name}({n})"), INT
+        if name == "textureQueryLevels":
+            if (
+                rest
+                or multisampled
+                or t.name == "1d_buffer"
+                or t.space != "__read_only"
+            ):
+                refuse("image: textureQueryLevels requires one mipmappable texture")
+            self.uses_mipmaps = True
+            return (
+                self._selected(
+                    names, index, lambda n: f"get_image_num_mip_levels({n})"
+                ),
+                INT,
+            )
+        if name == "textureSamples":
+            if rest or not multisampled:
+                refuse("image: textureSamples requires one multisampled texture")
+            return (
+                self._selected(names, index, lambda n: f"get_image_num_samples({n})"),
+                INT,
+            )
         if name in ("textureSize", "imageSize"):
+            if multisampled and rest:
+                refuse("image: multisampled texture size takes no level")
             return self._image_size(name, names[0], index, t, rest)
         component = _COMPONENTS[t.value.kind]
         read = _READS[t.value.kind]
         result = component.with_lanes(4)
+        if multisampled:
+            if name != "texelFetch" or len(rest) != 2:
+                refuse(
+                    "image: a multisampled texture requires a texel fetch with a sample index"
+                )
+            coordinate = self._coordinate(rest[0], t, INT)
+            sample = self._index(rest[1])
+            return (
+                self._selected(
+                    names, index, lambda n: f"{read}({n}, {coordinate}, {sample})"
+                ),
+                result,
+            )
         if name == "imageStore":
             return self._image_store(names, index, t, rest, component)
         if name in ("imageLoad", "texelFetch"):
@@ -384,6 +438,7 @@ class OpenCLImageMixin:
             refuse(f"image: {name} of a texture a computed index selects")
         if rest:
             self._base_level(name, rest[0])
+        dimensions = t.name.removesuffix("_msaa")
         width = f"get_image_width({image})"
         parts = {
             "1d": [width],
@@ -395,8 +450,8 @@ class OpenCLImageMixin:
                 f"get_image_dim({image})",
                 f"(int)get_image_array_size({image})",
             ],
-        }[t.name]
-        result = INT.with_lanes(_LANES[t.name])
+        }[dimensions]
+        result = INT.with_lanes(_LANES[dimensions])
         if len(parts) == 1:
             return parts[0], result
         return f"(({spell(result)})({', '.join(parts)}))", result

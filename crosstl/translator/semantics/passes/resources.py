@@ -18,7 +18,7 @@ from ..fixed_samplers import bind_fixed_samplers
 from ..glsl_es_block_arrays import select_block_array_elements
 from ..hlsl_ray_payloads import annotate_hlsl_ray_payloads
 from ..hlsl_stage_interfaces import legalize_hlsl_stage_interfaces
-from ..image_parameter_formats import format_image_parameters
+from ..image_parameter_formats import format_image_parameters, infer_surface_assignments
 from ..imageblocks import refuse_imageblocks
 from ..implicit_lod import legalize_implicit_lod
 from ..lod_queries import write_lod_queries
@@ -60,15 +60,14 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(DEBUG_PRINTF_FUNCTIONS):
         refuse_debug_printf(program, report.target)
         refuse_debug_printf_values(program, report.source, report.target)
-    if report.may_use_part(*TEXTURE_WORDS):
+    textures = report.may_use_part(*TEXTURE_WORDS)
+    if textures:
         write_texel_offset_forms(program, report.target)
-    if report.may_use_part(*TEXTURE_WORDS):
         convert_texture_operands(program, report.target)
-    check_texture_operands(program, report.target)
-    if report.may_use_part(*TEXTURE_WORDS):
+        check_texture_operands(program, report.target)
         add_multisample_offsets(program, report.target)
-    refuse_texture_lod_clamp(program, report.target)
-    refuse_texture_residency(program, report.target)
+        refuse_texture_lod_clamp(program, report.target)
+        refuse_texture_residency(program, report.target)
     if report.may_use(FEEDBACK_TEXTURE_TYPES):
         refuse_feedback_textures(program, report.target)
     declare_hlsl_residency_status(program, report.target)
@@ -80,19 +79,25 @@ def run(program, report, entry_point=None) -> None:
     annotate_hlsl_ray_payloads(program, report.target)
     legalize_opaque_struct_members(program, report.target)
     flatten_descriptor_arrays(program, report.target)
+    if report.source in {"cgl", "crossgl"} and report.may_use({"imageLoad"}):
+        infer_surface_assignments(program, report.target)
     format_image_parameters(program, report.target)
-    if report.may_use_part(*TEXTURE_WORDS):
+    if textures:
         legalize_shadow_samples(program, report.target)
         if legalize_offset_gathers(program, report.target):
             legalize_texel_offsets(program, report.target)
-    legalize_implicit_lod(program, report.target)
-    if report.may_use_part(*TEXTURE_WORDS):
+    # The stage check also rejects derivatives, even without a single texture.
+    if textures or report.may_use_part(
+        "dfdx", "dfdy", "ddx", "ddy", "dpdx", "dpdy", "fwidth"
+    ):
+        legalize_implicit_lod(program, report.target)
+    if textures:
         lower_webgl_gathers(program, report.target)
     size_webgl_texture_arrays(program, report.target)
     select_sampler_array_elements(program, report.target)
     select_nonuniform_elements(program, report.target)
     select_block_array_elements(program, report.target)
-    if report.may_use_part(*TEXTURE_WORDS):
+    if textures:
         write_lod_queries(program, report.target)
     lower_resource_arrays(program, report.target)
     copy_readers_of_writable_buffers(program, report.target)

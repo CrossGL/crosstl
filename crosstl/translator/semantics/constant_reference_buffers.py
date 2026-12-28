@@ -39,7 +39,10 @@ from .structured_layouts import (
     layouts_agree,
 )
 
-__all__ = ["declare_constant_references_as_buffers"]
+__all__ = [
+    "declare_constant_references_as_buffers",
+    "declare_reference_arrays_as_buffers",
+]
 
 _PLACEHOLDER = "crossgl constant reference"
 _HOST_LAYOUT = "host_layout"
@@ -133,6 +136,33 @@ def _declare_large_references(program) -> int:
                 function, parameter, parameter.param_type.referenced_type
             )
             changed += 1
+    return changed
+
+
+def declare_reference_arrays_as_buffers(program, target) -> int:
+    """Turn the marked references to constant arrays, ``constant Light (&lights)[4]``, of entry points into buffers.
+
+    HLSL output declares them as buffers in any case, and gives the elements of a declared one their layout.
+    """
+    changed = 0
+    if str(target or "") not in HLSL_TARGETS or not isinstance(program, A.ShaderNode):
+        return changed
+    for stage in program_stages(program):
+        for parameter in getattr(stage.entry_point, "parameters", None) or []:
+            declared = parameter.param_type
+            qualifiers = getattr(parameter, "qualifiers", None) or []
+            if (
+                isinstance(declared, A.ArrayType)
+                and declared.size is not None
+                and not isinstance(declared.element_type, A.ArrayType)
+                and "constant" in qualifiers
+                and declared_buffer_layout(parameter.attributes) is not None
+            ):
+                parameter.param_type = A.NamedType(
+                    "StructuredBuffer", [declared.element_type]
+                )
+                parameter.qualifiers = [q for q in qualifiers if q != "constant"]
+                changed += 1
     return changed
 
 

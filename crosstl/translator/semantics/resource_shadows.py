@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 
 from .. import ast as A
-from .declaration_scopes import ScopedRenamer, declared_names, read_names
+from .declaration_scopes import ScopedRenamer, declared_names
 from .hub_types import element_type_node, iter_functions
 from .scoped_walk import program_stages
 
@@ -133,7 +133,7 @@ def _rename(program, names, keeps):
         ):
             continue
         if renamer is None:
-            taken = read_names(program) | declared_names(program)
+            taken = declared_names(program, include_reads=True)
             taken |= {str(known.name) for known in iter_functions(program)}
             renamer = ScopedRenamer(taken, hides)
         renames = {}

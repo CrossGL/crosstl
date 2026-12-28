@@ -190,12 +190,14 @@ def test_rust_writes_glam_arithmetic_and_float_constants_as_crossgl_expressions(
     assert (
         "float r = (a0.x + a0.y + a0.z);" in probes.build(element_sum, "crossgl").source
     )
-    # A constant without arguments is the literal itself, and powi converts its integer exponent for pow.
+    # A constant without arguments is the literal itself.
     max_value = _method("Float::max_value", scalar)
     assert "float r = (3.40282347e38);" in probes.build(max_value, "crossgl").source
+    cbrt = _method("Float::cbrt", scalar, scalar)
     powi = _method("Float::powi", scalar, scalar, Type("int"))
-    assert "float r = pow(a0, float(a1));" in probes.build(powi, "crossgl").source
-    for name in ("Vec3::with_x", "Float::max_value", "Float::powi"):
+    assert "float r = cbrt(a0);" in probes.build(cbrt, "crossgl").source
+    assert "float r = powi(a0, a1);" in probes.build(powi, "crossgl").source
+    for name in ("Vec3::with_x", "Float::max_value", "Float::cbrt", "Float::powi"):
         assert spellings.is_expression(spellings.OTHER_NAMES["rust"][name])
 
 
@@ -287,8 +289,8 @@ def test_rust_has_no_probe_for_vectors_spirv_std_lacks():
 def test_rust_probes_read_the_first_value_of_a_tuple_or_an_option():
     features = parse()
     vec3 = probes.build(features["Vec3::sin_cos"], "rust").source
-    assert "let r: Vec3 = a0.sin_cos().0;" in vec3
-    assert "outp[i] = r.extend(outp[i].w);" in vec3
+    assert "let (a1, a2) = a0.sin_cos();" in vec3
+    assert "outp[i * 6 + 5] = a2.z;" in vec3
     decoded = probes.build(features["Float::integer_decode"], "rust").source
     assert "let r: u64 = a0.integer_decode().0;" in decoded
     assert "outp[i] = (r) as u32;" in decoded
@@ -343,9 +345,13 @@ def test_rust_probes_convert_a_float_category_and_an_aligned_vector():
     category = features["Float::classify"]
     source = probes.build(category, "rust").source
     assert "let r: u32 = (a0.classify()) as u32;" in source
-    assert category.note == "no CrossGL function returns a float's category"
-    with pytest.raises(probes.NoSpelling):
-        probes.build(category, "crossgl")
+    classified = probes.build(category, "crossgl").source
+    assert "uint r = ((floatBitsToUint(a0) & 0x7F800000u)" in classified
+    assert "floatBitsToUint(a0) & 0x007FFFFFu" in classified
+    assert "outp[i] = r;" in classified
+    assert (
+        "floatBitsToUint" not in probes.build(category, "crossgl", baseline=True).source
+    )
     aligned = features["Vec3::to_vec3a"]
     source = probes.build(aligned, "rust").source
     assert "let r: Vec3 = Vec3::from(a0.to_vec3a());" in source
@@ -390,14 +396,17 @@ def test_rust_probes_pass_arrays_and_slices():
     source = probes.build(features["Vec3::to_array"], "rust").source
     assert "let r: [f32; 3] = a0.to_array();" in source
     assert "outp[i] = r[0];" in source
-    # A slice the function writes is a local array of one value per component.
+    # Pass the output buffer itself to keep the write live. Only one invocation may write its start.
     written = features["Vec3::write_to_slice"]
     source = probes.build(written, "rust").source
-    assert "let mut a1: [f32; 3] = Default::default();" in source
-    assert "a0.write_to_slice(&mut a1);" in source
-    for name in ("Vec3::to_array", "Vec3::write_to_slice"):
-        with pytest.raises(probes.NoSpelling):
-            probes.build(features[name], "crossgl")
+    assert source.index("if i != 0 { return; }") < source.index("let a0: Vec3")
+    assert "a0.write_to_slice(outp);" in source
+    assert "outp[i] =" not in source
+    crossgl = probes.build(written, "crossgl").source
+    assert crossgl.index("if (i != 0u) { return; }") < crossgl.index("vec3 a0")
+    assert "outp[0] = a0.x; outp[1] = a0.y; outp[2] = a0.z;" in crossgl
+    with pytest.raises(probes.NoSpelling):
+        probes.build(features["Vec3::to_array"], "crossgl")
 
 
 def test_rust_functions_that_compute_something_else_are_written_as_rust_computes_them():

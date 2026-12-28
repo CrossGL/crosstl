@@ -3,6 +3,7 @@
 import copy
 import re
 from typing import (
+    Collection,
     Dict,
     List,
     Optional,
@@ -40,12 +41,19 @@ class MetalStructScopedAliasMixin:
         get their own shallow copies, so one may rebind a field such as ``span``; the member lists and tables in
         them are shared and must not be mutated.
         """
-        definitions = memoized(
+        return [
+            copy.copy(definition) for definition in self._concrete_struct_snapshot(code)
+        ]
+
+    def _concrete_struct_snapshot(
+        self, code: str
+    ) -> Tuple[_MetalStructDefinition, ...]:
+        """Shared definitions for read-only queries. Never rebind fields on these records."""
+        return memoized(
             self._source_analysis(code).values,
             "concrete_struct_definitions",
             lambda: tuple(self._scan_concrete_struct_definitions(code)),
         )
-        return [copy.copy(definition) for definition in definitions]
 
     def _scan_concrete_struct_definitions(
         self, code: str
@@ -400,8 +408,11 @@ class MetalStructScopedAliasMixin:
     def _canonicalize_qualified_struct_alias_templates(
         self,
         source: str,
-        structs: List[_MetalStructDefinition],
+        structs: Collection[_MetalStructDefinition],
     ) -> str:
+        # Each qualified template use spells both Owner:: and Alias<...>.
+        if "::" not in source or "<" not in source:
+            return source
         rewritten = source
         templated = [struct for struct in structs if struct.type_alias_templates]
         if not templated:
@@ -485,7 +496,7 @@ class MetalStructScopedAliasMixin:
     def _canonicalize_qualified_struct_type_aliases(
         self,
         source: str,
-        structs: List[_MetalStructDefinition],
+        structs: Sequence[_MetalStructDefinition],
         rules: Optional[QualifiedAliasRules] = None,
     ) -> str:
         """Rewrite ``Owner::alias`` to the type it names. ``rules`` keeps the rules of ``structs`` between calls."""
@@ -540,7 +551,7 @@ class MetalStructScopedAliasMixin:
         )
         text = self._canonicalize_qualified_struct_alias_templates(
             text,
-            list(known_structs.values()),
+            known_structs.values(),
         )
         all_type_aliases = dict(struct.type_aliases)
         type_aliases = {
@@ -610,7 +621,7 @@ class MetalStructScopedAliasMixin:
                 break
         text = self._canonicalize_qualified_struct_alias_templates(
             text,
-            list(known_structs.values()),
+            known_structs.values(),
         )
         return self._normalize_template_argument_text(text)
 

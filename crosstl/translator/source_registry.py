@@ -142,6 +142,17 @@ class SourceSpec:
         parser = parser_cls(tokens, **parser_kwargs)
         return parser.parse()
 
+    def frontend_source_options(
+        self, source_options: Mapping[str, Any] | None
+    ) -> dict[str, Any]:
+        """The options that this language's lexer, parser or importer takes."""
+        takers = [*self.load_lexer_parser(), self.reverse_codegen_factory]
+        return {
+            name: value
+            for name, value in (source_options or {}).items()
+            if any(taker and _accepts_keyword(taker, name) for taker in takers)
+        }
+
     def supports_lexer_keyword(self, keyword: str) -> bool:
         """Return whether this source frontend accepts a lexer keyword option."""
         lexer_cls, _parser_cls = self.load_lexer_parser()
@@ -538,6 +549,7 @@ def _reverse_directx(
     zero_base_vertex=False,
     domain_partitioning=None,
     domain_output_topology=None,
+    binary32_multiplication_profile=None,
 ):
     from crosstl.backend.DirectX.DirectxCrossGLCodeGen import HLSLToCrossGLConverter
 
@@ -549,6 +561,7 @@ def _reverse_directx(
         zero_base_vertex=zero_base_vertex,
         domain_partitioning=domain_partitioning,
         domain_output_topology=domain_output_topology,
+        binary32_multiplication_profile=binary32_multiplication_profile,
     )
 
 

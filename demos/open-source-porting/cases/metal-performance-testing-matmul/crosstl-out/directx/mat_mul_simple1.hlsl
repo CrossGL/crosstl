@@ -21,7 +21,7 @@ void CSMain(uint3 id_dispatchThreadID : SV_DispatchThreadID) {
         for (uint k = 0; (k < inner_dim); ++k) {
             const uint index_A = ((id.y * inner_dim) + k);
             const uint index_B = ((k * col_dim_x) + id.x);
-            sum += (A.Load(index_A) * B.Load(index_B));
+            sum += (A[index_A] * B[index_B]);
         }
         X[index] = sum;
     }

@@ -162,6 +162,65 @@ RENAMES["slang"] = RENAMES["hlsl"] | {
 # the GLSL feature list, built from the core GLSL specification, lacks.
 WAVES = {"rust": rust_spellings.WAVES}
 
+# OpenCL C 3.0 and the Khronos sub-group extensions. Predicate functions take and return
+# int in OpenCL C and bool in CrossGL. A broadcast uses the same lane for every invocation.
+_OPENCL_GROUPS = {
+    "get_max_sub_group_size": "gl_SubgroupSize",
+    "get_enqueued_num_sub_groups": "gl_NumSubgroups",
+    "get_sub_group_size": (
+        "min(gl_SubgroupSize, gl_WorkGroupSize.x * gl_WorkGroupSize.y * gl_WorkGroupSize.z"
+        " - gl_SubgroupID * gl_SubgroupSize)"
+    ),
+    "work_group_broadcast": "workgroupBroadcast({0}, uint({1}))",
+    "sub_group_broadcast": "subgroupShuffle",
+    "sub_group_non_uniform_broadcast": "subgroupShuffle",
+    "sub_group_broadcast_first": "subgroupBroadcastFirst",
+    "sub_group_shuffle": "subgroupShuffle",
+    "sub_group_shuffle_xor": "subgroupShuffleXor",
+    "sub_group_shuffle_up": "subgroupShuffleUp",
+    "sub_group_shuffle_down": "subgroupShuffleDown",
+    "sub_group_rotate": "subgroupRotate",
+    "sub_group_clustered_rotate": "subgroupClusteredRotate",
+    "sub_group_elect": "int(subgroupElect())",
+    "sub_group_non_uniform_all_equal": "int(subgroupAllEqual({0}))",
+    "sub_group_ballot": "subgroupBallot({0} != 0)",
+    "sub_group_inverse_ballot": "int(subgroupInverseBallot({0}))",
+    "sub_group_ballot_bit_extract": "int(subgroupBallotBitExtract({0}, {1}))",
+    "sub_group_ballot_bit_count": "subgroupBallotBitCount",
+    "sub_group_ballot_inclusive_scan": "subgroupBallotInclusiveBitCount",
+    "sub_group_ballot_exclusive_scan": "subgroupBallotExclusiveBitCount",
+    "sub_group_ballot_find_lsb": "subgroupBallotFindLSB",
+    "sub_group_ballot_find_msb": "subgroupBallotFindMSB",
+    **{
+        f"get_sub_group_{op.lower()}_mask": f"gl_Subgroup{op}Mask"
+        for op in ("Eq", "Ge", "Gt", "Le", "Lt")
+    },
+}
+for _group, _prefix in (
+    ("work_group_", "workgroup"),
+    ("sub_group_", "subgroup"),
+    ("sub_group_non_uniform_", "subgroup"),
+):
+    for _vote in ("all", "any"):
+        _OPENCL_GROUPS[_group + _vote] = f"int({_prefix}{_vote.title()}({{0}} != 0))"
+    for _operation, _suffix in (
+        ("reduce_", ""),
+        ("scan_inclusive_", "Inclusive"),
+        ("scan_exclusive_", "Exclusive"),
+        ("clustered_reduce_", "Clustered"),
+    ):
+        if _suffix == "Clustered" and _group != "sub_group_":
+            continue
+        for _op in ("add", "mul", "min", "max", "and", "or", "xor"):
+            _name = _prefix + _suffix + _op.title()
+            _OPENCL_GROUPS[_group + _operation + _op] = _name
+            if _op in {"and", "or", "xor"}:
+                _cluster = ", {1}" if _suffix == "Clustered" else ""
+                _OPENCL_GROUPS[_group + _operation + "logical_" + _op] = (
+                    f"int({_name}({{0}} != 0{_cluster}))"
+                )
+WAVES["opencl"] = _OPENCL_GROUPS
+
 
 # Functions CrossGL writes with other arguments than the backend, as GLSL prototypes. WGSL's texture functions take a
 # texture and a sampler, where CrossGL, like GLSL, takes one combined sampler; ``const`` marks an argument the probe
@@ -201,13 +260,21 @@ COUNTERPARTS = {
     # atomicLoad and atomicStore, and its max and min return nothing. Atomic.fetch_sub takes an Atomic value, where
     # CrossGL's atomicAdd, which it is of the negated operand (:data:`OTHER_NAMES`), takes the buffer element.
     "mojo": {
+        # The Mojo probe stores element zero of the pair.
+        "divmod": "float divmodQuotient(float, float)",
         "frexp": "float frexp(float, out int)",
         "modf": "float modf(float, out float)",
+        # The probe supplies addition, shuffle_xor and a full warp in both cases.
+        "warp.reduce": "float subgroupAdd(float)",
+        "warp.lane_group_reduce": "float subgroupAdd(float)",
         "Atomic.load": "int atomicLoad(inout int)",
         "Atomic.store": "void atomicStore(inout int, int)",
         "Atomic.max": "void atomicMax(inout int, int)",
         "Atomic.min": "void atomicMin(inout int, int)",
         "Atomic.fetch_sub": "int atomicAdd(inout int, int)",
+        # The probe observes the buffer update. Mojo puts the old value in its
+        # expected argument and returns a boolean. CrossGL returns the old value.
+        "Atomic.compare_exchange": "int atomicCompSwap(inout int, int, int)",
     },
     "rust": rust_spellings.COUNTERPARTS,
 }
@@ -234,9 +301,8 @@ _METAL_ATOMICS = {
     "fetch_xor": "atomicXor",
 }
 RENAMES["metal"].update({f"atomic_{op}": name for op, name in _METAL_ATOMICS.items()})
-# OpenCL C has no generator, so none of its probes is written in CrossGL, but issue reconciliation still needs the
-# CrossGL names of its atomic functions to find them in a diagnostic. OpenCL C 2.0's are Metal's, with and without a
-# memory order; the older ones of OpenCL C 1.1 and the cl_khr_*_atomics extensions start with atomic_ or atom_.
+# OpenCL C 2.0 uses Metal's atomic functions, with and without a memory order. The older OpenCL C 1.1 and
+# cl_khr_*_atomics extension functions start with atomic_ or atom_.
 _OPENCL_ATOMICS = {
     "add": "atomicAdd",
     "and": "atomicAnd",
@@ -247,15 +313,28 @@ _OPENCL_ATOMICS = {
     "xchg": "atomicExchange",
     "cmpxchg": "atomicCompSwap",
 }
-RENAMES["opencl"] = {
-    f"{prefix}_{op}": name
-    for prefix in ("atomic", "atom")
-    for op, name in _OPENCL_ATOMICS.items()
-} | {
-    f"atomic_{op}{suffix}": name
-    for op, name in _METAL_ATOMICS.items()
-    for suffix in ("", "_explicit")
-}
+RENAMES["opencl"] = (
+    {
+        "fabs": "abs",
+        "rsqrt": "inversesqrt",
+        "atan2": "atan",
+        "rint": "roundEven",
+        "popcount": "bitCount",
+        "as_int": "floatBitsToInt",
+        "as_uint": "floatBitsToUint",
+        "as_float": "intBitsToFloat",
+    }
+    | {
+        f"{prefix}_{op}": name
+        for prefix in ("atomic", "atom")
+        for op, name in _OPENCL_ATOMICS.items()
+    }
+    | {
+        f"atomic_{op}{suffix}": name
+        for op, name in _METAL_ATOMICS.items()
+        for suffix in ("", "_explicit")
+    }
+)
 COUNTERPARTS["metal"].update(
     {
         f"atomic_{op}_explicit": f"int {name}(inout int, int)"
@@ -297,6 +376,23 @@ COUNTERPARTS["metal"].update(
 # built-in value. A ``gl_`` name is a built-in value (GLSL 4.60 section 3.7 reserves the prefix), which the probe reads
 # instead of calling, with a ``{}`` for each argument that indexes it.
 OTHER_NAMES = {
+    "opencl": {
+        "abs_diff": "absdiff",
+        "add_sat": "addsat",
+        "sub_sat": "subsat",
+        "mul_hi": "mulhi",
+        "mad_hi": "madhi",
+        "mad_sat": "madsat",
+        "get_global_id": "gl_GlobalInvocationID[{}]",
+        "get_local_id": "gl_LocalInvocationID[{}]",
+        "get_local_size": "gl_WorkGroupSize[{}]",
+        "get_group_id": "gl_WorkGroupID[{}]",
+        "get_num_groups": "gl_NumWorkGroups[{}]",
+        "get_local_linear_id": "gl_LocalInvocationIndex",
+        "get_sub_group_local_id": "gl_SubgroupInvocationID",
+        "get_sub_group_id": "gl_SubgroupID",
+        "get_num_sub_groups": "gl_NumSubgroups",
+    },
     # HLSL's and Slang's select take the condition first, select(c, t, f), where CrossGL's, like Metal's, takes it
     # last: select(f, t, c). The HLSL importer reorders the arguments, and the HLSL generator orders them back.
     "hlsl": {"select": "select({2}, {1}, {0})"},
@@ -486,6 +582,12 @@ OTHER_NAMES = {
         "warp.broadcast": "subgroupBroadcast({0}, 0u)",
         "warp.vote": "subgroupBallot({0}).x",
         "warp.match_any": "__match_any_sync(4294967295u, {0})",
+        # MAX compares bit patterns. For the uint32 probe, both the agreement
+        # test and the returned mask use only the low word of the ballots.
+        "warp.match_all": (
+            "(subgroupBallot(floatBitsToUint({0}) == subgroupBroadcastFirst(floatBitsToUint({0}))).x "
+            "== subgroupBallot(true).x ? subgroupBallot(true).x : 0u)"
+        ),
         "syncwarp": "subgroupBarrier",
         # MAX's block functions (max/gpu/primitives/block.mojo) are CrossGL's workgroup collectives over the one
         # workgroup whose block_size the probe names: sum, max and min give every thread the reduction (broadcast is

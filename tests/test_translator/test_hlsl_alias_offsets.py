@@ -41,7 +41,7 @@ def _hlsl(tmp_path, source):
 def test_root_buffer_accesses_take_no_alias_offset(tmp_path):
     output = _hlsl(tmp_path, TWO_ALIASES)
     # Reads and writes of `data` itself index it directly.
-    assert "data.Load(tid)" in output
+    assert "data[tid] +" in output
     assert re.search(r"\bdata\[tid\] = 1\.0", output)
     # Each alias keeps its own offset.
     assert "data[uint((first_offset + tid))] * 10.0" in output
@@ -52,7 +52,7 @@ def test_root_buffer_accesses_take_no_alias_offset(tmp_path):
 
 def test_vector_root_and_alias_components(tmp_path):
     output = _hlsl(tmp_path, VECTOR_ROWS)
-    assert "partials.Load(i).x" in output
+    assert "partials[i].x" in output
     assert "partials[uint((row_partials_offset + i))].y" in output
 
 

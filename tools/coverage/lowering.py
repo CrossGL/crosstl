@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import subprocess
 import tempfile
+from itertools import groupby
 from pathlib import Path
 
 from . import rustgpu, validators
@@ -163,6 +164,8 @@ def lower(
             filled += validators.host_workgroup_defines(source)
         elif language == "wgsl":
             filled += validators.host_workgroup_overrides(source)
+        if language == "slang":
+            filled += validators.slang_conformance(source)
         if keep_bindings:
             filled += KEEP_BINDINGS.get(language, ())
         if auto_locations:
@@ -223,7 +226,7 @@ def without_unused_capabilities(assembly: str) -> str:
     to prove unused. A Vulkan module may only declare capabilities the device enables (Vulkan 1.4,
     VUID-VkShaderModuleCreateInfo-pCode-08740), and lavapipe will not create a pipeline from one that declares more.
     spirv-val requires every capability an instruction, type, decoration or built-in of the module needs, so what it
-    accepts is what the module uses.
+    accepts is what the module uses. Leave invalid inputs intact for the final validation diagnostic.
     """
     target = validators.spirv_environment([assembly])
     assemble, validate = validators.command("spirv-as"), validators.command("spirv-val")
@@ -237,11 +240,34 @@ def without_unused_capabilities(assembly: str) -> str:
             )
             return all(validators.run(step, scratch).accepted for step in steps)
 
-        # Removing a later line leaves the offsets of the earlier ones in place.
-        for found in reversed(list(_CAPABILITY.finditer(assembly))):
-            trimmed = assembly[: found.start()] + assembly[found.end() :]
-            if found[1] != "Shader" and valid(trimmed):
-                assembly = trimmed
+        def trim(batch: list[re.Match[str]]) -> None:
+            nonlocal assembly
+            # Always visit later lines first, so removing one preserves all remaining offsets.
+            candidate = assembly
+            for found in batch:
+                candidate = candidate[: found.start()] + candidate[found.end() :]
+            if valid(candidate):
+                assembly = candidate
+            elif len(batch) > 1:
+                middle = len(batch) // 2
+                trim(batch[:middle])
+                trim(batch[middle:])
+
+        capabilities = [m for m in _CAPABILITY.finditer(assembly) if m[1] != "Shader"]
+        # Never turn an invalid module into a passing probe by deleting a declaration.
+        if not capabilities or not valid(assembly):
+            return assembly
+        if len(capabilities) <= 3:
+            # Splitting a failed batch this small can cost more than testing its members.
+            for found in reversed(capabilities):
+                trim([found])
+            return assembly
+        # Rust compute shaders typically need only Shader and VulkanMemoryModel. Check the latter
+        # on its own so even a long list of other declarations usually takes just two more checks.
+        for _, batch in groupby(
+            reversed(capabilities), lambda m: m[1] == "VulkanMemoryModel"
+        ):
+            trim(list(batch))
     return assembly
 
 
@@ -252,6 +278,42 @@ _COUNTER = re.compile(r'^\s*OpName (%\S+) "type\.ACSBuffer\.counter"$', re.M)
 DEFINITION = re.compile(r"^\s*(%\S+) = (Op\w+)((?: \S+)*)\s*$")
 # Instructions that name or decorate an id without using it.
 _ANNOTATIONS = frozenset({"OpName", "OpDecorate"})
+
+
+def unused_buffers(
+    variables: set[str], lines: list[str], *, ignore_debug: bool = False
+) -> set[str]:
+    """The SPIR-V variables named only by their declaration, metadata or entry-point interface.
+
+    Slang's debug records do not read a buffer. Ignore them only when checking reads.
+    Removing a buffer that a debug instruction still names would invalidate the module.
+    """
+    unused = variables.copy()
+    debug = set()
+    for line in lines:
+        words = line.split()
+        if ignore_debug and words[1:] == [
+            "=",
+            "OpExtInstImport",
+            '"NonSemantic.Shader.DebugInfo.100"',
+        ]:
+            debug.add(words[0])
+        if (
+            debug
+            and len(words) > 5
+            and words[1:3] == ["=", "OpExtInst"]
+            and words[4] in debug
+            and words[5] == "DebugGlobalVariable"
+        ):
+            continue
+        if words[:1] == ["OpEntryPoint"] or (
+            words and words[0] in variables and words[1:3] == ["=", "OpVariable"]
+        ):
+            continue
+        unused.difference_update(words[2:] if _annotates(words) else words)
+        if not unused:
+            break
+    return unused
 
 
 def without_unused_counters(assembly: str) -> str:
@@ -274,13 +336,7 @@ def without_unused_counters(assembly: str) -> str:
         for found in defined
         if found and found[2] == "OpVariable" and found[3].split()[0] in pointers
     }
-    used = set()
-    for line, found in zip(lines, defined):
-        words = line.split()
-        if (found and found[1] in counters) or words[:1] == ["OpEntryPoint"]:
-            continue
-        used |= counters.intersection(words[2:] if _annotates(words) else words)
-    unused = counters - used
+    unused = unused_buffers(counters, lines)
     kept = []
     for line, found in zip(lines, defined):
         words = line.split()

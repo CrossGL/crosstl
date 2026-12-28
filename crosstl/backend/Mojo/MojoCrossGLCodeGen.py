@@ -53,7 +53,13 @@ from .mojo_structure_methods import (
     operator_assignment,
     operator_call,
 )
-from .mojo_value_types import INDEX_VALUES, MojoValueTypes, pointer_type
+from .mojo_sync_calls import uses_barrier_tokens
+from .mojo_value_types import (
+    INDEX_VALUES,
+    MojoValueTypes,
+    pointer_element,
+    pointer_type,
+)
 from .MojoAst import *
 from .MojoLexer import *
 from .MojoParser import *
@@ -459,9 +465,12 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
             ast, self.selected_gpu_kernel_names
         )
         self.scoped_value_names = []
+        self.reset_library_calls(ast)
+        # A MAX phase token has type Int. Preserve all 64 bits even across
+        # explicitly typed locals and helper parameters in the same program.
+        self.type_map["Int"] = "int64_t" if uses_barrier_tokens(self, ast) else "int"
         self.reset_value_types(ast)
         self.packed_argument_fields = packed_argument_fields(self, ast)
-        self.reset_library_calls(ast)
         global_value_names = [
             getattr(variable, "name", None)
             for variable in getattr(ast, "global_variables", []) or []
@@ -1476,7 +1485,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
             declaration = f"{kind} {name} = {self.generate_expression(value)}"
             constant = getattr(node, "is_comptime", False)
             return f"const {declaration}" if constant else declaration
-        if not (isinstance(kind, str) and kind.startswith("ptr<")):
+        if pointer_element(kind) is None:
             return None
         memory = pointed_memory(self, value)
         address = f"(&{memory[0]})" if memory else self.generate_expression(value)

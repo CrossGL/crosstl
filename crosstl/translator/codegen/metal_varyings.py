@@ -194,7 +194,9 @@ def _check_metal_distance(codegen, node, semantic, name):
     type_node = (
         getattr(node, "element_type", None)
         if array_size is not None
-        else getattr(node, "member_type", None) or getattr(node, "vtype", None)
+        else getattr(node, "param_type", None)
+        or getattr(node, "member_type", None)
+        or getattr(node, "vtype", None)
     )
     shape = distance_component_count(codegen.type_name_string(type_node), array_size)
     if shape is None or shape[0] == "vector":

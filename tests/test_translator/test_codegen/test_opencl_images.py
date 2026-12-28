@@ -177,3 +177,54 @@ def test_images_that_opencl_c_cannot_read_are_refused(
 ):
     with pytest.raises(OpenCLLoweringRefused, match=reason):
         _metal(tmp_path, samplers, parameter, f"o[0] = {value};")
+
+
+def test_mip_levels_follow_the_selected_texture_without_sampling(tmp_path):
+    code = _glsl(
+        tmp_path,
+        "layout(binding = 0) uniform sampler2D textures[2];",
+        "uint i = gl_GlobalInvocationID.x; o[i] = float(textureQueryLevels(textures[i % 2u]));",
+    )
+    assert "#pragma OPENCL EXTENSION cl_khr_mipmap_image : enable" in code
+    assert "get_image_num_mip_levels(textures_0)" in code
+    assert "get_image_num_mip_levels(textures_1)" in code
+    assert "read_image" not in code
+
+
+def test_multisample_fetch_uses_the_sample_index_and_no_sampler(tmp_path):
+    code = _glsl(
+        tmp_path,
+        "layout(binding = 0) uniform sampler2DMS tex; layout(binding = 1) uniform isampler2DMSArray layers;",
+        "int sampleIndex = textureSamples(tex) - 1; "
+        "o[0] = texelFetch(tex, ivec2(1), sampleIndex).x + float(texelFetch(layers, ivec3(0), 1).x)"
+        " + float(textureSize(layers).z);",
+    )
+    assert "#pragma OPENCL EXTENSION cl_khr_gl_msaa_sharing : enable" in code
+    assert "__read_only image2d_msaa_t tex" in code
+    assert "__read_only image2d_array_msaa_t layers" in code
+    assert "sampler_t" not in code
+    assert "get_image_num_samples(tex)" in code
+    assert "get_image_array_size(layers)" in code
+    assert "read_imagef(tex," in code and ", sampleIndex)" in code
+    assert "read_imagei(layers," in code and ", 1)" in code
+
+
+@pytest.mark.parametrize(
+    ("kind", "expression", "reason"),
+    (
+        ("sampler2D", "textureSamples(tex)", "multisampled texture"),
+        ("sampler2DMS", "textureQueryLevels(tex)", "mipmappable texture"),
+        ("sampler2DMS", "texelFetch(tex, ivec2(0)).x", "sample index"),
+        ("sampler2DMS", "texelFetch(tex, ivec2(0), 1.5).x", "integer scalar"),
+        ("sampler2DMS", "textureSize(tex, 0).x", "takes no level"),
+    ),
+)
+def test_image_query_and_fetch_require_the_right_texture(
+    tmp_path, kind, expression, reason
+):
+    with pytest.raises(OpenCLLoweringRefused, match=reason):
+        _glsl(
+            tmp_path,
+            f"layout(binding = 0) uniform {kind} tex;",
+            f"o[0] = float({expression});",
+        )
