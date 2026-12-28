@@ -146,7 +146,9 @@ If glslang specifically rejects `GL_EXT_clip_cull_distance` or
 `GL_OES_viewport_array` as unsupported, the ES clip-distance, cull-distance and viewport-index probes
 can instead use an ES driver advertising that exact extension. Both original and translated shaders must
 compile and link in the same ES 3.2 context without source changes. Each feature records the driver's name
-and version alongside the glslang diagnostic. Without such a driver these probes stay untested.
+and version alongside the glslang diagnostic. In the translation matrix, the driver checks the target's
+own ES probe alongside the shader translated from the recorded source language. Without such a driver
+these probes stay untested.
 
 A separate OpenCL C device test checks one-dimensional dispatch, global invocation IDs and two typed global buffers.
 With PyOpenCL and a device that supports kernel compilation (such as PoCL), run

@@ -117,10 +117,17 @@ def _score(group: list[Result]) -> dict:
 
 def _verdict(result: Result) -> dict:
     """Evidence for this feature, kept separately from the row or cell totals."""
+    language = result.into or result.feature.language
     return {
         "name": result.feature.name,
         "category": result.feature.category,
         "outcome": result.outcome,
+        **(
+            {"validator": result.validator}
+            if result.validator and result.validator != validators.TOOLS.get(language)
+            else {}
+        ),
+        **({"linked": result.linked} if result.linked else {}),
         **({"detail": result.detail} if result.detail else {}),
         **({"runtime": result.runtime} if result.runtime else {}),
         **({"unrun": [result.unrun]} if result.unrun else {}),
@@ -229,13 +236,6 @@ def build(
                         {
                             **_verdict(r),
                             "group": r.feature.group,
-                            **(
-                                {"validator": r.validator}
-                                if r.validator
-                                and r.validator != validators.TOOLS[language]
-                                else {}
-                            ),
-                            **({"linked": r.linked} if r.linked else {}),
                             **({"semantic": r.semantic} if r.semantic else {}),
                             **({"expressed": r.expressed} if r.expressed else {}),
                             **(
