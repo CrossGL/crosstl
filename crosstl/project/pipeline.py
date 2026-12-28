@@ -53,6 +53,10 @@ from crosstl.backend.Metal.class_scope_calls import (
     definitions_with_calls,
     with_class_scope_spans,
 )
+from crosstl.backend.Metal.computed_constants import (
+    finish_computed_calls,
+    fold_computed_calls,
+)
 from crosstl.backend.Metal.concrete_qualified_aliases import (
     resolve_concrete_qualified_type_aliases,
     resolve_instance_qualified_type_aliases,
@@ -22904,7 +22908,9 @@ def _project_template_materialization_for_artifact(
         preprocessed = lift_local_lambdas(
             preprocessor, expand_bool_dispatch_callbacks(preprocessor, preprocessed)
         )
-        preprocessed = lower_matmul2d_operations(preprocessor, preprocessed)
+        preprocessed = fold_computed_calls(
+            preprocessor, lower_matmul2d_operations(preprocessor, preprocessed)
+        )
         preprocessed = _canonicalize_metal_struct_template_aliases(
             preprocessor,
             preprocessed,
@@ -23935,7 +23941,9 @@ def _project_template_materialization_for_artifact(
         )
     # Every tag argument is bound now; a concrete metal::bool_constant<true> becomes a declared tag struct
     # (integral_constant_tags.py).
-    materialized = concretize_integral_constant_tags(preprocessor, materialized)
+    materialized = finish_computed_calls(
+        preprocessor, concretize_integral_constant_tags(preprocessor, materialized)
+    )
     unsupported_target_artifact = (
         target_artifact if post_materialization_unsupported else None
     )

@@ -829,6 +829,12 @@ class MetalExpressionMixin:
                 is_main,
                 parenthesize_equal=True,
             )
+        if self.constexpr_helper_resolution_stack:
+            # The value of `n <= 1 ? 0 : 1 + log2i(n / 2)` needs the chosen side only, which ends the recursion.
+            chosen = self.evaluate_value_template_constant_expression(condition)
+            if chosen is not None:
+                side = expr.true_expr if chosen else expr.false_expr
+                return f"({self.generate_expression(side, is_main)})"
         true_expr = self.generate_expression(expr.true_expr, is_main)
         false_expr = self.generate_precedence_operand(
             expr.false_expr,

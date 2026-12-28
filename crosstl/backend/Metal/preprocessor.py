@@ -42,6 +42,7 @@ from .bitwise_argument_types import infer_bitwise_type, infer_complement_type
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
 from .class_scope_calls import definitions_with_calls, with_class_scope_spans
+from .computed_constants import finish_computed_calls, fold_computed_calls
 from .concrete_free_operators import operator_helper_calls_members
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
 from .constant_class_parameters import read_constant_class_parameters
@@ -450,6 +451,7 @@ class MetalPreprocessor(
         self._fail_closed_static_assertions = False
         reset_deferred_receiver_structs(self)
         self._static_constexpr_helper_values = {}
+        self._computed_constant_evaluators = {}
         self._static_constexpr_helper_resolution_stack = []
         self._source_analysis_cache: SourceAnalysisCache[_MetalSourceAnalysis] = (
             SourceAnalysisCache(SOURCE_ANALYSIS_CACHE_LIMIT)
@@ -551,6 +553,7 @@ class MetalPreprocessor(
         self._fail_closed_static_assertions = False
         reset_deferred_receiver_structs(self)
         self._static_constexpr_helper_values = {}
+        self._computed_constant_evaluators = {}
         self._static_constexpr_helper_resolution_stack = []
         code = self._strip_leading_compiler_diagnostics(code)
         processed = super().preprocess(code, file_path=file_path)
@@ -577,6 +580,7 @@ class MetalPreprocessor(
             self, expand_bool_dispatch_callbacks(self, processed)
         )
         processed = lower_matmul2d_operations(self, processed)
+        processed = fold_computed_calls(self, processed)
         # Assertions over constexpr aggregates and operators, such as MLX's
         # `(complex_t<half>{1, 2} * complex_t<half>{3, 4}).real == -5`, are decided while the struct templates and
         # their operators are still spelled as in the source, as template materialization decides them; an
@@ -718,6 +722,7 @@ class MetalPreprocessor(
         processed = concretize_integral_constant_tags(self, processed)
         processed = without_self_aliases(self, processed)
         processed = read_constant_class_parameters(self, processed)
+        processed = finish_computed_calls(self, processed)
         return processed.replace(PRESERVED_INCLUDE_SENTINEL, "#include ")
 
     def preprocess_for_entry_discovery(
