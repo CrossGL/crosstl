@@ -327,7 +327,8 @@ def _silent(feature: dict) -> bool:
 
 def _device_replay(source: str, target: str, feature: dict) -> list[str]:
     """Replay the matrix comparison when translation alone cannot reproduce the diagnostic."""
-    if not execution.found(feature.get("detail") or ""):
+    runtime = _failure_runtime(feature.get("detail") or "")
+    if not runtime:
         return []
     return [
         "",
@@ -337,7 +338,7 @@ def _device_replay(source: str, target: str, feature: dict) -> list[str]:
         "",
         "```bash",
         f"python -m tools.coverage run --backend {target} --pairs published/coverage.json"
-        f" --feature {shlex.quote(feature['name'])} --execute --keep probes --output replay.json",
+        f" --feature {shlex.quote(feature['name'])} --runtimes {runtime} --execute --keep probes --output replay.json",
         "```",
         "",
         f"Check the {text.code(source + ' to ' + target + ' ' + feature['name'])} line for the runtime diagnostic."
@@ -353,11 +354,8 @@ def _computes_otherwise(feature: dict) -> bool:
 
 def _failure_runtime(detail: str) -> str:
     """The runtime named by the execution harness, including on reports predating per-feature metadata."""
-    if execution.found(detail) and (
-        device := re.match(r"on ([a-z][a-z0-9-]*)(?:,| )", detail)
-    ):
-        return device[1]
-    return ""
+    check = issues.device_check(detail)
+    return check[1] if check and check[0] == "runtime" else ""
 
 
 def _matrix_item(cell: dict, feature: dict) -> str:
