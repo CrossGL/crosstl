@@ -1,6 +1,5 @@
 import crosstl
 
-
 SOURCE = """
 #include <metal_stdlib>
 using namespace metal;
