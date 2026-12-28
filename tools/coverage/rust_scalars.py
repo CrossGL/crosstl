@@ -1,4 +1,4 @@
-"""Matched storage layouts for Rust math operations and unary atomics."""
+"""Matched storage layouts for Rust scalar and vector operations."""
 
 from __future__ import annotations
 
@@ -86,6 +86,23 @@ def _sin_cos(
     return dialect.kernel(buffers, body), reads
 
 
+def _elect(dialect: Dialect, name: str, baseline: bool) -> str:
+    """Keep inactive invocations untouched and the same mask in the baseline."""
+    from . import execution, lanes
+
+    integer = Type("int")
+    buffers = [(dialect.type(integer), key) for key in ("iin", "outp")]
+    value = "word == 0" if baseline else dialect.call(name, [])
+    body = [
+        dialect.declare(integer, "word", dialect.read("iin", 0)),
+        dialect.declare(Type("bool"), "elected", value),
+        dialect.store(f"word ^ ({dialect.to_int('elected')})"),
+    ]
+    return dialect.kernel(
+        buffers, dialect.active(body, lanes.SKIPPED), lanes=execution.THREADS
+    )
+
+
 def kernel(
     feature: Feature, dialect: Dialect, name: str, baseline: bool
 ) -> tuple[str, tuple[str, ...]] | None:
@@ -95,6 +112,10 @@ def kernel(
         return _sin_cos(feature, dialect, name, baseline)
     if feature.counterpart:
         return None
+    if feature.name == "subgroup_elect" and feature.signature == Signature(
+        Type("bool"), ()
+    ):
+        return _elect(dialect, name, baseline), ("int", f"-> {Type('int')!r}")
     if feature.name.startswith("Float::") and feature.signature == Signature(
         _FLOAT, ()
     ):
