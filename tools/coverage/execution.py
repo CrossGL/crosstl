@@ -13,8 +13,8 @@ writes for them, on the harness's Vulkan runtime. Selected WGSL probes run direc
 host without the harness's Direct3D 12 runtime run as the SPIR-V DXC writes. The two go through the same compiler, so a
 difference between them comes from the translation. A probe the compiler cannot
 lower keeps its validation result, and so does one whose SPIR-V declares a 16-bit float, because lavapipe skips
-rounding through it. rust-gpu leaves out a storage buffer the probe never reads, so a Rust probe of a call that takes
-no argument binds only its output and keeps its validation result too.
+rounding through it. rust-gpu leaves out the dummy storage buffer of calls that read no arguments. In a matrix
+comparison, the other module can prove that this input is unused while both outputs stay at binding 1.
 DXC declares a counter buffer for each RWStructuredBuffer a function takes as a parameter; the source declares no such
 buffer, so one that nothing uses is left out of the SPIR-V instead of asking the host for a binding.
 The harness assembles and validates that SPIR-V for the oldest Vulkan version whose SPIR-V version is at least the
@@ -377,6 +377,32 @@ def bound_inputs(texts: list[str]) -> str:
         f"its translation binds the inputs ({', '.join(translated) or 'none'}) where its native probe binds "
         f"({', '.join(native)})"
     )
+
+
+def _omitted_input(result: Result, texts: list[str]) -> str:
+    """Which Rust module omits the unused input of a generated compute probe, if any.
+
+    A probe that reads no arguments still declares ``fin`` at binding 0. Check the original
+    source as well as the other module's SPIR-V. A missing read in the translation alone
+    cannot establish that the native probe needs no input.
+    """
+    spoken = languages(result)
+    if result.reference or spoken.count("rust") != 1:
+        return ""
+    rust = spoken.index("rust")
+    kept = texts[1 - rust]
+    if _spirv_inputs(kept) != ("fin",) or len(_spirv_buffers(texts[rust])[1]) != 1:
+        return ""
+    if spoken[0] != "spirv" and _INPUT.findall(result.sources[0]) != ["fin"]:
+        return ""
+    if spoken[0] == "rust" and "fin: &[f32]" not in result.sources[0]:
+        return ""
+    # A SPIR-V source is itself the retained module. Identify the descriptor by binding,
+    # since its debug name may be absent. Only metadata and the declaration may name it.
+    variables = {name for name, slot in _BINDING.findall(kept) if slot == "0"}
+    if len(variables) != 1 or not lowering.unused_buffers(variables, kept.splitlines()):
+        return ""
+    return ("native", "translated")[rust]
 
 
 def runnable(language: str, source: str) -> str:
@@ -794,6 +820,7 @@ def _case(
     group: int,
     *,
     slots=None,
+    omitted_input=False,
 ):
     import numpy as np
 
@@ -816,6 +843,7 @@ def _case(
         check=check,
         constants=constants,
         slots=slots,
+        omitted_input=omitted_input,
         src=path,
         lang=language,
     )
@@ -840,6 +868,7 @@ def rebinding(
     *,
     input_count: int = 1,
     translated_slots: tuple[int, ...] | None = None,
+    omitted: str = "",
 ) -> str:
     """Why the harness cannot bind the ``translated`` probe the way it binds the ``native`` one, or an empty string
     when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
@@ -853,9 +882,20 @@ def rebinding(
     )
 
     objections = []
-    for path, slots in ((native, None), (translated, translated_slots)):
+    for role, path, slots in (
+        ("native", native, None),
+        ("translated", translated, translated_slots),
+    ):
         try:
-            interface(path, runs_as, 1, constants, input_count=input_count, slots=slots)
+            interface(
+                path,
+                runs_as,
+                1,
+                constants,
+                input_count=input_count,
+                slots=slots,
+                omitted_input=role == omitted,
+            )
             objections.append("")
         except WorkgroupSizeUnread:
             return ""
@@ -887,6 +927,7 @@ def _execute(
     # Each case's Vulkan environment, by the case's identity.
     environments = {}
     for index, result in chunk:
+        omitted = ""
         data = tuple(
             probe_inputs(result.feature, name)
             for name in input_buffers(result.sources[0])
@@ -929,8 +970,10 @@ def _execute(
                 continue
             mismatch = bound_inputs(texts) if cell else ""
             if mismatch:
-                skipped[index] = mismatch
-                continue
+                omitted = _omitted_input(result, texts)
+                if not omitted:
+                    skipped[index] = mismatch
+                    continue
         else:
             texts = [runnable(language, source) for source in result.sources]
             if texts[1] != result.sources[1]:
@@ -987,6 +1030,7 @@ def _execute(
                 outputs,
                 group,
                 slots=slots if role == "translated" else None,
+                omitted_input=role == omitted,
             )
             # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
             if (
@@ -1000,7 +1044,12 @@ def _execute(
                 [text] if via_spirv else []
             )
         rebound[index] = rebinding(
-            runs_as, *paths, block, input_count=len(data), translated_slots=slots
+            runs_as,
+            *paths,
+            block,
+            input_count=len(data),
+            translated_slots=slots,
+            omitted=omitted,
         )
     if not cases:
         return {}, skipped

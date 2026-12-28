@@ -68,9 +68,9 @@ harness's `run_suite`, and a translation that binds other resources or writes ot
 debug information that a producer may drop, so a SPIR-V probe's inputs are its storage buffers in binding order, known
 by the scalar type of each runtime array. For HLSL, Slang, WGSL and Rust the harness normally
 compiles both probes to SPIR-V with the language's reference compiler (DXC, slangc,
-naga or rust-gpu) and runs both on lavapipe. A probe that compiler cannot lower, whose SPIR-V declares a 16-bit float
-(lavapipe skips rounding through it), or whose SPIR-V leaves out an input the probe never reads (rust-gpu does), keeps
-its validation result.
+naga or rust-gpu) and runs both on lavapipe. On a backend row, a probe keeps its validation result if the
+compiler cannot lower it, if its SPIR-V declares a 16-bit float (lavapipe skips rounding through it), or if
+rust-gpu omits the probe's unused input. The matrix can independently verify that last case as described below.
 
 naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
 translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
@@ -145,6 +145,12 @@ probe declarations. It binds the translated shader at those slots and the target
 reference at its own slots. The host checks both interfaces and compares the same input
 bytes. An unexpected slot still prevents the comparison. Running the target pair provides
 no evidence of native execution on the source platform.
+
+Some generated compute probes declare a float input at binding 0 solely for the host.
+Rust can omit that unused declaration. A matrix comparison can still run if the original
+probe has no input reads and the other module's SPIR-V uses the descriptor only in its
+declaration and metadata. Binding 0 must be vacant in the Rust module. Both outputs must
+remain at binding 1. The host supplies the same guarded buffers without changing either shader.
 
 ### 4. The CrossGL IR is measured as its own row
 
