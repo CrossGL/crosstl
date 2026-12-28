@@ -287,8 +287,8 @@ def test_rust_has_no_probe_for_vectors_spirv_std_lacks():
 def test_rust_probes_read_the_first_value_of_a_tuple_or_an_option():
     features = parse()
     vec3 = probes.build(features["Vec3::sin_cos"], "rust").source
-    assert "let r: Vec3 = a0.sin_cos().0;" in vec3
-    assert "outp[i] = r.extend(outp[i].w);" in vec3
+    assert "let (a1, a2) = a0.sin_cos();" in vec3
+    assert "outp[i * 6 + 5] = a2.z;" in vec3
     decoded = probes.build(features["Float::integer_decode"], "rust").source
     assert "let r: u64 = a0.integer_decode().0;" in decoded
     assert "outp[i] = (r) as u32;" in decoded

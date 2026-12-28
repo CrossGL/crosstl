@@ -64,7 +64,7 @@ def test_rust_probe_wraps_unsafe_calls_and_passes_inout_by_reference():
     assert "unsafe { atomic_i_add::<_, " in source
     assert ">(&mut outp[i], a1) };" in source
     barrier = probes.build(SAMPLES[5], "rust").source
-    assert "workgroup_memory_barrier_with_group_sync();\n    outp[i] = 0;" in barrier
+    assert "workgroup_memory_barrier_with_group_sync();\n    outp[i] = tile[" in barrier
     baseline = probes.build(SAMPLES[1], "rust", baseline=True).source
     assert "dot" not in baseline
     assert "outp[i] = outp[i];" in baseline

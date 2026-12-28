@@ -671,9 +671,21 @@ def build(
         if feature.category == "method"
         else None
     )
+    if feature.language == "rust" and feature.stage == "compute" and receiver is None:
+        from . import rust_scalars
+
+        scalar = rust_scalars.kernel(feature, dialect, name, baseline)
+        if scalar is not None:
+            source, reads = scalar
+            return Probe(language, source, dialect.entry, dialect.suffix, reads)
     interpolant = feature.name in _INTERPOLANTS and (
         "flat" if feature.name in _FLAT else "smooth"
     )
+    if lanes.rust_group_barrier(feature) and dialect.language in {"rust", "crossgl"}:
+        from . import rust_sync
+
+        source, reads = rust_sync.kernel(feature.name, dialect, name, baseline)
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     builder = _Builder(
         dialect,
         receiver,
@@ -683,6 +695,17 @@ def build(
         feature.language in _TOWARD_ZERO,
         struct_result=feature.group == "glsl-std-450" and feature.name in STRUCT_FORMS,
     )
+    if (
+        feature.language == "rust"
+        and feature.stage == "compute"
+        and feature.group == "image"
+    ):
+        from . import rust_images
+
+        query = rust_images.kernel(feature, dialect, name, baseline)
+        if query is not None:
+            source, reads = query
+            return Probe(language, source, dialect.entry, dialect.suffix, reads)
     signature = feature.signature
     if crossgl and feature.counterpart:
         signature = feature.counterpart
