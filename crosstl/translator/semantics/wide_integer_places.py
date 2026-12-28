@@ -117,9 +117,7 @@ class _Places:
 
     def starts(self, block):
         """The offsets of the members of the constant buffer ``block``."""
-        held = crossgl_struct_layout_type(
-            block.name, _members(block), self.members_of
-        )
+        held = crossgl_struct_layout_type(block.name, _members(block), self.members_of)
         placements = struct_placements(held, HLSL_CBUFFER_LAYOUT)[0]
         return [placement.offset for placement in placements]
 
@@ -136,7 +134,8 @@ class _Places:
 
 def placed_words(program):
     """The buffers and blocks of ``program`` that HLSL's rules lay out, each with its layout, its words and what
-    :func:`keep_places` needs: the offsets of a block's members, or whether std430 agrees on a buffer's elements."""
+    :func:`keep_places` needs: the offsets of a block's members, or whether std430 agrees on a buffer's elements.
+    """
     places, found = _Places(program), []
     for node in program.walk():
         layout = declared_layout(node)

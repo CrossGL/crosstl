@@ -74,9 +74,7 @@ def test_a_member_of_a_constant_buffer(tmp_path, target):
     # Elements of an array start a 16-byte register each, and an integer of 8 bytes is aligned to 8.
     data = struct.pack("<I4xQI12xQ8xQI4xq", 1, wide[0], 2, 40, 41, 3, wide[1])
     data += bytes(-len(data) % 16)
-    result = _run(
-        tmp_path, CONSTANTS, target, [("B", list(data)), ("I", [0] * 7)]
-    )
+    result = _run(tmp_path, CONSTANTS, target, [("B", list(data)), ("I", [0] * 7)])
     assert result[-1] == [1, 5, 3, 2, 41, 3, 4]
 
 
