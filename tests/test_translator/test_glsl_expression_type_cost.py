@@ -174,3 +174,56 @@ def test_plain_numeric_types_skip_resource_and_matrix_resolution(monkeypatch):
         ("float3", "vec3"),
     ]:
         assert generator.map_type(source) == expected
+
+
+def test_an_unbounded_expression_needs_no_operand_range_checks(monkeypatch):
+    from crosstl.translator.ast import BinaryOpNode, IdentifierNode
+
+    generator = GLSLCodeGen()
+    expression = BinaryOpNode(IdentifierNode("i"), "+", IdentifierNode("j"))
+
+    def unnecessary(*args, **kwargs):
+        pytest.fail("an unbounded result cannot be used for a pointer offset")
+
+    monkeypatch.setattr(generator, "glsl_integer_type_domain", unnecessary)
+    for strict in (False, True):
+        assert (
+            generator.glsl_checked_private_pointer_interval(
+                expression, {}, {}, require_arithmetic_types=strict
+            )
+            is None
+        )
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_range_checks_still_reject_intermediate_overflow(monkeypatch, strict):
+    from crosstl.translator.ast import (
+        BinaryOpNode,
+        IdentifierNode,
+        LiteralNode,
+        PrimitiveType,
+    )
+
+    generator = GLSLCodeGen()
+    generator.local_variable_source_types = {"i": "int"}
+    one = LiteralNode(1, PrimitiveType("int"))
+    inner = BinaryOpNode(IdentifierNode("i"), "+", one)
+    expression = BinaryOpNode(inner, "-", one)
+    original = generator.glsl_private_pointer_interval
+    roots = []
+
+    def traced(node, *args, **kwargs):
+        if node is expression:
+            roots.append(node)
+        return original(node, *args, **kwargs)
+
+    monkeypatch.setattr(generator, "glsl_private_pointer_interval", traced)
+    for value, expected in [(3, (3, 3)), (2**31 - 1, None)]:
+        roots.clear()
+        assert (
+            generator.glsl_checked_private_pointer_interval(
+                expression, {"i": (value, value)}, {}, require_arithmetic_types=strict
+            )
+            == expected
+        )
+        assert roots == [expression]
