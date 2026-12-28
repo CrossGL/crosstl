@@ -56,12 +56,11 @@ def _holds_arrays(type_node, sized_by_text=False) -> bool:
     )
 
 
-def _bound_rows(program):
+def _bound_rows(functions):
     """The types ``T[][N]`` of the buffers that an entry point takes as parameters."""
     return [
         parameter.param_type
-        for function in _nodes(program)
-        if isinstance(function, A.FunctionNode)
+        for function in functions
         for parameter in function.parameters or []
         if "storage" in (getattr(parameter, "resource_qualifiers", None) or ())
         and isinstance(parameter.param_type, A.ArrayType)
@@ -111,22 +110,21 @@ class ArrayRowPointerUnsupportedError(ValueError):
 class _PassedArrays(ScopedWalker):
     """The arrays of arrays that a program declares and passes to functions that take a pointer to arrays."""
 
-    def __init__(self, program, constructs):
+    def __init__(self, program, functions, constructs):
         super().__init__(program)
         self.constructs = constructs
         # The types of the constructors, which :func:`wrap_array_elements` names.
         self.structures = []
         self.takers = {}
-        for function in _nodes(program):
-            if isinstance(function, A.FunctionNode):
-                positions = {
-                    index: _spelled(parameter.param_type.generic_args[0])
-                    for index, parameter in enumerate(function.parameters or [])
-                    if _holds_arrays(parameter.param_type)
-                    and parameter.param_type.name == _POINTER
-                }
-                if positions:
-                    self.takers.setdefault(function.name, {}).update(positions)
+        for function in functions:
+            positions = {
+                index: _spelled(parameter.param_type.generic_args[0])
+                for index, parameter in enumerate(function.parameters or [])
+                if _holds_arrays(parameter.param_type)
+                and parameter.param_type.name == _POINTER
+            }
+            if positions:
+                self.takers.setdefault(function.name, {}).update(positions)
         self.types, self.names, self.uses, self.declared = {}, {}, Counter(), []
         for variable in program.global_variables or []:
             if isinstance(variable, A.VariableNode):
@@ -236,16 +234,25 @@ def wrap_array_elements(program, target) -> None:
     if not isinstance(program, A.ShaderNode):
         return
     target = str(target or "").lower()
-    types = [node for node in _nodes(program) if _holds_arrays(node)]
-    pointed = any(node.name == _POINTER for node in types)
-    if pointed or target in ("opencl", "rust", "wgsl"):
-        types = [node for node in _nodes(program) if _holds_arrays(node, True)]
+    # Keep candidate buffers in declaration order. A later pointer to an
+    # array makes even earlier rows with textual extents need a wrapper.
+    types, functions = [], []
+    for node in _nodes(program):
+        if isinstance(node, A.NamedType) and _holds_arrays(node, True):
+            types.append(node)
+        if isinstance(node, A.FunctionNode):
+            functions.append(node)
+    pointed = any(
+        node.name == _POINTER and _is_array(node.generic_args[0]) for node in types
+    )
+    if not pointed and target not in ("opencl", "rust", "wgsl"):
+        types = [node for node in types if _is_array(node.generic_args[0])]
     if pointed or target != "metal":
         # Metal output writes ``device array<T, N>*`` for these.
-        types += _bound_rows(program)
+        types += _bound_rows(functions)
     structures = []
     if pointed:
-        passed = _PassedArrays(program, target == "mojo")
+        passed = _PassedArrays(program, functions, target == "mojo")
         types += passed.find()
         structures = passed.structures
     if target not in TARGETS and not pointed:

@@ -48,7 +48,7 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_functions, iter_structs, type_from_node
-from .rewrite import call, child_slot_list, clone, get_child, set_child
+from .rewrite import call, child_slot_list, child_values, clone, get_child, set_child
 
 __all__ = [
     "SPIRV_SOURCES",
@@ -131,7 +131,7 @@ def _walk(node):
         elif isinstance(item, A.ASTNode) and id(item) not in seen:
             seen.add(id(item))
             yield item
-            stack.extend(get_child(item, f, k) for f, k in child_slot_list(item))
+            stack.extend(child_values(item))
 
 
 def _declared_names(program):

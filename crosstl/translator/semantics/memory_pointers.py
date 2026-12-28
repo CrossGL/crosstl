@@ -1672,7 +1672,10 @@ def _moved_buffers(program, function, helpers=None):
     if not _is_entry(program, function) or not getattr(function, "body", None):
         return []
     moved = set()
+    own = {parameter.name for parameter in function.parameters or []}
     for node in function_body_nodes(function):
+        if isinstance(node, A.VariableNode):
+            own.add(node.name)
         target = None
         if helpers and isinstance(node, A.FunctionCallNode):
             for given in helpers.get(call_name(node), []):
@@ -1686,11 +1689,6 @@ def _moved_buffers(program, function, helpers=None):
             moved.add(target.name)
     if not moved:
         return []
-    own = {parameter.name for parameter in function.parameters or []} | {
-        node.name
-        for node in function_body_nodes(function)
-        if isinstance(node, A.VariableNode)
-    }
     shared = [*(getattr(program, "global_variables", None) or [])]
     for stage in _stages(program):
         shared.extend(getattr(stage, "local_variables", None) or [])

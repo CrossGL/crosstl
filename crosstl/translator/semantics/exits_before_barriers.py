@@ -35,7 +35,7 @@ from .. import ast as A
 from .binding_constants import SPECIALIZATION_INDEX_ATTRIBUTES
 from .builtin_input_reads import stage_entries
 from .hub_types import call_name, is_pure_callee, iter_functions
-from .rewrite import child_slot_list, clone, get_child
+from .rewrite import child_values, clone
 from .static_locals import zero_value
 from .uniform_functions import uniform_functions
 from .workgroup_uniform_load import FUNCTION as UNIFORM_LOAD
@@ -94,7 +94,7 @@ class _Unproven(Exception):
 
 
 def _children(node):
-    return [get_child(node, field, key) for field, key in child_slot_list(node)]
+    return child_values(node)
 
 
 def _nodes(root, child_lists=None):
