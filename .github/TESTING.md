@@ -150,6 +150,13 @@ of Corpus and Fuzz. A run that failed its checks can still supply results.
 `tools.tracker.artifacts` downloads each candidate separately so a partial
 download cannot mix revisions. The job summary records the runs and commits.
 
+Within a priority, the tracker files directly observed regressions, unstable
+translations and incorrect device results before ranking other reports by
+the number of affected cases. A job failure, an older coverage snapshot
+whose checker may have changed or an unavailable device cannot establish a
+wrong result. The daily filing limit and the keys of existing issues stay
+the same.
+
 Coverage also records why an original probe could not be checked. To see
 these findings without contacting the issue API, run
 `python -m tools.tracker file --coverage published/coverage.json --show probe/`

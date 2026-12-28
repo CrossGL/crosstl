@@ -65,6 +65,8 @@ class Finding:
     file: bool = True
     # Epics and tracking issues are not counted against a run's limit of new issues.
     structural: bool = False
+    # The translator or a measured output failed a direct check. A failing job alone is insufficient.
+    direct_evidence: bool = field(default=False, kw_only=True)
     # Exact reports of individual jobs that failed again in this group, including the same step.
     previous: tuple[Finding, ...] = ()
 
