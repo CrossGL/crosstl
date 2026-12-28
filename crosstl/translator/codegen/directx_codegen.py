@@ -49,6 +49,7 @@ from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
 from ..semantics.hub_types import iter_functions
 from ..semantics.rewrite import pure_user_function_names
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
+from ..semantics.vulkan_hlsl import VULKAN_HLSL
 from ..source_licenses import source_license_comments
 from . import hlsl_private_pointer_call_intervals
 from .array_utils import (
@@ -274,7 +275,7 @@ from .hlsl_texture_residency import (
     hlsl_texture_resident_call,
 )
 from .hlsl_unavailable_builtins import hlsl_unavailable_builtin
-from .hlsl_vk_locations import hlsl_vk_location_prefix
+from .hlsl_vk_locations import hlsl_vk_location_prefix, vulkan_point_input
 from .hlsl_wave_extended import (
     emit_hlsl_wave_extension_helpers,
     hlsl_wave_all_equal_scalar_call,
@@ -2530,7 +2531,7 @@ class HLSLCodeGen(
             )
         )
         if compute_num_workgroups_cbuffer:
-            if not cbuffers:
+            if not cbuffers and self.target_profile != VULKAN_HLSL:
                 code += "// Constant Buffers\n"
             code += compute_num_workgroups_cbuffer
 
@@ -4559,6 +4560,11 @@ class HLSLCodeGen(
                         "SamplerState", "SamplerComparisonState", 1
                     )
 
+            point = vulkan_point_input(self, p, emitted_param_names)
+            if point is not None:
+                code += point[0]
+                parameter_prologue_statements.append(point[1])
+                continue
             semantic = self.semantic_from_node(p)
             if semantic is None:
                 semantic = default_vertex_parameter_semantics.get(id(p))

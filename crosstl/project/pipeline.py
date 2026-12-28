@@ -135,13 +135,13 @@ from crosstl.integral_literals import (
 from crosstl.project import preprocessed_locations
 from crosstl.project.directx_toolchain import (
     directx_target_profiles_for_source,
-    dxc_compiler_arguments_for_source,
     dxc_file_path,
     dxc_host_workgroup_size_check_arguments,
     dxc_library_command_tool,
     dxc_long_path_command,
     dxc_profile_for_source,
     dxc_specialization_check_arguments,
+    dxc_validation_arguments_for_source,
     hlsl_requires_native_16bit_types,
     minimum_shader_model,
 )
@@ -313,6 +313,7 @@ from crosstl.translator.semantics.narrow_storage import (
     request_narrow_buffer_layout,
 )
 from crosstl.translator.semantics.subgroup_matrices import keep_native_matrices
+from crosstl.translator.semantics.vulkan_hlsl import VULKAN_HLSL, request_vulkan_hlsl
 from crosstl.translator.semantics.word_view_fallback import (
     generate_or_view_words,
     request_word_views,
@@ -28108,6 +28109,7 @@ def _crossgl_ast_for_project_target(
     request_narrow_buffer_layout(ast, narrow_buffer_layout, target)
     keep_native_matrices(ast, profile or target)
     request_draw_bases(ast, profile)
+    request_vulkan_hlsl(ast, profile or target)
     apply_rule_carrying(ast, original_source_backend, target, entry_point)
     return ast
 
@@ -38222,6 +38224,24 @@ def _runtime_adapter_target(
 
 
 def _runtime_adapter_action(adapter: Mapping[str, Any]) -> dict[str, Any]:
+    provenance = adapter.get("provenance")
+    if (
+        adapter.get("target") == "directx"
+        and isinstance(provenance, Mapping)
+        and provenance.get("targetProfile") == VULKAN_HLSL
+    ):
+        return {
+            "kind": "compile-vulkan-hlsl",
+            "severity": "warning",
+            "message": (
+                "Compile the hlsl-vulkan source with DXC -spirv for Vulkan. "
+                "The DirectX runtime adapter requires DXIL."
+            ),
+            "target": adapter.get("target"),
+            "adapter": adapter.get("id"),
+            "binding": adapter.get("binding"),
+            "packagePath": adapter.get("packagePath"),
+        }
     return {
         "kind": "wire-runtime-adapter",
         "severity": "note",
@@ -38939,7 +38959,7 @@ def _runtime_loader_directx_commands(
         return []
     command_path = _runtime_loader_package_command_path(package_path)
     source = _runtime_loader_directx_source(adapter, package_root=package_root)
-    compiler_arguments = dxc_compiler_arguments_for_source(source)
+    compiler_arguments = dxc_validation_arguments_for_source(source)
     entry_profiles = _runtime_loader_directx_entry_profiles(
         adapter, package_root=package_root
     )
@@ -39014,7 +39034,7 @@ def _runtime_loader_target_load_metadata(
         return metadata
     if normalized_target == "directx":
         source = _runtime_loader_directx_source(adapter, package_root=package_root)
-        compiler_arguments = dxc_compiler_arguments_for_source(source)
+        compiler_arguments = dxc_validation_arguments_for_source(source)
         metadata = {
             "runtime": "directx",
             "artifactFormat": adapter.get("artifactFormat"),
@@ -39275,7 +39295,8 @@ def _runtime_loader_manifest_blockers(
         _runtime_loader_manifest_action(action)
         for action in actions
         if action.get("adapter") == adapter_id
-        and action.get("kind") == "resolve-host-interface-metadata"
+        and action.get("kind")
+        in ("resolve-host-interface-metadata", "compile-vulkan-hlsl")
     ]
 
 
@@ -59477,7 +59498,7 @@ def _directx_dxc_smoke_commands(
     except OSError:
         source = ""
     compiler_arguments = (
-        *dxc_compiler_arguments_for_source(source),
+        *dxc_validation_arguments_for_source(source),
         *dxc_host_workgroup_size_check_arguments(source),
         *dxc_specialization_check_arguments(source),
     )
