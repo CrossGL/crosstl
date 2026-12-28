@@ -96,6 +96,12 @@ The CUDA and HIP coverage jobs compile a translated GLSL shader with
 by name in the resulting module. These checks need the vendor compilers
 but no GPU. They do not measure device execution.
 
+Scheduled and manual Complete Test Suite runs also use the pinned `nvcc`
+to compile native CUDA samples and round trips. The Native frontend job
+requires every selected test to run and saves failing pytest diagnostics
+in the `frontend-smoke-nvcc` artifact. A failure leaves the independent
+coverage publication running.
+
 Linux coverage uses Tint and Dawn on Vulkan to check WGSL subgroup
 election and workgroup arrays. It also checks that an inverted vote, a
 changed first lane and a write past the last lane all fail comparison.
