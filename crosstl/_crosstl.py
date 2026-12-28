@@ -295,6 +295,7 @@ class _TargetProgram:
     code: Optional[str] = None
     index_ranges: str = "assumed"
     kernel_entries: tuple = ()
+    compute_entries: Any = None
 
 
 def _linked_source_backend(path, file_path, source_backend):
@@ -514,10 +515,18 @@ def _generate_for_target(target, entry_point, program=None):
     set_index_ranges = getattr(codegen, "set_index_ranges", None)
     if callable(set_index_ranges):
         set_index_ranges(target.index_ranges)
+    name = _validated_entry_point(entry_point) if entry_point is not None else None
+    # A word-view retry may have imported another program. Only the original
+    # shares this index, and module diagnostics still use the full program.
+    source = program
+    if (
+        target.compute_entries is not None
+        and program is target.program
+        and name is not None
+    ):
+        source = target.compute_entries.view(program, name, codegen)
     selected_ast, remaining_entry_point = prepare_entry_scoped_target(
-        codegen,
-        program,
-        _validated_entry_point(entry_point) if entry_point is not None else None,
+        codegen, source, name
     )
     validate_pointer_reinterpretation_target(selected_ast, target.normalized_backend)
     code = _generate_target_code(
