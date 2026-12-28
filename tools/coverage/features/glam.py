@@ -376,6 +376,7 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
     "BVec3::all": "all",
     "BVec3::bitmask": "(uint({0}.x) | (uint({0}.y) << 1u) | (uint({0}.z) << 2u))",
     "BVec3::test": "{0}[{1}]",
+    "BVec3::set": "{0}[{1}] = {2}",
     # glam's matrices are arrays of columns, as CrossGL's are (src/f32/scalar/mat4.rs).
     "Mat4::from_cols": "mat4",
     "Mat4::from_rows": "transpose(mat4({0}, {1}, {2}, {3}))",
@@ -466,6 +467,9 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
     "Mat3::from_mat4_minor": _minor(3),
     "Mat3::from_mat2": "mat3",
     "Mat4::col": "{0}[{1}]",
+    "Mat4::set_row": "; ".join(
+        f"{{0}}[{i}][{{1}}] = {{2}}.{axis}" for i, axis in enumerate("xyzw")
+    ),
     "Mat4::row": "transpose({0})[{1}]",
     "Mat4::is_finite": _each_column(4, "all(isfinite({0}[#]))"),
     "Mat4::is_nan": _each_column(4, "any(isnan({0}[#]))", " || "),
@@ -626,8 +630,6 @@ _UNSPELLED = {
     "IVec3::checked_sub_unsigned": _OPTIONAL,
     "UVec3::checked_add_signed": _OPTIONAL,
     "Mat4::try_inverse": _OPTIONAL,
-    "BVec3::set": "no CrossGL function changes an element of a vector in place",
-    "Mat4::set_row": "no CrossGL function changes a row of a matrix in place",
     "Mat4::col_mut": "CrossGL has no references to a matrix's columns",
     "Mat4::to_cols_array": "no CrossGL function converts a matrix to an array",
     "Mat4::to_rows_array": "no CrossGL function converts a matrix to an array",

@@ -449,7 +449,7 @@ class _Builder:
         elif output is None and result == VOID and self.mutated:
             # A method that changes its receiver in place returns nothing, so the probe stores the receiver.
             kind, local = self.mutated
-            output, kept = self._kept(kind, local)
+            output, kept = self._updated(kind, local)
             stores = [dialect.statement(call), *kept]
         elif (
             dimensions
@@ -480,6 +480,24 @@ class _Builder:
                     stores += dialect.retain(kind, local, keep)
                 stores.append(keep)
         return self.lines + stores, output
+
+    def _updated(self, kind: Type, local: str) -> tuple[Type, list[str]]:
+        """Observe every component of a changed receiver, including those the method should preserve."""
+        dialect = self.dialect
+        if kind.scalar == "bool" and len(kind.shape) == 1:
+            output = Type("int")
+            values = [
+                dialect.to_int(f"{local}.{axis}") for axis in "xyzw"[: kind.shape[0]]
+            ]
+        elif kind == Type("float", (4, 4)):
+            output = Type("float", (4,))
+            values = [dialect.part(local, i) for i in range(4)]
+        else:
+            return self._kept(kind, local)
+        return output, [
+            f"outp[i * {len(values)} + {i}] = {value};"
+            for i, value in enumerate(values)
+        ]
 
     def _kept(self, kind: Type, value: str) -> tuple[Type, list[str]]:
         """Statements that store ``value``, of type ``kind``, and the output buffer's element type: a boolean as an

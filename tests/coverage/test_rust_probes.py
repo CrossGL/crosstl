@@ -425,8 +425,10 @@ def test_rust_methods_that_change_their_receiver_store_it_after_the_call():
         feature("BVec3::set", VOID, *found.params, spelling=spelling), "rust"
     ).source
     assert "let mut a0: BVec3 = BVec3::new(" in source
-    assert "a0.set(a1, a2);\n    let r: BVec3 = a0;" in source
-    assert "outp[i] = if r.x { 1 } else { 0 };" in source
+    assert "a0.set(a1, a2);" in source
+    for i, axis in enumerate("xyz"):
+        store = f"outp[i * 3 + {i}] = if a0.{axis} {{ 1 }} else {{ 0 }};"
+        assert source.index("a0.set(a1, a2)") < source.index(store)
 
 
 def test_dynamic_vector_indices_use_bounded_spirv_operations():
