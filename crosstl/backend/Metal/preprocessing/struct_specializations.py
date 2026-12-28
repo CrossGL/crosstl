@@ -258,7 +258,7 @@ class MetalStructSpecializationMixin:
                 skip_spans=self._find_template_declaration_spans(code),
             ),
         )
-        structs = self._find_concrete_struct_definitions(code)
+        structs = self._concrete_struct_snapshot(code)
         if not self._evaluate_boolean_constraint(
             arguments[0],
             bindings,

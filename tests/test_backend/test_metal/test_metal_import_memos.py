@@ -70,3 +70,35 @@ def test_sanitized_template_names_keep_the_first_spelling_per_spelling_table():
     assert converter.sanitize_identifier("Box<uint>") == converter.sanitize_identifier(
         "Box<uint32_t>"
     )
+
+
+def test_partial_constraints_share_definitions_only_for_the_same_source(monkeypatch):
+    processor = MetalPreprocessor()
+    snapshots = []
+    evaluate = processor._evaluate_boolean_constraint
+
+    def record(*args, **kwargs):
+        snapshots.append(kwargs["structs"])
+        return evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(processor, "_evaluate_boolean_constraint", record)
+    source = """
+        struct Traits { using Offset = int; };
+        template <typename T> struct Box { T data; };
+    """
+
+    def result(code, argument):
+        (template,) = processor._find_template_structs(code)
+        return processor._constrained_partial_struct_argument(
+            "enable_if_t<is_same_v<T, int>, Traits::Offset>",
+            {"T": argument},
+            template,
+            code,
+            len(code),
+        )
+
+    assert result(source, "int") == "int"
+    assert result(source, "half") is None
+    assert snapshots[0] is snapshots[1]
+    assert result(source.replace("Offset = int", "Offset = float"), "int") == "float"
+    assert snapshots[-1] is not snapshots[0]
