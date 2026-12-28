@@ -1,0 +1,101 @@
+"""Public target and plugin discovery from a fresh Python interpreter."""
+
+import subprocess
+import sys
+import textwrap
+
+
+def _fresh(script, *paths):
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script), *map(str, paths)],
+        check=True,
+        timeout=120,
+    )
+
+
+def test_metadata_and_translation_only_load_the_selected_generator(tmp_path):
+    source = tmp_path / "input.cgl"
+    source.write_text("shader test { float f(float x) { return x + 1.0; } }")
+    _fresh(
+        """
+        import sys
+        import crosstl
+        from crosstl import translate
+        from crosstl.translator import codegen
+        from crosstl.translator.semantics import rule_table
+        from crosstl.translator.semantics.subgroup_rotations import native_wave_rotations
+        from crosstl.translator.semantics.texture_operands import COMPARE_BIAS, texture_operand_targets
+        from crosstl.translator.semantics.work_graph_nodes import work_graph_targets
+
+        assert rule_table.target_entry(rule_table.FP_IEEE, "opencl").kind == "native"
+        assert "WaveRotate" in native_wave_rotations("opencl")
+        assert "directx" in work_graph_targets()
+        assert {"opengl", "metal", "rust"} <= texture_operand_targets(COMPARE_BIAS)
+        assert "rust" in crosstl.supported_backends()
+        assert "metal" in crosstl.supported_sources()
+        assert "HLSLCodeGen" in dir(codegen)
+        assert "directx-12" in codegen.target_profiles("hlsl")
+        assert codegen.get_backend_extension("directx-12") == ".hlsl"
+        assert codegen.get_backend_extension("test.webgl.glsl") == ".webgl.glsl"
+        assert codegen.get_backend_extension("unknown") is None
+        assert "crosstl.backend.Rust" not in sys.modules
+        assert "crosstl.backend.OpenCL" not in sys.modules
+        assert codegen.__name__ + ".directx_codegen" not in sys.modules
+
+        assert "float f(" in translate(sys.argv[1], backend="hlsl", format_output=False)
+        assert codegen.__name__ + ".directx_codegen" in sys.modules
+        assert codegen.__name__ + ".rust_codegen" not in sys.modules
+        from crosstl.translator.codegen import HLSLCodeGen
+        spec = codegen.get_backend("dx12")
+        assert type(spec) is codegen.BackendSpec
+        assert spec.codegen_class is HLSLCodeGen
+        assert codegen.register_backend(spec) is spec
+
+        class Replacement:
+            pass
+        override = codegen.BackendSpec("directx", Replacement)
+        codegen.register_backend(override, overwrite=True)
+        assert codegen.get_backend("dx12") is override
+        assert codegen.HLSLCodeGen is HLSLCodeGen
+        from crosstl.translator.codegen import *
+        assert HLSLCodeGen is spec.codegen_class
+        assert RustCodeGen is codegen.get_backend("rs").codegen_class
+        assert all(type(item) is codegen.BackendSpec for item in codegen.BACKEND_REGISTRY.all())
+        """,
+        source,
+    )
+
+
+def test_external_plugins_and_bundled_frontend_specs(tmp_path):
+    # An external package can create a module in __init__ rather than on disk.
+    external = tmp_path / "Example"
+    external.mkdir()
+    (external / "__init__.py").write_text(
+        "import sys, types\n"
+        "from crosstl.translator import BackendSpec\n"
+        "spec = types.ModuleType(__name__ + '.backend_spec')\n"
+        "spec.BACKEND_SPEC = BackendSpec('example', dict)\n"
+        "sys.modules[spec.__name__] = spec\n"
+    )
+    frontend = tmp_path / "Rust"
+    frontend.mkdir()
+    (frontend / "__init__.py").write_text("")
+    package = frontend / "source_spec"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "from crosstl.translator import SourceSpec\n"
+        "SOURCE_SPEC = SourceSpec('custom', ('.custom',), lambda: (str, str))\n"
+    )
+    _fresh(
+        """
+        import sys
+        import crosstl.backend
+        from crosstl.translator import codegen, plugin_loader, SOURCE_REGISTRY
+        crosstl.backend.__path__ = [sys.argv[1], *crosstl.backend.__path__]
+        plugin_loader._backend_root = lambda: sys.argv[1]
+        plugin_loader.discover_backend_plugins()
+        assert codegen.get_backend("example").codegen_class is dict
+        assert SOURCE_REGISTRY.get("custom").load_lexer_parser() == (str, str)
+        """,
+        tmp_path,
+    )

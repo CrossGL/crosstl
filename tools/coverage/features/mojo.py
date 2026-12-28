@@ -303,6 +303,30 @@ def signature(
     return Signature(result_type, tuple(params)), spelling, ""
 
 
+def _counted_sync(name: str, definition: Definition | None, spelling: str) -> str:
+    """Supply the omitted operands only while the upstream defaults agree."""
+    if definition is None:
+        return ""
+    parameters, arguments, result, _ = definition
+    if result:
+        return ""
+    if name == "cp_async_bulk_wait_group":
+        if (
+            spelling == f"{name}[n=1]"
+            and not arguments.strip()
+            and compile_parameters(parameters)
+            == [("n", "Int32", True, ""), ("read", "Bool", False, "True")]
+        ):
+            return f"{name}(1, true)"
+    elif (
+        spelling == f"{name}[num_threads={THREADS}]"
+        and compile_parameters(parameters) == [("num_threads", "Int32", True, "")]
+        and re.fullmatch(r"\s*id\s*:\s*Int32\s*=\s*0\s*,?\s*", arguments)
+    ):
+        return f"{name}({THREADS}, 0)"
+    return ""
+
+
 def _default_waitcnt_barrier(definition: Definition | None) -> bool:
     # MAX 26.7.0, max/mojo/max/gpu/sync/sync.mojo:331-344, 405-431.
     # _WaitCountArg sets VM, EXP and LGKM to their maxima (63, 7, 15).
@@ -377,7 +401,8 @@ def parse(
             "sync",
             definitions(sync),
             exports(sync_init, ".sync"),
-            "float",
+            # NVIDIA mbarriers occupy a naturally aligned 64-bit shared word.
+            "uint64",
             _imported(SYNC, _SYNC_LITERALS),
         ),
         (
@@ -419,7 +444,15 @@ def parse(
                 # An expression spelling takes the counterpart's arguments in place of Mojo's.
                 if not spellings.is_expression(crossgl):
                     crossgl = called
-            if group == "sync" and name == "s_waitcnt_barrier":
+            if group == "sync" and name in {
+                "named_barrier",
+                "named_barrier_arrive",
+                "cp_async_bulk_wait_group",
+            }:
+                crossgl = _counted_sync(name, defined.get(exported), spelling)
+                if not crossgl:
+                    note = note or "unrecognized MAX barrier parameters or defaults"
+            elif group == "sync" and name == "s_waitcnt_barrier":
                 if not spelling and _default_waitcnt_barrier(defined.get(exported)):
                     crossgl = "workgroupExecutionBarrier"
                 else:

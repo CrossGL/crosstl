@@ -79,7 +79,11 @@ from ..slang_point_size import drop_fragment_point_sizes
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
 from ..static_members import drop_static_members
-from ..storage_buffer_objects import lower_buffer_objects
+from ..storage_buffer_objects import (
+    BUFFER_COUNTER_WORDS,
+    QUEUE_WORDS,
+    lower_buffer_objects,
+)
 from ..struct_constructor_conversions import convert_struct_constructor_arguments
 from ..struct_copies import unwrap_struct_copies
 from ..struct_scalar_splats import expand_struct_scalar_splats
@@ -152,7 +156,10 @@ def run(program, report, entry_point=None) -> None:
     if report.target == "rust":
         place_threadgroup_memory(program, report.target)
     lower_atomic_counters(program, report.target)
-    lower_buffer_objects(program, report.target)
+    if report.target == "wgsl":
+        lower_buffer_objects(program, report.target)
+    elif report.target == "rust" and report.may_use(BUFFER_COUNTER_WORDS):
+        lower_buffer_objects(program, report.target, queues=report.may_use(QUEUE_WORDS))
     join_group_arrays(program, report.target)
     share_aliased_buffers(program, report.target, report.source)
     lower_byte_address_wide_atomics(program, report.target)

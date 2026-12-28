@@ -915,6 +915,59 @@ def test_lavapipe_keeps_host_discovery_and_checks_driver_identity(
     assert not found.available and "unexpected driver" in found.reason
 
 
+@pytest.mark.parametrize(
+    "status,code,message,outcome",
+    [
+        ("unavailable", None, "vkrun absent", "unavailable"),
+        ("rejected", 3, "unavailable no device", "unavailable"),
+        (
+            "rejected",
+            3,
+            "unavailable the device has no buffer device addresses",
+            "unavailable",
+        ),
+        ("rejected", 3, "error malformed resource", "runtime-error"),
+        ("rejected", 2, "unavailable in an arbitrary error", "runtime-error"),
+        (
+            "rejected",
+            2,
+            "error vkGetPhysicalDeviceImageFormatProperties failed (-2)",
+            "runtime-error",
+        ),
+        (
+            "rejected",
+            2,
+            "error vkCreateComputePipelines failed (-13)",
+            "driver-rejected",
+        ),
+        ("timeout", None, "device hung", "timeout"),
+    ],
+)
+def test_vulkan_worker_distinguishes_unsupported_devices_from_failures(
+    tmp_path, monkeypatch, status, code, message, outcome
+):
+    from .worker import execute_job
+
+    monkeypatch.setattr(
+        native, "run", lambda *a, **kw: CommandResult((), status, code, message)
+    )
+    result = execute_job(
+        dict(
+            adapter="vulkan",
+            runtime="vulkan-lavapipe",
+            directory=str(tmp_path),
+            bindings=[0, 1],
+            binary="probe.spv",
+            entry="main",
+            threads=1,
+            group=(1, 1, 1),
+        )
+    )
+    assert result["status"] == outcome, result
+    if outcome == "unavailable":
+        assert result["message"] == message.removeprefix("unavailable ")
+
+
 def test_unavailable_runtime_reports_every_job(tmp_path):
     absent = runtimes.Provision("vulkan-lavapipe", "spirv", False, None, "no driver")
     assert (
@@ -1032,6 +1085,38 @@ def test_evaluation_detects_divergence_and_memory_corruption(tmp_path):
         runner.evaluate(cell, job, len(expected), {"status": "timeout"})["outcome"]
         == "timeout"
     )
+
+
+def test_storage_readback_is_required_in_addition_to_buffer_checks(tmp_path):
+    case = BY_ID["g_add_wrap"]
+    cell = runner.Cell(case, "spirv", "strict", tmp_path, {}, expected_storage=b"1234")
+    job = tmp_path / "execute.json"
+    expected = case.expected().astype(case.out_dtype).tobytes()
+    guard = np.full(runner.GUARD_WORDS, runner.CANARY, dtype=np.uint32).tobytes()
+    (tmp_path / "input.bin").write_bytes(case.inputs.tobytes())
+    output = tmp_path / "output.bin"
+    output.write_bytes(expected + guard)
+    storage = tmp_path / "storage.bin"
+
+    def evaluate():
+        return runner.evaluate(cell, job, len(expected), {"status": "executed"})
+
+    assert evaluate()["outcome"] == "harness-error"
+    for actual in (b"123x", b"123", b"12345"):
+        storage.write_bytes(actual)
+        record = evaluate()
+        assert record["outcome"] == "diverged"
+        assert "Storage resource differs at byte" in record["message"]
+        assert record["comparison"]["reason"] == record["message"]
+    storage.write_bytes(cell.expected_storage)
+    assert evaluate()["outcome"] == "preserved"
+    output.write_bytes(bytes(len(expected)) + guard)
+    assert evaluate()["outcome"] == "diverged"
+    output.write_bytes(expected + bytes(len(guard)))
+    assert evaluate()["outcome"] == "memory-corruption"
+    output.write_bytes(expected + guard)
+    (tmp_path / "input.bin").write_bytes(b"changed")
+    assert evaluate()["outcome"] == "memory-corruption"
 
 
 # ---------------------------------------------------------------------------------------------- scoreboard

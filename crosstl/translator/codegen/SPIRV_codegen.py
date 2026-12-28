@@ -1070,6 +1070,13 @@ class VulkanSPIRVCodeGen(
             self.collect_spirv_module_functions(ast)
         )
 
+        if self.cooperative_matrix_khr_enabled:
+            from .spirv_matrix_participation import prove_matrix_participation
+
+            self.proven_matrix_operations = prove_matrix_participation(
+                self, ast, all_functions
+            )
+
         self.collect_spirv_function_metadata(ast, all_functions)
 
         self.declare_spirv_module_globals(

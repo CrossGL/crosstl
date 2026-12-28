@@ -109,6 +109,7 @@ def image_accesses(functions, entries):
 
     An image a call passes on is one with the parameter it reaches, because OpenCL C requires an argument's access
     to be its parameter's. ``functions`` maps a written name to its function; ``entries`` are the kernel bodies.
+    Return the access lookup and whether any image is both read and written in the unit.
     """
     parents = {}
 
@@ -152,7 +153,11 @@ def image_accesses(functions, entries):
     result = {}
     for image, kinds in used.items():
         result.setdefault(find(image), set()).update(kinds)
-    return lambda function, name: result.get(find((function, name)), set())
+
+    def access(function, name):
+        return result.get(find((function, name)), set())
+
+    return access, any(kinds == {"load", "store"} for kinds in result.values())
 
 
 _IMAGE_ATTRIBUTES = frozenset(

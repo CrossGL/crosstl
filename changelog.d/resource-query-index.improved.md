@@ -1,1 +1,0 @@
-CUDA and HIP reuse a single index of function calls and resource assignments when deciding which textures and buffers need extra size parameters. Queries passed through several helpers no longer require repeated walks of their bodies.

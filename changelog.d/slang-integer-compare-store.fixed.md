@@ -1,1 +1,0 @@
-- Slang input now preserves signed and unsigned integer `InterlockedCompareStoreFloatBitwise` calls as atomic compare-exchanges on buffers, shared variables and storage textures.

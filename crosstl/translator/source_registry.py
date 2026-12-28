@@ -549,6 +549,7 @@ def _reverse_directx(
     zero_base_vertex=False,
     domain_partitioning=None,
     domain_output_topology=None,
+    binary32_multiplication_profile=None,
 ):
     from crosstl.backend.DirectX.DirectxCrossGLCodeGen import HLSLToCrossGLConverter
 
@@ -560,6 +561,7 @@ def _reverse_directx(
         zero_base_vertex=zero_base_vertex,
         domain_partitioning=domain_partitioning,
         domain_output_topology=domain_output_topology,
+        binary32_multiplication_profile=binary32_multiplication_profile,
     )
 
 

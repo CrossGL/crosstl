@@ -326,6 +326,14 @@ class FunctionStatementMixin:
                     f"{self.render_identifier(stmt.name)}{array_suffix};\n"
                 )
         elif isinstance(stmt, AssignmentNode):
+            # Storage image updates bypass generate_assignment.
+            if (
+                self.binary32_multiplication_profile
+                and self.binary_operator_text(stmt.operator) == "*="
+            ):
+                product = self.compound_product(stmt, is_main)
+                if product is not None:
+                    return code + product + ";\n"
             texel_update = self.generate_storage_image_component_update(
                 stmt, indent, is_main
             )

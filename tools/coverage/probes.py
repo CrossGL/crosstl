@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import constructs, execution, lanes, ray_addresses, uniform_probes
+from . import constructs, execution, lanes, optix, ray_addresses, uniform_probes
 from .dialect import Buffer, Dialect, NoSpelling, ProbeError
 from .features.spirv import STRUCT_FORMS
 from .languages import DIALECTS
@@ -20,6 +20,7 @@ from .model import (
     ATOMIC_OPERANDS,
     POINTER_SIZED,
     RAYTRACING_STAGES,
+    SCHEDULE_MASK,
     STRING,
     VOID,
     Feature,
@@ -34,6 +35,9 @@ from .rust_rotations import EXPRESSIONS as ROTATIONS
 from .rust_rotations import kernel as rotation_kernel
 
 __all__ = ["DIALECTS", "NoSpelling", "Probe", "ProbeError", "build", "spell"]
+_AMD_SCHEDULE_GROUP = Signature(
+    VOID, (Param(Type.other(SCHEDULE_MASK)), Param(Type("int")), Param(Type("int")))
+)
 _BUFFERS = {"float": "fin", "int": "iin", "uint": "uin"}
 # Fragment-shader functions whose first argument must be a shader input itself, not a value computed from one.
 _INTERPOLANTS = frozenset(
@@ -256,6 +260,15 @@ class _Builder:
             result.opaque
             and (dialect.reading(result.opaque) or dialect.holding(result.opaque))
         )
+        # LLVM's AMD scheduling group takes three immediates. The mask for all
+        # ALU instructions is 1, followed by a single instruction in group 0.
+        if signature == _AMD_SCHEDULE_GROUP:
+            if dialect.language == "crossgl":
+                return ["1", "1", "0"], None
+            if dialect.language == "mojo":
+                mask = dialect.handle(Type.other(SCHEDULE_MASK), "a0")
+                self.handles += mask.declarations
+                return [mask.argument, "1", "0"], None
         params = [p.type for p in signature.params if not self._attributes(p)]
         for kind in ([] if read else [result]) + params:
             if not self._resource(kind):
@@ -443,6 +456,11 @@ class _Builder:
             self._vector_memory(name, signature, arguments)
         atomic = output is not None and signature.atomic
         dimensions = self.receiver is not None and name == "GetDimensions"
+        exchange = (
+            self.receiver is not None
+            and self.receiver.owner == "RWByteAddressBuffer"
+            and name in ("InterlockedExchange", "InterlockedCompareExchange")
+        )
         if self.receiver:
             name = self.receiver.call(name)
         result = signature.result
@@ -507,6 +525,16 @@ class _Builder:
             output = Type("uint", (width,)) if width > 1 else Type("uint")
             value = dialect.construct(output, arguments) if width > 1 else arguments[0]
             stores = [dialect.statement(call), dialect.store(value)]
+        elif (
+            exchange
+            and result == VOID
+            and signature.params
+            and signature.params[-1] == Param(Type("uint"), "out")
+        ):
+            # The original word is observable independently of the write. A failed
+            # compare-exchange must return it even when the buffer is unchanged.
+            output = Type("uint")
+            stores = [dialect.statement(call), dialect.store(arguments[-1])]
         elif output is not None or result.opaque:
             # Atomic calls and slice stores update the output buffer directly. Drop any return value.
             dropped = output is not None and result != VOID
@@ -619,6 +647,12 @@ def build(
             raise ProbeError("language-level features have no baseline probe")
         source, entry, suffix = constructs.build(feature, dialect)
         return Probe(language, source, entry, suffix)
+    if feature.language == "slang" and feature.target == "optix":
+        if baseline:
+            raise ProbeError("OptiX traversal needs an active ray")
+        return Probe(
+            language, optix.probe(feature, dialect), dialect.entry, dialect.suffix
+        )
     # A counterpart stands in for a signature the probes cannot spell, but only in the CrossGL probe.
     if feature.signature is None and not (crossgl and feature.counterpart):
         raise ProbeError(feature.note or "the feature list gives no signature")
@@ -659,6 +693,18 @@ def build(
             "CrossGL has no spelling for this operation"
             + (f": {feature.note}" if feature.note else "")
         )
+    if feature.language == "slang" and feature.name == "createDynamicObject":
+        from . import slang_dynamic
+
+        if (
+            language not in ("crossgl", "slang")
+            or name != slang_dynamic.CALL
+            or feature.signature != slang_dynamic.SIGNATURE
+        ):
+            raise ProbeError("expected the Slang dynamic interface and typed payload")
+        source = slang_dynamic.kernel(dialect, baseline)
+        reads = ("int", f"-> {Type('int')!r}")
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     if feature.language == "rust" and feature.group == "byte_addressable_buffer":
         from . import rust_byte_buffers
 
@@ -671,9 +717,21 @@ def build(
         if feature.category == "method"
         else None
     )
+    if feature.language == "rust" and feature.stage == "compute" and receiver is None:
+        from . import rust_scalars
+
+        scalar = rust_scalars.kernel(feature, dialect, name, baseline)
+        if scalar is not None:
+            source, reads = scalar
+            return Probe(language, source, dialect.entry, dialect.suffix, reads)
     interpolant = feature.name in _INTERPOLANTS and (
         "flat" if feature.name in _FLAT else "smooth"
     )
+    if lanes.rust_group_barrier(feature) and dialect.language in {"rust", "crossgl"}:
+        from . import rust_sync
+
+        source, reads = rust_sync.kernel(feature.name, dialect, name, baseline)
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     builder = _Builder(
         dialect,
         receiver,
@@ -683,6 +741,17 @@ def build(
         feature.language in _TOWARD_ZERO,
         struct_result=feature.group == "glsl-std-450" and feature.name in STRUCT_FORMS,
     )
+    if (
+        feature.language == "rust"
+        and feature.stage == "compute"
+        and feature.group == "image"
+    ):
+        from . import rust_images
+
+        query = rust_images.kernel(feature, dialect, name, baseline)
+        if query is not None:
+            source, reads = query
+            return Probe(language, source, dialect.entry, dialect.suffix, reads)
     signature = feature.signature
     if crossgl and feature.counterpart:
         signature = feature.counterpart
@@ -702,7 +771,11 @@ def build(
     ]
     # The conformance harness binds an input buffer at slot 0 and the output at slot 1, so a compute probe whose
     # call reads no argument still declares an input, unread, for :mod:`.execution` to run it.
-    if not buffers and feature.stage == "compute" and execution.runs(feature.language):
+    if (
+        not buffers
+        and feature.stage == "compute"
+        and execution.reserves_input_slot(feature.language)
+    ):
         buffers.append((dialect.type(Type("float")), _BUFFERS["float"]))
     atomic = signature.atomic
     buffers.append((dialect.buffer_element(output, atomic), "outp"))
@@ -747,7 +820,13 @@ def build(
             traced=builder.traced,
         )
         return Probe(language, source, dialect.entry, dialect.suffix)
-    if lanes.cooperative(feature):
+    if feature.language == "mojo" and feature.name in {
+        "named_barrier",
+        "named_barrier_arrive",
+    }:
+        # All participants must reach this barrier, even for a void probe.
+        extra["lanes"] = execution.THREADS
+    elif lanes.cooperative(feature):
         extra["lanes"] = execution.THREADS
         if lanes.divergent(feature):
             body = dialect.active(body, lanes.SKIPPED)

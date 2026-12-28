@@ -51,7 +51,7 @@ def execute_job(job):
             "status": "executed",
             **getattr(native, "execute_" + job["adapter"])(job),
         }
-    except ImportError as error:
+    except (ImportError, native.RuntimeUnavailable) as error:
         result = {"status": "unavailable", "message": str(error)}
     except native.DriverRejected as error:
         result = {"status": "driver-rejected", "message": str(error)[-3000:]}

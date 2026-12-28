@@ -190,12 +190,14 @@ def test_rust_writes_glam_arithmetic_and_float_constants_as_crossgl_expressions(
     assert (
         "float r = (a0.x + a0.y + a0.z);" in probes.build(element_sum, "crossgl").source
     )
-    # A constant without arguments is the literal itself, and powi converts its integer exponent for pow.
+    # A constant without arguments is the literal itself.
     max_value = _method("Float::max_value", scalar)
     assert "float r = (3.40282347e38);" in probes.build(max_value, "crossgl").source
+    cbrt = _method("Float::cbrt", scalar, scalar)
     powi = _method("Float::powi", scalar, scalar, Type("int"))
-    assert "float r = pow(a0, float(a1));" in probes.build(powi, "crossgl").source
-    for name in ("Vec3::with_x", "Float::max_value", "Float::powi"):
+    assert "float r = cbrt(a0);" in probes.build(cbrt, "crossgl").source
+    assert "float r = powi(a0, a1);" in probes.build(powi, "crossgl").source
+    for name in ("Vec3::with_x", "Float::max_value", "Float::cbrt", "Float::powi"):
         assert spellings.is_expression(spellings.OTHER_NAMES["rust"][name])
 
 
@@ -287,8 +289,8 @@ def test_rust_has_no_probe_for_vectors_spirv_std_lacks():
 def test_rust_probes_read_the_first_value_of_a_tuple_or_an_option():
     features = parse()
     vec3 = probes.build(features["Vec3::sin_cos"], "rust").source
-    assert "let r: Vec3 = a0.sin_cos().0;" in vec3
-    assert "outp[i] = r.extend(outp[i].w);" in vec3
+    assert "let (a1, a2) = a0.sin_cos();" in vec3
+    assert "outp[i * 6 + 5] = a2.z;" in vec3
     decoded = probes.build(features["Float::integer_decode"], "rust").source
     assert "let r: u64 = a0.integer_decode().0;" in decoded
     assert "outp[i] = (r) as u32;" in decoded

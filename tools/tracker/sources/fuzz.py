@@ -162,6 +162,14 @@ def scan(summary: dict, inputs: dict[str, str], repository: str) -> list[Scan]:
                 ),
                 parent="epic/quality",
                 milestone=MILESTONE,
+                # A worker timeout has no translator exception or raising site.
+                direct_evidence=bool(
+                    program.strip()
+                    and re.fullmatch(
+                        r"[a-z0-9]+(?:->[a-z0-9]+)?[|]crash[|]\w+[|]crosstl/[\w./-]+\.py:[\w<>]+",
+                        signature,
+                    )
+                ),
             )
         )
     return [Scan("fuzz", findings)]

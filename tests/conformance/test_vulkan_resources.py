@@ -11,9 +11,9 @@ import struct
 
 import pytest
 
-from . import glsl_resources, vulkan_resources
+from . import glsl_resources, storage_controls, vulkan_resources
 from .interface import InterfaceChanged, interface
-from .runtimes import RUNTIMES, provision
+from .runtimes import RUNTIMES, Provision, provision
 
 _HEADER = """OpCapability Shader
 OpMemoryModel Logical GLSL450
@@ -234,6 +234,47 @@ def test_images_and_samplers_a_dref_instruction_reads_compare():
         )
 
 
+def test_single_store_keeps_texels_before_and_after_the_selected_layer():
+    record = dict(
+        type=vulkan_resources.STORAGE_IMAGE,
+        count=1,
+        dimension="2DArray",
+        format="rgba32f",
+        ordinal=0,
+    )
+    texel = struct.pack("<4f", -2.25, -2.25, -2.25, -2.25)
+    before = vulkan_resources.element_bytes(record, 0)
+    after = vulkan_resources.after_store([record], "2DArray", "rgba32f", 1, texel)
+    width, height, _ = glsl_resources.extents("2DArray", 0)
+    offset = width * height * len(texel)
+    assert after != before
+    assert after == before[:offset] + texel + before[offset + len(texel) :]
+    for layer, value in ((-1, texel), (100, texel), (1, b"short")):
+        with pytest.raises(ValueError, match="does not fit"):
+            vulkan_resources.after_store([record], "2DArray", "rgba32f", layer, value)
+
+
+def test_storage_readback_requires_the_right_descriptor_and_format():
+    record = dict(
+        type=vulkan_resources.STORAGE_IMAGE,
+        count=1,
+        dimension="2D",
+        format="rgba8",
+        ordinal=0,
+    )
+    for records in (
+        [],
+        [record, record],
+        [dict(record, count=2)],
+        [dict(record, type=vulkan_resources.SAMPLED)],
+        [dict(record, dimension="1D")],
+        [dict(record, format="rgba32f")],
+        [dict(record, format="r32ui")],
+    ):
+        with pytest.raises(InterfaceChanged, match="Expected one"):
+            vulkan_resources.after_store(records, "2D", "rgba8", 0, bytes([83]) * 4)
+
+
 def test_multisampled_images_are_cleared_and_have_one_level(tmp_path):
     text = _module(
         _bound("t", 2),
@@ -244,6 +285,33 @@ def test_multisampled_images_are_cleared_and_have_one_level(tmp_path):
     assert record["dimension"] == "2DMSArray"
     manifest = vulkan_resources.manifest([record], tmp_path)
     assert manifest.read_text() == "0 2 2 1 107 1 5 4 4 1 2 1 4 0 -\n"
+
+
+def test_multisampled_storage_images_only_compare_the_sample_count(tmp_path):
+    text = _module(
+        _bound("t", 8),
+        "%img = OpTypeImage %float 2D 0 0 1 2 Rgba32f\n%p = OpTypePointer UniformConstant %img\n"
+        "%t = OpVariable %p UniformConstant\n",
+    ).replace(
+        "OpReturn",
+        "%tex = OpLoad %img %t\n%count = OpImageQuerySamples %uint %tex\nOpReturn",
+    )
+    [record] = vulkan_resources.declarations(text)
+    assert (
+        record["dimension"] == "2DMS"
+        and record["type"] == vulkan_resources.STORAGE_IMAGE
+    )
+    manifest = vulkan_resources.manifest([record], tmp_path)
+    assert manifest.read_text() == "0 8 3 1 109 1 1 4 4 1 1 1 4 0 -\n"
+    for operation in (
+        "%read = OpImageRead %v4 %tex %where Sample %index",
+        "OpImageWrite %tex %where %value Sample %index",
+        "%atomic = OpImageTexelPointer %ptr %t %where %index",
+    ):
+        with pytest.raises(InterfaceChanged, match="multisampled storage image"):
+            vulkan_resources.declarations(
+                text.replace("OpReturn", operation + "\nOpReturn")
+            )
 
 
 def test_declarations_refuse_unbound_and_unknown_resources():
@@ -430,7 +498,10 @@ _CUBE_READ = (
 
 _LEVELS = "layout(binding = 3) uniform sampler3D t;"
 _LEVELS_READ = "outp[i] = textureLod(t, vec3(fin[i], 0.5, 0.25), float(i % 2u)).x + float(textureQueryLevels(t));"
-_SHADOW = "layout(binding = 3) uniform textureCube t;\nlayout(binding = 4) uniform samplerShadow s;"
+_SHADOW = (
+    "#extension GL_EXT_texture_shadow_lod : require\n"
+    "layout(binding = 3) uniform textureCube t;\nlayout(binding = 4) uniform samplerShadow s;"
+)
 _SHADOW_READ = (
     "outp[i] = textureLod(samplerCubeShadow(t, s), vec4(1.0, fin[i], 0.5, 0.4), 0.0);"
 )
@@ -444,23 +515,53 @@ def _glsl(declarations, body, element="float", input="fin"):
     )
 
 
-def _run(native, translated):
-    from tools.coverage import execution
+def _run(native, translated, *, storage=None):
+    from tools.coverage import execution, lowering
     from tools.coverage.model import Feature, Result
 
     runtime = RUNTIMES["vulkan-lavapipe"]
     provided = provision(runtime)
     if not provided.available:
         pytest.skip(provided.reason)
-    sources = tuple(execution.as_spirv("glsl", text) for text in (native, translated))
-    if not all(sources):
-        pytest.skip("glslang writes no SPIR-V for the probe")
-    feature = Feature("spirv", "construct", "vulkan-resources", None)
+    if not lowering.can_lower("glsl"):
+        pytest.skip("needs glslang and spirv-dis")
+
+    def assemble(text):
+        assembly, log = lowering.lower("glsl", text, keep_bindings=True)
+        assert assembly, log
+        return assembly
+
+    sources = tuple(assemble(text) for text in (native, translated))
+    feature = (
+        Feature("spirv", "resource", storage, None)
+        if storage
+        else Feature("spirv", "construct", "vulkan-resources", None)
+    )
     [result], used = execution.run(
         [Result(feature, "output", "supported", sources=sources)], runtimes=runtime.id
     )
     assert used == [runtime.id]
+    assert result.runtime == runtime.id, result.unrun or result.detail
     return result
+
+
+def test_resource_controls_reject_failed_compilation_and_unmeasured_results(
+    monkeypatch,
+):
+    from tools.coverage import execution, lowering
+
+    monkeypatch.setattr(
+        __name__ + ".provision",
+        lambda runtime: Provision(runtime.id, runtime.target, True),
+    )
+    monkeypatch.setattr(lowering, "can_lower", lambda _: True)
+    monkeypatch.setattr(lowering, "lower", lambda *_a, **_kw: ("", "missing extension"))
+    with pytest.raises(AssertionError, match="missing extension"):
+        _run("reference", "translated")
+    monkeypatch.setattr(lowering, "lower", lambda *_a, **_kw: ("assembly", ""))
+    monkeypatch.setattr(execution, "run", lambda items, runtimes: (items, [runtimes]))
+    with pytest.raises(AssertionError):
+        _run("reference", "translated")
 
 
 @pytest.mark.skipif(
@@ -564,6 +665,27 @@ def _run(native, translated):
 def test_coverage_compares_resource_reads_on_lavapipe(native, translated, expected):
     result = _run(native, translated)
     assert result.outcome == expected, result
+
+
+@pytest.mark.skipif(
+    not _NATIVE, reason="set CROSSTL_CONFORMANCE_NATIVE=1 to execute on native runtimes"
+)
+@pytest.mark.parametrize("name, before, after", storage_controls.MUTATIONS)
+def test_lavapipe_compares_storage_writes(name, before, after):
+    storage_controls.compare_writes(_run, name, before, after)
+
+
+@pytest.mark.skipif(
+    not _NATIVE, reason="set CROSSTL_CONFORMANCE_NATIVE=1 to execute on native runtimes"
+)
+def test_lavapipe_compares_storage_image_sample_counts():
+    storage = "layout(rgba32f, binding = 8) uniform image2DMS samples;"
+    count = "outp[i] = float(imageSamples(samples)) + fin[i];"
+    native = _glsl(storage, count)
+    same = _run(native, native)
+    assert (same.outcome, same.runtime) == ("supported", "vulkan-lavapipe"), same
+    other = _run(native, _glsl(storage, count.replace("+ fin[i]", "+ fin[i] + 1.0")))
+    assert (other.outcome, other.runtime) == ("wrong", "vulkan-lavapipe"), other
 
 
 @pytest.mark.skipif(

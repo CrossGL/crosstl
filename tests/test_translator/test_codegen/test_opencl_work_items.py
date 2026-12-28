@@ -31,6 +31,42 @@ def test_an_opencl_round_trip_keeps_the_enqueued_grid_and_size_t(tmp_path):
         assert "get_num_groups" not in code
 
 
+def test_an_explicit_size_t_cast_keeps_the_device_width_before_subtraction(tmp_path):
+    code = translate(
+        tmp_path,
+        """
+        kernel void reduce(global ulong* outp, ulong count) {
+            size_t id = get_global_id(0);
+            outp[id] = (size_t)(count) - id;
+        }
+        """,
+        "reduce.cl",
+    )
+    assert "size_t id = get_global_id(0);" in code
+    assert "((size_t)(count)) - id" in code
+
+
+@pytest.mark.parametrize(
+    "call, reason",
+    [
+        ("size_t()", "size_t takes one argument"),
+        ("size_t(1, 2)", "size_t takes one argument"),
+        ("size_t(ivec2(1, 2))", "vector does not convert to a scalar"),
+    ],
+)
+def test_size_t_casts_do_not_drop_arguments_or_lanes(tmp_path, call, reason):
+    shader = """
+        shader Bad {
+            compute {
+                buffer u64* outp;
+                void main() { outp[0] = CAST; }
+            }
+        }
+    """.replace("CAST", call)
+    with pytest.raises(OpenCLLoweringRefused, match=reason):
+        translate(tmp_path, shader, "bad.cgl")
+
+
 def test_native_dimension_is_evaluated_once(tmp_path):
     source = """
         kernel void k(global ulong* outp) {

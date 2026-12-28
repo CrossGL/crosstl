@@ -99,6 +99,30 @@ def test_a_run_files_the_weightiest_findings_up_to_its_limit_and_later_runs_the_
     assert engine.reconcile([everything], repository, apply=True, log=quiet) == []
 
 
+def test_confirmed_failures_go_first_within_priority_and_share_the_same_limit():
+    high = (LABEL, "priority:high")
+    jobs = [finding(f"a/job-{n}", weight=10, labels=high) for n in range(30)]
+    tracking = finding("a/summary", structural=True)
+    broken = finding("a/bug", labels=high, direct_evidence=True)
+    lower = finding("a/lower", weight=30, direct_evidence=True)
+    stale = replace(broken, key="b/older", weight=2)
+    scans = [scan(stale, create_only=True), scan(*jobs, lower, broken, tracking)]
+    changes, waiting = engine.plan(scans, [], new=2)
+    assert summary(changes) == [
+        ("create", tracking.key),
+        ("create", broken.key),
+        ("create", jobs[0].key),
+    ]
+    assert waiting == 31
+    # An existing finding cannot consume the next day's budget or displace a higher priority.
+    existing = engine.applied(
+        [], [(action, n, n) for n, action in enumerate(changes, 1)]
+    )
+    changes, waiting = engine.plan(scans, existing, new=1)
+    assert summary(changes) == [("create", jobs[1].key)]
+    assert waiting == 30
+
+
 def test_a_dry_run_changes_nothing():
     repository = Repository()
     lines = []

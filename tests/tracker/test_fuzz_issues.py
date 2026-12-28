@@ -81,3 +81,22 @@ def test_long_reproducer_points_to_the_right_artifact_without_copying_directory_
     assert "Only the beginning is shown" in issue.body
     assert "`findings/vulkan-42.spvasm`" in issue.body
     assert "../" not in issue.body
+
+
+@pytest.mark.parametrize(
+    "status,program,direct",
+    [
+        ("crash|KeyError|crosstl/backend/parser.py:parse", "body", True),
+        ("crash|KeyError|crosstl/backend/parser.py:parse", "", False),
+        ("crash|KeyError|<external>", "body", False),
+        ("timeout", "body", False),
+        ("worker-crash", "body", False),
+    ],
+)
+def test_only_a_translator_crash_with_its_reproducer_gets_precedence(
+    status, program, direct
+):
+    signature = "cgl->wgsl|" + status
+    summary = {"importers": {"cgl": {"newSignatures": [signature]}}}
+    (report,) = fuzz.scan(summary, {signature: program}, "o/r")
+    assert report.findings[0].direct_evidence is direct

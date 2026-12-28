@@ -26,6 +26,7 @@ manual run (:func:`due`).
 from __future__ import annotations
 
 import datetime
+import hashlib
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
@@ -34,7 +35,9 @@ from dataclasses import dataclass, field, replace
 from . import (
     constructs,
     decorations,
+    entries,
     execution,
+    gles_extensions,
     ir,
     placeholders,
     probes,
@@ -45,6 +48,7 @@ from . import (
 from .model import MATRIX_AGE_HOURS, PAIR, Feature, Result, Score, Type
 
 DIRECTION = PAIR
+MAX_REPLAY_BYTES = 8192
 MAX_AGE = datetime.timedelta(hours=MATRIX_AGE_HOURS)
 # Most matrix cells run with their target. Only the Metal host has both xcrun
 # for the uniform-shaped source and glslang for its WebGL translation.
@@ -338,7 +342,8 @@ def plan(
     return measured
 
 
-def _scored(features: list[dict]) -> dict:
+def scored(features: list[dict]) -> dict:
+    """Recount a measured cell after omitting features without usable evidence."""
     score = Score()
     for feature in features:
         score.add(feature["outcome"])
@@ -422,7 +427,7 @@ def reconcile(report: dict, previous: dict | None = None) -> dict:
                 }
             features.append(feature)
         kept.append(
-            {**_recount(cell, features), **_scored(features), "features": features}
+            {**_recount(cell, features), **scored(features), "features": features}
         )
     return {**report, "pairs": kept, "matrix": stamp}
 
@@ -587,9 +592,12 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
     it, as the source's input row checks the native one.
     """
 
+    driver, translated = None, ""
+
     def result(outcome: str, detail: str = "") -> Result:
         tool = validators.TOOLS[target] if outcome in ("supported", "wrong") else ""
-        return Result(feature, DIRECTION, outcome, detail, tool, into=target)
+        verdict = Result(feature, DIRECTION, outcome, detail, tool, into=target)
+        return driver.judge(verdict, translated, partner=partner) if driver else verdict
 
     uniforms = uniform_shaped(feature, source, target)
     try:
@@ -612,8 +620,12 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
         if rejected:
             return result("untested", rejected)
     partner, rejected = _partner_rejection(feature, source, target, partner)
+    stage = _PROBE_STAGES.get(source, {}).get(feature.stage, feature.stage)
     if rejected:
-        return result("untested", f"the target's own probe is rejected: {rejected}")
+        if stage == partner.stage:
+            driver = gles_extensions.retry(partner, target, rejected)
+        if not driver:
+            return result("untested", f"the target's own probe is rejected: {rejected}")
     try:
         translated = runner.translate(
             probe.source,
@@ -625,7 +637,6 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
         return result("refused", str(error))
     except runner.Broken as error:
         return result("wrong", str(error))
-    stage = _PROBE_STAGES.get(source, {}).get(feature.stage, feature.stage)
     runner._keep(
         feature,
         folder,
@@ -642,12 +653,24 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
         if fallback:
             partner = replace(partner, target=fallback)
             verdict = runner._validated(target, translated, stage, "", fallback)
-    if not verdict.accepted:
-        return result("wrong", verdict.log)
+    if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
+        failed = result("wrong", verdict.log)
+        if len(probe.source.encode()) > MAX_REPLAY_BYTES:
+            return failed
+        return replace(
+            failed,
+            rejected={
+                "source": probe.source,
+                "suffix": probe.suffix,
+                "sha256": hashlib.sha256(translated.encode()).hexdigest(),
+            },
+        )
     comment = placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment))
-    lost = decorations.lost(partner, target, translated, imported=source)
+    lost = entries.missing(target, stage, translated) or decorations.lost(
+        partner, target, translated, imported=source
+    )
     if lost:
         return result("wrong", lost)
     if target == "spirv":

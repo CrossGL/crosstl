@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 
+from ...translator.semantics.slang_traversal import TRAVERSAL_QUERIES
 from ..common_ast import (
     ArrayAccessNode,
     AssignmentNode,
@@ -382,6 +383,10 @@ class SlangMatrixImportMixin:
         if name in self.struct_member_types:
             return name, 0
         args = list(expr.args or [])
+        if name in TRAVERSAL_QUERIES:
+            arity, result = TRAVERSAL_QUERIES[name]
+            if len(args) == arity:
+                return result, 0
         if not args and name in _HIT_MATRIX_FUNCTIONS:
             return _HIT_MATRIX_FUNCTIONS[name], 0
         if name == "mul" and len(args) == 2:

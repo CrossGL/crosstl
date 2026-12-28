@@ -13,7 +13,7 @@ from pathlib import Path
 
 from tools.coverage.github import GitHubError
 
-from . import coverage_revisions, engine, organise, roadmap, triage
+from . import coverage_revisions, engine, organise, replay_coverage, roadmap, triage
 from .client import GitHub
 from .model import Scan
 from .sources import (
@@ -123,12 +123,20 @@ def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
         from tools.coverage import report
 
         with _read("coverage", args.allow_partial):
+            data = report.load(args.coverage)
+            revision = os.environ.get("GITHUB_SHA", "")
+            replayed = None
+            if args.matrix_replay:
+                with _read("matrix replay", args.allow_partial):
+                    replayed = replay_coverage.project(
+                        data,
+                        revision,
+                        json.loads(args.matrix_replay.read_text(encoding="utf-8")),
+                    )
             measurements = coverage.scan(
-                report.load(args.coverage), args.repository, published=True
+                data, args.repository, published=True, replayed=replayed
             )
-            found += coverage_revisions.for_checkout(
-                measurements, github, os.environ.get("GITHUB_SHA", "")
-            )
+            found += coverage_revisions.for_checkout(measurements, github, revision)
     if args.corpus:
         with _read("corpus", args.allow_partial):
             manifest = json.loads(corpus.MANIFEST.read_text(encoding="utf-8"))
@@ -227,6 +235,11 @@ def main(argv: list[str] | None = None) -> int:
 
     file = commands.add_parser("file", help="file, update and close issues for gaps")
     file.add_argument("--coverage", type=Path, help="a merged coverage.json")
+    file.add_argument(
+        "--matrix-replay",
+        type=Path,
+        help="changed shaders from the read-only collector",
+    )
     file.add_argument(
         "--corpus", type=Path, nargs="+", help="results.jsonl files of corpus runs"
     )

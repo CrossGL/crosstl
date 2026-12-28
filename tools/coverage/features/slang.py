@@ -11,7 +11,7 @@ parameters (``expand each T``) is empty, a type pack (``each T``) is one ``int``
 ``Tuple<int>``, and a pointer is a uniform that holds a device address. A function whose every
 ``[require(...)]`` names a stage-only capability is probed in that stage. Probes compile for SPIR-V. A function whose
 ``require`` names no SPIR-V target compiles for HLSL instead when it allows HLSL, which DXC then checks in the stage
-Direct3D allows it in, and otherwise for CUDA, which nvcc then checks, unless it needs OptiX. A target whose
+Direct3D allows it in, and otherwise for CUDA, which nvcc then checks, with optional OptiX SDK headers for traversal queries. A target whose
 ``__target_switch`` case is only a comment, as HLSL's is for ``debugBreak``, does not count as allowing the function.
 Any other function stays untested.
 """
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 
-from .. import spellings
+from .. import optix, spellings
 from ..model import (
     COOP_COLUMNS,
     COOP_VECTOR_LENGTH,
@@ -108,7 +108,7 @@ FALLBACKS = ("hlsl", "cuda")
 _SWITCHED = re.compile(r"\b(\w+)\s*\([^()]*\)\s*\{\s*__target_switch\s*\{")
 _COMMENT_CASE = re.compile(r'\bcase\s+(\w+)\s*:\s*__intrinsic_asm\s*"/\*')
 # The OptiX capabilities. CUDA source that calls an OptiX function includes the OptiX SDK's device headers, which
-# NVIDIA distributes under its own SDK license rather than with the CUDA toolkit, so nvcc cannot compile such a probe.
+# NVIDIA distributes separately from the CUDA toolkit. Only traversal queries have an OptiX probe.
 _OPTIX = re.compile(r"\boptix_\w+")
 OPTIX_NOTE = "needs the OptiX SDK headers, which the CUDA toolkit does not include"
 _GENERIC_TYPE = re.compile(r"(vector|matrix|CoopVec|Tuple)\s*<(.*)>")
@@ -507,7 +507,18 @@ def parse(
             if target == "hlsl":
                 stage = direct3d_stage(name) or stage
             elif any(_OPTIX.search(d.requires) for d in found):
-                candidates, note = [], OPTIX_NOTE
+                candidates = [
+                    (s, d)
+                    for s, d in candidates
+                    if target == "cuda"
+                    and "optix_multilevel_traversal" in d.requires
+                    and _stage(name, d) == "closest-hit"
+                    and optix.matches(name, s)
+                ]
+                if candidates:
+                    target, stage = "optix", "closest-hit"
+                else:
+                    note = OPTIX_NOTE
             elif not target:
                 candidates, note = [], "needs a target other than SPIR-V, HLSL and CUDA"
         chosen = None
@@ -519,6 +530,20 @@ def parse(
         if declared[0][0] == "hlsl":
             chosen = immediate_arguments(name, chosen)
         spelled = explicit(source, chosen) if chosen else ""
+        if name == "createDynamicObject":
+            from .. import slang_dynamic
+
+            # The first type must be an interface.
+            # The two-argument overload supplies the object data as well as its ID.
+            if any(
+                len(split(d.generics)) == 2
+                and len(s.params) == 2
+                and s.params[0].type == Type("uint")
+                for s, d in candidates
+            ):
+                chosen, spelled, note = slang_dynamic.SIGNATURE, slang_dynamic.CALL, ""
+            else:
+                chosen, spelled, note = None, "", "no typed dynamic payload overload"
         crossgl = spellings.spelling("slang", name, glsl_names)
         # CrossGL calls a function it has no name of its own for by Slang's name, and one it names differently, as
         # as_type for bit_cast, by its own name, each with the generic arguments neither language infers from the

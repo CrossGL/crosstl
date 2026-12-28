@@ -483,8 +483,7 @@ def test_directx_adapter_device_fixture_matches_generated_contract(tmp_path):
     assert "[numthreads(4, 1, 1)]" in generated_hlsl
     assert "void CSMain(uint3 dispatchThreadID : SV_DispatchThreadID)" in generated_hlsl
     assert (
-        "output_values[index] = (input_values.Load(index) * MULTIPLIER);"
-        in generated_hlsl
+        "output_values[index] = (input_values[index] * MULTIPLIER);" in generated_hlsl
     )
     assert _EXPECTED_VALUES != _DEFAULT_EXPECTED_VALUES
 

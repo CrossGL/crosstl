@@ -254,7 +254,7 @@ def test_overloaded_dependent_template_materializes_for_non_generic_targets(
 ):
     code = _compact(_translate(tmp_path, OVERLOADED, "directx"))
     assert "float addv_int_float(int x, float y)" in code
-    assert "addv_int_float(n.Load(i), 1.5)" in code
+    assert "addv_int_float(n[i], 1.5)" in code
     assert "decltype" not in code
 
 

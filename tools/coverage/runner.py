@@ -14,10 +14,12 @@ from pathlib import Path
 
 from . import (
     decorations,
+    entries,
     execution,
     gles_extensions,
     linking,
     metal_reflection,
+    optix,
     placeholders,
     probes,
     rustgpu,
@@ -153,6 +155,9 @@ def _checker(language: str, target: str) -> str:
     code = [
         Path(module.__file__).read_bytes() for module in (validators, rustgpu, tint)
     ]
+    if target == "optix":
+        versions.append(optix.fingerprint())
+        code.append(Path(optix.__file__).read_bytes())
     code.append(tint.SCRIPT.read_bytes())
     return "\n".join(versions + [hashlib.sha256(b"\0".join(code)).hexdigest()])
 
@@ -172,9 +177,17 @@ def _verdict(
         accepted, _, log = path.read_text().partition("\n")
     except FileNotFoundError:
         pass
+    except PermissionError:
+        # Windows can deny an open while another worker publishes this
+        # source. Check it independently and leave the other worker's file alone.
+        return validators.validate(language, source, stage, entry, target)
     else:
-        # A verdict this run used survives _forget_unused.
-        os.utime(path)
+        # A verdict this run used survives _forget_unused. If the timestamp
+        # is locked, losing the entry later only costs a fresh validation.
+        try:
+            os.utime(path)
+        except PermissionError:
+            pass
         return validators.Verdict(accepted == "1", log)
     verdict = validators.validate(language, source, stage, entry, target)
     if verdict.timed_out:
@@ -182,7 +195,12 @@ def _verdict(
     # Written aside and renamed, so a worker validating the same source at the same time never reads half a file.
     partial = path.with_suffix(f".{os.getpid()}")
     partial.write_text(("1" if verdict.accepted else "0") + "\n" + verdict.log)
-    partial.replace(path)
+    try:
+        partial.rename(path)
+    except FileExistsError:
+        # Windows rename leaves an existing verdict intact. Another worker
+        # finished the same check while we were compiling.
+        partial.unlink()
     return verdict
 
 
@@ -281,6 +299,13 @@ def _runs(feature: Feature, language: str) -> bool:
     )
 
 
+def _missing_validator(language: str, target: str) -> str:
+    tool = validators.missing(language, target) or validators.TOOLS[language]
+    if tool == optix.INCLUDE:
+        return f"needs the OptiX SDK headers in {optix.INCLUDE}"
+    return f"{tool} is not installed"
+
+
 def run_output(feature: Feature, language: str) -> Result:
     driver, translated = None, ""
     semantic, _ = lower(feature)
@@ -327,17 +352,18 @@ def run_output(feature: Feature, language: str) -> Result:
         translated,
     )
     if not validators.available(language, feature.target):
-        tool = (
-            validators.missing(language, feature.target) or validators.TOOLS[language]
-        )
-        return result("untested", f"{tool} is not installed")
+        return result("untested", _missing_validator(language, feature.target))
+    if feature.target == "optix" and optix.query(translated) != feature.name:
+        return result("wrong", f"translation lost the {feature.name} traversal query")
     verdict = _validated(language, translated, feature.stage, "", feature.target)
     if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
         return result("wrong", verdict.log)
     comment = placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment))
-    lost = decorations.lost(feature, language, translated)
+    lost = entries.missing(language, feature.stage, translated) or decorations.lost(
+        feature, language, translated
+    )
     if lost:
         return result("wrong", lost)
     if language == "spirv":
@@ -437,10 +463,7 @@ def run_input(feature: Feature, language: str) -> Result:
         return result("untested", str(error))
     _keep(feature, "input", language, "probe" + probe.suffix, probe.source)
     if not validators.available(language, feature.target):
-        tool = (
-            validators.missing(language, feature.target) or validators.TOOLS[language]
-        )
-        return result("untested", f"{tool} is not installed")
+        return result("untested", _missing_validator(language, feature.target))
     feature, native = _native_verdict(feature, language, probe.source, probe.entry)
     if not native.accepted:
         driver = gles_extensions.retry(feature, language, native.log)
@@ -450,6 +473,12 @@ def run_input(feature: Feature, language: str) -> Result:
     try:
         crossgl = translate(probe.source, probe.suffix, "cgl", backend)
         _keep(feature, "input", language, "crossgl.cgl", crossgl)
+        if entries.empty_import(crossgl):
+            if comment := placeholders.placeholder(crossgl):
+                return result(
+                    "wrong", placeholders.detail(comment, "after the round trip: ")
+                )
+            return result("wrong", entries.EMPTY_IMPORT)
         translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS[language], "cgl")
     except Refused as error:
         return result("refused", str(error))
@@ -462,6 +491,8 @@ def run_input(feature: Feature, language: str) -> Result:
         "translated" + validators.suffix(language, feature.stage),
         translated,
     )
+    if feature.target == "optix" and optix.query(translated) != feature.name:
+        return result("wrong", f"translation lost the {feature.name} traversal query")
     verdict = _validated(language, translated, feature.stage, "", feature.target)
     if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
         return result("wrong", f"after the round trip: {verdict.log}")
@@ -469,6 +500,9 @@ def run_input(feature: Feature, language: str) -> Result:
     comment = placeholders.placeholder(crossgl) or placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment, "after the round trip: "))
+    lost = entries.missing(language, feature.stage, translated)
+    if lost:
+        return result("wrong", f"after the round trip: {lost}")
     lost = spirv_input.dropped(feature, translated) if language == "spirv" else ""
     if lost and not _encodes_otherwise(feature):
         return result("wrong", lost)

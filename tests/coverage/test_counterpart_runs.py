@@ -64,7 +64,13 @@ def _supported_everywhere(monkeypatch):
     monkeypatch.setattr(
         runner, "_native_rejection", lambda feature, language: (feature, "")
     )
-    monkeypatch.setattr(runner, "translate", lambda *args: "translated metal")
+
+    def translated(source, suffix, backend, source_backend):
+        if backend == "wgsl":
+            return probes.build(FEATURES["wgsl", "textureNumLevels"], "wgsl").source
+        return "translated metal"
+
+    monkeypatch.setattr(runner, "translate", translated)
     monkeypatch.setattr(
         runner, "_validated", lambda *args, **kwargs: validators.Verdict(True)
     )

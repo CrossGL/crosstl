@@ -1,1 +1,0 @@
-- WGSL accepts several Metal kernels in a file whose threadgroup arguments have the same name, where one reads its memory through a pointer of another type.

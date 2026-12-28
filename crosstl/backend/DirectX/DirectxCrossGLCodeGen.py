@@ -68,6 +68,7 @@ from .import_tables import (
 )
 from .intrinsic_argument_import import HLSLIntrinsicArgumentMixin
 from .min_precision_storage import store_min_precision
+from .multiplication import HLSLProductMixin
 from .namespaces import resolve_namespaces
 from .overlapping_semantics import HLSLOverlappingSemanticMixin
 from .precise_arithmetic import HLSLPreciseArithmeticMixin
@@ -140,6 +141,7 @@ class HLSLToCrossGLConverter(
     HLSLAggregateCastMixin,
     ImportRefusalMixin,
     HLSLPreciseArithmeticMixin,
+    HLSLProductMixin,
     HLSLUnormStoreRoundingMixin,
     HLSLStructMethodCallMixin,
     HLSLStageStructParameterMixin,
@@ -170,6 +172,7 @@ class HLSLToCrossGLConverter(
         zero_base_vertex=False,
         domain_partitioning=None,
         domain_output_topology=None,
+        binary32_multiplication_profile=None,
     ):
         """Create a converter.
 
@@ -202,6 +205,12 @@ class HLSLToCrossGLConverter(
         matrix products expand into precise helpers in DXC's order of
         operations, since target intrinsics fuse internally. Integer
         operands and operands DXC folds at compile time keep the intrinsic.
+
+        ``binary32_multiplication_profile`` optionally rounds runtime
+        scalar and vector products to nearest with ties to even.
+        ``"rne-flush"`` flushes subnormal operands and tiny products to
+        signed zero. ``"rne-gradual"`` preserves subnormals. The default
+        keeps native multiplication.
 
         ``unorm_store_rounding`` selects how values stored to storage
         textures with a ``unorm`` element type become integers. ``"target"``
@@ -257,6 +266,11 @@ class HLSLToCrossGLConverter(
         self.matrix_packing = matrix_packing
         self.trigonometric_reduction = trigonometric_reduction or "exact"
         self.floating_point_contraction = floating_point_contraction or "allowed"
+        if binary32_multiplication_profile not in (None, "rne-gradual", "rne-flush"):
+            raise DirectXSourceRefusal(
+                "binary32_multiplication_profile must be 'rne-gradual', 'rne-flush', or None"
+            )
+        self.binary32_multiplication_profile = binary32_multiplication_profile
         if (
             unorm_store_rounding is not None
             and unorm_store_rounding not in self.UNORM_STORE_ROUNDINGS
@@ -268,6 +282,7 @@ class HLSLToCrossGLConverter(
             )
         self.unorm_store_rounding = unorm_store_rounding or "target"
         self.reset_precise_arithmetic()
+        self.reset_products()
         self.revolution_reduction_types = set()
         self.warp_trigonometric_uses = set()
         self.hlsl_static_const_initializers = {}
@@ -658,8 +673,12 @@ class HLSLToCrossGLConverter(
             return self.resource_element_raw_type(resource_type)
         return None
 
-    def wide_integer_compound_expression(self, expr, is_main=False):
+    def converted_compound_expression(self, expr, is_main=False):
         operator = self.binary_operator_text(expr.operator)
+        if self.binary32_multiplication_profile and operator == "*=":
+            product = self.compound_product(expr, is_main)
+            if product is not None:
+                return product
         if operator not in {"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="}:
             return None
         left_type = self.expression_value_raw_type(expr.left)
@@ -732,6 +751,15 @@ class HLSLToCrossGLConverter(
         self.stage_structure_program = ast
         self.program_has_doubles = getattr(ast, "names_doubles", False)
         self.overlapping_semantic_locations = None
+
+    def generate_arithmetic_helpers(self):
+        """The optional arithmetic policies used by the program's expressions."""
+        return (
+            self.generate_trigonometric_helpers()
+            + self.generate_precise_arithmetic_helpers()
+            + self.generate_product_helpers()
+            + self.generate_unorm_store_declarations()
+        )
 
     def generate_store_helpers(self):
         """The functions that write matrix rows and byte-address structures."""
@@ -881,6 +909,7 @@ class HLSLToCrossGLConverter(
         self.revolution_reduction_types = set()
         self.warp_trigonometric_uses = set()
         self.reset_precise_arithmetic()
+        self.reset_products()
         self.collect_unorm_store_textures(ast)
         self.constant_initializer_depth = 0
         self.hlsl_static_const_initializers = self.collect_static_const_initializers(
@@ -1027,11 +1056,7 @@ class HLSLToCrossGLConverter(
         code += self.generate_integer_compound_helpers()
         code += self.generate_store_helpers()
         code += self.generate_converted_out_helpers()
-        reduction_helpers = (
-            self.generate_trigonometric_helpers()
-            + self.generate_precise_arithmetic_helpers()
-            + self.generate_unorm_store_declarations()
-        )
+        reduction_helpers = self.generate_arithmetic_helpers()
         if reduction_helpers:
             code = (
                 code[:function_section_start]
@@ -1153,11 +1178,18 @@ class HLSLToCrossGLConverter(
             matrix_product = self.matrix_product_expression(expr, left, right)
             if matrix_product is not None:
                 return matrix_product
+            if (
+                self.binary32_multiplication_profile
+                and self.binary_operator_text(expr.op) == "*"
+            ):
+                product_type = self.product_type(expr)
+                if product_type is not None:
+                    return self.product_call(expr, product_type, left, right)
             left, right = self.integer_quotient_operands(expr, left, right)
             return f"{left} {expr.op} {right}"
 
         elif isinstance(expr, AssignmentNode):
-            converted = self.wide_integer_compound_expression(expr, is_main)
+            converted = self.converted_compound_expression(expr, is_main)
             if converted is not None:
                 return converted
             matrix_assignment = self.matrix_assignment_expression(expr, is_main)

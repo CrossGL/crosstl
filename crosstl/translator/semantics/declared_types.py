@@ -35,6 +35,7 @@ from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
 from .builtin_type_names import BUILTIN_TYPE_NAMES, SCALAR_TYPE_NAMES
 from .feedback_textures import FEEDBACK_TEXTURE_TYPES, is_sampler_feedback_kind
 from .scoped_walk import program_stages
+from .slang_traversal import TRAVERSAL_KIND
 
 __all__ = [
     "SingleLineMatrixError",
@@ -625,6 +626,8 @@ def _refused_type_uses(program, target, entry_point):
     children_of = _CHILD_LISTS.get()
     children_of = {} if children_of is None else children_of
     declared, bounds, values, declared_values = _type_use_context(program, children_of)
+    if target == "slang":
+        declared |= {TRAVERSAL_KIND}
     if target == "opencl":
         declared = declared | {
             "event_t",

@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import kernel_values
 
 COMPUTE = """
 RWStructuredBuffer<float> values : register(u0);
@@ -90,3 +91,21 @@ def test_a_library_without_an_entry_point_keeps_the_initializer(tmp_path, target
     code = _translate(tmp_path, COMPUTE.split("[numthreads", 1)[0], target)
     assert "set_global_values" not in code
     assert re.search(r"\bfirst(?:: f32)? = start\(1\);", code), code
+
+
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "wgsl", "slang"])
+def test_glsl_variables_start_with_the_values_of_uniforms(tmp_path, target):
+    source = """#version 450
+layout(local_size_x = 1) in;
+layout(binding = 1) uniform C { float scale; };
+layout(binding = 0) buffer O { float o[]; };
+const vec2 base = vec2(1.0, 2.0);
+vec2 pair = vec2(scale, base.y);
+float twice = pair.x * 2.0;
+float seed = sqrt(scale);
+float next() { seed += 1.0; return seed; }
+void main() { pair.x += 1.0; o[0] = pair.x + twice + next(); }
+"""
+    buffers = [("f", [0.0]), ("f", [4.0, 0.0, 0.0, 0.0])]
+    stored = kernel_values(tmp_path, source, target, buffers, 1, suffix=".comp")
+    assert stored[0] == [16.0]

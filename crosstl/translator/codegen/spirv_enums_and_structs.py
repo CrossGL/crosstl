@@ -75,6 +75,8 @@ class SpirvEnumStructMixin:
         )
 
     def cooperative_matrix_memory_control_flow(self, expr, operation: str):
+        if id(expr) in getattr(self, "proven_matrix_operations", ()):
+            return
         if self.current_function_node is not None and not self.function_is_entry_point(
             self.current_function_node, self.current_stage
         ):

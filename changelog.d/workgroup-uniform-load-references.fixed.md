@@ -1,1 +1,0 @@
-- Rust and OpenCL C output now pass shared variables to `workgroupUniformLoad` helpers by reference, so every invocation reads the same value between the two workgroup barriers.

@@ -117,10 +117,17 @@ def _score(group: list[Result]) -> dict:
 
 def _verdict(result: Result) -> dict:
     """Evidence for this feature, kept separately from the row or cell totals."""
+    language = result.into or result.feature.language
     return {
         "name": result.feature.name,
         "category": result.feature.category,
         "outcome": result.outcome,
+        **(
+            {"validator": result.validator}
+            if result.validator and result.validator != validators.TOOLS.get(language)
+            else {}
+        ),
+        **({"linked": result.linked} if result.linked else {}),
         **({"detail": result.detail} if result.detail else {}),
         **({"runtime": result.runtime} if result.runtime else {}),
         **({"unrun": [result.unrun]} if result.unrun else {}),
@@ -146,6 +153,16 @@ def _pairs(
     measured = []
     for (source, target), group in sorted(grouped.items()):
         group.sort(key=lambda r: r.feature.key)
+        verdicts = []
+        # Keep up to two small probes per cell. A broken compiler must not
+        # copy an entire backend's source corpus into the published matrix.
+        remaining = 2
+        for result in group:
+            verdict = _verdict(result)
+            if remaining and result.rejected and result.outcome == "wrong":
+                verdict["rejected"] = result.rejected
+                remaining -= 1
+            verdicts.append(verdict)
         measured.append(
             {
                 "source": source,
@@ -158,7 +175,7 @@ def _pairs(
                     execute,
                 ),
                 **_score(group),
-                "features": [_verdict(r) for r in group],
+                "features": verdicts,
             }
         )
     return measured
@@ -219,13 +236,6 @@ def build(
                         {
                             **_verdict(r),
                             "group": r.feature.group,
-                            **(
-                                {"validator": r.validator}
-                                if r.validator
-                                and r.validator != validators.TOOLS[language]
-                                else {}
-                            ),
-                            **({"linked": r.linked} if r.linked else {}),
                             **({"semantic": r.semantic} if r.semantic else {}),
                             **({"expressed": r.expressed} if r.expressed else {}),
                             **(

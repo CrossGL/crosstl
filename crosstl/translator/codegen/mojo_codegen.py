@@ -341,15 +341,7 @@ class MojoCodeGen(
         self.required_geometry_stream_helpers = set()
         self.required_tessellation_patch_helpers = set()
         self.required_mesh_helpers = set()
-        self.required_reinterpret_helpers = set()
-        self.requires_bitcast_import = False
-        self.requires_threadfence_import = False
-        self.requires_atomic_import = False
-        self.required_texture_runtime = set()
-        self.mojo_image_formats = {}
-        self.mojo_resource_argument_types = {}
-        self.requires_shared_memory_imports = False
-        self.required_bit_imports = set()
+        self._reset_module_imports()
         self.required_wave_helpers = {}
         self.required_ray_helpers = set()
         self.required_helpers = set()
@@ -673,15 +665,7 @@ class MojoCodeGen(
         self.required_geometry_stream_helpers = set()
         self.required_tessellation_patch_helpers = set()
         self.required_mesh_helpers = set()
-        self.required_reinterpret_helpers = set()
-        self.requires_bitcast_import = False
-        self.requires_threadfence_import = False
-        self.requires_atomic_import = False
-        self.required_texture_runtime = set()
-        self.mojo_image_formats = {}
-        self.mojo_resource_argument_types = {}
-        self.requires_shared_memory_imports = False
-        self.required_bit_imports = set()
+        self._reset_module_imports()
         self.required_wave_helpers = {}
         self.required_ray_helpers = set()
         self.required_helpers = set()
@@ -871,6 +855,8 @@ class MojoCodeGen(
             header += "from max.gpu.memory import AddressSpace\n"
         if self.requires_atomic_import:
             header += "from std.atomic import Atomic\n"
+        if self.required_sync_imports:
+            header += f"from max.gpu.sync import {', '.join(sorted(self.required_sync_imports))}\n"
         if self.requires_threadfence_import:
             header += "from max.gpu.intrinsics import threadfence\n"
         if "StaticTuple[" in code:
@@ -891,6 +877,19 @@ class MojoCodeGen(
             + wave_helpers
             + code
         )
+
+    def _reset_module_imports(self):
+        """Keep the imports and resource types of each emitted module local to it."""
+        self.required_reinterpret_helpers = set()
+        self.requires_bitcast_import = False
+        self.required_sync_imports = set()
+        self.requires_threadfence_import = False
+        self.requires_atomic_import = False
+        self.required_texture_runtime = set()
+        self.mojo_image_formats = {}
+        self.mojo_resource_argument_types = {}
+        self.requires_shared_memory_imports = False
+        self.required_bit_imports = set()
 
     def reject_parameterized_generic_enum_specializations(self, ast):
         if not self.generic_enum_struct_definitions:

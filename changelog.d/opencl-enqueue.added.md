@@ -1,1 +1,0 @@
-OpenCL output now preserves device queues, event lifetimes, ND-range construction and child-kernel queries through CrossGL. Inline child kernels can contain function calls and writes to array elements. Other block forms produce a diagnostic.

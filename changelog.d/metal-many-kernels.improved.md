@@ -1,1 +1,0 @@
-- Metal files with hundreds of kernels translate to GLSL faster: each kernel's output copies only the helpers it uses.

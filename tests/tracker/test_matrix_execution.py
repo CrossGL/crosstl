@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from tests.coverage.issue_cases import backend_row, coverage_report, feature_entry
-from tools.coverage import execution
+from tools.coverage import execution, linking
 from tools.tracker import engine
 from tools.tracker.model import items_marker, items_of
 from tools.tracker.sources import coverage
@@ -61,6 +61,29 @@ def old_summary(measurement):
     parent = issues(measurement)[0]
     return replace(
         parent, body=parent.body.replace(items_marker(items_of(parent.body)) + "\n", "")
+    )
+
+
+@pytest.mark.parametrize("stand_in", [True, False])
+def test_only_a_measured_device_mismatch_gets_filing_precedence(stand_in):
+    data = failure("sin", execution.DIVERGED, stand_in) | {"runtime": DEVICE}
+    totals = dict(executed=2, executions={DEVICE: 2})
+
+    def direct(feature, **fields):
+        measured = scan("opencl", feature, **fields)
+        (issue,) = (item for item in measured.findings if not item.structural)
+        return issue.direct_evidence
+
+    assert direct(data, **totals)
+    assert not direct(data)  # This count is already accounted for by the other feature.
+    assert not direct(data | {"runtime": ""})
+    assert not direct(data | {"runtime_failures": {DEVICE: "timeout"}}, **totals)
+    assert not direct(data | {"unrun": [f"on {DEVICE}, unavailable"]}, **totals)
+    assert not direct(
+        data | {"runtime": "other"}, executed=2, executions={DEVICE: 1, "other": 1}
+    )
+    assert not direct(
+        failure("sin", execution.REJECTED) | {"runtime": DEVICE}, **totals
     )
 
 
@@ -245,3 +268,69 @@ def test_device_issue_with_an_old_body_or_missing_evidence_stays_on_the_original
         + " --execute --keep probes"
     )
     assert engine.plan([complete], [replace(old, body=missing)]) == ([], 0)
+
+
+def test_stand_in_replay_selects_the_actual_webgpu_device():
+    feature = feature_entry(
+        "shared-memory",
+        "wrong",
+        detail=f"on webgpu-vulkan, the translation {execution.DIVERGED}\n{execution.STAND_IN}.",
+    )
+    pair = backend_row("cuda", "output", [feature]) | {
+        "source": "cuda",
+        "target": "wgsl",
+    }
+    measured = coverage.matrix(coverage_report() | {"pairs": [pair]}, "o/r")
+    [issue] = [f for f in measured.findings if f.key == "construct/cuda/shared-memory"]
+    assert (
+        "--backend wgsl --pairs published/coverage.json --feature shared-memory --runtimes webgpu-vulkan --execute"
+        in issue.body
+    )
+    assert items_of(issue.body) == {"runtime/webgpu-vulkan/cuda/wgsl/shared-memory"}
+
+
+def test_malformed_device_identifier_does_not_produce_a_replay_command():
+    malformed = feature_entry(
+        "sqrt",
+        "wrong",
+        detail=f"on unknown runtime, the translation {execution.DIVERGED}",
+    )
+    assert coverage._device_replay("hlsl", "wgsl", malformed) == []
+
+
+def test_matrix_driver_rejection_requires_the_same_feature_to_link_on_the_same_driver():
+    device = "opengles-llvmpipe"
+    name = "clip-distance"
+
+    def es(feature, **counts):
+        return scan("glsl", feature, target="gles", **counts)
+
+    error = f"on {device}, the translation {linking.DRIVER}\ninvalid expression"
+    failed = es(feature_entry(name, "wrong", detail=error))
+    parent, defect = issues(failed)
+    assert (
+        items_of(parent.body)
+        == items_of(defect.body)
+        == {f"linked/{device}/glsl/gles/{name}"}
+    )
+    assert (
+        "--backend gles --pairs published/coverage.json --feature clip-distance"
+        in defect.body
+    )
+    assert "linked" in defect.body and "--execute" not in defect.body
+    compiled = feature_entry(name, "supported")
+    verified = compiled | {"linked": device}
+    for partial in (
+        es(compiled),
+        es(compiled, linked=1, linker=device),
+        es(verified),
+        es(verified, linked=True, linker=device),
+        es(verified, linked=2, linker=device),
+        es(verified, linked=1, linker="another-driver"),
+        es(compiled | {"linked": "another-driver"}, linked=1, linker="another-driver"),
+        es(verified | {"name": "cull-distance"}, linked=1, linker=device),
+    ):
+        assert engine.plan([partial], [parent, defect]) == ([], 0)
+    restored = es(verified, linked=1, linker=device)
+    actions, _ = engine.plan([restored], [parent, defect])
+    assert [action.kind for action in actions] == ["close", "close"]

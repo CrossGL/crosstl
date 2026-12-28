@@ -18,8 +18,8 @@ array layers, a cube has 6 faces per layer, and a multisampled texture has 4 sam
 texture filters to the nearest texel of the nearest level and repeats its coordinates. A shadow sampler's texture holds
 32-bit float depths between 0 and 1, and a lookup passes when the reference is at most the texel.
 
-A texture or counter a shader writes is not read back: the probes that write one write a single texel or counter from
-every invocation. Image atomics and counters return values that depend on the order the invocations ran in, so the
+The write-only storage probes dispatch one invocation and read back every texel, including all untouched layers.
+Other probes compare their output buffers. Image atomics and counters return values that depend on the order the invocations ran in, so the
 job of a shader that calls an atomic function is ``ordered``: the adapter starts llvmpipe without worker threads
 (``LP_NUM_THREADS=0``), which runs the workgroups one after another in index order, in a worker process of its own.
 """
@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import math
 import re
 import struct
 
@@ -69,6 +70,8 @@ GL_NEAREST_MIPMAP_NEAREST = 0x2700
 GL_REPEAT = 0x2901
 GL_RGBA = 0x1908
 GL_RGBA_INTEGER = 0x8D99
+GL_RED_INTEGER = 0x8D94
+GL_UNSIGNED_BYTE = 0x1401
 GL_DEPTH_COMPONENT = 0x1902
 GL_FLOAT = 0x1406
 GL_INT = 0x1404
@@ -346,6 +349,26 @@ def counter_values(record: dict) -> list[int]:
     ]
 
 
+# Load the OpenGL 4.5 readback commands only for jobs that compare storage writes.
+_READBACK_SIGNATURES = {
+    "glGetTextureImage": (
+        None,
+        ctypes.c_uint,
+        ctypes.c_int,
+        ctypes.c_uint,
+        ctypes.c_uint,
+        ctypes.c_int,
+        ctypes.c_void_p,
+    ),
+    "glGetBufferSubData": (
+        None,
+        ctypes.c_uint,
+        ctypes.c_ssize_t,
+        ctypes.c_ssize_t,
+        ctypes.c_void_p,
+    ),
+}
+
 # The result and argument types of every GL entry point :func:`bind` calls.
 _SIGNATURES = {
     "glGetError": (ctypes.c_uint,),
@@ -469,11 +492,12 @@ _SIGNATURES = {
 class _GL:
     """The OpenGL entry points :func:`bind` calls, from ``eglGetProcAddress`` of the context moderngl made current."""
 
-    def __init__(self):
+    def __init__(self, *, read_storage: bool):
         egl = ctypes.CDLL(ctypes.util.find_library("EGL") or "libEGL.so.1")
         egl.eglGetProcAddress.restype = ctypes.c_void_p
         egl.eglGetProcAddress.argtypes = [ctypes.c_char_p]
-        for name, (result, *arguments) in _SIGNATURES.items():
+        signatures = _SIGNATURES | _READBACK_SIGNATURES if read_storage else _SIGNATURES
+        for name, (result, *arguments) in signatures.items():
             address = egl.eglGetProcAddress(name.encode())
             if not address:
                 raise RuntimeError(f"The OpenGL driver has no {name}")
@@ -578,7 +602,7 @@ def bind(job: dict) -> dict:
             )
     if not records:
         return made
-    gl = made["gl"] = _GL()
+    gl = made["gl"] = _GL(read_storage=job.get("read_storage", False))
     counters, created = {}, []
     # Creating a texture binds it to the active texture unit, so every texture is created before any is bound.
     for record in records:
@@ -619,6 +643,34 @@ def bind(job: dict) -> dict:
         gl.glBindBufferBase(GL_ATOMIC_COUNTER_BUFFER, binding, name.value)
         gl.check(f"binding an atomic counter buffer at {binding}")
     return made
+
+
+# External format, component type and byte length per texel. Rows are always
+# multiples of four bytes, including for normalized and single-channel images.
+_READBACK = {
+    "rgba32f": (GL_RGBA, GL_FLOAT, 16),
+    "rgba8": (GL_RGBA, GL_UNSIGNED_BYTE, 4),
+    "r32ui": (GL_RED_INTEGER, GL_UNSIGNED_INT, 4),
+}
+
+
+def read_storage(job: dict, made: dict) -> bytes:
+    """Read the sole image, or the backing store of the buffer texture, after the update barrier."""
+    (record,) = job["resources"]
+    (texture,) = made["textures"]
+    gl = made["gl"]
+    dimension = record["dimension"]
+    external, component, stride = _READBACK[record["format"]]
+    size = math.prod(_SHAPES[dimension][1]) * stride
+    data = ctypes.create_string_buffer(size)
+    if dimension == "Buffer":
+        (buffer,) = made["buffers"]
+        gl.glBindBuffer(GL_TEXTURE_BUFFER, buffer)
+        gl.glGetBufferSubData(GL_TEXTURE_BUFFER, 0, size, data)
+    else:
+        gl.glGetTextureImage(texture, 0, external, component, size, data)
+    gl.check("reading storage texels")
+    return data.raw
 
 
 def release(made: dict):
