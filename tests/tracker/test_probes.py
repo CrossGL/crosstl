@@ -18,6 +18,7 @@ IMAGE = "native image probe failed the host check: computes different results fr
 SHARED = "native shared probe failed the host check: computes different results from the native probe\n"
 PIXELS = "native fragment pixels differ from the expected framebuffer"
 VERTICES = "native vertex feedback differs from the expected values"
+GEOMETRY = "native geometry feedback differs from the expected values"
 
 
 def _row(*features, language="rust", direction="output"):
@@ -669,6 +670,14 @@ def test_one_slang_reference_failure_keeps_every_affected_matrix_route():
         ("graphics", "point-size", VERTICES),
         ("graphics", "clip-distance", VERTICES),
         ("graphics", "cull-distance", VERTICES),
+        ("stage", "geometry", GEOMETRY),
+        ("graphics", "geometry-input-lines", GEOMETRY),
+        ("graphics", "geometry-input-triangles", GEOMETRY),
+        ("graphics", "geometry-input-lines-adjacency", GEOMETRY),
+        ("graphics", "geometry-input-triangles-adjacency", GEOMETRY),
+        ("graphics", "geometry-output-line-strip", GEOMETRY),
+        ("graphics", "geometry-output-triangle-strip", GEOMETRY),
+        ("graphics", "geometry-invocations", GEOMETRY),
         (
             "function",
             "atomicCounter",
@@ -855,18 +864,33 @@ def test_unverified_fragment_pixels_are_not_diagnoses(reason):
 
 
 @pytest.mark.parametrize(
-    "reason",
+    "name,reason",
     [
-        "vertex feedback requires the ES context and position interface",
-        "its native probe returned incomplete vertex feedback",
-        VERTICES + "\nunrelated diagnostic",
-        PIXELS,
+        (
+            "vertex-index",
+            "vertex feedback requires the ES context and position interface",
+        ),
+        ("vertex-index", "its native probe returned incomplete vertex feedback"),
+        ("vertex-index", VERTICES + "\nunrelated diagnostic"),
+        ("vertex-index", PIXELS),
+        ("vertex-index", GEOMETRY),
+        (
+            "geometry-invocations",
+            "geometry feedback requires the ES context and position interface",
+        ),
+        (
+            "geometry-invocations",
+            "its native probe returned incomplete geometry feedback",
+        ),
+        ("geometry-invocations", GEOMETRY + "\nunrelated diagnostic"),
+        ("geometry-invocations", VERTICES),
+        ("geometry-invocations", PIXELS),
     ],
 )
-def test_vertex_feedback_needs_a_complete_native_mismatch(reason):
+def test_transform_feedback_needs_the_matching_native_mismatch(name, reason):
     device = "opengles-llvmpipe"
     feature = _supported(
-        "vertex-index",
+        name,
         category="graphics",
         linked=device,
         unrun=[f"on {device}, {reason}"],
