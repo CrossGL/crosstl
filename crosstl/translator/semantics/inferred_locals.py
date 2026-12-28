@@ -25,7 +25,7 @@ from .hub_types import (
 )
 from .scoped_walk import ScopedWalker
 
-__all__ = ["type_inferred_locals"]
+__all__ = ["InferredLocals", "type_inferred_locals"]
 
 _SCALAR_NAMES = {INT32: "int", UINT32: "uint", FLOAT32: "float", BOOL: "bool"}
 _UNKNOWN_TYPES = frozenset({"void", "auto"})
@@ -35,7 +35,7 @@ def type_inferred_locals(program, target) -> int:
     """Type the inferred locals of ``program`` in place; returns how many were typed. CrossGL output keeps ``let``."""
     if target in ("cgl", "crossgl") or not isinstance(program, A.ShaderNode):
         return 0
-    walker = _InferredLocals(program)
+    walker = InferredLocals(program)
     walker.run_program()
     return walker.typed
 
@@ -56,8 +56,9 @@ def _has_large_literal(value):
     )
 
 
-class _InferredLocals(ScopedWalker):
+class InferredLocals(ScopedWalker):
     typed = 0
+    write_types = True
 
     def __init__(self, program):
         super().__init__(program)
@@ -85,12 +86,25 @@ class _InferredLocals(ScopedWalker):
         return A.NamedType(name, []) if name in self.structures else None
 
     def _walk(self, node):
-        if isinstance(node, A.VariableNode) and _is_untyped(node.var_type):
+        if (
+            self.write_types
+            and isinstance(node, A.VariableNode)
+            and _is_untyped(node.var_type)
+        ):
             inferred = self._initializer_type(node.initial_value)
             if inferred is not None:
                 node.var_type = node.vtype = inferred
                 self.typed += 1
         super()._walk(node)
+
+    def declare(self, node):
+        if not self.write_types and _is_untyped(node.var_type):
+            # A check needs the local's type in scope without rewriting a CrossGL declaration.
+            inferred = self._initializer_type(node.initial_value)
+            if inferred is not None:
+                self.scope.declare(node.name, inferred)
+                return
+        super().declare(node)
 
     def _initializer_type(self, value):
         if value is None:

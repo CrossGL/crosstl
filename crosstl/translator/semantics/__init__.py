@@ -230,6 +230,7 @@ __all__ = [
     "VoidCastError",
     "VoidValueError",
     "apply_rule_carrying",
+    "check_crossgl_program",
     "generate_refusing_undeclared_identifiers",
     "check_texture_operands",
     "register_texture_operand_target",
@@ -271,6 +272,22 @@ class RuleReport:
         }
 
 
+def _report(program, source, target):
+    report = RuleReport(source=str(source or ""), target=str(target or ""))
+    report.declared_families = take_declared_families(program, report.target)
+    report.words = program_words(program)
+    return report
+
+
+def check_crossgl_program(program) -> None:
+    """Run the same declaration and value checks as translation, without a generator."""
+    from .declared_identifiers import refuse_recorded_undeclared_identifier
+    from .passes import names
+
+    names.run(program, _report(program, "cgl", "cgl"))
+    refuse_recorded_undeclared_identifier(program)
+
+
 def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport:
     """Annotate ``program`` (a CrossGL ``ShaderNode``) with ``source``'s rules and lower them for ``target``.
 
@@ -281,9 +298,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     ``entry_point`` names the entry a translation selects, or the sequence of entries it writes one artifact each
     for: the undeclared-name checks then skip the functions no such entry reaches (:mod:`.declared_types`).
     """
-    report = RuleReport(source=str(source or ""), target=str(target or ""))
-    report.declared_families = take_declared_families(program, report.target)
-    report.words = program_words(program)
+    report = _report(program, source, target)
     for group in GROUPS:
         group.run(program, report, entry_point)
     annotations = getattr(program, "annotations", None)

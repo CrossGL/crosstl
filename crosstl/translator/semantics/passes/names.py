@@ -73,6 +73,7 @@ from ..typed_template_calls import instantiate_typed_calls
 from ..unread_pointer_members import keep_places_of_unread_pointers
 from ..unsized_parameters import resolve_unsized_parameters
 from ..untyped_declarations import type_untyped_declarations
+from ..value_checks import check_and_infer_values
 from ..void_casts import lower_void_casts
 from ..void_returns import split_void_returns
 from ..void_values import refuse_void_values
@@ -180,7 +181,10 @@ def run(program, report, entry_point=None) -> None:
         _refuse_kernel_libraries(program, report, entry_point)
         resolve_external_functions(program, report.target, entry_point)
     type_untyped_declarations(program, report.target)
-    type_inferred_locals(program, report.target)
+    if report.source == "cgl" and not report.declared_families:
+        check_and_infer_values(program, report.target, entry_point)
+    else:
+        type_inferred_locals(program, report.target)
     instantiate_typed_calls(
         program,
         report.source,
