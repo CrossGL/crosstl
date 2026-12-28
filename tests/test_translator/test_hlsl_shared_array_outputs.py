@@ -73,6 +73,60 @@ def test_reassigned_pointer_does_not_require_both_possible_backings(tmp_path):
     assert "GroupSync" in code
 
 
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "return;",
+        "if (lane == 0u) return; else return;",
+        "for (int j = 0; j < 0; ++j)",
+        "while (false)",
+        "bool use_second = false; if (use_second)",
+    ],
+)
+def test_unreachable_access_does_not_charge_the_second_array(tmp_path, guard):
+    store = "b[i % 4096u] = src[lane] + 10;"
+    body = _BOTH.replace(store, "").replace(" + b[(i ^ 1u) % 4096u]", "")
+    body = (
+        body.rstrip()[:-1]
+        + guard
+        + " {"
+        + store
+        + " dst[lane] = b[(i ^ 1u) % 4096u]; } }"
+    )
+    code = _translate(tmp_path, _HELPERS + body)
+    assert "GroupSync" in code
+
+
+def test_helper_with_disabled_access_can_be_eliminated(tmp_path):
+    helper = """
+    __device__ int maybe(bool enable, int* p, unsigned lane) {
+        if (enable) { p[lane] = 10; return p[lane ^ 1u]; }
+        return 0;
+    }
+    """
+    body = _BOTH.replace("b[i % 4096u] = src[lane] + 10;", "")
+    code = _translate(
+        tmp_path,
+        _HELPERS
+        + helper
+        + body.replace("b[(i ^ 1u) % 4096u]", "maybe(false, b, lane)"),
+    )
+    assert "GroupSync" in code
+
+
+def test_host_bound_only_counts_before_mutation(tmp_path):
+    body = (
+        _BOTH.replace("int *dst)", "int *dst, int n)").replace(
+            "unsigned lane =",
+            "int bound = n / 2; for (int j = 0; j < bound; ++j) { unsigned lane =",
+        )
+        + "}"
+    )
+    with pytest.raises(DirectXSharedArrayOverflow):
+        _translate(tmp_path, _HELPERS + body)
+    _translate(tmp_path, _HELPERS + body.replace("for (int j", "bound = 0; for (int j"))
+
+
 @pytest.mark.parametrize("entry", ["one", "other", "combined"])
 def test_selected_entry_executes_at_or_below_the_limit(tmp_path, entry):
     # 'other' reuses a 16,400 byte allocation. 'combined' uses exactly 32 KiB.

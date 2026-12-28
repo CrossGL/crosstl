@@ -9,9 +9,10 @@ from collections import Counter
 
 from .. import ast as A
 from ..refusals import DirectXRefusal
-from ..semantics.hub_types import call_name, type_from_node
+from ..semantics.hub_types import INT32, UINT32, call_name, type_from_node
 from ..semantics.memory_places import literal_int
 from ..semantics.rewrite import iter_subtree_nodes
+from .array_utils import evaluate_literal_int_expression as integer
 from .hlsl_groupshared_bytes import LIMIT
 
 
@@ -35,12 +36,90 @@ def _sizes(program):
             yield variable.name, count * element.lanes * element.bits // 8
 
 
-def _uses(function, arrays):
-    calls, reads, writes, targets = set(), set(), set(), set()
+_CONTROL = (
+    A.IfNode,
+    A.SwitchNode,
+    A.WhileNode,
+    A.DoWhileNode,
+    A.LoopNode,
+    A.BreakNode,
+    A.ContinueNode,
+)
+
+
+def _assigned(node):
+    if isinstance(node, A.VariableNode):
+        return node.name
+    if isinstance(node, A.AssignmentNode):
+        return getattr(node.target, "name", None)
+    if isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--"):
+        return getattr(node.operand, "name", None)
+    return None
+
+
+def _straight_line(body, inputs, known):
+    """Follow only a straight-line prefix, including the first iteration of entered loops."""
+    for statement in body.statements if isinstance(body, A.BlockNode) else [body]:
+        if isinstance(statement, _CONTROL):
+            return False
+        if isinstance(statement, A.BlockNode):
+            if not (yield from _straight_line(statement, inputs.copy(), known.copy())):
+                return False
+            continue
+        if isinstance(statement, A.ForNode):
+            init, test = statement.init, statement.condition
+            if not isinstance(init, A.VariableNode) or init.name in inputs:
+                return False
+            start = integer(init.initial_value, known)
+            if start is None:
+                return False
+            first = {**known, init.name: start}
+            # A host integer (also divided by a positive constant) can
+            # make a zero-based loop run. Do not assign it a host value.
+            dynamic = (
+                start == 0
+                and isinstance(test, A.BinaryOpNode)
+                and test.operator == "<"
+                and isinstance(test.left, A.IdentifierNode)
+                and test.left.name == init.name
+                and isinstance(test.right, A.IdentifierNode)
+                and test.right.name in inputs
+            )
+            if not (dynamic or integer(test, first)):
+                return False
+            if not (yield from _straight_line(statement.body, inputs.copy(), first)):
+                return False
+            continue
+        nodes = list(iter_subtree_nodes(statement))
+        if any((name := _assigned(n)) in inputs or name in known for n in nodes):
+            return False
+        if isinstance(statement, A.VariableNode):
+            value = statement.initial_value
+            if (
+                isinstance(value, A.BinaryOpNode)
+                and value.operator == "/"
+                and isinstance(value.left, A.IdentifierNode)
+                and value.left.name in inputs
+                and 0 < (literal_int(value.right) or 0) < (1 << 31)
+                and type_from_node(statement.var_type) in (INT32, UINT32)
+            ):
+                inputs.add(statement.name)
+        if not any(
+            isinstance(n, A.TernaryOpNode) or getattr(n, "operator", "") in ("&&", "||")
+            for n in nodes
+        ):
+            yield from nodes
+        if isinstance(statement, A.ReturnNode):
+            return False
+    return True
+
+
+def _uses(function, arrays, inputs):
+    calls, reads, writes, targets = [], set(), set(), set()
     local = {p.name for p in function.parameters or ()}
-    for node in iter_subtree_nodes(function.body):
+    for node in _straight_line(function.body, set(inputs), {}):
         if isinstance(node, A.FunctionCallNode):
-            calls.add(call_name(node))
+            calls.append(node)
         elif isinstance(node, A.VariableNode):
             local.add(node.name)
         elif isinstance(node, A.AssignmentNode):
@@ -65,23 +144,39 @@ def check_shared_array_outputs(program, entries):
     # calls, and charge a declaration at most once per entry, even for aliases.
     counts = Counter(f.name for f in program.functions)
     functions = {f.name: f for f in program.functions if counts[f.name] == 1}
+    uniforms = frozenset(
+        m.name
+        for block in program.cbuffers
+        for m in block.members
+        if type_from_node(getattr(m, "member_type", None)) in (INT32, UINT32)
+    )
     usage = {}
     over = []
     for stage, entry, _ in entries:
         if stage != "compute":
             continue
-        pending = [entry]
+        pending = [(entry, uniforms)]
         seen, loads, stores = set(), set(), set()
         while pending:
-            function = pending.pop()
-            key = id(function)
+            function, inputs = pending.pop()
+            key = id(function), inputs
             if key in seen:
                 continue
             seen.add(key)
             if key not in usage:
-                usage[key] = _uses(function, sizes)
+                usage[key] = _uses(function, sizes, inputs)
             calls, reads, writes = usage[key]
-            pending.extend(functions[name] for name in calls if name in functions)
+            for call in calls:
+                callee = functions.get(call_name(call))
+                if callee is not None:
+                    forwarded = frozenset(
+                        p.name
+                        for p, a in zip(callee.parameters, call.arguments)
+                        if isinstance(a, A.IdentifierNode)
+                        and a.name in inputs
+                        and type_from_node(p.param_type) in (INT32, UINT32)
+                    )
+                    pending.append((callee, forwarded))
             loads.update(reads)
             stores.update(writes)
         size = sum(sizes[name] for name in loads & stores)
