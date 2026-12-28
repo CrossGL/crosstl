@@ -1,0 +1,1 @@
+OpenCL C output now preserves device-scoped buffer fences and synchronizes reads of storage images after Rust and CrossGL workgroup barriers. These operations require device-scope atomics on OpenCL C 3.0. A standalone device fence that must order read-write images now gives a diagnostic.
