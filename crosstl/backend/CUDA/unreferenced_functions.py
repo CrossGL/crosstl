@@ -80,13 +80,13 @@ def _is_plain_name(name) -> bool:
 
 def _names_in(node, skip_name_of=None, selected=None) -> set[str]:
     """Every identifier a string under ``node`` spells; ``skip_name_of`` keeps that function's own name out."""
-    names: set[str] = set()
+    texts: set[str] = set()
     seen: set[int] = set()
     pending: list[object] = [node]
     while pending:
         current = pending.pop()
         if isinstance(current, str):
-            names.update(_IDENTIFIER.findall(current))
+            texts.add(str.__str__(current))
             continue
         if current is None or isinstance(current, (int, float, bool)):
             continue
@@ -117,8 +117,12 @@ def _names_in(node, skip_name_of=None, selected=None) -> set[str]:
                     # A PTX opcode such as mma.sync is not a call to a helper
                     # named mma. Keep all operand names, including call targets.
                     value = re.sub(r'^"\s*[A-Za-z_]\w*(?=\.[A-Za-z_])', "", value)
-                pending.append(value)
-    return names
+                if type(value) is str:
+                    texts.add(value)
+                elif value is not None:
+                    pending.append(value)
+    # Repeated operand and type spellings only need tokenizing once.
+    return set(_IDENTIFIER.findall("\n".join(texts)))
 
 
 def _program_items(program) -> Iterable[object]:

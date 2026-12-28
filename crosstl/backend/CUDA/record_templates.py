@@ -148,7 +148,11 @@ def _words(node):
             if item is not node and template_parameters(item):
                 continue
             for field, value in vars(item).items():
-                if field not in _FIXED_FIELDS:
+                if field in _FIXED_FIELDS or value is None:
+                    continue
+                if isinstance(value, str):
+                    texts.add(value)
+                else:
                     pending.append(value)
     return set(re.findall(r"[A-Za-z_]\w*", "\n".join(texts)))
 
@@ -478,13 +482,13 @@ class RecordTemplates:
         return False if matched is None else list(matched.items())
 
     # The program -------------------------------------------------------------------------------------------------
-    def drop_templates(self):
+    def drop_templates(self, dependencies):
         """Take out the templates, except one that no parameter changes or that something generic still names."""
         named, alone = set(), True
         for items in (*self.lists, *self.functions):
             for item in items:
                 if not self.is_template(item):
-                    named |= _words(item)
+                    named |= dependencies(item)
                     alone = alone and not isinstance(item, (StructNode, FunctionNode))
         if alone:
             # A header of templates alone: nothing here says which ones a program makes.
@@ -512,7 +516,7 @@ class RecordTemplates:
             isinstance(item, TypeAliasNode) and bool(template_parameters(item))
         )
 
-    def drop_unused_names(self, waiting, words):
+    def drop_unused_names(self, waiting, words, dependencies):
         """Drop the aliases that nothing uses, and the structures that only they name.
 
         C++ makes no structure for ``using D = Complex<double>;`` alone, and a target may have no ``double``.
@@ -523,9 +527,9 @@ class RecordTemplates:
                 if isinstance(item, TypeAliasNode):
                     aliases[str(item.name)] = _words(str(item.alias_type).split())
                 elif not is_record_template(item):
-                    pending.append(_words(item))
+                    pending.append(dependencies(item))
         for functions in self.functions:
-            pending += [_words(item) for item in functions]
+            pending += [dependencies(item) for item in functions]
         while pending:
             for name in pending.pop() - used:
                 used.add(name)
@@ -545,10 +549,20 @@ class RecordTemplates:
         """Put each structure before its first use and take the class templates out of the program."""
         if self.pattern is None:
             return
-        self.drop_templates()
+        # Placement only prunes and orders fully rewritten declarations.
+        # Keep each one and its dependencies for this operation alone.
+        uses = {}
+
+        def dependencies(item):
+            key = id(item)
+            if key not in uses:
+                uses[key] = item, _words(item)
+            return uses[key][1]
+
+        self.drop_templates(dependencies)
         waiting = {str(item.name): item for item in self.instances}
-        words = {name: _words(item) for name, item in waiting.items()}
-        self.drop_unused_names(waiting, words)
+        words = {name: dependencies(item) for name, item in waiting.items()}
+        self.drop_unused_names(waiting, words, dependencies)
         for items in self.lists:
             if not any(isinstance(item, (StructNode, FunctionNode)) for item in items):
                 continue
@@ -561,7 +575,7 @@ class RecordTemplates:
                 result.append(item)
 
             for item in items:
-                emit(item, _words(item) if waiting else set())
+                emit(item, dependencies(item) if waiting else set())
             for name in list(waiting):
                 if name in waiting:
                     emit(waiting.pop(name), words[name])
