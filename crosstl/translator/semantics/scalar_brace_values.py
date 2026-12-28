@@ -22,9 +22,10 @@ value is refused with :class:`ScalarBraceInitializerError` before code generatio
 
 An enumeration is value-initialized to zero as well. For a plain enumeration, whose variants carry no data,
 ``Mode m = {};`` becomes ``Mode m = 0;``: the generators write a variable of a plain enumeration as ``int`` (``i32``
-in WGSL), whatever type the enumeration names (``enum Mode : uint``), so the zero is ``int``'s. Two targets are left
-alone: CUDA output declares the variable with the enumeration's own type, for which ``Mode m = {};`` is already zero
-and ``Mode m = 0;`` is an error, and a Rust enum has no integer value.
+in WGSL). Two targets are left alone: CUDA output declares the variable with the enumeration's own type, for which
+``Mode m = {};`` is already zero and ``Mode m = 0;`` is an error, and a Rust enum has no integer value. An enumeration
+that names another type (``enum Mode : uint``) is a number of that type once :mod:`.sized_enums` has run, with that
+number's zero on every target.
 
 An empty list has no meaning for an enumeration whose variants carry data (``enum Shape { Circle(float), Square }``):
 C and C++ enumerations carry none, and a Rust enumeration has no empty initializer. Most targets took the first
@@ -76,6 +77,12 @@ _SCALAR_NAMES = {
     "u16": "uint",
     "u64": "uint",
     "bool": "bool",
+    "int8": "int",
+    "int16": "int",
+    "int64": "int",
+    "uint8": "uint",
+    "uint16": "uint",
+    "uint64": "uint",
     "int8_t": "int",
     "int16_t": "int",
     "int64_t": "int",

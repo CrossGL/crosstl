@@ -366,6 +366,8 @@ class MetalConverterSetupMixin:
         """Start empty tables of enum, vector, precise-math, arithmetic-profile and cooperative-matrix helpers, and of identifier scopes."""
         self.metal_enum_arithmetic_types = {}
         self.metal_enum_member_types = {}
+        # The number each enumeration is stored as, scoped or not.
+        self.metal_enum_storage_types = {}
         self.small_vector_index_types = {}
         self.small_vector_index_operations = set()
         self.wide_vector_types = {}

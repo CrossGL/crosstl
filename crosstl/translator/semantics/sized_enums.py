@@ -1,12 +1,14 @@
-"""Enums that name an underlying type of another size than ``int``, as numbers of that type.
+"""Enums that name an underlying type other than ``int``, as numbers of that type.
 
 ``enum class Kind : unsigned char { Leaf, Branch };`` takes one byte in C++, Metal and CUDA, also in a buffer. The
 generators declare the enumerators as ``int`` constants and an enum-typed variable as an ``int``, or an enum of the
-target without a size, so that the members behind it moved and the elements of ``Kind*`` lay four bytes apart.
+target without a size, so that the members behind it moved and the elements of ``Kind*`` lay four bytes apart. An
+enum of ``unsigned int`` compared, divided and converted its values above ``INT_MAX`` as negative ones.
 
 :func:`lower_sized_enums` writes the underlying type in place of the enum, ``uint8 kind``, and a number of that type in
 place of each enumerator, ``uint8(1)``. A ``case`` label and an array extent take the plain number. The passes for
-narrow storage and arithmetic then treat the values as those of any other ``uint8``.
+narrow storage and arithmetic then treat the values as those of any other ``uint8``. The enumerators of an
+``unsigned int``, which every target has, keep their names as constants: ``constant uint Kind_Leaf = 0;``.
 
 An enum in a constant block becomes an ``int`` in the same way, because the block's members are placed by size. So does
 one in a buffer whose elements have a layout of the source language. A kernel's argument ``Mode mode`` does for SPIR-V,
@@ -28,13 +30,30 @@ _PLACING_TARGETS = frozenset(
     {"directx", "hlsl", "rust", "slang", "spirv", "vulkan", "wgsl"}
 )
 # Their output keeps the source's own layout, with its enums.
-_NATIVE_TARGETS = frozenset({"", "cgl", "crossgl", "cuda", "hip", "mojo"})
+_NATIVE_TARGETS = frozenset({"", "cgl", "crossgl", "cuda", "hip", "metal", "mojo"})
 _INT = A.PrimitiveType("int")
 
 
-def _has_own_size(enum):
+def _has_own_type(enum):
     underlying = type_from_node(enum.underlying_type) if enum.underlying_type else None
-    return underlying is not None and underlying.bits not in (0, 32)
+    return (
+        underlying is not None
+        and underlying.bits != 0
+        and (underlying.kind, underlying.bits) != ("i", 32)
+    )
+
+
+def _is_unsigned_int(enum):
+    underlying = type_from_node(enum.underlying_type) if enum.underlying_type else None
+    return underlying is not None and (underlying.kind, underlying.bits) == ("u", 32)
+
+
+def _name_unsigned_type(enum, values):
+    """Name the type of an enum whose enumerators do not fit ``int``: ``unsigned int`` ([dcl.enum]/7)."""
+    own = [values.get(f"{enum.name}::{variant.name}") for variant in enum.variants]
+    if enum.underlying_type is None and own and None not in own:
+        if min(own) >= 0 and 1 << 31 <= max(own) < 1 << 32:
+            enum.underlying_type = A.PrimitiveType("uint")
 
 
 def _literal(value):
@@ -43,8 +62,11 @@ def _literal(value):
 
 
 class _Lowering:
-    def __init__(self, enums, values):
+    def __init__(self, program, enums, values):
+        self.program = program
         self.types = {enum.name: enum.underlying_type or _INT for enum in enums}
+        self.unsigned = {enum.name for enum in enums if _is_unsigned_int(enum)}
+        self.constants = {}
         self.numbers = {
             f"{enum.name}::{variant.name}": (
                 enum,
@@ -55,6 +77,24 @@ class _Lowering:
         }
         self.visited = set()
 
+    def _constant(self, enumerator, number):
+        """The name of the constant that holds an enumerator of ``unsigned int``."""
+        if enumerator not in self.constants:
+            taken = {
+                node.name
+                for field in ("constants", "global_variables", "functions", "structs")
+                for node in getattr(self.program, field, None) or []
+            }
+            taken |= {constant.name for constant in self.constants.values()}
+            name = enumerator.replace("::", "_")
+            while name in taken:
+                name += "_"
+            literal = A.LiteralNode(number, A.PrimitiveType("uint"))
+            self.constants[enumerator] = A.ConstantNode(
+                name, A.PrimitiveType("uint"), literal
+            )
+        return self.constants[enumerator].name
+
     def visit(self, value, is_constant=False):
         """``value`` without the enums, changed in place where it is a node or a list."""
         if isinstance(value, A.IdentifierNode) and value.name in self.numbers:
@@ -63,6 +103,8 @@ class _Lowering:
                 return _literal(number)
             if enum.underlying_type is None:
                 return _literal(number)
+            if enum.name in self.unsigned and number >= 0:
+                return A.IdentifierNode(self._constant(value.name, number))
             name = str(getattr(enum.underlying_type, "name", enum.underlying_type))
             return A.FunctionCallNode(A.IdentifierNode(name), [_literal(number)])
         if isinstance(value, A.NamedType) and value.name in self.types:
@@ -153,6 +195,8 @@ def _names_in_blocks(program, target):
     found = set()
     while pending:
         kind = pending.pop()
+        if isinstance(kind, A.ReferenceType):
+            kind = kind.referenced_type
         while isinstance(kind, A.ArrayType) and kind.size is not None:
             kind = kind.element_type
         name = getattr(kind, "name", None)
@@ -166,13 +210,15 @@ def _names_in_blocks(program, target):
 def lower_sized_enums(program, enums, values, target=""):
     """Write the enums among ``enums`` that are no ``int``, or in a constant block, as numbers; returns them.
 
-    ``values`` maps ``E::A`` to the value of each enumerator that is known.
+    ``enums`` is a view that can be read again. ``values`` maps ``E::A`` to the value of each enumerator that is known.
     """
+    for enum in enums:
+        _name_unsigned_type(enum, values)
     placed = _names_in_blocks(program, str(target or "").lower())
     sized = [
         enum
         for enum in enums
-        if (_has_own_size(enum) or enum.name in placed)
+        if (_has_own_type(enum) or enum.name in placed)
         and all(
             f"{enum.name}::{variant.name}" in values
             and not getattr(variant, "fields", None)
@@ -181,7 +227,11 @@ def lower_sized_enums(program, enums, values, target=""):
         )
     ]
     if sized:
-        _Lowering(sized, values).visit(program)
+        lowering = _Lowering(program, sized, values)
+        lowering.visit(program)
+        if lowering.constants:
+            constants = getattr(program, "constants", None) or []
+            program.constants = [*lowering.constants.values(), *constants]
         dropped = set(map(id, sized))
         for owner in (program, *_stages(program)):
             for field, items in vars(owner).items():
