@@ -3652,6 +3652,16 @@ def _assert_lowering(text, target, entry, constants):
                     f"layout(constant_id = {identifier}) const {scalar} {name} = "
                     in text
                 )
+            elif (
+                target == "directx"
+                and kind == "vector"
+                and name == "has_mask"
+                and not re.search(r"\bhas_mask\b", text)
+            ):
+                # The source uses ID 20 only to guard the stride parameters.
+                # HLSL can omit the unused declaration. The native package check
+                # below verifies its value and DXC's live mask bindings.
+                assert value is (constants["bool_mask"] or constants["float_mask"])
             else:
                 assert f"static const {scalar} {name} = {str(value).lower()};" in text
     if not constants:
@@ -3717,6 +3727,82 @@ def _translate_variant(root, work, target, entry, key, constants, metal_referenc
     return translation, record, limits
 
 
+def _check_directx_vector_mask(entry, constants, reflected, dump):
+    """Check specialization 20 against DXC's live resources in the compiled kernel."""
+    masks = [item for item in reflected if item["id"] == CONSTANT_IDS["has_mask"]]
+    assert len(masks) == 1
+    mask = masks[0]
+    assert mask["name"] == "has_mask" and mask["dtype"] == "bool"
+    assert mask["value"] is constants["has_mask"]
+    assert mask["value"] is (constants["bool_mask"] or constants["float_mask"])
+    assert not (constants["bool_mask"] and constants["float_mask"])
+
+    # A query binding is live in every mode. Requiring it prevents an empty
+    # or unreadable DXC table from passing the unmasked controls.
+    indices = _upstream_indices("vector")
+    bindings = {
+        "queries": ("texture", "t0", True),
+        "bmask": ("texture", f"t{indices['bmask']}", constants["bool_mask"]),
+        "fmask": ("texture", f"t{indices['fmask']}", constants["float_mask"]),
+    }
+    for stride in ("mask_kv_seq_stride", "mask_q_seq_stride", "mask_head_stride"):
+        bindings[f"{entry}_{stride}_Constants"] = (
+            "cbuffer",
+            f"cb{indices[stride]}",
+            mask["value"],
+        )
+
+    expected = [
+        (name, kind, slot, "1") for name, (kind, slot, live) in bindings.items() if live
+    ]
+    slots = {slot for _, slot, _ in bindings.values()}
+    rows = []
+    for line in dump.splitlines():
+        # ; Name Type Format Dim ID HLSL-Bind Count
+        fields = line.split()
+        if len(fields) == 8 and fields[0] == ";":
+            _, name, kind, _, _, _, slot, count = fields
+            if name in bindings or slot in slots:
+                rows.append((name, kind, slot, count))
+    assert sorted(rows) == sorted(expected)
+
+
+@pytest.mark.parametrize("mode", ["none", "causal", "bool", "float"])
+def test_directx_sdpa_vector_mask_contract(mode):
+    entry = "sdpa_vector_float_64_64"
+    constants = _vector_constants(mode, False, False)
+    masked = mode in {"bool", "float"}
+    reflected = {"name": "has_mask", "id": 20, "dtype": "bool", "value": masked}
+    query = "; queries texture struct r/o T0 t0 1\n"
+    source = (
+        "; bmask texture struct r/o T3 t11 1\n"
+        if mode == "bool"
+        else "; fmask texture struct r/o T3 t12 1\n"
+    )
+    strides = "".join(
+        f"; {entry}_mask_{name}_stride_Constants cbuffer NA NA CB0 cb{slot} 1\n"
+        for name, slot in (("kv_seq", 13), ("q_seq", 14), ("head", 15))
+    )
+    dump = query + (source + strides if masked else "")
+    _check_directx_vector_mask(entry, constants, [reflected], dump)
+    for stale in (
+        dict(reflected, value=not masked),
+        dict(reflected, id=21),
+        dict(reflected, dtype="int32"),
+    ):
+        with pytest.raises(AssertionError):
+            _check_directx_vector_mask(entry, constants, [stale], dump)
+    for broken in (
+        dump.replace(query, ""),
+        query + source,
+        query + source + strides.replace("cb14", "cb15"),
+        query + source.replace("texture", "UAV") + strides,
+        query + source.replace("t11", "t9").replace("t12", "t9") + strides,
+    ):
+        with pytest.raises(AssertionError):
+            _check_directx_vector_mask(entry, constants, [reflected], broken)
+
+
 def _native_package(translation, work, target, entry, constants):
     descriptor, package = _prepare_native_package(translation, work)
     frozen = target in FROZEN_TARGETS.get(_kind(entry), ())
@@ -3725,6 +3811,11 @@ def _native_package(translation, work, target, entry, constants):
         CONSTANT_IDS[name]: value for name, value in constants.items()
     }
     assert all(item.get("frozen", False) is frozen for item in reflected), reflected
+    if target == "directx" and _kind(entry) == "vector":
+        dump = subprocess.check_output(
+            ["dxc", "-dumpbin", "kernel.dxil"], cwd=work, text=True, timeout=60
+        )
+        _check_directx_vector_mask(entry, constants, reflected, dump)
     return descriptor, package
 
 
