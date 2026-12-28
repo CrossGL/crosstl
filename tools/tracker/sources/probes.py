@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import shlex
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
 from tools.coverage import ir, linking
@@ -29,6 +30,7 @@ _EXECUTION = re.compile(
     r"|the harness recorded no run of .+|.+ writes? no SPIR-V for it"
     r"|the runtime compiles the translation only at a lower version.*)"
 )
+_TRANSLATED = re.compile(r"the translation did not run \((?:invalid|harness-error)\)")
 
 
 @dataclass(frozen=True)
@@ -74,6 +76,18 @@ class _Probe:
         )
         return f"{route} {text.code(text.short(self.name))}"
 
+    @property
+    def diagnostic(self) -> tuple[str, ...]:
+        """A target probe and a matrix translation can fail with the same checker diagnostic."""
+        header, _, detail = self.reason.partition("\n")
+        return (
+            self.language,
+            self.category,
+            self.name,
+            header.replace("its native probe", "the translation"),
+            detail.partition("\n")[0].strip(),
+        )
+
 
 def _batches(items: set[str] | frozenset[str]) -> dict[str, str]:
     """An exceptional checker outage can affect thousands of probes. Keep the exact inventory per route."""
@@ -113,7 +127,11 @@ def _finding(
     marker, batched = inventory_marker(items, observed)
     first = probes[0]
     matrix = bool(first.source)
-    if matrix:
+    if matrix and first.runtime:
+        title = (
+            f"Restore {text.name(first.language)} matrix comparisons on {first.runtime}"
+        )
+    elif matrix:
         tool = first.reason.partition(" is not installed")[0]
         title = f"Provide {tool} for translation matrix checks"
     elif first.check == "linked":
@@ -126,7 +144,9 @@ def _finding(
         title = f"Check unmeasured native {text.name(first.language)} probes"
     groups: dict[str, list[str]] = defaultdict(list)
     for probe in probes:
-        groups[probe.reason.splitlines()[0]].append(probe.description())
+        lines = probe.reason.splitlines()
+        cause = " ".join(lines[:2]) if matrix and first.runtime else lines[0]
+        groups[cause].append(probe.description())
     listed = []
     for reason, names in sorted(
         groups.items(), key=lambda entry: (-len(entry[1]), entry[0])
@@ -138,6 +158,11 @@ def _finding(
         f"The coverage workflow could not verify {text.count(len(probes), 'probe')}. "
         "A missing check leaves the result unknown. A compiler or driver limitation can also cause this."
     ]
+    if matrix and first.runtime:
+        intro.append(
+            "The reference ran, but the checker could not run the translated shader. "
+            "Validate the emitted program with the same compiler and target environment."
+        )
     if batched:
         intro.append(
             "This outage covers too many probes to list individually. Recovery requires a complete rerun "
@@ -227,7 +252,7 @@ def _devices(value: str) -> set[str]:
     return {device.strip() for device in value.split(",")} - {""}
 
 
-def _missing_checks(feature: dict, probe: _Probe, groups: dict) -> None:
+def _missing_checks(feature: dict, probe: _Probe) -> Iterator[_Probe]:
     """A missing verdict on one runtime can coexist with a measured result on another."""
     reasons = feature.get("unrun", [])
     if (
@@ -250,7 +275,16 @@ def _missing_checks(feature: dict, probe: _Probe, groups: dict) -> None:
         if not match:
             continue
         device, message = match.groups()
-        if linking.missing_verdict(message):
+        if probe.source:
+            # _judge reports these only after a reference verdict. The native check, typed
+            # refusals, unavailable devices and confirmed execution failures have other owners.
+            field = "runtime"
+            actionable = (
+                _TRANSLATED.fullmatch(message)
+                and reason.partition("\n")[2].strip()
+                and "No second run repeats the kernel" not in reason
+            )
+        elif linking.missing_verdict(message):
             field = "linked"
             actionable = not re.search(
                 r"extension .+ unsupported in \w+ shader", reason
@@ -269,8 +303,7 @@ def _missing_checks(feature: dict, probe: _Probe, groups: dict) -> None:
         ):
             missing.setdefault((field, device), reason)
     for (field, device), reason in missing.items():
-        key = make_key("probe", probe.language, field, device)
-        groups[key].append(replace(probe, reason=reason, runtime=device, check=field))
+        yield replace(probe, reason=reason, runtime=device, check=field)
 
 
 def observations(items: set[str] | frozenset[str]) -> frozenset[str]:
@@ -280,7 +313,9 @@ def observations(items: set[str] | frozenset[str]) -> frozenset[str]:
     )
 
 
-def rows(report: dict, repository: str) -> Scan:
+def rows(
+    report: dict, repository: str, *, diagnosed: set[tuple[str, ...]] | None = None
+) -> Scan:
     """One issue per language for native probe validation and one per language and runtime for missing verdicts."""
     groups: dict[str, list[_Probe]] = defaultdict(list)
     observed = set()
@@ -326,7 +361,13 @@ def rows(report: dict, repository: str) -> Scan:
             if feature["outcome"] in _MEASURED:
                 observed.add(probe.item)
                 if feature["outcome"] == "supported" and feature.get("unrun"):
-                    _missing_checks(feature, probe, groups)
+                    for missing in _missing_checks(feature, probe):
+                        key = make_key(
+                            "probe", language, missing.check, missing.runtime
+                        )
+                        groups[key].append(missing)
+                        if diagnosed is not None and missing.check == "runtime":
+                            diagnosed.add(missing.diagnostic)
     return Scan(
         "native probe checks",
         [
@@ -340,11 +381,31 @@ def rows(report: dict, repository: str) -> Scan:
     )
 
 
-def matrix(report: dict, repository: str) -> Scan:
-    """Group missing toolchains across targets. The source and target rows already cover rejected native probes."""
+def matrix(
+    report: dict, repository: str, *, diagnosed: set[tuple[str, ...]] | None = None
+) -> Scan:
+    """Group missing toolchains by checker and post-reference validation gaps by target and runtime."""
     groups: dict[str, list[_Probe]] = defaultdict(list)
     observed = set()
     for cell in report.get("pairs", ()):
+        source, target = cell["source"], cell["target"]
+        for feature, device in execution_verdicts(cell):
+            measured = _Probe(
+                target,
+                "pair",
+                feature["name"],
+                feature["category"],
+                "",
+                runtime=device,
+                source=source,
+                check="runtime",
+            )
+            observed.add(measured.item)
+        executing = (
+            cell.get("executes") is True
+            and type(cell.get("executed")) is int
+            and cell["executed"] >= 0
+        )
         for feature in cell["features"]:
             reason = feature.get("detail") or ""
             probe = _Probe(
@@ -357,6 +418,17 @@ def matrix(report: dict, repository: str) -> Scan:
             )
             if feature["outcome"] in _MEASURED:
                 observed.add(probe.item)
+                if (
+                    executing
+                    and feature["outcome"] == "supported"
+                    and feature.get("unrun")
+                ):
+                    for failure in _missing_checks(feature, probe):
+                        if diagnosed and failure.diagnostic in diagnosed:
+                            # Do not open another report or infer a matrix recovery from a row.
+                            continue
+                        key = make_key("pair-check", target, "runtime", failure.runtime)
+                        groups[key].append(failure)
             elif feature["outcome"] == "untested" and (
                 missing := _MISSING.match(reason)
             ):
@@ -376,8 +448,12 @@ def matrix(report: dict, repository: str) -> Scan:
 
 def scan(report: dict, repository: str, *, published: bool = False) -> list[Scan]:
     """Published reports have independent revisions verified together by the daily tracker."""
-    sources = {"backends": rows, "pairs": matrix}
-    return [
-        sources[name](report, repository)
-        for name, _ in coverage_revisions.sections(report, published=published)
-    ]
+    available = dict(coverage_revisions.sections(report, published=published))
+    # Only suppress duplicates when the corresponding row can report its own failure.
+    diagnosed: set[tuple[str, ...]] = set()
+    scans = []
+    if "backends" in available:
+        scans.append(rows(report, repository, diagnosed=diagnosed))
+    if "pairs" in available:
+        scans.append(matrix(report, repository, diagnosed=diagnosed))
+    return scans

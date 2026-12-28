@@ -178,6 +178,121 @@ def _cell(target, *features):
     return {"target": target, "source": "spirv", "features": features}
 
 
+def _runtime_cell(target, *features, source="spirv"):
+    row = _row(*features)
+    return {
+        **_cell(target, *features),
+        "source": source,
+        "executes": True,
+        "executed": row["executed"],
+        "executions": row["executions"],
+    }
+
+
+TRANSLATED = INVALID.replace("its native probe", "the translation")
+
+
+def test_matrix_validation_needs_a_comparison_on_each_original_route_and_device():
+    failing = _supported("shared-memory", unrun=[TRANSLATED, TRANSLATED])
+    one = _runtime_cell("wgsl", failing)
+    two = _runtime_cell("wgsl", failing, source="slang")
+    (finding,) = _matrix(two, one).findings
+    assert finding.key == "pair-check/wgsl/runtime/vulkan-lavapipe"
+    assert finding.weight == 2
+    assert items_of(finding.body) == {
+        f"runtime/vulkan-lavapipe/{source}/wgsl/function/shared-memory"
+        for source in ("spirv", "slang")
+    }
+    assert "invalid layout" in finding.body
+    assert "--backend wgsl --pairs published/coverage.json" in finding.body
+    assert (
+        "--feature shared-memory --execute --runtimes vulkan-lavapipe" in finding.body
+    )
+    issue = _issue(finding)
+    assert _plan(_matrix(one, two), issue) == []
+    good = _supported("shared-memory", runtime="vulkan-lavapipe")
+    restored = _runtime_cell("wgsl", good)
+    other = _runtime_cell("wgsl", good, source="slang")
+    for unmeasured in (
+        _runtime_cell("wgsl", _supported("shared-memory")),
+        _runtime_cell("wgsl", _supported("shared-memory", runtime="webgpu-dawn")),
+        _runtime_cell("slang", good),
+        restored | {"executed": 2},
+        restored | {"executions": {}},
+        _runtime_cell("wgsl", good | {"unrun": [TRANSLATED]}),
+    ):
+        assert _plan(_matrix(unmeasured, other), issue) == []
+    # A wrong value belongs to the wrong-result report. It proves the checker ran.
+    wrong = _runtime_cell("wgsl", good | {"outcome": "wrong"})
+    assert _plan(_matrix(wrong, other), issue)[0].kind == "close"
+
+
+def test_matrix_ignores_native_failures_unsupported_devices_and_conflicting_evidence():
+    def translated(status):
+        return TRANSLATED.replace("invalid)", status + ")")
+
+    missing = _supported("cross", unrun=[translated("harness-error")])
+    cell = _runtime_cell(
+        "slang",
+        _supported("native", unrun=[INVALID]),
+        _supported("no-message", unrun=[TRANSLATED.splitlines()[0]]),
+        _supported("unavailable", unrun=[translated("driver-rejected")]),
+        _supported("timeout", unrun=[translated("timeout")]),
+        _supported(
+            "unrepeatable", unrun=[TRANSLATED + " No second run repeats the kernel"]
+        ),
+        _supported("malformed", unrun=[TRANSLATED, None]),
+        _supported(
+            "conflicting",
+            unrun=[TRANSLATED],
+            runtime_failures={"vulkan-lavapipe": "runtime-error"},
+        ),
+        missing | {"outcome": "refused"},
+    )
+    assert not _matrix(cell).findings
+    failed = _runtime_cell("slang", missing)
+    for fields in ({"executes": False}, {"executed": True}, {"executed": -1}):
+        assert not _matrix(failed | fields).findings
+    (finding,) = _matrix(failed).findings
+    assert "harness-error" in finding.body
+
+
+def test_only_an_active_row_with_the_same_target_and_diagnostic_covers_a_matrix_gap(
+    monkeypatch,
+):
+    old, current = "1" * 40, "2" * 40
+    matrix = _runtime_cell(
+        "slang", _supported("size", unrun=[TRANSLATED + "\nOpExecutionModeId %new"])
+    )
+    native = _row(
+        _supported("size", unrun=[INVALID + "\nOpExecutionModeId %old"]),
+        language="slang",
+    )
+    data = {
+        "commit": current,
+        "backends": [native],
+        "matrix": {"commit": old},
+        "pairs": [matrix],
+    }
+    monkeypatch.setenv("GITHUB_SHA", old)
+    (alone,) = probes.scan(data, "o/r")
+    (finding,) = alone.findings
+    rows, pairs = probes.scan(data, "o/r", published=True)
+    assert rows.findings and not pairs.findings
+    assert _plan(pairs, _issue(finding)) == []
+    for row in (
+        native | {"language": "spirv"},
+        native | {"offered": False},
+        _row(_supported("size", unrun=[INVALID + " changed"]), language="slang"),
+        _row(
+            _supported("size", unrun=[INVALID.replace("vulkan-lavapipe", "another")]),
+            language="slang",
+        ),
+    ):
+        _, pairs = probes.scan(dict(data, backends=[row]), "o/r", published=True)
+        assert pairs.findings == [finding]
+
+
 def test_matrix_excludes_dependent_row_failures_and_groups_setup_by_checker():
     a = _cell(
         "metal",
