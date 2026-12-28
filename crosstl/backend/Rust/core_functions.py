@@ -2,10 +2,16 @@
 
 :data:`FLOAT_TEMPLATES` holds the methods in the form of :mod:`.glam_functions`, whose module docstring explains it:
 
-- ``cbrt`` refines ``pow(|x|, 1/3)`` with one Newton step, and keeps the sign of a zero.
+- ``cbrt`` scales subnormals up by 2^24 before the power and its result down by 2^8. The Newton correction
+  uses ``|x| / root² - root`` so the cube of a rounded-up root need never fit in a float. For a subnormal,
+  set the exponent to -102 and subtract 2^-102. The difference is exactly the significand times 2^-125
+  without a denormal arithmetic input or an integer-to-float conversion.
+  Restore the sign from the original bits on devices that treat denormals as zero.
 - ``exp_m1`` and ``ln_1p`` keep their relative precision near zero, where ``exp(x) - 1`` and ``log(1 + x)`` cancel:
   ``exp_m1`` sums the Taylor series for ``|x| < 0.5``, and ``ln_1p`` the series of ``2 atanh(x / (2 + x))`` for
-  ``|x| < 0.3``. The first terms left out are below half a unit in the last place.
+  ``|x| < 0.3``. The first terms left out are below half a unit in the last place. At ``|x| <= 2^-25``,
+  the correction to ``ln_1p(x)`` is bounded by ``x*x / (2 * (1 - |x|))``, less than half an ulp for nonzero x.
+  Return x directly there so halving a tiny argument does not discard its low bit.
 - ``integer_decode`` restores the implicit significand bit for normal values. For subnormals, the exponent
   field is one lower than the effective exponent, so the significand shifts left once.
 - ``hypot`` scales by the larger operand, so the squares do not overflow. ``abs_sub`` is C's ``fdim``.
@@ -40,13 +46,21 @@ TUPLE(uint64_t, int16_t, int8_t) double_integer_decode(double x) {
   return TUPLE(uint64_t, int16_t, int8_t)(mantissa, int16_t(int(exponent) - 1075), int8_t(sign));
 }
 float float_cbrt(float x) {
+  uint bits = floatBitsToUint(x);
+  uint magnitude = bits & 0x7fffffffu;
+  if (magnitude == 0u || magnitude >= 0x7f800000u) { return x; }
   float size = abs(x);
-  if (!(size > 0.0) || isinf(x)) { return x; }
+  float scale = 1.0;
+  if (magnitude < 0x00800000u) {
+    size = uintBitsToFloat(magnitude | 0x0c800000u) - uintBitsToFloat(0x0c800000u);
+    scale = 0.00390625;
+  }
   float root = pow(size, 0.33333334);
-  root = root - (root * root * root - size) / (3.0 * root * root);
-  return x < 0.0 ? -root : root;
+  root = (root + (size / (root * root) - root) / 3.0) * scale;
+  return bits >= 0x80000000u ? -root : root;
 }
 float float_exp_m1(float x) {
+  if (x == 0.0) { return x; }
   if (abs(x) < 0.5) {
     float tail = 0.0013888889 + x * (0.0001984127 + x * (0.0000248015873 + x * 0.00000275573192));
     tail = 0.5 + x * (0.16666667 + x * (0.041666668 + x * (0.0083333333 + x * tail)));
@@ -55,6 +69,7 @@ float float_exp_m1(float x) {
   return exp(x) - 1.0;
 }
 float float_ln_1p(float x) {
+  if (abs(x) <= 2.98023223876953125e-8) { return x; }
   if (abs(x) < 0.3) {
     float s = x / (2.0 + x);
     float t = s * s;
