@@ -19,40 +19,30 @@ from .resource_query import ResourceQueryMixin
 class CudaQueryMetadataMixin:
     """Query metadata members of ``CudaCodeGen``."""
 
-    def collect_resource_query_requirements(self, node):
+    def collect_resource_query_requirements(self, node, *, index=None):
         """Collect query metadata needs, resolving local CUDA resource aliases."""
+        queries = index or self.query_index(node)
         global_names, function_params = (
-            ResourceQueryMixin.collect_resource_query_requirements(self, node)
+            ResourceQueryMixin.collect_resource_query_requirements(
+                self, node, index=queries
+            )
         )
-
-        functions = self.query_collect_functions(node)
-        functions_by_name = {getattr(func, "name", None): func for func in functions}
-        functions_by_name = {
-            name: func for name, func in functions_by_name.items() if name
-        }
-        function_parameter_names = {
-            func_name: {
-                getattr(param, "name", None)
-                for param in getattr(func, "parameters", getattr(func, "params", []))
-            }
-            for func_name, func in functions_by_name.items()
-        }
-        function_parameter_names = {
-            func_name: {name for name in names if name}
-            for func_name, names in function_parameter_names.items()
-        }
+        pending = [
+            (func, name) for func, names in function_params.items() for name in names
+        ]
+        function_parameter_names = queries.parameters
 
         local_resource_names = {}
         local_alias_sources = {}
         local_assignment_sources = {}
-        for func_name, func in functions_by_name.items():
-            names, aliases = self.collect_function_resource_aliases(func)
+        for func_name, body in queries.bodies.items():
+            names, aliases = self.collect_function_resource_aliases(body)
             local_resource_names[func_name] = names
             local_alias_sources[func_name] = aliases
             local_assignment_sources[func_name] = (
-                self.collect_function_resource_assignments(func, names)
+                self.collect_function_resource_assignments(body, names)
             )
-        local_metadata_snapshots = {func_name: set() for func_name in functions_by_name}
+        local_metadata_snapshots = {func_name: set() for func_name in queries.by_name}
 
         global_resource_names = {
             getattr(var, "name", None)
@@ -137,9 +127,12 @@ class CudaQueryMetadataMixin:
                 return False
 
             if resource_name in function_parameter_names.get(func_name, set()):
-                before = len(function_params.setdefault(func_name, set()))
-                function_params[func_name].add(resource_name)
-                return len(function_params[func_name]) != before
+                names = function_params.setdefault(func_name, set())
+                if resource_name in names:
+                    return False
+                names.add(resource_name)
+                pending.append((func_name, resource_name))
+                return True
 
             before = len(global_names)
             global_names.add(resource_name)
@@ -210,8 +203,8 @@ class CudaQueryMetadataMixin:
                 return getattr(member, "name", member)
             return None
 
-        for func_name, func in functions_by_name.items():
-            for node in self.query_walk_nodes(getattr(func, "body", [])):
+        for func_name, body in queries.bodies.items():
+            for node in body:
                 if isinstance(node, FunctionCallNode):
                     changed = mark_struct_constructor_resources(func_name, node)
                     if changed:
@@ -227,45 +220,14 @@ class CudaQueryMetadataMixin:
                 if value is not None:
                     mark_resolved_resource(func_name, value)
 
-        for func_name, func in functions_by_name.items():
-            for call in self.query_walk_nodes(getattr(func, "body", [])):
-                if not isinstance(call, FunctionCallNode):
-                    continue
+        for func_name, calls in queries.calls.items():
+            for call in calls:
                 func_call_name = self.raw_function_call_name(call)
                 raw_args = getattr(call, "arguments", getattr(call, "args", []))
                 if func_call_name in self.query_function_names and raw_args:
                     mark_resolved_resource(func_name, raw_args[0])
 
-        changed = True
-        while changed:
-            changed = False
-            for caller_name, caller in functions_by_name.items():
-                for call in self.query_walk_nodes(getattr(caller, "body", [])):
-                    if not isinstance(call, FunctionCallNode):
-                        continue
-                    callee_name = self.raw_function_call_name(call)
-                    callee = functions_by_name.get(callee_name)
-                    if callee is None:
-                        continue
-
-                    callee_required = function_params.get(callee_name, set())
-                    if not callee_required:
-                        continue
-
-                    callee_params = getattr(
-                        callee, "parameters", getattr(callee, "params", [])
-                    )
-                    raw_args = getattr(call, "arguments", getattr(call, "args", []))
-                    for index, param in enumerate(callee_params):
-                        if index >= len(raw_args):
-                            continue
-                        param_name = getattr(param, "name", None)
-                        if param_name not in callee_required:
-                            continue
-                        changed = (
-                            mark_resolved_resource(caller_name, raw_args[index])
-                            or changed
-                        )
+        queries.propagate(pending, mark_resolved_resource)
 
         for names in local_resource_names.values():
             global_names.difference_update(names - global_resource_names)

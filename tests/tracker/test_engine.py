@@ -129,6 +129,41 @@ def test_an_issue_of_two_sources_is_closed_once_and_only_when_both_measured_it()
     assert engine.plan([sure, unsure], issues)[0] == []
 
 
+def test_a_partial_run_keeps_previous_items_and_shows_new_failures():
+    first = finding("a/one")
+    earlier = "in an absent shard"
+    body = first.body.replace(
+        items_marker(items_of(first.body)), items_marker([earlier, "fixed"])
+    )
+    repository = Repository([issue_for(first, 1, body=body)])
+    fresh = replace(first, body=first.body.replace("what fails", "a new failure"))
+    covered = frozenset({"a/one#item", "fixed"})
+    partial = scan(fresh, observed=covered)
+    (edit,) = engine.reconcile([partial], repository, apply=True, log=quiet)
+    assert (edit.kind, edit.number) == ("edit", 1)
+    assert "a new failure" in edit.body and earlier in edit.body
+    assert items_of(edit.body) == {"a/one#item", earlier}
+    assert engine.plan([partial], repository.issues) == ([], 0)
+    # No failure in a partial run does not clear the absent shard's failure.
+    assert engine.plan([scan(observed=covered)], repository.issues) == ([], 0)
+    complete = covered | {earlier}
+    (update,) = engine.plan([scan(fresh, observed=complete)], repository.issues)[0]
+    assert update.body == fresh.body
+    (close,) = engine.plan([scan(observed=complete)], repository.issues)[0]
+    assert close.kind == "close"
+
+
+def test_untested_items_survive_edits_even_when_other_scans_ran_them():
+    previous = "old|runtime"
+    issue = issue_for(finding("a/one"), 1, body=items_marker([previous]))
+    sure = scan(finding("a/one"), observed=frozenset({previous}))
+    unsure = scan(unmeasured=frozenset({previous}))
+    (edit,) = engine.plan([sure, unsure], [issue])[0]
+    assert items_of(edit.body) == {"a/one#item", previous}
+    assert engine.plan([scan(observed=frozenset())], [issue]) == ([], 0)
+    assert engine.plan([scan(), unsure], [issue]) == ([], 0)
+
+
 def test_ownership_is_by_whole_key_or_prefix_with_a_slash():
     owner = scan(owned=("matrix/gles", "matrix/gles/"))
     assert owner.owns("matrix/gles")
@@ -188,7 +223,10 @@ def test_copies_of_an_issue_are_closed_in_favour_of_the_oldest_open_one():
     found = finding("a/1")
     closed = issue_for(found, 1, state="closed", reason="duplicate")
     keep, copy = issue_for(found, 2), issue_for(found, 3)
+    # Missing measurements leave the whole source alone, including any duplicate reports.
+    assert engine.plan([scan(owned=("b/",))], [copy, keep]) == ([], 0)
     (action,) = engine.plan([scan(found)], [copy, closed, keep])[0]
+    assert action.duplicate_of == (keep.number, keep.id)
     assert (action.kind, action.number, action.reason, action.comment) == (
         "close",
         3,

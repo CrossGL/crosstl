@@ -8,21 +8,21 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import replace
-from typing import TYPE_CHECKING
 
+from . import text
+from .client import GitHub, issue_from
 from .model import (
     INVITATIONS,
+    LABEL,
     LIMITATION,
     TRIAGE,
     Action,
     Finding,
     Issue,
     Scan,
+    items_marker,
     items_of,
 )
-
-if TYPE_CHECKING:
-    from .client import GitHub
 
 # New issues per run. The rest wait for the next run, highest impact first, so watchers are not flooded.
 NEW_ISSUES = 25
@@ -108,12 +108,72 @@ def _rank(finding: Finding) -> tuple:
     return (not finding.structural, priority, -finding.weight, finding.key)
 
 
+def _retain(finding: Finding, missing: frozenset[str]) -> Finding:
+    """Show fresh failures without forgetting earlier failures a partial run could not check."""
+    if not missing:
+        return finding
+    current = items_of(finding.body)
+    pending = missing - current
+    if not pending:
+        return finding
+    marker = items_marker(current)
+    lines = [
+        items_marker(current | pending),
+        "These earlier failures still need a result from another run.",
+        "",
+        *text.bullets((text.code(text.short(item)) for item in sorted(pending)), 10),
+        "",
+    ]
+    note = "\n".join(lines)
+    body = finding.body
+    if marker in body:
+        body = body.replace(marker, note, 1)
+    else:
+        body = note + "\n" + body
+    return replace(finding, body=body)
+
+
+def _pending(scans: Iterable[Scan], issue: Issue) -> frozenset[str]:
+    items = items_of(issue.body)
+    return frozenset().union(*(scan.pending(items) for scan in scans))
+
+
+def _untouched(issue: Issue, old: Finding | Issue) -> bool:
+    """A label or parent added by triage does not change who owns the report."""
+    return (
+        issue.state == "open"
+        and issue.unclaimed
+        and not issue.children
+        and LABEL in issue.labels
+        and LIMITATION not in issue.labels
+        and issue.key == old.key
+        and issue.title == old.title
+        and issue.body.strip() == old.body.strip()
+    )
+
+
+def _previous(finding: Finding, managed: dict[str, Issue]) -> list[Issue]:
+    """Only combine untouched reports for jobs and steps this finding saw fail again."""
+    matches = []
+    for old in finding.previous:
+        issue = managed.get(old.key)
+        if issue is not None and _untouched(issue, old):
+            matches.append(issue)
+    return sorted(matches, key=lambda issue: issue.number)
+
+
 def plan(
     scans: Iterable[Scan], issues: Iterable[Issue], new: int = NEW_ISSUES
 ) -> tuple[list[Action], int]:
     """The actions that bring ``issues`` in line with ``scans``, and how many new issues wait for a later run."""
     scans = list(scans)
     managed, copies = by_key(issues)
+    wanted: dict[str, Finding] = {}
+    for scan in scans:
+        for finding in scan.findings:
+            if finding.key in wanted:
+                raise ValueError(f"two findings share the key {finding.key}")
+            wanted[finding.key] = finding
     actions = [
         Action(
             "close",
@@ -122,22 +182,42 @@ def plan(
             issue.title,
             comment=f"Duplicate of #{managed[issue.key].number}.",
             reason="duplicate",
+            duplicate_of=(managed[issue.key].number, managed[issue.key].id),
         )
         for issue in copies
+        if issue.key in wanted or any(scan.owns(issue.key) for scan in scans)
     ]
-    wanted: dict[str, Finding] = {}
-    for scan in scans:
-        for finding in scan.findings:
-            if finding.key in wanted:
-                raise ValueError(f"two findings share the key {finding.key}")
-            wanted[finding.key] = finding
     created = waiting = 0
     for finding in sorted(wanted.values(), key=_rank):
         issue = managed.get(finding.key)
+        previous = _previous(finding, managed)
+        if issue is None and previous:
+            issue = previous.pop(0)
         if issue is not None:
+            if issue.state == "open":
+                owners = [scan for scan in scans if scan.owns(issue.key)]
+                finding = _retain(finding, _pending(owners, issue))
             action = _ensure(finding, issue)
             if action is not None:
+                if issue.key != finding.key:
+                    action = replace(action, original=issue)
                 actions.append(action)
+            # Update the representative before retiring individual reports. A closed group may have been
+            # deliberately closed, or its reopening may be blocked by a more recent fix.
+            if issue.state == "open":
+                actions.extend(
+                    Action(
+                        "close",
+                        finding.key,
+                        old.number,
+                        old.title,
+                        comment=f"Duplicate of #{issue.number}.",
+                        reason="duplicate",
+                        original=old,
+                        duplicate_of=(issue.number, issue.id),
+                    )
+                    for old in previous
+                )
         elif finding.structural or (finding.file and created < new):
             created += not finding.structural
             actions.append(
@@ -157,9 +237,7 @@ def plan(
             continue
         owners = [scan for scan in scans if scan.owns(issue.key)]
         # Every scan that could have found it again must have looked, and one comment is enough.
-        if owners and not any(
-            items_of(issue.body) & scan.unmeasured for scan in owners
-        ):
+        if owners and not _pending(owners, issue):
             actions.append(
                 Action(
                     "close",
@@ -217,6 +295,7 @@ def applied(
             continue
         state[number] = replace(
             old,
+            key=action.key if action.kind == "edit" else old.key,
             state={"close": "closed", "reopen": "open"}.get(action.kind, old.state),
             reason=action.reason if action.kind == "close" else "",
             title=action.title or old.title,
@@ -253,7 +332,29 @@ def reconcile(
     planned, waiting = plan(scans, known, new)
     actions: list[Action] = []
     done = []
+    blocked = set()
     for action in planned:
+        if action.key in blocked:
+            continue
+        if apply and action.duplicate_of:
+            number, identifier = action.duplicate_of
+            current = issue_from(github.issue(number))
+            if (
+                current.id != identifier
+                or current.state != "open"
+                or current.key != action.key
+            ):
+                log(f"{'skip':<9} #{number} is no longer the open representative")
+                continue
+        if apply and action.original is not None:
+            current = issue_from(github.issue(action.number))
+            if current.id != action.original.id or not _untouched(
+                current, action.original
+            ):
+                log(f"{'skip':<9} #{action.number} changed during planning")
+                if action.kind == "edit":
+                    blocked.add(action.key)
+                continue
         if _outdated(action, commits.get(action.key, ""), github):
             log(f"{'skip':<9} #{action.number} was fixed after the measured commit")
             continue

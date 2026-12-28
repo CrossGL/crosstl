@@ -59,7 +59,10 @@ from .constrained_template_retention import (
     orphaned_specializations,
     removable_constrained_templates,
 )
-from .defaulted_template_arguments import canonical_struct_template_arguments
+from .defaulted_template_arguments import (
+    StructArgumentSpellings,
+    canonical_struct_template_arguments,
+)
 from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
@@ -3375,6 +3378,9 @@ class MetalPreprocessor(
             Tuple[_MetalTemplateStruct, Dict[str, str]],
         ] = {}
         discovered_materialized_structs: Dict[str, Dict[Tuple[str, ...], str]] = {}
+        spellings = StructArgumentSpellings(
+            self, partial_match_type_aliases, concrete_structs_by_name
+        )
         resume = 0
         for match in named_identifiers(code, struct_templates_by_name):
             i = match.start()
@@ -3833,6 +3839,9 @@ class MetalPreprocessor(
                     template_arguments,
                     discovered_materialized_structs,
                     alias_types,
+                )
+                template_arguments = spellings.preferred(
+                    primary_template, template_arguments, i
                 )
             span_start = self._scoped_identifier_start(code, i)
             instantiations.append(

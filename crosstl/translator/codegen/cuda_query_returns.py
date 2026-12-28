@@ -21,13 +21,12 @@ from ..ast import (
 class CudaQueryReturnMixin:
     """Query return members of ``CudaCodeGen``."""
 
-    def collect_function_resource_aliases(self, func):
+    def collect_function_resource_aliases(self, nodes):
         """Collect local queryable resource declarations and initializers."""
         local_names = set()
         alias_sources = {}
-        body = getattr(func, "body", [])
 
-        for node in self.query_walk_nodes(body):
+        for node in nodes:
             if not isinstance(node, VariableNode):
                 continue
             name = getattr(node, "name", None)
@@ -41,12 +40,11 @@ class CudaQueryReturnMixin:
 
         return local_names, alias_sources
 
-    def collect_function_resource_assignments(self, func, local_resource_names):
+    def collect_function_resource_assignments(self, nodes, local_resource_names):
         """Collect simple assignments into local queryable resource variables."""
         assignment_sources = {}
-        body = getattr(func, "body", [])
 
-        for node in self.query_walk_nodes(body):
+        for node in nodes:
             if not isinstance(node, AssignmentNode):
                 continue
             if getattr(node, "operator", "=") != "=":
@@ -243,10 +241,9 @@ class CudaQueryReturnMixin:
             return None
         return self.query_return_simple_assignment(statements[0])
 
-    def collect_simple_query_return_sources(self, root):
+    def collect_simple_query_return_sources(self, root, functions):
         """Collect direct resource returns that can reuse caller-side metadata."""
         return_sources = {}
-        functions = self.query_collect_functions(root)
         global_resource_names = {
             getattr(var, "name", None)
             for var in getattr(root, "global_variables", [])

@@ -28,3 +28,19 @@ OPENCL_MATH = {
     "rootn": 2,
     "sincos": 2,
 }
+
+
+# (lanes, half storage, alignment to vector size) for the OpenCL C 6.15.7 overloads
+# whose vectors fit a CrossGL value. An aligned three-vector occupies four elements.
+VECTOR_MEMORY = {}
+for _op in ("vload", "vstore"):
+    _modes = ("",) if _op == "vload" else ("", "_rte", "_rtn", "_rtp", "_rtz")
+    for _width in (1, 2, 3, 4):
+        if _width > 1:
+            VECTOR_MEMORY[f"{_op}{_width}"] = (_width, False, False)
+        for _suffix in _modes:
+            _tail = "_half" + (str(_width) if _width > 1 else "") + _suffix
+            VECTOR_MEMORY[_op + _tail] = (_width, True, False)
+            if _width > 1:
+                VECTOR_MEMORY[_op + "a" + _tail] = (_width, True, True)
+OPENCL_FUNCTIONS = frozenset(OPENCL_MATH) | frozenset(VECTOR_MEMORY)

@@ -1162,16 +1162,17 @@ class WarpLegalizer:
         are told apart; a name that resolves to no local of the original body (a global, a parameter, or a node
         this pass created) is keyed by the name, and is non-uniform when any variable of that name is.
         """
-        declared = {
-            node.name for node in _walk(body) if isinstance(node, A.VariableNode)
-        }
+        declared = set()
+        writes = []
+        _collect_writes(body, declared, writes)
         self.locals = frozenset(declared)
         self.bindings = local_bindings(body)
         self.nonuniform = set()
         self.nonuniform_names = set()
         while True:
             before = len(self.nonuniform)
-            self._writes(body, False)
+            for _, node, children in writes:
+                self._writes(node, children, False)
             if len(self.nonuniform) == before:
                 return self.nonuniform
 
@@ -1194,13 +1195,7 @@ class WarpLegalizer:
         self.nonuniform.add(key)
         self.nonuniform_names.add(name)
 
-    def _writes(self, node, divergent):
-        if node is None:
-            return
-        if isinstance(node, list):
-            for item in node:
-                self._writes(item, divergent)
-            return
+    def _writes(self, node, children, divergent):
         if isinstance(node, A.VariableNode):
             if divergent or (
                 node.initial_value is not None
@@ -1233,9 +1228,8 @@ class WarpLegalizer:
             )
         elif isinstance(node, A.SwitchNode):
             nested = divergent or not self._uniform_expression(node.expression)
-        for field, key in child_slot_list(node):
-            child = get_child(node, field, key)
-            self._writes(child, nested if field != "condition" else divergent)
+        for field, child, subtree in children:
+            self._writes(child, subtree, divergent if field == "condition" else nested)
 
     def divergent_exit(self, body):
         """True when a break, continue or return in ``body`` sits under a non-uniform condition (strict mode only).
@@ -1266,13 +1260,29 @@ class WarpLegalizer:
         return body is not None and search(body, False)
 
 
-def _walk(node):
+def _collect_writes(node, declared, writes, field=None):
+    """Keep paths to potential writes, in structural order, for one fixed point.
+
+    Only the tree shape is stable. Each round must check expressions and divergent
+    exits on the original nodes with the facts known at that point in the walk.
+    """
     if isinstance(node, list):
         for item in node:
-            yield from _walk(item)
+            _collect_writes(item, declared, writes, field)
         return
-    if isinstance(node, A.ASTNode):
-        yield from _descendants(node)
+    if not isinstance(node, A.ASTNode):
+        return
+    if isinstance(node, A.VariableNode):
+        declared.add(node.name)
+    children = []
+    for name, key in child_slot_list(node):
+        _collect_writes(get_child(node, name, key), declared, children, name)
+    if (
+        children
+        or isinstance(node, (A.VariableNode, A.AssignmentNode))
+        or (isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"))
+    ):
+        writes.append((field, node, children))
 
 
 def _root_identifier(node):

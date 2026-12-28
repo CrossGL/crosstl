@@ -570,15 +570,19 @@ def _declares_lane_input(entry):
     )
 
 
-def pass_builtin_inputs(program, target, entry_point=None) -> int:
+def pass_builtin_inputs(
+    program, target, entry_point=None, *, may_use_warps=True
+) -> int:
     """Pass the stage built-in inputs ``program`` reads by name as parameters; returns the stages changed.
 
     The device functions that use CUDA warp intrinsics are expanded into the compute entries that call them first,
-    so their built-in reads become the entry's own; ``entry_point`` names the entry a translation selects.
+    so their built-in reads become the entry's own. ``entry_point`` names the entry a translation selects.
+    Only a program whose words exclude every warp intrinsic can skip the helper scan.
     """
     target = str(target or "").lower()
     lower_metal_builtin_reads(program, target)
-    inline_cuda_warp_helpers(program, target, entry_point)
+    if may_use_warps:
+        inline_cuda_warp_helpers(program, target, entry_point)
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return 0
     program_names = _program_names(program)

@@ -1,17 +1,18 @@
 """Scheduled workflows that keep failing on main.
 
-Nobody is told when a nightly run fails, and a check that is always red checks nothing. A job that failed in each of
-the last :data:`STREAK` scheduled runs of its workflow is a finding; one failure can be a flaky runner.
+A single failure can be a flaky runner. Report a job that failed in each of the last :data:`STREAK` scheduled runs
+of its workflow. Only explicit success of the same job can resolve its issue.
 """
 
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
 
 from .. import text
-from ..model import LABEL, MARKER, Finding, Scan, make_key
+from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 
 MILESTONE = "Production ready"
 STREAK = 2
@@ -49,24 +50,90 @@ def failures(jobs: list[dict]) -> dict[str, str]:
     return found
 
 
-def _finding(path: Path, job: str, step: str, repository: str) -> Finding:
+def _key(path: Path, job: str) -> str:
+    return make_key("run", path.stem, text.digest(job))
+
+
+def _shards(path: Path) -> dict[str, tuple[str, str]]:
+    """Recognize declared numbered groups, without guessing from arbitrary numbers in a job name."""
+    suffix = " (${{ matrix.os }}, ${{ matrix.group }})"
+    source = path.read_text(encoding="utf-8")
+    if suffix not in source:
+        return {}
+    # Only the planning action installs PyYAML. Triage and claim commands use the standard library.
+    import yaml
+
+    shards = {}
+    for identifier, spec in yaml.safe_load(source)["jobs"].items():
+        name = spec.get("name", "")
+        matrix = spec.get("strategy", {}).get("matrix", {})
+        if not name.endswith(suffix) or not isinstance(matrix, dict):
+            continue
+        groups, platforms = matrix.get("group"), matrix.get("os")
+        if not isinstance(groups, list) or not isinstance(platforms, list):
+            continue
+        families = defaultdict(list)
+        for group in groups:
+            family, _, number = str(group).rpartition("-")
+            if family and number.isdecimal():
+                families[family].append(group)
+        for family, members in families.items():
+            if len(members) < 2 or set(members) != {
+                f"{family}-{i}" for i in range(len(members))
+            }:
+                continue
+            for os in platforms:
+                for group in members:
+                    job = f"{name.removesuffix(suffix)} ({os}, {group})"
+                    shards[job] = (identifier, family)
+    return shards
+
+
+def _finding(
+    path: Path,
+    job: str,
+    step: str,
+    repository: str,
+    *,
+    matrix: str = "",
+    members: tuple[str, ...] = (),
+) -> Finding:
     workflow = _title(path)
-    key = make_key("run", path.stem, text.digest(job))
     history = (
         f"https://github.com/{repository}/actions/workflows/{path.name}"
         "?query=event%3Aschedule+branch%3Amain"
     )
+    if matrix:
+        key = make_key("run", path.stem, "matrix", text.digest(matrix, job, step))
+        title = f"{workflow} {job} shards fail in {step}"
+        markers = [
+            MARKER.format(key),
+            items_marker(text.digest(name, step) for name in members),
+        ]
+        description = [
+            f"The following jobs in the {text.code(matrix)} matrix of [{workflow}]({history}) failed in "
+            f"{text.code(step)} in each of the last {STREAK} scheduled runs on `main`.",
+            "",
+            *text.bullets((text.code(name) for name in members), 30),
+        ]
+        done = "Every affected job runs the step successfully on a scheduled run."
+    else:
+        key = _key(path, job)
+        title = f"{workflow}: the scheduled job {job} keeps failing on main"
+        markers = [MARKER.format(key)]
+        description = [
+            f"The job {text.code(job)} of the [{workflow}]({history}) workflow failed in each of its last"
+            f" {STREAK} scheduled runs on `main`"
+            + (f", in the step {text.code(step)}." if step else "."),
+        ]
+        done = "The next scheduled run passes this job. Fix what it found; do not skip the check."
     return Finding(
         key,
-        text.short(f"{workflow}: the scheduled job {job} keeps failing on main"),
+        text.short(title),
         text.body(
-            [MARKER.format(key)],
+            markers,
             [
-                [
-                    f"The job {text.code(job)} of the [{workflow}]({history}) workflow failed in each of its last"
-                    f" {STREAK} scheduled runs on `main`"
-                    + (f", in the step {text.code(step)}." if step else "."),
-                ],
+                description,
                 [
                     "### Where to look",
                     "",
@@ -77,11 +144,11 @@ def _finding(path: Path, job: str, step: str, repository: str) -> Finding:
                 [
                     "### Done when",
                     "",
-                    "The next scheduled run passes this job. Fix what it found; do not skip the check.",
+                    done,
                 ],
             ],
             repository,
-            "a scheduled run passes the job",
+            "each affected job passes" if matrix else "a scheduled run passes the job",
         ),
         (
             LABEL,
@@ -95,7 +162,43 @@ def _finding(path: Path, job: str, step: str, repository: str) -> Finding:
         parent="epic/quality",
         milestone=MILESTONE,
         weight=10,
+        previous=tuple(_finding(path, name, step, repository) for name in members),
     )
+
+
+def _passed(jobs: list[dict]) -> set[str]:
+    """Jobs with the same display name share one issue. Every instance must have passed."""
+    names = {job["name"] for job in jobs}
+    return names - {job["name"] for job in jobs if job["conclusion"] != "success"}
+
+
+def _repeated(
+    path: Path,
+    failed: list[dict[str, str]],
+    shards: dict[str, tuple[str, str]],
+    repository: str,
+) -> list[Finding]:
+    findings = []
+    groups = defaultdict(list)
+    for name in sorted(set.intersection(*(set(batch) for batch in failed))):
+        step = failed[0][name]
+        if name not in shards:
+            findings.append(_finding(path, name, step, repository))
+        elif step and all(batch[name] == step for batch in failed):
+            matrix, family = shards[name]
+            groups[matrix, family, step].append(name)
+    for (matrix, family, step), members in sorted(groups.items()):
+        findings.append(
+            _finding(
+                path,
+                family,
+                step,
+                repository,
+                matrix=matrix,
+                members=tuple(members),
+            )
+        )
+    return findings
 
 
 def scan(
@@ -105,26 +208,46 @@ def scan(
     repository: str,
 ) -> list[Scan]:
     """``runs`` and ``jobs`` are the client's calls that list a workflow's scheduled runs and a run's jobs."""
-    findings = []
-    measured = []
+    scans = []
     for path in workflows:
         finished = [r for r in runs(path.name, 10) if r["conclusion"] != "cancelled"]
         latest = finished[:STREAK]
-        failing = [run["conclusion"] in _FAILED for run in latest]
-        passed = bool(failing) and not failing[0]
-        if not passed and (len(latest) < STREAK or not all(failing)):
-            continue  # Too early to say either way.
-        measured.append(f"{make_key('run', path.stem)}/")
-        if passed:
-            continue
-        failed = [failures(jobs(run["id"])) for run in latest]
-        for job in sorted(set.intersection(*(set(found) for found in failed))):
-            findings.append(_finding(path, job, failed[0][job], repository))
-    return [
-        Scan(
-            "scheduled runs",
-            findings,
-            tuple(measured),
-            "The job passed in a scheduled run again, so the issue is closed.",
+        findings = []
+        measured = set()
+        observed = set()
+        if latest and latest[0]["conclusion"] in _FAILED | {"success"}:
+            current = jobs(latest[0]["id"])
+            # A green workflow can skip the affected job. A red one can pass it.
+            passed = _passed(current)
+            measured.update(_key(path, name) for name in passed)
+            shards = _shards(path)
+            if shards:
+                measured.add(f"{make_key('run', path.stem, 'matrix')}/")
+                # A shard can pass without running its guarded test. Observe only steps it executed.
+                for job in current:
+                    name = job["name"]
+                    if name in shards and name in passed:
+                        observed.update(
+                            text.digest(name, step["name"])
+                            for step in job.get("steps") or ()
+                            if step.get("conclusion") == "success"
+                        )
+            if len(latest) == STREAK and all(
+                run["conclusion"] in _FAILED for run in latest
+            ):
+                failed = [failures(current)] + [
+                    failures(jobs(run["id"])) for run in latest[1:]
+                ]
+                findings = _repeated(path, failed, shards, repository)
+                measured.update(finding.key for finding in findings)
+        scans.append(
+            Scan(
+                "scheduled runs",
+                findings,
+                tuple(sorted(measured)),
+                "The job passed in a scheduled run again, so the issue is closed.",
+                commit=latest[0].get("head_sha", "") if latest else "",
+                observed=frozenset(observed),
+            )
         )
-    ]
+    return scans

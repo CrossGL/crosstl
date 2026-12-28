@@ -652,7 +652,7 @@ class MetalStageInterfaceMixin:
         code = f"struct {struct_name} {{\n"
         for parameter in parameters:
             field_decl = format_c_style_array_declaration(
-                parameter["mapped_type"], parameter["name"]
+                parameter.get("field_type", parameter["mapped_type"]), parameter["name"]
             )
             code += f"    {field_decl}{parameter['attribute']};\n"
         code += "};\n\n"
@@ -663,7 +663,11 @@ class MetalStageInterfaceMixin:
         for parameter in parameters:
             if parameter.get("return_value"):
                 continue
-            default_value = self.metal_default_value_expression(parameter["raw_type"])
+            default_value = (
+                "{}"
+                if parameter.get("mask_array")
+                else self.metal_default_value_expression(parameter["raw_type"])
+            )
             declaration = format_c_style_array_declaration(
                 parameter["mapped_type"],
                 self.metal_local_identifier_name(parameter["name"]),
@@ -709,6 +713,10 @@ class MetalStageInterfaceMixin:
             if parameter.get("return_value"):
                 continue
             local_name = self.metal_local_identifier_name(parameter["name"])
+            if parameter.get("mask_array"):
+                local_name += "[0]"
+            if parameter.get("unsigned_cast"):
+                local_name = f"uint({local_name})"
             code += f"{indent_str}{result_name}.{parameter['name']} = {local_name};\n"
         code += f"{indent_str}return {result_name};\n"
         return code

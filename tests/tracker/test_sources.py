@@ -1,6 +1,8 @@
 """What each measurement becomes: the findings of :mod:`tools.tracker.sources`."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,7 @@ from tests.coverage.issue_cases import backend_row, coverage_report
 from tools.coverage import causes, execution, runner
 from tools.labels import load as load_labels
 from tools.tracker import engine, text
+from tools.tracker.client import issue_from
 from tools.tracker.model import items_of
 from tools.tracker.sources import conformance, corpus, coverage, fuzz, runs
 
@@ -339,7 +342,25 @@ def test_programs_that_fail_alike_share_an_issue_across_targets():
     assert "| HLSL | 3 | 0 |" in by_key(scan)["corpus/cuda"].body
     # A slice that did not run keeps its issues.
     assert {"slice:other", "other:m.metal|hlsl", "ours:c.cu|glsl"} <= scan.unmeasured
-    assert "slice:ours" not in scan.unmeasured
+    assert "slice:ours" in scan.unmeasured  # Metal and SPIR-V have no measurements.
+
+
+def test_a_partial_corpus_cannot_resolve_the_cross_platform_summary():
+    failed = [cell("a.cu", "hlsl", message=refused_type("T", "directx"))]
+    scans = corpus.scan(failed, MANIFEST, "o/r")
+    actions, _ = engine.plan(scans, [])
+    issues = engine.applied([], [(a, i, i) for i, a in enumerate(actions, 1)])
+    assert any(issue.key == "corpus/cuda" for issue in issues)
+    records = [
+        cell(name, target, "usable")
+        for name in ("a.cu", "b.cu", "c.cu")
+        for target in ("metal", "glsl", "essl", "hlsl", "spirv")
+    ]
+    mac = [row for row in records if row["target"] == "metal"]
+    assert engine.plan(corpus.scan(mac, MANIFEST, "o/r"), issues) == ([], 0)
+    actions, _ = engine.plan(corpus.scan(records, MANIFEST, "o/r"), issues)
+    assert len(actions) == len(issues)
+    assert all(action.kind == "close" for action in actions)
 
 
 def test_webgl_refusals_are_grouped_by_code():
@@ -466,6 +487,15 @@ def scan_runs(path, history, jobs):
     return scan
 
 
+def test_triage_loads_without_the_planning_dependencies():
+    subprocess.run(
+        [sys.executable, "-S", "-m", "tools.tracker", "triage", "--help"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    )
+
+
 def test_a_job_that_failed_twice_in_a_row_is_an_issue(workflow):
     assert runs.scheduled(workflow.parent) == [workflow]
     history = [run(3, "failure"), run(9, "cancelled"), run(2, "failure")]
@@ -477,23 +507,279 @@ def test_a_job_that_failed_twice_in_a_row_is_an_issue(workflow):
     (found,) = scan.findings
     assert found.title == "Nightly: the scheduled job Parity keeps failing on main"
     assert "in the step `Run`" in found.body
-    assert scan.owned == ("run/nightly/",)
+    assert scan.owned == (found.key,)
 
 
 @pytest.mark.parametrize(
-    "conclusions,owned",
-    [
-        (["success", "failure"], ("run/nightly/",)),
-        # The first failure after a success, or a history of one run, decides nothing.
-        (["failure", "success"], ()),
-        (["failure"], ()),
-        ([], ()),
-    ],
+    "conclusions",
+    [["success", "failure"], ["failure", "success"], ["failure"], []],
 )
-def test_one_failure_neither_files_nor_closes_an_issue(workflow, conclusions, owned):
+def test_one_failure_neither_files_nor_closes_an_issue(workflow, conclusions):
     history = [run(n, conclusion) for n, conclusion in enumerate(conclusions)]
     scan = scan_runs(workflow, history, {0: [job("Parity")], 1: []})
-    assert (scan.findings, scan.owned) == ([], owned)
+    assert (scan.findings, scan.owned) == ([], ())
+
+
+@pytest.fixture
+def failing_job(workflow):
+    history = [run(2, "failure"), run(1, "failure")]
+    scan = scan_runs(workflow, history, {n: [job("Parity")] for n in (1, 2)})
+    (action,) = engine.plan([scan], [])[0]
+    return engine.applied([], [(action, 1, 1)])
+
+
+@pytest.mark.parametrize(
+    "current",
+    [
+        [],
+        [job("Other", "success")],
+        [job("Parity", "skipped")],
+        [job("Parity", "cancelled")],
+        [job("Parity", "neutral")],
+        [job("Parity", "success"), job("Parity", "skipped")],
+    ],
+)
+def test_a_green_workflow_cannot_close_an_unmeasured_job(
+    workflow, failing_job, current
+):
+    scan = scan_runs(workflow, [run(3, "success")], {3: current})
+    assert engine.plan([scan], failing_job) == ([], 0)
+
+
+@pytest.mark.parametrize("conclusion", ["success", "failure"])
+def test_a_job_that_recovers_closes_even_if_another_job_fails(
+    workflow, failing_job, conclusion
+):
+    current = [job("Parity", "success"), job("Other", conclusion)]
+    scan = scan_runs(workflow, [run(3, conclusion)], {3: current})
+    (action,) = engine.plan([scan], failing_job)[0]
+    assert (action.kind, action.number) == ("close", 1)
+
+
+def test_different_failures_do_not_settle_a_job_that_still_fails(workflow, failing_job):
+    history = [run(4, "failure"), run(3, "failure")]
+    scan = scan_runs(workflow, history, {4: [job("Parity")], 3: [job("Other")]})
+    assert engine.plan([scan], failing_job) == ([], 0)
+
+
+@pytest.mark.parametrize("conclusion", ["cancelled", "neutral", "skipped"])
+def test_a_run_without_a_result_cannot_settle_an_earlier_job(
+    workflow, failing_job, conclusion
+):
+    scan = scan_runs(workflow, [run(3, conclusion)], {})
+    assert engine.plan([scan], failing_job) == ([], 0)
+
+
+def test_repeated_failures_keep_their_workflows_measured_commit(workflow):
+    other = workflow.with_name("other.yml")
+    other.write_text(workflow.read_text())
+    scans = runs.scan(
+        [workflow, other],
+        lambda name, count: [dict(run(2, "failure"), head_sha=name), run(1, "failure")],
+        lambda number: [job("Parity")],
+        "o/r",
+    )
+    assert [(s.commit, s.findings[0].key.split("/")[1]) for s in scans] == [
+        ("nightly.yml", "nightly"),
+        ("other.yml", "other"),
+    ]
+
+
+@pytest.fixture
+def matrix(workflow):
+    workflow.write_text(workflow.read_text() + """
+jobs:
+  parity:
+    name: Native checks (${{ matrix.os }}, ${{ matrix.group }})
+    strategy:
+      matrix:
+        os: [linux, windows]
+        group: [gemm-0, gemm-1, conv-0, conv-1, cuda-12, cuda-13]
+""")
+    return workflow
+
+
+def repeat(path, current, previous=None):
+    history = [run(3, "failure"), run(2, "failure")]
+    return scan_runs(path, history, {3: current, 2: previous or current})
+
+
+def test_group_only_the_same_shard_family_and_failing_step(matrix):
+    names = [
+        "Native checks (linux, gemm-0)",
+        "Native checks (windows, gemm-1)",
+        "Native checks (linux, gemm-1)",
+        "Native checks (linux, conv-1)",
+        "Native checks (linux, cuda-12)",
+        "Native checks (linux, cuda-13)",
+    ]
+    current = [job(name, step="Run") for name in names]
+    current[2] = job(names[2], step="Compile")
+    scan = repeat(matrix, current)
+    assert len(scan.findings) == 5
+    combined = [f for f in scan.findings if len(items_of(f.body)) == 2]
+    (gemm,) = combined
+    assert all(name in gemm.body for name in names[:2])
+    assert all(name not in gemm.body for name in names[2:])
+    assert "gemm" in gemm.title and "Run" in gemm.title
+    assert len({f.key for f in scan.findings}) == 5
+    # Two numbered compiler versions retain their individual job keys.
+    keys = {f.key for f in scan.findings}
+    assert all(f"run/nightly/{text.digest(n)}" in keys for n in names[-2:])
+    assert not repeat(matrix, current[:1], [job(names[0], step="Install")]).findings
+
+
+def shard_report(number, finding, **changes):
+    return {
+        "number": number,
+        "id": number,
+        "state": "open",
+        "title": finding.title,
+        "body": finding.body,
+        "labels": [{"name": name} for name in finding.labels],
+        "user": {"login": "github-actions[bot]"},
+        "comments": 0,
+        "assignees": [],
+        **changes,
+    }
+
+
+def test_group_reuses_the_oldest_unclaimed_report_of_the_same_steps(matrix):
+    names = [
+        f"Native checks ({os}, gemm-{index})"
+        for os in ("linux", "windows")
+        for index in range(2)
+    ]
+    scan = repeat(matrix, [job(name, step="Run") for name in names])
+    (finding,) = scan.findings
+    a, b, c, d = finding.previous
+    issues = [
+        issue_from(shard_report(4, a)),
+        issue_from(shard_report(1, b, comments=1)),
+        issue_from(shard_report(2, c, assignees=[{"login": "dev"}])),
+        issue_from(shard_report(3, d)),
+    ]
+    actions, waiting = engine.plan([scan], issues, new=0)
+    assert not waiting
+    edit, close = actions
+    assert (edit.kind, edit.number, edit.key) == ("edit", 3, finding.key)
+    assert items_of(edit.body) == items_of(finding.body)
+    assert (close.kind, close.number, close.reason) == ("close", 4, "duplicate")
+    assert close.comment == "Duplicate of #3."
+    state = engine.applied(issues, [(a, a.number, a.number) for a in actions])
+    assert engine.plan([scan], state) == ([], 0)
+    # The group was updated but retiring its duplicate was interrupted.
+    partial = engine.applied(issues, [(edit, 3, 3)])
+    assert engine.plan([scan], partial) == ([close], 0)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"user": {"login": "contributor"}},
+        {"sub_issues_summary": {"total": 1}},
+        {"locked": True},
+        {"state": "closed"},
+        {"comments": None},
+        {"assignees": None},
+        {"labels": []},
+    ],
+)
+def test_group_leaves_people_and_other_failures_alone(matrix, changes):
+    a = "Native checks (linux, gemm-0)"
+    b = "Native checks (linux, gemm-1)"
+    scan = repeat(matrix, [job(a, step="Run"), job(b, step="Run")])
+    (finding,) = scan.findings
+    first, second = finding.previous
+    different = second.body.replace("step `Run`", "step `Install`")
+    assert different != second.body
+    issues = [
+        issue_from(shard_report(1, first, **changes)),
+        issue_from(shard_report(2, second, body=different)),
+    ]
+    (action,) = engine.plan([scan], issues)[0]
+    assert action.kind == "create"
+
+
+@pytest.mark.parametrize(
+    "claimed, changed, expected",
+    [
+        (1, {}, []),
+        (2, {}, ["edit"]),
+        (0, {"state": "closed"}, ["edit"]),
+        (0, {"body": "changed key"}, ["edit"]),
+        (0, {"id": 99}, ["edit"]),
+        (0, {}, ["edit", "close"]),
+    ],
+)
+def test_recheck_both_reports_before_migrating(matrix, claimed, changed, expected):
+    a = "Native checks (linux, gemm-0)"
+    b = "Native checks (windows, gemm-1)"
+    scan = repeat(matrix, [job(a, step="Run"), job(b, step="Run")])
+    (finding,) = scan.findings
+    first, second = finding.previous
+    saved = {1: shard_report(1, first, id=101), 2: shard_report(2, second)}
+    written = []
+
+    class Client:
+        def managed(self):
+            return [issue_from(item) for item in saved.values()]
+
+        def issue(self, number):
+            return {
+                **saved[number],
+                "comments": int(number == claimed),
+                "parent_issue_url": "triaged",
+                "labels": saved[number]["labels"] + [{"name": "triaged"}],
+            }
+
+        def apply(self, action):
+            written.append(action.kind)
+            if action.kind == "edit":
+                saved[1].update(body=action.body, title=action.title)
+                saved[1].update(changed)
+            else:
+                assert action.duplicate_of == (1, 101)
+            return action.number, action.number
+
+    engine.reconcile([scan], Client(), apply=True)
+    assert written == expected
+
+
+def test_grouped_issues_wait_for_each_job_to_execute_its_failed_step(matrix):
+    a = "Native checks (linux, gemm-0)"
+    b = "Native checks (windows, gemm-1)"
+    both = [job(a, step="Run"), job(b, step="Run")]
+    first = repeat(matrix, both)
+    (create,) = engine.plan([first], [])[0]
+    issues = engine.applied([], [(create, 1, 1)])
+    assert engine.plan([first], issues) == ([], 0)
+    partial = repeat(matrix, [both[0]])
+    (edit,) = engine.plan([partial], issues)[0]
+    assert edit.kind == "edit"
+    assert items_of(edit.body) == items_of(create.body)
+    issues = engine.applied(issues, [(edit, 1, 1)])
+    success = [run(4, "success")]
+    one = job(a, "success", "Run")
+    for other in ([], [job(b, "skipped")], [job(b, "success", "Install")]):
+        scan = scan_runs(matrix, success, {4: [one, *other]})
+        assert engine.plan([scan], issues) == ([], 0)
+    scan = scan_runs(matrix, success, {4: [one, job(b, "success", "Run")]})
+    (close,) = engine.plan([scan], issues)[0]
+    assert (close.kind, close.number) == ("close", 1)
+
+
+def test_repository_gemm_shards_share_an_issue_across_platforms():
+    path = ROOT / ".github/workflows/demo-project-testing.yml"
+    family = "MLX current-tree GEMM and convolution native parity"
+    jobs = [
+        job(f"{family} ({platform}-latest, gemm-masked-{part})", step="Check")
+        for platform in ("ubuntu", "windows")
+        for part in range(13)
+    ]
+    (finding,) = repeat(path, jobs).findings
+    assert len(items_of(finding.body)) == 26
+    assert "gemm-masked" in finding.title
 
 
 # --- Wording shared by every source

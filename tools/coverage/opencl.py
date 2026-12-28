@@ -50,7 +50,6 @@ class OpenCL(Dialect):
     }
     _HALF = re.compile(r"\bhalf\d*\b")
     _FP16 = "#pragma OPENCL EXTENSION cl_khr_fp16 : enable"
-    _GROUP_SIZE = "__attribute__((reqd_work_group_size(1, 1, 1)))"
     # An image or a pipe is a kernel argument, declared with its access qualifier.
     _IMAGE = re.compile(r"(?:read_only|write_only|read_write) (?:image|pipe)")
     # A sampler every image read accepts: integer and floating-point coordinates, and integer image formats.
@@ -110,6 +109,13 @@ class OpenCL(Dialect):
 
     def positive(self, value: str) -> str:
         return f"({value} > 0.0f)"
+
+    def declare_elements(self, kind: Type, name: str, value: str) -> str:
+        declaration = super().declare_elements(kind, name, value)
+        # The catalog uses up to half4, requiring 8-byte alignment for the aligned overloads.
+        if kind.scalar == "half":
+            return "__attribute__((aligned(8))) " + declaration
+        return declaration
 
     def out_argument(self, name: str) -> str:
         return f"&{name}"
@@ -207,11 +213,12 @@ class OpenCL(Dialect):
         ]
         params += [line.rstrip(";") for line in images]
         params += parts.get("params", ())
+        size = parts.get("lanes", 1)
+        group = f"__attribute__((reqd_work_group_size({size}, 1, 1)))"
         lines = [
             *parts.get("prelude", ()),
             *(line for line in declarations if line not in shared + images),
-            # Like the other languages' probes, the kernel fixes its work-group size at one invocation.
-            f"__kernel {self._GROUP_SIZE} void probe({', '.join(params)}) {{",
+            f"__kernel {group} void probe({', '.join(params)}) {{",
             "    uint i = get_global_id(0);",
         ]
         lines += [f"    {line}" for line in [*shared, *body]]

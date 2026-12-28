@@ -256,14 +256,29 @@ def signature(declaration: Declaration) -> Signature | None:
         return None
     generics = _generics(declaration.generics)
     result = match.group("arrow") or match.group("result")
+    # Slang's hlsl.meta.slang declares NonUniformResourceIndex over arithmetic T, but
+    # deprecates non-integer resource indices. Probe the uint index that HLSL takes.
+    if (
+        declaration.name == "NonUniformResourceIndex"
+        and "".join(declaration.generics.split()) == f"{result}:__BuiltinArithmeticType"
+    ):
+        generics[result] = "uint"
     params = [p for p in split(match.group("params")) if p.strip()]
     if any("..." in p for p in params):
         return None
     # A parameter pack (``expand each T``) is probed with no elements.
     params = [p for p in params if p.split()[0] != "expand"]
-    return Signature(
-        slang_type(result, generics), tuple(_parameter(p, generics) for p in params)
-    )
+    kind = slang_type(result, generics)
+    # Slang's hlsl.meta.slang declares workgroupUniformLoad<T>(__ref T v).
+    # It returns v and takes its workgroup address on WGSL. The ordinary
+    # __ref probe would pass an output buffer and drop the returned value.
+    if (
+        declaration.name == "workgroupUniformLoad"
+        and len(params) == 1
+        and params[0].split()[:2] == ["__ref", result]
+    ):
+        return Signature(kind, (Param(kind, "workgroup"),))
+    return Signature(kind, tuple(_parameter(p, generics) for p in params))
 
 
 def stage(declaration: Declaration) -> str:

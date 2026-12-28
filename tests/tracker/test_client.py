@@ -75,6 +75,38 @@ def test_an_issue_keeps_what_the_tracker_needs_to_know():
     assert client.issue_from(item(1, state_reason="reopened")).reason == ""
 
 
+def test_duplicate_close_uses_the_database_id_before_commenting():
+    github = FakeGitHub()
+    action = Action(
+        "close",
+        "run/nightly/matrix/abc",
+        5,
+        reason="duplicate",
+        comment="Duplicate of #3.",
+        duplicate_of=(3, 300),
+    )
+    github.apply(action)
+    assert github.calls == [
+        (
+            "PATCH",
+            "issues/5",
+            {
+                "state": "closed",
+                "state_reason": "duplicate",
+                "duplicate_issue_id": 300,
+            },
+        ),
+        ("POST", "issues/5/comments", {"body": "Duplicate of #3."}),
+    ]
+
+
+def test_missing_duplicate_id_leaves_the_ticket_untouched():
+    github = FakeGitHub()
+    with pytest.raises(ValueError, match="issue ID"):
+        github.apply(Action("close", "k", 5, reason="duplicate", comment="why"))
+    assert not github.calls
+
+
 def test_each_action_becomes_the_calls_it_names():
     github = FakeGitHub({"milestones": [{"title": "Real programs", "number": 3}]})
     create = Action(

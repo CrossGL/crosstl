@@ -5,7 +5,6 @@ from ..ast import (
     BreakNode,
     ConstantNode,
     ContinueNode,
-    FunctionCallNode,
     IdentifierNode,
     ReturnNode,
     VariableNode,
@@ -124,18 +123,8 @@ class CudaVisitorMixin:
             member_accesses_by_struct[struct_name] = member_accesses
         return member_types_by_struct, member_accesses_by_struct
 
-    def collect_struct_query_metadata_members(self, root):
+    def collect_struct_query_metadata_members(self):
         """Collect struct resource members that need embedded query sidecars."""
-        has_resource_query = False
-        for node in self.query_walk_nodes(root):
-            if not isinstance(node, FunctionCallNode):
-                continue
-            if self.raw_function_call_name(node) in self.query_function_names:
-                has_resource_query = True
-                break
-        if not has_resource_query:
-            return {}
-
         metadata_members = {}
         for struct_name, member_types in self.struct_member_types.items():
             for member_name, member_type in member_types.items():

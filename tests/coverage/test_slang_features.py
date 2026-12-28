@@ -371,6 +371,29 @@ CoopVec<T, M> coopVecMatMulPacked(CoopVec<U, PackedK> input, constexpr CoopVecCo
 """
 
 
+def test_slang_uniform_load_reads_a_live_workgroup_variable():
+    source = """
+//@public:
+T workgroupUniformLoad<T>(__ref T v) { return v; }
+T other<T>(__ref T v) { return v; }
+"""
+    features = by_name(slang.parse("", source))
+    feature = features["workgroupUniformLoad"]
+    kind = Type("int")
+    assert feature.signature == Signature(kind, (Param(kind, "workgroup"),))
+    assert features["other"].signature == Signature(kind, (Param(kind, "inout"),))
+
+    native = probes.build(feature, "slang")
+    crossgl = probes.build(feature, "crossgl")
+    assert native.reads and native.reads == crossgl.reads
+    assert "groupshared int a0;" in native.source
+    assert "shared int a0;" in crossgl.source
+    for probe in (native, crossgl):
+        assert "a0 = iin[i + 0u];" in probe.source
+        assert "int r = workgroupUniformLoad(a0);" in probe.source
+        assert "outp[i] = r;" in probe.source
+
+
 def test_slang_cooperative_vector_functions_spell_their_generic_arguments():
     features = by_name(slang.parse("", SLANG_COOP))
     load = features["coopVecLoad"]
@@ -511,6 +534,30 @@ bool hasTrait<T : ITrait>()
         probes.ProbeError, match="no probe type for the generic parameter T"
     ):
         probes.build(query, "slang")
+
+
+def test_slang_nonuniform_resource_index_probes_an_unsigned_index():
+    text = """
+//@public:
+__generic<T:__BuiltinArithmeticType>
+__intrinsic_op($(kIROp_NonUniformResourceIndex))
+[require(cpp_cuda_glsl_hlsl_spirv, nonuniformqualifier)]
+T NonUniformResourceIndex(T index);
+
+__generic<T : __BuiltinArithmeticType>
+T arithmetic(T value);
+"""
+    features = by_name(slang.parse(text, ""))
+    index = features["NonUniformResourceIndex"]
+    assert index.signature == Signature(Type("uint"), (Param(Type("uint")),))
+    assert features["arithmetic"].signature == Signature(
+        Type("float"), (Param(Type("float")),)
+    )
+    for language in ("slang", "crossgl"):
+        source = probes.build(index, language).source
+        assert "uint a0 = uin[i + 0u];" in source
+        assert "uint r = NonUniformResourceIndex(a0);" in source
+        assert "outp[i] = r;" in source
 
 
 def test_slang_descriptor_functions_are_probed_with_a_float_buffer():

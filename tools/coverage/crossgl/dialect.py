@@ -42,6 +42,7 @@ class CrossGL(Dialect):
     suffix = ".cgl"
     wide_integers = True
     narrow_scalars = True
+    byte_scalars = True
     packed_bytes = True
     pointer_sized = True
     string = "string"
@@ -53,11 +54,20 @@ class CrossGL(Dialect):
         "half": "float16",
         "int16": "int16",
         "uint16": "uint16",
+        "int8": "int8_t",
+        "uint8": "uint8_t",
         "int8x4_packed": "uint",
         "uint8x4_packed": "uint",
         "usize": "uint",
     }
-    _PREFIX = {**Dialect._PREFIX, "half": "f16", "int16": "i16", "uint16": "u16"}
+    _PREFIX = {
+        **Dialect._PREFIX,
+        "half": "f16",
+        "int16": "i16",
+        "uint16": "u16",
+        "int8": "i8",
+        "uint8": "u8",
+    }
 
     def scalar(self, scalar: str) -> str:
         return self._SCALARS.get(scalar, scalar)

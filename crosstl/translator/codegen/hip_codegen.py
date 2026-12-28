@@ -404,27 +404,7 @@ class HipCodeGen(
             }
         )
         self.reject_unsupported_generic_functions(node)
-        (
-            self.query_resource_names,
-            self.query_metadata_function_params,
-        ) = self.collect_resource_query_requirements(node)
-        (
-            self.structured_buffer_length_names,
-            self.structured_buffer_length_function_params,
-        ) = self.collect_structured_buffer_length_requirements(node)
-        self.query_functions_by_name = {
-            getattr(func, "name", None): func
-            for func in self.query_collect_functions(node)
-        }
-        self.query_functions_by_name = {
-            name: func for name, func in self.query_functions_by_name.items() if name
-        }
-        function_names = [
-            getattr(func, "name", None) for func in self.query_collect_functions(node)
-        ]
-        self.overloaded_function_names = {
-            name for name in function_names if name and function_names.count(name) > 1
-        }
+        self.prepare_resource_query_metadata(node)
         self.reserve_explicit_hip_resource_bindings(node)
 
         self.add_includes()

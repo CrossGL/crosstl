@@ -311,6 +311,15 @@ class _StagePlan:
             f"ray tracing: {self.stage} entry point '{self.func.name}': {reason}"
         )
 
+    def _add_record(self, name, value_type, type_name, attribute):
+        if attribute == "hit_attribute" and type_name == _TRIANGLE_ATTRIBUTES:
+            # Both the intersection shader and the consuming hit stages bind a Vec2.
+            value_type = VectorType(PrimitiveType("float"), 2)
+            type_name = "vec2"
+            self.triangle_attributes = name
+        node = VariableNode(name, value_type)
+        self.records[name] = _record(node, type_name, attribute)
+
     def plan_parameters(self):
         parameters = list(getattr(self.func, "parameters", None) or [])
         # The built-in parameter contracts (type, stage, one parameter per built-in) of rust_type_definitions.
@@ -331,16 +340,12 @@ class _StagePlan:
                     f"parameter '{parameter.name}' (@{role}): a {self.stage} entry point receives no {role}"
                 )
                 continue
-            type_name = _type_name(self.generator, parameter)
-            node = VariableNode(parameter.name, getattr(parameter, "param_type", None))
-            if type_name == _TRIANGLE_ATTRIBUTES:
-                # The HitAttributeKHR variable of a triangle hit holds the two barycentrics.
-                type_name = "vec2"
-                node = VariableNode(
-                    parameter.name, VectorType(PrimitiveType("float"), 2)
-                )
-                self.triangle_attributes = parameter.name
-            self.records[parameter.name] = _record(node, type_name, attribute)
+            self._add_record(
+                parameter.name,
+                getattr(parameter, "param_type", None),
+                _type_name(self.generator, parameter),
+                attribute,
+            )
 
     def plan_builtin_parameter(self, parameter, builtin):
         _name, type_name, stages = _NAMED_BUILTINS[builtin]
@@ -472,9 +477,7 @@ class _StagePlan:
             type_name = self.generator.type_name_string(
                 self.generator.convert_type_node_to_string(declaration.var_type)
             )
-            self.records[value.name] = _record(
-                VariableNode(value.name, declaration.var_type), type_name, local_class
-            )
+            self._add_record(value.name, declaration.var_type, type_name, local_class)
             promoted[value.name] = declaration
         hit_attributes = [
             name
@@ -508,14 +511,28 @@ class _StagePlan:
 
     def _rewrite_barycentrics(self):
         name = self.triangle_attributes
-        members = 0
+        allowed = 0
         for node in _walk(self.func):
+            if _call_name(node) == "ReportHit":
+                # ReportHit reads the bound hit attribute implicitly. Only its third
+                # argument may name the record without selecting the barycentrics.
+                args = node.arguments or []
+                if (
+                    len(args) == 3
+                    and isinstance(args[2], IdentifierNode)
+                    and args[2].name == name
+                    and not (
+                        isinstance(node, FunctionCallNode)
+                        and self.generator.is_user_defined_function("ReportHit")
+                    )
+                ):
+                    allowed += 1
             if (
                 isinstance(node, MemberAccessNode)
                 and isinstance(node.object, IdentifierNode)
                 and node.object.name == name
             ):
-                members += 1
+                allowed += 1
                 if node.member != "barycentrics":
                     self.refuse(
                         f"'{name}.{node.member}': BuiltInTriangleIntersectionAttributes has only 'barycentrics'"
@@ -525,7 +542,7 @@ class _StagePlan:
             for node in _walk(self.func)
             if isinstance(node, IdentifierNode) and node.name == name
         )
-        if uses != members:
+        if uses != allowed:
             # rust-gpu holds the barycentrics themselves, a Vec2, not the structure.
             self.refuse(
                 f"'{name}' is used as a whole BuiltInTriangleIntersectionAttributes value"

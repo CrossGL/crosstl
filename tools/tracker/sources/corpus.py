@@ -355,8 +355,16 @@ def scan(
         for unit in part["units"]
         for target in ("metal", "hlsl", "glsl", "essl", "spirv")
     }
-    skipped = set(manifest["slices"]) - {r["slice"] for r in cells}
-    unmeasured = expected - {r["cell"] for r in cells} | {_slice(s) for s in skipped}
+    # A slice summary spans multiple platforms. A single passing target cannot resolve the other targets.
+    reported = {
+        r["cell"]
+        for r in records
+        if r["feasibility"] != "feasible" or r["outcome"] not in _UNCHECKED
+    }
+    skipped = {cell.partition(":")[0] for cell in expected - reported}
+    observed = {r["cell"] for r in cells}
+    unmeasured = expected - observed | {_slice(s) for s in skipped}
+    observed.update(_slice(s) for s in set(manifest["slices"]) - skipped)
     return [
         Scan(
             "corpus",
@@ -365,5 +373,6 @@ def scan(
             FIXED,
             frozenset(unmeasured),
             commit,
+            observed=frozenset(observed),
         )
     ]

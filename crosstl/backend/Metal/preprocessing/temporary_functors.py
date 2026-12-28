@@ -1126,9 +1126,19 @@ class MetalTemporaryFunctorMixin:
                 elif canonical_scalar_type_spelling(
                     existing
                 ) != canonical_scalar_type_spelling(value):
-                    # `uint` and `uint32_t` are one type (MSL 2.1, table 2.1), so
-                    # `T min(T, T)` deduces T from both; the first spelling stays.
-                    return None
+                    # A materialized Box<Alias> still records Alias when
+                    # the scalar argument already has its underlying type.
+                    # Compare in the argument scope, keeping the first
+                    # spelling so the helper uses the same specialization.
+                    left = canonicalize_argument_aliases(existing)
+                    right = canonicalize_argument_aliases(value)
+                    if (
+                        left is None
+                        or right is None
+                        or canonical_scalar_type_spelling(left)
+                        != canonical_scalar_type_spelling(right)
+                    ):
+                        return None
         # Apply declared defaults only after explicit and inferred bindings so a
         # dependent default can reference an earlier template parameter.
         for name in method.template_parameters:

@@ -1,7 +1,7 @@
 """``atomicSub(memory, value)`` for the targets that only add.
 
-WGSL, CUDA and HIP have an atomic subtraction, and Rust's and Mojo's atomics too. GLSL, SPIR-V output, HLSL, Slang,
-Metal output and OpenCL C output add the negated value. Integer addition wraps around in all of them, so the stored and
+WGSL, CUDA, HIP, OpenCL C, Rust and Mojo have an atomic subtraction. GLSL, SPIR-V output, HLSL, Slang and
+Metal output add the negated value. Integer addition wraps around in all of them, so the stored and
 the returned values are the same, also for unsigned integers.
 
 Of floats, ``a - b`` is ``a + (-b)`` too, and that is how they are written where the output has no function of its own.
@@ -17,7 +17,9 @@ from .scoped_walk import ScopedWalker
 __all__ = ["add_negated_floats", "lower_atomic_subtraction"]
 
 _SUBTRACT = "atomicSub"
-_KEEPS = frozenset({"wgsl", "webgpu", "cuda", "hip", "rust", "mojo", "cgl", "crossgl"})
+_KEEPS = frozenset(
+    {"wgsl", "webgpu", "cuda", "hip", "opencl", "rust", "mojo", "cgl", "crossgl"}
+)
 _NEGATIVE = {
     ("i", 32): "int",
     ("u", 32): "uint",
