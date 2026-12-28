@@ -1,9 +1,13 @@
 """Opt-in HLSL binary32 products, including signed underflow and independently rounded results."""
 
-from crosstl.translator.fused_math import binary32_product_support
+from crosstl.translator.fused_math import (
+    binary32_halving_call,
+    binary32_halving_support,
+    binary32_product_support,
+)
 from crosstl.translator.refusals import DirectXSourceRefusal
 
-from .DirectxAst import VariableNode
+from .DirectxAst import UnaryOpNode, VariableNode
 
 
 class HLSLProductError(DirectXSourceRefusal):
@@ -56,6 +60,15 @@ class HLSLProductMixin:
         return name
 
     def product_call(self, expr, value_type, left, right):
+        if value_type == "float":
+            for literal, other in ((expr.right, left), (expr.left, right)):
+                negative = isinstance(literal, UnaryOpNode) and literal.op == "-"
+                if negative:
+                    literal = literal.operand
+                if isinstance(literal, float) and literal == 0.5:
+                    return binary32_halving_call(
+                        self.product_name("halve"), other, negative=negative
+                    )
         self.product_widths.add(value_type)
         left = self.precise_argument(expr.left, left, value_type)
         right = self.precise_argument(expr.right, right, value_type)
@@ -81,18 +94,22 @@ class HLSLProductMixin:
         return f"{left} = {self.product_call(expr, value_type, left, right)}"
 
     def generate_product_helpers(self):
-        if not self.product_widths:
+        halve = self.product_names.get("halve")
+        if not self.product_widths and not halve:
             return ""
         if {"asfloat", "asuint"} & self.source_function_names:
             raise HLSLProductError(
                 "A profiled HLSL product needs the asfloat and asuint intrinsics"
             )
+        flush = self.binary32_multiplication_profile == "rne-flush"
+        code = binary32_halving_support(halve, flush=flush) if halve else ""
+        if not self.product_widths:
+            return code
         scalar = self.product_name("float")
         bits = self.product_name("bits")
-        flush = self.binary32_multiplication_profile == "rne-flush"
         if not flush and "findMSB" in self.source_function_names:
             raise HLSLProductError("A gradual HLSL product needs the findMSB intrinsic")
-        code = binary32_product_support(bits, flush=flush) + f"""
+        code += binary32_product_support(bits, flush=flush) + f"""
 float {scalar}(float a, float b) {{
     return asfloat({bits}(asuint(a), asuint(b)));
 }}

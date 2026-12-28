@@ -131,13 +131,25 @@ def _replaced(text, own):
 
 
 def _words(node):
-    texts = set()
-
-    def collect(text):
-        texts.add(text)
-        return text
-
-    rewrite_text(node, collect)
+    """Collect the identifiers that rewrite_text can reach, without rewriting the tree."""
+    texts, seen, pending = set(), set(), [node]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            texts.add(item)
+        elif item is None:
+            continue
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            pending.extend(item.values())
+        elif hasattr(item, "__dict__") and id(item) not in seen:
+            seen.add(id(item))
+            if item is not node and template_parameters(item):
+                continue
+            for field, value in vars(item).items():
+                if field not in _FIXED_FIELDS:
+                    pending.append(value)
     return set(re.findall(r"[A-Za-z_]\w*", "\n".join(texts)))
 
 
@@ -235,7 +247,9 @@ class RecordTemplates:
 
     def resolve(self, text):
         """``text`` with the structures and types in place of the templates and members that name them."""
-        if text.startswith('"'):
+        if text.startswith('"') or (
+            "typename" not in text and "<" not in text and "::" not in text
+        ):
             return text
         # ``typename`` says that the name after it is a type, and changes nothing ([temp.res]p2).
         text = self.instantiated(re.sub(r"\btypename\s+(?=[\w:])", "", text))

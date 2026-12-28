@@ -318,3 +318,75 @@ def test_bit_function_output_compiles_natively(program, tmp_path):
         checked += 1
     if checked == 0:
         pytest.skip("no native shader compiler is installed")
+
+
+@pytest.mark.parametrize(
+    ("query", "intrinsic"),
+    [
+        ("bitCount", "countbits"),
+        ("findLSB", "firstbitlow"),
+        ("findMSB", "firstbithigh"),
+    ],
+)
+def test_hlsl_bit_query_result_is_signed_inside_the_expression(
+    tmp_path, query, intrinsic
+):
+    glsl = tmp_path / "shift.comp"
+    glsl.write_text("""#version 460
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer B0 { uint sourceWords[]; };
+layout(std430, binding = 1) buffer B1 { ivec3 result[]; };
+void main() {
+    uvec3 a = uvec3(sourceWords[0], sourceWords[1], sourceWords[2]);
+    result[0] = (~QUERY(a)) >> 1;
+}
+""".replace("QUERY", query))
+    output = crosstl.translate(str(glsl), backend="hlsl", format_output=False)
+    assert f"~int3({intrinsic}(a))" in output
+    if shutil.which("dxc") and shutil.which("spirv-dis"):
+        from tools.coverage import lowering
+
+        assembly, log = lowering.lower("hlsl", output, entry="CSMain", debug=False)
+        assert assembly, log
+        # DXC also uses scalar logical shifts to address the byte buffers.
+        # The only three-component shift must sign-extend the query result.
+        vectors = {
+            line.split()[0]
+            for line in assembly.splitlines()
+            if "OpTypeVector " in line and line.split()[-1] == "3"
+        }
+        shifts = [
+            line.split()[2]
+            for line in assembly.splitlines()
+            if "OpShiftRight" in line and line.split()[3] in vectors
+        ]
+        assert shifts == ["OpShiftRightArithmetic"]
+
+
+@pytest.mark.parametrize(
+    ("query", "intrinsic"),
+    [
+        ("bitCount", "countbits"),
+        ("findLSB", "firstbitlow"),
+        ("findMSB", "firstbithigh"),
+    ],
+)
+def test_query_result_signedness_follows_the_source_spelling(
+    tmp_path, query, intrinsic
+):
+    shader = """shader Queries {
+        RWStructuredBuffer<int> inputData;
+        RWStructuredBuffer<uint> outputData;
+        compute {
+            layout(local_size_x=1) in;
+            void main() {
+                int n = inputData[0];
+                outputData[0] = uint((~QUERY(n)) >> 1);
+                outputData[1] = (~INTRINSIC(n)) >> 1;
+            }
+        }
+    }
+    """.replace("QUERY", query).replace("INTRINSIC", intrinsic)
+    output = _translate(shader, "directx", tmp_path)
+    assert f"~int({intrinsic}(n))" in output
+    assert f"~{intrinsic}(n)" in output

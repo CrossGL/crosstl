@@ -320,7 +320,10 @@ def plan(
             continue
         owners = [scan for scan in scans if scan.owns(issue.key)]
         # Every scan that could have found it again must have looked, and one comment is enough.
-        if owners and _pending(owners, issue) == frozenset():
+        if not owners:
+            continue
+        pending = _pending(owners, issue)
+        if pending == frozenset():
             actions.append(
                 Action(
                     "close",
@@ -331,6 +334,13 @@ def plan(
                     reason="completed",
                 )
             )
+        elif pending and issue.key.partition("/")[0] == "conformance":
+            from .sources.conformance import remaining_inputs
+
+            if body := remaining_inputs(issue.body, pending):
+                actions.append(
+                    Action("edit", issue.key, issue.number, issue.title, body)
+                )
     return actions, waiting
 
 

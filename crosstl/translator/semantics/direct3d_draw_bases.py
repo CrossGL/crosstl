@@ -9,6 +9,7 @@ A program that reads ``gl_BaseVertex`` or ``gl_BaseInstance`` needs that shader 
 read them is ``gl_VertexIndex - gl_BaseVertex``, which came out as ``SV_VertexID - SV_StartVertexLocation``: the base
 was subtracted from an index that excludes it. :func:`add_direct3d_draw_bases` writes each base-inclusive index of such
 a program as Direct3D's index plus the base, in place, before :mod:`.relative_vertex_ids` spells Direct3D's index.
+The directx-12-draw-bases profile also does so for programs that do not read the bases explicitly.
 Other programs keep the lower shader model, and their indices equal the source's for draws with zero bases.
 """
 
@@ -21,7 +22,21 @@ from .relative_vertex_ids import RELATIVE_VERTEX_ID, _carries, _stages
 from .rewrite import child_slots, get_child
 from .spirv_instance_ids import _InstanceLowering
 
-__all__ = ["DrawBaseUnsupportedError", "add_direct3d_draw_bases"]
+__all__ = [
+    "DRAW_BASE_PROFILE",
+    "DrawBaseUnsupportedError",
+    "add_direct3d_draw_bases",
+    "request_draw_bases",
+]
+
+DRAW_BASE_PROFILE = "directx-12-draw-bases"
+
+
+def request_draw_bases(program, profile):
+    """Keep the target choice until the inputs pass, before relative IDs become gl_VertexID."""
+    if str(profile).strip().lower() == DRAW_BASE_PROFILE:
+        program.annotations[DRAW_BASE_PROFILE] = True
+
 
 _TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "slang"})
 _BASE_VERTEX = "gl_BaseVertex"
@@ -96,12 +111,12 @@ def _reads_draw_base(program):
 
 
 def add_direct3d_draw_bases(program, target) -> None:
-    """Write ``program``'s base-inclusive indices as Direct3D's plus the base where it reads a base, in place."""
+    """Write ``program``'s base-inclusive indices as Direct3D's plus the base when required, in place."""
     if str(target or "").lower() not in _TARGETS or not isinstance(
         program, A.ShaderNode
     ):
         return
-    if not _reads_draw_base(program):
+    if not program.annotations.get(DRAW_BASE_PROFILE) and not _reads_draw_base(program):
         return
     _VertexIndex(program, target).run()
     _VertexId(program, target).run()

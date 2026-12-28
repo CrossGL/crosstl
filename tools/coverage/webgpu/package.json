@@ -1,9 +1,10 @@
 {
   "name": "crosstl-coverage-tint",
   "private": true,
-  "description": "Tint, the WGSL compiler of Dawn, through Dawn's Node.js bindings; tools/coverage/tint.py runs it",
+  "description": "Dawn for WGSL validation and WebGPU, and Playwright for headless WebGL 2",
   "license": "Apache-2.0",
   "dependencies": {
+    "playwright-core": "1.62.0",
     "webgpu": "0.6.2"
   }
 }

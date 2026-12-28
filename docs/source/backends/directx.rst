@@ -43,6 +43,19 @@ The backend is the primary path for DirectX shader integration:
 * HLSL-specific resource validation for duplicate constant-buffer names and
   resource/member shadowing
 
+Typed Storage Views
+-------------------
+
+A typed UAV such as ``RWTexture2D<uint> counts`` can use several view
+formats. To carry a known host binding through translation, pass
+``source_options={"storage_image_formats": {"counts": "r32ui"}}`` to
+``crosstl.translate``. For a project, set ``storage_image_formats`` under
+``[project.source_options.directx]``. Each key names a storage resource in
+the source and each value is a CrossGL image format. CrossTL checks the
+texel's numeric kind, component count, any normalization modifier and
+any explicit ``[[vk::image_format(...)]]`` against the view. Omit the
+mapping to keep the existing behavior for runtime-selected views.
+
 Reading Colour Attachments
 --------------------------
 
@@ -96,9 +109,31 @@ include the draw's base. Direct3D offers the bases
 (``SV_StartVertexLocation``, ``SV_StartInstanceLocation``) from Shader Model 6.8
 on. A shader that reads ``gl_BaseVertex`` or ``gl_BaseInstance`` needs that
 shader model already, so its output adds the base to ``SV_VertexID`` and
-``SV_InstanceID`` and matches the source for every draw. The output of any
-other shader keeps the lower shader model and matches the source for draws with
-a zero base vertex and a zero base instance.
+``SV_InstanceID`` and matches the source for every draw. For other shaders the default
+DirectX target assumes a zero base vertex and a zero base instance.
+
+For draws with nonzero bases, select ``directx-12-draw-bases`` as the backend
+or as a project target. A shader that reads only ``gl_VertexIndex`` then takes
+both ``SV_VertexID`` and ``SV_StartVertexLocation`` and adds them. The same
+rule applies independently to the instance index. OpenGL's ``gl_InstanceID``
+and Direct3D's own relative IDs stay relative. A shader that needs neither
+base keeps its ordinary shader model.
+
+.. code-block:: python
+
+   hlsl = crosstl.translate("mesh.vert", backend="directx-12-draw-bases")
+
+Compile vertex entries that read either base with ``vs_6_8`` or later. Project
+reports record the requested profile in ``provenance.targetProfile``, and the
+runtime loader selects the compiler profile for each entry. A project's
+DirectX targets share one output directory, so select one DirectX profile
+per translation.
+
+When compiling the generated HLSL to SPIR-V with DXC, use
+``-fvk-support-nonzero-base-vertex`` and ``-fvk-support-nonzero-base-instance``
+to preserve the relative Direct3D IDs. For shaders that also read an explicit
+base, use ``-fspv-target-env=vulkan1.3`` on compatible devices. DXC 1.9 can
+emit duplicate base inputs for these shaders with the Vulkan 1.1 target.
 
 Domain Shaders without Their Hull Shader
 ----------------------------------------

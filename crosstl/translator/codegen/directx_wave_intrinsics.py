@@ -230,23 +230,22 @@ class DirectXWaveIntrinsicMixin:
             )
         )
 
-    def hlsl_countbits_result_type(self, func_name, args):
-        if func_name not in {"bitCount", "countbits"} or func_name in getattr(
-            self, "function_return_types", {}
-        ):
+    def hlsl_bit_query_result_type(self, func_name, args):
+        """Bit counts and scans return signed lanes in GLSL and unsigned lanes in HLSL."""
+        if func_name in {"bitCount", "findLSB", "findMSB"}:
+            scalar = "int"
+        elif func_name in {"countbits", "firstbitlow", "firstbithigh"}:
+            scalar = "uint"
+        else:
             return None
-
-        source_type = self.map_type(
-            (self.expression_result_type(args[0]) if args else None) or "uint"
-        )
-        for component in ("uint", "int"):
-            if source_type == component:
-                return "uint"
-            if source_type.startswith(component):
-                suffix = source_type[len(component) :]
-                if suffix in {"2", "3", "4"}:
-                    return f"uint{suffix}"
-        return "uint"
+        if len(args) != 1 or func_name in getattr(self, "function_return_types", {}):
+            return None
+        operand = self.expression_result_type(args[0])
+        shape = self.hlsl_integer_arithmetic_type_info(operand)
+        if not shape:
+            return None
+        lanes = shape["width"]
+        return scalar if lanes == 1 else f"{scalar}{lanes}"
 
     def hlsl_reversebits_result_type(self, func_name, args):
         if func_name not in {"bitfieldReverse", "reversebits"}:
@@ -265,24 +264,6 @@ class DirectXWaveIntrinsicMixin:
                 if suffix in {"2", "3", "4"}:
                     return f"{component}{suffix}"
         return "uint"
-
-    def hlsl_firstbit_result_type(self, func_name, args):
-        if func_name not in {"findLSB", "findMSB", "firstbitlow", "firstbithigh"}:
-            return None
-        if func_name in getattr(self, "function_return_types", {}):
-            return None
-
-        source_type = self.map_type(
-            (self.expression_result_type(args[0]) if args else None) or "int"
-        )
-        for component in ("int", "uint"):
-            if source_type == component:
-                return component
-            if source_type.startswith(component):
-                suffix = source_type[len(component) :]
-                if suffix in {"2", "3", "4"}:
-                    return f"{component}{suffix}"
-        return "int"
 
     def hlsl_function_name_is_shadowed(self, func_name):
         return func_name in self.local_variable_types or func_name in getattr(

@@ -68,6 +68,43 @@ def _interface(source: str, *, require_store: bool = True):
     return names, output[1]
 
 
+def output_difference(native: str, translated: str) -> str:
+    """Prove a lost output argument or a widened store without dispatching an unsafe kernel."""
+    layout = _interface(native)
+    kernel = _KERNEL.fullmatch(translated)
+    if not layout or not kernel:
+        return ""
+    names, _ = layout
+    body = kernel[3]
+    # Only compare our generated single entry with its original input slots. A different
+    # launch shape, helper, macro or unknown pointer expression warrants no inference.
+    if re.search(r'#|/\*|//|"|\b(?:__)?kernel\b', body):
+        return ""
+    parameters = kernel[2].split(", ")
+    if tuple(_INPUTS.get(p) for p in parameters[: len(names)]) != names:
+        return ""
+    if len(parameters) == len(names):
+        return "The kernel retains the input arguments but omits the final output argument."
+    if len(parameters) != len(names) + 1:
+        return ""
+    output = re.fullmatch(
+        r"__global (const )?(?:float|int|uint)(2|3|4|8|16)?\* (\w+)", parameters[-1]
+    )
+    if not output:
+        return ""
+    name = rf"\b{re.escape(output[3])}\b"
+    if output[1] and not re.search(name, body):
+        return "The final output argument is read-only and unused."
+    if (
+        output[2]
+        and not _REINDEX.search(body)
+        and not re.search(r"[{}]|\b(?:if|for|do|while|switch|return|goto)\b", body)
+        and re.search(r"(?:^|;)\s*" + name + r"\[i\]\s*=(?!=)[^;]+;\s*$", body)
+    ):
+        return f"Each work-item now stores a vector of {output[2]} words instead of one scalar."
+    return ""
+
+
 def accepts(result: Result) -> bool:
     f = result.feature
     if f.group in opencl_atomics.OPERATIONS:

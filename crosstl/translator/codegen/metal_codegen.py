@@ -3768,6 +3768,16 @@ class MetalCodeGen(
             _fragment_mapping,
             _fragment_mapping_provenance,
         ) = contract
+        # The SPIR-V role is part of the source type. In Metal, the
+        # operands of simdgroup_multiply_accumulate already specify it.
+        if (
+            getattr(matrix_type, "spirv_variant", None) == "KHR"
+            or (
+                isinstance(matrix_type, str)
+                and matrix_type.startswith("spirv_khr::CooperativeMatrix<")
+            )
+        ) and use in {"matrix_a", "matrix_b", "accumulator"}:
+            use = "unspecified"
         metadata = (scope, use, layout)
         if metadata != ("subgroup", "unspecified", "unspecified"):
             raise UnsupportedMetalFeatureError(

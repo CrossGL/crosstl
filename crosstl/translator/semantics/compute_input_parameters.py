@@ -20,6 +20,10 @@ the start of the body, whose members are set from the built-in variables, conver
 converts them: the leading components, and a signed integer from the unsigned one of equal bits. The entry may write
 the variable like any parameter. A parameter that the body never reads is dropped.
 
+A compute stage can also declare an input under another name, as in ``uint3 gid @input @gl_GlobalInvocationID;``.
+:func:`bind_compute_input_aliases` resolves reads of such names before the target renames stage variables, so
+:mod:`.builtin_input_reads` can pass each built-in to the helpers that need it.
+
 A structure that holds a built-in input next to a member that is none, or a built-in that no compute stage has, is
 refused with :class:`ComputeInputParameterError`. A structure without any built-in is a kernel argument, which
 :mod:`.compute_entry_values` and the generators place.
@@ -37,10 +41,17 @@ from .builtin_input_reads import (
     _walk,
     stage_entries,
 )
+from .builtin_stage_identifiers import _stage_functions
 from .builtin_values import glsl_builtin_name
-from .hub_types import iter_structs, type_from_node
+from .declaration_scopes import FreshNames, ScopedRenamer, declared_names
+from .hub_types import iter_functions, iter_structs, type_from_node
+from .stage_varyings import stage_name, stages
 
-__all__ = ["ComputeInputParameterError", "lower_compute_input_parameters"]
+__all__ = [
+    "ComputeInputParameterError",
+    "bind_compute_input_aliases",
+    "lower_compute_input_parameters",
+]
 
 _GLSL_TARGETS = frozenset({"opengl", "glsl", "webgl", "gles", "essl"})
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
@@ -73,11 +84,12 @@ _TARGETS = (
     | frozenset({"metal", "opencl"})
 )
 _INPUTS = {**_COMPUTE_INPUTS, **_METAL_COMPUTE_INPUTS}
+_BIND_ALIASES = _HLSL_TARGETS | {"slang", "wgsl", "metal", "cuda", "hip"}
 _COMPONENTS = "xyz"
 
 
 class ComputeInputParameterError(TranslationDiagnostic):
-    """A structure of compute inputs with a member no compute stage provides."""
+    """A compute input declaration the target cannot bind unambiguously."""
 
     code = CODE_PREFIX + "compute-input-parameter-unsupported"
 
@@ -153,6 +165,171 @@ def _value(builtin, declared):
         constructor = "int" if count == 1 else f"ivec{count}"
         value = A.FunctionCallNode(A.IdentifierNode(constructor), [value])
     return value
+
+
+class _AliasReads(ScopedRenamer):
+    """Find free variable reads, respecting local declarations and keeping called functions intact."""
+
+    def __init__(self, function, aliases):
+        super().__init__(set(), lambda _: False)
+        self.reads = {}
+        names = set(aliases) - {p.name for p in function.parameters or []}
+        self.visit(function.body, dict.fromkeys(names))
+
+    def visit(self, node, renames):
+        if isinstance(node, A.IdentifierNode) and node.name in renames:
+            self.reads.setdefault(node.name, []).append(node)
+        else:
+            super().visit(node, renames)
+
+
+def _aliases(stage, target):
+    """Compute inputs declared under a different name from the system value."""
+    aliases = {}
+    variables = getattr(stage, "local_variables", None) or []
+    for variable in variables:
+        if not isinstance(variable, A.VariableNode):
+            continue
+        attributes = variable.attributes or []
+        if not any(getattr(a, "name", "").lower() == "input" for a in attributes):
+            continue
+        names = {glsl_builtin_name(a) for a in attributes} - {None}
+        if not names & _SYSTEM_VALUES or names == {variable.name}:
+            continue
+        name = variable.name
+        if (
+            len(names) != 1
+            or name in _INPUTS
+            or variable.initial_value is not None
+            or any(
+                v is not variable and getattr(v, "name", None) == name
+                for v in variables
+            )
+        ):
+            raise ComputeInputParameterError(
+                f"conflicting declarations for compute input {name}", target=target
+            )
+        builtin = names.pop()
+        if any(
+            getattr(v, "name", None) == builtin and _builtin_of(v) != builtin
+            for v in variables
+        ):
+            raise ComputeInputParameterError(
+                f"conflicting declaration of {builtin}", target=target
+            )
+        if _value(builtin, variable.var_type) is None:
+            raise ComputeInputParameterError(
+                f"compute input {name} declares {builtin} with a type other than integers of at most its size",
+                target=target,
+            )
+        aliases[name] = (builtin, variable.var_type)
+    return aliases
+
+
+def _full_inputs(entry, aliases, target):
+    """An existing scalar parameter cannot also supply the other components of an alias."""
+    inputs = {builtin for builtin, _ in aliases.values()}
+    kept = []
+    for parameter in entry.parameters or []:
+        builtin = _builtin_of(parameter)
+        if (
+            parameter.name in aliases
+            and builtin
+            and builtin != aliases[parameter.name][0]
+        ):
+            raise ComputeInputParameterError(
+                f"conflicting declarations for compute input {parameter.name}",
+                target=target,
+            )
+        if builtin not in inputs or _has_own_type(builtin, parameter.param_type):
+            kept.append(parameter)
+            continue
+        value = _value(builtin, parameter.param_type)
+        if value is None:
+            raise ComputeInputParameterError(
+                f"conflicting input type for {builtin}", target=target
+            )
+        entry.body.statements.insert(
+            0, A.VariableNode(parameter.name, parameter.param_type, value)
+        )
+    entry.parameters = kept
+
+
+def _collect_reads(function, aliases, globals_, pending, target):
+    reads = _AliasReads(function, aliases).reads
+    if not reads:
+        return
+    hidden = declared_names(function.body) | globals_
+    hidden.update(p.name for p in function.parameters or [] if p.name != _builtin_of(p))
+    for name, identifiers in reads.items():
+        builtin, declared = aliases[name]
+        if name in globals_ or builtin in hidden:
+            raise ComputeInputParameterError(
+                f"conflicting declaration for {name} or {builtin} in {function.name}",
+                target=target,
+            )
+        previous, prior_type, *_ = pending.setdefault(
+            (id(function), name), (builtin, declared, identifiers, function)
+        )
+        if previous != builtin or type_from_node(prior_type) != type_from_node(
+            declared
+        ):
+            raise ComputeInputParameterError(
+                f"shared helper {function.name} reads conflicting declarations of {name}",
+                target=target,
+            )
+
+
+def bind_compute_input_aliases(program, target):
+    """Resolve free reads before stage names can be changed to avoid module-level function names."""
+    if target not in _BIND_ALIASES or not isinstance(program, A.ShaderNode):
+        return
+    blocks = stages(program)
+    bindings = [
+        (stage, aliases)
+        for stage in blocks
+        if stage_name(stage) == "compute"
+        and stage.entry_point is not None
+        and (aliases := _aliases(stage, target))
+    ]
+    if not bindings:
+        return
+    module = {}
+    for function in program.functions or []:
+        module.setdefault(function.name, []).append(function)
+    globals_ = {
+        v.name
+        for v in [*program.global_variables, *program.constants]
+        if getattr(v, "name", None)
+    }
+    # Leave the bodies intact until all stages that call a shared helper have agreed on its inputs.
+    pending = {}
+    for stage, aliases in bindings:
+        functions = (
+            iter_functions(program)
+            if len(blocks) == 1
+            else _stage_functions(stage, module)
+        )
+        for function in functions:
+            _collect_reads(function, aliases, globals_, pending, target)
+        _full_inputs(stage.entry_point, aliases, target)
+        stage.local_variables = [
+            v for v in stage.local_variables if getattr(v, "name", None) not in aliases
+        ]
+
+    names = None
+    for (_, name), (builtin, declared, reads, function) in pending.items():
+        replacement = builtin
+        if not _has_own_type(builtin, declared):
+            if names is None:
+                names = FreshNames(program)
+                names.taken.update(f.name for f in iter_functions(program))
+            replacement = names.fresh(f"cgl_input_{name}")
+            function.body.statements.insert(
+                0, A.VariableNode(replacement, declared, _value(builtin, declared))
+            )
+        for read in reads:
+            read.name = replacement
 
 
 class _Structures:

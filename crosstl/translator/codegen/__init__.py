@@ -71,7 +71,7 @@ _builtin(
     "HLSLCodeGen",
     aliases=("hlsl", "dx"),
     target_aliases=("dx11", "dx12", "d3d11", "d3d12"),
-    target_profiles=("directx-11", "directx-12"),
+    target_profiles=("directx-11", "directx-12", "directx-12-draw-bases"),
     file_extensions=(".hlsl",),
     format_backend="directx",
 )
@@ -130,7 +130,7 @@ _builtin(
     "SPIRV_codegen",
     "VulkanSPIRVCodeGen",
     aliases=("spirv", "spv"),
-    target_profiles=("vulkan-khr-cooperative-matrix",),
+    target_profiles=("vulkan-khr-cooperative-matrix", "vulkan-cooperative-matrix"),
     file_extensions=(".spvasm",),
     format_backend="vulkan",
 )
