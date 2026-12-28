@@ -91,14 +91,14 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--execute",
         action="store_true",
-        help="also run supported compute probes on the conformance harness's runtimes and compare them with the "
+        help="also run supported compute probes on available runtimes and compare them with the "
         "native probe, and link supported GLSL, GLSL ES and WebGL probes in an OpenGL or OpenGL ES context",
     )
     run.add_argument(
         "--runtimes",
         default="available",
-        help="with --execute, the conformance harness's runtimes to run probes on: available (the default), or a "
-        "comma-separated list of runtime ids, each of which must then be available",
+        help="with --execute, use available (the default) or a comma-separated list of runtime ids "
+        "such as opengles-llvmpipe, each of which must then be available",
     )
     run.add_argument(
         "--execution-only",

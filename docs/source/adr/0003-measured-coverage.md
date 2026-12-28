@@ -100,7 +100,18 @@ give each row the number of probes that ran, or mark it compile-only when the ha
 compiles and links the native probe and the translation of each supported GLSL graphics probe in an OpenGL 4.5 core
 context, and of each GLSL ES and WebGL 2 probe in an OpenGL ES 3.2 context, on llvmpipe, one stage at a time as a
 separable program; a translation the driver rejects or cannot link, where the native probe links, is wrong, and the
-row gives the number linked. The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
+row gives the number linked.
+
+For GLSL ES, the Linux job also dispatches eligible buffer-only compute shaders in the same OpenGL ES
+3.2 context. The input row compares the native probe with its round trip through CrossGL. The output row
+compares the native probe with the GLSL ES generated from the corresponding CrossGL probe. Each shader
+gets fresh input buffers and a guarded output buffer. Both dispatches must produce comparable evidence
+before the row gets execution credit. A missing context or invalid reference cannot establish a wrong
+translation. These checks use one invocation per workgroup and exclude uniforms, textures, shared
+memory and atomics. Graphics and WebGL probes retain their link verdicts. Select this runtime directly
+with `--execute --runtimes opengles-llvmpipe`.
+
+The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a
 fused multiply-add gives the same value. Constants should sum exactly before an input joins the sum, because Mesa
 reassociates additions that the SPIR-V does not mark `NoContraction`.
