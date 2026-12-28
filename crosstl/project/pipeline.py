@@ -139,6 +139,7 @@ from crosstl.project.directx_toolchain import (
     dxc_profile_for_source,
     dxc_specialization_check_arguments,
     hlsl_requires_native_16bit_types,
+    minimum_shader_model,
 )
 from crosstl.project.dispatch_contracts import (
     DISPATCH_CONTRACT_EVALUATION_KIND,
@@ -291,6 +292,7 @@ from crosstl.translator.semantics.declared_identifiers import (
     generate_refusing_undeclared_identifiers,
     recorded_undeclared_identifier,
 )
+from crosstl.translator.semantics.direct3d_draw_bases import request_draw_bases
 from crosstl.translator.semantics.immediate_parameters import (
     recording_helper_specializations,
 )
@@ -4356,19 +4358,19 @@ def _normalized_targets(targets: Sequence[str] | str) -> list[str]:
     return normalized_targets
 
 
-def _project_vulkan_profile(targets):
-    """Keep the native matrix profile through planning, which keys artifacts by backend."""
-    if isinstance(targets, str):
-        targets = [targets]
-    options = target_profiles("vulkan")
-    selected = set()
-    for name in targets:
-        if normalize_backend_name(name) == "vulkan":
-            key = name.strip().lower()
-            selected.add(key if key in options else None)
-    if len(selected) > 1:
-        raise ValueError("Choose one Vulkan profile per project output directory")
-    return next(iter(selected), None)
+def _project_target_profiles(targets):
+    """Preserve code generation profiles through a plan keyed by canonical backend."""
+    selected = {}
+    for name in [targets] if isinstance(targets, str) else targets:
+        backend = normalize_backend_name(name)
+        if backend not in ("vulkan", "directx"):
+            continue
+        key = name.strip().lower()
+        profile = key if key in target_profiles(backend) else None
+        if selected.setdefault(backend, profile) != profile:
+            label = "Vulkan" if backend == "vulkan" else "DirectX"
+            raise ValueError(f"Choose one {label} profile per project output directory")
+    return {key: value for key, value in selected.items() if value}
 
 
 def _supported_target_names() -> list[str]:
@@ -10422,7 +10424,7 @@ class _ProjectTranslationWorkerContext:
     format_output: bool
     output_dir_blocked: bool
     publication_staging_token: str
-    vulkan_profile: str | None = None
+    profiles: Mapping[str, str] = field(default_factory=dict)
 
 
 _PROJECT_TRANSLATION_WORKER_CONTEXT: _ProjectTranslationWorkerContext | None = None
@@ -10450,13 +10452,7 @@ def _run_project_translation_worker(
     try:
         report = _translate_project_impl(
             context.config,
-            targets=(
-                (
-                    context.vulkan_profile
-                    if request.target == "vulkan" and context.vulkan_profile
-                    else request.target
-                ),
-            ),
+            targets=(context.profiles.get(request.target, request.target),),
             output_dir=None,
             variants=None,
             format_output=context.format_output,
@@ -11182,7 +11178,7 @@ def _project_translation_timeout_result(
 
 def _translate_project_jobs_concurrently(
     *,
-    vulkan_profile: str | None = None,
+    profiles: Mapping[str, str] | None = None,
     config: ProjectConfig,
     scan: ProjectScan,
     targets: Sequence[str],
@@ -11221,7 +11217,7 @@ def _translate_project_jobs_concurrently(
 
     context = _ProjectTranslationWorkerContext(
         config=config,
-        vulkan_profile=vulkan_profile,
+        profiles=profiles or {},
         dispatch_artifact_plan=scan.dispatch_artifact_plan,
         metadata_source_matches=metadata_source_matches,
         preserve_source_suffix=frozenset(preserve_source_suffix),
@@ -11510,7 +11506,7 @@ def _project_translation_checkpoint_identity(
     scan: ProjectScan,
     targets: Sequence[str],
     *,
-    vulkan_profile: str | None = None,
+    profiles: Mapping[str, str] | None = None,
     format_output: bool,
     validate: bool,
     run_toolchains: bool,
@@ -11529,8 +11525,8 @@ def _project_translation_checkpoint_identity(
         "validate": validate,
         "runToolchains": run_toolchains,
     }
-    if vulkan_profile:
-        invocation["vulkanProfile"] = vulkan_profile
+    for backend, profile in (profiles or {}).items():
+        invocation[f"{backend}Profile"] = profile
     linked = linked_source_hashes(
         scan.config.root,
         [
@@ -28103,6 +28099,7 @@ def _crossgl_ast_for_project_target(
         request_word_views(ast)
     request_narrow_buffer_layout(ast, narrow_buffer_layout, target)
     keep_native_matrices(ast, profile or target)
+    request_draw_bases(ast, profile)
     apply_rule_carrying(ast, original_source_backend, target, entry_point)
     return ast
 
@@ -29804,11 +29801,7 @@ def _translate_project_impl(
 
     requested_targets = targets if targets is not None else config.targets
     selected_targets = _normalized_targets(requested_targets)
-    vulkan_profile = (
-        _project_vulkan_profile(requested_targets)
-        if "vulkan" in selected_targets
-        else None
-    )
+    profiles = _project_target_profiles(requested_targets)
     if not selected_targets:
         selected_targets = ["cgl"]
 
@@ -29871,7 +29864,7 @@ def _translate_project_impl(
             _project_translation_checkpoint_identity(
                 scan,
                 selected_targets,
-                vulkan_profile=vulkan_profile,
+                profiles=profiles,
                 format_output=format_output,
                 validate=validate,
                 run_toolchains=run_toolchains,
@@ -29886,7 +29879,7 @@ def _translate_project_impl(
     ) and translation_job_override is None:
         _translate_project_jobs_concurrently(
             config=config,
-            vulkan_profile=vulkan_profile,
+            profiles=profiles,
             scan=scan,
             targets=selected_targets,
             dispatch_artifacts=dispatch_artifacts,
@@ -30610,7 +30603,7 @@ def _translate_project_impl(
                             if linked_sources
                             else {}
                         )
-                    profile = vulkan_profile if target == "vulkan" else None
+                    profile = profiles.get(target)
                     if profile:
                         artifact["provenance"]["targetProfile"] = profile
                     translate_kwargs: dict[str, Any] = {
@@ -38922,7 +38915,8 @@ def _runtime_loader_directx_entry_profile_metadata(
         adapter, package_root=package_root
     )
     if entry_profiles is None:
-        return [{"entry": None, "profile": "lib_6_3"}]
+        source = _runtime_loader_directx_source(adapter, package_root=package_root)
+        return [{"entry": None, "profile": dxc_profile_for_source("lib_6_3", source)}]
     return [{"entry": entry, "profile": profile} for entry, profile in entry_profiles]
 
 
@@ -39025,7 +39019,9 @@ def _runtime_loader_target_load_metadata(
         }
         if compiler_arguments:
             metadata["compilerArguments"] = list(compiler_arguments)
-            metadata["minimumShaderModel"] = "6.2"
+        minimum = minimum_shader_model(source)
+        if minimum:
+            metadata["minimumShaderModel"] = f"{minimum[0]}.{minimum[1]}"
         return metadata
     return {}
 
@@ -48597,11 +48593,14 @@ def _provenance_contract_reasons(
             reasons.append(
                 f"{prefix}.softwareSubgroupPolicy requires DirectX or OpenGL"
             )
-    if "targetProfile" in provenance and (
-        artifact.get("target") != "vulkan"
-        or provenance["targetProfile"] not in target_profiles("vulkan")
-    ):
-        reasons.append(f"{prefix}.targetProfile requires a supported Vulkan profile")
+    if "targetProfile" in provenance:
+        target = artifact.get("target")
+        if target not in ("vulkan", "directx") or provenance[
+            "targetProfile"
+        ] not in target_profiles(target):
+            reasons.append(
+                f"{prefix}.targetProfile must match a supported target profile"
+            )
     if "cooperativeMatrixMmaProfile" in provenance:
         if artifact.get("target") not in {"directx", "opengl"}:
             reasons.append(
