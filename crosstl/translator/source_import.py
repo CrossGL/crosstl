@@ -32,13 +32,15 @@ def imported_crossgl(
 ):
     """The CrossGL text of ``source``, or None for a language without an importer.
 
-    ``target`` is the language to write next, which only the Slang importer looks at. ``ast`` is the parsed source of a
+    ``target`` is the language to write next, which Slang and OpenCL C round trips can use. ``ast`` is the parsed source of a
     caller that has read it already; the importer changes it.
     """
     if source_spec.reverse_codegen_factory is None:
         return None
     options = source_spec.frontend_source_options(source_options)
-    if source_spec.name != "slang":
+    # Preserve native work-item queries on OpenCL C round trips only. Other
+    # destinations can still share the portable three-dimensional import.
+    if source_spec.name != "slang" and not (source_spec.name == target == "opencl"):
         target = None
 
     def produce():

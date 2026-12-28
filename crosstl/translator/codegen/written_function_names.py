@@ -45,6 +45,7 @@ from .lowering_refusals import refuse_unsupported
 
 __all__ = [
     "CUDA_CALLABLE_FUNCTION_NAMES",
+    "CUDA_TEMPLATED_CALLABLE_FUNCTION_NAMES",
     "HLSL_CALLABLE_FUNCTION_NAMES",
     "HLSL_PAYLOAD_ACCESS_QUALIFIER",
     "METAL_CALLABLE_FUNCTION_NAMES",
@@ -57,8 +58,11 @@ __all__ = [
 HLSL_CALLABLE_FUNCTION_NAMES = HLSL_INTRINSIC_FUNCTION_NAMES | frozenset({"sizeof"})
 # CUDA and HIP: the device library and runtime functions ``cuda_runtime.h`` and ``hip/hip_runtime.h`` declare, with
 # the warp intrinsics (:data:`~crosstl.translator.semantics.builtin_function_names.CUDA_FUNCTION_NAMES`), and the C++
-# operators ``sizeof`` and ``alignof`` ([expr.sizeof], [expr.alignof]).
+# operators ``sizeof`` and ``alignof`` ([expr.sizeof], [expr.alignof]). ``tex1D<T>``, ``tex2D<T>`` and ``tex3D<T>``
+# are function templates in ``texture_indirect_functions.h`` whose bare names collide with HLSL's non-templated
+# sampler intrinsics ``tex1D(s, u)``, ``tex2D(s, uv)`` and ``tex3D(s, uvw)``.
 CUDA_CALLABLE_FUNCTION_NAMES = CUDA_FUNCTION_NAMES | frozenset({"sizeof", "alignof"})
+CUDA_TEMPLATED_CALLABLE_FUNCTION_NAMES = frozenset({"tex1D", "tex2D", "tex3D"})
 METAL_CALLABLE_FUNCTION_NAMES = (
     METAL_LIBRARY_FUNCTION_NAMES
     | frozenset(SAMPLER_STATE_CALL_ARGUMENTS)
@@ -115,8 +119,11 @@ _TYPE_DECLARATIONS = (
     re.compile(r"\busing\s+([A-Za-z_]\w*)\s*="),
     re.compile(r"\btypedef\b[^;{}]*?\b([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*;"),
 )
-# An unqualified call: an identifier, not after ``.``, ``->`` or ``::``, followed by an argument list.
-_CALL = re.compile(r"(?<![\w.:])(?<!->)([A-Za-z_]\w*)[ \t]*\(")
+# An unqualified call: an identifier, not after ``.``, ``->`` or ``::``, optionally with explicit template arguments,
+# followed by an argument list. Templated calls are located by walking backwards from ``>(`` so relational ``<`` and
+# ``>`` expressions in large generated shaders never trigger regex backtracking.
+_PLAIN_CALL = re.compile(r"(?<![\w.:])(?<!->)([A-Za-z_]\w*)[ \t]*\(")
+_TEMPLATED_CALL_CLOSE = re.compile(r"(?<![-=])>[ \t]*\(")
 # Words that may stand before a call at the start of a statement without making it a declaration.
 _STATEMENT_WORDS = frozenset(
     {"return", "else", "do", "case", "default", "goto", "throw", "co_return", "new"}
@@ -128,8 +135,60 @@ _DECLARATION_WORD = re.compile(
 )
 
 
+def _iter_templated_calls(body: str):
+    """Yield ``(name_start, name)`` for each unqualified ``name<...>(`` call in ``body``."""
+    for match in _TEMPLATED_CALL_CLOSE.finditer(body):
+        gt_pos = match.start()
+        depth = 1
+        idx = gt_pos - 1
+        lt_pos = -1
+        while idx >= 0:
+            ch = body[idx]
+            if ch == ">":
+                if idx > 0 and body[idx - 1] in "-=":
+                    break
+                depth += 1
+            elif ch == "<":
+                if (idx > 0 and body[idx - 1] == "<") or (
+                    idx + 1 <= gt_pos and body[idx + 1] == "="
+                ):
+                    break
+                depth -= 1
+                if depth == 0:
+                    lt_pos = idx
+                    break
+            elif ch in "();{}=":
+                break
+            elif ch in "&|" and idx > 0 and body[idx - 1] == ch:
+                break
+            idx -= 1
+        if lt_pos <= 0:
+            continue
+        ident_end = lt_pos
+        while ident_end > 0 and body[ident_end - 1] in " \t":
+            ident_end -= 1
+        ident_start = ident_end
+        while ident_start > 0 and (
+            body[ident_start - 1].isalnum() or body[ident_start - 1] == "_"
+        ):
+            ident_start -= 1
+        if ident_start == ident_end or body[ident_start].isdigit():
+            continue
+        if ident_start > 0 and body[ident_start - 1] in ".:":
+            continue
+        if ident_start > 1 and body[ident_start - 2 : ident_start] == "->":
+            continue
+        yield ident_start, body[ident_start:ident_end]
+
+
+def _blank(match: re.Match[str]) -> str:
+    span = match.group(0)
+    newlines = span.count("\n")
+    return " " + "\n" * newlines if newlines else " "
+
+
 def _code_text(code):
-    return _NON_CODE.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)), code)
+    return _NON_CODE.sub(_blank, code)
 
 
 def _is_declaration_prefix(prefix):
@@ -153,69 +212,116 @@ def _is_declaration_prefix(prefix):
 
 def _declared_names(text, names):
     """The members of ``names`` that ``text`` declares as a function, a macro or a type."""
+    if not names:
+        return set()
     declared = set(_DEFINE.findall(text)) & names
     body = _PREPROCESSOR_LINE.sub("", text)
     for pattern in _TYPE_DECLARATIONS:
         declared.update(name for name in pattern.findall(body) if name in names)
-    for match in _CALL.finditer(body):
+    remaining = names - declared
+    if not remaining:
+        return declared
+    alternation = "|".join(
+        sorted((re.escape(name) for name in remaining), key=len, reverse=True)
+    )
+    candidate_plain = re.compile(rf"(?<![\w.:])(?<!->)({alternation})[ \t]*\(")
+    for match in candidate_plain.finditer(body):
         name = match.group(1)
-        if name not in names or name in declared:
+        if name in declared:
             continue
         line_start = body.rfind("\n", 0, match.start()) + 1
         if _is_declaration_prefix(body[line_start : match.start()]):
             declared.add(name)
-    for match in _VALUE_DECLARATION.finditer(body):
-        prefix_word, name = match.group(1), match.group(2)
-        if name in names and prefix_word not in _STATEMENT_WORDS:
-            declared.add(name)
+    if len(declared) < len(names) and ">" in body:
+        for name_start, name in _iter_templated_calls(body):
+            if name not in names or name in declared:
+                continue
+            line_start = body.rfind("\n", 0, name_start) + 1
+            if _is_declaration_prefix(body[line_start:name_start]):
+                declared.add(name)
+    if len(declared) < len(names):
+        for match in _VALUE_DECLARATION.finditer(body):
+            prefix_word, name = match.group(1), match.group(2)
+            if name in names and prefix_word not in _STATEMENT_WORDS:
+                declared.add(name)
     return declared
 
 
+def _is_refused_callee(name, callable_names, refuse_reserved):
+    if name in callable_names:
+        return False
+    if name in BUILTIN_FUNCTION_NAMES:
+        return True
+    return (
+        refuse_reserved
+        and name.startswith(RESERVED_NAME_PREFIX)
+        and not name.startswith(_INTERNAL_HELPER_PREFIXES)
+    )
+
+
 def written_foreign_call_names(
-    code, callable_names, non_calls=(), *, refuse_reserved=False
+    code,
+    callable_names,
+    non_calls=(),
+    templated_callable_names=(),
+    *,
+    refuse_reserved=False,
 ):
     """The built-in (and optionally reserved-name) functions ``code`` calls unqualified that neither the target nor
     the program defines, sorted.
 
-    ``callable_names`` is the set of built-in functions the target defines, and ``non_calls`` the patterns of the
-    target's syntax that read as a call but are not one. When ``refuse_reserved`` is true, any unqualified call to an
-    undeclared ``__``-prefixed identifier outside ``callable_names`` is reported as well, catching calls that
-    :mod:`~crosstl.translator.semantics.declared_functions` left for target lowering. A call in a comment, a string
-    literal, a preprocessor line or an attribute, a method or qualified call (``tex.Sample(...)``,
+    ``callable_names`` is the set of built-in functions the target defines, ``templated_callable_names`` the additional
+    built-in function templates the target defines only with explicit template arguments, and ``non_calls`` the
+    patterns of the target's syntax that read as a call but are not one. When ``refuse_reserved`` is true, any
+    unqualified call to an undeclared ``__``-prefixed identifier outside ``callable_names`` is reported as well,
+    catching calls that :mod:`~crosstl.translator.semantics.declared_functions` left for target lowering. A call in a
+    comment, a string literal, a preprocessor line or an attribute, a method or qualified call (``tex.Sample(...)``,
     ``metal::fast::sin(...)``) and a call to a function, macro or type the output declares is not refused.
     """
-    if not isinstance(code, str):
+    if not isinstance(code, str) or "(" not in code:
         return []
     text = _code_text(code)
     for pattern in non_calls:
-        text = pattern.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)), text)
-    body = _PREPROCESSOR_LINE.sub(
-        lambda match: re.sub(r"[^\n]", " ", match.group(0)), text
-    )
-    called = {
-        match.group(1)
-        for match in _CALL.finditer(body)
-        if (
-            match.group(1) in BUILTIN_FUNCTION_NAMES
-            or (
-                refuse_reserved
-                and match.group(1).startswith(RESERVED_NAME_PREFIX)
-                and not match.group(1).startswith(_INTERNAL_HELPER_PREFIXES)
-            )
-        )
-        and match.group(1) not in callable_names
-    }
+        if pattern is HLSL_PAYLOAD_ACCESS_QUALIFIER and ":" not in text:
+            continue
+        text = pattern.sub(_blank, text)
+    body = _PREPROCESSOR_LINE.sub("", text) if "#" in text else text
+    plain_names = set(_PLAIN_CALL.findall(body))
+    if not refuse_reserved:
+        called = (plain_names & BUILTIN_FUNCTION_NAMES) - callable_names
+    else:
+        called = {
+            name
+            for name in plain_names
+            if _is_refused_callee(name, callable_names, refuse_reserved)
+        }
+    if ">" in body:
+        for _, name in _iter_templated_calls(body):
+            if name not in templated_callable_names and _is_refused_callee(
+                name, callable_names, refuse_reserved
+            ):
+                called.add(name)
     if not called:
         return []
     return sorted(called - _declared_names(text, frozenset(called)))
 
 
 def refuse_written_foreign_calls(
-    code, callable_names, target_label, non_calls=(), *, refuse_reserved=False
+    code,
+    callable_names,
+    target_label,
+    non_calls=(),
+    templated_callable_names=(),
+    *,
+    refuse_reserved=False,
 ):
     """Refuse, in the rendering in progress, each foreign or undeclared reserved-name function ``code`` still calls."""
     for name in written_foreign_call_names(
-        code, callable_names, non_calls, refuse_reserved=refuse_reserved
+        code,
+        callable_names,
+        non_calls,
+        templated_callable_names,
+        refuse_reserved=refuse_reserved,
     ):
         if name in BUILTIN_FUNCTION_NAMES:
             detail = (

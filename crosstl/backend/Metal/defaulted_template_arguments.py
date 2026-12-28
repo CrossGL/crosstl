@@ -15,6 +15,7 @@ only the primary template.
 
 from __future__ import annotations
 
+from functools import cached_property
 from typing import Any
 
 
@@ -58,7 +59,7 @@ def primary_template_structs_by_name(preprocessor: Any, source: str) -> dict[str
 
 
 def canonical_struct_template_arguments(
-    preprocessor: Any,
+    spellings: StructArgumentSpellings,
     template: Any,
     template_arguments: list[str],
     discovered_structs: Any = None,
@@ -71,14 +72,7 @@ def canonical_struct_template_arguments(
     ``alias_types`` spells references to alias templates as the types they denote, so that ``Pair<half>``,
     ``Pair<half, accum_t<half>>`` and ``Pair<half, float>`` are one type when ``accum_t<half>`` is ``float``.
     """
-    # An argument can name a struct specialization by its template-id or, once materialized, by its concrete name.
-    names = {
-        preprocessor._template_specialization_key(source, list(arguments)): name
-        for name, (
-            source,
-            arguments,
-        ) in preprocessor._materialized_struct_specializations.items()
-    }
+    preprocessor = spellings.preprocessor
 
     def complete(arguments: list[str]) -> list[str] | None:
         completed = preprocessor._template_arguments_with_resolved_defaults(
@@ -95,7 +89,9 @@ def canonical_struct_template_arguments(
                 )
                 for argument in completed
             ]
-        return preprocessor._canonical_materialized_struct_arguments(completed, names)
+        return preprocessor._canonical_materialized_struct_arguments(
+            completed, spellings.materialized_names
+        )
 
     if alias_types is not None:
         template_arguments = [alias_types.expand(part) for part in template_arguments]
@@ -120,6 +116,7 @@ class StructArgumentSpellings:
     """
 
     def __init__(self, preprocessor, aliases, concrete_structs):
+        self.preprocessor = preprocessor
         self.aliases = {
             name: bindings[0]
             for name, bindings in aliases.items()
@@ -136,6 +133,21 @@ class StructArgumentSpellings:
                 if name in concrete_structs:
                     key = self._key(source, arguments)
                     self.spellings.setdefault(key, arguments)
+
+    @cached_property
+    def materialized_names(self):
+        # The outer materialization loop adds concrete names between scans.
+        # Only this index is fixed within a scan. Newly discovered references
+        # and aliases are still resolved at each use.
+        return {
+            self.preprocessor._template_specialization_key(
+                source, list(arguments)
+            ): name
+            for name, (
+                source,
+                arguments,
+            ) in self.preprocessor._materialized_struct_specializations.items()
+        }
 
     def _key(self, name, arguments):
         return name, tuple(

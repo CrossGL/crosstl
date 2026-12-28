@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import re
+import zlib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from urllib.parse import quote, unquote
@@ -12,6 +14,10 @@ MARKER = "<!-- crosstl-tracker key={} -->"
 ITEMS = "<!-- crosstl-tracker items={} -->"
 _MARKER = re.compile(r"<!-- crosstl-(?:tracker|coverage) key=([^\s>]+) -->")
 _ITEMS = re.compile(r"<!-- crosstl-tracker items=(\S*) -->")
+# A large native checker outage can cover thousands of cells in one issue. A colon in
+# an ordinary item is percent-escaped, so this prefix cannot be a legacy item name.
+_PACKED = "z1:"
+_MAX_UNPACKED = 4 * 1024 * 1024
 _UNSAFE = re.compile(r"[^\w.:+-]")
 
 # People change these after an issue is filed, so they are set when it is created and never put back.
@@ -81,9 +87,11 @@ class Scan:
     # The commit that was measured. An issue closed by a later fix is not reopened by an older measurement.
     commit: str = ""
     observed: frozenset[str] | None = None
+    # Historical failures may identify new work, but never decide the state of an existing report.
+    create_only: bool = False
 
     def owns(self, key: str) -> bool:
-        return any(
+        return not self.create_only and any(
             key == name or (name.endswith("/") and key.startswith(name))
             for name in self.owned
         )
@@ -133,11 +141,36 @@ def key_of(body: str | None) -> str:
 
 
 def items_marker(items: Iterable[str]) -> str:
-    """A hidden record of the features or programs an issue covers."""
-    return ITEMS.format(",".join(quote(item, safe="/.") for item in sorted(set(items))))
+    """Keep small reports readable and retain exact item identities through large partial runs."""
+    names = ",".join(quote(item, safe="/.") for item in sorted(set(items)))
+    if 24_000 < len(names) <= _MAX_UNPACKED and names.count(",") <= 65_535:
+        packed = base64.b64encode(zlib.compress(names.encode("ascii"), 9)).decode(
+            "ascii"
+        )
+        if len(packed) + len(_PACKED) < len(names):
+            names = _PACKED + packed
+    return ITEMS.format(names)
 
 
 def items_of(body: str | None) -> frozenset[str]:
     found = _ITEMS.search(body or "")
-    names = found.group(1).split(",") if found and found.group(1) else []
-    return frozenset(unquote(name) for name in names)
+    if not found or not found.group(1):
+        return frozenset()
+    names = found.group(1)
+    if names.startswith(_PACKED):
+        # Issue bodies are editable. Never inflate unbounded input or treat a damaged marker as an empty set.
+        decoder = zlib.decompressobj()
+        try:
+            data = base64.b64decode(names[len(_PACKED) :], validate=True)
+            raw = decoder.decompress(data, _MAX_UNPACKED + 1)
+            if (
+                not decoder.eof
+                or decoder.unused_data
+                or len(raw) > _MAX_UNPACKED
+                or raw.count(b",") > 65_535
+            ):
+                raise ValueError("Invalid compressed issue items")
+            names = raw.decode("ascii")
+        except zlib.error as error:
+            raise ValueError("Invalid compressed issue items") from error
+    return frozenset(unquote(name) for name in names.split(","))

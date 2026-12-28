@@ -41,10 +41,10 @@ from .uniform_functions import uniform_functions
 from .workgroup_uniform_load import FUNCTION as UNIFORM_LOAD
 from .workgroup_uniform_load import PREFIX as UNIFORM_LOAD_HELPER
 
-__all__ = ["TARGETS", "keep_barriers_in_step"]
+__all__ = ["SOFTWARE_SUBGROUPS", "TARGETS", "keep_barriers_in_step"]
 
 TARGETS = frozenset({"directx", "opencl", "opengl", "rust", "slang", "vulkan", "wgsl"})
-_SOFTWARE_SUBGROUPS = frozenset({"directx", "opengl"})
+SOFTWARE_SUBGROUPS = frozenset({"directx", "opengl"})
 FLAG = "still_running"
 IN_STEP = "in_step"
 
@@ -97,13 +97,16 @@ def _children(node):
     return [get_child(node, field, key) for field, key in child_slot_list(node)]
 
 
-def _nodes(root):
+def _nodes(root, child_lists=None):
     pending = list(root) if isinstance(root, list) else [root]
     while pending:
         node = pending.pop()
         if node is not None:
             yield node
-            pending.extend(_children(node))
+            children = _children(node)
+            if child_lists is not None:
+                child_lists[id(node)] = children
+            pending.extend(children)
 
 
 def _statements(body):
@@ -253,15 +256,38 @@ class _Program:
         self.held = {}
         self.added = []
         self.synchronizing = set()
-        while True:
-            found = {
-                name
-                for name, overloads in self.functions.items()
-                if any(self.synchronizes(function.body) for function in overloads)
-            }
-            if found == self.synchronizing:
-                break
-            self.synchronizing = found
+        self.initial_sync = set()
+        self.calls = {}
+        self.branching = set()
+        self.returning = set()
+        self._scan_functions()
+
+    def _scan_functions(self):
+        """Find synchronizing overloads before rewriting any bodies, following calls backwards."""
+        callers, pending = {}, []
+        for overloads in self.functions.values():
+            for function in overloads:
+                calls = self.calls[id(function)] = []
+                for node in _nodes(function.body):
+                    if isinstance(node, A.FunctionCallNode):
+                        name = call_name(node)
+                        if name in self.functions:
+                            calls.append(node)
+                            callers.setdefault(name, []).append(function)
+                        elif name in self.barriers or self.loads_uniformly(node):
+                            pending.append(function)
+                    elif isinstance(node, A.IfNode):
+                        self.branching.add(id(function))
+                    elif isinstance(node, A.ReturnNode):
+                        self.returning.add(id(function))
+        # The caller may resolve to any overload. Keep each overload's own status
+        # for the uniformity pass, which runs before any branches or exits move.
+        while pending:
+            function = pending.pop()
+            self.initial_sync.add(id(function))
+            if function.name not in self.synchronizing:
+                self.synchronizing.add(function.name)
+                pending.extend(callers.get(function.name, ()))
 
     def written_arguments(self, call):
         """The arguments ``call`` may write."""
@@ -382,20 +408,30 @@ class _Uniformity:
 
     def __init__(self, program, function, uniform):
         self.program = program
-        self.locals = {
-            node.name
-            for node in _nodes(function.body)
-            if isinstance(node, A.VariableNode)
-        }
-        self.inputs = set(uniform)
-        self.varying = {parameter.name for parameter in function.parameters or []}
-        self.varying -= self.inputs
-        while True:
-            count = len(self.varying)
-            for statement in _statements(function.body):
-                self._visit(statement, True)
-            if len(self.varying) == count:
-                return
+        # The function is read-only until the varying names stop growing.
+        # The rewrites that use these facts can then change the same nodes.
+        self._child_lists = {}
+        try:
+            self.locals = {
+                node.name
+                for node in _nodes(function.body, self._child_lists)
+                if isinstance(node, A.VariableNode)
+            }
+            self.inputs = set(uniform)
+            self.varying = {parameter.name for parameter in function.parameters or []}
+            self.varying -= self.inputs
+            while True:
+                count = len(self.varying)
+                for statement in _statements(function.body):
+                    self._visit(statement, True)
+                if len(self.varying) == count:
+                    return
+        finally:
+            self._child_lists.clear()
+
+    def _children(self, node):
+        found = self._child_lists.get(id(node))
+        return found if found is not None else _children(node)
 
     def name(self, name):
         if name in self.varying:
@@ -423,13 +459,13 @@ class _Uniformity:
         if isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--", "&", "*"):
             return False
         return isinstance(node, _VALUES) and all(
-            self.value(child) for child in _children(node)
+            self.value(child) for child in self._children(node)
         )
 
     def _write(self, place, same):
         root = _root(place)
         if root in self.locals and not (
-            same and all(self.value(child) for child in _children(place))
+            same and all(self.value(child) for child in self._children(place))
         ):
             self.varying.add(root)
 
@@ -456,7 +492,7 @@ class _Uniformity:
             return
         if isinstance(node, _LOOPS):
             inside = same and self.even_loop(node)
-            for child in _children(node):
+            for child in self._children(node):
                 self._visit(child, inside)
             return
         place = _written(node)
@@ -471,7 +507,7 @@ class _Uniformity:
             same = same and self.value(node.expression)
         elif isinstance(node, A.MatchNode):
             same = False
-        for child in _children(node):
+        for child in self._children(node):
             self._visit(child, same)
 
     def even_loop(self, loop):
@@ -494,7 +530,9 @@ class _Uniformity:
             )
         elif isinstance(statement, (A.SwitchNode, A.MatchNode)):
             same = False
-        return any(self._uneven_jump(child, same) for child in _children(statement))
+        return any(
+            self._uneven_jump(child, same) for child in self._children(statement)
+        )
 
 
 class _Exits:
@@ -1040,11 +1078,7 @@ def keep_barriers_in_step(program, target) -> int:
     if not kernels:
         return 0
     facts = _Program(program, target)
-    if not any(
-        facts.synchronizes(function.body)
-        for overloads in facts.functions.values()
-        for function in overloads
-    ):
+    if facts.initial_sync.isdisjoint(facts.returning):
         return 0
     functions = workgroup_parameters(facts, kernels)
     changed = 0
@@ -1055,7 +1089,7 @@ def keep_barriers_in_step(program, target) -> int:
             or not _is_void(function)
             or not _returns(function.body)
             or not facts.synchronizes(function.body)
-            or (target in _SOFTWARE_SUBGROUPS and _uses_subgroups(facts, function))
+            or (target in SOFTWARE_SUBGROUPS and _uses_subgroups(facts, function))
         ):
             continue
         statements = _Exits(facts, function, uniform).rewrite()
@@ -1098,23 +1132,29 @@ def workgroup_parameters(facts, kernels):
             if id(function) not in found:
                 known = _unwritten_parameters(facts, function)
                 found[id(function)] = function, known
+    # Calls can only remove names from these sets. A module without candidates
+    # needs no propagation, even if every kernel contains a barrier.
+    if not any(known for _, known in found.values()):
+        return found
     callers = [
         (caller, uniform)
         for caller, uniform in found.values()
-        if caller is not None and facts.synchronizes(caller.body)
+        if id(caller) in facts.initial_sync
     ]
     changed = True
     while changed:
         changed = False
         for caller, uniform in callers:
-            values = _Uniformity(facts, caller, uniform)
-            for node in _nodes(caller.body):
-                if not isinstance(node, A.FunctionCallNode):
-                    continue
+            values = None
+            for node in facts.calls[id(caller)]:
                 for function in facts.functions.get(call_name(node), ()):
                     known = found.get(id(function), (None, ()))[1]
                     for parameter, argument in zip(function.parameters, node.arguments):
-                        if parameter.name in known and not values.value(argument):
+                        if parameter.name not in known:
+                            continue
+                        if values is None:
+                            values = _Uniformity(facts, caller, uniform)
+                        if not values.value(argument):
                             known.discard(parameter.name)
                             changed = True
     return found
@@ -1130,25 +1170,25 @@ def _is_number(declared):
 
 def _unwritten_parameters(facts, function):
     """The parameters of ``function`` that are plain values it never changes, where it reaches a barrier."""
-    if (
-        len(facts.functions.get(function.name, ())) != 1
-        or function.body is None
-        or not facts.synchronizes(function.body)
-    ):
+    if len(facts.functions.get(function.name, ())) != 1 or function.body is None:
         return set()
-    changed = {_root(_written(node)) for node in _nodes(function.body)}
-    for node in _nodes(function.body):
-        if isinstance(node, A.FunctionCallNode):
-            changed.update(map(_root, facts.written_arguments(node)))
-        elif isinstance(node, A.UnaryOpNode) and node.operator == "&":
-            changed.add(_root(node.operand))
-    return {
+    candidates = {
         parameter.name
         for parameter in function.parameters or []
         if _is_number(parameter.param_type)
         and "out" not in "".join(_qualifiers(parameter))
-        and parameter.name not in changed
     }
+    if not candidates or id(function) not in facts.initial_sync:
+        return set()
+    for node in _nodes(function.body):
+        candidates.discard(_root(_written(node)))
+        if isinstance(node, A.FunctionCallNode):
+            candidates.difference_update(map(_root, facts.written_arguments(node)))
+        elif isinstance(node, A.UnaryOpNode) and node.operator == "&":
+            candidates.discard(_root(node.operand))
+        if not candidates:
+            break
+    return candidates
 
 
 def _function_lists(program):

@@ -13,10 +13,20 @@ from pathlib import Path
 
 from tools.coverage.github import GitHubError
 
-from . import engine, organise, roadmap, triage
+from . import coverage_revisions, engine, organise, roadmap, triage
 from .client import GitHub
 from .model import Scan
-from .sources import conformance, corpus, coverage, fuzz, runs
+from .sources import (
+    conformance,
+    corpus,
+    coverage,
+    demo,
+    determinism,
+    fixture_latency,
+    fixture_support,
+    fuzz,
+    runs,
+)
 
 
 @contextmanager
@@ -33,8 +43,32 @@ def _read(name: str, allow_partial: bool):
         )
 
 
+def _corpus_records(paths: list[Path], allow_partial: bool) -> list[dict]:
+    """Read complete profiles independently. The scheduled run has one writer for each target."""
+    if not allow_partial:
+        return corpus.read(paths)
+    cells = {}
+    conflicts = set()
+    for path in paths:
+        profile = path.parent.parent if path.parent.name == "corpus" else path.parent
+        with _read(f"corpus profile {profile.name}", allow_partial):
+            records = corpus.read([path])
+            if not records:
+                raise ValueError("No corpus results")
+            for record in records:
+                cell = record["cell"]
+                if cells.setdefault(cell, record) != record:
+                    conflicts.add(cell)
+    if conflicts:
+        print(f"::warning::Ignoring {len(conflicts)} conflicting corpus measurements.")
+        for cell in conflicts:
+            del cells[cell]
+    return list(cells.values())
+
+
 def _conformance(args: argparse.Namespace) -> list[Scan]:
     boards, records, commit = {}, {}, ""
+    checks = []
     for board in sorted(conformance.SCOREBOARDS.glob("ci-*.json")):
         with _read(board.name, args.allow_partial):
             boards.update(conformance.read([board]))
@@ -47,6 +81,27 @@ def _conformance(args: argparse.Namespace) -> list[Scan]:
                 raise ValueError(f"Expected a conformance artifact folder: {folder}")
             if (folder / "commit.txt").is_file():
                 commit = (folder / "commit.txt").read_text(encoding="utf-8").strip()
+            fixture_reports = []
+            for name, filename, source in (
+                ("determinism", "determinism.json", determinism),
+                ("fixture timings", "translation-times.json", fixture_latency),
+            ):
+                with _read(name, args.allow_partial):
+                    reports = list(folder.rglob(filename))
+                    if len(reports) > 1:
+                        raise ValueError(f"Expected one {filename} report per run")
+                    if reports:
+                        checks += source.scan(reports[0], args.repository, commit)
+                        fixture_reports.append(reports[0].parent)
+            if len(fixture_reports) == 2:
+                with _read("fixture support", args.allow_partial):
+                    if fixture_reports[0] != fixture_reports[1]:
+                        raise ValueError(
+                            "The source hashes and translations must come from one artifact"
+                        )
+                    checks += fixture_support.scan(
+                        fixture_reports[0], args.repository, commit
+                    )
             for path in sorted(folder.rglob("results.jsonl")):
                 if path.parent.name not in ("translated", "reference"):
                     continue
@@ -55,7 +110,11 @@ def _conformance(args: argparse.Namespace) -> list[Scan]:
                     if records.keys() & batch.keys():
                         raise ValueError("Results from different runs overlap")
                     records.update(batch)
-    return conformance.scan(boards, args.repository, records=records, commit=commit)
+    with _read("conformance results", args.allow_partial):
+        checks += conformance.scan(
+            boards, args.repository, records=records, commit=commit
+        )
+    return checks
 
 
 def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
@@ -64,16 +123,27 @@ def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
         from tools.coverage import report
 
         with _read("coverage", args.allow_partial):
-            found += coverage.scan(report.load(args.coverage), args.repository)
+            measurements = coverage.scan(
+                report.load(args.coverage), args.repository, published=True
+            )
+            found += coverage_revisions.for_checkout(
+                measurements, github, os.environ.get("GITHUB_SHA", "")
+            )
     if args.corpus:
         with _read("corpus", args.allow_partial):
             manifest = json.loads(corpus.MANIFEST.read_text(encoding="utf-8"))
             found += corpus.scan(
-                corpus.read(args.corpus), manifest, args.repository, args.corpus_commit
+                _corpus_records(args.corpus, args.allow_partial),
+                manifest,
+                args.repository,
+                args.corpus_commit,
             )
     if args.conformance:
         with _read("conformance", args.allow_partial):
             found += _conformance(args)
+    if args.demo:
+        with _read("native demo checks", args.allow_partial):
+            found += demo.scan(args.demo, args.repository)
     if args.fuzz:
         with _read("fuzz", args.allow_partial):
             # The collector writes commit.txt beside the download. The campaign itself can be one level deeper.
@@ -168,6 +238,9 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         metavar="DIR",
         help="read the committed scoreboards and optionally a directory of conformance artifacts",
+    )
+    file.add_argument(
+        "--demo", type=Path, help="the collected open-source demo reports"
     )
     file.add_argument("--fuzz", type=Path, help="the output folder of a fuzz campaign")
     file.add_argument("--runs", action="store_true", help="check the scheduled runs")

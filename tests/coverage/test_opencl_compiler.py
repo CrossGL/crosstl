@@ -142,14 +142,23 @@ def test_opencl_probe_commits_a_reservation_of_its_kind_on_its_own_pipe():
 
 
 def test_opencl_probe_passes_a_block_and_reads_a_converted_pointer():
-    assert "enqueue_kernel(a0, CLK_ENQUEUE_FLAGS_NO_WAIT, a2, ^{});" in _probe(
-        "enqueue_kernel"
+    block = "^{child_data[i] = i + 37u;}"
+    assert (
+        f"enqueue_kernel(q, CLK_ENQUEUE_FLAGS_NO_WAIT, ndrange_1D(1), {block});"
+        in _probe("enqueue_kernel")
     )
-    assert "get_kernel_work_group_size(^{});" in _probe("get_kernel_work_group_size")
-    assert "uint r = (uint)(to_private(&a0) != 0);" in _probe("to_private")
+    assert f"get_kernel_work_group_size({block});" in _probe(
+        "get_kernel_work_group_size"
+    )
+    assert "int item = iin[i];" in _probe("to_private")
+    assert "outp[i] = to_private(&item)[0];" in _probe("to_private")
 
 
 def test_opencl_probe_prints_its_float_argument():
+    feature = opencl.counterpart(_features()["printf"], set())
+    crossgl = probes.build(feature, "crossgl").source
+    assert 'int r = opencl_printf("%f\\n", a1);' in crossgl
+    assert "outp[i] = r;" in crossgl
     assert 'int r = printf("%f\\n", a1);' in _probe("printf")
 
 

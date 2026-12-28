@@ -74,13 +74,16 @@ class SlangGeometryStagesMixin:
                 return normalized
         return None
 
-    def validate_slang_geometry_stage(self, func, shader_type, parameters):
-        shader_stage = self.slang_shader_stage_name(shader_type)
-        stream_parameters = [
+    def slang_geometry_stream_parameters(self, parameters):
+        return [
             parameter
             for parameter in parameters or []
             if self.is_slang_geometry_stream_parameter(parameter)
         ]
+
+    def validate_slang_geometry_stage(self, func, shader_type, parameters):
+        shader_stage = self.slang_shader_stage_name(shader_type)
+        stream_parameters = self.slang_geometry_stream_parameters(parameters)
         if shader_stage != "geometry":
             if stream_parameters:
                 raise SlangRefusal(
@@ -90,38 +93,38 @@ class SlangGeometryStagesMixin:
             return
 
         if parameters:
-            self.validate_slang_geometry_stage_parameters(parameters)
-            self.validate_slang_geometry_stream_output_semantics(parameters)
+            self.validate_slang_geometry_stage_parameters(parameters, stream_parameters)
+            self.validate_slang_geometry_stream_output_semantics(stream_parameters)
         self.validate_slang_geometry_stream_calls(func, shader_type, parameters)
 
-    def validate_slang_geometry_stage_parameters(self, parameters):
-        stream_parameters = [
-            parameter
-            for parameter in parameters or []
-            if self.is_slang_geometry_stream_parameter(parameter)
-        ]
+    def validate_slang_geometry_stage_parameters(self, parameters, stream_parameters):
         if not stream_parameters:
             raise SlangRefusal(
                 "Slang geometry stage parameters must include a PointStream, "
                 "LineStream, or TriangleStream output parameter"
             )
-        if len(stream_parameters) > 1:
+        if len(stream_parameters) > 4:
             raise SlangRefusal(
-                "Slang geometry stage must declare at most one stream output parameter"
+                "Slang geometry stages support at most four vertex streams"
             )
-
-        stream_parameter = stream_parameters[0]
-        directions = self.slang_parameter_direction_qualifiers(stream_parameter)
-        if directions != {"inout"}:
-            raise SlangRefusal(
-                f"Slang geometry stream parameter '{stream_parameter.name}' "
-                "must use the inout qualifier"
-            )
-        if self.slang_geometry_stream_element_type(stream_parameter) is None:
-            raise SlangRefusal(
-                f"Slang geometry stream parameter '{stream_parameter.name}' "
-                "requires an output element type"
-            )
+        for stream in stream_parameters:
+            if (
+                len(stream_parameters) > 1
+                and self.slang_geometry_parameter_type_base(stream) != "PointStream"
+            ):
+                raise SlangRefusal(
+                    "Slang geometry stages with several streams require PointStream outputs"
+                )
+            if self.slang_parameter_direction_qualifiers(stream) != {"inout"}:
+                raise SlangRefusal(
+                    f"Slang geometry stream parameter '{stream.name}' "
+                    "must use the inout qualifier"
+                )
+            if self.slang_geometry_stream_element_type(stream) is None:
+                raise SlangRefusal(
+                    f"Slang geometry stream parameter '{stream.name}' "
+                    "requires an output element type"
+                )
 
         input_parameters = [
             parameter
@@ -165,17 +168,22 @@ class SlangGeometryStagesMixin:
                 f"got {array_count}"
             )
 
-    def validate_slang_geometry_stream_output_semantics(self, parameters):
-        for parameter in parameters or []:
-            if not self.is_slang_geometry_stream_parameter(parameter):
-                continue
-
+    def validate_slang_geometry_stream_output_semantics(self, stream_parameters):
+        for parameter in stream_parameters:
             stream_type_name = self.slang_geometry_stream_element_type(parameter)
             if stream_type_name is None:
                 continue
 
             stream_type_name = stream_type_name.split("<", 1)[0].split("[", 1)[0]
             stream_struct = self.structs_by_name.get(stream_type_name.strip())
+            if len(stream_parameters) > 1 and (
+                stream_struct is None or not stream_struct.members
+            ):
+                # DXC needs semantics on vertex members. slangc drops an empty record from
+                # Append, and dropping the stream itself would renumber the following streams.
+                raise SlangRefusal(
+                    f"Slang geometry stream '{parameter.name}' needs a non-empty vertex struct"
+                )
             if stream_struct is None:
                 continue
 
@@ -185,6 +193,8 @@ class SlangGeometryStagesMixin:
                 context = (
                     f"output stream struct '{stream_type_name}.{member_name}' semantic"
                 )
+                if len(stream_parameters) > 1 and not semantic:
+                    raise SlangRefusal(f"Slang geometry {context} is required for HLSL")
                 self.validate_slang_builtin_semantic_type(
                     semantic,
                     self.slang_tess_factor_member_type_name(member),
@@ -383,6 +393,12 @@ class SlangGeometryStagesMixin:
             "patchconstantfunc",
         }
         result = ""
+        if stage_name == "geometry":
+            parameters = getattr(func, "parameters", getattr(func, "params", []))
+            if len(self.slang_geometry_stream_parameters(parameters)) > 1:
+                # DXC numbers PointStreams in parameter order. slangc 2026.20 aborts in its
+                # SPIR-V emitter for a second stream, so declare the HLSL target requirement.
+                result += "[require(hlsl)]\n"
         for attr in getattr(func, "attributes", []) or []:
             attr_name = self.slang_stage_attribute_name(attr)
             if attr_name is None or attr_name == "numthreads":

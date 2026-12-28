@@ -498,11 +498,17 @@ def test_an_issue_without_a_marker_is_left_alone_and_a_second_copy_is_closed():
         next(i for i in state if i.key == "tracking/hlsl/output"),
         number=100,
         body="copied",
+        unclaimed=True,
     )
     (action,) = issues.plan(report, [*state, foreign, copy], "o/r")
     assert (action.kind, action.number, action.reason) == ("close", 100, "duplicate")
     original = next(i for i in state if i.key == "tracking/hlsl/output")
     assert action.comment == f"Duplicate of #{original.number}."
+    assert action.duplicate_of == original.number
+    assert issues.plan(coverage_report(), [original, copy], "o/r") == []
+    assert issues.plan(report, [*state, replace(copy, unclaimed=False)], "o/r") == []
+    limited = replace(copy, labels=(*copy.labels, issues.LIMITATION))
+    assert issues.plan(report, [*state, limited], "o/r") == []
     # Once the older copy is closed, the open one is the issue, and nothing is reopened.
     state.remove(original)
     closed = replace(original, state="closed", reason="duplicate")

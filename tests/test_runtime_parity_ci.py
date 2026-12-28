@@ -1,0 +1,193 @@
+"""Scheduled runtime jobs must actually exercise their selected tests."""
+
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github/workflows/full-tests.yml"
+
+
+def _step(job, name):
+    return next(step for step in job["steps"] if step.get("name") == name)
+
+
+def test_linux_checks_the_webgpu_comparator_after_installing_its_tools():
+    path = WORKFLOW.with_name("coverage.yml")
+    job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["linux"]
+    check = _step(job, "Check WGSL validation and WebGPU readbacks")
+    for name in ("Install Mesa llvmpipe and lavapipe", "Install naga", "Activate Tint"):
+        assert job["steps"].index(_step(job, name)) < job["steps"].index(check)
+    assert not check.get("if") and not check.get("continue-on-error")
+    assert check["run"].startswith("python -m tools.pytest_required ")
+    assert {arg for arg in check["run"].split() if arg.startswith("tests/")} == {
+        f"tests/coverage/test_tint.py::{name}"
+        for name in (
+            "test_tint_requires_the_subgroups_directive",
+            "test_election_readback_catches_an_inverted_result",
+            "test_workgroup_readback_checks_the_first_lane_and_the_trailing_guard",
+            "test_all_wgsl_workgroup_array_probes_run_in_both_directions",
+        )
+    }
+
+
+def test_linux_checks_the_interface_and_readback_of_each_spirv_compiler():
+    path = WORKFLOW.with_name("coverage.yml")
+    job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["linux"]
+    check = _step(job, "Check SPIR-V interfaces and readbacks on lavapipe")
+    for name in (
+        "Install pinned Linux DXC",
+        "Install pinned glslang and SPIRV-Tools",
+        "Install Mesa llvmpipe and lavapipe",
+        "Install naga",
+        "Install slangc ${{ env.SLANG_VERSION }}",
+    ):
+        assert job["steps"].index(_step(job, name)) < job["steps"].index(check)
+    assert not check.get("if") and not check.get("continue-on-error")
+    assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    args = shlex.split(check["run"])
+    assert args[:3] == ["python", "-m", "tools.pytest_required"]
+    assert {arg for arg in args if arg.startswith("tests/")} == {
+        f"tests/coverage/test_execution_runtimes.py::{name}[{language}]"
+        for name in (
+            "test_the_native_probe_runs_as_the_spirv_its_compiler_writes",
+            "test_the_reference_compiler_keeps_the_harness_interface",
+        )
+        for language in ("hlsl", "slang", "wgsl")
+    }
+
+
+def test_each_vendor_checks_the_symbols_in_its_own_module():
+    path = WORKFLOW.with_name("coverage.yml")
+    job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["compute"]
+    check = _step(job, "Check compiled kernel and buffer names")
+    assert check["if"] == "matrix.backend == 'cuda' || matrix.backend == 'hip'"
+    assert check["env"]["BACKEND"] == "${{ matrix.backend }}"
+    assert not check.get("continue-on-error")
+    legs = {leg["backend"] for leg in job["strategy"]["matrix"]["include"]}
+    for target, compiler in (("cuda", "nvcc"), ("hip", "hipcc")):
+        assert target in legs
+        install = next(s for s in job["steps"] if compiler in s.get("name", ""))
+        assert install["if"] == f"matrix.backend == '{target}'"
+        assert job["steps"].index(install) < job["steps"].index(check)
+    assert "python -m pip install pytest==" in check["run"]
+    assert "python -m tools.pytest_required" in check["run"]
+    assert (
+        '"tests/test_translator/test_cuda_hip_native_runtime.py::'
+        'test_the_vendor_compiler_keeps_the_names_that_the_host_needs[$BACKEND]"'
+        in check["run"]
+    )
+
+
+def test_directx_parity_runs_with_the_provisioned_windows_smoke_job():
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    parity = jobs["runtime-parity"]
+    adapters = parity["strategy"]["matrix"]["include"]
+    assert {leg["adapter"] for leg in adapters} == {"metal", "opengl", "vulkan"}
+    windows = jobs["directx-native-runtime-smoke"]
+    assert windows["name"] == "Direct3D 12 Native Runtime Smoke (Windows)"
+    assert windows["runs-on"] == "windows-latest"
+    compiler = _step(windows, "Install DirectX Shader Compiler")
+    setup = _step(windows, "Install Direct3D runtime dependencies")
+    adapter = _step(windows, "Run runtime parity tests")
+    smoke = _step(windows, "Run native Direct3D runtime smoke test")
+    indices = [
+        windows["steps"].index(step) for step in (compiler, setup, adapter, smoke)
+    ]
+    assert indices == sorted(indices)
+    assert "GITHUB_PATH" in compiler["run"]
+    assert "directx-runtime" in setup["run"] and "test" in setup["run"]
+    for step in (adapter, smoke):
+        assert not step.get("if") and not step.get("continue-on-error")
+    assert "test_runtime_verification.py" in adapter["run"]
+    assert "runtime_parity" in adapter["run"]
+    assert "tools.pytest_required" in adapter["run"]
+    assert smoke["env"]["CROSSTL_REQUIRE_DIRECTX_SMOKE"] == "1"
+    assert "directx_runtime_smoke.py" in smoke["run"]
+    assert jobs["result"]["name"] == "Complete Test Suite result"
+    assert {"directx-native-runtime-smoke", "runtime-parity"} <= set(
+        jobs["result"]["needs"]
+    )
+
+
+def test_missing_adapter_tools_fail_the_scheduled_job(tmp_path):
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    parity = jobs["runtime-parity"]
+    probe = _step(parity, "Probe runtime parity adapter availability")
+    script = probe["run"].partition("python - <<'PY'\n")[2].rpartition("\nPY")[0]
+    assert script
+    for leg in parity["strategy"]["matrix"]["include"]:
+        if leg["adapter"] == "vulkan":
+            assert "glslangValidator" in leg["required_tools"].split(",")
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            env={
+                **os.environ,
+                "PATH": str(tmp_path),
+                "GITHUB_OUTPUT": str(tmp_path / "output"),
+                "RUNTIME_PARITY_ADAPTER": leg["adapter"],
+                "RUNTIME_PARITY_REQUIRED_TOOLS": leg["required_tools"],
+            },
+            text=True,
+            capture_output=True,
+        )
+        assert result.returncode != 0
+        assert leg["adapter"] in result.stderr
+        assert all(name in result.stderr for name in leg["required_tools"].split(","))
+    for name in ("Run runtime parity tests", "Run OpenGL compute runtime test"):
+        step = _step(parity, name)
+        assert "tools.pytest_required" in step["run"]
+        assert "available" not in step.get("if", "")
+
+
+@pytest.mark.parametrize("skip", ["case", "module", "empty", ""])
+def test_required_checks_keep_real_passes_and_reject_skips(tmp_path, skip):
+    path = tmp_path / "test_adapter.py"
+    path.write_text(
+        "import pytest\n"
+        "def test_control(): pass\n"
+        "def test_excluded(): pytest.skip()\n"
+        "def test_device():\n"
+        + ("    pytest.skip('no adapter')\n" if skip == "case" else "    pass\n"),
+        encoding="utf-8",
+    )
+    paths = [str(path)]
+    if skip in ("module", "empty"):
+        driver = tmp_path / "test_driver.py"
+        driver.write_text(
+            (
+                "import pytest\npytest.skip('no driver', allow_module_level=True)\n"
+                if skip == "module"
+                else "def test_excluded(): pass\n"
+            ),
+            encoding="utf-8",
+        )
+        paths.append(str(driver))
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "tools.pytest_required",
+            "-q",
+            *paths,
+            "-k",
+            "not excluded",
+        ],
+        cwd=ROOT,
+        env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == int(bool(skip))
+    if skip:
+        missing = "test_device" if skip == "case" else "test_driver.py"
+        assert missing in result.stderr
+        assert "test_control" not in result.stderr
+        assert "test_excluded" not in result.stderr
+    else:
+        assert "2 passed" in result.stdout

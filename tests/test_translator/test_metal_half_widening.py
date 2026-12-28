@@ -188,7 +188,7 @@ def test_ci_requires_half_widening_in_existing_math_job():
         / ".github/workflows/demo-project-testing.yml"
     ).read_text()
     step = workflow_text.workflow_job_step_section(
-        workflow, "mlx-metal-porting", "Validate binary32 arithmetic"
+        workflow, "translator-native", "Validate binary32 arithmetic"
     )
     assert f'{REQUIRE_ENV}: "1"' in step
     assert (

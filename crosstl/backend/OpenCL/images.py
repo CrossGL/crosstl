@@ -317,9 +317,14 @@ class OpenCLImageMixin:
         if len(args) != 1 or self.is_user_defined_function(func_name):
             return None
         if func_name in ("get_image_channel_data_type", "get_image_channel_order"):
+            if (
+                self.normalize_target_safe_cgl
+                or getattr(self, "target", None) == "opencl"
+            ):
+                return f"{func_name}({self.visit(args[0])})"
             raise OpenCLImageReadUnsupportedError(
-                f"{func_name}: the channel format of an image is host state that no "
-                "shading language reads"
+                f"{func_name}: the channel format of an image is host state that "
+                "requires an OpenCL C image query"
             )
         if func_name not in self.OPENCL_IMAGE_SIZE_QUERIES and (
             func_name not in ("get_image_num_mip_levels", "get_image_num_samples")

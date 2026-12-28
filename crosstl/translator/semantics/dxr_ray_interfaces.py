@@ -53,6 +53,8 @@ from .hlsl_ray_interfaces import (
     _transform,
     _walk,
 )
+from .hub_types import call_name
+from .rewrite import is_pure
 from .stage_varyings import GLSL_TARGETS, SPIRV_TARGETS
 
 __all__ = [
@@ -218,6 +220,8 @@ def _dxr_stages(program):
         if getattr(stage, "stage", None) in _RAY_STAGES
         and getattr(stage, "entry_point", None) is not None
     ]
+    if not ray_stages:
+        return []
     defined = defined_function_names(program)
     for function in _functions(program):
         if any(_is_dxr_call(node, defined) for node in _walk(function)):
@@ -232,7 +236,10 @@ class _Lowering:
         self.stage = stage
         self.label = _stage_label(stage)
         self.taken = {struct.name for struct in program.structs or []}
-        self.taken.update(function.name for function in _functions(program))
+        self.signatures = {
+            (fn.name, len(fn.parameters or [])) for fn in _functions(program)
+        }
+        self.taken.update(name for name, _ in self.signatures)
         self.defined = defined_function_names(program)
         self.types = {}
         for function in _functions(program):
@@ -402,8 +409,53 @@ class _Lowering:
         self.lowered_calls.add(id(call))
         return self.copied_call(call, data, "callableDataEXT", "callable data")
 
+    def can_store_before(self, expression, report):
+        """A single unconditional report may copy its attributes at the start of the statement.
+
+        A second report would overwrite the same hitAttributeEXT variable. Other effects, even in the
+        distance or kind, may change the attributes before the report. Never speculate a guarded operand.
+        """
+
+        def pure(operand):
+            # A user overload sharing a built-in's name can still mutate an inout argument.
+            return is_pure(operand, DXR_SYSTEM_VALUE_CALLS) and not any(
+                isinstance(item, A.FunctionCallNode)
+                and (call_name(item), len(item.arguments or [])) in self.signatures
+                for item in _walk(operand)
+            )
+
+        while expression is not report:
+            if isinstance(expression, A.AssignmentNode) and pure(expression.target):
+                expression = expression.value
+            elif isinstance(expression, A.TernaryOpNode):
+                if not (pure(expression.true_expr) and pure(expression.false_expr)):
+                    return False
+                expression = expression.condition
+            elif isinstance(expression, A.BinaryOpNode):
+                if pure(expression.right):
+                    expression = expression.left
+                elif expression.operator not in ("&&", "||") and pure(expression.left):
+                    expression = expression.right
+                else:
+                    return False
+            elif isinstance(expression, A.UnaryOpNode) and expression.operator not in (
+                "++",
+                "--",
+            ):
+                expression = expression.operand
+            elif isinstance(expression, A.CastNode):
+                expression = expression.expression
+            elif isinstance(expression, A.FunctionCallNode) and call_name(expression):
+                effects = [arg for arg in expression.arguments if not pure(arg)]
+                if len(effects) != 1:
+                    return False
+                expression = effects[0]
+            else:
+                return False
+        return all(pure(arg) for arg in report.arguments[:2])
+
     def report_hits(self, statement):
-        """Store the attributes of every ``ReportHit`` in ``statement``'s own expressions; returns the stores."""
+        """Store the attributes of an unconditional ``ReportHit`` immediately before its statement."""
         stores = []
         for field in ("expression", "condition", "initial_value", "value"):
             expression = getattr(statement, field, None)
@@ -416,6 +468,15 @@ class _Lowering:
                     and len(node.arguments) == 3
                 ):
                     continue
+                owner = (
+                    statement if isinstance(statement, A.AssignmentNode) else expression
+                )
+                if stores or not self.can_store_before(owner, node):
+                    self.refuse(
+                        "ray-call-position",
+                        "ReportHit requires an unconditional operand with no other side effects; "
+                        "put each ReportHit in a separate statement",
+                    )
                 attributes = node.arguments.pop()
                 node.args = node.arguments
                 struct = self.argument_type(attributes, "attributes", "ReportHit")
@@ -451,7 +512,20 @@ class _Lowering:
                 return self.trace_ray(call)
             if call.operation == "CallShader" and _is_dxr_call(call):
                 return self.call_shader(call)
-        if isinstance(node, (A.StatementNode, A.VariableNode)):
+        if isinstance(node, (A.BlockNode, A.CaseNode)):
+            # A new block around a declaration would hide its result from later uses. Insert
+            # the attribute stores alongside declarations and standalone assignments instead.
+            statements = []
+            for statement in node.statements:
+                if isinstance(statement, (A.VariableNode, A.AssignmentNode)):
+                    statements.extend(self.report_hits(statement))
+                statements.append(statement)
+            node.statements[:] = statements
+        elif isinstance(node, A.StatementNode) and not isinstance(
+            node, A.AssignmentNode
+        ):
+            # An assignment inside an expression statement cannot itself become a block.
+            # The enclosing statement carries its stores.
             stores = self.report_hits(node)
             if stores:
                 return A.BlockNode([*stores, node])

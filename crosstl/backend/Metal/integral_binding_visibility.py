@@ -6,16 +6,15 @@ for thousands of positions, which binding each name resolves to there. Scanning 
 quadratic in the size of the unit, and on large kernels with many instantiations it dominates translation time.
 
 :class:`IntegralBindingTable` keeps the bindings in the order they were declared and answers the same question with a
-sweep. Positions asked in nondecreasing order cost amortized time proportional to the bindings visible there:
-bindings enter once their declaration is reached and leave, through a heap keyed on scope end, once their scope has
-closed. Asking for an earlier position restarts the sweep. The answer is exactly the one the linear scan gives: for
-every name, the visible binding with the latest declaration, the first of equal ones on a tie. When the table cannot
-guarantee that, because bindings were added out of declaration order or the mapping was edited directly,
+sweep. Each declaration, scope opening and scope closing only changes the answer for its own name. Between those
+events the current bindings can be copied without searching their stacks again. Asking for an earlier position
+restarts the sweep. Like a linear scan, the sweep selects each name's latest visible declaration, keeping the first
+on a tie. If bindings were added out of declaration order or the mapping was edited directly,
 :meth:`IntegralBindingTable.visible_at` returns ``None`` and the caller scans.
 """
 
 import heapq
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 
 def _visible(binding: Any, position: int) -> bool:
@@ -57,8 +56,9 @@ class IntegralBindingTable(dict):
         self._cursor = 0
         self._position: Optional[int] = None
         self._stacks: Dict[int, List[Any]] = {}
-        self._expiry: List[Tuple[int, int, int]] = []
-        self._live: Set[int] = set()
+        self._events: List[Tuple[int, int]] = []
+        self._current: Dict[str, Any] = {}
+        self._ordered = True
 
     def add(self, name: str, binding: Any) -> None:
         """Append ``binding`` to ``name``'s bindings; bindings must arrive in nondecreasing declaration order."""
@@ -87,41 +87,55 @@ class IntegralBindingTable(dict):
             self._reset_sweep()
         self._position = position
         self._advance(position)
-        if names is None:
-            selected = sorted(self._live)
-        else:
-            selected = []
-            for name in sorted(names):
-                index = self._name_index.get(name)
-                if index is not None and index in self._live:
-                    selected.append(index)
-        visible: Dict[str, Any] = {}
-        for index in selected:
-            best = _latest_visible(self._stacks[index], position)
-            if best is not None:
-                visible[self._names[index]] = best
-        return visible
+        if names is not None:
+            return {
+                name: self._current[name]
+                for name in sorted(names)
+                if name in self._current
+            }
+        if not self._ordered:
+            # A name that went out of scope and returned belongs at its original position.
+            self._current = {
+                name: self._current[name]
+                for name in sorted(self._current, key=self._name_index.__getitem__)
+            }
+            self._ordered = True
+        return self._current.copy()
 
     def _advance(self, position: int) -> None:
         order = self._order
+        changed = set()
         while (
             self._cursor < len(order)
             and order[self._cursor][1].declaration_position <= position
         ):
             index, binding = order[self._cursor]
             self._stacks.setdefault(index, []).append(binding)
-            heapq.heappush(self._expiry, (binding.scope_end, self._cursor, index))
-            self._live.add(index)
+            if binding.scope_start > position:
+                heapq.heappush(self._events, (binding.scope_start, index))
+            heapq.heappush(self._events, (binding.scope_end, index))
+            changed.add(index)
             self._cursor += 1
-        while self._expiry and self._expiry[0][0] <= position:
-            _end, _sequence, index = heapq.heappop(self._expiry)
-            stack = self._stacks.get(index)
+        while self._events and self._events[0][0] <= position:
+            _, index = heapq.heappop(self._events)
+            changed.add(index)
+        for index in sorted(changed):
+            stack = self._stacks.get(index, [])
             # Positions only grow within a sweep, so a closed scope stays closed.
             while stack and stack[-1].scope_end <= position:
                 stack.pop()
             if not stack:
                 self._stacks.pop(index, None)
-                self._live.discard(index)
+            name = self._names[index]
+            best = _latest_visible(stack, position) if stack else None
+            if best is None:
+                self._current.pop(name, None)
+            else:
+                if name not in self._current and self._current:
+                    last = next(reversed(self._current))
+                    if index < self._name_index[last]:
+                        self._ordered = False
+                self._current[name] = best
 
     def _disable_index(self) -> None:
         self._indexable = False

@@ -254,3 +254,84 @@ def test_the_cull_mask_is_refused(tmp_path):
 def test_hit_triangle_positions_are_read_one_by_one(tmp_path):
     source = TRANSFORM.replace("transform[2]", "gl_HitTriangleVertexPositionsEXT[0]")
     assert "TriangleObjectPositions().p0" in _hlsl(tmp_path, "shader.rchit", source)
+
+
+OPTIX = """RWStructuredBuffer<float> fin;
+RWStructuredBuffer<uint> uin;
+RWStructuredBuffer<int> outp;
+[shader("intersection")]
+void main() {
+    float t = fin[0];
+    uint kind = uin[0];
+    bool accepted = ReportHitOptix(t, kind);
+    outp[0] = accepted ? 1 : 0;
+}
+"""
+
+
+def test_optix_empty_tuple_preserves_guard_and_avoids_user_names(tmp_path):
+    source = "struct CrossGLHitTuple { int x; };\n" + OPTIX.replace(
+        "bool accepted =",
+        "int crossgl_empty_hit = int(kind); bool accepted = false; if (kind > 0u) accepted =",
+    )
+    hlsl = _hlsl(tmp_path, "empty.slang", source)
+    assert re.search(r"struct CrossGLHitTuple_1\s*\{\s*\};", hlsl)
+    assert "static CrossGLHitTuple_1 crossgl_empty_hit_1;" in hlsl
+    assert re.search(
+        r"if \(kind > 0u\) \{\s*accepted = ReportHit\(t, kind, crossgl_empty_hit_1\);",
+        hlsl,
+    )
+    assert "(accepted ? 1 : 0)" in hlsl
+    _validate(tmp_path, hlsl)
+
+
+def test_optix_reports_reuse_attribute_layout_and_keep_distinct_values(tmp_path):
+    source = OPTIX.replace(
+        "ReportHitOptix(t, kind);",
+        "ReportHitOptix(t, kind, kind, int(kind) - 1); "
+        "if (!accepted) accepted = ReportHitOptix(t, kind, 2u, 3);",
+    )
+    hlsl = _hlsl(tmp_path, "multiple.slang", source)
+    assert hlsl.count("struct CrossGLHitTuple") == 1
+    assert re.search(r"uint _0;\s*int _1;", hlsl)
+    assert (
+        "ReportHit(t, kind, __crossgl_construct_CrossGLHitTuple(kind, (int(kind) - 1)))"
+        in hlsl
+    )
+    assert "ReportHit(t, kind, __crossgl_construct_CrossGLHitTuple(2u, 3))" in hlsl
+    _validate(tmp_path, hlsl)
+
+
+def test_optix_all_eight_words_fit_in_dxr_attributes(tmp_path):
+    words = "1, 2u, 3, 4u, 5, 6u, 7, 8u"
+    source = OPTIX.replace("t, kind);", f"t, kind, {words});")
+    hlsl = _hlsl(tmp_path, "eight.slang", source)
+    assert f"__crossgl_construct_CrossGLHitTuple({words})" in hlsl
+    _validate(tmp_path, hlsl)
+
+
+@pytest.mark.parametrize(
+    "attributes,reason",
+    [
+        ("1, 2, 3, 4, 5, 6, 7, 8, 9", "at most eight"),
+        ("uint64_t(kind)", "scalar 32-bit integers"),
+        ("uint16_t(kind)", "scalar 32-bit integers"),
+        ("++kind", "side effects"),
+    ],
+)
+def test_optix_refuses_unsafe_packing(tmp_path, attributes, reason):
+    source = OPTIX.replace("t, kind);", f"t, kind, {attributes});")
+    with pytest.raises(RayInterfaceUnsupportedError, match=reason):
+        _hlsl(tmp_path, "unsafe.slang", source)
+
+
+def test_optix_respects_user_functions(tmp_path):
+    helper = "bool ReportHitOptix(float t, uint k) { return k > 0u; }\n"
+    hlsl = _hlsl(tmp_path, "user.slang", helper + OPTIX)
+    assert "accepted = ReportHitOptix(t, kind);" in hlsl
+    assert "CrossGLHitTuple" not in hlsl
+    _validate(tmp_path, hlsl)
+    with pytest.raises(
+        RayInterfaceUnsupportedError, match="already declares ReportHit"
+    ):
+        _hlsl(tmp_path, "shadow.slang", helper.replace("Optix", "") + OPTIX)

@@ -69,6 +69,7 @@ def assert_native_step_prerequisites(
         "portable-host",
         "metal-host",
         "mlx-metal-porting",
+        "translator-native",
         CURRENT_PARITY_JOB,
     )
     # A parity step runs in exactly one family group of its matrix, or in every

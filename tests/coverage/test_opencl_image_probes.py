@@ -9,6 +9,8 @@ from tools.coverage.features import opencl
 
 HEADER = """
 // OpenCL v2.0 s6.13.14 - Image read and write functions
+int __ovld get_image_channel_order(read_only image2d_t);
+int __ovld get_image_channel_data_type(read_only image2d_t);
 int __ovld get_image_num_mip_levels(read_only image2d_t);
 int __ovld get_image_num_samples(read_only image2d_msaa_t);
 size_t __ovld get_image_array_size(read_only image1d_array_t);
@@ -27,6 +29,8 @@ CATALOG = {f.name: opencl.counterpart(f, set()) for f in opencl.parse(HEADER)}
 @pytest.mark.parametrize(
     "name,texture,operation",
     [
+        ("get_image_channel_order", "texture2D", "get_image_channel_order(u0)"),
+        ("get_image_channel_data_type", "texture2D", "get_image_channel_data_type(u0)"),
         ("get_image_num_mip_levels", "texture2D", "textureQueryLevels(u0)"),
         ("get_image_num_samples", "texture2DMS", "textureSamples(u0)"),
         ("get_image_array_size", "texture1DArray", "textureSize(u0, 0).y"),
@@ -135,3 +139,58 @@ def test_typed_image_probes_match_native_and_host_pixels():
             check(
                 "write_image" + suffix, inputs, pixels, np.zeros(3, np.uint32), expected
             )
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"),
+    reason="requires PyOpenCL and a device with image support",
+)
+def test_image_format_is_supplied_by_the_host():
+    import numpy as np
+
+    cl = pytest.importorskip("pyopencl")
+    devices = [
+        d
+        for p in cl.get_platforms()
+        for d in p.get_devices()
+        if d.available and d.compiler_available and d.image_support
+    ]
+    if not devices:
+        pytest.skip("no OpenCL device with image support")
+    context = cl.Context([devices[0]])
+    flags = cl.mem_flags
+    formats = [
+        (cl.channel_order.R, cl.channel_type.FLOAT),
+        (cl.channel_order.RGBA, cl.channel_type.SIGNED_INT32),
+        (cl.channel_order.RGBA, cl.channel_type.UNORM_INT8),
+    ]
+    images = [
+        cl.create_image(context, flags.READ_ONLY, cl.ImageFormat(*fmt), shape=(3, 2))
+        for fmt in formats
+    ]
+    with cl.CommandQueue(context) as queue:
+        for field, operation in enumerate(
+            ("get_image_channel_order", "get_image_channel_data_type")
+        ):
+            native = probes.build(CATALOG[operation], "opencl")
+            direct = probes.build(CATALOG[operation], "crossgl")
+            exported = runner.translate(native.source, native.suffix, "cgl", "opencl")
+            for code in (
+                native.source,
+                runner.translate(native.source, native.suffix, "opencl", "opencl"),
+                runner.translate(exported, ".cgl", "opencl", "cgl"),
+                runner.translate(direct.source, direct.suffix, "opencl", "cgl"),
+            ):
+                program = cl.Program(context, code).build(options=["-cl-std=CL3.0"])
+                (kernel,) = program.all_kernels()
+                # Reuse the kernel with several image formats, changing only its argument.
+                for image, fmt in zip(images, formats):
+                    result = np.array([-1, -2], np.int32)
+                    outp = cl.Buffer(
+                        context, flags.READ_WRITE | flags.COPY_HOST_PTR, hostbuf=result
+                    )
+                    kernel(queue, (1,), (1,), outp, image)
+                    cl.enqueue_copy(queue, result, outp).wait()
+                    np.testing.assert_array_equal(
+                        result, [fmt[field], -2], err_msg=code
+                    )

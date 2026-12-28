@@ -254,3 +254,27 @@ def test_lexical_scans_preserve_unterminated_trivia(suffix):
     preprocessor = MetalPreprocessor()
     assert preprocessor._scan_comment_and_literal_spans(source) == [(11, len(source))]
     assert preprocessor._scan_lexical_brace_scopes(source) == [(0, len(source))]
+
+
+def test_masking_source_with_no_comments_or_literals_needs_no_copy():
+    source = "float result = a / b;\n" * 4096
+    assert MetalPreprocessor()._mask_comments_and_literals(source) is source
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        '/* α\nβ */"quote: \\""\n// trailing \r\n',
+        "'x'/* adjacent */'\\''",
+        '"line\\\ncontinued"',
+        "/* unterminated\ncomment",
+        '"dangling escape\\',
+    ],
+)
+def test_masked_spans_keep_every_offset_and_newline(hidden):
+    prefix = "float x = y / z; "
+    expected = "".join("\n" if char == "\n" else " " for char in hidden)
+    assert (
+        MetalPreprocessor()._mask_comments_and_literals(prefix + hidden)
+        == prefix + expected
+    )

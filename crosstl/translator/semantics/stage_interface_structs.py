@@ -36,6 +36,7 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .builtin_values import glsl_builtin_name
 from .hub_types import call_name
+from .inout_sample_masks import place_slang_mask_word
 from .rewrite import child_slots, get_child, set_child
 
 __all__ = ["StageInterfaceUnsupportedError", "gather_stage_interface_variables"]
@@ -262,6 +263,12 @@ class _Gatherer:
         self._thread(tokens)
         for function in [entry, *self.helpers]:
             _rename(function.body, renames)
+        if self.target == "slang" and self.stage_name == "fragment":
+            # SPIR-V stage inputs become parameters here, after the sample-mask pass.
+            # Keep the original array local so helpers still receive the same type.
+            for parameter in parameters:
+                if _builtin_name(parameter) == "gl_SampleMaskIn":
+                    place_slang_mask_word(entry, parameter)
         _drop_unused_builtin_blocks(self.program)
 
     def _thread(self, tokens):

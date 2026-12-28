@@ -67,3 +67,41 @@ def test_a_pointer_in_a_buffer_that_is_read_is_refused(tmp_path, target):
     path.write_text(BUFFER.replace("nodes[1].weight", "n.next->weight"))
     with pytest.raises(ValueError):
         crosstl.translate(str(path), backend=target, format_output=False)
+
+
+def _mixed_pointer_source():
+    return CONSTANT.replace("float scale;", "float* gain; float scale;").replace(
+        "params.scale", "params.gain[1]"
+    )
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_an_unused_pointer_needs_no_descriptor_and_preserves_following_bindings(
+    tmp_path, suffix
+):
+    path = tmp_path / ("kernel" + suffix)
+    for source in (CONSTANT, _mixed_pointer_source()):
+        path.write_text(source)
+        code = crosstl.translate(str(path), backend="directx", format_output=False)
+        assert "params_image" not in code
+        assert "uint64_t image;" in code
+    # The unread first pointer still reserves its original position.
+    assert "params_gain : register(t4)" in code
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_the_live_pointer_keeps_its_slot_after_a_whole_structure_copy(tmp_path, target):
+    params = struct.pack("<iiqqff", 1, 0, -1, -1, 2.0, 0)
+    buffers = [
+        ("B", list(params)),
+        ("f", [0.0] * 2),
+        ("f", [1.0, 2.0, 3.0]),
+        ("f", [5.0, 10.0]),
+    ]
+    host, values, src, gain = kernel_values(
+        tmp_path, _mixed_pointer_source(), target, buffers, 2, suffix=".cu"
+    )
+    assert host == list(params)
+    assert values == [20.0, 30.0]
+    assert src == [1.0, 2.0, 3.0]
+    assert gain == [5.0, 10.0]

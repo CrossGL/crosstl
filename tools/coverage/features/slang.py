@@ -6,7 +6,7 @@ functions they make public, and this module turns each into a feature with a sig
 Generic parameters are made concrete as in the HLSL list: a floating-point or arithmetic ``T`` is ``float``, an
 integer, atomic or unconstrained one ``int``, a logical one ``uint``, and a ``let`` size is 2, or 4 for the length of a
 cooperative vector (``CoopVec<T, N>``), which keeps its element type and length. A value parameter no argument fixes,
-such as the alignment of ``loadAligned``, is spelled out as 4. A string argument is the empty literal, a pack of
+such as the alignment of ``loadAligned``, is spelled out as 4. A string argument is a literal, a pack of
 parameters (``expand each T``) is empty, a type pack (``each T``) is one ``int``, so that ``makeTuple`` makes a
 ``Tuple<int>``, and a pointer is a uniform that holds a device address. A function whose every
 ``[require(...)]`` names a stage-only capability is probed in that stage. Probes compile for SPIR-V. A function whose
@@ -256,6 +256,17 @@ def signature(declaration: Declaration) -> Signature | None:
         return None
     generics = _generics(declaration.generics)
     result = match.group("arrow") or match.group("result")
+    # Slang's hlsl.meta.slang declares NonUniformResourceIndex over arithmetic T, but
+    # deprecates non-integer resource indices. Probe the uint index that HLSL takes.
+    if (
+        declaration.name == "NonUniformResourceIndex"
+        and "".join(declaration.generics.split()) == f"{result}:__BuiltinArithmeticType"
+    ):
+        generics[result] = "uint"
+    # ReportHit accepts an unconstrained attribute type in Slang. Use the same
+    # two-component barycentric record as the DirectX intersection probe.
+    if declaration.name == "ReportHit" and declaration.generics.isidentifier():
+        generics[declaration.generics] = "udt"
     params = [p for p in split(match.group("params")) if p.strip()]
     if any("..." in p for p in params):
         return None
@@ -451,6 +462,23 @@ def unprobed_generic(declaration: Declaration) -> str:
     return ""
 
 
+# core.meta.slang's aligned pointer accesses. A CrossGL buffer reference promises the alignment
+# of its block, so reading or writing its member emits the corresponding Slang aligned operation.
+_INT = Type("int")
+_POINTER = Param(_INT, "pointer")
+_WORD = Param(_INT, "word reference")
+_ALIGNED_ACCESS = {
+    ("loadAligned<4>", Signature(_INT, (_POINTER,))): (
+        "{0}.value",
+        Signature(_INT, (_WORD,)),
+    ),
+    ("storeAligned<4>", Signature(VOID, (_POINTER, Param(_INT)))): (
+        "{0}.value = {1}",
+        Signature(VOID, (_WORD, Param(_INT))),
+    ),
+}
+
+
 def parse(
     core: str, hlsl: str, glsl_names: set[str] | frozenset[str] = frozenset()
 ) -> list[Feature]:
@@ -497,6 +525,7 @@ def parse(
         # result. An expression spelling already says what it computes.
         if spelled.startswith(f"{name}<") and not spellings.is_expression(crossgl):
             crossgl += spelled[len(name) :]
+        crossgl, counterpart = _ALIGNED_ACCESS.get((spelled, chosen), (crossgl, None))
         features.append(
             Feature(
                 "slang",
@@ -508,6 +537,7 @@ def parse(
                 stage=stage,
                 note=note,
                 spelling=spelled,
+                counterpart=counterpart,
                 target=target if chosen else "",
             )
         )

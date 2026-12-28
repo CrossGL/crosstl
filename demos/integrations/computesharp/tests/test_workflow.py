@@ -199,6 +199,11 @@ def test_plan_job_selects_the_port_from_the_event_diff():
     )
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"]["fetch-depth"] == 0
+    assert checkout["with"]["sparse-checkout-cone-mode"] is False
+    assert (
+        checkout["with"]["sparse-checkout"].strip()
+        == "/demos/integrations/computesharp/ci_plan.py"
+    )
     step = next(step for step in plan["steps"] if step.get("id") == "plan")
     assert step["run"] == (
         'python demos/integrations/computesharp/ci_plan.py --event "$COMPUTESHARP_CI_EVENT"'

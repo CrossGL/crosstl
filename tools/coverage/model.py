@@ -157,6 +157,42 @@ OPENCL_ENUMERATIONS = {
     "clk_profiling_info": "CLK_PROFILING_COMMAND_EXEC_TIME",
     "kernel_enqueue_flags_t": "CLK_ENQUEUE_FLAGS_NO_WAIT",
 }
+OPENCL_EVENT_FUNCTIONS = frozenset(
+    {"async_work_group_copy", "async_work_group_strided_copy", "wait_group_events"}
+)
+# Calls which must survive together in each pipe probe. Never reserve a packet without
+# transferring it and committing the reservation at the same scope.
+OPENCL_PIPE_FUNCTIONS = {
+    name: (name,)
+    for name in (
+        "get_pipe_num_packets",
+        "get_pipe_max_packets",
+        "read_pipe",
+        "write_pipe",
+    )
+}
+for _prefix in ("", "work_group_", "sub_group_"):
+    for _move in ("read_pipe", "write_pipe"):
+        _reserve = f"{_prefix}reserve_{_move}"
+        _commit = f"{_prefix}commit_{_move}"
+        OPENCL_PIPE_FUNCTIONS[_reserve] = OPENCL_PIPE_FUNCTIONS[_commit] = (
+            _reserve,
+            "is_valid_reserve_id",
+            _move,
+            _commit,
+        )
+OPENCL_PIPE_FUNCTIONS["is_valid_reserve_id"] = OPENCL_PIPE_FUNCTIONS[
+    "reserve_read_pipe"
+]
+OPENCL_POINTER_FUNCTIONS = frozenset(
+    {"get_fence", "to_global", "to_local", "to_private", "prefetch"}
+)
+# A relaxed work-item fence has no effect. Exercise acquire and release ordering instead.
+OPENCL_FENCE_ARGUMENTS = (
+    "CLK_LOCAL_MEM_FENCE",
+    "memory_order_acq_rel",
+    "memory_scope_work_group",
+)
 # The C11 atomic types of OpenCL C (OpenCL C 3.0, section 6.15.12.6), by the type of the value each holds. They are
 # kept as that type with the atomic type as ``opaque``; a probe passes the address of an element of an output buffer
 # of the atomic type.
@@ -256,9 +292,11 @@ class Param:
     argument the language requires to be a constant expression, ``address``, a pointer to a local value that the
     function reads and may write, ``elements``, a pointer to the first element of a local array of the type's
     ``count`` elements, which the function reads or writes, ``pointer``, a pointer to device memory, which the probe
-    declares as a uniform, ``workgroup``, a variable the compute workgroup shares, ``workgroup address`` and
+    declares as a uniform, ``word reference``, a CrossGL buffer reference to a four-byte aligned integer,
+    ``workgroup``, a variable the compute workgroup shares, ``workgroup address`` and
     ``constant address``, a pointer to such a variable or to one in constant memory, ``buffer``, a runtime-sized
-    array, for which the probe passes its input buffer of the parameter's type, ``condition``, a constant the
+    array, for which the probe passes its input buffer of the parameter's type, ``slice output``, the leading
+    elements of the output buffer, written once by invocation zero, ``condition``, a constant the
     compiler checks, for which the probe passes true, or ``mutable``, a receiver the method changes in place, which
     the probe stores after the call. A subgroup operation takes a fixed ``cluster`` size and a uniform rotation
     ``delta``. A ``first lane`` operand selects the lane at index zero.
@@ -353,6 +391,11 @@ class Result:
     unrun: str = ""
     # The OpenGL or OpenGL ES context :mod:`.linking` linked the native probe and the translation in, when it did.
     linked: str = ""
+    # Runtime and status when the native probe ran but executing the translation failed.
+    runtime_failures: dict[str, str] = field(default_factory=dict)
+    # In matrix comparisons with a target-language reference, kernel-scope buffer parameters
+    # follow the source's program-scope constant bindings. The reference keeps its own slots.
+    storage_offset: int = 0
 
     def __post_init__(self):
         if self.outcome not in OUTCOMES:

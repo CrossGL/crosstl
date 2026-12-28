@@ -10,6 +10,10 @@ impl<'a> ByteAddressableBuffer<&'a [u32]> {
         bounds_check::<T>(self.data, byte_index);
         unsafe { buffer_load_intrinsic(self.data, byte_index) }
     }
+
+    pub unsafe fn load_unchecked<T>(&self, byte_index: u32) -> T {
+        unsafe { buffer_load_intrinsic(self.data, byte_index) }
+    }
 }
 
 impl<'a> ByteAddressableBuffer<&'a mut [u32]> {
@@ -29,5 +33,11 @@ impl<'a> ByteAddressableBuffer<&'a mut [u32]> {
     pub unsafe fn store<T>(&mut self, byte_index: u32, value: T) {
         bounds_check::<T>(self.data, byte_index);
         unsafe { buffer_store_intrinsic(self.data, byte_index, value) }
+    }
+
+    pub unsafe fn store_unchecked<T>(&mut self, byte_index: u32, value: T) {
+        unsafe {
+            buffer_store_intrinsic(self.data, byte_index, value);
+        }
     }
 }

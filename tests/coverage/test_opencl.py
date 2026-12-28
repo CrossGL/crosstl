@@ -246,16 +246,26 @@ def test_opencl_passes_2d_images_as_kernel_arguments():
 
 def test_opencl_makes_events_and_queues_with_the_built_ins_that_return_them():
     source = _probe("enqueue_marker")
-    assert "queue_t a0 = get_default_queue();" in source
-    assert "clk_event_t a2 = create_user_event();" in source
-    assert "int r = enqueue_marker(a0, a1, &a2, &a3);" in source
+    assert "queue_t q = get_default_queue();" in source
+    assert "clk_event_t prior = create_user_event();" in source
+    assert "result = enqueue_marker(q, 1u, &prior, &done);" in source
+    assert "if (result == CLK_SUCCESS) { release_event(done); }" in source
     ranged = _probe("ndrange_2D")
-    assert "size_t a0[2] = {1, 1};" in ranged
-    assert "ndrange_t r = ndrange_2D(a0);" in ranged
-    assert "event_t a1 = 0;" in _probe("wait_group_events")
-    profiled = _probe("capture_event_profiling_info")
+    assert "size_t sizes[2] = {1, 1};" in ranged
+    assert "ndrange_t region = ndrange_2D(sizes);" in ranged
+    assert "get_kernel_sub_group_count_for_ndrange(region," in ranged
+    wait = _probe("wait_group_events")
+    assert "event_t first = async_work_group_copy(tile, &fin[i], 2u, 0);" in wait
     assert (
-        "capture_event_profiling_info(a0, CLK_PROFILING_COMMAND_EXEC_TIME, (__global void*)outp);"
+        "event_t done = async_work_group_copy(&tile[2], &fin[i + 2u], 1u, first);"
+        in wait
+    )
+    assert "wait_group_events(1, &done);" in wait
+    profiled = _probe("capture_event_profiling_info")
+    assert "__global ulong* ticks" in profiled
+    assert "enqueue_kernel(" in profiled and "create_user_event(" not in profiled
+    assert (
+        "capture_event_profiling_info(done, CLK_PROFILING_COMMAND_EXEC_TIME, &ticks[2u * i]);"
         in profiled
     )
 
@@ -266,12 +276,12 @@ def test_opencl_passes_local_and_global_pointers_by_their_address_space():
     assert feature.signature.params[0] == Param(Type.other("__local float *"))
     source = _probe("async_work_group_copy")
     kernel = source.index(KERNEL)
-    assert source.index("__local float a0[1];") > kernel
-    assert (
-        "event_t r = async_work_group_copy(a0, (const __global float *)outp, a2, a3);"
-        in source
+    assert source.index("__local float tile[3];") > kernel
+    assert "event_t done = async_work_group_copy(tile, &fin[i], 3u, 0);" in source
+    assert source.index("wait_group_events(1, &done);") < source.index(
+        "outp[i] = tile[0]"
     )
-    assert "uint r = (uint)get_fence(outp);" in _probe("get_fence")
+    assert "outp[i] = get_fence(&iin[i]);" in _probe("get_fence")
     constant = Feature(
         "opencl",
         "function",
@@ -440,12 +450,29 @@ def test_opencl_output_distinguishes_refusal_missing_probe_and_invalid_code(
     def output(name):
         return runner.run_output(opencl.counterpart(catalog[name], {"sin"}), "opencl")
 
-    # OpenCL C all takes an integer sign mask. CrossGL all expects boolean lanes.
-    refused = output("all")
+    from crosstl.translator.codegen.opencl_refusals import refuse
+
+    # Integer sign masks now have a native OpenCL C lowering. Exercise the
+    # classifier without depending on any particular built-in staying unsupported.
+    assert output("all").outcome == "supported"
+
+    def reject(*args, **kwargs):
+        refuse("function: unavailable on this device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("crosstl.translate", reject)
+        refused = output("all")
     assert refused.outcome == "refused"
     assert "project.translate.opencl-lowering-unsupported" in refused.detail
-    # The image channel order depends on host metadata that CrossGL cannot query.
-    missing = output("get_image_channel_order")
+    assert output("get_image_channel_order").outcome == "supported"
+    # Keep a deliberately unknown argument so coverage gains cannot remove this control.
+    catalog["new_operation"] = Feature(
+        "opencl",
+        "function",
+        "new_operation",
+        Signature(Type("int"), (Param(Type.other("unprobed_t")),)),
+    )
+    missing = output("new_operation")
     assert missing.outcome == "untested"
     assert "no probe" in missing.detail
     monkeypatch.setattr(runner, "translate", lambda *args: "__kernel void bad(")

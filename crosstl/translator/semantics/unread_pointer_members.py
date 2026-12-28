@@ -59,10 +59,11 @@ def _named_structures(type_node, structs):
     return found
 
 
-def keep_places_of_unread_pointers(program, target) -> None:
-    """Give the unread pointers of the structures that the host fills an integer type of their size."""
+def keep_places_of_unread_pointers(program, target) -> set[tuple[str, str]]:
+    """Replace unread host pointers with equal-sized integers and return the replaced members."""
+    replaced = set()
     if target in _KEEPS or not isinstance(program, A.ShaderNode):
-        return
+        return replaced
     structs = {
         s.name: s
         for s in iter_structs(program)
@@ -72,7 +73,7 @@ def keep_places_of_unread_pointers(program, target) -> None:
         )
     }
     if not structs:
-        return
+        return replaced
     everything = {s.name: s for s in iter_structs(program)}
     declared = [
         member.member_type
@@ -94,7 +95,7 @@ def keep_places_of_unread_pointers(program, target) -> None:
         filled.update(_named_structures(type_node, everything))
     filled = {name: structs[name] for name in filled if name in structs}
     if not filled:
-        return
+        return replaced
     read = set()
     for function in iter_functions(program):
         for node in _nodes(function):
@@ -112,8 +113,10 @@ def keep_places_of_unread_pointers(program, target) -> None:
     for struct in filled.values():
         for member in getattr(struct, "members", None) or []:
             if is_generic_pointer_type(member.member_type) and member.name not in read:
+                replaced.add((struct.name, member.name))
                 member.member_type = (
                     A.PrimitiveType("u64")
                     if target in _LONG_TARGETS
                     else A.VectorType(A.PrimitiveType("uint"), 2)
                 )
+    return replaced

@@ -6,6 +6,8 @@
 - ``exp_m1`` and ``ln_1p`` keep their relative precision near zero, where ``exp(x) - 1`` and ``log(1 + x)`` cancel:
   ``exp_m1`` sums the Taylor series for ``|x| < 0.5``, and ``ln_1p`` the series of ``2 atanh(x / (2 + x))`` for
   ``|x| < 0.3``. The first terms left out are below half a unit in the last place.
+- ``integer_decode`` restores the implicit significand bit for normal values. For subnormals, the exponent
+  field is one lower than the effective exponent, so the significand shifts left once.
 - ``hypot`` scales by the larger operand, so the squares do not overflow. ``abs_sub`` is C's ``fdim``.
 - ``is_normal``, ``is_subnormal`` and ``classify`` read the exponent bits. ``classify`` gives the discriminant of
   ``core::num::FpCategory``: ``Nan`` 0, ``Infinite`` 1, ``Zero`` 2, ``Subnormal`` 3 and ``Normal`` 4.
@@ -20,6 +22,23 @@ from __future__ import annotations
 __all__ = ["FLOAT_TEMPLATES", "FP_CATEGORIES", "RustCoreFunctionMixin"]
 
 FLOAT_TEMPLATES = """
+TUPLE(uint64_t, int16_t, int8_t) float_integer_decode(float x) {
+  uint bits = floatBitsToUint(x);
+  uint exponent = (bits >> 23u) & 255u;
+  uint fraction = bits & 0x7fffffu;
+  uint mantissa = exponent == 0u ? (fraction << 1u) : (fraction | 0x800000u);
+  int sign = (bits >> 31u) == 0u ? 1 : -1;
+  return TUPLE(uint64_t, int16_t, int8_t)(uint64_t(mantissa), int16_t(int(exponent) - 150), int8_t(sign));
+}
+TUPLE(uint64_t, int16_t, int8_t) double_integer_decode(double x) {
+  uint64_t bits = uint64_t(doubleBitsToLong(x));
+  uint exponent = uint(bits >> 52u) & 2047u;
+  uint64_t leading = uint64_t(1) << 52u;
+  uint64_t fraction = bits & (leading - uint64_t(1));
+  uint64_t mantissa = exponent == 0u ? (fraction << 1u) : (fraction | leading);
+  int sign = uint(bits >> 63u) == 0u ? 1 : -1;
+  return TUPLE(uint64_t, int16_t, int8_t)(mantissa, int16_t(int(exponent) - 1075), int8_t(sign));
+}
 float float_cbrt(float x) {
   float size = abs(x);
   if (!(size > 0.0) || isinf(x)) { return x; }

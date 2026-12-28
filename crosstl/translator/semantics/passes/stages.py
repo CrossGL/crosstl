@@ -204,9 +204,13 @@ def run(program, report, entry_point=None) -> None:
     lower_wgsl_mesh_stages(program, report.target)
     if report.may_use_part("triangle"):
         write_hlsl_triangle_corners(program, report.target)
-    split_hit_object_declarations(program, report.target)
+    # MaybeReorderThread can require a diagnostic even without a hit object.
+    hit_objects = report.may_use_part("hitobject", "maybereorderthread")
+    if hit_objects:
+        split_hit_object_declarations(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
-    lower_hit_objects(program, report.target)
+    if hit_objects:
+        lower_hit_objects(program, report.target)
     if report.may_use_part("triangle"):
         read_triangle_corners(program, report.target)
     adapt_ray_queries(program, report.target)
