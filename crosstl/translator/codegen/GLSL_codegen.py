@@ -2843,11 +2843,12 @@ class GLSLCodeGen(
             storage_pointer_parameters=True,
             workgroup_access_assertions=self.workgroup_access_assertions,
         )
+        self.software_matrix_exchange = None
         if (
             self.cooperative_matrix_software_lowering
             and self.software_subgroup_width == 32
         ):
-            ast = widen_fragment_inputs(ast)
+            ast, self.software_matrix_exchange = widen_fragment_inputs(ast)
         ast = lower_reference_aliases(ast)
         ast = lower_private_vector_views(ast, "opengl")
         # Shared arrays cannot alias another element type, so views of

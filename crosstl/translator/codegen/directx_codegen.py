@@ -79,6 +79,7 @@ from .constant_guards import (
 )
 from .constant_ordering import partition_constants_by_struct_dependency
 from .cooperative_matrix_inputs import widen_fragment_inputs
+from .cooperative_matrix_scratch import compact_kind, exchange_stores, term_factors
 from .counter_loops import any_start_counter_loops
 from .directx_aggregate_initializers import DirectXAggregateInitializerMixin
 from .directx_atomic_resources import DirectXAtomicResourceMixin
@@ -1074,11 +1075,12 @@ class HLSLCodeGen(
                 self, "workgroup_access_assertions", ()
             ),
         )
+        self.software_matrix_exchange = None
         if (
             self.cooperative_matrix_software_lowering
             and self.software_subgroup_width == 32
         ):
-            ast = widen_fragment_inputs(ast)
+            ast, self.software_matrix_exchange = widen_fragment_inputs(ast)
         ast = lower_reference_aliases(ast, copy=not owned)
         ast = lower_private_vector_views(ast, "directx")
         ast = canonicalize_separate_textures(ast)
@@ -6690,7 +6692,12 @@ class HLSLCodeGen(
             for operand in ("left", "right")
         ]
         count = self.hlsl_software_subgroup_invocation_count
-        lines = [f"groupshared float2 {name}[{count}];" for name in scratch]
+        kind = compact_kind(self, glsl=False)
+        if kind:
+            scratch[0] = self.hlsl_software_subgroup_scratch_name("float")
+            lines = [f"groupshared uint {scratch[1]}[{count}];"]
+        else:
+            lines = [f"groupshared float2 {name}[{count}];" for name in scratch]
         rounded = self.cooperative_matrix_mma_profile is not None
         if rounded:
             from ..fused_math import FMA_HELPER_KEYS, binary32_fma_support
@@ -6716,8 +6723,7 @@ class HLSLCodeGen(
                 f"float2 {helper}(float2 left, float2 right, float2 accumulator, uint invocation) {{",
                 "    uint lane = invocation % 32u;",
                 "    uint subgroupBase = invocation - lane;",
-                f"    {scratch[0]}[invocation] = left;",
-                f"    {scratch[1]}[invocation] = right;",
+                *exchange_stores(scratch, kind, glsl=False),
                 "    GroupMemoryBarrierWithGroupSync();",
                 (
                     "    uint2 result = asuint(accumulator);"
@@ -6789,8 +6795,7 @@ class HLSLCodeGen(
                         f"    uint {prefix}B = {inner}u * 8u + column{element};",
                     ]
                 )
-                left = f"{scratch[0]}[subgroupBase + ownerLanes[{prefix}A]][ownerElements[{prefix}A]]"
-                right = f"{scratch[1]}[subgroupBase + ownerLanes[{prefix}B]][ownerElements[{prefix}B]]"
+                left, right = term_factors(prefix, scratch, kind, glsl=False)
                 lines.extend(
                     [
                         f"    precise float {prefix} = {left} * {right};",

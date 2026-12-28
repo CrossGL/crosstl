@@ -21,6 +21,7 @@ from ..ast import (
     PrimitiveType,
     VariableNode,
 )
+from .cooperative_matrix_scratch import exchange_plan
 
 _VECTORS = {"float16": "f16vec2", "bfloat16": "bfloat16vec2"}
 
@@ -90,10 +91,14 @@ def _inputs(function, signatures, declared, writes, factors):
         ):
             if len(node.arguments) not in (3, 4):
                 return False
+            components = []
             for operand in node.arguments[-3:-1]:
                 if isinstance(operand, IdentifierNode) and operand.name in inputs:
                     allowed.add(id(operand))
-                    factors.add(id(operand))
+                    components.append(_element(inputs[operand.name]))
+                else:
+                    components.append(None)
+            factors[id(node)] = tuple(components)
         elif isinstance(node, FunctionCallNode):
             params = signatures.get(getattr(node.function, "name", None))
             if params is None or len(params) != len(node.arguments):
@@ -115,30 +120,45 @@ def _inputs(function, signatures, declared, writes, factors):
 
 
 def widen_fragment_inputs(program):
-    """Leave unknown fragment uses to the generator's normal diagnostics."""
+    """Return the lowered tree and an optional narrow exchange plan.
+
+    Leave unknown fragment uses to the generator's normal diagnostics.
+    """
     narrow = set()
     functions = []
+    factors = {}
     for node in program.walk():
         if _element(node) in _VECTORS:
             if not _input_type(node):
-                return program
+                return program, None
             narrow.add(id(node))
         elif isinstance(node, FunctionNode):
             functions.append(node)
+        elif isinstance(node, CooperativeMatrixOpNode) and node.operation in {
+            "multiply",
+            "multiply_accumulate",
+        }:
+            # Plain products use the same helper with a zero accumulator.
+            # Every call must prove its right operand before scratch can pack it.
+            factors[id(node)] = (None, None)
     if not narrow:
-        return program
+        return program, None
     counts = Counter(f.name for f in functions)
     if any(
         counts[f.name] != 1 and any(_input_type(p.param_type) for p in f.parameters)
         for f in functions
     ):
-        return program
+        return program, None
     signatures = {f.name: f.parameters for f in functions if counts[f.name] == 1}
-    declared, writes, factors = set(), [], set()
+    declared, writes = set(), []
     if not all(_inputs(f, signatures, declared, writes, factors) for f in functions):
-        return program
-    if not (writes and factors and narrow == declared):
-        return program
+        return program, None
+    if (
+        not writes
+        or narrow != declared
+        or not any(left or right for left, right in factors.values())
+    ):
+        return program, None
     # Preserve the caller's tree and every field of the matrix contract
     # except the software component type, including the original lane map.
     memo = {}
@@ -151,4 +171,4 @@ def widen_fragment_inputs(program):
         element = assignment.target
         element.expression_type = element.vtype = PrimitiveType("float")
         assignment.value = FunctionCallNode(IdentifierNode("float"), [assignment.value])
-    return lowered
+    return lowered, exchange_plan(program, {right for _, right in factors.values()})

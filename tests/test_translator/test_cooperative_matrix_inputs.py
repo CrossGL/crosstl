@@ -88,4 +88,5 @@ def test_unproven_fragments_keep_their_original_contract(before, after):
     source = _source("float16")
     assert before in source
     ast = parse(source.replace(before, after))
-    assert widen_fragment_inputs(ast) is ast
+    lowered, exchange = widen_fragment_inputs(ast)
+    assert lowered is ast and exchange is None
