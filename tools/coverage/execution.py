@@ -481,6 +481,11 @@ def inputs(buffer: str, atomic: bool = False):
 def probe_inputs(feature: Feature, buffer: str):
     """The input shared by both shaders, within the operation's domain."""
     signature = feature.signature
+    if buffer == "fin" and feature.language == "rust":
+        from . import rust_rotations
+
+        if feature.name in rust_rotations.EXPRESSIONS:
+            return rust_rotations.inputs(feature.name, inputs(buffer), THREADS)
     data = inputs(buffer, signature is not None and signature.atomic)
     if (
         buffer == "fin"

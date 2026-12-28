@@ -678,6 +678,14 @@ def _spelled(feature: Feature) -> Feature:
     counterpart = _counterpart(feature.signature, operands)
     note = feature.note
     if not spelled:
+        from .. import rust_rotations
+
+        if feature.signature and feature.name in rust_rotations.EXPRESSIONS:
+            return replace(
+                feature,
+                crossgl=rust_rotations.EXPRESSIONS[feature.name],
+                counterpart=rust_rotations.counterpart(feature.name),
+            )
         note = note or _UNSPELLED.get(feature.name, _NO_BUILT_IN)
     return replace(feature, crossgl=spelled, counterpart=counterpart, note=note)
 
