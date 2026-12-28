@@ -49100,8 +49100,8 @@ def test_translate_project_metal_matmul_buffers_lower_to_directx_resources(
     assert "RWStructuredBuffer<float> X : register(u3);" in output
     assert "void CSMain(uint3 id_dispatchThreadID : SV_DispatchThreadID)" in output
     assert "uint2 id = id_dispatchThreadID.xy;" in output
-    assert "A.Load(index_A)" in output
-    assert "B.Load(index_B)" in output
+    assert "A[index_A]" in output
+    assert "B[index_B]" in output
     assert "X[index] = sum;" in output
     assert "X.Store(" not in output
     assert "float* A" not in output
@@ -49165,11 +49165,11 @@ def test_translate_project_metal_matmul_device_buffers_do_not_emit_directx_param
     assert "uint2 id = id_dispatchThreadID.xy;" in output
     assert (
         "X[((row * col_dim_x) + col)] = "
-        "(A.Load(((row * inner_dim) + col)) + B.Load(col));" in output
+        "(A[((row * inner_dim) + col)] + B[col]);" in output
     )
     assert "X.Store(" not in output
-    assert "A.Load(((row * inner_dim) + col))" in output
-    assert "B.Load(col)" in output
+    assert "A[((row * inner_dim) + col)]" in output
+    assert "B[col]" in output
     assert "float* A" not in output
     assert "float* B" not in output
     assert "float* X" not in output
@@ -49247,8 +49247,8 @@ def test_translate_project_metal_matmul_unbound_device_buffers_lower_to_directx_
     assert "ConstantBuffer<MatMulParams> params : register(b3);" in output
     assert "void CSMain(uint3 id_dispatchThreadID : SV_DispatchThreadID)" in output
     assert "uint2 id = id_dispatchThreadID.xy;" in output
-    assert "A.Load(index_A)" in output
-    assert "B.Load(index_B)" in output
+    assert "A[index_A]" in output
+    assert "B[index_B]" in output
     assert "X[index] = sum;" in output
     assert "X.Store(" not in output
     assert "float* A" not in output

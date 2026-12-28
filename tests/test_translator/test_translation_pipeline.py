@@ -958,7 +958,7 @@ def test_metal_reachable_template_resources_materialize_before_target_codegen(
         assert "RWStructuredBuffer<float> results : register(u1);" in generated
         assert "groupshared float copy_float_scratch[4];" in generated
         assert re.search(r"float add_bias_float_4\(float value, uint bias\)", generated)
-        assert "add_bias_float_4(values.Load(gid), 1u)" in generated
+        assert "add_bias_float_4(values[gid], 1u)" in generated
     else:
         assert re.search(
             r"readonly buffer valuesBuffer\s*\{\s*float values\[\];\s*\};",
@@ -1418,8 +1418,8 @@ def test_metal_multi_entry_resource_names_are_scoped_for_directx(tmp_path):
     assert "StructuredBuffer<float> inp" in generated
     assert "RWStructuredBuffer<uint> write_kernel_C" in generated
     assert "RWStructuredBuffer<uint> write_kernel_inp" in generated
-    assert "float v = (C.Load(index) + inp.Load(index));" in generated
-    assert "write_kernel_C[index] = write_kernel_inp.Load(index);" in generated
+    assert "float v = (C[index] + inp[index]);" in generated
+    assert "write_kernel_C[index] = write_kernel_inp[index];" in generated
     assert "RWStructuredBuffer<uint> C" not in generated
     assert "Conflicting DirectX resource declaration" not in generated
 
