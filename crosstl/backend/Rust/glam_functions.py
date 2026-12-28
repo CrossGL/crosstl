@@ -39,6 +39,32 @@ __all__ = [
 _VECTORS = "vec2 vec3 vec4 dvec2 dvec3 dvec4"
 _MATRICES = "mat2 mat3 mat4 dmat2 dmat3 dmat4"
 
+
+def _checked_inverse(*, optional):
+    """glam computes the determinant from the same cofactors as the inverse.
+
+    A finite inverse can be zero after overflow in the determinant. Keep
+    its success flag separate from the zero payload of a failed inverse.
+    """
+    signature = "OPTION(T) T_try_inverse" if optional else "T T_inverse_or_zero"
+    success = "OPTION(T)(true, result)" if optional else "result"
+    zero = "T(COLUMNS(C(0.0)))"
+    failure = f"OPTION(T)(false, {zero})" if optional else zero
+    return f"""
+{signature}(T m) {{
+  T adj = T_adjugate(m);
+  C terms = m[0] * C(COLUMNS(adj[#][0]));
+  S det = SUM(terms.#);
+  if (det != 0.0) {{
+    S reciprocal = 1.0 / det;
+    T result = T(COLUMNS(adj[#] * reciprocal));
+    if (T_is_finite(result)) {{ return {success}; }}
+  }}
+  return {failure};
+}}
+"""
+
+
 TEMPLATES = (
     (
         "vec2 vec3 vec4 dvec2 dvec3 dvec4 ivec2 ivec3 ivec4 uvec2 uvec3 uvec4 bvec2 bvec3 bvec4",
@@ -492,14 +518,49 @@ bool T_abs_diff_eq(T a, T b, S limit) { return ALL(C_abs_diff_eq(a[#], b[#], lim
 bool T_is_finite(T m) { return ALL(!any(isnan(m[#])) && !any(isinf(m[#]))); }
 bool T_is_nan(T m) { return ANY(any(isnan(m[#]))); }
 T T_mul_diagonal_scale(T m, C scale) { return T(COLUMNS(m[#] * scale[#])); }
-T T_inverse_or_zero(T m) {
-  if (S_finite(1.0 / determinant(m))) {
-    T result = inverse(m);
-    if (T_is_finite(result)) { return result; }
-  }
-  return T(COLUMNS(C(0.0)));
-}
 void T_set_row(inout T m, uint index, C row) { EVERY(m[#][index] = row[#];) }
+""",
+    ),
+    (_MATRICES, _checked_inverse(optional=True)),
+    (_MATRICES, _checked_inverse(optional=False)),
+    (
+        "mat2 dmat2",
+        """
+T T_adjugate(T m) { return T(C(m[1].y, -m[0].y), C(-m[1].x, m[0].x)); }
+""",
+    ),
+    (
+        "mat3 dmat3",
+        """
+T T_adjugate(T m) {
+  return transpose(T(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1])));
+}
+""",
+    ),
+    # Each row pair supplies the 2x2 minors of columns zw, zw, yw and yz.
+    # Expanding along the first remaining column gives four cofactors at once.
+    (
+        "mat4 dmat4",
+        """
+C T_minors(C a, C b) { return a.zzyy * b.wwwz - a.wwwz * b.zzyy; }
+T T_adjugate(T m) {
+  T rows = transpose(m);
+  C x = rows[0];
+  C y = rows[1];
+  C z = rows[2];
+  C w = rows[3];
+  C xy = T_minors(x, y);
+  C xz = T_minors(x, z);
+  C xw = T_minors(x, w);
+  C yz = T_minors(y, z);
+  C yw = T_minors(y, w);
+  C zw = T_minors(z, w);
+  C signs = C(1.0, -1.0, 1.0, -1.0);
+  return T((y.yxxx * zw - z.yxxx * yw + w.yxxx * yz) * signs,
+           (x.yxxx * zw - z.yxxx * xw + w.yxxx * xz) * -signs,
+           (x.yxxx * yw - y.yxxx * xw + w.yxxx * xy) * signs,
+           (x.yxxx * yz - y.yxxx * xz + z.yxxx * xy) * -signs);
+}
 """,
     ),
     (
