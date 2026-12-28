@@ -198,3 +198,58 @@ def test_mul_rn_stays_separate_from_the_add(tmp_path, suffix):
         values.tobytes(),
         o_unfused(values).tobytes(),
     )
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_halves_round_ties_and_preserve_zero_signs(tmp_path, suffix, profile):
+    source = SOURCE.replace(
+        STORE,
+        """
+    unsigned k = i;
+    outp[4 * i] = inp[k++] * 0.5f;
+    outp[4 * i + 1] = -0.5f * inp[i];
+    float x = inp[i];
+    x *= .5f;
+    outp[4 * i + 2] = x;
+    outp[4 * i + 3] = float(k);
+    """,
+    )
+    code = _translate(tmp_path, suffix, source, profile=profile)
+    assert code.count("asfloat(crosstl_halve_bits_") == 3
+    assert "crosstl_product_bits" not in code
+    assert "findMSB" not in code
+    # Include the carry from the largest tiny product to the first normal.
+    edges = [
+        0,
+        1,
+        2,
+        3,
+        5,
+        7,
+        0x7FFFFF,
+        0x800000,
+        0x800001,
+        0xFFFFFE,
+        0xFFFFFF,
+        0x1000000,
+        0x3F000000,
+        0x7F7FFFFF,
+        0x7F800000,
+        0x7FC00000,
+    ]
+    words = [sign | x for x in edges for sign in (0, 0x80000000)] * 2
+    expected = bytearray()
+    for index, word in enumerate(words):
+        positive = _oracle(word, 0x3F000000, profile == "rne-flush")
+        negative = _oracle(word, 0xBF000000, profile == "rne-flush")
+        expected.extend(struct.pack("<IIIf", positive, negative, positive, index + 1))
+    _execute(
+        tmp_path, suffix, source, profile, struct.pack("<64I", *words), bytes(expected)
+    )
+
+
+def test_halving_coexists_with_general_binary32_products(tmp_path, suffix):
+    source = SOURCE.replace(STORE, "outp[i] = 0.5f * inp[i] + inp[i] * 0.50001f;")
+    code = _translate(tmp_path, suffix, source)
+    assert code.count("asfloat(crosstl_halve_bits_") == 1
+    assert code.count("asfloat(crosstl_product_bits_") == 1
