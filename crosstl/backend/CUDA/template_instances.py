@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import copy
 import re
+from contextlib import contextmanager
 from dataclasses import replace
 
 from ..common_ast import (
@@ -554,11 +555,16 @@ class _Instances:
             or any(len(call.args or []) != len(template.params or []) for call in calls)
         ):
             return None
-        previous = self.constants
-        try:
-            if owner is not None:
-                self.constants = member_scope(previous, owner)
+        scope = self.constants if owner is None else member_scope(self.constants, owner)
+        with self.constant_scope(scope):
             return self.instance(match["base"], given, [], None)
+
+    @contextmanager
+    def constant_scope(self, scope):
+        """Use the declaration's integral constants until the specialization is complete."""
+        previous, self.constants = self.constants, scope
+        try:
+            yield
         finally:
             self.constants = previous
 
@@ -668,15 +674,18 @@ class _Instances:
             clone.qualifiers = [*(clone.qualifiers or []), "inline"]
         names = [item.name for item in template_parameters(template)]
         _substitute(clone, dict(zip(names, bound)))
-        if self.asks_traits(template):
-            fold_traits(clone, self.canonical, self.constants)
-            keep_chosen_branches(clone, self.constants)
-        self.records.rewrite(clone.params)
-        if self.parsed is not None:
-            DeducedTypes(self.types, self.parsed).rewrite(clone)
-        clone.return_type = self.records.resolve(
-            self.types.returned_type(clone) or str(clone.return_type)
-        )
+        # Arguments have been substituted. The unqualified names left in
+        # the signature are looked up where the function was declared.
+        with self.constant_scope(self.records.declaration_constants):
+            if self.asks_traits(template):
+                fold_traits(clone, self.canonical, self.constants)
+                keep_chosen_branches(clone, self.constants)
+            self.records.rewrite(clone.params)
+            if self.parsed is not None:
+                DeducedTypes(self.types, self.parsed).rewrite(clone)
+            clone.return_type = self.records.resolve(
+                self.types.returned_type(clone) or str(clone.return_type)
+            )
         self.types.functions.setdefault(spelled, []).append(clone)
         self.instances.setdefault(id(template), []).append(clone)
         self.pending.append(clone)
@@ -749,7 +758,7 @@ class _Instances:
             declared = _parameter(parameter)[1]
             if self.records.active:
                 pairs = self.records.deduce(
-                    declared, self.types.type_of(argument, caller)
+                    template, declared, self.types.type_of(argument, caller)
                 )
                 if pairs is False:
                     return None
@@ -1017,6 +1026,30 @@ class TypeReader:
             return arithmetic_type(left, right)
         return None
 
+    def local_record_aliases(self, caller):
+        """The outermost local aliases of records that no nested alias hides."""
+        body = getattr(caller, "body", None) or []
+        aliases = {
+            item.name: item
+            for item in body
+            if isinstance(item, TypeAliasNode)
+            and not getattr(item, "array_sizes", None)
+            and not getattr(item, "declarator_type_suffix", "")
+        }
+        if not aliases:
+            return {}
+        seen = set(source_identifier_names(caller.params))
+        for item in body:
+            if isinstance(item, TypeAliasNode) and item.name in seen:
+                aliases.pop(item.name, None)
+            for inner in walk(item):
+                if isinstance(inner, TypeAliasNode) and inner is not aliases.get(
+                    inner.name
+                ):
+                    aliases.pop(inner.name, None)
+            seen.update(source_identifier_names(item))
+        return aliases
+
     def declared_type(self, name, caller):
         # The nodes are kept, not their types, which a pass may rewrite between two questions.
         known = self._declarations.get(id(caller))
@@ -1031,7 +1064,8 @@ class TypeReader:
                 ),
             ]:
                 by_name.setdefault(_parameter(item)[0], []).append(item)
-            known = self._declarations[id(caller)] = (caller, by_name)
+            aliases = self.local_record_aliases(caller) if self.members else {}
+            known = self._declarations[id(caller)] = (caller, by_name, aliases)
         if name not in known[1] and id(caller) in self.owners:
             owner = self.owners[id(caller)][1]
             return owner if name == "this" else self.members.get(owner, {}).get(name)
@@ -1046,6 +1080,12 @@ class TypeReader:
         if len(found) != 1:
             return None
         vtype = (found.pop() or "auto").strip()
+        if known[2]:
+            base = re.match(r"(?:(?:const|volatile)\s+)*([A-Za-z_]\w*)\b", vtype)
+            if base and base[1] in known[2]:
+                target = known[2][base[1]].alias_type
+                if target in self.members:
+                    return vtype[: base.start(1)] + target + vtype[base.end(1) :]
         if vtype in self.aliases:
             vtype = self.aliases[vtype]
         return None if "auto" in vtype.split() else vtype

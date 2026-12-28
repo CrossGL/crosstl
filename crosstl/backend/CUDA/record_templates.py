@@ -150,6 +150,9 @@ class RecordTemplates:
 
     def __init__(self, program, owner):
         self.owner = owner
+        # A fixed argument in a function declaration sees the program's
+        # constants. A caller can hide them when it declares its own tiles.
+        self.declaration_constants = owner.constants.new_scope()
         self.lists = [
             value
             for value in (getattr(program, name, None) for name in _LISTS)
@@ -414,7 +417,12 @@ class RecordTemplates:
                 ):
                     return None
             else:
-                folded = fold_integer_constant(pattern, self.owner.constants)
+                constants = (
+                    self.declaration_constants
+                    if isinstance(item, FunctionNode)
+                    else self.owner.constants
+                )
+                folded = fold_integer_constant(pattern, constants)
                 text = self.resolve(pattern) if folded is None else str(folded[0])
                 if self.owner.canonical(text) != self.owner.canonical(
                     value.rstrip("uU") if folded is not None else value
@@ -422,7 +430,7 @@ class RecordTemplates:
                     return None
         return bound
 
-    def deduce(self, declared, given):
+    def deduce(self, function, declared, given):
         """The parameters in ``const Vec<T, N>&`` for an argument of type ``Vec_float_3``.
 
         ``None`` when ``declared`` names no class template, ``False`` when the argument is not made from it.
@@ -439,11 +447,21 @@ class RecordTemplates:
         origin = self.origins.get(text)
         if origin is None or origin[0] != name or own != levels:
             return False
-        return [
-            (item, value)
-            for item, value in zip(patterns, origin[1])
-            if re.fullmatch(r"[A-Za-z_]\w*", item)
-        ]
+        # A fixed argument is a constraint, not a parameter to deduce.
+        # Tile<16, T> and Tile<32, T> cannot both accept Tile<16, int>.
+        if len(patterns) < len(origin[1]):
+            parameters = template_parameters(self.templates[name])
+            for parameter in parameters[len(patterns) :]:
+                if parameter.default is None:
+                    return False
+                substitutions = {
+                    part.name: text for part, text in zip(parameters, patterns)
+                }
+                patterns.append(
+                    self.owner.replace_words(parameter.default, substitutions)
+                )
+        matched = self.match(function, patterns, origin[1])
+        return False if matched is None else list(matched.items())
 
     # The program -------------------------------------------------------------------------------------------------
     def drop_templates(self):
