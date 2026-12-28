@@ -1558,35 +1558,118 @@ def _mixed_wgsl(result: Result) -> bool:
         and result.into in _ON_VULKAN
         and result.into != "wgsl"
         and not result.reference
-        and result.feature.category == "compute"
-        and result.feature.name in _WGSL_WORKGROUP_ARRAYS
-        and len(input_buffers(result.sources[0])) == 1
+        and (
+            (
+                result.feature.category == "compute"
+                and result.feature.name in _WGSL_WORKGROUP_ARRAYS
+                and len(input_buffers(result.sources[0])) == 1
+            )
+            or (
+                result.feature.category == "function"
+                and result.feature.name == "subgroupElect"
+                and _INPUT.findall(result.sources[0]) == ["fin"]
+            )
+        )
+    )
+
+
+def _missing_election(source: str) -> bool:
+    """Only naga's known missing builtin allows a separate Vulkan layout check."""
+    if not tint.command() or not lowering.can_lower("wgsl"):
+        return False
+    # naga can print a multi-line subgroup_uniformity warning before the error.
+    # Read the compiler log before as_spirv shortens it for the published report.
+    assembly, log = lowering.lower("wgsl", source)
+    return not assembly and validators.first_error(log) == tint.NAGA_ELECTION_ERROR
+
+
+def _election_reference(
+    source: str, records, index: int
+) -> tuple[list[int] | None, str]:
+    """Require the same subgroup width and lane assignment before comparing elected lanes."""
+    import numpy as np
+
+    native, translated, outputs = records[:3]
+    layout = outputs.get(f"{index:05d}-native")
+    if (
+        not native
+        or not translated
+        or native.get("outcome") != "preserved"
+        or native.get("runtime") != "vulkan-lavapipe"
+        or native["runtime"] != translated.get("runtime")
+        or layout is None
+    ):
+        return None, "no matching Vulkan subgroup layout check"
+    if (
+        translated.get("outcome") == "preserved"
+        and f"{index:05d}-translated" not in outputs
+    ):
+        return None, "the harness recorded no run of its translation"
+    count = THREADS * WORDS
+    readback, error = tint.election(source, count)
+    if readback is None:
+        return None, error
+    values, webgpu_layout = readback[:count], readback[count:]
+    width = webgpu_layout[0] >> 8
+    if width not in (4, 8, 16, 32, 64, 128):
+        return None, "unsupported WebGPU subgroup width"
+    expected = [width * 256 + i % width for i in range(THREADS)] + [_UNWRITTEN] * (
+        count - THREADS
+    )
+    if webgpu_layout != expected or not np.array_equal(layout, expected):
+        return None, "the subgroup widths, lane assignments or layout guards differ"
+    # Dawn checked active and inactive lanes and the tail. Check the number
+    # of elected lanes independently for every participating subgroup.
+    for start in range(0, THREADS, width):
+        if values[start : start + width].count(1) != 1:
+            return None, "invalid native subgroup election"
+    return (
+        values,
+        f"Both devices measured {width} lanes per subgroup with matching lane assignments.",
     )
 
 
 def _judge_wgsl_pair(result, records, index, floating) -> tuple[Result, bool]:
     """Return the judgment and whether Dawn supplied the native readback.
 
-    Keep the exact Vulkan artifacts and the translation's verdict. Only replace a
-    missing reference readback for naga's Workgroup ArrayStride validation error.
+    Keep the Vulkan translation and its verdict. For election, the Vulkan reference
+    record measures the subgroup layout. For workgroup arrays it is the original probe.
     """
     import numpy as np
 
     native, translated = records[:2]
-    diagnostic = _quoted(native) if native and native["outcome"] == "invalid" else ""
-    if not translated or not all(
-        text in diagnostic
-        for text in ("[VUID-StandaloneSpirv-None-10684]", "Workgroup", "ArrayStride")
-    ):
-        return _judge(result, *records, index, floating=floating), False
-    (name,) = input_buffers(result.sources[0])
-    # Use the full buffers, including the Vulkan input span and every output guard.
-    bits = probe_inputs(result.feature, name).view(np.uint32).tolist()
-    values, error = tint.readback(result.sources[0], bits, THREADS * WORDS)
-    if values is None:
-        reason = _unran("its native probe", native)
-        message = f"{reason}\nThe {_WEBGPU} reference was unavailable ({error})."
-        return replace(result, unrun=message), False
+    if result.feature.name == "subgroupElect":
+        values, evidence = _election_reference(result.sources[0], records, index)
+        if values is None:
+            return (
+                replace(result, unrun=f"naga writes no SPIR-V for it\n{evidence}"),
+                False,
+            )
+        diagnostic = (
+            f"{evidence} naga rejected the WGSL election ({tint.NAGA_ELECTION_ERROR})."
+        )
+    else:
+        diagnostic = (
+            _quoted(native) if native and native["outcome"] == "invalid" else ""
+        )
+        if not translated or not all(
+            text in diagnostic
+            for text in (
+                "[VUID-StandaloneSpirv-None-10684]",
+                "Workgroup",
+                "ArrayStride",
+            )
+        ):
+            return _judge(result, *records, index, floating=floating), False
+        (name,) = input_buffers(result.sources[0])
+        # Use the full buffers, including the Vulkan input span and every output guard.
+        bits = probe_inputs(result.feature, name).view(np.uint32).tolist()
+        values, error = tint.readback(result.sources[0], bits, THREADS * WORDS)
+        if values is None:
+            reason = _unran("its native probe", native)
+            message = f"{reason}\nThe {_WEBGPU} reference was unavailable ({error})."
+            return replace(result, unrun=message), False
+        diagnostic = f"spirv-val rejected naga's native module.\n{diagnostic}"
 
     checked = _judge(
         result,
@@ -1603,7 +1686,7 @@ def _judge_wgsl_pair(result, records, index, floating) -> tuple[Result, bool]:
     note = (
         f"Dawn/Tint ran the WGSL reference on {_WEBGPU}. "
         f"The translation uses {compiler} on {native['runtime']}. "
-        f"spirv-val rejected naga's native module.\n{diagnostic}"
+        f"{diagnostic}"
     )
     return (
         replace(checked, detail="\n".join(filter(None, (checked.detail, note)))),
@@ -1657,7 +1740,15 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
         if runtimes == "none":
             continue
         if webgpu and _mixed_wgsl(result):
-            mixed.add(index)
+            if result.feature.name != "subgroupElect":
+                mixed.add(index)
+            elif _missing_election(result.sources[0]):
+                # The Vulkan control only measures the layout. Keep the original
+                # shader in results for Dawn and the target's source unchanged.
+                result = replace(
+                    result, sources=(tint.ELECTION_LAYOUT, result.sources[1])
+                )
+                mixed.add(index)
         again = (
             kept.lookup(result, languages(result))
             if kept and index not in mixed

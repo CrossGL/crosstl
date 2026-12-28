@@ -120,6 +120,12 @@ from the original WGSL for those seven constructs. The translation still goes th
 Both receive matching buffers. The check covers every output word, including the untouched tail, and reports
 the naga diagnostic alongside the result. A missing or incomplete reference leaves the comparison unmeasured.
 
+When naga reports that `subgroupElect` is undefined, Dawn runs the original WGSL election and Vulkan runs
+the translation. A separate calibration shader records the subgroup width and lane index for every invocation
+on both devices. Compare only if both layouts have the same contiguous lanes, the guards are intact and
+the reference elects exactly one active lane per subgroup. Check the original, unmodified shaders' output
+words including inactive lanes and the trailing guard. A different width or assignment leaves the pair unmeasured.
+
 A mixed comparison records both devices as one runtime, for example `webgpu-vulkan-to-vulkan-lavapipe`.
 Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. Selecting only
 `--runtimes vulkan-lavapipe` preserves the SPIR-V path and its validation diagnostics.

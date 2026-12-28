@@ -21,6 +21,20 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("webgpu") / "tint.mjs"
 VARIABLE = "CROSSTL_COVERAGE_WEBGPU"
+NAGA_ELECTION_ERROR = "error: no definition in scope for identifier: `subgroupElect`"
+
+# Run the same calibration on both devices separately from the original election
+# and its translation. Keep the probe's declared input, output and workgroup size.
+ELECTION_LAYOUT = """enable subgroups;
+@group(0) @binding(0) var<storage, read_write> fin: array<f32>;
+@group(0) @binding(1) var<storage, read_write> outp: array<i32>;
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>,
+        @builtin(subgroup_size) width: u32,
+        @builtin(subgroup_invocation_id) lane: u32) {
+    outp[id.x] = i32(width * 256u + lane);
+}
+"""
 
 
 def package() -> Path | None:
@@ -72,7 +86,16 @@ def compare(
 
 def readback(source: str, words: list[int], count: int) -> tuple[list[int] | None, str]:
     """Run the WGSL reference alone and return every output word, including the guards."""
-    checked, error = _run((source, None, words, {}, count))
+    return _readback((source, None, words, {}, count), count)
+
+
+def election(source: str, count: int) -> tuple[list[int] | None, str]:
+    """Return the original election readback followed by the subgroup layout, both with guards."""
+    return _readback((source, None, None, {}, count, ELECTION_LAYOUT), 2 * count)
+
+
+def _readback(payload, count: int) -> tuple[list[int] | None, str]:
+    checked, error = _run(payload)
     if checked is None or checked.returncode:
         return None, error
     try:
