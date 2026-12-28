@@ -1268,6 +1268,22 @@ def _judge(
 
 def _unran(role: str, record: dict) -> str:
     """Why the harness ``record`` of ``role`` gives no verdict, with what the runtime said."""
+    # A failing reference reached the device. Keep the failed check visible
+    # without attributing a mismatch or execution failure to the translation.
+    if (
+        role == "its native probe"
+        and (record.get("execution") or {}).get("status") == "executed"
+    ):
+        if record["outcome"] == "diverged" and record.get("numericalMatch") is False:
+            comparison = record.get("comparison")
+            reason = comparison.get("reason") if isinstance(comparison, dict) else None
+            if isinstance(reason, str) and reason.strip():
+                return f"{role} diverged from the expected output\n{_excerpt(reason)}"
+        if record["outcome"] == "memory-corruption" and (
+            record.get("inputUnchanged") is False
+            or record.get("outputGuardIntact") is False
+        ):
+            return f"{role} changed an input or the output guard"
     message = _quoted(record)
     return f"{role} did not run ({record['outcome']})" + (
         f"\n{message}" if message else ""
