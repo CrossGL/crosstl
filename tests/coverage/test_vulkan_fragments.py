@@ -35,6 +35,8 @@ def _row(name="fragment", language="glsl"):
         "front-facing",
         "fragment-coordinate",
         "multiple-render-targets",
+        "flat-interpolation",
+        "noperspective-interpolation",
     ],
 )
 def test_the_descriptor_free_fragment_templates_retain_both_sources(name, language):
@@ -120,6 +122,28 @@ def test_fragment_abi_is_checked_before_pipeline_creation(before, after):
         vulkan_fragments.entry(_INTERFACE.replace(before, after), "fragment")
 
 
+@pytest.mark.parametrize(
+    "name, mode, other",
+    [
+        ("flat-interpolation", "Flat", "NoPerspective"),
+        ("noperspective-interpolation", "NoPerspective", "Flat"),
+    ],
+)
+def test_only_the_requested_interpolation_mode_on_the_uv_is_accepted(name, mode, other):
+    marker = f"OpDecorate %2 {mode}\n"
+    assert vulkan_fragments.entry(_INTERFACE + marker, name) == "main"
+    for wrong in (
+        "",
+        marker * 2,
+        marker.replace("%2", "%3"),
+        marker.replace(mode, other),
+        marker + f"OpDecorate %3 {other}\n",
+        marker + "OpDecorate %2 Centroid\n",
+    ):
+        with pytest.raises(InterfaceChanged):
+            vulkan_fragments.entry(_INTERFACE + wrong, name)
+
+
 @pytest.mark.parametrize("length", [None, 255, 257, 512])
 def test_missing_or_malformed_pixels_cannot_be_comparisons(tmp_path, length):
     runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
@@ -197,3 +221,53 @@ def test_lavapipe_detects_one_wrong_pixel_wrong_facing_and_changed_bindings():
     assert execution.failure(layout.detail) == execution.REBOUND
     for failure in (facing, last, layout):
         assert failure.outcome == "wrong" and failure.runtime == devices[0]
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+@pytest.mark.parametrize("mode", ["flat", "noperspective"])
+def test_interpolation_requires_both_the_qualifier_and_the_pixel_values(mode):
+    device = runtimes.provision(runtimes.RUNTIMES["vulkan-lavapipe"])
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("the pinned GLSL and SPIR-V compilers are required")
+    row = runner.run_output(construct_feature("glsl", mode + "-interpolation"), "glsl")
+    assert row.outcome == "supported" and row.sources
+    native, translated = row.sources
+
+    def smooth(source):
+        changed = source.replace(mode + " in vec2", "in vec2")
+        assert changed != source
+        return changed
+
+    def tinted(source):
+        changed = source.replace("vec4(uv, 0.0,", "vec4(uv, 1.0,")
+        assert changed != source
+        return changed
+
+    controls = [
+        (native, smooth(translated)),
+        (smooth(native), translated),
+        (native, tinted(translated)),
+        (tinted(native), tinted(translated)),
+    ]
+    checked, devices = execution.run(
+        [replace(row, sources=values) for values in controls],
+        "vulkan-lavapipe",
+        workers=1,
+    )
+    assert devices == ["vulkan-lavapipe"]
+    lost, no_reference, wrong, both_wrong = checked
+    assert (
+        lost.outcome == "wrong" and execution.failure(lost.detail) == execution.REBOUND
+    )
+    assert "interpolation" in lost.detail
+    assert not no_reference.runtime and "interface-changed" in no_reference.unrun
+    assert (
+        wrong.outcome == "wrong"
+        and execution.failure(wrong.detail) == execution.DIVERGED
+    )
+    assert "16 output words differ" in wrong.detail
+    assert not both_wrong.runtime and "native probe diverged" in both_wrong.unrun

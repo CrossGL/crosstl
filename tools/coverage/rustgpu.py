@@ -24,6 +24,16 @@ TARGET = "spirv-unknown-vulkan1.1"
 # With no optional target features, rust-gpu emits Shader and the Vulkan memory
 # model only. The draw worker checks support before using these modules.
 FRAGMENT_CORE = "vulkan1.1-fragment-core"
+FRAGMENT_PROBES = frozenset(
+    {
+        "fragment",
+        "fragment-coordinate",
+        "front-facing",
+        "discard",
+        "flat-interpolation",
+        "multiple-render-targets",
+    }
+)
 # glam's to_euler selects pointers into a temporary vector inside the library. Optimize both probes
 # before validation to fold the constant axis selection. rust-gpu does not implement rustc's thin LTO.
 OPTIMIZED = "vulkan1.1-opt1"

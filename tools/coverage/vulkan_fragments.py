@@ -9,7 +9,12 @@ from . import lowering, rustgpu, validators
 from .model import DIRECTIONS, PAIR, Feature, Result
 
 LANGUAGES = frozenset({"glsl", "hlsl", "slang", "spirv", "wgsl", "rust"})
+_INTERPOLATION = {
+    "flat-interpolation": "Flat",
+    "noperspective-interpolation": "NoPerspective",
+}
 PROBES = {
+    **dict.fromkeys(_INTERPOLATION, "graphics"),
     "fragment": "stage",
     "discard": "control-flow",
     "front-facing": "graphics",
@@ -19,15 +24,15 @@ PROBES = {
 NOT_SELECTED = "no Vulkan runtime was selected for a fragment draw"
 
 
-def _supported(language: str, target: str) -> bool:
-    return language in LANGUAGES and target == (
-        rustgpu.FRAGMENT_CORE if language == "rust" else ""
-    )
+def _supported(language: str, target: str, name: str) -> bool:
+    if language == "rust":
+        return target == rustgpu.FRAGMENT_CORE and name in rustgpu.FRAGMENT_PROBES
+    return language in LANGUAGES and target == ""
 
 
 def supports(feature: Feature) -> bool:
     return (
-        _supported(feature.language, feature.target)
+        _supported(feature.language, feature.target, feature.name)
         and feature.stage == "fragment"
         and feature.signature is None
         and not feature.extension
@@ -41,7 +46,7 @@ def accepts(result: Result) -> bool:
         return False
     if result.direction == PAIR:
         return (
-            _supported(result.into, result.partner_target)
+            _supported(result.into, result.partner_target, result.feature.name)
             and result.into != result.feature.language
         )
     return (
@@ -73,6 +78,14 @@ def expected(name: str):
         for y in range(4):
             for x in range(4):
                 u, v = (x + 0.5) / 4, (y + 0.5) / 4
+                if name == "flat-interpolation":
+                    # Each half is two triangles. The first vertex of each
+                    # triangle supplies the flat UV, even on the back face.
+                    first = 2 * (x % 2) + y < 3
+                    if x < 2:
+                        u, v = 0, 0 if first else 1
+                    else:
+                        u, v = (0.5 if first else 1), 0
                 if name == "discard" and x < 2:
                     values.extend((-11, -12, -13, -14))
                 elif name == "fragment-coordinate":
@@ -85,7 +98,7 @@ def expected(name: str):
 
 
 def _uv_location(source: str, language: str) -> int:
-    # All five HLSL and Slang probes declare a single TEXCOORD0. DXC
+    # All HLSL and Slang probes declare a single TEXCOORD0. DXC
     # and slangc give that input location 0. CrossTL spells the same
     # semantic at 5 on location-based targets (stage_io_semantic_locations).
     # Choose the expected location from the contract, never the output.
@@ -108,17 +121,17 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
     # FrontFacing built-in flat. Neither changes the interpolated UV input.
     decorations = re.findall(r"^\s*OpDecorate (%\S+) (\S+)(.*)$", text, re.M)
     location = {}
+    interpolation = {}
     for key, kind, value in decorations:
         if kind in ("Location", "BuiltIn"):
             if key in location:
                 raise InterfaceChanged("Duplicate fragment interface decoration")
             location[key] = kind, value.strip()
-        elif kind != "Flat":
+        elif kind in _INTERPOLATION.values() and key not in interpolation:
+            interpolation[key] = kind
+        else:
             raise InterfaceChanged(f"Unexpected fragment decoration {kind}")
-    if any(
-        kind == "Flat" and location.get(key) != ("BuiltIn", "FrontFacing")
-        for key, kind, _ in decorations
-    ) or re.search(
+    if re.search(
         r"^\s*Op(?:MemberDecorate %\S+ \d+ (?!Offset )|DecorateId|GroupDecorate|GroupMemberDecorate)",
         text,
         re.M,
@@ -153,7 +166,17 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
             width = int(args[1])
         else:
             raise InterfaceChanged("Expected binary32 fragment vectors or front facing")
+        if kind == "Input" and location[key][0] == "Location":
+            if interpolation.pop(key, None) != _INTERPOLATION.get(name):
+                raise InterfaceChanged(f"Expected {name} fragment UV interpolation")
+        elif (
+            location[key] == ("BuiltIn", "FrontFacing")
+            and interpolation.get(key) == "Flat"
+        ):
+            del interpolation[key]
         attributes.append((kind, *location[key], width))
+    if interpolation:
+        raise InterfaceChanged("Unexpected interpolation on another fragment variable")
     wanted = [
         ("Input", "Location", str(uv_location), 2),
         ("Output", "Location", "0", 4),
@@ -169,12 +192,13 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
     return symbol
 
 
-def _vertex(root: Path, location: int):
+def _vertex(root: Path, location: int, variable_w: bool):
     """Build the common vertex stage once, then validate the exact binary passed to Vulkan."""
     from tests.conformance import vulkan_draw
 
-    source, binary = root / f"tiles-{location}.vert", root / f"tiles-{location}.spv"
-    source.write_text(vulkan_draw.vertex(location))
+    stem = f"tiles-{location}-{'varying' if variable_w else 'fixed'}"
+    source, binary = root / f"{stem}.vert", root / f"{stem}.spv"
+    source.write_text(vulkan_draw.vertex(location, variable_w=variable_w))
     for tool, args in (
         ("glslangValidator", ["-V", source, "-o", binary]),
         ("spirv-val", [binary]),
@@ -341,9 +365,10 @@ def run(items, selection, root: Path):
         ):
             label = f"{i:05d}-{side}"
             location = _uv_location(source, language)
-            if location not in vertices:
-                vertices[location] = _vertex(root, location)
-            vertex, reason = vertices[location]
+            fixture = (location, name == "noperspective-interpolation")
+            if fixture not in vertices:
+                vertices[fixture] = _vertex(root, *fixture)
+            vertex, reason = vertices[fixture]
             profile = row.rust_profile if language == "rust" else ""
             key = (language, text, name, location, profile)
             if not vertex:

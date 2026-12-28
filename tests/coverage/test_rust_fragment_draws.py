@@ -20,7 +20,7 @@ from tools.coverage.model import PAIR, Result
 from .construct_grammar import construct_feature
 
 
-@pytest.mark.parametrize("name", sorted(vulkan_fragments.PROBES))
+@pytest.mark.parametrize("name", sorted(rustgpu.FRAGMENT_PROBES))
 def test_the_draw_profile_is_required_at_either_end_of_a_comparison(name):
     native = construct_feature("rust", name)
     partner = construct_feature("glsl", name)
@@ -50,6 +50,22 @@ def test_the_draw_profile_is_required_at_either_end_of_a_comparison(name):
             into="rust",
             partner_target=rustgpu.OPTIMIZED,
         )
+    )
+
+
+def test_the_rust_profile_cannot_supply_a_missing_interpolation_template():
+    feature = construct_feature("glsl", "noperspective-interpolation")
+    row = Result(
+        feature,
+        PAIR,
+        "supported",
+        into="rust",
+        partner_target=rustgpu.FRAGMENT_CORE,
+        sources=("native", "translation"),
+    )
+    assert not execution.executable(row)
+    assert not vulkan_fragments.supports(
+        replace(feature, language="rust", target=rustgpu.FRAGMENT_CORE)
     )
 
 

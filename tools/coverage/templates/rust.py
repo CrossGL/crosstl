@@ -367,11 +367,5 @@ RUST = {
 }
 
 # Keep the compiler target visible to validation, execution and the report.
-for _name in (
-    "fragment",
-    "fragment-coordinate",
-    "front-facing",
-    "discard",
-    "multiple-render-targets",
-):
+for _name in rustgpu.FRAGMENT_PROBES:
     RUST[_name] = replace(RUST[_name], target=rustgpu.FRAGMENT_CORE)
