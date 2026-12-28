@@ -218,6 +218,12 @@ def build(
                         {
                             **_verdict(r),
                             "group": r.feature.group,
+                            **(
+                                {"validator": r.validator}
+                                if r.validator
+                                and r.validator != validators.TOOLS[language]
+                                else {}
+                            ),
                             **({"linked": r.linked} if r.linked else {}),
                             **({"semantic": r.semantic} if r.semantic else {}),
                             **({"expressed": r.expressed} if r.expressed else {}),

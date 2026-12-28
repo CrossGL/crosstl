@@ -134,7 +134,7 @@ def run(results: list[Result], workers: int = _WORKERS):
             reason = unlinkable(result)
             if reason and not result.runtime and not result.unrun:
                 results[index] = replace(result, unrun=reason)
-    used, failed = set(), set()
+    used, failed = {r.linked for r in results if r.linked}, set()
     with tempfile.TemporaryDirectory(prefix="crosstl-coverage-linking-") as scratch:
         for api, items in sorted(jobs.items()):
             verdicts, context = _link_all(api, items, Path(scratch, api), workers)
@@ -276,6 +276,7 @@ _GL_LINK_STATUS = 0x8B82
 _GL_PROGRAM_SEPARABLE = 0x8258
 _GL_RENDERER = 0x1F01
 _GL_VERSION = 0x1F02
+_GL_EXTENSIONS = 0x1F03
 _LOG_BYTES = 8192
 
 
@@ -406,11 +407,23 @@ def _serve(request: Path, answers: Path) -> int:
         out.write(json.dumps({"context": context.identity(api)}) + "\n")
         out.flush()
         for job in data["jobs"]:
+            extension = job.get("extension")
+            if extension:
+                available = context.glGetString(_GL_EXTENSIONS) or b""
+                if api != "opengles" or extension.encode() not in available.split():
+                    out.write(json.dumps({"id": job["id"]}) + "\n")
+                    out.flush()
+                    continue
             kind = SHADER_TYPES[job["stage"]]
             native, translated = (context.link(kind, text) for text in job["sources"])
             verdict = {"id": job["id"], "native": native, "translated": translated}
             if job.get("lowered"):
                 verdict["lowered"] = True
+            if extension:
+                verdict["extension"] = extension
+                verdict["version"] = context.glGetString(_GL_VERSION).decode(
+                    errors="replace"
+                )
             out.write(json.dumps(verdict) + "\n")
             out.flush()
     return 0
