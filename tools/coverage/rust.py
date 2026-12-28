@@ -301,8 +301,8 @@ class Rust(Dialect):
     def to_int(self, condition: str) -> str:
         return f"if {condition} {{ 1 }} else {{ 0 }}"
 
-    def part(self, matrix: str) -> str:
-        return f"{matrix}.x_axis"
+    def part(self, matrix: str, index: int = 0) -> str:
+        return f"{matrix}.{'xyzw'[index]}_axis"
 
     def buffer_element(self, kind: Type, atomic: bool) -> str:
         # A storage buffer of 3-vectors needs a 16-byte stride, which glam's 12-byte vectors lack.

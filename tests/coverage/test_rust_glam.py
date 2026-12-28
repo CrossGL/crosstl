@@ -198,6 +198,42 @@ def test_glam_methods_take_crossgl_spellings_or_say_why_not():
         probes.build(euler, "crossgl")
 
 
+def test_glam_setters_preserve_the_full_mutated_value():
+    features = parse(
+        BVec3="""impl BVec3 {
+    pub fn set(&mut self, index: usize, value: bool) {
+    }
+}
+""",
+        Mat4="""impl Mat4 {
+    pub fn set_row(&mut self, index: usize, row: Vec4) {
+    }
+}
+""",
+    )
+    mask = features["BVec3::set"]
+    source = probes.build(mask, "crossgl").source
+    assert "uint a1 = (uint(uin[i + 0u])) % 3;" in source
+    assert "a0[a1] = a2;" in source
+    for i, axis in enumerate("xyz"):
+        assert f"outp[i * 3 + {i}] = a0.{axis} ? 1 : 0;" in source
+    matrix = features["Mat4::set_row"]
+    native = probes.build(matrix, "rust").source
+    source = probes.build(matrix, "crossgl").source
+    assert "outp: &mut [Vec4]" in native
+    assert "a0.set_row(a1, a2);" in native
+    assert "uint a1 = (uint(uin[i + 0u])) % 4;" in source
+    for i, axis in enumerate("xyzw"):
+        assert f"a0[{i}][a1] = a2.{axis};" in source
+        assert f"outp[i * 4 + {i}] = a0[{i}];" in source
+        assert f"outp[i * 4 + {i}] = a0.{axis}_axis;" in native
+    for feature in (mask, matrix):
+        for language in ("crossgl", "rust"):
+            baseline = probes.build(feature, language, baseline=True).source
+            assert "outp[i *" not in baseline
+            assert "outp[i] = outp[i];" in baseline
+
+
 def test_glam_matrices_are_crossgl_matrices():
     features = parse()
     mul = features["Mat4::mul_mat4"]
