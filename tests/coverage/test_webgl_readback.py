@@ -31,6 +31,46 @@ _MUTATIONS = {
 }
 
 
+def _readback_features():
+    """Use pinned ANGLE and SPIR-V inputs in the required browser job.
+
+    The ordinary test shards run offline, without the upstream source cache.
+    Exercise their projections with the local construct table and overloads.
+    The browser job checks both tables against the real feature catalog.
+    """
+    from tools.coverage import constructs, features, webgl_textures, webgl_vectors
+
+    rows = [
+        Feature(
+            "webgl", c.category, c.name, None, group=" ".join(c.anchors), stage=c.stage
+        )
+        for c in constructs.CURATED
+        if c.category in {"control-flow", "type", "resource"}
+        and c.stage == "compute"
+        and constructs.spells(c.name, "webgl")
+    ]
+    signatures = {
+        name: signature
+        for signature, names in webgl_vectors._OVERLOADS.items()
+        for name in names
+    }
+    signatures.update(webgl_textures._FUNCTIONS)
+    rows.extend(
+        Feature(
+            "webgl", "function", name, signatures[name], crossgl=name, stage="fragment"
+        )
+        for name in sorted(signatures)
+    )
+    if not os.environ.get(webgl.PACKAGE):
+        return rows
+    catalog = features.load("webgl", offline=True)
+    pinned = {(f.category, f.name): f for f in catalog}
+    for row in rows:
+        feature = pinned[row.category, row.name]
+        assert replace(feature, group=row.group) == row
+    return catalog
+
+
 def _row(name="fragment", stage="fragment"):
     category = (
         "stage"
@@ -324,11 +364,9 @@ def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
 
 @pytest.mark.parametrize("category, count", [("control-flow", 57), ("type", 55)])
 def test_webgl_observes_only_complete_projections(category, count):
-    from tools.coverage import features
-
     expected = webgl.scalar_results(category)
     measured = set()
-    for feature in features.load("webgl", offline=True):
+    for feature in _readback_features():
         if feature.category != category or feature.stage != "compute":
             continue
         regular = probes.build(feature, "webgl")
@@ -446,11 +484,11 @@ def test_webgl_checks_value_copies_and_indexed_lanes():
 
 
 def _vector_features():
-    from tools.coverage import features, webgl_vectors
+    from tools.coverage import webgl_vectors
 
     return [
         f
-        for f in features.load("webgl", offline=True)
+        for f in _readback_features()
         if f.category == "function" and f.name in webgl_vectors.cases()
     ]
 
@@ -564,13 +602,9 @@ def test_webgl_bits_require_the_exact_uniform_and_fragment_target():
 
 
 def _params_rows():
-    from tools.coverage import features, webgl_uniforms
+    from tools.coverage import webgl_uniforms
 
-    return {
-        f.name: f
-        for f in features.load("webgl", offline=True)
-        if f.name in webgl_uniforms.NAMES
-    }
+    return {f.name: f for f in _readback_features() if f.name in webgl_uniforms.NAMES}
 
 
 def test_webgl_parameter_blocks_require_a_complete_row_and_the_expected_stage():
@@ -668,13 +702,9 @@ def test_webgl_parameter_values_and_reflected_layouts():
 
 
 def _texture_rows():
-    from tools.coverage import features, webgl_textures
+    from tools.coverage import webgl_textures
 
-    return {
-        f.name: f
-        for f in features.load("webgl", offline=True)
-        if f.name in webgl_textures.NAMES
-    }
+    return {f.name: f for f in _readback_features() if f.name in webgl_textures.NAMES}
 
 
 def test_webgl_texture_rows_require_the_expected_stage_and_exact_overload():
