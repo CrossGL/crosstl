@@ -236,3 +236,41 @@ pub fn probe(
             assert abs(int(words[2 * i]) - expected) <= 2
         if magnitude == 0:
             assert words[2 * i + 1] == x
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_ln_1p_preserves_tiny_values(tmp_path, target):
+    source = """#![no_std]
+use spirv_std::{spirv, glam::UVec3, num_traits::Float};
+#[spirv(compute(threads(1)))]
+pub fn probe(
+    #[spirv(global_invocation_id)] id: UVec3,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] input: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] outp: &mut [f32],
+) {
+    let i = id.x as usize;
+    outp[i] = input[i].ln_1p();
+}
+"""
+    # The smallest subnormal, the normal boundary and both neighbors of 2^-25 all round to x.
+    tiny = [
+        0,
+        1,
+        0x111,
+        0x007FFFFF,
+        0x00800000,
+        0x00800001,
+        0x32FFFFFF,
+        0x33000000,
+        0x33000001,
+    ]
+    signed = [x | sign for x in tiny for sign in (0, 0x80000000)]
+    # At +/-2^-12 the correction is thousands of ulps. Returning x here would be wrong.
+    inputs = [*signed, 0x39800000, 0xB9800000]
+    guard = 0x13579BDF
+    buffers = [("I", inputs), ("I", [guard] * (len(inputs) + 1))]
+    before, words = kernel_values(tmp_path, source, target, buffers, len(inputs), ".rs")
+    assert list(before) == inputs and words[-1] == guard
+    assert list(words[:-3]) == signed
+    for actual, expected in zip(words[-3:-1], (0x397FF800, 0xB9800400)):
+        assert abs(int(actual) - expected) <= 1

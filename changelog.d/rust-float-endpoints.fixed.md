@@ -1,1 +1,1 @@
-Rust input keeps cube roots finite across the binary32 range, including the largest finite values and subnormals. `exp_m1` also preserves negative zero.
+Rust input keeps cube roots finite across the binary32 range, including the largest finite values and subnormals. `exp_m1` also preserves negative zero, and `ln_1p` retains tiny inputs that would lose precision when halved.

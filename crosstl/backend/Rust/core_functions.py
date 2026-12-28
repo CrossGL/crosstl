@@ -6,7 +6,9 @@
   uses ``|x| / root² - root`` so the cube of a rounded-up root need never fit in a float.
 - ``exp_m1`` and ``ln_1p`` keep their relative precision near zero, where ``exp(x) - 1`` and ``log(1 + x)`` cancel:
   ``exp_m1`` sums the Taylor series for ``|x| < 0.5``, and ``ln_1p`` the series of ``2 atanh(x / (2 + x))`` for
-  ``|x| < 0.3``. The first terms left out are below half a unit in the last place.
+  ``|x| < 0.3``. The first terms left out are below half a unit in the last place. At ``|x| <= 2^-25``,
+  the correction to ``ln_1p(x)`` is bounded by ``x*x / (2 * (1 - |x|))``, less than half an ulp for nonzero x.
+  Return x directly there so halving a tiny argument does not discard its low bit.
 - ``integer_decode`` restores the implicit significand bit for normal values. For subnormals, the exponent
   field is one lower than the effective exponent, so the significand shifts left once.
 - ``hypot`` scales by the larger operand, so the squares do not overflow. ``abs_sub`` is C's ``fdim``.
@@ -62,6 +64,7 @@ float float_exp_m1(float x) {
   return exp(x) - 1.0;
 }
 float float_ln_1p(float x) {
+  if (abs(x) <= 2.98023223876953125e-8) { return x; }
   if (abs(x) < 0.3) {
     float s = x / (2.0 + x);
     float t = s * s;
