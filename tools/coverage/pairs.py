@@ -9,8 +9,8 @@ themselves, so the matrix measures only the other cells.
 A cell's feature is measured as a user translates a file: CrossTL translates A's native probe to B in one call,
 ``crosstl.translate(probe, backend=B)``, which imports it to CrossGL and generates B. The translation is judged by
 the rules of B's output row (:func:`.runner.run_output`): a typed diagnostic is a refusal; B's validator rejecting
-it, a placeholder comment, a lost anchor or a crash is wrong. Only B's tool is needed, because A's probe is text;
-whether A's own compiler accepts the probe is recorded in A's input row, so a feature that row leaves untested is
+it, a placeholder comment, a lost anchor or a crash is wrong. A uniform-shaped probe also needs A's compiler because
+it differs from A's input probe. Normally A's input row records this check, so a feature that row leaves untested is
 untested in A's cells too (:func:`plan`). Where both ends lower to SPIR-V, :mod:`.execution` runs the native probe and
 the translation on the same runtime, and a translation that computes something else is wrong. Where only B does, as in
 Metal to HLSL, the translation of a language construct runs beside B's own probe of it (:func:`stand_in`).
@@ -28,7 +28,7 @@ from __future__ import annotations
 import datetime
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
 from . import (
@@ -46,6 +46,9 @@ from .model import MATRIX_AGE_HOURS, PAIR, Feature, Result, Score, Type
 
 DIRECTION = PAIR
 MAX_AGE = datetime.timedelta(hours=MATRIX_AGE_HOURS)
+# Most matrix cells run with their target. Only the Metal host has both xcrun
+# for the uniform-shaped source and glslang for its WebGL translation.
+COMPILER_HOSTS = {("metal", "webgl"): "metal"}
 # The stages a target cannot hold a program of, and why. Every WebGL probe is a fragment shader because GLSL ES 3.00
 # has no compute stage (:class:`.languages.WebGL`), so another language's compute probe has no translation to it.
 _MISSING_STAGES = {"webgl": {"compute": "GLSL ES 3.00 has no compute stage"}}
@@ -271,6 +274,8 @@ def plan(
     targets: Iterable[str],
     catalog: Callable[[str], list[Feature]],
     names: Iterable[str] = (),
+    *,
+    hosts: Mapping[tuple[str, str], str] | None = None,
 ) -> Plan:
     """How to measure every cell of the rows ``backends`` whose target is one of ``targets``.
 
@@ -280,9 +285,11 @@ def plan(
     lacks (:func:`outside`). A feature its source's input row leaves untested is untested in each of its cells too:
     the source's compiler rejects the probe, or the row could not check it, so translating the probe would show
     nothing about CrossTL. So is one whose translation to the target would show nothing for another reason
-    (:func:`unmeasurable`).
+    (:func:`unmeasurable`). When splitting a run by compiler, ``hosts`` moves entire cells
+    to the named job so a merge still has exactly one measurement per cell.
     """
     wanted, only = set(targets), set(names)
+    hosts = hosts or {}
     listed: dict[str, dict[tuple[str, str], Feature]] = {}
 
     def lookup(language: str, entry: tuple[str, str]) -> Feature | None:
@@ -296,7 +303,7 @@ def plan(
     }
     measured = Plan()
     for (source, target), members in cells(backends).items():
-        if target not in wanted:
+        if hosts.get((source, target), target) not in wanted:
             continue
         measured.cells.append((source, target))
         for member in members:

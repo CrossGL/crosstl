@@ -22,6 +22,7 @@ name: Coverage
 #
 # The nightly run and a manual run also measure the translation matrix (tools/coverage/pairs.py): each leg translates
 # the native probes of every source language straight to its own languages, as the published rows define the cells.
+# Metal to WebGL runs on macOS so xcrun can check the uniform-shaped source before glslang checks the translation.
 # The publish job writes the matrix to coverage.json (its features in features/pairs/<source>-to-<target>.json), to
 # COVERAGE.md and to one pairs/<source>-to-<target>.md page of gaps per cell; a push to main keeps the last matrix.
 # GitHub starts the nightly run hours late, so a push that publishes a matrix older than MATRIX_AGE_HOURS
@@ -306,7 +307,7 @@ jobs:
           git archive FETCH_HEAD | tar -x -C "$published"
           python -m tools.coverage run --pairs "$published/coverage.json" --strict --execute --jobs 4 \
             --backend glsl --backend gles --backend webgl --backend hlsl --backend spirv --backend wgsl \
-            --backend slang --backend opencl --output coverage-pairs-linux.json
+            --backend slang --backend opencl --group-by-compiler --output coverage-pairs-linux.json
 
       - name: Keep verdicts
         if: github.ref == 'refs/heads/main'
@@ -672,7 +673,7 @@ jobs:
           mkdir -p "$published"
           git archive FETCH_HEAD | tar -x -C "$published"
           python -m tools.coverage run --pairs "$published/coverage.json" --strict --jobs 3 --backend metal \
-            --output coverage-pairs-metal.json
+            --group-by-compiler --output coverage-pairs-metal.json
 
       - uses: actions/upload-artifact@v7
         with:

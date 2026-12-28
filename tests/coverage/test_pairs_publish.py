@@ -385,6 +385,17 @@ def test_every_leg_measures_the_matrix_only_in_the_nightly_and_manual_runs(leg):
     assert f"coverage-pairs-{name}.json" in upload["with"]["path"].splitlines()
     rows = next(s for s in steps if s.get("name") == "Measure coverage")
     assert 0 < rows["timeout-minutes"] < _workflow()["jobs"][leg]["timeout-minutes"]
+    assert "--group-by-compiler" not in rows["run"]
+    if leg in ("linux", "metal"):
+        assert "--group-by-compiler" in measure["run"]
+        validators = next(
+            s
+            for s in steps
+            if s.get("uses") == "./.github/actions/install-shader-validators"
+        )
+        assert steps.index(validators) < steps.index(measure)
+        if leg == "metal":
+            assert validators["if"] == measure["if"]
     if leg == "linux":
         for step in (rows, measure):
             assert "--backend opencl" in step["run"]
