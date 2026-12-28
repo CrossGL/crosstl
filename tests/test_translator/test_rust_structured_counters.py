@@ -4,7 +4,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.refusals import RustRefusal
-from tests.kernel_value_helpers import kernel_values
+from tests.kernel_value_helpers import kernel_values, run_code
 
 _COUNTERS = """
 RWStructuredBuffer<uint> items : register(u0);
@@ -152,3 +152,27 @@ def test_packed_vector_append_advances_one_element(tmp_path):
     moved, values, count = kernel_values(tmp_path, source, "rust", buffers, 1, ".hlsl")
     assert moved == [-1.0] * 3 + values + [-1.0] * 3
     assert count == [2]
+
+
+def test_sparse_append_matches_dxc_for_the_counter_and_appended_element(tmp_path):
+    source = """
+    RWStructuredBuffer<float> fin : register(u0);
+    RWStructuredBuffer<uint> outp : register(u1);
+    AppendStructuredBuffer<float> obj : register(u8);
+    [numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
+        uint i = id.x;
+        obj.Append(fin[i]);
+        outp[i] = 0u;
+    }
+    """
+    # u2 is the hidden counter. The declared output alone cannot detect a
+    # dropped append, a wrong index, or an extra increment.
+    buffers = [
+        ("f", [6.5]),
+        ("I", [404, 404]),
+        ("I", [1]),
+        ("f", [4.25, -0.5, 3.0]),
+    ]
+    expected = [[6.5], [0, 404], [2], [4.25, 6.5, 3.0]]
+    assert run_code(tmp_path, "hlsl", source, buffers, 1) == expected
+    assert kernel_values(tmp_path, source, "rust", buffers, 1, ".hlsl") == expected
