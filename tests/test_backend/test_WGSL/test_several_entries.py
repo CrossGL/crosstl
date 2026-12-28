@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import re
-import shutil
-import subprocess
 
 import pytest
 
 import crosstl
+from tests.test_backend.test_WGSL.validation import validate
 
 KERNELS = """@group(0) @binding(0) var<storage, read_write> a: array<f32>;
 var<workgroup> hits: atomic<u32>;
@@ -30,12 +29,8 @@ def _write(tmp_path, source, backend):
     path = tmp_path / "shader.wgsl"
     path.write_text(source, encoding="utf-8")
     code = crosstl.translate(str(path), backend=backend, format_output=False)
-    if backend == "wgsl" and shutil.which("naga"):
-        (tmp_path / "out.wgsl").write_text(code, encoding="utf-8")
-        result = subprocess.run(
-            ["naga", "out.wgsl"], cwd=tmp_path, capture_output=True, text=True
-        )
-        assert result.returncode == 0, result.stderr + code
+    if backend == "wgsl":
+        validate(code, tmp_path)
     return code
 
 

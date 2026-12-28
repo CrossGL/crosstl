@@ -134,6 +134,8 @@ class _Lowering:
                     continue
                 constant = isinstance(value, A.CaseNode) and field == "value"
                 constant |= isinstance(value, A.ArrayType) and field == "size"
+                # The generators declare enums in front of the program's constants.
+                constant |= isinstance(value, A.EnumVariantNode) and field == "value"
                 changed = self.visit(item, constant)
                 if changed is not item:
                     setattr(value, field, changed)
@@ -207,7 +209,7 @@ def _names_in_blocks(program, target):
     return found
 
 
-def lower_sized_enums(program, enums, values, target=""):
+def lower_sized_enums(program, enums, values, target="", *, source=""):
     """Write the enums among ``enums`` that are no ``int``, or in a constant block, as numbers; returns them.
 
     ``enums`` is a view that can be read again. ``values`` maps ``E::A`` to the value of each enumerator that is known.
@@ -215,10 +217,13 @@ def lower_sized_enums(program, enums, values, target=""):
     for enum in enums:
         _name_unsigned_type(enum, values)
     placed = _names_in_blocks(program, str(target or "").lower())
+    # Metal allows duplicate integer discriminants and implicit integer
+    # use of unscoped enumerators. Rust fieldless enums permit neither.
+    numeric = source == "metal" and target == "rust"
     sized = [
         enum
         for enum in enums
-        if (_has_own_type(enum) or enum.name in placed)
+        if (numeric or _has_own_type(enum) or enum.name in placed)
         and all(
             f"{enum.name}::{variant.name}" in values
             and not getattr(variant, "fields", None)

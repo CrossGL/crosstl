@@ -123,7 +123,7 @@ class _PassedBuffers(ScopedWalker):
         callee, positions = match
         found = {}
         for position in positions:
-            buffer, offsets = pointer_terms(node.arguments[position])
+            buffer, offsets = pointer_terms(node.arguments[position], self.scope)
             if not is_buffer_of_array(self.scope, buffer, self.target != "slang"):
                 continue
             if self.target in _GLSL_TARGETS and not _numbers(buffer):

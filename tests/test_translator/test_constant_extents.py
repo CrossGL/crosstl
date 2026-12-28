@@ -47,7 +47,15 @@ def test_structure_extents_named_by_later_constants(tmp_path, backend):
                 ["spirv-as", "--target-env", "vulkan1.1", "out.spvasm", "-o", "o.spv"],
                 tmp_path,
             )
-            _run(["spirv-val", "--target-env", "vulkan1.1", "o.spv"], tmp_path)
+            # The floats lie 4 bytes apart in Metal's buffer, which a block takes with scalar layout only.
+            _run(
+                [
+                    *("spirv-val", "--target-env", "vulkan1.1"),
+                    *("--scalar-block-layout", "o.spv"),
+                ],
+                tmp_path,
+            )
+        assert re.search(r"ArrayStride 4$", output, re.MULTILINE)
         return
     assert "items[12]" in output and "weights[4]" in output
     assert "items[Total]" not in output

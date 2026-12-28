@@ -4,12 +4,14 @@
 4.60 section 4.1.9: the size is a constant integral expression). A function-scope constant is a ``let`` in WGSL,
 Slang, Rust and Mojo output, whose value no array type may use, so those generators wrote a declaration that Naga and
 slangc reject, or refused it. ``let k = 3; float a[k * 2];`` failed on HLSL, GLSL and SPIR-V too, where the ``let`` is
-written as a plain variable.
+written as a plain variable. A size that calls a function, ``float a[blocks(8)]`` with a
+``constexpr int blocks(int n)``, is a constant in C++ and MSL alone.
 
 :func:`fold_local_extents` replaces each such size by its value for every target. A size that names program constants
 only keeps its spelling, except for SPIR-V, Mojo and Rust output, which need the number. The evaluation is the one of
 constant initializers (:mod:`.constant_calls`): a size that depends on anything else, such as a specialization
-constant or a parameter, is left to the generators. Structure members are the business of :mod:`.constant_extents`.
+constant or a parameter, is left to the generators. Structure members whose size calls nothing are the business of
+:mod:`.constant_extents`.
 """
 
 from __future__ import annotations
@@ -76,6 +78,11 @@ class _Folder:
             self.fold_type(getattr(variable, "var_type", None))
         for constant in getattr(scope, "constants", None) or []:
             self.fold_type(constant.const_type)
+        for structure in (
+            getattr(scope, "structs" if program else "local_structs", None) or []
+        ):
+            for member in getattr(structure, "members", None) or []:
+                self.fold_type(getattr(member, "member_type", None))
         for function in functions:
             if not isinstance(function, A.FunctionNode):
                 continue
@@ -109,11 +116,14 @@ class _Folder:
         if isinstance(node, A.VariableNode):
             self.fold_type(node.var_type)
         for field, key in child_slot_list(node):
-            self.walk(get_child(node, field, key))
+            self.walk_child(node, field, key)
         if isinstance(node, A.VariableNode) and node.name:
             frame.declare(node.name, *self.constant_value(node))
         if scoped:
             frame.pop()
+
+    def walk_child(self, node, field, key):
+        self.walk(get_child(node, field, key))
 
     def constant_value(self, variable):
         """The type and value of a local constant, or ``(None, _UNINITIALIZED)`` for any other local."""
@@ -144,7 +154,11 @@ class _Folder:
         for node in list(_nodes(type_node)):
             if not isinstance(node, A.ArrayType) or not _named(node.size):
                 continue
-            if not self.every_size and not self.names_a_local(node.size):
+            if not (
+                self.every_size
+                or self.names_a_local(node.size)
+                or _calls_a_function(node.size)
+            ):
                 continue
             try:
                 value = self.evaluate(node.size)
@@ -160,6 +174,10 @@ class _Folder:
             and self.evaluator.frame.find(node.name) is not None
             for node in _nodes(size)
         )
+
+
+def _calls_a_function(size):
+    return any(isinstance(node, A.FunctionCallNode) for node in _nodes(size))
 
 
 def _bound_names(node):

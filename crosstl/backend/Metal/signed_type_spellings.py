@@ -78,11 +78,42 @@ def fold_integer_spellings_in_type(type_text):
 
 
 def without_spelled_out_int(tokens):
-    """``tokens`` of a program without the ``int`` of ``short int`` and ``long int``, which adds nothing to the type."""
-    return [
+    """``tokens`` of a program without the ``int`` of ``short int`` and ``long int``, which adds nothing to the type.
+
+    A template that is given ``unsigned int`` for ``T`` has ``unsigned int(1)`` for ``T(1)``, and ``signed char{}`` for
+    ``T{}``. C++ has no such text, since a conversion takes one word, so these become ``uint(1)`` and ``char{}``, as
+    does ``unsigned(1)``.
+    """
+    kept = [
         token
         for index, token in enumerate(tokens)
         if token[0] != "INT"
         or index == 0
         or tokens[index - 1][0] not in ("SHORT", "LONG")
     ]
+    folded, index = [], 0
+    while index < len(kept):
+        token, words = kept[index], 1
+        if token[1] in SIGNED_PREFIXES:
+            base = "int"
+            if index + 1 < len(kept) and kept[index + 1][1] in INTEGER_BASES:
+                base, words = kept[index + 1][1], 2
+            after = kept[index + words][0] if index + words < len(kept) else ""
+            if after in ("LPAREN", "LBRACE"):
+                name = UNSIGNED_NAMES[base] if token[1] == "unsigned" else base
+                token = _renamed(token, name)
+            else:
+                words = 1
+        folded.append(token)
+        index += words
+    return folded
+
+
+def _renamed(token, name):
+    if not hasattr(token, "line"):
+        return (
+            name.upper(),
+            name,
+        )  # A plain pair, which a caller made without the lexer.
+    place = {key: getattr(token, key) for key in ("line", "column", "offset")}
+    return type(token)(name.upper(), name, **place)

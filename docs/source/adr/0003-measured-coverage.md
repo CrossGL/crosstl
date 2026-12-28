@@ -124,14 +124,53 @@ A mixed comparison records both devices as one runtime, for example `webgpu-vulk
 Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. Selecting only
 `--runtimes vulkan-lavapipe` preserves the SPIR-V path and its validation diagnostics.
 
-The Linux job runs twelve WebGL 2 graphics probes on headless Chromium's SwiftShader renderer.
+The Linux job runs fifteen WebGL 2 graphics probes on headless Chromium's SwiftShader renderer.
 The browser compiles the native and translated stages unchanged, each with the same companion
-stage. Four vertex probes capture positions and point size by transform feedback across three
-vertices and two instances. Eight fragment probes use a four-by-four floating-point framebuffer.
+stage. Five vertex probes capture positions and point size by transform feedback across three
+vertices and two instances. For invariant position, `spirv-dis` reads the exact compiled
+vertex module reported by ANGLE through `WEBGL_debug_shaders`. Both modules must
+mark the same live position member with `Invariant` and `BuiltIn Position`. An
+unavailable module leaves the comparison unmeasured. Ten fragment probes use a four-by-four floating-point framebuffer.
 They check pixel centers, discard, both face orientations, flat interpolation, point coordinates,
-both color attachments and exact depth equality. The host verifies the native values before
+both color attachments and exact depth equality. The centroid check resolves a triangle
+edge with only one of four samples covered. A multiview draw checks each layer's
+view ID by reattaching its texture layer to a normal framebuffer. Unsupported
+attachments leave those probes unmeasured. The host verifies the native values before
 judging the translation. These checks are separate from linking individual shaders on Mesa.
-The WebGL templates that write only a local array receive no execution credit.
+The fifty operator probes also expose their local scalar through a fragment output. Each
+input pair gets a separate pixel. The browser checks loose uniform arrays or the equivalent
+std140 block, including member offsets and array strides. The host compares all sixteen pixels
+against independent arithmetic. Control-flow probes also expose changed arguments and
+loop counters where available. The short-circuit test seeds the output so the two paths
+without a write are observable. The early-return probe projects the local store
+before each exit. The fifty-five type probes check indexing, conversions and aggregate values.
+Additional color channels expose both sides of a copy and vector or matrix lanes
+that the scalar result alone cannot distinguish. Fifty function probes also
+run on sixteen small, exactly representable input sets. The host checks every
+output lane, both matrix columns and the three integer parts written back by `modf`.
+For bitcasts the worker uses unsigned views of float storage to preserve signed zero
+and pass nonfinite inputs without serializing them as JSON numbers. It transports
+all 96 bits of a three-word integer result in four exact 24-bit color channels.
+For another 21 floating-point functions, the browser runs finite, exactly representable
+arguments selected within each function's domain. The host checks each nonzero native
+result against double-precision arithmetic. The relative error limit is 2⁻¹² for
+`acos`, `sin`, `cos` and `tan` and 2⁻¹⁹ for the others. The fourth channel stays
+exact. A translation must reproduce every component of that verified draw exactly.
+Three derivative probes use both fragment coordinates to vary each argument
+along a plane. The host checks the two signed slopes and the sum of their
+absolute values independently for every lane.
+Twenty-six uniform-block probes check each active field's type, offset, array and
+matrix strides and matrix orientation before drawing. The browser binds the parameter
+block separately from round-trip input arrays. For three translations that store
+packed registers it verifies the register array and the exact byte extent before
+uploading the same bytes as for the native shader. Fifteen texture functions and seven
+resource probes sample known RGBA32F texels. The browser checks each sampler's
+type, array length and texture unit. Distinct patterns expose changes to the
+selected mip, layer, cube face or channel. Offset probes use a nonzero, in-bounds
+constant for both observable shaders.
+A browser rejection of a native probe (such as a conditional between two structures)
+remains visible as an unrun comparison. The pair matrix keeps its original
+probe shapes. Templates that write only a local array receive no execution credit.
 
 For a local replay, install the locked Node packages with
 `npm ci --prefix tools/coverage/webgpu --ignore-scripts` and set `CROSSTL_COVERAGE_PLAYWRIGHT`

@@ -256,6 +256,23 @@ sys.exit({code})
     assert (result.returncode == 0) is success, result.stdout + result.stderr
 
 
+def test_webgl_browser_checks_use_the_restored_feature_catalog():
+    steps = _workflows()["coverage.yml"]["jobs"]["linux"]["steps"]
+    restore = next(
+        i
+        for i, step in enumerate(steps)
+        if step.get("uses") == "./.github/actions/coverage-sources"
+    )
+    check = next(
+        step
+        for step in steps
+        if "tests/coverage/test_webgl_readback.py" in step.get("run", "")
+    )
+    assert "tools.pytest_required" in check["run"]
+    assert steps.index(check) > restore
+    assert check["env"]["CROSSTL_COVERAGE_CACHE"] == "${{ runner.temp }}/coverage-cache"
+
+
 def test_linux_coverage_executes_slang_device_addresses_on_the_host():
     steps = _workflows()["coverage.yml"]["jobs"]["linux"]["steps"]
     check = next(

@@ -13,6 +13,7 @@ from typing import (
 )
 
 from ..aggregate_layouts import aggregate_body_layout, layout_struct_definitions
+from ..computed_constants import computed_value, computes_its_value
 from ..function_specialization import deducible_template_parameters
 from ..identifier_scan import named_identifiers
 from ..type_layout import (
@@ -128,16 +129,18 @@ class MetalStaticConstexprCallMixin:
             name: [
                 function
                 for function in candidates
-                if function.is_template
-                or function.name in self._materialized_function_names
+                if self._is_materialization_constant(function)
             ]
             for name, candidates in functions.items()
-            if any(
-                function.is_template
-                or function.name in self._materialized_function_names
-                for function in candidates
-            )
+            if any(map(self._is_materialization_constant, candidates))
         }
+
+    def _is_materialization_constant(self, function: _MetalConstexprFunction) -> bool:
+        return (
+            function.is_template
+            or function.name in self._materialized_function_names
+            or computes_its_value(function)
+        )
 
     def _resolve_static_constexpr_calls(
         self,
@@ -339,7 +342,7 @@ class MetalStaticConstexprCallMixin:
             return None
 
         cache_key = (
-            function.span,
+            (function.namespace, function.source),
             tuple(template_bindings[name] for name in function.template_parameters),
             tuple(runtime_bindings.values()),
         )
@@ -571,6 +574,14 @@ class MetalStaticConstexprCallMixin:
         bindings: Dict[str, str],
         functions: Dict[str, List[_MetalConstexprFunction]],
     ) -> Optional[str]:
+        if computes_its_value(function):
+            return computed_value(
+                self,
+                function,
+                bindings,
+                functions,
+                self._static_constexpr_function_return_type(function),
+            )
         body_start = self._find_next_top_level_char(function.source, 0, "{")
         if body_start is None:
             return None

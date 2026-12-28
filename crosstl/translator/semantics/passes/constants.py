@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..binding_constants import fold_binding_constants
 from ..builtin_definitions import define_builtin_functions
+from ..compile_time_calls import fold_compile_time_calls
 from ..constant_calls import fold_constant_calls
 from ..constant_extents import fold_constant_extents, fold_stage_layout_counts
 from ..constant_operations import lower_constant_operations
@@ -45,6 +46,7 @@ def run(program, report, entry_point=None) -> None:
     lower_uniform_initializers(program, report.target)
     fold_constant_extents(program, report.target)
     fold_local_extents(program, report.target)
+    fold_compile_time_calls(program, report.target)
     fold_stage_layout_counts(program, report.target)
     resolve_intrinsic_named_functions(program)
     rename_colliding_functions(program)

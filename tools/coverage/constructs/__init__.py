@@ -200,7 +200,7 @@ _PROGRAM_SUFFIX = {
 }
 
 
-def build(feature: Feature, dialect):
+def build(feature: Feature, dialect, *, fragment_color=""):
     """The probe of a language-level feature in ``dialect``'s language, as ``(source, entry, suffix)``."""
     language = dialect.language
     template = _template(feature.name, language, feature.language)
@@ -226,13 +226,32 @@ def build(feature: Feature, dialect):
     ]
     if template.output:
         buffers[-1] = (_Text(template.output).substitute(spelled), "outp")
+    body = _lines(template.body, spelled)
+    if fragment_color and feature.name == "short-circuit-logic":
+        # The shader skips stores on two paths. Seed the local before reading it.
+        body = ["outp[0] = -99.0;", *body]
+    if fragment_color and feature.name == "early-return":
+        # Project the local store before the original exit, just as the
+        # fragment wrapper does for the normal fallthrough path.
+        if body.count("    return;") != 1:
+            raise ProbeError("expected one conditional return")
+        at = body.index("    return;")
+        if language == "crossgl":
+            body[at : at + 1] = [
+                "    FragmentOutput early;",
+                f"    early.color = {fragment_color};",
+                "    return early;",
+            ]
+        else:
+            body.insert(at, f"    color = {fragment_color};")
     source = dialect.kernel(
         buffers,
-        _lines(template.body, spelled),
+        body,
         prelude=_lines(template.prelude, spelled),
         declarations=_lines(template.declarations, spelled),
         params=_lines(template.params, spelled),
         read_only=frozenset(read) if template.read_only else frozenset(),
         **({"layouts": {"outp": template.layout}} if template.layout else {}),
+        **({"fragment_color": fragment_color} if fragment_color else {}),
     )
     return source, dialect.entry, dialect.suffix

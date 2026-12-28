@@ -7,12 +7,11 @@ was refused. Each one is now a block of std430 layout, and the CrossGL compiles 
 from __future__ import annotations
 
 import re
-import shutil
-import subprocess
 
 import pytest
 
 import crosstl
+from tests.test_backend.test_WGSL.validation import NAGA, validate
 
 SOURCE = """struct Item { position: vec3<f32>, weight: f32 }
 struct Items { count: atomic<u32>, scale: vec4<f32>, items: array<Item> }
@@ -65,7 +64,7 @@ def test_other_values_are_the_member_of_a_block(tmp_path):
 
 
 COMPILERS = {
-    "wgsl": ("naga", "out.wgsl"),
+    "wgsl": NAGA,
     "opengl": ("glslangValidator", "out.comp"),
     "directx": ("dxc", "-T", "cs_6_0", "-E", "CSMain", "out.hlsl"),
     "slang": ("slangc", "out.slang", "-target", "spirv", "-o", "out.spv"),
@@ -77,12 +76,8 @@ COMPILERS = {
 def test_every_target_takes_the_blocks(tmp_path, target):
     code = _write(tmp_path, SOURCE, target)
     command = COMPILERS.get(target)
-    if command is None or shutil.which(command[0]) is None:
-        return
-    name = next(argument for argument in command[1:] if argument.startswith("out."))
-    (tmp_path / name).write_text(code, encoding="utf-8")
-    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout + result.stderr + code
+    if command is not None:
+        validate(code, tmp_path, command)
 
 
 def test_length_of_the_last_member(tmp_path):
