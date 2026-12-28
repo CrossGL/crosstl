@@ -179,6 +179,19 @@ CROSSTL_COVERAGE_CLANG=clang-18 CROSSTL_COVERAGE_CHECK_OPENCL=1 python -m pytest
     tests/coverage/test_opencl_readback.py tests/coverage/test_opencl_hlsl.py
 ```
 
+The scheduled and manual Linux resource checks also run the original OpenCL C sampler probes on PoCL.
+They compare the exact pixels with GLSL, HLSL, Rust, Slang, SPIR-V and WGSL output on lavapipe. The WGSL
+shader reads a 1D array as a single row of a 2D array. PoCL needs image support for read-only RGBA float
+textures, including arrays. The tests verify both array layers are available, change the sampler from repeat
+to clamp, and check that the input and output guard are intact. They run after the coverage upload and
+leave matrix scores and stand-in comparisons unchanged. With the Linux Coverage job's compilers and
+devices installed, run
+
+```sh
+CROSSTL_CONFORMANCE_MESA=host CROSSTL_CONFORMANCE_NATIVE=1 python -m tools.pytest_required -q -rs \
+    tests/conformance/test_opencl_sampling.py
+```
+
 Every coverage probe has a shader entry point. The input row checks that the CrossGL import contains code before
 translating it back. The input, output and matrix probes also check the translated source after the compiler accepts
 it. A library can compile without a kernel in CUDA, HIP or OpenCL C, without `main` in GLSL and GLSL ES, or without

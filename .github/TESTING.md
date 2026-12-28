@@ -350,6 +350,12 @@ set `CROSSTL_CONFORMANCE_MESA=host` and `CROSSTL_CONFORMANCE_NATIVE=1`
 and run the `tools.pytest_required` command in the Mesa readback step of
 `coverage.yml`. A missing device or skipped comparison fails that step.
 
+The next step compares seven OpenCL C sampler probes on PoCL with their
+translations on lavapipe. It also needs the pinned PyOpenCL and PoCL
+packages, CPU image support, slangc and rust-gpu. Run the same required-test
+wrapper with `tests/conformance/test_opencl_sampling.py`. These checks
+compare the native pixels directly and leave matrix scores unchanged.
+
 `tests/test_ci_workflows.py` checks that actions are pinned to release tags,
 that each gating workflow ends in one `result` job and runs in the merge
 queue, that every job has a timeout and that permissions stay least-privilege.
