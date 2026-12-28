@@ -19,7 +19,7 @@ from crosstl.translator.arithmetic_conversions import (
 )
 
 from .DirectxAst import BinaryOpNode, FunctionCallNode, UnaryOpNode
-from .hlsl_matrix_import import _SCALAR_TYPES
+from .hlsl_matrix_import import _SCALAR_TYPES, _operator_text
 
 __all__ = ["HLSLIntrinsicArgumentMixin"]
 
@@ -84,6 +84,33 @@ _WIDENED_ARGUMENTS = {
 _UNSIGNED_RESULT_INTRINSICS = frozenset({"countbits", "firstbithigh", "firstbitlow"})
 _REINTERPRETED_ELEMENTS = {"asfloat": "float", "asint": "int", "asuint": "uint"}
 _INTEGER_LITERAL = re.compile(r"-?\d+")
+_NATIVE_16 = frozenset({"float16_t", "int16_t", "uint16_t"})
+
+
+def _literal_operand(arg):
+    """Unsuffixed literals have plain Python types. FloatLiteral and IntegerLiteral carry explicit suffixes."""
+    if isinstance(arg, UnaryOpNode) and _operator_text(arg.op) in {"+", "-"}:
+        arg = arg.operand
+    return type(arg) in {int, float}
+
+
+def _native_intrinsic_element(name, args, elements):
+    """DXC specializes a literal to the other operand's type before the intrinsic computes."""
+    typed = {
+        element for arg, element in zip(args, elements) if not _literal_operand(arg)
+    }
+    if typed == {"float16_t", "float"}:
+        return "float"
+    if typed == {"float16_t"}:
+        return "float16_t"
+    if (
+        name != "lerp"
+        and len(typed) == 1
+        and typed <= {"int16_t", "uint16_t"}
+        and "float" not in elements
+    ):
+        return next(iter(typed))
+    return None
 
 
 class HLSLIntrinsicArgumentMixin:
@@ -122,7 +149,8 @@ class HLSLIntrinsicArgumentMixin:
         widths = [self.hlsl_component_width(arg) for arg in args]
         if None in families or None in widths:
             return rendered
-        element = self._intrinsic_element_type(name, args, families)
+        elements = [self._element_raw_type(arg) for arg in args]
+        element = self._intrinsic_element_type(name, args, families, elements)
         if element is None:
             return rendered
         vectors = [width for width in widths if width > 1]
@@ -132,7 +160,7 @@ class HLSLIntrinsicArgumentMixin:
         return [
             self._intrinsic_argument(
                 text,
-                self._converted_element(arg, family, element),
+                self._converted_element(arg, family, element, elements[index]),
                 element,
                 own_width,
                 width if index in widened else min(own_width, width),
@@ -235,9 +263,16 @@ class HLSLIntrinsicArgumentMixin:
         width = self.hlsl_component_width(expr) or 1
         return self.map_type("int" if width == 1 else f"int{width}")
 
-    def _intrinsic_element_type(self, name, args, families):
+    def _intrinsic_element_type(self, name, args, families, elements=None):
         """The HLSL element type that ``name`` computes in, or ``None`` to keep the arguments as written."""
-        elements = [self._element_raw_type(arg) for arg in args]
+        if elements is None:
+            elements = [self._element_raw_type(arg) for arg in args]
+        if name in {"min", "max", "clamp", "lerp"} and _NATIVE_16.intersection(
+            elements
+        ):
+            native = _native_intrinsic_element(name, args, elements)
+            if native is not None:
+                return native
         if name in _FLOAT_INTRINSICS or "float" in families:
             known = {
                 element
@@ -279,13 +314,17 @@ class HLSLIntrinsicArgumentMixin:
         raw_type = self.resolve_integer_alias(raw_type)
         return self.vector_element_raw_type(raw_type) or raw_type
 
-    def _converted_element(self, arg, family, element):
+    def _converted_element(self, arg, family, element, source=None):
         """Whether the element type of ``arg`` changes: ``"literal"``, ``True`` or ``False``."""
+        if element in _NATIVE_16 and _literal_operand(arg):
+            return True
+        if element == "float" and source == "float16_t":
+            return True
         if family == "literal":
             return "literal" if self._type_family(element) == "float" else False
         if family != self._type_family(element):
             return True
-        return family == "int" and self._element_raw_type(arg) != element
+        return family == "int" and (source or self._element_raw_type(arg)) != element
 
     def _intrinsic_argument(self, text, converted, element, own_width, width):
         if own_width < width:
