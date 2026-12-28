@@ -19267,13 +19267,13 @@ kernel void k(device float* o [[buffer(0)]],
         assert "WARNING" not in spv_code
         assert_spirv_module_validates(spv_code, tmp_path)
 
-    def test_ordered_argument_alignment_rejects_side_effectful_skipped_argument(self):
+    def test_ordered_argument_alignment_preserves_argument_order(self, tmp_path):
         source_code = """
         shader SkippedInlineArgument {
-            RWStructuredBuffer<int> values @binding(0);
+            RWStructuredBuffer<int> values @binding(0) @writeonly;
 
-            int writeSideEffect(RWStructuredBuffer<int> data) {
-                data.Store(2, 9);
+            int writeSideEffect(RWStructuredBuffer<int> data, int index) {
+                data.Store(index, 9);
                 return 0;
             }
 
@@ -19283,8 +19283,62 @@ kernel void k(device float* o [[buffer(0)]],
 
             compute {
                 void main() {
-                    writeFixed(writeSideEffect(values), values, 1);
+                    int value = 5;
+                    writeFixed(writeSideEffect(values, 1), values,
+                               values[2] = 8, value, value++,
+                               writeSideEffect(values, 3));
+                    values.Store(4, value);
                 }
+            }
+        }
+        """
+
+        spv_code = VulkanSPIRVCodeGen().generate(
+            Parser(Lexer(source_code).tokens).parse()
+        )
+        stores = spirv_storage_buffer_store_operands(spv_code, "values")
+        assert [index for index, _ in stores] == [1, 2, 3, 0, 4]
+        assert spv_code.count("OpIAdd") == 1
+        assert spv_code.index(stores[3][1] + " = OpLoad") < spv_code.index("OpIAdd")
+        assert spv_code.index(stores[4][1] + " = OpLoad") > spv_code.index("OpIAdd")
+        assert_spirv_module_validates(spv_code, tmp_path, "vulkan1.1")
+
+    def test_ordered_argument_alignment_preserves_skipped_atomics(self, tmp_path):
+        source_code = """
+        shader SkippedAtomic {
+            RWStructuredBuffer<int> values @binding(0);
+
+            void writeFixed(RWStructuredBuffer<int> data) {
+                data.Store(0, 7);
+            }
+
+            compute {
+                void main() {
+                    writeFixed(atomicAdd(values[1], 1), values, atomicAdd(values[2], 2));
+                }
+            }
+        }
+        """
+
+        spv_code = VulkanSPIRVCodeGen().generate(
+            Parser(Lexer(source_code).tokens).parse()
+        )
+        constants = spirv_integer_constant_values(spv_code)
+        assert [
+            constants[line.split()[-1]]
+            for line in spv_code.splitlines()
+            if "OpAtomicIAdd" in line
+        ] == [1, 2]
+        assert spv_code.rindex("OpAtomicIAdd") < spv_code.index("OpStore")
+        assert_spirv_module_validates(spv_code, tmp_path, "vulkan1.1")
+
+    def test_ordered_argument_alignment_rejects_terminating_argument(self):
+        source_code = """
+        shader TerminatingArgument {
+            RWStructuredBuffer<int> values @binding(0);
+            void writeFixed(RWStructuredBuffer<int> data) { data.Store(0, 7); }
+            fragment {
+                void main() { writeFixed(values, discard()); }
             }
         }
         """
@@ -19292,13 +19346,9 @@ kernel void k(device float* o [[buffer(0)]],
         with pytest.raises(UnsupportedSPIRVFeatureError) as exc_info:
             VulkanSPIRVCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
 
-        assert exc_info.value.feature == (
-            "side-effectful-skipped-storage-buffer-call-argument"
-        )
         assert exc_info.value.missing_capabilities == (
             "spirv.storage_buffer_call_argument_alignment_side_effect",
         )
-        assert "argument 1 from call to 'writeFixed'" in str(exc_info.value)
 
     def test_structured_buffer_array_parameters_inline_with_accesses(self, tmp_path):
         source_code = """

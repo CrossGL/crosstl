@@ -71,6 +71,7 @@ from .. import ast as A
 from ..codegen.buffer_member_layout import member_is_packed, member_is_row_major
 from ..codegen.union_layout import union_alignment, union_size, union_storage_field
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .declaration_scopes import FreshNames
 from .hub_types import (
     buffer_value_type,
     call_name,
@@ -2004,8 +2005,23 @@ def legalize_structured_layouts(program, target) -> int:
     return rewrite_buffers(program, target, plan_buffer, _Rewriter)
 
 
+def _rename_hiding_locals(program, function, buffers, fresh):
+    """Rename the locals of ``function`` that hide one of ``buffers``, since the rewriter follows names alone."""
+    hiding = {
+        node.name
+        for node in function.body.walk()
+        if isinstance(node, A.VariableNode) and node.name in buffers
+    }
+    if hiding:
+        fresh = fresh or FreshNames(program)
+        fresh.hide(function.body, *hiding)
+    return fresh
+
+
 def rewrite_buffers(program, target, plan_buffer, rewriter_type) -> int:
     """Rewrite the buffers ``plan_buffer`` plans and every access to them; returns how many."""
+    from .memory_dereferences import index_buffer_dereferences
+
     declared = declared_types(program)
     buffers, scopes, canonical = _lowered_buffers(program, plan_buffer)
     if not canonical and not any(entry[0] for entry in scopes.values()):
@@ -2019,10 +2035,20 @@ def rewrite_buffers(program, target, plan_buffer, rewriter_type) -> int:
                 for parameter in getattr(function, "parameters", None) or []
             ]
         )
+    lowered = {name for group in buffers.values() for name in group}
+    lowered.update(
+        name
+        for parameters, _names, _stage in scopes.values()
+        for name, buffer in parameters.items()
+        if buffer
+    )
+    # Targets with pointers kept ``params->count``, which the words have to index.
+    index_buffer_dereferences(program, lowered)
     _add_words_structs(program, buffers, scopes, target)
     rewriter = rewriter_type(program, {}, target, parameter_plans)
     rewriter.value_types = stored_value_types(program, declared)
     count = sum(len(group) for group in buffers.values())
+    fresh = None
     for function in list(iter_functions(program)):
         parameters, names, stage = scopes.get(id(function), ({}, set(), None))
         visible = {**buffers.get(None, {}), **buffers.get(stage, {})}
@@ -2033,6 +2059,7 @@ def rewrite_buffers(program, target, plan_buffer, rewriter_type) -> int:
         kept = {name for name in declared if name not in names} | set(parameters)
         if getattr(function, "body", None) is None:
             continue
+        fresh = _rename_hiding_locals(program, function, {*scope, *kept}, fresh)
         _canonicalize_buffer_calls(function.body, kept)
         if scope or rewriter.checks_calls and parameter_plans:
             rewriter.buffers = scope

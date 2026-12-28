@@ -2266,7 +2266,7 @@ def test_rust_gpu_subgroup_composite_primitive_name_binding_codegen_reparse():
     assert "uvec3 inv_id_3d @ gl_LocalInvocationID" in result
     assert "RWStructuredBuffer<uint> output @ set(0) @ binding(0)" in result
     assert "bool bool_ = disassembly(my_struct);" in result
-    assert "output[0] = u32::from(bool_);" in result
+    assert "output[0] = uint(bool_);" in result
     assert "AssignmentNode" not in result
     assert "let bool = " not in result
     crosstl.translator.parse(result)

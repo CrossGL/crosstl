@@ -98,14 +98,6 @@ def base_names(struct):
     ]
 
 
-def base_names(struct):
-    """The names of the base structures of ``struct``: the HIP parser keeps each with its access."""
-    return [
-        str(base["type"] if isinstance(base, dict) else base)
-        for base in getattr(struct, "base_classes", None) or []
-    ]
-
-
 def parameter_name(parameter):
     if isinstance(parameter, dict):
         return str(parameter.get("name") or "")

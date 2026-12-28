@@ -6,6 +6,7 @@ from crosstl.translator.renames import renamed
 
 from ..comma_expressions import crossgl_tuple_literal
 from ..import_refusals import ImportRefusalMixin, MojoImportRefused
+from .math_constants import imported_math_constants
 from .mojo_arrays import (
     ARRAY_RULES,
     array_declaration,
@@ -29,18 +30,23 @@ from .mojo_floor_division import (
     non_negative_names,
 )
 from .mojo_generic_functions import generic_types
+from .mojo_generic_structures import instantiate_structures
 from .mojo_group_functions import GROUP_RULES, GROUP_VALUES
 from .mojo_layout_tensors import lower_layout_tensors
 from .mojo_library_calls import MojoLibraryCalls
 from .mojo_math_functions import MATH_RULES
 from .mojo_narrow_integers import wrapped_narrow_result
-from .mojo_parameter_values import instantiate_parameter_values
+from .mojo_parameter_values import (
+    instantiate_launched_kernels,
+    instantiate_parameter_values,
+)
 from .mojo_simd_methods import SIMD_RULES, bool_vector_not, whole_vector_comparison
 from .mojo_stack_allocations import stack_allocation_declaration
 from .mojo_statements import array_loop_header, tuple_statements
 from .mojo_structure_methods import (
     collect_methods,
     constructed_structure,
+    item_assignment,
     lower_structure_methods,
     method_call,
     method_names_used,
@@ -55,6 +61,7 @@ from .pointer_kernels import (
     POINTER_KERNEL_BUILTINS,
     is_pointer_kernel,
     is_pointer_kernel_program,
+    packed_argument_fields,
     pointer_kernel_header,
     pointer_kernel_method_call,
     refuse_parametric_call,
@@ -266,6 +273,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         self.current_function_name = None
         # Whether every kernel the program launches is a pointer kernel (pointer_kernels.py).
         self.pointer_kernel_program = False
+        self.packed_argument_fields = {}
         self.force_typed_declarations = False
         # The CrossGL type parameters of the function being rendered, by the Mojo type text each stands for.
         self.generic_type_names = {}
@@ -419,14 +427,17 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         self.imported_function_aliases = self.collect_imported_function_aliases(
             getattr(ast, "includes", []) or []
         )
+        self.math_constants = imported_math_constants(ast)
         self.dtype_aliases = {}
         self.dtype_aliases = self.collect_dtype_aliases(ast)
+        instantiate_launched_kernels(ast, _KERNEL_LAUNCHES, self.refuse_import)
         self.selected_gpu_kernel_names = self.select_gpu_kernel_function_names(ast)
         if is_pointer_kernel_program(ast, self.selected_gpu_kernel_names):
+            instantiate_parameter_values(ast, self.refuse_import)
+            instantiate_structures(ast, self.refuse_import)
             structures = {
                 node.name for node in ast.functions if isinstance(node, StructNode)
             }
-            instantiate_parameter_values(ast, self.refuse_import)
             resolve_compile_time_names(
                 ast, lambda name: name in structures or name in self.type_map
             )
@@ -449,6 +460,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         )
         self.scoped_value_names = []
         self.reset_value_types(ast)
+        self.packed_argument_fields = packed_argument_fields(self, ast)
         self.reset_library_calls(ast)
         global_value_names = [
             getattr(variable, "name", None)
@@ -991,8 +1003,11 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
                 else ""
             )
             semantic_suffix = f" {semantic}" if semantic else ""
+            member_type = self.map_type(member.vtype)
+            if member.name in self.packed_argument_fields.get(name, ()):
+                member_type = f"@packed {member_type}"
             code += (
-                f"        {self.map_type(member.vtype)} "
+                f"        {member_type} "
                 f"{self.map_identifier_name(member.name)}{semantic_suffix};\n"
             )
         code += "    }\n\n"
@@ -1080,7 +1095,9 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
                         continue
                     param_name = self.map_identifier_name(p.name)
                     param_str = f"{self.map_parameter_type(p)} {param_name}"
-                    if getattr(p, "is_written_receiver", False):
+                    if getattr(
+                        p, "is_written_receiver", False
+                    ) or self.is_mutable_reference_parameter(func, p):
                         param_str = f"inout {param_str}"
                     if getattr(p, "default_value", None) is not None:
                         default_value = self.generate_expression(p.default_value)
@@ -1177,6 +1194,22 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         return (
             getattr(param, "name", None) == "self"
             and getattr(param, "parameter_convention", None) is not None
+        )
+
+    def is_mutable_reference_parameter(self, func, param):
+        """Whether ``func`` writes to its caller's variable: ``mut x: T``, or ``inout x: T`` in older Mojo.
+
+        What a function stores through a pointer reaches the caller anyway, so a pointer is a reference only when
+        the function assigns the pointer itself.
+        """
+        convention = getattr(param, "parameter_convention", None) or ""
+        if convention.split("[")[0] not in {"mut", "inout"}:
+            return False
+        return pointer_type(self, param.vtype) is None or any(
+            isinstance(node, AssignmentNode)
+            and isinstance(node.left, VariableNode)
+            and node.left.name == param.name
+            for node in self.iter_ast_nodes(func.body)
         )
 
     def map_return_type(self, mojo_type):
@@ -1547,7 +1580,7 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         divided = floor_division_assignment(self, node)
         if divided is not None:
             return divided
-        operated = operator_assignment(self, node)
+        operated = item_assignment(self, node) or operator_assignment(self, node)
         if operated is not None:
             return operated
         left = self.generate_expression(node.left)

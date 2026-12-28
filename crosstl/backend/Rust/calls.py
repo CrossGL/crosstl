@@ -14,6 +14,7 @@ from .RustAst import (
 )
 
 # ``<Type as Trait>::item``, where the type is a plain name.
+_NUMBERS = frozenset("u8 u16 u32 u64 i8 i16 i32 i64 f16 f32 f64 usize isize".split())
 _QUALIFIED_PATH = re.compile(r"<\s*(\w+) as .+>::(\w+)$")
 
 
@@ -863,30 +864,43 @@ class RustCallMixin:
         if receiver_type is None:
             return None
 
-        for signature in self.impl_method_signatures.values():
-            method = signature["methods"].get(method_name)
-            if method is None:
-                continue
-            if not self.method_has_self_parameter(method):
-                continue
-
+        implementations = [
+            (signature, method)
+            for signature in self.impl_method_signatures.values()
+            if (method := signature["methods"].get(method_name)) is not None
+            and self.method_has_self_parameter(method)
+        ]
+        for signature, method in implementations:
             substitutions = self.match_impl_receiver_type(
                 signature["struct_name"],
                 receiver_type,
                 signature["generic_names"],
             )
-            if substitutions is None:
-                continue
+            if substitutions is not None:
+                break
+        else:
+            # The type of a number or a vector is known by its CrossGL name, which ``u32`` shares with ``usize``.
+            named = [
+                (signature, method)
+                for signature, method in implementations
+                if self.names_number_type(signature["struct_name"], receiver_type)
+            ]
+            if len(named) != 1:
+                return None
+            ((signature, method),), substitutions = named, {}
 
-            return {
-                "receiver_type": receiver_type,
-                "call_prefix": signature["call_prefix"],
-                "generic_names": signature["generic_names"],
-                "method": method,
-                "substitutions": substitutions,
-            }
+        return {
+            "receiver_type": receiver_type,
+            "call_prefix": signature["call_prefix"],
+            "generic_names": signature["generic_names"],
+            "method": method,
+            "substitutions": substitutions,
+        }
 
-        return None
+    def names_number_type(self, rust_type, crossgl_type):
+        """Whether ``rust_type`` is a number, vector or matrix type that CrossGL calls ``crossgl_type``."""
+        mapped = self.map_type(rust_type)
+        return mapped != rust_type and mapped == self.map_type(crossgl_type)
 
     def lookup_impl_associated_function_match(self, function_name):
         parsed = self.parse_associated_function_path(function_name)
@@ -1073,6 +1087,9 @@ class RustCallMixin:
             )
 
         if constructor_name == "from":
+            if len(args) == 1 and type_name in _NUMBERS:
+                # ``From`` converts a number or a ``bool`` exactly, as the cast does.
+                return f"{mapped_type}({args[0]})"
             return self.format_vector_from_constructor_call(
                 mapped_type,
                 args,

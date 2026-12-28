@@ -12,6 +12,8 @@ from dataclasses import replace
 
 from .. import ast as A
 from ..semantics.hub_types import type_from_name
+from ..semantics.rewrite import is_pure
+from ..semantics.sampler_states import is_sampler_constructor
 from .opencl_aggregates import RESULT
 from .opencl_expressions import Symbol, call_name
 from .opencl_memory import ADDRESS_SPACES, WORKGROUP_QUALIFIERS
@@ -22,6 +24,8 @@ from .opencl_types import convert_type, declaration, spell
 __all__ = ["OpenCLStatementMixin", "strip_parentheses"]
 
 _INDENT = "    "
+# The longest array that an initializer copies element by element.
+_COPIED_ELEMENTS = 256
 
 
 def strip_parentheses(text: str) -> str:
@@ -133,6 +137,10 @@ class OpenCLStatementMixin:
             )
         if getattr(node, "attributes", None):
             refuse(f"declaration: the local '{node.name}' has attributes")
+        if is_sampler_constructor(node.initial_value):
+            t = convert_type(node.var_type, self.structs, self.constant_values)
+            self.declare(node.name, Symbol(cl_name(node.name), t))
+            return self.fixed_sampler(node.name, node.initial_value, "const")[:-1]
         if node.var_type is None and node.initial_value is not None:
             # ``let x = ...`` has the type of its value.
             t = self.expression(node.initial_value)[1]
@@ -174,6 +182,12 @@ class OpenCLStatementMixin:
             elements = list(node.elements or [])
         elif isinstance(node, A.FunctionCallNode) and call_name(node).endswith("]"):
             elements = list(node.arguments or [])
+        elif isinstance(t.size, int) and t.size <= _COPIED_ELEMENTS and is_pure(node):
+            # C copies an array by its elements only.
+            elements = [
+                A.ArrayAccessNode(node, A.LiteralNode(index, A.PrimitiveType("int")))
+                for index in range(t.size)
+            ]
         else:
             refuse(
                 "declaration: an array is initialized from an array value, which C cannot copy"

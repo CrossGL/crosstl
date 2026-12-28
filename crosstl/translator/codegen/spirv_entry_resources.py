@@ -36,8 +36,9 @@ from ..semantics.scoped_walk import program_stages
 from .hlsl_entry_arguments import GRAPHICS_ARGUMENT_ANNOTATION, entry_argument_owners
 from .metal_argument_tables import (
     ENTRY_ARGUMENT_ANNOTATION,
+    _copy_readers,
     _fresh_name,
-    _program_function_names_reading,
+    _FunctionStage,
     _rename_references,
     _shape,
 )
@@ -64,14 +65,6 @@ def spirv_entry_scope(node):
 def spirv_entry_scopes_meet(first, second):
     """Whether one entry can see a declaration of each of two scopes (None: every entry)."""
     return first is None or second is None or bool(first & second)
-
-
-class _FunctionStage:
-    """A compute entry point declared among the program's functions, in the shape of a stage of its own."""
-
-    def __init__(self, function):
-        self.entry_point = function
-        self.local_functions = []
 
 
 def release_bindings_of_other_entries(codegen, entry_name):
@@ -267,17 +260,8 @@ def scope_spirv_entry_resources(ast):
                     f"SPIR-V output cannot declare two different constant blocks named '{source_name}' for two "
                     "entries of one module"
                 )
-            readers = [
-                name
-                for name in _program_function_names_reading(ast, source_name)
-                if name not in stages
-            ]
-            if readers:
-                raise VulkanRefusal(
-                    f"SPIR-V output cannot tell which entry's '{source_name}' function '{readers[0]}' reads: "
-                    "several entries declare a different resource of that name"
-                )
             renamed = _fresh_name(source_name, used_names)
+            _copy_readers(ast, [stages[kernel]], source_name, renamed, used_names)
             _rename_references(stages[kernel], source_name, renamed)
             node.name = renamed
         node.add_annotation(SPIRV_ENTRY_SCOPE_ANNOTATION, frozenset({kernel}))

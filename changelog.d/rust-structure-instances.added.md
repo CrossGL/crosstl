@@ -1,0 +1,1 @@
+Rust structures with constant and type parameters, such as `Grid<const W: usize, T>`, are read: each use with its own arguments becomes a structure of its own. `Index` and `IndexMut` implementations read and write the place they return, and iterators accept `flatten` over arrays of arrays.

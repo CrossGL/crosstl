@@ -68,15 +68,13 @@ class SpirvPointerParameterMixin:
     def prepare_pointer_preserving_inline_bindings(
         self,
         function_node,
-        call_args,
+        bindings,
         generic_type_substitutions,
     ):
         """Evaluate actual arguments under caller scope before binding parameters."""
         func_name = getattr(function_node, "name", "unknown")
         prepared = []
-        for index, param, arg in self.storage_buffer_effective_call_bindings(
-            function_node, call_args
-        ):
+        for index, param, arg in bindings:
             param_name = getattr(param, "name", f"param{index}")
             if (
                 not self.function_parameter_has_reachable_use(function_node, param_name)

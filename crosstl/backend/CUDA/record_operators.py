@@ -49,6 +49,7 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .computed_places import ComputedPlaces
 from .keyword_renames import source_identifier_names
 from .parameter_defaults import parameter_default
 from .record_ranges import lower_record_ranges, returns_pointer
@@ -223,6 +224,7 @@ class _Operators:
             for method in methods:
                 self.owners.setdefault(str(method.name), set()).add(owner)
         self.pending, self.queued = [], set()
+        self.computed = ComputedPlaces(self)
         # Functions a call was written for: id -> (function, owner, name of the free function).
         self.called = {}
         # The functions that return a reference whose value some expression reads.
@@ -1161,9 +1163,12 @@ class _Operators:
     def place(self, function, owner, operands):
         """The element or member of ``operands`` that ``function`` returns a reference to, or ``None``."""
         statements = _statements(function.body)
-        if len(statements) != 1 or not isinstance(statements[0], ReturnNode):
+        if len(statements) == 1 and isinstance(statements[0], ReturnNode):
+            value = copy.deepcopy(statements[0].value)
+        elif _returns_reference(function):
+            value = self.computed.element(function, owner)
+        else:
             return None
-        value = copy.deepcopy(statements[0].value)
         receiver, arguments = None, operands
         if owner is not None:
             receiver, arguments = operands[0], operands[1:]

@@ -119,8 +119,10 @@ class MemberTemplates:
             return None
         found = [
             (functions, item, bound)
-            for functions, item in templates
-            if str(item.name) == name and len(item.params or []) == len(arguments)
+            for functions, declared in templates
+            if str(declared.name) == name
+            for item in self.owner.written_out(declared, given, arguments)
+            if len(item.params or []) == len(arguments)
             for bound in [self.owner.bind(item, given, arguments, function)]
             if bound is not None
         ]

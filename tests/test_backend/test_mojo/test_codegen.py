@@ -180,7 +180,7 @@ def test_struct_method_codegen_preserves_method_body():
     assert 'raise(Error("No known target"));' in generated_code
 
 
-def test_function_parameter_convention_codegen_drops_mojo_conventions():
+def test_function_parameter_convention_codegen_maps_mojo_conventions():
     code = """
     def incr(var a: Int, mut b: Int):
         pass
@@ -191,7 +191,7 @@ def test_function_parameter_convention_codegen_drops_mojo_conventions():
     ast = parse_code(tokenize_code(code))
     generated_code = generate_code(ast)
 
-    assert "void incr(int a, int b)" in generated_code
+    assert "void incr(int a, inout int b)" in generated_code
     assert "void __init__(int value)" in generated_code
     assert "var a" not in generated_code
     assert "mut b" not in generated_code
@@ -778,7 +778,7 @@ def test_function_capturing_raises_effects_codegen_are_dropped():
     generated_code = generate_code(ast)
 
     assert (
-        "void sum_kernel_benchmark(Bencher b, SumKernelBenchmarkParams input_data)"
+        "void sum_kernel_benchmark(inout Bencher b, SumKernelBenchmarkParams input_data)"
         in generated_code
     )
     assert "capturing" not in generated_code
@@ -1986,7 +1986,7 @@ def test_modular_histogram_nested_gpu_kernel_metadata_codegen():
     generated_code = generate_code(ast)
 
     assert "// from std.gpu import MAX_THREADS_PER_BLOCK_METADATA" in generated_code
-    assert "let bin_width = (int(UInt8.MAX) + 1);" in generated_code
+    assert "let bin_width = (int(uint8_t(255)) + 1);" in generated_code
     assert "void execute(DeviceContext ctx) @ staticmethod" in generated_code
     assert (
         "void kernel_(UnsafePointer[Int64, MutAnyOrigin] output, "
@@ -2317,9 +2317,9 @@ def test_type_member_expression_codegen_from_modular_testing_examples():
     ast = parse_code(tokenize_code(code))
     generated_code = generate_code(ast)
 
-    assert "if ((n == Int.MAX))" in generated_code
+    assert "if ((n == 2147483647))" in generated_code
     assert 'raise(Error("inc overflow"));' in generated_code
-    assert "return inc(Int.MAX);" in generated_code
+    assert "return inc(2147483647);" in generated_code
 
 
 def test_brace_struct_codegen_preserves_generic_members_and_attributes():
