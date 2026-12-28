@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import struct
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,8 +11,8 @@ from .model import Result
 
 RUNTIME = "opengles-llvmpipe"
 
-# The coverage templates bind scalar inputs, then a single output array. Do not attempt to
-# dispatch shaders that need another resource, synchronization or a different workgroup size.
+# The coverage templates bind scalar inputs, then a single output array. Only the uniform
+# probes receive a std140 block. Exclude other resources, synchronization and larger groups.
 # In particular, a barrier followed by a constant write cannot test ordering with a single lane.
 _EXTRA = re.compile(
     r"\b(uniform|shared|atomic\w*|subgroup\w*|sampler\w*|image\w*"
@@ -21,6 +22,7 @@ _SIZE = re.compile(r"\blocal_size_([xyz])\s*=\s*([\w]+)")
 _BLOCK = re.compile(r"\blayout\s*\(([^)]*)\)\s*(?:\w+\s+)*buffer\b")
 _OUTPUT = re.compile(r"\b(\w+)\s+outp\s*\[\s*\]")
 _FLOAT = re.compile(r"float|vec[234]|mat[234](?:x[234])?")
+_UNIFORM = re.compile(r"\blayout\(std140, binding = (\d+)\) uniform \w+ \{")
 _VECTOR = re.compile(r"[iu]?vec([234])")
 _MATRIX = re.compile(r"mat([234])(?:x([234]))?")
 
@@ -43,6 +45,40 @@ def _shape(source: str, kind: str) -> tuple[int, int]:
     return 0, 0
 
 
+def _extra_resources(source, feature, *, native=False):
+    if feature.startswith("uniform-"):
+        # The uniform probes place one std140 block after the storage buffers.
+        blocks = _UNIFORM.findall(source)
+        if (native and blocks != ["3"]) or len(blocks) > 1:
+            return True
+        source = _UNIFORM.sub("", source)
+    return bool(_EXTRA.search(source))
+
+
+def _constants(feature):
+    from . import execution
+
+    if not feature.startswith("uniform-"):
+        return (None,)
+    data = execution.CONSTANTS
+    if feature == "uniform-bool":
+        # The first and third std140 words are Booleans. Cover their truth table.
+        return tuple(
+            struct.pack("<IfIf", a, -1.75 + b, b, 0.5 + b)
+            for a in (0, 1)
+            for b in (0, 1)
+        )
+    if feature == "uniform-bool-vector":
+        # Distinguish all seven lanes and exercise all four combinations of f.w and g.y.
+        masks = (0, 0b1001101, 0b1100110, 0b1111000)
+        return tuple(
+            struct.pack("<7If", *((mask >> i) & 1 for i in range(7)), scale)
+            for mask, scale in zip(masks, (0.75, 2.0, -1.0, 3.25))
+        )
+    # Rotate the four distinct rows so a constant-folded reference is detectable.
+    return data, data[16:] + data[:16]
+
+
 def accepts(result: Result) -> bool:
     """Only native one-invocation kernels with a known storage layout have a reference."""
     from . import execution
@@ -53,7 +89,7 @@ def accepts(result: Result) -> bool:
         result.feature.target != "vulkan"
         and inputs
         and _OUTPUT.search(source)
-        and not _EXTRA.search(source)
+        and not _extra_resources(source, result.feature.name, native=True)
         and _interface(source, len(inputs))
     )
 
@@ -76,17 +112,20 @@ def _interface(source: str, count: int) -> bool:
     )
 
 
-def _dispatch(context, source, inputs, initial):
+def _dispatch(context, shader, inputs, initial, constants):
     """Run one invocation per group. Keep fresh storage for every dispatch, including the reference."""
     from . import execution
 
-    shader = context.compute_shader(source)
     buffers = []
+    uniform = None
     try:
         for slot, data in enumerate((*inputs, initial)):
             buffer = context.buffer(data)
             buffers.append(buffer)
             buffer.bind_to_storage_buffer(slot)
+        if constants is not None:
+            uniform = context.buffer(constants)
+            uniform.bind_to_uniform_block(3)
         shader.run(group_x=execution.THREADS)
         context.memory_barrier()
         context.finish()
@@ -95,10 +134,43 @@ def _dispatch(context, source, inputs, initial):
         error = context.error
         if error != "GL_NO_ERROR":
             raise RuntimeError(error)
+        if uniform is not None and uniform.read() != constants:
+            changed = True
         return output, changed
     finally:
         for buffer in buffers:
             buffer.release()
+        if uniform is not None:
+            uniform.release()
+
+
+class _UniformMismatch(ValueError):
+    pass
+
+
+def _readbacks(context, source, inputs, initial, constants, expected_size=None):
+    import moderngl
+
+    shader = context.compute_shader(source)
+    try:
+        size = None
+        if constants[0] is not None:
+            blocks = [
+                shader[key]
+                for key in shader
+                if isinstance(shader[key], moderngl.UniformBlock)
+            ]
+            if len(blocks) != 1 or blocks[0].binding != 3:
+                raise _UniformMismatch("expected one uniform block at binding 3")
+            size = blocks[0].size
+            if not 0 < size <= len(constants[0]) or (
+                expected_size is not None and size != expected_size
+            ):
+                raise _UniformMismatch(f"unexpected uniform block size of {size} bytes")
+        return [
+            _dispatch(context, shader, inputs, initial, values) for values in constants
+        ], size
+    finally:
         shader.release()
 
 
@@ -112,7 +184,7 @@ def compare(sources: list[str], names: list[str], feature: str) -> dict:
     except ImportError as error:
         return {"unrun": str(error)}
     native, translated = sources
-    if not _interface(translated, len(names)) or _EXTRA.search(translated):
+    if not _interface(translated, len(names)) or _extra_resources(translated, feature):
         return {"unrun": "the translation needs a different dispatch or resources"}
     # Attach to the GLES context the worker already made current. A standalone context would
     # silently run the shader as desktop OpenGL instead.
@@ -130,49 +202,61 @@ def compare(sources: list[str], names: list[str], feature: str) -> dict:
         )
         data = initial.tobytes()
         end = count * 4
-        reference, touched = _dispatch(context, native, inputs, data)
-        if touched or reference[end:] != data[end:]:
-            return {"unrun": "its native probe did not produce a valid readback"}
-        words = np.frombuffer(reference, dtype=np.uint32, count=count)
-        if feature == "short-circuit-logic":
-            if not execution.short_circuit_writes(kind, words):
-                return {
-                    "unrun": (
-                        "native conditional writes differ from the expected pattern"
-                    )
-                }
-        else:
-            # Require every declared component, excluding padding. For structs with
-            # unknown layout, retain the aggregate check.
-            written = words != initial[:count]
-            complete = (
-                written.reshape(-1, stride)[:, :width].all()
-                if stride
-                else written.sum() >= execution.THREADS
-            )
-            if not complete:
-                return {"unrun": "its native probe leaves output lanes unwritten"}
+        constants = _constants(feature)
+        references, size = _readbacks(context, native, inputs, data, constants)
+        for reference, touched in references:
+            if touched or reference[end:] != data[end:]:
+                return {"unrun": "its native probe did not produce a valid readback"}
+            words = np.frombuffer(reference, dtype=np.uint32, count=count)
+            if feature == "short-circuit-logic":
+                if not execution.short_circuit_writes(kind, words):
+                    return {
+                        "unrun": (
+                            "native conditional writes differ from the expected pattern"
+                        )
+                    }
+            else:
+                # Require every declared component, excluding padding. For structs with
+                # unknown layout, retain the aggregate check.
+                written = words != initial[:count]
+                complete = (
+                    written.reshape(-1, stride)[:, :width].all()
+                    if stride
+                    else written.sum() >= execution.THREADS
+                )
+                if not complete:
+                    return {"unrun": "its native probe leaves output lanes unwritten"}
+        if len(references) > 1 and len({output for output, _ in references}) == 1:
+            return {"unrun": "native probe did not respond to the uniform inputs"}
         role = "the translation"
-        actual, touched = _dispatch(context, translated, inputs, data)
+        actuals, _ = _readbacks(context, translated, inputs, data, constants, size)
+    except _UniformMismatch as error:
+        if role == "its native probe":
+            return {"unrun": f"{role} has an invalid layout: {error}"}
+        return {"wrong": f"{execution.REBOUND}\n{error}"}
     except (RuntimeError, ValueError, moderngl.Error) as error:
         return {"unrun": f"{role} did not run (harness-error)\n{str(error)[:400]}"}
-    if touched or actual[end:] != data[end:]:
-        return {"wrong": execution._BROKEN["memory-corruption"]}
-    if reference == actual:
-        return {"matched": True}
-    expected = np.frombuffer(reference, dtype=np.uint32)
-    observed = np.frombuffer(actual, dtype=np.uint32)
-    if _FLOAT.fullmatch(kind):
-        # Only a floating-point output can contain equivalent NaNs with different payloads.
-        detail = execution.difference(expected, observed)
-        return {"wrong": detail} if detail else {"matched": True}
-    first = int(np.argmax(expected != observed))
-    return {
-        "wrong": (
-            f"{execution.DIVERGED}\nOutput word {first} is {int(observed[first])}, "
-            f"expected {int(expected[first])}."
-        )
-    }
+    for (reference, _), (actual, touched) in zip(references, actuals):
+        if touched or actual[end:] != data[end:]:
+            return {"wrong": execution._BROKEN["memory-corruption"]}
+        if reference == actual:
+            continue
+        expected = np.frombuffer(reference, dtype=np.uint32)
+        observed = np.frombuffer(actual, dtype=np.uint32)
+        if _FLOAT.fullmatch(kind):
+            # Only a floating-point output can contain equivalent NaNs with different payloads.
+            detail = execution.difference(expected, observed)
+            if detail:
+                return {"wrong": detail}
+            continue
+        first = int(np.argmax(expected != observed))
+        return {
+            "wrong": (
+                f"{execution.DIVERGED}\nOutput word {first} is {int(observed[first])}, "
+                f"expected {int(expected[first])}."
+            )
+        }
+    return {"matched": True}
 
 
 def judge(linked: Result, comparison: dict) -> Result:

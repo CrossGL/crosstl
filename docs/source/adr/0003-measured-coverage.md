@@ -129,9 +129,12 @@ For GLSL ES, the Linux job also dispatches eligible buffer-only compute shaders 
 compares the native probe with the GLSL ES generated from the corresponding CrossGL probe. Each shader
 gets fresh input buffers and a guarded output buffer. Both dispatches must produce comparable evidence
 before the row gets execution credit. A missing context or invalid reference cannot establish a wrong
-translation. These checks use one invocation per workgroup and exclude uniforms, textures, shared
-memory and atomics. Graphics and WebGL probes retain their link verdicts. Select this runtime directly
-with `--execute --runtimes opengles-llvmpipe`.
+translation. A native vector or matrix must write every component, excluding std430 padding.
+Uniform probes bind one std140 block at binding 3. The host checks the reflected block size and
+binding and requires the native results to vary across different inputs to the block. Boolean probes
+exercise both values for each lane. These checks use one invocation per workgroup and exclude loose
+uniforms, textures, shared memory and atomics. Graphics and WebGL probes retain their link verdicts.
+Select this runtime directly with `--execute --runtimes opengles-llvmpipe`.
 
 The native OpenCL and GLSL ES checks for `short-circuit-logic` repeat six input pairs. They cover
 zero divisors and both ways to enter the second branch. Lanes 3 and 4 of every group retain their
