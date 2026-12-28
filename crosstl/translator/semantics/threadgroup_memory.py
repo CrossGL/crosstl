@@ -30,7 +30,7 @@ from .rewrite import child_slots, clone, get_child, set_child
 from .scoped_walk import program_stages
 from .storage_blocks import _walk
 
-__all__ = ["place_threadgroup_memory"]
+__all__ = ["name_group_memory_apart", "place_threadgroup_memory"]
 
 _KEEPING = frozenset({"metal", "cgl", "crossgl", ""})
 _WORKGROUP = frozenset(
@@ -260,10 +260,19 @@ def place_threadgroup_memory(program, target) -> int:
             count += _mark_shared(entry)
         elif target == "rust":
             count += _move_to_stage(program, stage, entry, counts)
-        elif target == "wgsl":
-            _name_apart(program, entry, counts)
         elif target == "mojo":
             values |= _values_to_arrays(program, stage, entry, counts)
     if values:
         _index_program(program, values)
     return count + len(values)
+
+
+def name_group_memory_apart(program, target) -> None:
+    """Give each group variable of a kernel a name that nothing else in the program has, for WGSL's module scope."""
+    if str(target or "").lower() != "wgsl" or not isinstance(program, A.ShaderNode):
+        return
+    counts = _declaration_counts(program)
+    for stage in program_stages(program):
+        entry = getattr(stage, "entry_point", None)
+        if isinstance(getattr(entry, "body", None), A.BlockNode):
+            _name_apart(program, entry, counts)

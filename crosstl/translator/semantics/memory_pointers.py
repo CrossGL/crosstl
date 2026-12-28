@@ -75,6 +75,7 @@ from .memory_places import (
     View,
     _NeedsGlobal,
     _OneOfSeveral,
+    changes_atomically,
     is_null_pointer,
     is_zero_literal,
     literal_int,
@@ -114,6 +115,7 @@ from .rewrite import child_slots, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
+from .unreached_views import drop_unreached_views
 from .workgroup_pointer_outputs import pass_workgroup_arrays
 
 __all__ = [
@@ -132,10 +134,11 @@ _NATIVE_POINTERS = frozenset({"wgsl"})
 # when the program asks for it or has one that the generator would read at other bytes (:func:`_misread`).
 _GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl", "webgl"})
 _ON_REQUEST = frozenset({"directx"}) | _GLSL_TARGETS
+_SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 # Their generators keep a pointer into a local array as an index beside the name of the array.
-_ONE_OBJECT_NAMES = frozenset({"directx", "vulkan", "spirv"})
+_ONE_OBJECT_NAMES = _SPIRV_TARGETS | {"directx"}
 _OWN_REFUSALS = frozenset({"mojo", "opencl"})
-_VIEWS_ONLY = frozenset({"vulkan", "spirv"}) | _OWN_REFUSALS | _ON_REQUEST
+_VIEWS_ONLY = _SPIRV_TARGETS | _OWN_REFUSALS | _ON_REQUEST
 _VIEW_TARGETS = frozenset({"rust", "slang", "wgsl"}) | _VIEWS_ONLY
 _LANGUAGES = {"directx": "HLSL", "vulkan": "SPIR-V", "spirv": "SPIR-V"}
 # The program annotation that asks for it. The pass sets it to ``False`` on a program that could have asked.
@@ -1266,11 +1269,12 @@ def _mentions_pointers(program, structured_parameters):
     return False
 
 
-def _writes_shared_references(program):
-    """Whether a helper writes through a reference to buffer or workgroup memory.
+def _writes_shared_references(program, atomically=False):
+    """Whether a helper writes through a reference to buffer or workgroup memory, or changes it atomically.
 
     HLSL and GLSL copy an ``inout`` argument in and out, which also writes back the parts of the object that the
-    helper leaves alone, over what other invocations wrote to them in the meantime.
+    helper leaves alone, over what other invocations wrote to them in the meantime. An atomic function takes no copy.
+    With ``atomically``, only what such a function changes counts.
     """
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
@@ -1280,7 +1284,11 @@ def _writes_shared_references(program):
             for parameter in function.parameters or []
             if memory_parameter_kind(parameter, False) == "reference"
         }
-        if references and writes_to(function, references):
+        if references and (
+            changes_atomically(function, references)
+            or not atomically
+            and writes_to(function, references)
+        ):
             return True
     return False
 
@@ -2109,6 +2117,7 @@ def lower_memory_pointers(program, target, source="") -> None:
     views_only = target in _VIEWS_ONLY
     if target not in TARGETS | _VIEWS_ONLY or not isinstance(program, A.ShaderNode):
         return
+    drop_unreached_views(program)
     misread = None
     lost = _lost_reference(program, target) if views_only else None
     opened = _opened_unions(program)
@@ -2134,6 +2143,8 @@ def lower_memory_pointers(program, target, source="") -> None:
                     for node in program.walk()
                 )
                 or _passes_null_pointers(program)
+                or target in _SPIRV_TARGETS
+                and _writes_shared_references(program, atomically=True)
                 or (pointers and not views_only)
                 or floats_need_words(program, target, source)
             )
