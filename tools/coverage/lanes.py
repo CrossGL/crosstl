@@ -12,8 +12,8 @@ An operation that reads the value of a lane it names (a shuffle, a broadcast fro
 rotation) returns an undefined value when that lane is inactive (GL_KHR_shader_subgroup, ``subgroupShuffle()``), so
 its probe keeps every invocation active, and so does the probe of an operation that every invocation of the subgroup
 must call: OpenCL C's ``cl_khr_subgroups`` functions and its subgroup pipe reservations ("must be encountered by all
-work items in a sub-group", OpenCL C 3.0, section 6.15.16). Barriers return no value to compare, and stay
-single-invocation probes.
+work items in a sub-group", OpenCL C 3.0, section 6.15.16). Rust's synchronizing barriers exchange values between
+invocations. Other barriers return no value to compare and stay single-invocation probes.
 
 A workgroup collective (CrossGL's ``workgroupAdd``, OpenCL C's ``work_group_reduce_add``, ...) combines the values of
 every invocation of the workgroup, so its probe runs as the same one workgroup too, and every invocation makes the
@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 
 from . import spellings
-from .model import VOID, Feature
+from .model import VOID, Feature, Signature
 
 # Every invocation whose index is a multiple of this one skips the call.
 SKIPPED = 3
@@ -82,8 +82,30 @@ def _subgroup_query(feature: Feature) -> bool:
     )
 
 
+_RUST_GROUP_BARRIERS = frozenset(
+    {
+        "all_memory_barrier_with_group_sync",
+        "device_memory_barrier_with_group_sync",
+        "workgroup_memory_barrier_with_group_sync",
+    }
+)
+
+
+def rust_group_barrier(feature: Feature) -> bool:
+    """Whether both probes exchange values through a Rust workgroup barrier."""
+    return (
+        feature.language == "rust"
+        and feature.name in _RUST_GROUP_BARRIERS
+        and feature.stage == "compute"
+        and feature.signature == Signature(VOID, ())
+        and feature.counterpart is None
+    )
+
+
 def cooperative(feature: Feature) -> bool:
-    """Whether ``feature`` is a subgroup operation that returns a value, whose probe runs as one workgroup."""
+    """Whether ``feature`` runs as one workgroup to exchange values between invocations."""
+    if rust_group_barrier(feature):
+        return True
     signature = feature.signature
     if feature.stage != "compute" or signature is None or signature.result == VOID:
         return False
@@ -92,7 +114,11 @@ def cooperative(feature: Feature) -> bool:
 
 def divergent(feature: Feature) -> bool:
     """Whether the probe of the subgroup operation ``feature`` leaves the invocations :data:`SKIPPED` names inactive."""
-    if _subgroup_query(feature) or feature.group in _UNIFORM.get(feature.language, ()):
+    if (
+        rust_group_barrier(feature)
+        or _subgroup_query(feature)
+        or feature.group in _UNIFORM.get(feature.language, ())
+    ):
         return False
     if any(_workgroup(name) for name in _names(feature)):
         return False

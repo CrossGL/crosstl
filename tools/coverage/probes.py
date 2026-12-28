@@ -601,6 +601,11 @@ def build(
     interpolant = feature.name in _INTERPOLANTS and (
         "flat" if feature.name in _FLAT else "smooth"
     )
+    if lanes.rust_group_barrier(feature) and dialect.language in {"rust", "crossgl"}:
+        from . import rust_sync
+
+        source, reads = rust_sync.kernel(feature.name, dialect, name, baseline)
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     builder = _Builder(
         dialect,
         receiver,
