@@ -18,6 +18,7 @@ from typing import (
     Tuple,
 )
 
+from ..identifier_scan import reference_identifiers
 from ..member_address_types import merge_receiver_variable_types
 from ..scope_qualifier_keywords import NON_SCOPE_KEYWORDS
 from ..template_argument_text import normalize_template_argument_text
@@ -682,47 +683,14 @@ class MetalFunctionDefinitionMixin:
         function_names: Set[str],
         member_owner_names: Optional[Set[str]] = None,
     ) -> Set[str]:
-        references: Set[str] = set()
-        if not function_names:
-            return references
-        i = 0
-        while i < len(code):
-            if code[i] in "\"'":
-                _literal, consumed = self._read_string(code, i)
-                i += consumed
-                continue
-            if code.startswith("//", i):
-                end = code.find("\n", i)
-                if end == -1:
-                    break
-                i = end + 1
-                continue
-            if code.startswith("/*", i):
-                end = code.find("*/", i + 2)
-                if end == -1:
-                    break
-                i = end + 2
-                continue
-            if code[i].isalpha() or code[i] == "_":
-                ident, consumed = self._read_identifier(code, i)
-                j = i + consumed
-                while j < len(code) and code[j].isspace():
-                    j += 1
-                if (
-                    ident in function_names
-                    and j < len(code)
-                    and code[j] == "("
-                    and not self._function_reference_is_member_call(
-                        code,
-                        i,
-                        member_owner_names or set(),
-                    )
-                ):
-                    references.add(ident)
-                i += consumed
-                continue
-            i = self._next_scan_stop(code, i + 1)
-        return references
+        owners = member_owner_names or set()
+        return {
+            name
+            for name, start in reference_identifiers(
+                code, function_names, calls_only=True
+            )
+            if not self._function_reference_is_member_call(code, start, owners)
+        }
 
     def _function_reference_is_member_call(
         self,
@@ -755,35 +723,7 @@ class MetalFunctionDefinitionMixin:
         code: str,
         identifiers: Set[str],
     ) -> Set[str]:
-        references: Set[str] = set()
-        if not identifiers:
-            return references
-        i = 0
-        while i < len(code):
-            if code[i] in "\"'":
-                _literal, consumed = self._read_string(code, i)
-                i += consumed
-                continue
-            if code.startswith("//", i):
-                end = code.find("\n", i)
-                if end == -1:
-                    break
-                i = end + 1
-                continue
-            if code.startswith("/*", i):
-                end = code.find("*/", i + 2)
-                if end == -1:
-                    break
-                i = end + 2
-                continue
-            if code[i].isalpha() or code[i] == "_":
-                ident, consumed = self._read_identifier(code, i)
-                if ident in identifiers:
-                    references.add(ident)
-                i += consumed
-                continue
-            i = self._next_scan_stop(code, i + 1)
-        return references
+        return {name for name, _ in reference_identifiers(code, identifiers)}
 
     def _find_template_declaration_spans(self, code: str) -> List[Tuple[int, int]]:
         analysis = self._source_analysis(code)
