@@ -99,16 +99,21 @@ SOURCE_OPTIONS = {"directx": {"enable_16bit_types": True}}
 def probe_options(feature: Feature) -> dict:
     """Input bindings known to the host, independent of the target and its probe.
 
-    Metal's ordinary float and normalized image probes are identical shader
-    sources. A typed Direct3D UAV likewise leaves the pixel format to its view.
+    In Metal and OpenCL C the float and normalized probes have identical source.
+    A typed Direct3D UAV likewise leaves the pixel format to its view.
     """
+    if feature.category != "resource":
+        return {}
     if (
-        feature.language in ("hlsl", "metal")
+        feature.language in ("hlsl", "metal", "opencl")
         and feature.name == "integer-storage-image"
     ):
         return {"storage_image_formats": {"img": "r32ui"}}
     # HLSL's normalized probe already carries [[vk::image_format("rgba8")]].
-    if feature.language == "metal" and feature.name == "unorm-storage-image":
+    if (
+        feature.language in ("metal", "opencl")
+        and feature.name == "unorm-storage-image"
+    ):
         return {"storage_image_formats": {"img": "rgba8"}}
     return {}
 

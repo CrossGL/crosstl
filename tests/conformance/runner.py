@@ -188,6 +188,8 @@ def prepare(
         except InterfaceChanged as error:
             cell.outcome = "interface-changed"
             base["message"] = str(error)
+            if isinstance(error, vulkan_resources.StorageFormatChanged):
+                base["storageFormatMismatch"] = case.storage_write[1]
             return cell
         abi["read_storage"] = True
     binary = directory / ("shader" + BINARIES[target])

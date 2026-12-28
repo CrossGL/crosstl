@@ -1429,7 +1429,21 @@ def _judge(
             elif result.feature.language == "opencl":
                 stand_in += " The OpenCL C probe requires one work-item per workgroup."
     if rebound:
-        if result.reference and result.feature.language not in _STATES_BINDINGS:
+        # An OpenCL C argument has no binding number, but the host can supply
+        # its exact format. Require a successful readback of that view and an
+        # explicit conflicting declaration, never a guessed descriptor.
+        format_changed = (
+            result.storage_format
+            and translated["outcome"] == "interface-changed"
+            and translated.get("storageFormatMismatch") == result.storage_format
+            and (native.get("execution") or {}).get("status") == "executed"
+            and native.get("storageSHA256")
+        )
+        if (
+            result.reference
+            and result.feature.language not in _STATES_BINDINGS
+            and not format_changed
+        ):
             return replace(result, unrun=f"the translation {REBOUND}\n{rebound}")
         detail = f"{where}, the translation {REBOUND}\n{rebound}{stand_in}"
         return replace(result, outcome="wrong", detail=detail, runtime=runtime)
