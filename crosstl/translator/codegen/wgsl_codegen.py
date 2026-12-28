@@ -1596,6 +1596,18 @@ class WGSLCodeGen(
                     f"(*{pointer_name})"
                     f"[{self.generate_expression(expr.index_expr)}]"
                 )
+            # Naga can reject a constant subscript of a vector of overrides
+            # during specialization. Read the selected u32 component directly.
+            if (
+                isinstance(expr.array_expr, IdentifierNode)
+                and expr.array_expr.name in self.WORKGROUP_SIZE_IDENTIFIER_ALIASES
+                and expr.array_expr.name not in self._enum_variant_constants
+                and isinstance(expr.index_expr, LiteralNode)
+                and self._current_workgroup_size is not None
+            ):
+                index = self.literal_integer_value(expr.index_expr)
+                if type(index) is int and 0 <= index < 3:
+                    return self.u32_literal(self._current_workgroup_size[index])
             access = (
                 f"{self.postfix_operand(expr.array_expr)}"
                 f"[{self.generate_expression(expr.index_expr)}]"
