@@ -79,3 +79,78 @@ def test_dimensions_observe_both_element_count_and_stride(owner, slot, direction
     assert not buffer_probe(
         replace(result, feature=replace(feature, name="Texture2D.GetDimensions"))
     )
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "Store",
+        "Store2",
+        "Store3",
+        "Store4",
+        "InterlockedAdd",
+        "InterlockedAnd",
+        "InterlockedOr",
+        "InterlockedXor",
+        "InterlockedCompareStore",
+    ],
+)
+def test_unsigned_byte_writes_change_the_receiver_despite_constant_output(method):
+    feature = Feature("hlsl", "method", f"RWByteAddressBuffer.{method}", None)
+    probe = buffer_probe(Result(feature, "output", "supported"))
+    assert probe.slots(False) == (0, 8, 1)
+    assert probe.slots(True) == (0, 2, 1)
+    assert probe.writable_inputs == (1,)
+    source, buffer = probe.inputs()
+    output = np.zeros(probe.out_count, dtype=np.uint32)
+    assert not probe.check_native(np.concatenate((output, buffer)))[0]
+    for lane in range(probe.threads):
+        offset = source[lane]
+        index = offset // 4
+        assert offset % 4 == 0 and index == lane + 1
+        value = source[lane + 1]
+        if method.startswith("Store"):
+            width = int(method.removeprefix("Store") or 1)
+            buffer[index : index + width] = source[lane + 1 : lane + width + 1]
+        elif method == "InterlockedCompareStore":
+            if buffer[index] == value:
+                buffer[index] = source[lane + 2]
+        else:
+            operation = {
+                "InterlockedAdd": np.add,
+                "InterlockedAnd": np.bitwise_and,
+                "InterlockedOr": np.bitwise_or,
+                "InterlockedXor": np.bitwise_xor,
+            }[method]
+            buffer[index] = operation(buffer[index], value)
+    words = np.concatenate((output, buffer))
+    assert probe.check_native(words)[0]
+    for index in range(len(words)):
+        broken = words.copy()
+        broken[index] ^= 1
+        assert not probe.check_native(broken)[0]
+
+
+@pytest.mark.parametrize("direction", ["input", "output"])
+@pytest.mark.parametrize(
+    "method,operation", [("InterlockedMin", np.minimum), ("InterlockedMax", np.maximum)]
+)
+def test_signed_byte_writes_keep_signed_operands_and_sparse_slots(
+    direction, method, operation
+):
+    feature = Feature("hlsl", "method", f"RWByteAddressBuffer.{method}", None)
+    probe = buffer_probe(Result(feature, direction, "supported"))
+    assert probe.slots(False) == (0, 1, 8, 2)
+    assert probe.slots(True) == (0, 1, 3 if direction == "output" else 8, 2)
+    assert probe.writable_inputs == (2,)
+    assert probe.threads == probe.out_count == 2
+    values, offsets, buffer = probe.inputs()
+    indices = offsets // 4
+    assert indices.tolist() == [1, 2]
+    output = np.zeros(2, np.uint32)
+    unsigned = buffer.copy()
+    unsigned[indices] = operation(buffer[indices], values.view(np.uint32))
+    assert not probe.check_native(np.concatenate((output, unsigned)))[0]
+    signed = buffer.view(np.int32)
+    signed[indices] = operation(signed[indices], values)
+    assert probe.check_native(np.concatenate((output, buffer)))[0]

@@ -2,12 +2,12 @@
 
 An append writes zero to the ordinary result buffer even when it succeeds. Compare the
 queue and counter too. One invocation makes the returned index deterministic.
-Byte address exchanges use distinct aligned addresses to avoid interleaving writes.
+Byte address writes use distinct aligned addresses and a guard word on either side.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .model import DIRECTIONS, PAIR, Result
 
@@ -15,8 +15,6 @@ _APPEND = "AppendStructuredBuffer.Append"
 _CONSUME = "ConsumeStructuredBuffer.Consume"
 _INCREMENT = "RWStructuredBuffer.IncrementCounter"
 _DECREMENT = "RWStructuredBuffer.DecrementCounter"
-_EXCHANGE = "RWByteAddressBuffer.InterlockedExchange"
-_COMPARE = "RWByteAddressBuffer.InterlockedCompareExchange"
 _DIMENSIONS = {
     "StructuredBuffer.GetDimensions": 4,
     "RWStructuredBuffer.GetDimensions": 8,
@@ -73,38 +71,83 @@ class CounterProbe:
 
 
 @dataclass(frozen=True)
-class ExchangeProbe:
-    compare: bool
-    receiver: int
-    threads = out_count = 2
-    writable_inputs = (1,)
-    description = "two original values and the byte address buffer including its guards"
+class ByteWriteProbe:
+    """Input operands and the expected old and new words of a raw buffer write."""
+
+    arguments: tuple[int, ...]
+    before: tuple[int, ...]
+    after: tuple[int, ...]
+    results: tuple[int, ...] = (0,)
+    signed: tuple[int, ...] = ()
+    output: bool = False
+    description = (
+        "the results followed by the byte address buffer including both guards"
+    )
+
+    @property
+    def threads(self) -> int:
+        return len(self.results)
+
+    @property
+    def out_count(self) -> int:
+        return len(self.results)
+
+    @property
+    def writable_inputs(self) -> tuple[int, ...]:
+        return (2,) if self.signed else (1,)
 
     def slots(self, translated: bool) -> tuple[int, ...]:
-        return (0, self.receiver if translated else 8, 1)
+        # Signed min and max read iin before uin. The generated receiver
+        # follows the result buffer. The source and its round trip keep u8.
+        result = 2 if self.signed else 1
+        receiver = result + 1 if translated and self.output else 8
+        return (*range(result), receiver, result)
 
     def inputs(self):
         import numpy as np
 
-        # Each invocation reads successive operands starting at its own index.
-        # At byte offset 4 compare against 8 (match), at 8 against 0x12345678
-        # (miss). Both exchanges must still return the old word.
+        ints = (np.array(self.signed, np.int32),) if self.signed else ()
         return (
-            np.array([4, 8, 0x12345678, 0xABCDEF01], np.uint32),
-            np.array([43, 8 if self.compare else 13, 17, 47], np.uint32),
+            *ints,
+            np.array(self.arguments, np.uint32),
+            np.array([43, *self.before, 47], np.int32).view(np.uint32),
         )
 
     def check_native(self, words):
         import numpy as np
 
-        expected = (
-            [8, 17, 43, 0x12345678, 17, 47]
-            if self.compare
-            else [13, 17, 43, 8, 0x12345678, 47]
+        expected = np.array([*self.results, 43, *self.after, 47], np.int32).view(
+            np.uint32
         )
         if not np.array_equal(words, expected):
-            return False, {"reason": "unexpected native exchange result or buffer"}
+            return False, {"reason": "unexpected native result or byte address buffer"}
         return True, {}
+
+
+# Each invocation reads successive arguments starting at its own index. The two
+# conditional writes compare 8 at byte offset 4 (match) and 0x12345678 at 8 (miss).
+_COMPARE = (4, 8, 0x12345678, 0xABCDEF01)
+_WRITES = {
+    "Store": ByteWriteProbe((4, 10), (12,), (10,)),
+    "Store2": ByteWriteProbe((4, 10, 20), (12, 13), (10, 20)),
+    "Store3": ByteWriteProbe((4, 10, 20, 30), (12, 13, 14), (10, 20, 30)),
+    "Store4": ByteWriteProbe((4, 10, 20, 30, 40), (12, 13, 14, 15), (10, 20, 30, 40)),
+    "InterlockedAdd": ByteWriteProbe((4, 10), (12,), (22,)),
+    "InterlockedAnd": ByteWriteProbe((4, 10), (12,), (8,)),
+    "InterlockedOr": ByteWriteProbe((4, 10), (12,), (14,)),
+    "InterlockedXor": ByteWriteProbe((4, 10), (12,), (6,)),
+    "InterlockedMin": ByteWriteProbe((4, 8), (13, -7), (-13, -7), (0, 0), (-13, 7)),
+    "InterlockedMax": ByteWriteProbe((4, 8), (13, -7), (13, 7), (0, 0), (-13, 7)),
+    "InterlockedExchange": ByteWriteProbe(
+        (4, 8, 0x12345678), (13, 17), (8, 0x12345678), (13, 17)
+    ),
+    "InterlockedCompareExchange": ByteWriteProbe(
+        _COMPARE, (8, 17), (0x12345678, 17), (8, 17)
+    ),
+    "InterlockedCompareStore": ByteWriteProbe(
+        _COMPARE, (8, 17), (0x12345678, 17), (0, 0)
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -134,7 +177,7 @@ class DimensionsProbe:
         return True, {}
 
 
-BufferProbe = CounterProbe | ExchangeProbe | DimensionsProbe
+BufferProbe = CounterProbe | ByteWriteProbe | DimensionsProbe
 
 
 def buffer_probe(result: Result) -> BufferProbe | None:
@@ -163,6 +206,7 @@ def buffer_probe(result: Result) -> BufferProbe | None:
         receiver = 2 if output else 8
         if name in (_APPEND, _CONSUME, _INCREMENT, _DECREMENT):
             return CounterProbe(name, receiver, 3 if output else 2)
-        if name in (_EXCHANGE, _COMPARE):
-            return ExchangeProbe(name == _COMPARE, receiver)
+        owner, _, method = name.partition(".")
+        if owner == "RWByteAddressBuffer" and method in _WRITES:
+            return replace(_WRITES[method], output=output)
     return None
