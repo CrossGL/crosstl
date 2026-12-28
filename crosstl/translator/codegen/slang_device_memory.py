@@ -10,6 +10,11 @@ from ..semantics.device_addresses import DEVICE_CALL, DeviceAddressError
 
 __all__ = ["slang_device_memory_call", "slang_device_memory_type"]
 
+_HALF_ADD_POINTERS = {
+    "InterlockedAddF16Emulated": "half",
+    "InterlockedAddF16x2": "half2",
+}
+
 _ATOMIC_METHODS = {
     "atomicAdd": "add",
     "atomicAnd": "and",
@@ -30,7 +35,21 @@ def slang_device_memory_type(name):
 
 def slang_device_memory_call(codegen, name, arguments):
     """The Slang expression of the device memory function ``name``, or ``None`` for another function."""
-    match = DEVICE_CALL.fullmatch(str(name or ""))
+    # A direct Slang import lowers device pointers to uint64_t addresses, while a typed
+    # CrossGL pointer can go straight to the native intrinsic. Restore the former at the call.
+    text = str(name or "")
+    element = _HALF_ADD_POINTERS.get(text)
+    if (
+        element
+        and name not in codegen.user_function_names
+        and len(arguments) == 3
+        and codegen.expression_result_type(arguments[0]) == "uint64_t"
+    ):
+        address, value, previous = (
+            codegen.generate_expression(arg) for arg in arguments
+        )
+        return f"{name}(({element}*)({address}), {value}, {previous})"
+    match = DEVICE_CALL.fullmatch(text)
     if match is None:
         return None
     if match["volatile"]:

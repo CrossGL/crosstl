@@ -1,8 +1,8 @@
 """Slang's loose shader parameters, gathered into the constant buffers slangc gives them.
 
 A module variable without ``static`` is a shader parameter the host sets, with or without the word ``uniform``. The
-numbers among them share one constant buffer, which slangc binds first (Slang User's Guide, "Global Shader
-Parameters"). The ``uniform`` parameters of an entry point that hold numbers share a push constant block for Vulkan.
+numbers and device addresses share one constant buffer, which slangc binds first (Slang User's Guide, "Global Shader
+Parameters"). Vulkan puts the ``uniform`` values of an entry point in a push constant block.
 CrossGL writes such a variable as a private one that nothing sets, so :func:`gather_loose_uniforms` declares the two
 blocks.
 """
@@ -13,6 +13,7 @@ import re
 
 from .slang_descriptor_handles import handle_element
 from .slang_object_nodes import generic_parameters_of, nodes_below, rename
+from .slang_pointers import pointee
 from .slang_type_names import split_generic, strip_array, vector_parts
 from .SlangAst import AssignmentNode, StructNode, VariableNode
 
@@ -44,38 +45,36 @@ class _Types:
             for item in getattr(ast, "typedefs", None) or []
         }
 
-    def holds_numbers(self, name, seen=()):
-        """Whether the type holds numbers alone, which a constant buffer can store."""
+    def fits_block(self, name, seen=()):
+        """Whether a constant buffer can store the value, including a 64-bit device address."""
         name = strip_array(name)
         if name in self.aliases and name not in seen:
-            return self.holds_numbers(self.aliases[name], (*seen, name))
+            return self.fits_block(self.aliases[name], (*seen, name))
         if _NUMBER.fullmatch(name) or vector_parts(name) or name in self.enums:
             return True
         base, arguments = split_generic(name)
-        if handle_element(name) is not None:
+        if handle_element(name) is not None or pointee(name) is not None:
             return True
         if arguments and base in ("matrix", "Array"):
-            return self.holds_numbers(arguments[0], seen)
+            return self.fits_block(arguments[0], seen)
         if arguments and base == "Tuple":
-            return all(self.holds_numbers(item, seen) for item in arguments)
+            return all(self.fits_block(item, seen) for item in arguments)
         if arguments:
-            return self._instance_holds_numbers(name, base, arguments, seen)
+            return self._instance_fits_block(name, base, arguments, seen)
         struct = self.structs.get(name)
         if struct is None or getattr(struct, "generic_parameters", None):
             return False
-        return self._members_hold_numbers(struct, name, seen, {})
+        return self._members_fit_block(struct, name, seen, {})
 
-    def _instance_holds_numbers(self, name, base, arguments, seen):
-        """:meth:`holds_numbers` for a generic structure with its arguments, such as ``Pair<float, 2>``."""
+    def _instance_fits_block(self, name, base, arguments, seen):
+        """:meth:`fits_block` for a generic structure with its arguments, such as ``Pair<float, 2>``."""
         struct = self.structs.get(base)
         names = [item.name for item in generic_parameters_of(struct)] if struct else []
         if not names or len(names) != len(arguments):
             return False
-        return self._members_hold_numbers(
-            struct, name, seen, dict(zip(names, arguments))
-        )
+        return self._members_fit_block(struct, name, seen, dict(zip(names, arguments)))
 
-    def _members_hold_numbers(self, struct, name, seen, replaced):
+    def _members_fit_block(self, struct, name, seen, replaced):
         if name in seen:
             return False
 
@@ -86,7 +85,7 @@ class _Types:
             return text
 
         return bool(struct.members) and all(
-            self.holds_numbers(written(member.vtype), (*seen, name))
+            self.fits_block(written(member.vtype), (*seen, name))
             for member in struct.members
             if not getattr(member, "is_property", False)
             and "static" not in (member.qualifiers or [])
@@ -107,7 +106,7 @@ def _is_loose(node, types, needs_uniform):
         for field in ("register", "registers", "semantic", "attributes")
     ):
         return False
-    return types.holds_numbers(node.vtype)
+    return types.fits_block(node.vtype)
 
 
 def _block(name, variables, preceding, attributes=()):
