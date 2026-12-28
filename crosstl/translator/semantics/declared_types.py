@@ -129,7 +129,6 @@ _CHILD_FIELD_EXCLUSIONS = frozenset({"parent", "annotations", "source_location"}
 def _child_list(node):
     """A new list of ``node``'s children, type nodes included and repeated aliases not removed."""
     children = []
-    append = children.append
     kinds = A.FIELD_KINDS
     node_type = A.ASTNode
     for field, value in node.__dict__.items():
@@ -142,17 +141,17 @@ def _child_list(node):
         if kind == A.FIELD_LEAF or kind == A.FIELD_SET:
             continue
         if kind == A.FIELD_NODE:
-            append(value)
+            children.append(value)
         elif kind == A.FIELD_STAGES:
             children.extend(value.values())
         elif kind == A.FIELD_LIST or kind == A.FIELD_TUPLE:
             for item in value:
                 if isinstance(item, node_type):
-                    append(item)
+                    children.append(item)
         else:
             for item in value.values():
                 if isinstance(item, node_type):
-                    append(item)
+                    children.append(item)
     return children
 
 
@@ -177,27 +176,27 @@ def shared_child_lists():
 def _nodes(program, skip=frozenset(), children_of=None):
     """Every node reachable from ``program``, type nodes included, each once, in a stable order.
 
-    The nodes whose ids are in ``skip`` are left out with everything below them. ``children_of`` keeps the children of
-    each visited node by its id, so that a second walk of the unchanged program does not collect them again.
+    The nodes whose ids are in ``skip`` are left out with everything below them. Only walks with a ``children_of``
+    cache or inside :func:`shared_child_lists` keep child lists for a second pass over an unchanged program.
     """
     if children_of is None:
-        shared = _CHILD_LISTS.get()
-        children_of = {} if shared is None else shared
-    seen = set(skip)
+        children_of = _CHILD_LISTS.get()
+    # A rewrite can detach a visited node. Keep the node alive so its id cannot be reused during this walk.
+    seen = dict.fromkeys(skip)
     stack = [program]
-    pop = stack.pop
     while stack:
-        node = pop()
+        node = stack.pop()
         node_id = id(node)
         if node_id in seen:
             continue
-        seen.add(node_id)
+        seen[node_id] = node
         yield node
-        children = children_of.get(node_id)
+        children = children_of.get(node_id) if children_of is not None else None
         if children is None:
             children = _child_list(node)
             children.reverse()
-            children_of[node_id] = children
+            if children_of is not None:
+                children_of[node_id] = children
         stack.extend(children)
 
 
