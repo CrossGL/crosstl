@@ -71,9 +71,9 @@ def _is_debug_printf_call(codegen, node) -> bool:
 
 def uses_debug_printf(codegen, ast) -> bool:
     """Whether ``ast`` makes a debug print, so that the module includes ``<metal_logging>``."""
-    walk = getattr(ast, "walk", None)
-    nodes = walk() if callable(walk) else codegen.iter_ast_nodes(ast)
-    return any(_is_debug_printf_call(codegen, node) for node in nodes)
+    return any(
+        _is_debug_printf_call(codegen, node) for node in codegen.entry_ast_nodes(ast)
+    )
 
 
 def _format_literal(node):
