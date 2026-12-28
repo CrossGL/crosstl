@@ -15,7 +15,8 @@ from .MetalAst import VariableNode
 __all__ = ["refuse_inherited_members"]
 
 _ACCESS = re.compile(r"\b(?:public|private|protected|virtual)\b")
-_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+# A name in front of ``::`` is a scope, and needs no value of the structure.
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*\b(?!\s*::)")
 
 
 def refuse_inherited_members(codegen, ast) -> None:

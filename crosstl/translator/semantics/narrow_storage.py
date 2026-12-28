@@ -65,7 +65,6 @@ from .structured_layouts import (
     _product,
     _Rewriter,
     _rust_slice_reads,
-    _same_layout,
     _Shape,
     _Shapes,
     _substitute,
@@ -73,7 +72,7 @@ from .structured_layouts import (
     _uint,
     _word_type,
     declared_layout,
-    layout_rules_of,
+    keeps_layout,
     rewrite_buffers,
 )
 
@@ -178,7 +177,7 @@ def _needs_words(shape, target):
         return False
     if target == "slang":
         # Slang has every narrow number, and stores a bool in 32 bits.
-        return 1 in widths or not _same_layout(shape, "hlsl")
+        return 1 in widths or not keeps_layout(shape, target)
     return target not in _HALFWORD_TARGETS or bool(widths & {1, 8})
 
 
@@ -327,7 +326,7 @@ class _RefusedElements(_Planner):
             return None if _rust_slice_reads(whole) else (slot, shape)
         if self.target in TARGETS and _needs_words(shape, self.target):
             return None  # The program keeps the source's bytes in all its buffers, or in none.
-        if _same_layout(whole, layout_rules_of(self.target)):
+        if keeps_layout(whole, self.target):
             return None
         return slot, shape
 

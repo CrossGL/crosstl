@@ -279,6 +279,10 @@ class MetalBufferLayoutImport:
                     f"{context}: the layout of the packed constant type {raw[:-1].strip()} cannot be determined"
                 )
             return None
+        if node.form == "matrix" and not self.keep_target_constant_layouts:
+            # The columns of ``float3x2`` are 8 bytes apart in MSL and 16 in std140.
+            same = _layout(node, "metal")[1] == _layout(node, "std140")[1]
+            return None if same else METAL
         if node.form != "struct":
             return None
         metal = _layout(node, "metal")

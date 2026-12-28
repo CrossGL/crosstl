@@ -50,12 +50,14 @@ def test_a_base_without_data_and_an_unused_structure_are_kept(tmp_path):
         tmp_path,
         """struct Light { float3 at; };
 struct Unused : Light { float range; };
+struct Scope : Light { typedef float Number; float range; };
 struct Tag { static constexpr constant uint kSize = 3; };
 struct Item : Tag { float x; };
 template <typename T> struct IsWide : metal::false_type {};
 template <> struct IsWide<float> : metal::true_type {};
 kernel void k(device const Item* a [[buffer(0)]], device float* o [[buffer(1)]]) {
-    o[0] = a[1].x + (IsWide<float>::value ? 1.0f : 0.0f);
+    Scope::Number one = 1.0f;
+    o[0] = a[1].x + (IsWide<float>::value ? one : 0.0f);
 }
 """,
     )

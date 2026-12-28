@@ -2,4 +2,6 @@
 - Metal input: a `constant` structure whose only 16-bit members are `half` matrices is read at Metal's bytes in Vulkan and WGSL output. It was read as `float` matrices. With `narrow_buffer_layout="source"`, OpenGL reads every 8- and 16-bit member of a `constant` structure at Metal's bytes, and so does HLSL its 8-bit members.
 - HLSL: an `alignas` structure inside a `constant` structure starts at a multiple of its alignment.
 - OpenGL: a `device` reference to a structure with an enumeration is a buffer. Its name was undeclared in the output.
+- Vulkan, OpenGL and Slang read the matrix of `constant float3x2& m`, whose columns are 8 bytes apart in Metal, at wrong bytes, and HLSL refused it. All of them read `constant` matrices with narrow columns now, of `half` too.
+- Slang: the member behind a structure of 64-bit and 32-bit numbers (`struct Part { double a; float b; };`) is read at its byte, for Metal and HLSL input. Slang starts it in the padding of the structure.
 - Metal input: arrays of arrays of packed vectors (`packed_float3 p[2][2]`), structures with packed vectors inside other structures, and structures with `half` matrices or 64-bit integers that a target places elsewhere are translated. They were refused.

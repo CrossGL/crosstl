@@ -127,6 +127,27 @@ def test_a_constant_structure_whose_only_narrow_member_is_a_matrix(tmp_path, tar
     ) == [2, 3, 7, 8, 10]
 
 
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize(
+    "matrix, form",
+    [("float3x2", "<6f"), ("half4x3", "<3e2x3e2x3e2x3e"), ("half2x2", "<4e")],
+)
+def test_a_constant_matrix_whose_columns_are_narrow(tmp_path, target, matrix, form):
+    columns, rows = int(matrix[-3]), int(matrix[-1])
+    options = _source_layout(target) if target == "opengl" else {}
+    count = columns * rows
+    assert _read(
+        tmp_path,
+        target,
+        "",
+        f"constant {matrix}& m",
+        [f"m[{index // rows}][{index % rows}]" for index in range(count)]
+        + [f"m[i + 1].{'xyz'[rows - 1]}"],
+        struct.pack(form, *range(1, count + 1)),
+        **options,
+    ) == [*range(1, count + 1), 2 * rows]
+
+
 ALIGNED = """struct alignas(16) Lobe { packed_float2 a; };
 struct S { packed_float2 a; Lobe lobe; float b; Lobe lobes[2]; };"""
 
@@ -223,6 +244,37 @@ struct S { float3 a; Part part; };"""
         ["s.a.z", "int(s.part.mode)", "s.part.mode == Busy ? 1 : 2", "s.part.a"],
         struct.pack("<3f4xif8x", 1, 2, 3, 7, 5),
     ) == [3, 7, 1, 5]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_helper_writes_a_matrix_of_half_in_a_structure(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct S { uint a; half2x4 m; int b; };
+void fill(device S& v, constant float* a, uint i) {
+    v.m[0][1] = half(a[0]);
+    v.m[i + 1].w = half(a[1]);
+    v.b = 4;
+}
+kernel void k(device S* d [[buffer(0)]], constant float* a [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    fill(d[1], a, i);
+}
+"""
+    element = "<I4x8ei4x"
+    data = struct.pack(element, *range(1, 11)) + struct.pack(element, *range(11, 21))
+    written, _values = kernel_values(
+        tmp_path,
+        source,
+        target,
+        [("I", list(struct.unpack("<16I", data))), ("f", [2.5, -7.0])],
+        1,
+        dx_layout=True,
+        **_source_layout(target),
+    )
+    assert struct.unpack(element, struct.pack("<16I", *written)[32:]) == (
+        *(11, 12, 2.5, 14, 15, 16, 17, 18, -7.0),
+        4,
+    )
 
 
 @pytest.mark.parametrize("target", ["directx", "opengl", "slang"])
