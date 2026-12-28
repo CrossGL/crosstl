@@ -107,6 +107,11 @@ on one Vulkan adapter. It checks the elected lanes and the untouched inactive la
 workgroup probes each run 64 one-invocation workgroups, with identical input words in both runs. The comparison
 checks every output word and a guard after the last one. A missing adapter leaves the probe compile-only.
 
+For WGSL output, the native reference stores the texture dimensions, layers, levels and sample counts as
+signed integers to match CrossGL. For a 2D array, it combines the width and height at level zero with
+`textureNumLayers` and compares all three components of the generated `textureSize` result. The input row
+and translation matrix keep the original unsigned WGSL queries.
+
 For six shared-array constructs, CUDA, HIP, Metal, Mojo and OpenCL C translations to WGSL use the target's
 WGSL probe as their reference. Both WGSL programs run on Dawn. This checks the translated output against
 the construct's reference and says nothing about execution on the source device. These probes have one

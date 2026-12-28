@@ -27,6 +27,7 @@ from . import (
     spirv_input,
     tint,
     validators,
+    wgsl_queries,
 )
 from .features.spirv import is_core
 from .model import PAIR, Feature, Result, kept_folder
@@ -313,6 +314,12 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
     return probes.build(feature, language)
 
 
+def _output_reference(feature: Feature, language: str) -> probes.Probe:
+    if language == "wgsl" and (query := wgsl_queries.reference(feature)):
+        return query
+    return _row_probe(feature, language)
+
+
 def _native_rejection(feature: Feature, language: str) -> tuple[Feature, str]:
     """The feature as it is probed, and why the target rejects its own probe: an empty string when the target accepts
     the probe or the check cannot run."""
@@ -321,7 +328,7 @@ def _native_rejection(feature: Feature, language: str) -> tuple[Feature, str]:
     ):
         return feature, ""
     try:
-        native = _row_probe(feature, language)
+        native = _output_reference(feature, language)
     except probes.ProbeError:
         return feature, ""
     _keep(feature, "output", language, "native" + native.suffix, native.source)
@@ -433,7 +440,7 @@ def run_output(feature: Feature, language: str) -> Result:
             native = (
                 spirv_input.build(feature)
                 if language == "spirv"
-                else _row_probe(feature, language)
+                else _output_reference(feature, language)
             )
         except probes.ProbeError:
             return result("supported")
