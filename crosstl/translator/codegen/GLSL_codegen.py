@@ -8954,6 +8954,8 @@ class GLSLCodeGen(
         body = getattr(func, "body", [])
         self.current_glsl_resource_function_call_semantic_locations = (
             self.glsl_resource_function_call_semantic_locations(func)
+            if self.glsl_resource_function_semantic_call_plans
+            else {}
         )
         for copy_type, copy_name, input_name in precise_parameter_copies:
             declaration = format_c_style_array_declaration(copy_type, copy_name)

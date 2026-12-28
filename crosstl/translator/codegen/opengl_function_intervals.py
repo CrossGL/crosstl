@@ -699,9 +699,7 @@ class OpenGLFunctionIntervalMixin:
                     getattr(func, "body", []),
                     aliases,
                     lexical_call_source_types=lexical_bindings["call_source_types"],
-                    semantic_call_locations=(
-                        self.glsl_resource_function_call_semantic_locations(func)
-                    ),
+                    caller=func,
                 )
                 # The specialization mapping preserves lexical discovery order.  A
                 # set difference here made nested overloads claim unsuffixed and
