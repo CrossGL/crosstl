@@ -109,6 +109,26 @@ class _CountedSource(str):
         return super().__getitem__(index)
 
 
+def test_parameter_angle_scan_skips_names_and_respects_quoted_and_nested_angles():
+    header = _CountedSource(
+        "<typename "
+        + "LongName" * 5000
+        + ", enable_if_t<(sizeof(T) >= 4), bool> = true, /* > */ // >\n"
+        + """char End = '>', int X = pick(">", test(a->value))>"""
+    )
+    assert (
+        MetalPreprocessor()._find_matching_template_param_angle(header, 0)
+        == len(header) - 1
+    )
+    assert header.character_reads < 100
+
+
+@pytest.mark.parametrize("tail", ["", "// >", "/* >", '"hidden >"', "nested<T>"])
+def test_parameter_angle_scan_requires_a_closing_bracket(tail):
+    header = "<typename T, int N = " + tail
+    assert MetalPreprocessor()._find_matching_template_param_angle(header, 0) is None
+
+
 @pytest.mark.parametrize("kind", ["statement", "namespace"])
 def test_delimiter_scans_skip_plain_source_runs(kind):
     source = _CountedSource("float " + "long_name_" * 10000 + ";")
