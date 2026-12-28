@@ -1,0 +1,3 @@
+- Large Metal files with many type aliases and kernels translate faster. Writing out the aliases of PyTorch's `UnaryKernel.metal` took 84 seconds and now takes 2, because each name looks only at the aliases of the blocks around it.
+- HLSL output of a file whose structures hold pointers for several kernels is written once. It was generated twice, the first time only to be refused.
+- Whether a kernel's results depend on the workgroup size is found once for each function that the kernels of a file share. A parameter such as `[[threads_per_threadgroup]]` that a kernel does not read no longer counts because another function has a variable of the same name.

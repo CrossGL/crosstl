@@ -24,7 +24,7 @@ specialization constants.
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any, Iterable, NamedTuple
 
 from .refusals import CrossGLRefusal, MetadataContractError
 from .stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
@@ -332,14 +332,55 @@ def _partition_dependent_terms(node: Any) -> list | None:
     return None
 
 
-def _first_reason(root: Any, functions: dict, workgroup_variables: dict) -> str | None:
+class _Scope(NamedTuple):
+    """Marks where the walk enters or leaves a function, whose built-in parameters are ``names``."""
+
+    names: dict
+
+
+class ProgramNames:
+    """What the calls and names in the entries of one program can mean.
+
+    ``settled`` holds the functions that no earlier entry found a reason in. Large Metal files have hundreds of
+    kernels that call the same functions.
+    """
+
+    def __init__(self, functions: Iterable[Any], variables: Iterable[Any]):
+        self.functions: dict = {}
+        self.settled: set = set()
+        for function in functions:
+            name = _name(function)
+            if name:
+                self.functions.setdefault(name, []).append(function)
+        self.workgroup_variables = {}
+        for variable in variables:
+            qualifiers = {
+                str(item).lower()
+                for item in getattr(variable, "qualifiers", None) or []
+            } & _WORKGROUP_MEMORY_QUALIFIERS
+            if qualifiers and _name(variable):
+                self.workgroup_variables[_name(variable)] = sorted(qualifiers)[0]
+
+
+def _program_names(shader: Any, local_functions=(), local_variables=()) -> ProgramNames:
+    return ProgramNames(
+        [*(getattr(shader, "functions", None) or []), *(local_functions or [])],
+        [*(getattr(shader, "global_variables", None) or []), *(local_variables or [])],
+    )
+
+
+def _first_reason(root: Any, names: ProgramNames) -> str | None:
     """Depth-first, in source order, through the entry and every function it calls by name."""
     seen = set()
-    builtin_parameters: dict = {}
+    called = set()
+    scope: dict = {}
     stack = [root]
     while stack:
         node = stack.pop()
         if node is None or isinstance(node, (str, int, float, bool)):
+            continue
+        if node.__class__ is _Scope:
+            scope = node.names
             continue
         if id(node) in seen:
             continue
@@ -350,47 +391,33 @@ def _first_reason(root: Any, functions: dict, workgroup_variables: dict) -> str 
                 stack.extend(reversed(terms))
                 continue
             reason = _node_reason(
-                node, functions, workgroup_variables, builtin_parameters
+                node, names.functions, names.workgroup_variables, scope
             )
             if reason:
                 return reason
         children = list(_children(node))
         if type(node).__name__ == "FunctionCallNode":
-            children.extend(functions.get(_callee(node), ()))
+            for function in names.functions.get(_callee(node), ()):
+                if id(function) not in seen and id(function) not in names.settled:
+                    called.add(id(function))
+                    children += [_Scope({}), function, _Scope(scope)]
         stack.extend(reversed(children))
+    names.settled |= called
     return None
 
 
-def _entry_dependence(
-    shader: Any, entry: Any, local_functions=(), local_variables=()
+def workgroup_size_dependence(
+    shader: Any, stage: Any, names: ProgramNames | None = None
 ) -> str | None:
-    functions: dict = {}
-    for function in list(getattr(shader, "functions", None) or []) + list(
-        local_functions or []
-    ):
-        name = _name(function)
-        if name:
-            functions.setdefault(name, []).append(function)
-    workgroup_variables = {}
-    for variable in list(getattr(shader, "global_variables", None) or []) + list(
-        local_variables or []
-    ):
-        qualifiers = {
-            str(item).lower() for item in getattr(variable, "qualifiers", None) or []
-        } & _WORKGROUP_MEMORY_QUALIFIERS
-        if qualifiers and _name(variable):
-            workgroup_variables[_name(variable)] = sorted(qualifiers)[0]
-    return _first_reason(entry, functions, workgroup_variables)
+    """Why a compute stage's results depend on its workgroup size, or ``None`` when they do not.
 
-
-def workgroup_size_dependence(shader: Any, stage: Any) -> str | None:
-    """Why a compute stage's results depend on its workgroup size, or ``None`` when they do not."""
-    return _entry_dependence(
-        shader,
-        getattr(stage, "entry_point", None),
-        getattr(stage, "local_functions", None),
-        getattr(stage, "local_variables", None),
-    )
+    ``names`` are those of ``shader``, for a caller that asks about several stages.
+    """
+    local_functions = getattr(stage, "local_functions", None)
+    local_variables = getattr(stage, "local_variables", None)
+    if names is None or local_functions or local_variables:
+        names = _program_names(shader, local_functions, local_variables)
+    return _first_reason(getattr(stage, "entry_point", None), names)
 
 
 def padded_workgroup_size_arguments(name: Any, arguments: list, unit) -> list:
@@ -511,7 +538,7 @@ def function_entry_execution_config(function: Any) -> dict:
     return dict(getattr(function, "execution_config", None) or {})
 
 
-def _resolve_function_entries(shader: Any, render) -> None:
+def _resolve_function_entries(shader: Any, render, names: ProgramNames) -> None:
     for function in getattr(shader, "functions", None) or []:
         if not is_compute_function_entry(function):
             continue
@@ -532,7 +559,7 @@ def _resolve_function_entries(shader: Any, render) -> None:
                 function,
                 mark,
                 config,
-                lambda: _entry_dependence(shader, function),
+                lambda: _first_reason(function, names),
             )
         function.execution_config = config
 
@@ -544,6 +571,7 @@ def resolve_host_workgroup_sizes(shader: Any, render=str) -> Any:
     attribute, which ``render`` reads; their resolved metadata is recorded as the function's ``execution_config``,
     with any ``@ workgroup_size`` the function declares, for :func:`function_entry_execution_config`.
     """
+    names = _program_names(shader)
     stages = getattr(shader, "stages", None) or {}
     for stage in list(stages.values()):
         config = getattr(stage, "execution_config", None)
@@ -556,7 +584,7 @@ def resolve_host_workgroup_sizes(shader: Any, render=str) -> Any:
             getattr(stage, "entry_point", None),
             mark,
             config,
-            lambda stage=stage: workgroup_size_dependence(shader, stage),
+            lambda stage=stage: workgroup_size_dependence(shader, stage, names),
         )
-    _resolve_function_entries(shader, render)
+    _resolve_function_entries(shader, render, names)
     return shader
