@@ -595,8 +595,23 @@ def _track(
             )
 
 
+def _matrix_commit(report: dict) -> str | None:
+    """An unstamped run measured its own cells. An unreadable publication cannot establish their revision."""
+    if "matrix" not in report:
+        return report.get("commit") or ""
+    stamp = report["matrix"]
+    commit = stamp.get("commit") if isinstance(stamp, dict) else None
+    return (
+        commit
+        if isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit)
+        else None
+    )
+
+
 def _pair_cells(report: dict) -> list[dict]:
     """The measured translation matrix cells between two of :data:`PAIR_LANGUAGES`, which get tracking issues."""
+    if _matrix_commit(report) is None:
+        return []
     return [
         cell
         for cell in report.get("pairs", [])
@@ -839,12 +854,14 @@ def applied(issues: Iterable[Issue], done: Iterable[tuple[Action, int]]) -> list
     return list(state.values())
 
 
-def _superseded(action: Action, commit: str, github: GitHub) -> str:
+def _superseded(action: Action, report: dict, github: GitHub) -> str:
     """Why ``action`` must not run, or ``""`` when it can.
 
     A reopening waits when a merged fix closed the issue and the report measured ``commit``, which does not contain
     that fix: a run that started before the merge must not undo it. A run on a commit with the fix decides again.
     """
+    pair = action.key.startswith("pair/")
+    commit = _matrix_commit(report) if pair else report.get("commit")
     if action.kind != "reopen" or not commit or action.number is None:
         return ""
     try:
@@ -852,6 +869,8 @@ def _superseded(action: Action, commit: str, github: GitHub) -> str:
         if not closer or github.contains(commit, closer):
             return ""
     except RuntimeError:
+        if pair and "matrix" in report:
+            return f"could not verify the closing commit against matrix revision {commit[:12]}"
         # GitHub could not say, so the measurement decides as it does for an issue nothing closed.
         return ""
     return f"closed by {closer[:12]}, which the measured commit {commit[:12]} does not contain"
@@ -869,7 +888,8 @@ def reconcile(
 
     A reopening of an issue that a fix newer than the report closed is left out and logged (:func:`_superseded`).
     """
-    commit = report.get("commit") or ""
+    if report.get("pairs") and _matrix_commit(report) is None:
+        log("skip   Pair issues have no valid matrix revision in this publication.")
     # Why each reopening checked so far waits, or "" when it goes ahead; the follow-up plan asks again.
     checked: dict[int | None, str] = {}
 
@@ -881,7 +901,7 @@ def reconcile(
         for action in planned:
             why = checked.get(action.number) if action.kind == "reopen" else ""
             if why is None:
-                why = checked[action.number] = _superseded(action, commit, github)
+                why = checked[action.number] = _superseded(action, report, github)
                 if why:
                     log(f"{'skip':<6} {f'#{action.number}':<10} {action.title} ({why})")
             if why or action.number in skipped:

@@ -41,7 +41,7 @@ from . import (
     upstream,
     validators,
 )
-from .model import DIRECTIONS
+from .model import DIRECTIONS, Result
 from .upstream import UpstreamError
 
 LANGUAGES = sorted(features.PARSERS)
@@ -200,6 +200,27 @@ def _lowering_gaps(language: str) -> list[str]:
     return [tool for tool in tools if not validators.command(tool)]
 
 
+def _feature_line(result: Result, execute: bool) -> str:
+    """Show which checks returned a verdict on this probe when replaying a single feature."""
+    route = f"to {result.into}" if result.into else result.direction
+    line = f"{result.feature.language} {route} {result.feature.name} {result.outcome}"
+    detail = result.detail
+    if execute:
+        checks = []
+        if result.runtime:
+            checks.append(f"runtime {result.runtime}")
+            if result.reference:
+                checks.append(f"{result.reference} reference")
+        if result.linked:
+            checks.append(f"link check {result.linked}")
+        if result.outcome == "supported" and not result.runtime:
+            checks.append("no readback" if result.linked else "compile only")
+        if checks:
+            line += f" [{', '.join(checks)}]"
+        detail = detail or result.unrun
+    return f"{line}: {detail}" if detail else line
+
+
 def _run_pairs(args: argparse.Namespace) -> int:
     """``run --pairs``: measure the cells of the translation matrix into each requested backend."""
     if args.direction:
@@ -245,10 +266,7 @@ def _run_pairs(args: argparse.Namespace) -> int:
     print(report.summary(data))
     if args.feature:
         for result in results:
-            detail = f": {result.detail}" if result.detail else ""
-            print(
-                f"{result.feature.language} to {result.into} {result.feature.name} {result.outcome}{detail}"
-            )
+            print(_feature_line(result, args.execute))
     print(f"wrote {args.output}")
     return 0
 
@@ -346,10 +364,7 @@ def _run(args: argparse.Namespace) -> int:
     print(report.summary(data))
     if args.feature:
         for result in results:
-            detail = f": {result.detail}" if result.detail else ""
-            print(
-                f"{result.feature.language} {result.direction} {result.feature.name} {result.outcome}{detail}"
-            )
+            print(_feature_line(result, args.execute))
     print(f"wrote {args.output}")
     if args.keep:
         print(f"kept the probes and their translations in {args.keep}")

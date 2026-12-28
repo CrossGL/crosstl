@@ -401,10 +401,12 @@ def test_a_spirv_probe_translated_to_glsl_computes_what_the_native_probe_compute
         (["--execute"], "available"),
         (["--execute", "--runtimes", "vulkan-moltenvk"], "vulkan-moltenvk"),
         (["--execute", "--runtimes", "none"], "none"),
+        (["--feature", "mad"], None),
+        (["--feature", "mad", "--execute"], "available"),
     ],
 )
 def test_the_cli_measures_the_cells_a_report_defines(
-    monkeypatch, tmp_path, options, selection
+    monkeypatch, tmp_path, capsys, options, selection
 ):
     source = tmp_path / "rows.json"
     report.write({**report.build([], [], []), "backends": rows()}, source)
@@ -441,6 +443,12 @@ def test_the_cli_measures_the_cells_a_report_defines(
     )
     assert status == 0
     assert requested == ([] if selection is None else [selection])
+    if "--feature" in options:
+        suffix = " [compile only]" if selection else ""
+        assert (
+            "hlsl to glsl mad supported" + suffix
+            in capsys.readouterr().out.splitlines()
+        )
     assert [(job[0].name, job[2]) for job in jobs] == [("mad", "glsl")]
     [cell] = report.load(output)["pairs"]
     assert (cell["source"], cell["target"], cell["score"]) == ("hlsl", "glsl", 100.0)
