@@ -682,6 +682,16 @@ def _run_single_file(args):
         stdout = not args.output or _is_stdout_output(args.output)
         backend = "cgl" if stdout else target_for_output(args.output)
     output_path = args.output or _derive_single_file_output(args.input, backend)
+    if (
+        not args.output
+        and os.path.exists(output_path)
+        and os.path.samefile(args.input, output_path)
+    ):
+        print(
+            f"Error: Translating {args.input} to {backend} would overwrite the input file; "
+            "name the output file with --output"
+        )
+        return 1
     write_stdout = _is_stdout_output(output_path)
     defines = _parse_project_define_overrides(getattr(args, "define", None))
     layout = args.narrow_buffer_layout
