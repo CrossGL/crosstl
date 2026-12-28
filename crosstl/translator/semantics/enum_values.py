@@ -23,8 +23,9 @@ from __future__ import annotations
 
 from .. import ast as A
 from .constant_calls import program_evaluators
-from .hub_types import INT32, type_from_node
+from .hub_types import INT32, call_name, type_from_node
 from .rewrite import child_slots, get_child, set_child
+from .scoped_walk import ScopedWalker
 from .sized_enums import lower_sized_enums
 
 __all__ = [
@@ -175,6 +176,45 @@ def _underlying(enum):
     return str(name) if name else "int"
 
 
+class _ArithmeticEnums(ScopedWalker):
+    """Rust cannot apply a numeric operator to a fieldless enumeration."""
+
+    def __init__(self, program, enums):
+        super().__init__(program)
+        self.enums = enums
+        self.numeric = set()
+        self.choices = {}
+
+    def _enum(self, node):
+        if isinstance(node, A.IdentifierNode) and "::" in node.name:
+            name = node.name.rsplit("::", 1)[0]
+        elif isinstance(node, A.FunctionCallNode):
+            name = call_name(node)
+            if name not in self.enums:
+                name = getattr(self.scope.functions.get(name), "name", None)
+        elif isinstance(node, A.TernaryOpNode):
+            return self.choices.get(id(node))
+        else:
+            name = getattr(self.scope.node_type(node), "name", None)
+        return name if name in self.enums else None
+
+    def visit(self, node):
+        if isinstance(node, A.UnaryOpNode) and node.op in _SIGNS:
+            operands = [node.operand]
+        elif isinstance(node, A.BinaryOpNode) and node.op in _OPERATORS:
+            operands = [node.left, node.right]
+        elif isinstance(node, A.TernaryOpNode):
+            left, right = self._enum(node.true_expr), self._enum(node.false_expr)
+            if left == right:
+                self.choices[id(node)] = left
+            else:
+                self.numeric.update(name for name in (left, right) if name)
+            return
+        else:
+            return
+        self.numeric.update(name for op in operands if (name := self._enum(op)))
+
+
 def lower_enum_values(program, target, *, source="") -> int:
     """Fold enumerator array extents and rewrite conversions to enum types for ``target``; returns the count."""
     if str(target or "").lower() in _CARRYING or not isinstance(program, A.ShaderNode):
@@ -191,8 +231,13 @@ def lower_enum_values(program, target, *, source="") -> int:
     values = enum_values(program)
     always = str(target or "").lower() in _UNNAMED
     changed = 0
+    numeric = set()
+    if target == "rust" and source not in {"metal", "rust"}:
+        arithmetic = _ArithmeticEnums(program, enums)
+        arithmetic.run_program()
+        numeric = arithmetic.numeric
     for enum in lower_sized_enums(
-        program, enums.values(), values, target, source=source
+        program, enums.values(), values, target, source=source, numeric_uses=numeric
     ):
         del enums[enum.name]
         changed += 1

@@ -28,6 +28,17 @@ CALLS = {
     "a conversion": ("f(Mode(at)) * 10 + f(Kind(at))", 13),
     "a number of an enumerator": ("f(int(Max)) * 10 + f(float(Max))", 24),
     "arithmetic": ("f(Max + 1) * 10 + f(at)", 22),
+    "unary promotions": ("f(+Max) * 100 + f(-mode) * 10 + f(~mode)", 222),
+    "shift with unsigned count": ("f(mode >> i)", 2),
+    "mixed integer choice": ("f(at > 0 ? Max : 1)", 2),
+    "mixed float choice": ("f(at > 0 ? mode : 1.0f)", 4),
+    "nested arithmetic": ("f(~mode + 1)", 2),
+    "promoted template argument": ("g(-mode) * 10 + g(~Max)", 22),
+    "shifted template argument": ("g(mode << i)", 2),
+    "template argument alternatives": (
+        "g(i ? Max : Sum) * 10 + g(i ? mode : 1.0f)",
+        14,
+    ),
     "a choice": ("f(at > 0 ? Max : Sum)", 1),
     "a member": ("f(both.mode) * 10 + f(both.kind)", 13),
     "a template": ("g(Max) * 1000 + g(Kind::A) * 100 + g(at) * 10 + g(1.5f)", 1324),
@@ -70,6 +81,7 @@ SOURCES = {
             Mode a = Mode::Max;
             o[0] = f(Mode::Max) * 1000 + f(a) * 100 + f(Kind::B) * 10 + f(3);
             o[1] = g(a) * 1000 + g(Mode::Sum) * 100 + g(Kind::B) * 10 + g(3);
+            o[2] = g(-a) * 100 + g(~a) * 10 + g(a << 1u);
         }
     }
 }
@@ -88,6 +100,7 @@ void main() {
     Mode a = Max;
     o[0] = f(Max) * 1000 + f(a) * 100 + f(Kind::B) * 10 + f(3);
     o[1] = g(a) * 1000 + g(a) * 100 + g(Kind::B) * 10 + g(3);
+    o[2] = g(-a) * 100 + g(~a) * 10 + g(a << 1u);
 }
 """
     ),
@@ -97,10 +110,37 @@ void main() {
 @pytest.mark.parametrize("target", VALUE_TARGETS)
 @pytest.mark.parametrize("suffix", SOURCES)
 def test_other_languages_keep_their_overloads(tmp_path, suffix, target):
-    buffers = [("i", [0, 0])]
+    buffers = [("i", [0, 0, 0, 963])]
     source = SOURCES[suffix]
     written = kernel_values(tmp_path, source, target, buffers, 1, suffix=suffix)
-    assert written[0] == [1132, 1132]
+    assert written[0] == [1132, 1132, 222, 963]
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+@pytest.mark.parametrize(
+    "declaration",
+    ["enum Bits : uint { Flag, Other };", "enum Bits { Flag = 0x80000000u, Other };"],
+)
+def test_unscoped_enumerations_follow_their_arithmetic_promotions(
+    tmp_path, target, declaration
+):
+    source = HEADER + declaration + """
+enum Small : uchar { Tiny };
+int f(int m) { return 1; }
+int f(uint m) { return 2; }
+int f(Bits m) { return 3; }
+int f(Small m) { return 4; }
+template <typename T> int g(T v) { return f(v); }
+kernel void k(device int* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    Bits bits = Flag;
+    Small small = Tiny;
+    o[0] = f(+Flag) * 1000 + f(-bits) * 100 + f(~small) * 10 + f(+Tiny);
+    o[1] = g(+bits) * 1000 + g(Tiny) * 100 + g(~bits) * 10 + g(-small);
+    o[2] = f(bits >> 1) * 100 + f(small << 1u) * 10 + f(i ? small : 1u);
+}
+"""
+    written = kernel_values(tmp_path, source, target, [("i", [-1, -1, -1, 963])], 1)
+    assert written[0] == [2211, 2421, 212, 963]
 
 
 @pytest.mark.parametrize("target", ("metal", "hip", "opencl", "mojo"))
@@ -132,7 +172,7 @@ def test_a_call_whose_overload_depends_on_a_type_parameter_is_refused():
 
 def test_a_template_that_nothing_calls_is_no_reason_to_refuse():
     source = "\n".join(
-        line for line in SOURCES[".cgl"].splitlines() if "o[1]" not in line
+        line for line in SOURCES[".cgl"].splitlines() if " = g(" not in line
     )
     program = Parser(Lexer(source).tokens).parse()
     assert rename_enum_overloads(program, "directx") == 2
