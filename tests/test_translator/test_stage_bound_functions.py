@@ -8,12 +8,14 @@ Metal compiler reject it), and the SPIR-V generator refused the unknown variable
 import re
 import shutil
 import subprocess
+from unittest.mock import patch
 
 import pytest
 
 import crosstl
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
+from crosstl.translator.semantics import stage_bound_functions
 from crosstl.translator.semantics.stage_bound_functions import bind_stage_functions
 
 SHARED_HELPER = """
@@ -253,6 +255,33 @@ def test_helpers_that_reach_a_stage_input_move_into_the_stage():
     # ``scale`` names nothing of the stage, so every stage can still call it at shader scope.
     assert [function.name for function in program.functions] == ["scale"]
     assert all(function.parent is fragment for function in fragment.local_functions)
+
+
+def test_each_overload_keeps_its_own_declarations_and_is_read_once():
+    program = _parse("""
+        shader S {
+            fragment {
+                float intensity @input @location(0);
+                float4 colour @output @location(0);
+                void main() { colour = float4(shade()); }
+            }
+            float sampleValue(float intensity) { return intensity; }
+            float sampleValue() { return intensity; }
+            float shade() { return sampleValue() + sampleValue(1.0); }
+        }
+    """)
+    bodies = [fn.body for fn in program.functions]
+    with patch.object(
+        stage_bound_functions, "_walk", wraps=stage_bound_functions._walk
+    ) as walks:
+        assert bind_stage_functions(program) == 3
+    assert _local_names(_stage(program, "fragment")) == [
+        "sampleValue",
+        "sampleValue",
+        "shade",
+    ]
+    for body in bodies:
+        assert sum(call.args[0] is body for call in walks.call_args_list) == 1
 
 
 def test_a_program_without_stage_names_in_its_helpers_is_unchanged():
