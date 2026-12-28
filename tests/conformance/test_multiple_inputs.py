@@ -263,6 +263,71 @@ def test_stage_and_evaluate_check_every_buffer(tmp_path, corrupt):
     assert result["outputGuardIntact"] == (corrupt != "output.bin")
 
 
+def test_writable_inputs_are_results_and_other_inputs_stay_protected(tmp_path):
+    cell, path, size = staged(tmp_path, count=3)
+    expected = cell.case.expected().tobytes()
+    output = path.parent / "output.bin"
+    output.write_bytes(expected + output.read_bytes()[size:])
+    queue = path.parent / "input1.bin"
+    counter = path.parent / "input2.bin"
+    queue.write_bytes(struct.pack("=4i", 10, 20, 30, 40))
+    counter.write_bytes(struct.pack("=4I", 1, 2, 3, 4))
+    readback = expected + queue.read_bytes() + counter.read_bytes()
+    cell.case = replace(
+        cell.case,
+        check=lambda _, words: (words.tobytes() == readback, {}),
+        writable_inputs=(1, 2),
+    )
+
+    def evaluate():
+        return runner.evaluate(cell, path, size, {"status": "executed"})
+
+    good = evaluate()
+    assert good["outcome"] == "preserved" and good["writableInputs"] == [1, 2]
+    counter.write_bytes(struct.pack("=4I", 2, 2, 3, 4))
+    wrong = evaluate()
+    assert wrong["outcome"] == "diverged"
+    assert good["outputSHA256"] != wrong["outputSHA256"]
+    (path.parent / "input.bin").write_bytes(bytes(size))
+    assert evaluate()["outcome"] == "memory-corruption"
+    (path.parent / "input.bin").write_bytes(cell.case.input_buffers[0].tobytes())
+    queue.write_bytes(b"")
+    assert evaluate()["outcome"] == "memory-corruption"
+
+
+def test_only_checked_buffers_can_be_writable(tmp_path):
+    case = make_case(tmp_path)
+    with pytest.raises(ValueError, match="Writable inputs"):
+        replace(case, writable_inputs=(1,))
+    with pytest.raises(ValueError, match="Writable inputs"):
+        replace(
+            case, writable_inputs=(1,), omitted_input=True, check=lambda *_: (True, {})
+        )
+    for indices in ((1, 1), (1, 0), (-1,), (2,), (True,)):
+        with pytest.raises(ValueError, match="Writable inputs"):
+            replace(case, writable_inputs=indices, check=lambda *_: (True, {}))
+
+
+def test_writable_buffers_require_whole_workgroups(tmp_path):
+    case = make_case(tmp_path)
+    case.src.write_text(
+        case.src.read_text().replace("local_size_x = 1", "local_size_x = 2")
+    )
+    case = replace(case, threads=1, writable_inputs=(1,), check=lambda *_: (True, {}))
+    cell = runner.prepare(
+        case,
+        "glsl",
+        "reference",
+        "strict",
+        case.src,
+        {"status": "reference"},
+        environment="vulkan1.1",
+        profile="test",
+    )
+    assert cell.outcome == "harness-error"
+    assert "whole workgroups" in cell.base["message"]
+
+
 def test_prepare_passes_the_input_count_and_hashes_ordered_buffers(
     tmp_path, monkeypatch
 ):

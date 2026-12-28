@@ -172,6 +172,12 @@ Slang probes that need only those two buffers pin the slots explicitly when the 
 is unread. The check recognizes Slang's nonsemantic debug record for a global variable.
 An actual buffer access still prevents omission.
 
+The HLSL `Append` and `IncrementCounter` probes dispatch one invocation to fix the queue
+index. Their ordinary output at u1 alone cannot expose a lost append. The Vulkan run
+also checks the queue at u8 and its counter at binding 2 for DXC and WGSL, or 9 for
+GLSL and Slang. Both start from the same nonzero counter and guarded queue. The native
+result must match the expected bytes before the matrix compares the translation.
+
 ### 4. The CrossGL IR is measured as its own row
 
 CrossGL has no compatibility guarantee: its goal is to express everything any backend can, so that every backend can
