@@ -231,7 +231,7 @@ def test_each_method_is_the_dxr_method_of_its_instruction_and_intersection(featu
         "AccelerationStructure::trace_ray": "TraceRay",
         "RayQuery::get_candidate_intersection_type": "{}.CandidateType()",
         "RayQuery::get_committed_intersection_object_to_world": (
-            "{}.CommittedObjectToWorld4x3()"
+            "{}.CommittedObjectToWorld()[3]"
         ),
         "RayQuery::get_committed_intersection_t": "{}.CommittedRayT()",
         # DXR asks whether the candidate is non-opaque.
@@ -280,14 +280,29 @@ def test_ray_query_probes_make_the_query_with_spirv_std_macro(features):
     assert "uint r = a0.CandidateType();" in crossgl
 
 
+@pytest.mark.parametrize(
+    ("intersection", "operand"), [("candidate", 0), ("committed", 1)]
+)
+def test_object_to_world_reads_the_same_translation_column(intersection, operand):
+    from tools.coverage.runner import translate
+
+    # Only change the fixture's object-to-world method and its intersection constant.
+    before, method = RAY_TRACING.split("get_committed_intersection_object_to_world")
+    name = f"get_{intersection}_intersection_object_to_world"
+    method = method.replace("OpConstant %u32 1", f"OpConstant %u32 {operand}", 1)
+    found = {f.name: f for f in ray_query.parse(before + name + method)}
+    feature = found[f"RayQuery::{name}"]
+    native = probes.build(feature, "rust").source
+    assert f"let r: Vec3 = (unsafe {{ a0.{name}() }}).w_axis;" in native
+    crossgl = probes.build(feature, "crossgl").source
+    assert f"vec3 r = a0.{intersection.title()}ObjectToWorld()[3];" in crossgl
+    assert "mat3x4" not in crossgl
+    generated = translate(crossgl, ".cgl", "rust", "cgl")
+    assert f"let r: Vec3 = (unsafe {{ a0.{name}() }}).w_axis;" in generated
+    assert "ObjectToWorld" not in probes.build(feature, "crossgl", baseline=True).source
+
+
 def test_ray_query_results_no_buffer_holds_are_read_as_values(features):
-    world = probes.build(
-        features["RayQuery::get_committed_intersection_object_to_world"], "rust"
-    ).source
-    assert (
-        "let r: Vec3 = (unsafe { a0.get_committed_intersection_object_to_world() }).w_axis;"
-        in world
-    )
     positions = probes.build(
         features["RayQuery::get_intersection_triangle_vertex_positions"], "rust"
     ).source

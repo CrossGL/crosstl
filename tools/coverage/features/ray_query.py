@@ -19,8 +19,8 @@ from .common import prototype
 from .rust import enclosed, header, separated
 from .spirv_std import clean
 
-# The DXR method of each instruction, and the HLSL type it returns as a GLSL type: a DXR matrix of 4 rows and 3
-# columns is GLSL's mat3x4. An instruction that reads an intersection maps to a (candidate, committed) pair. DXR asks
+# The DXR method or CrossGL expression for each instruction, and the type it returns as a GLSL type.
+# An instruction that reads an intersection maps to a (candidate, committed) pair. DXR asks
 # whether a candidate procedural primitive is non-opaque, where SPIR-V asks whether it is opaque.
 QUERIES = {
     "OpRayQueryProceedKHR": ("Proceed", "bool"),
@@ -78,9 +78,11 @@ QUERIES = {
         ("CandidateObjectRayOrigin", "CommittedObjectRayOrigin"),
         "vec3",
     ),
+    # The Rust probe reads Matrix4x3.w_axis, the translation column. CrossGL's unsuffixed
+    # transform has the same four Vec3 columns. DXR's 4x3 suffix would transpose it.
     "OpRayQueryGetIntersectionObjectToWorldKHR": (
-        ("CandidateObjectToWorld4x3", "CommittedObjectToWorld4x3"),
-        "mat3x4",
+        ("{}.CandidateObjectToWorld()[3]", "{}.CommittedObjectToWorld()[3]"),
+        "vec3",
     ),
 }
 # Instructions whose DXR form takes other operands than spirv_std's: DXR initializes a query from a ray description
@@ -226,4 +228,6 @@ def _feature(
 
 def _bare(method: str) -> str:
     """The name of the DXR method a CrossGL spelling calls."""
-    return re.search(r"(\w+)\(\)$", method).group(1) if "{" in method else method
+    if "{" not in method:
+        return method
+    return re.search(r"(\w+)\(\)(?:\[\d+\])?$", method).group(1)
