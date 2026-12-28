@@ -177,6 +177,13 @@ whose checker may have changed or an unavailable device cannot establish a
 wrong result. The daily filing limit and the keys of existing issues stay
 the same.
 
+When the source also fails a numerical check, its result normally keeps
+the translated result out of the first group. An exception applies if
+strict and relaxed translations return identical output with more wrong
+values than the strict source on the same device, inputs and unambiguous
+rule. Subtracting the source count gives a lower bound on additional
+mismatches even when the first differences occur in a different order.
+
 Coverage also records why an original probe could not be checked. To see
 these findings without contacting the issue API, run
 `python -m tools.tracker file --coverage published/coverage.json --show probe/`
@@ -361,6 +368,12 @@ DXC and naga installed,
 set `CROSSTL_CONFORMANCE_MESA=host` and `CROSSTL_CONFORMANCE_NATIVE=1`
 and run the `tools.pytest_required` command in the Mesa readback step of
 `coverage.yml`. A missing device or skipped comparison fails that step.
+
+The next step compares seven OpenCL C sampler probes on PoCL with their
+translations on lavapipe. It also needs the pinned PyOpenCL and PoCL
+packages, CPU image support, slangc and rust-gpu. Run the same required-test
+wrapper with `tests/conformance/test_opencl_sampling.py`. These checks
+compare the native pixels directly and leave matrix scores unchanged.
 
 `tests/test_ci_workflows.py` checks that actions are pinned to release tags,
 that each gating workflow ends in one `result` job and runs in the merge

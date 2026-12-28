@@ -197,6 +197,105 @@ def test_reference_results_supply_context_without_creating_or_clearing_issues():
     assert engine.plan([scan(native)], created(scan(translated))) == ([], 0)
 
 
+def _fixed_width_results():
+    # Recorded counts for m_fixed_width_functions. The reference job runs strict only.
+    strict = result(
+        "diverged",
+        case="m_fixed_width_functions",
+        language="metal",
+        host="Darwin",
+        rule="MSL integer arithmetic",
+        readings={"spec": True},
+        sourceSHA256="a" * 64,
+        inputSHA256="b" * 64,
+        artifactSHA256="c" * 64,
+        outputSHA256="d" * 64,
+        inputUnchanged=True,
+        outputGuardIntact=True,
+        numericalMatch=False,
+        execution=dict(status="executed", runtime="metal-apple", device="Apple GPU"),
+        comparison=dict(
+            n=3840, mismatches=518, first_index=85, want="4294934528", got="2147483648"
+        ),
+    )
+    reference = dict(
+        strict,
+        route="reference",
+        artifactSHA256=strict["sourceSHA256"],
+        outputSHA256="e" * 64,
+        comparison=dict(
+            n=3840, mismatches=60, first_index=385, want="1", got="4294934529"
+        ),
+    )
+    return strict, dict(strict, config="relaxed"), reference
+
+
+def test_repeated_additional_mismatches_get_precedence_even_when_the_source_failed():
+    strict, relaxed, native = _fixed_width_results()
+    case, parent = scan(strict, relaxed, native).findings
+    assert case.direct_evidence
+    assert not parent.direct_evidence
+    assert "at least 458 additional" in case.body
+    assert "518 of 3840" in case.body and "60 of 3840" in case.body
+    assert "source also failed" in case.body
+    assert (
+        "--configs relaxed,strict --output conformance-out/metal-metal-apple-vulkan1.1"
+        in case.body
+    )
+    assert (
+        "--configs strict --reference --output conformance-out/metal-metal-apple-vulkan1.1-source"
+        in case.body
+    )
+    assert items_of(case.body) == items_of(scan(strict, relaxed).findings[0].body)
+    assert len(items_of(case.body)) == 2
+    # The order of the two first differences establishes neither extra failures nor recovery.
+    native["comparison"]["first_index"] = 0
+    assert scan(strict, relaxed, native).findings[0].direct_evidence
+    native["comparison"]["first_index"] = 385
+    for count in (518, 519):
+        native["comparison"]["mismatches"] = count
+        assert not scan(strict, relaxed, native).findings[0].direct_evidence
+
+
+def test_unconfirmed_output_differences_keep_the_existing_shared_failure():
+    strict, relaxed, native = _fixed_width_results()
+    assert not scan(strict, native).findings[0].direct_evidence
+    for change in (
+        dict(artifactSHA256="f" * 64),
+        dict(outputSHA256=None),
+        dict(outputSHA256="f" * 64),
+        dict(inputSHA256="f" * 64),
+        dict(sourceSHA256="f" * 64),
+        dict(constantsSHA256="f" * 64),
+        dict(inputUnchanged=False),
+        dict(outputGuardIntact=None),
+        dict(numericalMatch=True),
+        dict(execution=dict(strict["execution"], device="another GPU")),
+        dict(execution=dict(strict["execution"], status="unavailable")),
+        dict(readings={"spec": False}),
+        dict(rule="different arithmetic"),
+        dict(comparison=dict(strict["comparison"], first_index=86)),
+    ):
+        case = scan(strict, relaxed | change, native).findings[0]
+        assert not case.direct_evidence
+        assert "additional" not in case.body
+        assert "--reference" not in case.body
+    for change in (
+        dict(outputSHA256=strict["outputSHA256"]),
+        dict(artifactSHA256="f" * 64),
+        dict(comparison=dict(native["comparison"], n=1)),
+        dict(comparison=dict(native["comparison"], mismatches=False)),
+        dict(comparison=dict(native["comparison"], mismatches=0)),
+        dict(comparison=dict(native["comparison"], first_index=-1)),
+    ):
+        assert not scan(strict, relaxed, native | change).findings[0].direct_evidence
+
+    # Ambiguous rule interpretations cannot prove a regression, even on matching hardware.
+    readings = {"A": True, "B": False}
+    ambiguous = scan(*(dict(r, readings=readings) for r in (strict, relaxed, native)))
+    assert not ambiguous.findings[0].direct_evidence
+
+
 def test_an_absent_or_unavailable_runtime_cannot_clear_a_regression():
     metal = result("diverged")
     warp = result("worker-error", target="hlsl", runtime="d3d12-warp")

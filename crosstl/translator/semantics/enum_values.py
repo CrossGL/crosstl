@@ -156,9 +156,11 @@ def lower_enum_values(program, target) -> int:
                 variant.value = A.LiteralNode(int(value), A.PrimitiveType("int"))
     values = enum_values(program)
     always = str(target or "").lower() in _UNNAMED
+    changed = 0
     for enum in lower_sized_enums(program, enums.values(), values, target):
         del enums[enum.name]
-    changed = sum(_fold_enumerators(enum, values, always) for enum in enums.values())
+        changed += 1
+    changed += sum(_fold_enumerators(enum, values, always) for enum in enums.values())
 
     def visit(node):
         nonlocal changed

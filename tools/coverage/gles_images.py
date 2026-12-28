@@ -1,0 +1,261 @@
+"""Compare OpenGL ES storage images and the old words returned by image atomics."""
+
+from __future__ import annotations
+
+import ctypes
+import re
+from contextlib import ExitStack
+from typing import NamedTuple
+
+from . import gles_atomics, storage_writes
+
+OPERATIONS = {
+    "image" + key[0].upper() + key[1:]: key for key in gles_atomics.OPERATIONS
+}
+STORAGE = {
+    "storage-image",
+    "unorm-storage-image",
+    "integer-storage-image",
+    "read-write-image",
+    "array-of-images",
+}
+PROBES = set(OPERATIONS) | STORAGE
+_IMAGE = re.compile(
+    r"layout\((r32ui|rgba32f|rgba8|r32f), (?:binding = \d+|CROSSGL_BINDING\(0, [23], \d+\))\) "
+    r"(?:writeonly )?uniform (?:highp |writeonly )?u?image2D (?:u0|img)(?:\[\d+\])?;"
+)
+_CALL = re.compile(r"\b(image(?:Atomic\w+|Load|Store))\((?:u0|img)(?:\[[01]\])?,")
+_ARRAY = re.compile(r"\b(u?int|float) (\w+)\[\];")
+_GL_UINT_IMAGE_2D = 0x9063
+_GL_IMAGE_2D = 0x904D
+_GL_TEXTURE_2D = 0x0DE1
+_GL_READ_FRAMEBUFFER = 0x8CA8
+_GL_RED_INTEGER = 0x8D94
+_GL_UNSIGNED_INT = 0x1405
+_U, _I = ctypes.c_uint, ctypes.c_int
+
+
+class _Format(NamedTuple):
+    internal: int
+    channels: int
+    dtype: str
+    read_format: int
+    read_type: int
+    uniform: int = _GL_IMAGE_2D
+
+
+_GL_RGBA, _GL_RED = 0x1908, 0x1903
+_GL_FLOAT, _GL_UNSIGNED_BYTE = 0x1406, 0x1401
+_FORMATS = {
+    "r32ui": _Format(
+        0x8236, 1, "u4", _GL_RED_INTEGER, _GL_UNSIGNED_INT, _GL_UINT_IMAGE_2D
+    ),
+    "r32f": _Format(0x822E, 1, "f4", _GL_RED, _GL_FLOAT),
+    "rgba32f": _Format(0x8814, 4, "f4", _GL_RGBA, _GL_FLOAT),
+    "rgba8": _Format(0x8058, 4, "f1", _GL_RGBA, _GL_UNSIGNED_BYTE),
+}
+
+
+def input_names(feature):
+    return ("iin", "uin") if feature in OPERATIONS else ("fin",)
+
+
+def remaining(source, feature, *, native):
+    """Check for the exact storage interface and leave unrelated resources visible."""
+    calls = _CALL.findall(source)
+    if feature in OPERATIONS:
+        if _ARRAY.findall(source) != [
+            ("int", "iin"),
+            ("uint", "uin"),
+            ("uint", "outp"),
+        ]:
+            return None
+        if (native and calls != [feature]) or any(
+            name not in OPERATIONS for name in calls
+        ):
+            return None
+    else:
+        if _ARRAY.findall(source) != [("float", "fin"), ("float", "outp")]:
+            return None
+        operations = (
+            ["imageStore"]
+            if storage_writes.by_name(feature)
+            else ["imageStore", "imageLoad"]
+        )
+        if native and calls != operations:
+            return None
+        if any(name not in ("imageStore", "imageLoad") for name in calls):
+            return None
+    source = source.replace("precision highp uimage2D;", "").replace(
+        "precision highp image2D;", ""
+    )
+    source = _IMAGE.sub("", source, count=1)
+    return _CALL.sub("(", source)
+
+
+def _bound(driver, shader, slot, name, count, layout):
+    """Query the ES image units directly. ModernGL's sampler accessor does not handle images."""
+    import moderngl
+
+    if name not in shader or not isinstance(shader[name], moderngl.Uniform):
+        return False
+    resource = shader[name]
+    if resource.gl_type != layout.uniform or resource.array_length != count:
+        return False
+    locate = driver._gl("glGetUniformLocation", _I, _U, ctypes.c_char_p)
+    get = driver._gl("glGetUniformiv", None, _U, _I, ctypes.POINTER(_I))
+    for index in range(count):
+        identifier = f"{name}[{index}]" if count > 1 else name
+        location = locate(shader.glo, identifier.encode())
+        if location < 0:
+            return False
+        actual = _I(-1)
+        get(shader.glo, location, ctypes.byref(actual))
+        if actual.value != slot + index:
+            return False
+    return True
+
+
+def _read(driver, context, frame, image, layout):
+    """Read through ES entry points in the exact scalar representation of the image."""
+    import numpy as np
+
+    pixels = np.empty_like(image)
+    bind = driver._gl("glBindFramebuffer", None, _U, _U)
+    read = driver._gl("glReadPixels", None, _I, _I, _I, _I, _U, _U, ctypes.c_void_p)
+    bind(_GL_READ_FRAMEBUFFER, frame.glo)
+    try:
+        height, width = image.shape[:2]
+        read(
+            0,
+            0,
+            width,
+            height,
+            layout.read_format,
+            layout.read_type,
+            pixels.ctypes.data,
+        )
+    finally:
+        bind(_GL_READ_FRAMEBUFFER, 0)
+    error = context.error
+    if error != "GL_NO_ERROR":
+        raise RuntimeError(error)
+    return pixels
+
+
+def _bind(driver, context, stack, slot, image, layout):
+    """ES requires immutable storage for an image unit. Set it before uploading the data."""
+    height, width = image.shape[:2]
+    texture = context.texture((width, height), layout.channels, dtype=layout.dtype)
+    stack.callback(texture.release)
+    driver._gl("glBindTexture", None, _U, _U)(_GL_TEXTURE_2D, texture.glo)
+    storage = driver._gl("glTexStorage2D", None, _U, _I, _U, _I, _I)
+    storage(_GL_TEXTURE_2D, 1, layout.internal, width, height)
+    texture.write(image.tobytes())
+    texture.bind_to_image(slot, read=True, write=True)
+    frame = context.framebuffer(color_attachments=[texture])
+    stack.callback(frame.release)
+    return frame
+
+
+def _atomic(feature):
+    """Compute the old words and final image for the atomic memory functions."""
+    import numpy as np
+
+    from . import execution
+
+    n = execution.THREADS
+    width, height = n + 3, n + 5
+    image = (
+        np.arange(width * height, dtype=np.uint32).reshape(height, width)
+        ^ execution._UNWRITTEN
+    )
+    # Each invocation reads adjacent input words. The resulting diagonal visits
+    # n distinct texels, with room for guard texels on all sides.
+    coords = np.arange(n + execution.SPAN, dtype=np.int32) % (n + 1) + 1
+    pixels = coords[1 : n + 1], coords[:n]
+    old = image[pixels]
+    values = execution.inputs("uin", atomic=True)
+    values[:n:8] = old[::8]
+    expected = image.copy()
+    expected[pixels] = gles_atomics.expected(OPERATIONS[feature], values, old)
+    return "r32ui", [image], [expected], [coords.tobytes(), values.tobytes()], old
+
+
+def _storage(feature):
+    """One invocation writes a single texel. A second would race for the same address."""
+    import numpy as np
+
+    from . import execution
+
+    write = storage_writes.by_name(feature)
+    if write:
+        value, (_, fmt, _, texel) = write
+    else:
+        value, fmt = 0.75, "r32f"
+    count = 2 if feature == "array-of-images" else 1
+    layout = _FORMATS[fmt]
+    dtype = "u1" if fmt == "rgba8" else layout.dtype
+    # Distinguish a read from the wrong texel from a store to the wrong texel.
+    shape = count, 5, 7, layout.channels
+    images = np.arange(1, 1 + np.prod(shape), dtype=dtype).reshape(shape)
+    expected = [image.copy() for image in images]
+    expected[-1][0, 0] = (
+        np.frombuffer(texel, dtype=dtype) if write else images[0][0, 0] + value
+    )
+    data = execution.inputs("fin")
+    data[0] = value
+    return fmt, images, expected, [data.tobytes()], np.zeros(1, dtype=np.uint32)
+
+
+def difference(context, driver, source, feature, *, output=False):
+    """Require all output words and images to match the independent host calculation."""
+    import numpy as np
+
+    from . import execution, gles_compute
+
+    atomic = feature in OPERATIONS
+    fmt, images, expected, inputs, words = (
+        _atomic(feature) if atomic else _storage(feature)
+    )
+    n, count = len(words), len(images)
+    initial = np.full(n + execution.WORDS, execution._UNWRITTEN, dtype=np.uint32)
+    layout = _FORMATS[fmt]
+    slot = 0 if output else (8 if atomic else 4)
+    name = "u0" if atomic else "img"
+    with ExitStack() as stack:
+        shader = context.compute_shader(source)
+        stack.callback(shader.release)
+        if _IMAGE.findall(source) != [fmt] or not _bound(
+            driver, shader, slot, name, count, layout
+        ):
+            raise gles_compute._UniformMismatch(
+                f"expected {count} {fmt} image(s) at unit {slot}"
+            )
+        frames = []
+        for index, image in enumerate(images):
+            frame = _bind(driver, context, stack, slot + index, image, layout)
+            if not np.array_equal(_read(driver, context, frame, image, layout), image):
+                raise RuntimeError(f"{fmt} upload did not round trip")
+            frames.append(frame)
+        result, touched = gles_compute._dispatch(
+            context, shader, inputs, initial.tobytes(), None, groups=n
+        )
+        observed = [
+            _read(driver, context, frame, image, layout)
+            for frame, image in zip(frames, images)
+        ]
+    if touched or result[4 * n :] != initial[n:].tobytes():
+        return execution._BROKEN["memory-corruption"]
+    if result[: 4 * n] != words.tobytes():
+        message = (
+            "The returned words differ from the previous image contents."
+            if atomic
+            else "Expected a zero output word."
+        )
+        return f"{execution.DIVERGED}\n{message}"
+    for index, (found, wanted) in enumerate(zip(observed, expected)):
+        if not np.array_equal(found, wanted):
+            y, x = np.argwhere(found != wanted)[0, :2]
+            return f"{execution.DIVERGED}\nImage texel ({x}, {y}) in image {index} is {found[y, x]}, expected {wanted[y, x]}."
+    return ""

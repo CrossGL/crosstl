@@ -14891,6 +14891,7 @@ def _calls_with_other_types(
     function_name: str,
     templates_by_name: Mapping[str, Any],
     parameters: Mapping[str, str],
+    cache: _MetalMaterializationTypeEnvironmentCache,
 ) -> set[str]:
     """The templates that ``function_name`` calls with an argument of another type than ``parameters`` give by name.
 
@@ -14898,7 +14899,6 @@ def _calls_with_other_types(
     """
     found: set[str] = set()
     template_spans = preprocessor._find_template_declaration_spans(source)
-    cache = _MetalMaterializationTypeEnvironmentCache()
     for function in preprocessor._find_non_template_function_definitions(
         source, template_spans
     ):
@@ -15106,6 +15106,7 @@ def _materialize_inherited_source_template_helpers(
                     materialized_name,
                     templates_by_name,
                     parameters,
+                    _MetalMaterializationTypeEnvironmentCache(),
                 )
             if child_name in other_types:
                 continue
@@ -15162,6 +15163,9 @@ def _materialize_inherited_source_template_helpers(
     ):
         function_spans_by_name.setdefault(function.name, []).append(function.span)
 
+    # All contexts see the same materialized text until the replacements are
+    # applied. A generated child above has its own source and needs a fresh cache.
+    type_cache = _MetalMaterializationTypeEnvironmentCache()
     call_replacements: list[tuple[int, int, str]] = []
     for context in source_contexts:
         replacements_by_name: dict[str, str] = {}
@@ -15173,6 +15177,7 @@ def _materialize_inherited_source_template_helpers(
                 context.materialized_name,
                 templates_by_name,
                 context.parameters,
+                type_cache,
             )
             if helper_names
             else set()
@@ -15533,7 +15538,7 @@ class _MetalMaterializationTypeEnvironmentCache:
     struct_field_environments: (
         list[tuple[tuple[int, int], str, dict[str, str]]] | None
     ) = None
-    struct_fields_by_name: dict[str, dict[str, str]] | None = None
+    struct_fields_by_name: dict[str, dict[str, str]] = field(default_factory=dict)
     lexical_scopes: list[tuple[int, int]] | None = None
     # The declaration scan of each function body, by body span, of ``statement_scan_source``.
     statement_scans: dict[tuple[int, int], DeclarationScan] = field(
@@ -17810,7 +17815,7 @@ def _metal_function_type_environment(
     )
     struct_fields_by_name = (
         cache.struct_fields_by_name
-        if cache is not None and cache.struct_fields_by_name is not None
+        if cache is not None
         else {
             struct_name: field_types
             for _span, struct_name, field_types in struct_field_environments
@@ -19662,11 +19667,17 @@ def _metal_typedef_alias_parts(
 
 def _metal_local_integer_constants_before(
     source: str,
-    block_start: int,
+    block: tuple[int, int],
     position: int,
+    scans: dict[tuple[int, int], DeclarationScan],
 ) -> dict[str, str]:
+    # Only completed declarations are visible. Their start and end do not
+    # depend on the later statements in the same block.
+    scan = declaration_scan(source, block[0] + 1, block[1] - 1, scans)
     constants: dict[str, str] = {}
-    for start, end in statement_spans(source, block_start + 1, position):
+    for start, end in scan.outer:
+        if end > position:
+            break
         constant = _metal_local_constant_declaration(source[start:end], constants)
         if constant is None:
             continue
@@ -21094,6 +21105,7 @@ def _inline_metal_concrete_using_template_aliases(
         )
     )
     aliases: list[dict[str, Any]] = []
+    constant_scans: dict[tuple[int, int], DeclarationScan] = {}
     alias_spans: list[tuple[int, int]] = []
     excluded = list(excluded_spans)
     i = 0
@@ -21178,16 +21190,14 @@ def _inline_metal_concrete_using_template_aliases(
         if preprocessor._containing_span(i, concrete_struct_spans) is not None:
             i = semicolon + 1
             continue
-        scope_start, scope_end = scope_span
+        scope_end = scope_span[1]
         scoped_aliases = {
             str(alias["name"]): str(alias["type"])
             for alias in aliases
             if alias_visible_in_scope(alias, i, scope_end)
         }
         scoped_constants = _metal_local_integer_constants_before(
-            source,
-            scope_start,
-            i,
+            source, scope_span, i, constant_scans
         )
         alias_type = _metal_resolve_type_identifiers(
             preprocessor,
@@ -21287,16 +21297,14 @@ def _inline_metal_concrete_using_template_aliases(
         elif "_" in ident and ident in embedded_identifier_names:
             scope_span = _metal_enclosing_block_span(block_spans, i)
             if scope_span is not None:
-                scope_start, scope_end = scope_span
+                scope_end = scope_span[1]
                 scoped_aliases = {
                     str(alias["name"]): str(alias["type"])
                     for alias in aliases
                     if alias_visible_in_scope(alias, i, scope_end)
                 }
                 scoped_constants = _metal_local_integer_constants_before(
-                    source,
-                    scope_start,
-                    i,
+                    source, scope_span, i, constant_scans
                 )
                 embedded_replacements = {
                     **scoped_aliases,

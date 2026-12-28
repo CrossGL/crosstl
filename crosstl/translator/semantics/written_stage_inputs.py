@@ -144,12 +144,14 @@ def _entries(program, wanted=_STAGES):
         for struct in getattr(stage, "local_structs", None) or []:
             if isinstance(struct, A.StructNode):
                 local_structs[struct.name] = struct
-        local_functions = functions + [
+        local_functions = [
             function
             for function in getattr(stage, "local_functions", None) or []
             if isinstance(function, A.FunctionNode)
         ]
-        found.append((entry, local_functions, local_structs))
+        # Preserve the shared overload list for stages without local helpers.
+        visible = functions + local_functions if local_functions else functions
+        found.append((entry, visible, local_structs))
     return found
 
 

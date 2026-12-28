@@ -122,7 +122,10 @@ def _heldout(identities: Iterable[str]) -> int:
 
 
 def _reproduce(
-    case: str, profiles: dict[tuple[str, str, str], set[str]], heldout: int
+    case: str,
+    profiles: dict[tuple[str, str, str], set[str]],
+    heldout: int,
+    references: set[tuple[str, str, str]],
 ) -> list[str]:
     if _GENERATED.fullmatch(case):
         # Generated cases are not in the runner's --cases lookup. The count affects the seeded program sequence.
@@ -141,14 +144,21 @@ def _reproduce(
     # Commands for different devices may need different hosts. Each also needs a fresh output directory.
     for (target, runtime, environment), configs in sorted(profiles.items()):
         selected = "none" if runtime.startswith("compile-only@") else runtime
+        runner = (
+            f"python -m tests.conformance.runner {selection} --targets {target} --runtimes {selected}"
+            f" --environment {environment}"
+        )
+        folder = f"conformance-out/{target}-{runtime}-{environment}"
         lines += [
             "",
             "```bash",
-            f"python -m tests.conformance.runner {selection} --targets {target} --runtimes {selected}"
-            f" --environment {environment} --configs {','.join(sorted(configs))}"
-            f" --output conformance-out/{target}-{runtime}-{environment}",
-            "```",
+            f"{runner} --configs {','.join(sorted(configs))} --output {folder}",
         ]
+        if (target, runtime, environment) in references:
+            lines.append(
+                f"{runner} --configs strict --reference --output {folder}-source"
+            )
+        lines.append("```")
     return lines
 
 
@@ -171,6 +181,72 @@ def _measured_failure(outcome: str, record: dict) -> bool:
     return outcome == "diverged" and record.get("numericalMatch") is False
 
 
+def _additional_mismatches(strict: dict, relaxed: dict, native: dict) -> int:
+    """A lower bound on new bad positions, even if every native mismatch also occurs after translation."""
+    # The reference runs in strict mode only. Require both translated modes to reproduce the entire
+    # output on the same device before ranking an issue where the reference itself diverged.
+    shared = (
+        "sourceSHA256",
+        "inputSHA256",
+        "constantsSHA256",
+        "host",
+        "rule",
+        "writableInputs",
+    )
+    for row in (strict, relaxed, native):
+        if (
+            row.get("outcome") != "diverged"
+            or not _measured_failure("diverged", row)
+            or row.get("inputUnchanged") is not True
+            or row.get("outputGuardIntact") is not True
+            or row.get("readings") != {"spec": True}
+            or not row.get("rule")
+            or not row.get("host")
+            or any(row.get(k) != strict.get(k) for k in shared)
+            or not row["execution"].get("device")
+            or row["execution"]["device"] != strict["execution"]["device"]
+        ):
+            return 0
+        for field in (
+            "sourceSHA256",
+            "inputSHA256",
+            "artifactSHA256",
+            "outputSHA256",
+            "constantsSHA256",
+        ):
+            if field == "constantsSHA256" and field not in row:
+                continue
+            digest = row.get(field)
+            if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+                return 0
+        comparison = row.get("comparison")
+        if not isinstance(comparison, dict):
+            return 0
+        n, count, first = (
+            comparison.get(k) for k in ("n", "mismatches", "first_index")
+        )
+        if not (
+            all(type(value) is int for value in (n, count, first))
+            and 0 <= first < n
+            and 0 < count <= n - first
+            and {"want", "got"} <= comparison.keys()
+        ):
+            return 0
+    if (
+        native["artifactSHA256"] != native["sourceSHA256"]
+        or strict["artifactSHA256"] != relaxed["artifactSHA256"]
+        or strict["artifactSHA256"] == native["artifactSHA256"]
+        or strict["outputSHA256"] != relaxed["outputSHA256"]
+        or strict["outputSHA256"] == native["outputSHA256"]
+        or strict["comparison"] != relaxed["comparison"]
+        or strict["comparison"]["n"] != native["comparison"]["n"]
+    ):
+        return 0
+    return max(
+        0, strict["comparison"]["mismatches"] - native["comparison"]["mismatches"]
+    )
+
+
 def _case(
     case: str,
     failures: dict[str, str],
@@ -183,6 +259,7 @@ def _case(
     profiles = defaultdict(set)
     details = {}
     same_failure = False
+    additional = {}
     urgent = False
     direct_evidence = False
     for identity, outcome in sorted(failures.items()):
@@ -201,6 +278,17 @@ def _case(
         urgent |= outcome in _SERIOUS and reference != outcome
         if not native or reference == "preserved":
             direct_evidence |= _measured_failure(outcome, record)
+        if config == "strict" and reference == outcome == "diverged":
+            relaxed = records.get(
+                identity.replace("|strict|translated|", "|relaxed|translated|"), {}
+            )
+            extra = _additional_mismatches(record, relaxed, native)
+            if extra:
+                additional[target, runtime, environment] = (
+                    f"On {text.code(runtime)}, strict and relaxed translations produced identical output"
+                    f" with at least {extra} additional mismatches. The strict source reported"
+                    f" {text.code(text.short(_detail(native), 350))}"
+                )
         detail = _detail(record)
         if detail:
             details.setdefault(
@@ -223,7 +311,7 @@ def _case(
             "The source also failed on the same runtime. Check the source rule and driver before changing the translation.",
         ]
     if details:
-        rows += ["", *text.bullets(details.values())]
+        rows += ["", *text.bullets([*additional.values(), *details.values()])]
     key = make_key("conformance", case)
     verdict = (
         "changes meaning"
@@ -243,7 +331,7 @@ def _case(
                     " The source column shows the result without translation when that check ran.",
                 ],
                 rows,
-                _reproduce(case, profiles, heldout),
+                _reproduce(case, profiles, heldout, set(additional)),
                 [
                     "### Where to look",
                     "",
@@ -279,7 +367,7 @@ def _case(
         parent="conformance",
         milestone=MILESTONE,
         weight=len(failures),
-        direct_evidence=direct_evidence and not same_failure,
+        direct_evidence=bool(additional) or (direct_evidence and not same_failure),
     )
 
 

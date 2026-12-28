@@ -199,6 +199,8 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
     )
     job = workflow["jobs"]["linux"]
     check = _step(job, "Check texture, image and counter readbacks on Mesa")
+    samplers = _step(job, "Check OpenCL C samplers on PoCL and lavapipe")
+    assert job["steps"].index(check) < job["steps"].index(samplers)
     before = job["steps"][: job["steps"].index(check)]
     assert any(
         step.get("uses", "").startswith("actions/upload-artifact@")
@@ -212,23 +214,34 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "Install naga",
     ):
         assert _step(job, name) in before
-    assert (
-        check["if"]
-        == "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
-    )
-    assert not check.get("continue-on-error")
-    assert check["env"]["CROSSTL_CONFORMANCE_NATIVE"] == "1"
-    assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    install = _step(job, "Install CrossTL")
+    assert install in before
+    assert "pyopencl==" in install["run"]
+    assert "pocl-binary-distribution==" in install["run"]
+    for action in ("install-slangc", "install-rust-gpu"):
+        provision = next(
+            step for step in before if step.get("uses") == f"./.github/actions/{action}"
+        )
+        assert provision.get("if", check["if"]) == check["if"]
+    for step in (check, samplers):
+        assert (
+            step["if"]
+            == "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+        )
+        assert not step.get("continue-on-error")
+        assert step["env"]["CROSSTL_CONFORMANCE_NATIVE"] == "1"
+        assert step["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    required = ["python", "-m", "tools.pytest_required", "-q", "-rs"]
     assert check["run"].split() == [
-        "python",
-        "-m",
-        "tools.pytest_required",
-        "-q",
-        "-rs",
+        *required,
         "tests/conformance/test_glsl_resources.py::test_coverage_compares_resource_reads_on_llvmpipe",
         "tests/conformance/test_glsl_resources.py::test_llvmpipe_compares_storage_writes",
         "tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes",
         "tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl",
+    ]
+    assert samplers["run"].split() == [
+        *required,
+        "tests/conformance/test_opencl_sampling.py::test_translated_sampler_reads_match_pocl",
     ]
