@@ -5,10 +5,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import lowering, validators
+from . import lowering, rustgpu, validators
 from .model import DIRECTIONS, PAIR, Feature, Result
 
-LANGUAGES = frozenset({"glsl", "hlsl", "slang", "spirv", "wgsl"})
+LANGUAGES = frozenset({"glsl", "hlsl", "slang", "spirv", "wgsl", "rust"})
 PROBES = {
     "fragment": "stage",
     "discard": "control-flow",
@@ -19,12 +19,17 @@ PROBES = {
 NOT_SELECTED = "no Vulkan runtime was selected for a fragment draw"
 
 
+def _supported(language: str, target: str) -> bool:
+    return language in LANGUAGES and target == (
+        rustgpu.FRAGMENT_CORE if language == "rust" else ""
+    )
+
+
 def supports(feature: Feature) -> bool:
     return (
-        feature.language in LANGUAGES
+        _supported(feature.language, feature.target)
         and feature.stage == "fragment"
         and feature.signature is None
-        and not feature.target
         and not feature.extension
         and not feature.counterpart
         and PROBES.get(feature.name) == feature.category
@@ -32,11 +37,16 @@ def supports(feature: Feature) -> bool:
 
 
 def accepts(result: Result) -> bool:
-    if not supports(result.feature) or result.reference or result.partner_target:
+    if not supports(result.feature) or result.reference:
         return False
     if result.direction == PAIR:
-        return result.into in LANGUAGES and result.into != result.feature.language
-    return result.direction in DIRECTIONS and not result.into
+        return (
+            _supported(result.into, result.partner_target)
+            and result.into != result.feature.language
+        )
+    return (
+        result.direction in DIRECTIONS and not result.into and not result.partner_target
+    )
 
 
 def tools(results: list[Result]) -> set[str]:
@@ -180,7 +190,7 @@ def _vertex(root: Path, location: int):
     return binary, ""
 
 
-def _lower(language: str, source: str):
+def _lower(language: str, source: str, profile: str):
     if language == "spirv":
         return source, ""
     if not lowering.can_lower(language):
@@ -197,10 +207,24 @@ def _lower(language: str, source: str):
         stage="fragment",
         debug=False,
         keep_bindings=True,
+        rust_profile=profile,
     )
 
 
-def _module(folder: Path, language: str, source: str, name: str, uv_location: int):
+def _supported_module(assembly: str, profile: str) -> bool:
+    """Require only the exact capabilities and extensions the worker enables."""
+    capabilities = set(re.findall(r"^\s*OpCapability (\w+)", assembly, re.M))
+    extensions = set(re.findall(r'^\s*OpExtension "([^"]+)"', assembly, re.M))
+    if profile == rustgpu.FRAGMENT_CORE:
+        return capabilities == {"Shader", "VulkanMemoryModel"} and extensions == {
+            "SPV_KHR_vulkan_memory_model"
+        }
+    return capabilities == {"Shader"} and not extensions
+
+
+def _module(
+    folder: Path, language: str, source: str, name: str, uv_location: int, profile: str
+):
     """Only validated, reflected SPIR-V without host resource requirements can be drawn."""
     from tests.conformance import validators as checks
     from tests.conformance.interface import InterfaceChanged
@@ -215,7 +239,7 @@ def _module(folder: Path, language: str, source: str, name: str, uv_location: in
                 "outcome": "interface-changed",
                 "message": "Expected one TEXCOORD0 input",
             }
-    text, reason = _lower(language, source)
+    text, reason = _lower(language, source, profile)
     if not text:
         return None, {"outcome": "unavailable", "message": reason}
     folder.mkdir()
@@ -241,11 +265,7 @@ def _module(folder: Path, language: str, source: str, name: str, uv_location: in
     if not verdict.accepted or not module.is_file():
         return None, {"outcome": "harness-error", "message": verdict.log}
     assembly = module.read_text()
-    # vkrun does not enable arbitrary Vulkan extensions. Only the core
-    # graphics capability is needed to render these templates.
-    if re.findall(r"^\s*OpCapability (\w+)", assembly, re.M) != ["Shader"] or re.search(
-        r"^\s*OpExtension ", assembly, re.M
-    ):
+    if not _supported_module(assembly, profile):
         return None, {
             "outcome": "unavailable",
             "message": (
@@ -324,7 +344,8 @@ def run(items, selection, root: Path):
             if location not in vertices:
                 vertices[location] = _vertex(root, location)
             vertex, reason = vertices[location]
-            key = (language, text, name, location)
+            profile = row.rust_profile if language == "rust" else ""
+            key = (language, text, name, location, profile)
             if not vertex:
                 module, problem = None, {"outcome": "unavailable", "message": reason}
             else:
@@ -349,6 +370,7 @@ def run(items, selection, root: Path):
                 binary,
                 symbol,
                 2 if name == "multiple-render-targets" else 1,
+                vulkan_memory_model=profile == rustgpu.FRAGMENT_CORE,
             )
             jobs[job] = (label, name)
     if jobs:

@@ -121,3 +121,29 @@ void main() {
                     rgba = (u, v, 0.375, float(x < 2))
                 expected.extend(struct.pack("<4f", *rgba))
     assert pixels == expected
+
+
+def test_vulkan_draw_forwards_the_memory_model_requirement_to_the_device(
+    tmp_path, monkeypatch
+):
+    def unsupported(command, **kwargs):
+        assert command[-1] == "--vulkan-memory-model"
+        return process.CommandResult(
+            tuple(command),
+            "rejected",
+            3,
+            "unavailable the device has no Vulkan memory model",
+        )
+
+    monkeypatch.setattr(native, "run", unsupported)
+    with pytest.raises(native.RuntimeUnavailable, match="no Vulkan memory model"):
+        native.execute_vulkan_draw(
+            dict(
+                directory=tmp_path,
+                vertex="v.spv",
+                binary="f.spv",
+                entry="main",
+                colors=1,
+                vulkan_memory_model=True,
+            )
+        )

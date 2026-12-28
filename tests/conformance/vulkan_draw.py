@@ -20,7 +20,9 @@ void main() {{
 """
 
 
-def stage(directory, runtime, vertex, fragment, entry, colors):
+def stage(
+    directory, runtime, vertex, fragment, entry, colors, *, vulkan_memory_model=False
+):
     """Stage two validated modules for a fresh draw in the isolated Vulkan worker."""
     if runtime.adapter != "vulkan":
         raise ValueError("A Vulkan draw requires a Vulkan runtime")
@@ -38,6 +40,7 @@ def stage(directory, runtime, vertex, fragment, entry, colors):
                 binary=str(fragment),
                 entry=entry,
                 colors=colors,
+                vulkan_memory_model=vulkan_memory_model,
             )
         )
     )

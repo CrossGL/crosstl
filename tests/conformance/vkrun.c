@@ -1,5 +1,5 @@
 // vkrun: execute one SPIR-V dispatch or draw on the first Vulkan device the loader exposes.
-// usage: vkrun <--draw|--draw-mrt> <vertex.spv> <fragment.spv> <fragment-entry> <output>
+// usage: vkrun <--draw|--draw-mrt> <vertex.spv> <fragment.spv> <fragment-entry> <output> [--vulkan-memory-model]
 //   The draw fixture issues twelve vertices, with vertex entry main and no descriptors.
 //   The output contains one or two tightly packed 4x4 RGBA32F color images in location order.
 //
@@ -525,6 +525,8 @@ int main(int argc, char **argv) {
   uint32_t colors = 0;
   if (argc > 1 && !strcmp(argv[1], "--draw")) colors = 1;
   if (argc > 1 && !strcmp(argv[1], "--draw-mrt")) colors = 2;
+  const int vulkan_memory_model = colors && argc == 7 && !strcmp(argv[6], "--vulkan-memory-model");
+  if (vulkan_memory_model) --argc;
   if (colors ? (argc != 6 || !*argv[4] || !*argv[5]) : argc < 7) {
     printf("error usage\n");
     return 1;
@@ -679,6 +681,11 @@ int main(int argc, char **argv) {
   if (props.apiVersion >= VK_API_VERSION_1_1) vkGetPhysicalDeviceFeatures2(pd, &features);
   features.features.robustBufferAccess = VK_FALSE;
   f13.robustImageAccess = VK_FALSE;
+  // Below API 1.2 the runner does not request VK_KHR_vulkan_memory_model.
+  if (vulkan_memory_model && !f12.vulkanMemoryModel) {
+    printf("unavailable the device has no Vulkan memory model\n");
+    return VKRUN_UNAVAILABLE;
+  }
   if (use_addresses && !f12.bufferDeviceAddress) {
     printf("unavailable the device has no buffer device addresses\n");
     return VKRUN_UNAVAILABLE;

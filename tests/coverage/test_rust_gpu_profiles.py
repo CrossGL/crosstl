@@ -159,3 +159,40 @@ def test_a_pair_cannot_reuse_a_verdict_for_a_different_profile(monkeypatch, tmp_
     assert cache.lookup(pair, languages).runtime == "vulkan-lavapipe"
     optimized = replace(pair, partner_target=rustgpu.OPTIMIZED)
     assert cache.lookup(optimized, languages) is None
+
+
+@pytest.mark.parametrize("rejected", ["", "rustc", "spirv-val"])
+def test_fragment_profile_limits_target_features_before_compiling_both_sides(
+    monkeypatch, rejected
+):
+    calls = _capture(monkeypatch, rejected)
+    monkeypatch.setattr(
+        rustgpu,
+        "command",
+        lambda target: (
+            "rustc",
+            target,
+            "-Ctarget-feature=+Geometry,+ext:SPV_KHR_ray_tracing",
+            "-Zinline-mir=off",
+        ),
+    )
+    monkeypatch.setattr(
+        lowering.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="module"),
+    )
+    profile = rustgpu.FRAGMENT_CORE
+    assert validators.toolchain("rust", profile) == ("rust-gpu", "spirv-val")
+    verdict = validators.validate("rust", "", "fragment", target=profile)
+    assembly, log = lowering.lower("rust", "", stage="fragment", rust_profile=profile)
+    assert verdict.accepted == (not rejected)
+    assert assembly == ("" if rejected else "module")
+    assert log == verdict.log == (f"{rejected} failed" if rejected else "")
+    expected = [
+        ["rustc", rustgpu.TARGET, "-Zinline-mir=off", "probe.rs", "--out-dir", "."]
+    ]
+    if rejected != "rustc":
+        expected.append(["spirv-val", "--target-env", "vulkan1.1", "probe.spv"])
+    assert calls == expected * 2
+    assert not validators.validate("rust", "", "compute", target=profile).accepted
+    assert calls == expected * 2

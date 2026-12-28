@@ -237,7 +237,11 @@ def toolchain(language: str, target: str = "") -> tuple[str, ...]:
         return ("slangc", SLANG_SOURCE_TARGETS[target])
     if language == "hlsl" and target == HLSL_PREVIEW:
         return ("dxc-preview",)
-    if language == "rust" and target in (rustgpu.OPTIMIZED, rustgpu.SLICE_COPY):
+    if language == "rust" and target in (
+        rustgpu.OPTIMIZED,
+        rustgpu.SLICE_COPY,
+        rustgpu.FRAGMENT_CORE,
+    ):
         return ("rust-gpu", "spirv-val")
     return {
         "spirv": ("spirv-as", "spirv-val"),
@@ -784,7 +788,14 @@ def compile_rust(
     compiler = rustgpu.command(rustgpu.target(stage))
     if not profile:
         return run([*compiler, *arguments], scratch)
-    if profile == rustgpu.SLICE_COPY and stage == "compute":
+    if profile == rustgpu.FRAGMENT_CORE and stage == "fragment":
+        # Avoid declaring unused extensions, including ray tracing. Validate
+        # the unmodified compiler output just like the optimized profiles.
+        compiler = tuple(
+            arg for arg in compiler if not arg.startswith("-Ctarget-feature=")
+        )
+        flags = ()
+    elif profile == rustgpu.SLICE_COPY and stage == "compute":
         compiler = tuple(flag for flag in compiler if flag != "-Zinline-mir=off")
         flags = rustgpu.SLICE_COPY_FLAGS
     elif profile == rustgpu.OPTIMIZED and stage in ("compute", "fragment"):
@@ -793,7 +804,7 @@ def compile_rust(
         return Verdict(False, f"unsupported Rust profile {profile} for {stage}")
     validator = command("spirv-val")
     if not validator:
-        return Verdict(False, "optimized Rust probes require spirv-val")
+        return Verdict(False, "profiled Rust probes require spirv-val")
     compiled = run([*compiler, *flags, *arguments], scratch)
     if not compiled.accepted:
         return compiled
