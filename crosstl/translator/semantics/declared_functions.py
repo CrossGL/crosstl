@@ -245,6 +245,8 @@ def undeclared_function_calls(program, target=None, entry_point=None):
         name = _callee_name(node)
         if name is None or name in declared or is_spirv_operation_name(name):
             continue
+        if target == "slang" and name == "createDynamicObject":
+            continue
         if name == _ASSERT and str(target or "").lower() in _NO_ASSERTIONS:
             calls.append((name, node))
             continue
