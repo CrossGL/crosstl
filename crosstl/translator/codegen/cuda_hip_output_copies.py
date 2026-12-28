@@ -76,16 +76,14 @@ def copied_output_call(codegen, name, arguments, render, parameter_type, argumen
         return render(arguments) if changed else None
 
     saved_types = dict(codegen.variable_types)
-    first = getattr(codegen, "_output_copy_index", 0)
-    codegen._output_copy_index = first + len(positions)
     statements, write_back, passed = [], [], list(arguments)
     try:
-        for index, position in enumerate(positions, start=first):
+        for position in positions:
             parameter = parameters[position]
             target = with_fixed_indices(codegen, arguments[position], statements)
             if target is None:
                 return None
-            local = f"cgl_out_{index}"
+            local = unused_local_name(codegen, "cgl_out")
             statements.append(_declaration(codegen, local, parameter, target))
             value = _converted(codegen, IdentifierNode(local), target)
             assignment = AssignmentNode(target, value)
@@ -98,7 +96,10 @@ def copied_output_call(codegen, name, arguments, render, parameter_type, argumen
     if _returns_nothing(codegen, callee):
         statements += [call, *write_back]
     else:
-        statements += [f"auto cgl_value = {call}", *write_back, "return cgl_value"]
+        value = "cgl_value"
+        if not _is_unused_name(codegen, value):
+            value = unused_local_name(codegen, value)
+        statements += [f"auto {value} = {call}", *write_back, f"return {value}"]
     return f"[&]() {{ {' '.join(f'{statement};' for statement in statements)} }}()"
 
 
@@ -164,10 +165,14 @@ def unused_local_name(codegen, stem):
         index = counters.get(stem, 0)
         counters[stem] = index + 1
         name = f"{stem}_{index}"
-        if name not in codegen.variable_types and (
-            name not in codegen.function_return_types
-        ):
+        if _is_unused_name(codegen, name):
             return name
+
+
+def _is_unused_name(codegen, name):
+    return (
+        name not in codegen.variable_types and name not in codegen.function_return_types
+    )
 
 
 def with_fixed_indices(codegen, argument, statements):
