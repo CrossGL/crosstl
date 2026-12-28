@@ -14,7 +14,7 @@ from ..ast import (
     WaveOpNode,
 )
 from ..refusals import CudaRefusal
-from ..semantics.assignment_order import evaluates_target_first
+from ..semantics.assignment_order import AssignmentOrder, assignment_order
 from ..semantics.constant_table_arguments import constant_array_parameters
 from ..semantics.declared_types import declared_type_names
 from ..semantics.double_literals import type_double_literals
@@ -239,7 +239,7 @@ class CudaCodeGen(
         self.current_function_return_type = None
         self.match_temp_variable_index = 0
         self.variable_types = {}
-        self.assignment_target_first = False
+        self.assignment_order = AssignmentOrder()
         self.image_resource_accesses = {}
         self.surface_texels = {}
         self.buffer_resource_accesses = {}
@@ -360,7 +360,7 @@ class CudaCodeGen(
         pending, and a rendered program that still carries a ``/* unsupported ... */`` loss marker is refused.
         """
         refuse_cooperative_matrices(ast_node, label="CUDA", target="cuda")
-        self.assignment_target_first = evaluates_target_first(ast_node)
+        self.assignment_order = assignment_order(ast_node)
         return merge_adjacent_cuda_barriers(
             self.refusals.run(self.render_checked_program, ast_node)
         )

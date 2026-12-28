@@ -155,3 +155,95 @@ def test_index_is_fixed_before_the_value(tmp_path, extension, backend):
     buffer = "data.o" if extension == "comp" else "o"
     result = run_on_host(tmp_path, HEADERS + code, {buffer: [0.0] * 3})
     assert result[buffer] == [5, 2, 5]
+
+
+# ``overwrite`` changes both the index and the element that the compound assignment reads.
+COMPOUND = {
+    "hlsl": (
+        """
+RWStructuredBuffer<float> o : register(u0);
+VEC2 overwrite(inout int j, inout VEC2 a[2]) { j = 1; a[0] = VEC2(9, 10); return VEC2(5, 6); }
+[numthreads(1, 1, 1)]
+void compute_main() {
+    int i = 0;
+    VEC2 b[2]; b[0] = VEC2(1, 1); b[1] = VEC2(2, 2);
+    USE
+    o[0] = b[0].x; o[1] = b[0].y; o[2] = b[1].x; o[3] = b[1].y;
+}
+"""
+    ),
+    "comp": (
+        """
+#version 450
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Data { float o[]; };
+VEC2 overwrite(inout int j, inout VEC2 a[2]) { j = 1; a[0] = VEC2(9, 10); return VEC2(5, 6); }
+void main() {
+    int i = 0;
+    VEC2 b[2]; b[0] = VEC2(1, 1); b[1] = VEC2(2, 2);
+    USE
+    o[0] = b[0].x; o[1] = b[0].y; o[2] = b[1].x; o[3] = b[1].y;
+}
+"""
+    ),
+    "wgsl": (
+        """
+@group(0) @binding(0) var<storage, read_write> o: array<f32>;
+fn overwrite(j: ptr<function, i32>, a: ptr<function, array<VEC2, 2>>) -> VEC2 {
+    *j = 1; (*a)[0] = VEC2(9, 10); return VEC2(5, 6);
+}
+@compute @workgroup_size(1)
+fn main() {
+    var i: i32 = 0;
+    var b: array<VEC2, 2>;
+    b[0] = VEC2(1, 1); b[1] = VEC2(2, 2);
+    for (; i < 1; b[i].yx += overwrite(&i, &b)) {}
+    o[0] = f32(b[0].x); o[1] = f32(b[0].y); o[2] = f32(b[1].x); o[3] = f32(b[1].y);
+}
+"""
+    ),
+}
+COMPOUND["slang"] = COMPOUND["hlsl"]
+VECTORS = {
+    "float": {
+        "hlsl": "float2",
+        "slang": "float2",
+        "comp": "vec2",
+        "wgsl": "vec2<f32>",
+    },
+    "int": {"hlsl": "int2", "slang": "int2", "comp": "ivec2", "wgsl": "vec2<i32>"},
+}
+USES = {
+    "update": "for (; i < 1; b[i].yx += overwrite(i, b)) {}",
+    "value": "VEC2 v = (b[i].yx += overwrite(i, b));",
+}
+# What the compiler of each language stores in ``b``.
+COMPOUND_RESULTS = {
+    # The index and the old value come after the call.
+    "hlsl": [9, 10, 8, 7],
+    # The index comes before the call and the old value after it.
+    "comp": [15, 15, 2, 2],
+    # Both come before the call.
+    "slang": [7, 6, 2, 2],
+    "wgsl": [7, 6, 2, 2],
+}
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+@pytest.mark.parametrize("use", USES)
+@pytest.mark.parametrize("scalar", VECTORS)
+@pytest.mark.parametrize("extension", COMPOUND_RESULTS)
+def test_compound_swizzle_reads_in_source_order(
+    tmp_path, extension, scalar, use, backend
+):
+    if extension == "wgsl" and use == "value":
+        pytest.skip("an assignment has no value in WGSL")
+    source = COMPOUND[extension].replace("USE", USES[use])
+    path = tmp_path / f"program.{extension}"
+    path.write_text(
+        source.replace("VEC2", VECTORS[scalar][extension]).lstrip(), encoding="utf-8"
+    )
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    buffer = "data.o" if extension == "comp" else "o"
+    result = run_on_host(tmp_path, HEADERS + code, {buffer: [0.0] * 4})
+    assert result[buffer] == COMPOUND_RESULTS[extension]
