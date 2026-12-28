@@ -1,4 +1,4 @@
-"""Run supported compute probes on a GPU runtime and compare what they compute with the native probe.
+"""Run supported compute probes on a device and compare what they compute with the native probe.
 
 A translation the reference tool accepts can still compute something else. Where Core's conformance harness
 (``tests/conformance``) has a runtime for a language, the native probe and CrossTL's translation run there on the
@@ -76,7 +76,7 @@ round correctly, such as ``normalize``, in other steps, and may lose the sign of
 floats match within a few rounding errors there (:func:`rounding`).
 
 A cell of the translation matrix (:mod:`.pairs`) translates a native probe in one language into another. The two run
-on the same runtime only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
+on the same device in a matrix cell only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
 for HLSL and glslang for GLSL, on the Vulkan runtime. A translation out of Metal, CUDA, HIP, OpenCL C or Mojo has no
 native probe that runs there. The target's probe stands in when it has the same semantics, with CUDA and OpenCL C numeric
 widths supplied independently of the Vulkan device (:func:`stands_in`). Those languages, apart from Metal,
@@ -95,13 +95,22 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import executed, gles_compute, lanes, lowering, ray_addresses, tint, validators
+from . import (
+    executed,
+    gles_compute,
+    lanes,
+    lowering,
+    opencl_compute,
+    ray_addresses,
+    tint,
+    validators,
+)
 from .model import Feature, Result, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 
 # Row comparators with their own native host. Each decides which two-source compute probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
-_DIRECT = {"gles": gles_compute}
+_DIRECT = {"gles": gles_compute, "opencl": opencl_compute}
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
 SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spvasm"}
