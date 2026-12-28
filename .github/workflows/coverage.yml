@@ -269,11 +269,17 @@ jobs:
         run: |
           set -euo pipefail
           published="$RUNNER_TEMP/published"
-          if ! { git fetch --quiet --depth=1 origin coverage && mkdir -p "$published" \
-            && git archive FETCH_HEAD | tar -x -C "$published"; }; then
+          if ! git fetch --quiet --depth=1 origin coverage; then
+            branch="$(git ls-remote --heads origin refs/heads/coverage)"
+            if [ -n "$branch" ]; then
+              echo "::error::Could not fetch the published matrix inputs."
+              exit 1
+            fi
             echo "No published coverage defines the cells yet."
             exit 0
           fi
+          mkdir -p "$published"
+          git archive FETCH_HEAD | tar -x -C "$published"
           python -m tools.coverage run --pairs "$published/coverage.json" --strict --execute --jobs 4 \
             --backend glsl --backend gles --backend webgl --backend hlsl --backend spirv --backend wgsl \
             --backend slang --backend opencl --output coverage-pairs-linux.json
@@ -412,11 +418,17 @@ jobs:
         run: |
           set -euo pipefail
           published="$RUNNER_TEMP/published"
-          if ! { git fetch --quiet --depth=1 origin coverage && mkdir -p "$published" \
-            && git archive FETCH_HEAD | tar -x -C "$published"; }; then
+          if ! git fetch --quiet --depth=1 origin coverage; then
+            branch="$(git ls-remote --heads origin refs/heads/coverage)"
+            if [ -n "$branch" ]; then
+              echo "::error::Could not fetch the published matrix inputs."
+              exit 1
+            fi
             echo "No published coverage defines the cells yet."
             exit 0
           fi
+          mkdir -p "$published"
+          git archive FETCH_HEAD | tar -x -C "$published"
           python -m tools.coverage run --pairs "$published/coverage.json" --strict --jobs 4 --backend "$BACKEND" \
             --output "coverage-pairs-$BACKEND.json"
 
@@ -531,11 +543,17 @@ jobs:
         run: |
           set -euo pipefail
           published="$RUNNER_TEMP/published"
-          if ! { git fetch --quiet --depth=1 origin coverage && mkdir -p "$published" \
-            && git archive FETCH_HEAD | tar -x -C "$published"; }; then
+          if ! git fetch --quiet --depth=1 origin coverage; then
+            branch="$(git ls-remote --heads origin refs/heads/coverage)"
+            if [ -n "$branch" ]; then
+              echo "::error::Could not fetch the published matrix inputs."
+              exit 1
+            fi
             echo "No published coverage defines the cells yet."
             exit 0
           fi
+          mkdir -p "$published"
+          git archive FETCH_HEAD | tar -x -C "$published"
           python -m tools.coverage run --pairs "$published/coverage.json" --strict --execute --jobs 4 --backend rust \
             --output coverage-pairs-rust.json
 
@@ -600,11 +618,17 @@ jobs:
         run: |
           set -euo pipefail
           published="$RUNNER_TEMP/published"
-          if ! { git fetch --quiet --depth=1 origin coverage && mkdir -p "$published" \
-            && git archive FETCH_HEAD | tar -x -C "$published"; }; then
+          if ! git fetch --quiet --depth=1 origin coverage; then
+            branch="$(git ls-remote --heads origin refs/heads/coverage)"
+            if [ -n "$branch" ]; then
+              echo "::error::Could not fetch the published matrix inputs."
+              exit 1
+            fi
             echo "No published coverage defines the cells yet."
             exit 0
           fi
+          mkdir -p "$published"
+          git archive FETCH_HEAD | tar -x -C "$published"
           python -m tools.coverage run --pairs "$published/coverage.json" --strict --jobs 3 --backend metal \
             --output coverage-pairs-metal.json
 
@@ -701,6 +725,7 @@ jobs:
       cancel-in-progress: false
     outputs:
       published: ${{ steps.published.outputs.publish }}
+      revision: ${{ steps.replace.outputs.revision }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -721,35 +746,63 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          incoming="$(python -c 'import json; print(json.load(open("coverage.json"))["commit"])')"
+          if [ "$incoming" != "$GITHUB_SHA" ]; then
+            echo "::error::The incoming coverage was measured at another revision."
+            exit 1
+          fi
           if ! git fetch --quiet --depth=1 origin coverage; then
-            echo "No coverage branch yet; this run creates it."
+            # Only a successful ref lookup can distinguish a first publication from an unavailable branch.
+            branch="$(git ls-remote --heads origin refs/heads/coverage)"
+            if [ -n "$branch" ]; then
+              echo "::error::Could not fetch the existing coverage branch."
+              exit 1
+            fi
+            echo "No coverage branch yet. This run creates it."
             echo "publish=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git show FETCH_HEAD:history.csv > previous-history.csv || true
-          # The published report and its feature files, whose translation matrix a run that measured none keeps.
+          base="$(git rev-parse FETCH_HEAD)"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/previous"
-          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/previous" || true
-          published="$(git show FETCH_HEAD:coverage.json | python -c 'import json, sys; print(json.load(sys.stdin)["commit"])' || true)"
-          status=ahead
-          if [ -n "$published" ] && [ "$published" != "$GITHUB_SHA" ]; then
-            status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$published...$GITHUB_SHA" --jq .status || echo ahead)"
+          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/previous"
+          cp "$RUNNER_TEMP/previous/history.csv" previous-history.csv
+          index="$RUNNER_TEMP/previous/coverage.json"
+          published="$(python -c 'import json, sys; print(json.load(sys.stdin)["commit"])' < "$index")"
+          if ! [[ "$published" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The published coverage has no valid row revision."
+            exit 1
           fi
-          # A run that finishes after a run for a newer commit must not replace the newer data.
-          if [ "$status" != behind ]; then
+          status=ahead
+          if [ "$published" != "$GITHUB_SHA" ]; then
+            status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$published...$GITHUB_SHA" --jq .status)"
+          fi
+          if [ "$status" = ahead ]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          if [ "$status" != behind ]; then
+            echo "::error::Could not order the measured and published coverage revisions."
+            exit 1
           fi
           echo "The coverage branch already holds $published, which is newer than $GITHUB_SHA."
           # The nightly matrix takes longer than a push's rows, so on a busy main a push publishes newer rows first.
           # Those rows stay, and the matrix this run measured replaces the one they carry if that one is older.
           measured="$(python -c 'import json; print("pairs" in json.load(open("coverage.json")))')"
-          carried="$(git show FETCH_HEAD:coverage.json | python -c 'import json, sys; print(json.load(sys.stdin).get("matrix", {}).get("commit", ""))' || true)"
+          carried="$(python -c 'import json, sys; d = json.load(sys.stdin); print(d.get("matrix", d)["commit"] if d.get("pairs") else "")' < "$index")"
           newer=ahead
           if [ "$measured" != True ] || [ "$carried" = "$GITHUB_SHA" ]; then
             newer=no
           elif [ -n "$carried" ]; then
-            newer="$(gh api "repos/$GITHUB_REPOSITORY/compare/$carried...$GITHUB_SHA" --jq .status || echo ahead)"
+            if ! [[ "$carried" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::The published matrix has no valid revision."
+              exit 1
+            fi
+            newer="$(gh api "repos/$GITHUB_REPOSITORY/compare/$carried...$GITHUB_SHA" --jq .status)"
+            if [ "$newer" != ahead ] && [ "$newer" != behind ]; then
+              echo "::error::Could not order the measured and published matrix revisions."
+              exit 1
+            fi
           fi
           if [ "$newer" = ahead ]; then
             echo "This run's translation matrix replaces the one measured at ${carried:-no commit}."
@@ -786,9 +839,11 @@ jobs:
           retention-days: 7
 
       - name: Replace the coverage branch
+        id: replace
         if: steps.published.outputs.publish != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE: ${{ steps.published.outputs.base }}
         working-directory: ${{ runner.temp }}/site
         run: |
           set -euo pipefail
@@ -798,8 +853,11 @@ jobs:
           git add coverage.json features coverage.svg COVERAGE.md history.csv trend.svg languages
           if [ -d pairs ]; then git add pairs; fi
           git commit --quiet -m "Coverage for ${GITHUB_SHA::12}"
-          # The branch is one commit by design, so each publication replaces it.
-          git push --quiet --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:coverage
+          # Replace only the snapshot read above. An empty lease creates the branch only if it is still absent.
+          git push --quiet --force-with-lease="refs/heads/coverage:$BASE" \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/coverage
+          revision="$(git rev-parse HEAD)"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
           echo "Published https://github.com/${GITHUB_REPOSITORY}/blob/coverage/COVERAGE.md" >> "$GITHUB_STEP_SUMMARY"
 
   issues:
@@ -835,8 +893,19 @@ jobs:
       - name: Update the tracking and bug issues
         env:
           GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.publish.outputs.revision }}
         run: |
           set -euo pipefail
+          # A newer publication can finish while this job waits in the issue queue.
+          if ! [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The publication did not identify its coverage commit."
+            exit 1
+          fi
+          current="$(git ls-remote --exit-code --heads origin refs/heads/coverage | cut -f1)"
+          if [ "$current" != "$REVISION" ]; then
+            echo "A later publication superseded this report. Leaving issue reconciliation to that run."
+            exit 0
+          fi
           python -m tools.coverage issues published/coverage.json --repository "$GITHUB_REPOSITORY" | tee changes.txt
           {
             echo "### Issue changes"
