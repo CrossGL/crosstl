@@ -198,9 +198,12 @@ class MetalIdentifierMixin:
             return self.render_resolved_static_constant(static_key)
         if self.current_constructor_member_type(name) is None:
             return None
-        return (
-            f"{self.render_identifier(result_name)}."
-            f"{self.sanitize_identifier(name)}"
+        path = self.anonymous_member_paths.get(owner, {}).get(name, [name])
+        return ".".join(
+            [
+                self.render_identifier(result_name),
+                *(self.sanitize_identifier(part) for part in path),
+            ]
         )
 
     def substitute_integral_constant_members(self, name):

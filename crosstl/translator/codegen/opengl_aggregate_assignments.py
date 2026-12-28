@@ -57,7 +57,9 @@ class OpenGLAggregateAssignmentMixin:
             )
             return constructor, expected_count, element_types
 
-        member_types = self.struct_member_types.get(mapped_type)
+        member_types = self.struct_member_types.get(
+            self.glsl_source_type_identifier_name(mapped_type)
+        )
         if member_types is not None:
             element_types = list(member_types.values())
             return mapped_type, len(element_types), element_types
