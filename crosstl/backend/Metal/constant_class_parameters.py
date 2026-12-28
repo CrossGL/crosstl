@@ -101,7 +101,9 @@ class _ConstantClasses:
         names = {name for name, _ in matches} | {alias["name"] for alias in aliases}
         # Include ordinary templates in lookup. A nearer Float<N> alias or
         # data-bearing class may hide a constant with the same spelling.
-        self._declarations: dict[str, dict[str, int]] = {}
+        # Index each visible spelling by declaration position and the
+        # fully qualified type it denotes, including using-declarations.
+        self._declarations: dict[str, dict[str, tuple[int, str]]] = {}
         scopes = preprocessor._find_lexical_brace_scopes(code)
         namespace_scopes = {(start, end) for start, end, _ in self._spans}
         namespace_scopes.add((0, len(code)))
@@ -117,11 +119,10 @@ class _ConstantClasses:
             if name in names and at_namespace_scope(declaration.start()):
                 qualified = self._qualified(name, declaration.start())
                 self._declarations.setdefault(name, {}).setdefault(
-                    qualified, declaration.start()
+                    qualified, (declaration.start(), qualified)
                 )
         # A using-declaration introduces the name in its own namespace,
         # including when that namespace is reopened later in the file.
-        self._imports: dict[str, str] = {}
         for directive in _USING.finditer(masked):
             name = directive[1].split("::")[-1].strip()
             if name not in names or not at_namespace_scope(directive.start()):
@@ -129,8 +130,7 @@ class _ConstantClasses:
             target = self._resolve(directive[1], directive.start())
             if target is not None:
                 local = self._qualified(name, directive.start())
-                self._declarations[name].setdefault(local, directive.start())
-                self._imports[local] = target
+                self._declarations[name].setdefault(local, (directive.start(), target))
         self._aliases = {
             self._qualified(alias["name"], alias.start()): alias["type"]
             for alias in aliases
@@ -152,13 +152,14 @@ class _ConstantClasses:
         for name in pre._metal_namespace_reference_candidates(
             reference, namespace, globally_qualified=reference.startswith("::")
         ):
-            if name in candidates and candidates[name] <= position:
-                return self._imports.get(name, name)
+            declaration = candidates.get(name)
+            if declaration is not None and declaration[0] <= position:
+                return declaration[1]
         if "::" in reference:
             return None
         imported = {
-            self._imports.get(name, name)
-            for name, start in candidates.items()
+            target
+            for name, (start, target) in candidates.items()
             if start <= position
             and pre._metal_namespace_declaration_visible(
                 name.rpartition("::")[0], None, position, self._visibility
