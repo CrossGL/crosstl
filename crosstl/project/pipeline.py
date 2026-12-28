@@ -306,6 +306,7 @@ from crosstl.translator.semantics.narrow_storage import (
     recording_kept_source_bytes,
     request_narrow_buffer_layout,
 )
+from crosstl.translator.semantics.subgroup_matrices import keep_native_matrices
 from crosstl.translator.semantics.word_view_fallback import (
     generate_or_view_words,
     request_word_views,
@@ -27986,6 +27987,7 @@ def _crossgl_ast_for_project_target(
     include_paths: Sequence[str],
     defines: Mapping[str, str],
     source_options: Mapping[str, Any],
+    profile: str | None = None,
     source_is_materialized: bool = False,
     frozen_constants: Sequence[Mapping[str, Any]] = (),
     entry_point: str | None = None,
@@ -28047,6 +28049,7 @@ def _crossgl_ast_for_project_target(
     if word_views:
         request_word_views(ast)
     request_narrow_buffer_layout(ast, narrow_buffer_layout, target)
+    keep_native_matrices(ast, profile or target)
     apply_rule_carrying(ast, original_source_backend, target, entry_point)
     return ast
 
@@ -30570,6 +30573,7 @@ def _translate_project_impl(
                     crossgl_ast = None
                     import_crossgl_ast = functools.partial(
                         _crossgl_ast_for_project_target,
+                        profile=profile,
                         input_path=translation_input_path,
                         source_backend=translation_source_backend,
                         original_source_backend=unit.source_backend,

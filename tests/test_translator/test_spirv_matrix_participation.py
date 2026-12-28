@@ -164,7 +164,10 @@ def test_project_distinguishes_unverified_operations_from_translated_shaders(
     assert not (tmp_path / diagnostic["details"]["targetArtifact"]).exists()
     valid = next(a for a in payload["artifacts"] if a["status"] == "translated")
     assert valid["provenance"]["targetProfile"] == PROFILE
-    _validate(tmp_path, (tmp_path / valid["path"]).read_text(encoding="utf-8"))
+    assembly = (tmp_path / valid["path"]).read_text(encoding="utf-8")
+    assert "OpCooperativeMatrixLoadKHR" in assembly
+    assert "OpCooperativeMatrixStoreKHR" in assembly
+    _validate(tmp_path, assembly)
 
 
 def test_zero_argument_helper_in_uniform_control(tmp_path):
@@ -298,3 +301,47 @@ def test_profile_provenance_survives_report_validation_and_checkpoint_resume(tmp
         config, targets=PROFILE, checkpoint_path=checkpoint, resume=True
     )
     assert resumed.to_json()["artifacts"][0]["provenance"]["targetProfile"] == PROFILE
+
+
+def test_project_keeps_native_matrix_operations_before_semantic_lowering(tmp_path):
+    # A complete product also has a software implementation. Selecting a native
+    # profile must keep the operation visible to the participation check.
+    shader = """
+    shader Product {
+        compute {
+            layout(local_size_x=32,local_size_y=1,local_size_z=1) in;
+            layout(set=0,binding=0) buffer float* input;
+            layout(set=0,binding=1) buffer float* output;
+            void product(uint n) {
+                CooperativeMatrix<float,8,8,subgroup> a;
+                CooperativeMatrix<float,8,8,subgroup> b;
+                CooperativeMatrix<float,8,8,subgroup> r;
+                cooperative_matrix_load(a,input,8);
+                cooperative_matrix_load(b,input+64,8);
+                if(n==0u) {
+                    r = cooperative_matrix_multiply(a,b);
+                    cooperative_matrix_store(output,r,8);
+                }
+            }
+            void main() { product(gl_SubgroupID); }
+        }
+    }
+    """
+    (tmp_path / "good.cgl").write_text(shader, encoding="utf-8")
+    (tmp_path / "bad.cgl").write_text(
+        shader.replace("gl_SubgroupID", LANE), encoding="utf-8"
+    )
+    config = ProjectConfig(
+        root=tmp_path, include_patterns=("*.cgl",), targets=(PROFILE,), output_dir="out"
+    )
+    payload = translate_project(config, max_workers=2).to_json()
+    assert payload["summary"]["translatedCount"] == 1, payload["diagnostics"]
+    (diagnostic,) = payload["diagnostics"]
+    assert diagnostic["details"]["cooperativeMatrix"]["operation"] == "multiply"
+    assert diagnostic["details"]["cooperativeMatrix"]["controllingExpression"] == LANE
+    assert not (tmp_path / "out/vulkan/bad.spvasm").exists()
+    assembly = (tmp_path / "out/vulkan/good.spvasm").read_text(encoding="utf-8")
+    assert assembly.count("OpCooperativeMatrixLoadKHR") == 2
+    assert assembly.count("OpCooperativeMatrixMulAddKHR") == 1
+    assert assembly.count("OpCooperativeMatrixStoreKHR") == 1
+    _validate(tmp_path, assembly)
