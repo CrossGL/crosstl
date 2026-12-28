@@ -1,7 +1,6 @@
 """High-level translation API and command-line entry point for CrossGL Translator."""
 
 import argparse
-import copy
 import functools
 import importlib
 import importlib.util
@@ -295,6 +294,7 @@ class _TargetProgram:
     program: Any = None
     code: Optional[str] = None
     index_ranges: str = "assumed"
+    kernel_entries: tuple = ()
 
 
 def _linked_source_backend(path, file_path, source_backend):
@@ -313,6 +313,7 @@ def _target_program(
     source_options,
     entry_point,
     entry_points=None,
+    split_kernels=False,
     word_views=False,
     narrow_buffer_layout="widened",
     imported_only=False,
@@ -489,6 +490,11 @@ def _target_program(
             imported_only=True,
         ).program,
     )
+    if split_kernels:
+        from .translation_artifacts import imported_kernel_entries
+
+        target.kernel_entries = imported_kernel_entries(program)
+        entry_points = [name for _, name in target.kernel_entries]
     if word_views or needs_word_views(program, normalized_backend):
         request_word_views(program)
     request_narrow_buffer_layout(program, narrow_buffer_layout, normalized_backend)
@@ -600,40 +606,20 @@ def translate_entries(
     Returns the artifacts by entry name, in the order given.
     """
     names = [_validated_entry_point(name) for name in entry_points]
-    import_target = functools.lru_cache(maxsize=None)(
-        lambda word_views=False: _target_program(
-            file_path,
-            backend,
-            source_backend,
-            include_paths=include_paths,
-            defines=defines,
-            source_options=source_options,
-            entry_point=names[0] if names else None,
-            entry_points=names,
-            narrow_buffer_layout=narrow_buffer_layout,
-            word_views=word_views,
-        )
-    )
-    target = import_or_view_words(import_target)
-    copies = callable(
-        getattr(get_codegen(target.requested_backend), "entry_scoped_ast", None)
-    )
-    check_index_ranges(index_ranges)
-    target.index_ranges = index_ranges
-    artifacts = {}
-    for name in names:
+    from .translation_artifacts import render_entries
 
-        def generate(program, name=name):
-            # A generator legalizes the program it is given in place; entry_scoped_ast returns a copy instead.
-            program = program if copies else copy.deepcopy(program)
-            return _generate_for_target(target, name, program)
-
-        code, _codegen = generate_or_view_words(
-            target.program, generate, lambda: import_target(True).program
-        )
-        artifacts[name] = _finish_output(
-            code, target.normalized_backend, format_output, None
-        )
+    artifacts, _ = render_entries(
+        file_path,
+        backend,
+        source_backend,
+        names,
+        format_output,
+        include_paths=include_paths,
+        defines=defines,
+        source_options=source_options,
+        narrow_buffer_layout=narrow_buffer_layout,
+        index_ranges=index_ranges,
+    )
     return artifacts
 
 
