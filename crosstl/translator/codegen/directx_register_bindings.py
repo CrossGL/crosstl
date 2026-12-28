@@ -26,8 +26,9 @@ from ..ast import (
     WhileNode,
 )
 from ..refusals import DirectXRefusal
+from ..semantics.vulkan_hlsl import VULKAN_HLSL
 from ..validation import expression_debug_name
-from .array_utils import evaluate_literal_int_expression
+from .array_utils import evaluate_literal_int_expression, split_array_type_suffix
 from .directx_values import (
     DirectXTextureOffsetError,
     _DirectXResourceRegisterAllocator,
@@ -132,9 +133,10 @@ class DirectXRegisterBindingMixin:
     ):
         self.directx_resource_register_overrides = {}
         self.hlsl_unbounded_array_space_overrides = {}
-        self.hlsl_unbounded_array_space_overrides = hlsl_unbounded_array_spaces(
-            self, global_vars, cbuffers
-        )
+        if self.target_profile != VULKAN_HLSL:
+            self.hlsl_unbounded_array_space_overrides = hlsl_unbounded_array_spaces(
+                self, global_vars, cbuffers
+            )
         relocatable_metadata = []
         # Fixed cbuffer registers are emitted after the globals, but an implicitly bound global resource must not
         # take them first, so they are reserved here too (generate_cbuffers re-reserves them idempotently).
@@ -1379,6 +1381,120 @@ class DirectXRegisterBindingMixin:
             return func_expr.name
         return None
 
+    def hlsl_is_combined_descriptor(self, source_type):
+        return self.target_profile == VULKAN_HLSL and self.resource_base_type(
+            source_type
+        ).startswith(("sampler", "isampler", "usampler"))
+
+    def append_hlsl_implicit_samplers(
+        self,
+        params,
+        sampler_parameters,
+        param_names,
+        texture_name,
+        source_type,
+        parameter_type,
+        sampler_info,
+    ):
+        """Mirror the image array dimensions for a Vulkan combined sampler parameter."""
+        suffix = ""
+        if self.hlsl_is_combined_descriptor(source_type) and sampler_info["synthetic"]:
+            suffix = split_array_type_suffix(parameter_type)[1]
+        if sampler_info["synthetic"]:
+            sampler_type = (
+                "SamplerComparisonState"
+                if sampler_info["comparison"]
+                else "SamplerState"
+            )
+            sampler_name = sampler_info["sampler_name"]
+            params.append(f"{sampler_type} {sampler_name}{suffix}")
+            sampler_parameters.add(sampler_name)
+        regular_sampler_name = self.implicit_regular_sampler_name(
+            texture_name, sampler_info
+        )
+        if (
+            sampler_info.get("regular")
+            and sampler_info.get("comparison")
+            and regular_sampler_name != sampler_info["sampler_name"]
+            and regular_sampler_name not in param_names
+        ):
+            params.append(f"SamplerState {regular_sampler_name}{suffix}")
+            sampler_parameters.add(regular_sampler_name)
+        query_sampler_name = self.implicit_query_lod_sampler_name(
+            texture_name, sampler_info
+        )
+        if (
+            sampler_info.get("query_lod")
+            and query_sampler_name != sampler_info["sampler_name"]
+            and query_sampler_name not in param_names
+        ):
+            params.append(f"SamplerState {query_sampler_name}{suffix}")
+            sampler_parameters.add(query_sampler_name)
+
+    def hlsl_implicit_sampler_declaration(
+        self,
+        sampler_type,
+        sampler_name,
+        space,
+        combined_binding,
+        array_suffix,
+        used,
+        registers,
+    ):
+        """Allocate a Direct3D sampler or reuse a Vulkan combined image binding."""
+        self.sampler_variables.add(sampler_name)
+        if combined_binding:
+            if array_suffix:
+                self.hlsl_combined_sampler_arrays.add(sampler_name)
+            return f"{combined_binding}{sampler_type} {sampler_name}{array_suffix};\n"
+        binding = self.next_available_resource_register(used, "s", registers, space, 1)
+        self.reserve_resource_register_range(used, "s", binding, 1, sampler_name, space)
+        register = self.resource_register_suffix_for_space("s", binding, space)
+        self.advance_resource_register(registers, space, binding, 1)
+        return f"{sampler_type} {sampler_name}{register};\n"
+
+    def hlsl_paired_sampler(self, texture, sampler, rendered=None):
+        """Index a combined sampler array exactly as its image, including nonuniform indexing."""
+        if self.target_profile != VULKAN_HLSL or not isinstance(
+            texture, ArrayAccessNode
+        ):
+            return sampler
+        base = self.expression_name(texture)
+        if base in self.current_implicit_texture_samplers:
+            if (
+                sampler in self.local_variable_types
+                or not self.hlsl_is_combined_descriptor(
+                    self.local_variable_types.get(base, "")
+                )
+            ):
+                return sampler
+        elif sampler not in self.hlsl_combined_sampler_arrays:
+            return sampler
+        access = texture
+        while isinstance(access, ArrayAccessNode):
+            index = access.index
+            if (
+                isinstance(index, FunctionCallNode)
+                and self.function_call_name(index)
+                in self.HLSL_NONUNIFORM_RESOURCE_INDEX_NAMES
+                and len(index.arguments) == 1
+            ):
+                index = index.arguments[0]
+            if not self.hlsl_expression_is_repeatable(index):
+                raise DirectXRefusal(
+                    "Vulkan combined sampler arrays require an index without side effects"
+                )
+            access = access.array
+        expression = (
+            rendered if rendered is not None else self.generate_expression(texture)
+        )
+        prefix = self.generate_expression(access)
+        if not expression.startswith(prefix + "["):
+            raise DirectXRefusal(
+                "Cannot preserve the index of a Vulkan combined sampler array"
+            )
+        return sampler + expression[len(prefix) :]
+
     def texture_call_parts(self, args, func_name=None):
         explicit_sampler = self.is_explicit_sampler_argument(args)
         coord_index = 2 if explicit_sampler else 1
@@ -1416,6 +1532,8 @@ class DirectXRegisterBindingMixin:
             sampler_name = self.current_implicit_texture_samplers.get(
                 texture_base_name, member_sampler or f"{texture_base_name}Sampler"
             )
+        if not explicit_sampler and self.target_profile == VULKAN_HLSL:
+            sampler_name = self.hlsl_paired_sampler(args[0], sampler_name, texture_name)
         coord = self.generate_expression(args[coord_index])
         extra_args = args[coord_index + 1 :]
         return texture_name, sampler_name, coord, extra_args
