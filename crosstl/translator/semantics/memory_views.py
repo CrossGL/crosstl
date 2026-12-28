@@ -755,6 +755,7 @@ def declare_block_words(block, views):
     size = views.stride(views.shape(member.member_type))
     count = A.LiteralNode(-(-size // 16), A.PrimitiveType("int"))
     member.member_type = A.ArrayType(A.NamedType("uvec4"), count)
+    member.attributes = [a for a in member.attributes or [] if a.name != "packed"]
     block.attributes = [a for a in block.attributes if a.name != "buffer_layout"]
 
 
