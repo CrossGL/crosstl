@@ -303,6 +303,19 @@ jobs:
             coverage-pairs-linux.json
           retention-days: 14
 
+      # Exercise both sides of each resource comparison after preserving the measurements.
+      - name: Check texture, image and counter readbacks on Mesa
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 5
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/conformance/test_glsl_resources.py::test_coverage_compares_resource_reads_on_llvmpipe
+          tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe
+          tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl
+
   # One leg per language: each compiles four probes per feature, and together they would outlast a job's timeout.
   compute:
     name: Coverage (${{ matrix.name }})

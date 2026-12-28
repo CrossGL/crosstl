@@ -123,3 +123,41 @@ def test_required_checks_keep_real_passes_and_reject_skips(tmp_path, skip):
         assert "test_excluded" not in result.stderr
     else:
         assert "2 passed" in result.stdout
+
+
+def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
+    workflow = yaml.safe_load(
+        WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
+    )
+    job = workflow["jobs"]["linux"]
+    check = _step(job, "Check texture, image and counter readbacks on Mesa")
+    before = job["steps"][: job["steps"].index(check)]
+    assert any(
+        step.get("uses", "").startswith("actions/upload-artifact@")
+        and step["with"]["name"] == "coverage-linux"
+        for step in before
+    )
+    for name in (
+        "Install pinned Linux DXC",
+        "Install pinned glslang and SPIRV-Tools",
+        "Install Mesa llvmpipe and lavapipe",
+        "Install naga",
+    ):
+        assert _step(job, name) in before
+    assert (
+        check["if"]
+        == "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+    )
+    assert not check.get("continue-on-error")
+    assert check["env"]["CROSSTL_CONFORMANCE_NATIVE"] == "1"
+    assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    assert check["run"].split() == [
+        "python",
+        "-m",
+        "tools.pytest_required",
+        "-q",
+        "-rs",
+        "tests/conformance/test_glsl_resources.py::test_coverage_compares_resource_reads_on_llvmpipe",
+        "tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe",
+        "tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl",
+    ]

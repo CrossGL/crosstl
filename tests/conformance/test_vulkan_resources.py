@@ -13,7 +13,7 @@ import pytest
 
 from . import glsl_resources, vulkan_resources
 from .interface import InterfaceChanged, interface
-from .runtimes import RUNTIMES, provision
+from .runtimes import RUNTIMES, Provision, provision
 
 _HEADER = """OpCapability Shader
 OpMemoryModel Logical GLSL450
@@ -457,7 +457,10 @@ _CUBE_READ = (
 
 _LEVELS = "layout(binding = 3) uniform sampler3D t;"
 _LEVELS_READ = "outp[i] = textureLod(t, vec3(fin[i], 0.5, 0.25), float(i % 2u)).x + float(textureQueryLevels(t));"
-_SHADOW = "layout(binding = 3) uniform textureCube t;\nlayout(binding = 4) uniform samplerShadow s;"
+_SHADOW = (
+    "#extension GL_EXT_texture_shadow_lod : require\n"
+    "layout(binding = 3) uniform textureCube t;\nlayout(binding = 4) uniform samplerShadow s;"
+)
 _SHADOW_READ = (
     "outp[i] = textureLod(samplerCubeShadow(t, s), vec4(1.0, fin[i], 0.5, 0.4), 0.0);"
 )
@@ -472,22 +475,48 @@ def _glsl(declarations, body, element="float", input="fin"):
 
 
 def _run(native, translated):
-    from tools.coverage import execution
+    from tools.coverage import execution, lowering
     from tools.coverage.model import Feature, Result
 
     runtime = RUNTIMES["vulkan-lavapipe"]
     provided = provision(runtime)
     if not provided.available:
         pytest.skip(provided.reason)
-    sources = tuple(execution.as_spirv("glsl", text) for text in (native, translated))
-    if not all(sources):
-        pytest.skip("glslang writes no SPIR-V for the probe")
+    if not lowering.can_lower("glsl"):
+        pytest.skip("needs glslang and spirv-dis")
+
+    def assemble(text):
+        assembly, log = lowering.lower("glsl", text, keep_bindings=True)
+        assert assembly, log
+        return assembly
+
+    sources = tuple(assemble(text) for text in (native, translated))
     feature = Feature("spirv", "construct", "vulkan-resources", None)
     [result], used = execution.run(
         [Result(feature, "output", "supported", sources=sources)], runtimes=runtime.id
     )
     assert used == [runtime.id]
+    assert result.runtime == runtime.id, result.unrun or result.detail
     return result
+
+
+def test_resource_controls_reject_failed_compilation_and_unmeasured_results(
+    monkeypatch,
+):
+    from tools.coverage import execution, lowering
+
+    monkeypatch.setattr(
+        __name__ + ".provision",
+        lambda runtime: Provision(runtime.id, runtime.target, True),
+    )
+    monkeypatch.setattr(lowering, "can_lower", lambda _: True)
+    monkeypatch.setattr(lowering, "lower", lambda *_a, **_kw: ("", "missing extension"))
+    with pytest.raises(AssertionError, match="missing extension"):
+        _run("reference", "translated")
+    monkeypatch.setattr(lowering, "lower", lambda *_a, **_kw: ("assembly", ""))
+    monkeypatch.setattr(execution, "run", lambda items, runtimes: (items, [runtimes]))
+    with pytest.raises(AssertionError):
+        _run("reference", "translated")
 
 
 @pytest.mark.skipif(
