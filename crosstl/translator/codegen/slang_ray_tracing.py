@@ -13,8 +13,19 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import SlangRefusal
+from ..semantics.slang_traversal import TRAVERSAL_QUERIES
 from .array_utils import split_array_type_suffix
 
+_RAY_INTRINSICS = frozenset(
+    {
+        *TRAVERSAL_QUERIES,
+        "TraceRay",
+        "CallShader",
+        "ReportHit",
+        "AcceptHitAndEndSearch",
+        "IgnoreHit",
+    }
+)
 _NUMBERS = frozenset({"int", "uint", "half", "float", "double"})
 
 
@@ -153,13 +164,7 @@ class SlangRayTracingMixin:
         return calls
 
     def slang_ray_tracing_intrinsic_names(self):
-        return {
-            "TraceRay",
-            "CallShader",
-            "ReportHit",
-            "AcceptHitAndEndSearch",
-            "IgnoreHit",
-        }
+        return _RAY_INTRINSICS
 
     def slang_ray_tracing_call_parts(self, node, include_user_functions=False):
         if isinstance(node, RayTracingOpNode):
@@ -687,6 +692,16 @@ class SlangRayTracingMixin:
                 self.register_variable_type(name, type_name)
 
             for operation, args in calls:
+                if operation in TRAVERSAL_QUERIES:
+                    allowed_stages[operation] = (
+                        {"anyhit", "closesthit", "intersection"}
+                        if operation in {
+                            "GetTransformListHandle",
+                            "GetTransformListSize",
+                        }
+                        else self.slang_ray_stage_types()
+                    )
+                    expected_arg_counts[operation] = {TRAVERSAL_QUERIES[operation][0]}
                 if operation not in allowed_stages:
                     continue
                 if shader_stage not in allowed_stages[operation]:
@@ -732,6 +747,8 @@ class SlangRayTracingMixin:
             self.buffer_resource_accesses = saved_buffer_resource_accesses
 
     def slang_ray_tracing_result_type(self, operation):
+        if operation in TRAVERSAL_QUERIES:
+            return TRAVERSAL_QUERIES[operation][1]
         return {
             "TraceRay": "void",
             "CallShader": "void",

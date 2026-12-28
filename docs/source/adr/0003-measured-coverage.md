@@ -61,6 +61,20 @@ rustc with the rust-gpu backend (Rust) or clang for its SPIR target (OpenCL C); 
 Input probes are validated by emitting the imported CrossGL back to the source language. Clang 18 checks OpenCL C 3.0 for SPIR
 on both the native round trip and the separate CrossGL output probes. Older reports checked OpenCL C input by
 translating to HLSL. The OpenCL C to HLSL cell now measures that translation separately with DXC.
+Slang's eight OptiX traversal queries need the SDK headers in addition to slangc and nvcc. To check them,
+set `CROSSTL_COVERAGE_OPTIX_INCLUDE` to the SDK's `include` directory containing `optix.h` and `optix_device.h`.
+For example, with the [OptiX 9.1.0 headers](https://github.com/NVIDIA/optix-dev/tree/v9.1.0/include) installed
+under `/opt/optix`, run
+
+```sh
+CROSSTL_COVERAGE_OPTIX_INCLUDE=/opt/optix/include python -m tools.coverage run \
+    --backend slang --feature GetTraversableChild --output traversal.json
+```
+
+The checker compiles closest-hit shaders to CUDA and inspects the PTX for the query and its result stores.
+This measures compilation only. Running a ray tracing pipeline would also require a device, a scene and
+valid traversable handles. Without the SDK headers both directions stay untested.
+
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
 at slot n: `tools/coverage/execution.py` gives the native probe and CrossTL's translation the same inputs through the

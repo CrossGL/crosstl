@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import constructs, execution, lanes, ray_addresses, uniform_probes
+from . import constructs, execution, lanes, optix, ray_addresses, uniform_probes
 from .dialect import Buffer, Dialect, NoSpelling, ProbeError
 from .languages import DIALECTS
 from .model import (
@@ -586,6 +586,12 @@ def build(
             raise ProbeError("language-level features have no baseline probe")
         source, entry, suffix = constructs.build(feature, dialect)
         return Probe(language, source, entry, suffix)
+    if feature.language == "slang" and feature.target == "optix":
+        if baseline:
+            raise ProbeError("OptiX traversal needs an active ray")
+        return Probe(
+            language, optix.probe(feature, dialect), dialect.entry, dialect.suffix
+        )
     # A counterpart stands in for a signature the probes cannot spell, but only in the CrossGL probe.
     if feature.signature is None and not (crossgl and feature.counterpart):
         raise ProbeError(feature.note or "the feature list gives no signature")

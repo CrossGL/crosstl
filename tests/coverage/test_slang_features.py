@@ -268,8 +268,12 @@ def test_slang_stages_targets_and_explicit_generic_arguments():
     assert features["clip"].target == ""
     # An OptiX capability implies the CUDA target, but nvcc needs the OptiX SDK headers for it.
     traversable = features["GetTraversableChild"]
-    assert (traversable.signature, traversable.target) == (None, "")
-    assert traversable.note == slang.OPTIX_NOTE
+    assert traversable.signature == Signature(Type("uint64"), (Param(Type("uint64")),))
+    assert (traversable.target, traversable.stage, traversable.note) == (
+        "optix",
+        "closest-hit",
+        "",
+    )
     # No argument fixes bit_cast's result type, so the probe names it.
     assert features["bit_cast"].spelling == "bit_cast<int>"
     # CrossGL's bit cast is as_type, which keeps the generic argument the probe names.
