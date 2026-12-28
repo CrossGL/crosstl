@@ -387,6 +387,10 @@ function draw({ requests, positions }) {
         !gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA32F, gl.SAMPLES).includes(4)) {
       return { unrun: 'no four-sample RGBA32F support' };
     }
+    const invariant = name === 'invariant-position';
+    const debug = invariant ? gl.getExtension('WEBGL_debug_shaders') : null;
+    if (invariant && !debug) return { unrun: 'no compiled position metadata' };
+    let module;
     const program = gl.createProgram();
     const size = name === 'point-size';
     try {
@@ -398,6 +402,9 @@ function draw({ requests, positions }) {
         const shader = gl.createShader(type);
         gl.shaderSource(shader, code);
         gl.compileShader(shader);
+        if (invariant && type === gl.VERTEX_SHADER && gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+          module = debug.getTranslatedShaderSource(shader);
+        }
         gl.attachShader(program, shader);
         gl.deleteShader(shader);
         if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
@@ -419,6 +426,7 @@ function draw({ requests, positions }) {
       if (texture && !bindTextures(program, texture, textures)) {
         return { rebound: 'unexpected WebGL sampler type, length or unit' };
       }
+      if (invariant) return { values: feedback(false), module };
       if (multiview) return multiviewPixels(multiview);
       if (name === 'centroid-interpolation') return centroidPixels();
       if (inputs.length) return uniformRows(program, inputs, roundTrip && index === 1, request, index === 1);

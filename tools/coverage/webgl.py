@@ -21,6 +21,7 @@ from pathlib import Path
 from . import (
     webgl_control,
     webgl_encoding,
+    webgl_invariant,
     webgl_math,
     webgl_operators,
     webgl_textures,
@@ -33,7 +34,13 @@ from .model import Result
 RUNTIME = "webgl2-swiftshader"
 PACKAGE = "CROSSTL_COVERAGE_PLAYWRIGHT"
 SCRIPT = Path(__file__).with_name("webgpu") / "webgl.mjs"
-VERTEX = {"vertex", "vertex-index", "instance-index", "point-size"}
+VERTEX = {
+    "vertex",
+    "vertex-index",
+    "instance-index",
+    "point-size",
+    "invariant-position",
+}
 FRAGMENT = {
     "fragment",
     "discard",
@@ -132,9 +139,11 @@ def accepts(result: Result) -> bool:
         )
     if names in (["iin"], ["fin"], ["fin", "iin"]):
         return True
-    if feature.name in {"centroid-interpolation", "view-index"} and (
-        feature.category != "graphics" or feature.signature or feature.counterpart
-    ):
+    if feature.name in {
+        "centroid-interpolation",
+        "view-index",
+        "invariant-position",
+    } and (feature.category != "graphics" or feature.signature or feature.counterpart):
         return False
     return (feature.stage == "vertex" and feature.name in VERTEX) or (
         feature.stage == "fragment" and feature.name in FRAGMENT
@@ -330,7 +339,23 @@ def _judge(result, identity, pair):
                     expected = values
                     continue
             elif values == expected:
-                continue
+                if name != "invariant-position":
+                    continue
+                # Equal position values alone cannot establish invariance.
+                invariant = webgl_invariant.position(record.get("module"))
+                if invariant:
+                    continue
+                if invariant is None or not index:
+                    return replace(
+                        result,
+                        unrun=f"on {RUNTIME}, {role} has no verified invariant position",
+                    )
+                return replace(
+                    result,
+                    outcome="wrong",
+                    runtime=RUNTIME,
+                    detail=f"on {RUNTIME}, the translation {execution.LOST_INVARIANCE}\nThe compiled gl_Position output lacks Invariant.\n{identity}",
+                )
             else:
                 slot = next(
                     i for i, (x, y) in enumerate(zip(values, expected)) if x != y

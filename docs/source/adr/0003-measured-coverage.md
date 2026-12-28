@@ -124,10 +124,13 @@ A mixed comparison records both devices as one runtime, for example `webgpu-vulk
 Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. Selecting only
 `--runtimes vulkan-lavapipe` preserves the SPIR-V path and its validation diagnostics.
 
-The Linux job runs fourteen WebGL 2 graphics probes on headless Chromium's SwiftShader renderer.
+The Linux job runs fifteen WebGL 2 graphics probes on headless Chromium's SwiftShader renderer.
 The browser compiles the native and translated stages unchanged, each with the same companion
-stage. Four vertex probes capture positions and point size by transform feedback across three
-vertices and two instances. Ten fragment probes use a four-by-four floating-point framebuffer.
+stage. Five vertex probes capture positions and point size by transform feedback across three
+vertices and two instances. For invariant position, `spirv-dis` reads the exact compiled
+vertex module reported by ANGLE through `WEBGL_debug_shaders`. Both modules must
+mark the same live position member with `Invariant` and `BuiltIn Position`. An
+unavailable module leaves the comparison unmeasured. Ten fragment probes use a four-by-four floating-point framebuffer.
 They check pixel centers, discard, both face orientations, flat interpolation, point coordinates,
 both color attachments and exact depth equality. The centroid check resolves a triangle
 edge with only one of four samples covered. A multiview draw checks each layer's

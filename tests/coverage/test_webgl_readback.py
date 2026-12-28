@@ -24,6 +24,7 @@ _MUTATIONS = {
     "multiple-render-targets": ("uv.y, uv.x", "uv.x, uv.y"),
     "point-coordinate": ("gl_PointCoord", "gl_PointCoord.yx"),
     "vertex": ("* 2.0", "* 1.0"),
+    "invariant-position": ("* 2.0", "* 1.0"),
     "vertex-index": ("gl_VertexID", "0"),
     "instance-index": ("gl_InstanceID", "0"),
     "point-size": ("gl_PointSize = 2.0", "gl_PointSize = 1.0"),
@@ -46,7 +47,7 @@ def test_browser_execution_is_separate_from_the_opengl_es_link(monkeypatch):
     assert linking.linkable(row)
     for other in (
         _row("fragment", "vertex"),
-        _row("invariant-position", "vertex"),
+        _row("invariant-position", "fragment"),
         _row("centroid-interpolation", "vertex"),
         _row("view-index", "vertex"),
         _row("abs", "fragment"),
@@ -797,3 +798,69 @@ def test_webgl_math_requires_an_accurate_native_draw_and_exact_translation(
         result = judge(bad, bad)
         assert not result.runtime and "native probe diverged" in result.unrun
         assert f"Component {slot} " in result.unrun
+
+
+def test_webgl_invariant_requires_the_same_live_position_member():
+    from tools.coverage import webgl_invariant
+
+    assembly = (
+        'OpEntryPoint Vertex %3 "main" %36\n'
+        "OpMemberDecorate %46 0 Invariant\n"
+        "OpMemberDecorate %46 0 BuiltIn Position\n"
+        "%32 = OpTypePointer Output %46\n"
+        "%36 = OpVariable %32 Output\n"
+    )
+    assert webgl_invariant._member(assembly) is True
+    assert (
+        webgl_invariant._member(assembly.replace("0 Invariant", "1 Invariant")) is False
+    )
+    assert (
+        webgl_invariant._member(assembly.replace("%46 0 Invariant", "%40 0 Invariant"))
+        is False
+    )
+    fake = assembly.replace(
+        "OpMemberDecorate %46 0 Invariant",
+        'OpName %3 "OpMemberDecorate %46 0 Invariant"',
+    )
+    assert webgl_invariant._member(fake) is False
+    for missing in (
+        assembly.replace("Variable %32", "Variable %33"),
+        assembly.replace("Vertex", "Fragment"),
+        assembly.replace('"main" %36', '"main" %360'),
+    ):
+        assert webgl_invariant._member(missing) is None
+    for unreadable in (None, "", assembly, "0x07230203,broken"):
+        assert webgl_invariant.position(unreadable) is None
+
+
+def test_webgl_invariance_is_checked_even_when_positions_match():
+    if not os.environ.get(webgl.PACKAGE):
+        pytest.skip("WebGL 2 browser worker is not configured")
+    from tools.coverage import issues, report
+
+    row = _row("invariant-position", "vertex")
+    native = probes.build(row.feature, "webgl").source
+    dropped = native.replace("invariant gl_Position;", "")
+    assert dropped != native
+    row = replace(row, sources=(native, dropped))
+    identity, comparisons = webgl._readbacks([(0, row)])
+    (pair,) = comparisons
+    assert (
+        pair[0]["values"]
+        == pair[1]["values"]
+        == list(webgl._positions("invariant-position"))
+    )
+    result = webgl._judge(row, identity, pair)
+    assert result.runtime == webgl.RUNTIME and result.outcome == "wrong"
+    assert execution.failure(result.detail) == execution.LOST_INVARIANCE
+    actions = issues.plan(
+        report.build([result], ["webgl"], ["input"], execute=True), []
+    )
+    assert any(a.key.startswith("wrong/webgl/input/") for a in actions)
+    missing = {"values": pair[0]["values"]}
+    for unknown in ([missing, pair[1]], [pair[0], missing], [pair[1], pair[0]]):
+        unchecked = webgl._judge(row, identity, unknown)
+        assert (
+            not unchecked.runtime
+            and "no verified invariant position" in unchecked.unrun
+        )
