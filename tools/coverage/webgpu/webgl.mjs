@@ -352,6 +352,20 @@ function draw({ requests, positions }) {
     }
   }
 
-  const results = requests.map(row => row.sources.map((source, i) => read(row, source, i)));
+  // The same reference is shared by both directions and mutation controls.
+  // Cache only successful reads in this context, with the complete draw state.
+  // roundTrip affects only the translation, which always executes separately.
+  const native = new Map();
+  const results = requests.map(row => row.sources.map((source, i) => {
+    if (i) return read(row, source, i);
+    // JSON normally folds -0 to 0. Mark negative zeros in the numeric
+    // payloads so the key preserves the sign of every uniform value.
+    const key = JSON.stringify({ ...row, sources: [source], roundTrip: false },
+      (_, value) => Object.is(value, -0) ? '-0' : value);
+    if (native.has(key)) return native.get(key);
+    const result = read(row, source, i);
+    if (result.values) native.set(key, result);
+    return result;
+  }));
   return { version, renderer, results };
 }

@@ -119,6 +119,58 @@ def test_incomplete_translation_feedback_does_not_match_or_establish_a_wrong_res
     assert changed.outcome == "wrong" and execution.DIVERGED in changed.detail
 
 
+def test_identical_webgl_references_keep_independent_translation_evidence(monkeypatch):
+    if not os.environ.get(webgl.PACKAGE):
+        pytest.skip("WebGL 2 browser worker is not configured")
+    from tools.coverage import issues, report
+
+    feature = next(f for f in _vector_features() if f.name == "floor")
+    first = _uniform_row(feature, "input")
+    second = _uniform_row(feature, "output")
+    native, shader = second.sources
+    assert first.sources[0] == native
+    wrong = replace(
+        second, sources=(native, shader.replace("outp[i] = r;", "outp[i] = r.zyx;"))
+    )
+    # Same source but different actual bytes must cause a fresh reference draw.
+    changed = replace(first, feature=replace(feature))
+    original = webgl._samples
+
+    def samples(f):
+        values = original(f)
+        if f is changed.feature:
+            return {"fin": [(row[0] + 1, *row[1:]) for row in values["fin"]]}
+        return values
+
+    monkeypatch.setattr(webgl, "_samples", samples)
+    invalid = replace(
+        first, sources=(native.replace("floor(a0)", "missing(a0)"), shader)
+    )
+    checked, used = execution.run(
+        [first, wrong, changed, invalid, second], webgl.RUNTIME
+    )
+    assert used == [webgl.RUNTIME]
+    passed, altered, diverged, rejected, recovered = checked
+    assert all(
+        r.runtime == webgl.RUNTIME and r.outcome == "supported"
+        for r in (passed, recovered)
+    )
+    assert (
+        altered.outcome == "wrong"
+        and execution.failure(altered.detail) == execution.DIVERGED
+    )
+    assert "native probe diverged" in diverged.unrun and "invalid" in rejected.unrun
+    assert not diverged.runtime and not rejected.runtime
+
+    def bugs(*rows):
+        data = report.build(list(rows), ["webgl"], ["input", "output"], execute=True)
+        return [a.key for a in issues.plan(data, []) if a.key.startswith("wrong/")]
+
+    (bug,) = bugs(passed, altered)
+    assert bug.startswith("wrong/webgl/output/")
+    assert not bugs(diverged, rejected)
+
+
 def _generated():
     for name, edit in _MUTATIONS.items():
         row = _row(name, "vertex" if name in webgl.VERTEX else "fragment")
