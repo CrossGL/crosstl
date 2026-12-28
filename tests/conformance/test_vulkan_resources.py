@@ -67,6 +67,47 @@ _SEPARATE = _module(
 )
 
 
+def test_buffer_slots_keep_sets_and_exclude_images_and_locals():
+    extra = """
+OpDecorate %in Binding 2
+OpDecorate %in DescriptorSet 3
+OpDecorate %out Binding 2
+OpDecorate %out DescriptorSet 0
+OpDecorate %old BufferBlock
+OpDecorate %legacy Binding 7
+OpDecorate %legacy DescriptorSet 0
+OpDecorate %plain Binding 5
+OpDecorate %plain DescriptorSet 0
+OpDecorate %sampler Binding 0
+OpDecorate %sampler DescriptorSet 0
+%oldptr = OpTypePointer Uniform %old
+%uboptr = OpTypePointer Uniform %B
+%legacy = OpVariable %oldptr Uniform
+%plain = OpVariable %uboptr Uniform
+%sampler = OpVariable %sp UniformConstant
+%local = OpVariable %fp Function
+"""
+    assert vulkan_resources.buffer_bindings(_TYPES + extra) == {
+        (0, 2): "inout",
+        (0, 5): "uniform",
+        (0, 7): "inout",
+        (3, 2): "inout",
+    }
+
+
+def test_buffer_aliases_share_one_descriptor_and_keep_its_mode():
+    shared = _HEADER.replace("Binding 1", "Binding 0")
+    assert vulkan_resources.buffer_bindings(shared + _TYPES) == {(0, 0): "inout"}
+    uniform = _TYPES.replace(
+        "%out = OpVariable %pB StorageBuffer",
+        "%ub = OpTypePointer Uniform %B\n%out = OpVariable %ub Uniform",
+    )
+    with pytest.raises(InterfaceChanged, match="Incompatible"):
+        vulkan_resources.buffer_bindings(shared + uniform)
+    with pytest.raises(InterfaceChanged, match="no descriptor"):
+        vulkan_resources.buffer_bindings(_TYPES)
+
+
 def test_declarations_classify_images_samplers_and_texel_buffers():
     text = _module(
         _bound("tex", 7, 1)
