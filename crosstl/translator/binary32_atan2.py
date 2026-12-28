@@ -43,32 +43,30 @@ def reduced_ratio(*, precise="", inv_pi=False):
     uint larger = invert ? yMagnitude : xMagnitude;
     uint smallExponent = smaller >> 23u;
     uint largeExponent = larger >> 23u;
-    uint smallSignificand = (smaller & 0x007fffffu)
-        | (smallExponent == 0u ? 0u : 0x00800000u);
-    uint largeSignificand = (larger & 0x007fffffu)
-        | (largeExponent == 0u ? 0u : 0x00800000u);
+    // Rebuild the significands in [0, 2) without an integer-to-float conversion.
+    // A subnormal has no implicit leading one.
+    {precise}float smallSignificand = asfloat((smaller & 0x007fffffu) | 0x3f800000u)
+        - (smallExponent == 0u ? 1.0 : 0.0);
+    {precise}float largeSignificand = asfloat((larger & 0x007fffffu) | 0x3f800000u)
+        - (largeExponent == 0u ? 1.0 : 0.0);
     uint difference = (largeExponent == 0u ? 1u : largeExponent)
         - (smallExponent == 0u ? 1u : smallExponent);
-    {precise}float fraction = float(smallSignificand) / float(largeSignificand);
+    {precise}float fraction = smallSignificand / largeSignificand;
     // Scale significands instead of dividing subnormal or overflowing operands.
     if (difference > 24u) {{
         if (invert) {{ return asfloat(sign | {half}); }}
         if (negativeX) {{ return asfloat(sign | {full}); }}
         uint fractionBits = asuint({tiny});
-        int exponent = int(fractionBits >> 23u) - int(difference);
+        uint exponent = fractionBits >> 23u;
         uint result = 0u;
-        if (exponent > 0) {{
+        if (exponent > difference) {{
             result = fractionBits - (difference << 23u);
-        }} else if (exponent >= -23) {{
-            // Round a subnormal result to nearest-even without float flushing.
-            uint shift = uint(1 - exponent);
-            uint significand = (fractionBits & 0x007fffffu) | 0x00800000u;
-            result = significand >> shift;
-            uint remainder = significand & ((1u << shift) - 1u);
-            uint halfway = 1u << (shift - 1u);
-            if (remainder > halfway || (remainder == halfway && (result & 1u) != 0u)) {{
-                result += 1u;
-            }}
+        }} else if (difference <= exponent + 23u) {{
+            // Add 2^-30 to the ratio scaled up by 2^96. One ulp then
+            // represents the smallest subnormal at the original scale.
+            uint scaled = (fractionBits + 0x30000000u) - (difference << 23u);
+            {precise}float rounded = asfloat(scaled) + asfloat(0x30800000u);
+            result = asuint(rounded) - 0x30800000u;
         }}
         return asfloat(result | sign);
     }}
