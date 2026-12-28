@@ -615,8 +615,9 @@ class RustDeclarationMixin:
 
         if self.bind_byte_slice(stmt):
             return ""
-        if self.is_mutable_reference_let(stmt):
-            return self.generate_mutable_reference_let(stmt, indent)
+        target = self.mutable_reference_target(stmt)
+        if target is not None:
+            return self.generate_mutable_reference_let(stmt, target, indent)
 
         if self.is_nontrivial_let_pattern(stmt.name):
             return self.generate_pattern_let_statement(stmt, indent, loop_contexts)
@@ -1230,6 +1231,10 @@ class RustDeclarationMixin:
         indent_str = "    " * indent
 
         if stmt.operator == "=":
+            if self.is_borrowed_name(stmt.left):
+                return self.refuse_import(
+                    f"rebinding the mutable reference '{stmt.left}'"
+                )
             if isinstance(stmt.left, TupleNode):
                 return self.generate_tuple_assignment(stmt, indent, loop_contexts)
             self.expect_type(stmt.right, self.infer_value_type(stmt.left))

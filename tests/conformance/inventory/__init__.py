@@ -40,6 +40,7 @@ import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter
 from dataclasses import dataclass
@@ -149,26 +150,48 @@ def _transient(error):
     return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError))
 
 
-def download(url):
-    """GET a pinned upstream input; GitHub API calls use GITHUB_TOKEN when set, to avoid anonymous rate limits.
-
-    Transient failures (5xx, 429, lost connections, timeouts) get ``DOWNLOAD_ATTEMPTS`` attempts with
-    exponential backoff; any other HTTP error, and the last transient one, propagate unchanged.
-    """
+def _request(url):
     request = urllib.request.Request(
         url, headers={"User-Agent": "crosstl-conformance-inventory"}
     )
     token = os.environ.get("GITHUB_TOKEN")
     if token and url.startswith("https://api.github.com/"):
         request.add_header("Authorization", f"Bearer {token}")
+    return request
+
+
+def download_file(repository, commit, path):
+    """Fetch a pinned specification file. Both endpoints use the same commit and path."""
+    path = urllib.parse.quote(path)
+    fallback = _request(
+        f"https://api.github.com/repos/{repository}/contents/{path}?ref={commit}"
+    )
+    fallback.add_header("Accept", "application/vnd.github.raw+json")
+    return download(
+        f"https://raw.githubusercontent.com/{repository}/{commit}/{path}",
+        fallback=fallback,
+    )
+
+
+def download(url, *, fallback=None):
+    """GET a pinned upstream input with exponential backoff on transient errors.
+
+    Try the Contents API once after two transient file server failures. An API
+    rate limit or missing file must not prevent the remaining raw file attempts.
+    """
+    primary = _request(url)
     for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        request = fallback if fallback is not None and attempt == 3 else primary
         try:
             with urllib.request.urlopen(
                 request, timeout=120
             ) as response:  # noqa: S310 - fixed https URLs
                 return response.read()
         except Exception as error:  # noqa: BLE001 - classified by _transient
-            if attempt == DOWNLOAD_ATTEMPTS or not _transient(error):
+            if attempt == DOWNLOAD_ATTEMPTS or not (
+                _transient(error)
+                or (request is fallback and isinstance(error, urllib.error.HTTPError))
+            ):
                 raise
             time.sleep(DOWNLOAD_BACKOFF_SECONDS * 2 ** (attempt - 1))
 

@@ -2,6 +2,7 @@
 
 import random
 
+from crosstl.backend.Metal import integral_binding_visibility
 from crosstl.backend.Metal.integral_binding_visibility import (
     IntegralBindingTable,
     indexed_visible_bindings,
@@ -109,6 +110,39 @@ def test_equal_declarations_resolve_to_the_first_binding():
     table.add("n", _binding(5, 6, 50, "late"))
     assert table.visible_at(10)["n"].value == "first"
     assert scan(_plain(table), 10)["n"].value == "first"
+
+
+def test_repeated_queries_only_resolve_names_that_changed(monkeypatch):
+    table = IntegralBindingTable()
+    for i in range(100):
+        table.add(f"v{i}", _binding(i, 0, 200))
+    snapshot = table.visible_at(100)
+    snapshot.clear()
+    resolved = []
+    original = integral_binding_visibility._latest_visible
+
+    def count(stack, position):
+        resolved.append(stack[-1])
+        return original(stack, position)
+
+    monkeypatch.setattr(integral_binding_visibility, "_latest_visible", count)
+    added = _binding(100, 100, 200)
+    table.add("last", added)
+    assert table.visible_at(100) == scan(_plain(table), 100)
+    assert table.visible_at(101) == scan(_plain(table), 101)
+    assert resolved == [added]
+
+
+def test_a_late_scope_reopens_an_earlier_name_in_its_original_order():
+    table = IntegralBindingTable()
+    table.add("z", _binding(0, 0, 5, "early"))
+    table.add("a", _binding(1, 1, 50, "other"))
+    table.add("z", _binding(2, 10, 20, "late"))
+    assert list(table.visible_at(4)) == ["z", "a"]
+    assert list(table.visible_at(5)) == ["a"]
+    assert list(table.visible_at(10, {"z", "a"})) == ["a", "z"]
+    assert list(table.visible_at(10)) == ["z", "a"]
+    _assert_same(table, [19, 20, 2, 9, 10, 49, 50])
 
 
 def test_inner_bindings_shadow_until_their_scope_closes():

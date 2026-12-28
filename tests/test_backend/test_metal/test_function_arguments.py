@@ -7,8 +7,42 @@ import pytest
 
 import crosstl
 from crosstl.backend.import_refusals import MetalImportRefused
+from crosstl.backend.Metal import function_arguments
+from crosstl.backend.Metal.preprocessor import MetalPreprocessor
 
 HEADER = "#include <metal_stdlib>\nusing namespace metal;\n"
+
+
+def test_plain_parameter_needs_no_member_alias_search(monkeypatch):
+    def unexpected(code):
+        pytest.fail("a parameter without a template-id needs no alias search")
+
+    monkeypatch.setattr(function_arguments, "_member_type_aliases", unexpected)
+    parameter = "device const float* " + "parameter_name_" * 10
+    assert (
+        function_arguments._without_member_types(MetalPreprocessor(), "", parameter)
+        == parameter
+    )
+
+
+@pytest.mark.parametrize(
+    ("parameter", "expected"),
+    [
+        ("thread ::ns::Value<Box<T>>& index", "thread & index"),
+        ("device typename ns::Select<T>::type* data", "device typename * data"),
+        ("Pair<Left<T>::type, ::ns::Value<U>> x", "Pair<, > x"),
+        ("const ns::Box<vec<T>> v", "const ns::Box<vec<T>> v"),
+        ("Outer<int, (N < 2)> items", "Outer<int, (N < 2)> items"),
+    ],
+)
+def test_only_member_types_and_their_aliases_are_excluded_from_deduction(
+    parameter, expected
+):
+    source = "template <typename T> using Value = typename Meta<T>::type;"
+    assert (
+        function_arguments._without_member_types(MetalPreprocessor(), source, parameter)
+        == expected
+    )
 
 
 def _translate(tmp_path, source, backend="metal"):

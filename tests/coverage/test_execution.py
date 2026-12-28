@@ -200,6 +200,41 @@ def test_results_match_word_for_word_and_nan_matches_nan():
 
 
 @pytest.mark.parametrize(
+    ("language", "runtime"),
+    [("glsl", "opengl-llvmpipe"), ("metal", "metal-apple"), ("hlsl", "d3d12-warp")],
+)
+@pytest.mark.parametrize("scalar", ["int", "uint", "float"])
+def test_only_a_float_output_can_ignore_nan_payloads(
+    monkeypatch, language, runtime, scalar
+):
+    # A findLSB probe writes -1 for a zero input. Viewed as floats, -1 and -2 are both NaNs.
+    kind = Type(scalar, (3,))
+    feature = Feature(
+        language, "function", "max", Signature(kind, (Param(kind), Param(kind)))
+    )
+    source = probes.build(feature, language).source
+    probe = Result(feature, "input", "supported", sources=(source, source))
+    fake_harness(monkeypatch, "preserved", 0xFFFFFFFE, runtime, native_word=0xFFFFFFFF)
+    [result], used = execution.run([probe])
+    assert used == [runtime]
+    assert result.runtime == runtime
+    assert result.outcome == ("supported" if scalar == "float" else "wrong")
+    if scalar != "float":
+        assert "0xfffffffe" in result.detail and "0xffffffff" in result.detail
+
+
+def test_an_exact_integer_alternative_keeps_every_bit():
+    # A Rust sum may match either the native result or the exact sum.
+    native = np.array([0], dtype=np.uint32)
+    exact = np.array([0xFFFFFFFF], dtype=np.uint32)
+    other = np.array([0xFFFFFFFE], dtype=np.uint32)
+    assert execution.difference(native, native, exact, floating=False) == ""
+    assert execution.difference(native, exact, exact, floating=False) == ""
+    assert execution.difference(native, other, exact, floating=False)
+    assert execution.difference(native, other, exact, floating=True) == ""
+
+
+@pytest.mark.parametrize(
     ("outcome", "written", "expected", "detail"),
     [
         ("preserved", 0, "supported", ""),

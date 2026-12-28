@@ -643,6 +643,29 @@ def repeat(path, current, previous=None):
     return scan_runs(path, history, {3: current, 2: previous or current})
 
 
+def test_repeated_job_failures_do_not_imply_the_same_step_failed(workflow):
+    name = "Project porting (macOS)"
+    first = [job(name, step="Compile")]
+    second = [job(name, step="Validate")]
+    (same,) = repeat(workflow, second).findings
+    (mixed,) = repeat(workflow, second, first).findings
+    assert (mixed.key, mixed.title) == (same.key, same.title)
+    assert "in the step `Validate`" not in mixed.body
+    assert "`Compile` and `Validate`" in mixed.body
+    assert repeat(workflow, first, second).findings == [mixed]
+    (incomplete,) = repeat(workflow, second, [job(name)]).findings
+    assert incomplete.key == same.key
+    assert "in the step `Validate`" not in incomplete.body
+
+
+def test_conflicting_failures_with_one_display_name_cannot_form_a_shard_issue(matrix):
+    name = "Native checks (linux, gemm-0)"
+    jobs = [job(name, step="Install"), job(name, step="Run")]
+    assert not repeat(matrix, jobs, jobs[1:]).findings
+    assert not repeat(matrix, list(reversed(jobs)), jobs[:1]).findings
+    assert repeat(matrix, jobs[:1] * 2, jobs[:1]).findings
+
+
 def test_group_only_the_same_shard_family_and_failing_step(matrix):
     names = [
         "Native checks (linux, gemm-0)",

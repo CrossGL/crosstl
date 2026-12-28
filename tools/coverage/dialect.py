@@ -304,9 +304,9 @@ class Dialect:
     def first(self, vector: str) -> str:
         return f"{vector}.x"
 
-    def part(self, matrix: str) -> str:
-        """The first column (or, for :attr:`rows_first` languages, row) of a matrix."""
-        return f"{matrix}[0]"
+    def part(self, matrix: str, index: int = 0) -> str:
+        """The selected column (or, for :attr:`rows_first` languages, row) of a matrix."""
+        return f"{matrix}[{index}]"
 
     def store(self, value: str) -> str:
         return f"outp[i] = {value};"

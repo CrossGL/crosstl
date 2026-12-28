@@ -93,6 +93,30 @@ target. Save this compute kernel as ``saxpy.cgl``:
        }
    }
 
+To check CrossGL source in memory before choosing an output language, pass the
+text to ``crosstl.check``. It returns ``None`` on success. A semantic error
+raises a ``TranslationDiagnostic`` with the same ``project_diagnostic_code``
+as translation.
+
+.. code-block:: python
+
+   from pathlib import Path
+
+   import crosstl
+   from crosstl.translator.diagnostics import TranslationDiagnostic
+
+   try:
+       crosstl.check(Path("saxpy.cgl").read_text(encoding="utf-8"))
+   except TranslationDiagnostic as error:
+       print(error.project_diagnostic_code, error.reason)
+       raise
+
+The check catches undeclared names and incompatible vector widths in
+initializers, assignments, return values and arguments to declared functions.
+For example, assigning a ``vec3`` to a ``float`` requires selecting a component
+such as ``v.x``. Target-specific operations and device limits still require
+translation and validation for the selected backend.
+
 Then generate the targets you need:
 
 .. code-block:: python

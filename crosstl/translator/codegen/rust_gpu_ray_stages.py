@@ -142,7 +142,7 @@ _IGNORE_CALLS = frozenset({"IgnoreHit", "ignoreIntersectionEXT"})
 _TERMINATE_CALLS = frozenset({"AcceptHitAndEndSearch", "terminateRayEXT"})
 _CALL_SHADER_CALLS = frozenset({"CallShader"})
 RAY_CALLS = (
-    frozenset({"TraceRay"})
+    frozenset({"TraceRay", "accelerationStructureEXT"})
     | _REPORT_CALLS
     | _IGNORE_CALLS
     | _TERMINATE_CALLS
@@ -814,6 +814,22 @@ def _expect_stage(generator, call, stages):
     return False
 
 
+def _acceleration_from_address(generator, arguments):
+    """TraceRay and TraceRayInline borrow the handle, just as they borrow a bound resource."""
+    if len(arguments) == 1:
+        address = arguments[0]
+        operand = generator.expression_result_type(address)
+        method = {"u64": "from_u64", "Vec2<u32>": "from_vec"}.get(
+            generator.map_type(operand)
+        )
+        if method is not None:
+            value = generator.generate_expression_with_type(address, operand)
+            return f"(&unsafe {{ AccelerationStructure::{method}({value}) }})"
+    return generator.refuse_lowering(
+        "accelerationStructureEXT requires one uint64_t or uvec2 address", "()"
+    )
+
+
 def _trace_ray(generator, arguments):
     if len(arguments) not in (8, _GLSL_TRACE_ARGUMENTS) or not _expect_stage(
         generator, "TraceRay", _TRACING_STAGES
@@ -902,6 +918,8 @@ def generate_rust_ray_call(generator, expr):
     if isinstance(expr, FunctionCallNode) and generator.is_user_defined_function(call):
         return None
     arguments = list(getattr(expr, "arguments", None) or [])
+    if call == "accelerationStructureEXT":
+        return _acceleration_from_address(generator, arguments)
     if call == "TraceRay":
         return _trace_ray(generator, arguments)
     if call in _CALL_SHADER_CALLS:

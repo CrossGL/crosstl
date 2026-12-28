@@ -318,3 +318,50 @@ def test_saturating_division_saturates_only_the_overflowing_quotient():
     assert evaluate(spelling, lhs, rhs).tolist() == [_MAX, -3, -3]
     with pytest.raises(ZeroDivisionError):
         evaluate(spelling, lhs, np.array([1, 0, 1], dtype=np.int32))
+
+
+def test_xyz_euler_constructors_match_three_elementary_rotations():
+    from tools.coverage.rust_rotations import EXPRESSIONS
+
+    matrix = _expression(EXPRESSIONS["Mat4::from_euler"], 0)
+    quaternion = _expression(EXPRESSIONS["Quat::from_euler"], 0)
+    for angles in [np.zeros(3), np.array([0.3, np.pi / 2, -1.4]), *VECTORS]:
+        expected = np.eye(4)
+        for axis, theta in enumerate(angles):
+            i, j = (axis + 1) % 3, (axis + 2) % 3
+            rotation = np.eye(4)
+            rotation[i, i] = rotation[j, j] = math.cos(theta)
+            rotation[i, j] = -math.sin(theta)
+            rotation[j, i] = math.sin(theta)
+            expected = expected @ rotation
+        columns = _evaluate(matrix, {"s": np.sin(angles), "c": np.cos(angles)})
+        np.testing.assert_allclose(columns.reshape(4, 4).T, expected, atol=1e-12)
+        half = angles * np.array([0.5, -0.5, 0.5])
+        q = _evaluate(quaternion, {"s": np.sin(half), "c": np.cos(half)})
+        for axis, vector in enumerate(np.eye(3)):
+            np.testing.assert_allclose(
+                _rotate(q, vector), expected[:3, axis], atol=1e-12
+            )
+
+
+def test_quaternion_axis_angle_reconstructs_both_signs_and_has_a_defined_tiny_axis():
+    from tools.coverage.rust_rotations import EXPRESSIONS
+
+    formula = _expression(EXPRESSIONS["Quat::to_axis_angle"], 0)
+    for q in QUATERNIONS:
+        for signed in (q, -q):
+            result = _evaluate(
+                formula, {"q": signed, "len": np.linalg.norm(signed[:3])}
+            )
+            np.testing.assert_allclose(
+                _axis_angle(result[:3], result[3]), signed, atol=1e-12
+            )
+    for size in (0, 1e-9, 1e-8):
+        q = np.array([0, size, 0, 1])
+        result = _evaluate(formula, {"q": q, "len": size})
+        if size < 1e-8:
+            np.testing.assert_array_equal(result, [1, 0, 0, 0])
+        else:
+            np.testing.assert_allclose(
+                result, [0, 1, 0, 2 * math.atan(size)], atol=1e-16
+            )
