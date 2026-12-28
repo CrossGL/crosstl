@@ -91,7 +91,10 @@ def test_a_stale_corpus_run_never_backfills_missing_evidence(tmp_path, failure):
 
 
 @pytest.mark.parametrize("rerun", [False, True])
-def test_one_run_supplies_all_profiles_even_after_a_full_rerun(tmp_path, capsys, rerun):
+@pytest.mark.parametrize("layout", ["", "corpus"])
+def test_one_run_supplies_all_profiles_even_after_a_full_rerun(
+    tmp_path, capsys, rerun, layout
+):
     attempts = []
 
     class Runs:
@@ -113,7 +116,7 @@ def test_one_run_supplies_all_profiles_even_after_a_full_rerun(tmp_path, capsys,
             for profile in ("darwin-arm64", "linux-x86_64"):
                 if run == 3 and profile.startswith("linux"):
                     continue
-                leg = folder / f"corpus-ci-{profile}"
+                leg = folder / f"corpus-ci-{profile}" / layout
                 leg.mkdir(parents=True)
                 (leg / "results.jsonl").write_text(str(run))
             return True
