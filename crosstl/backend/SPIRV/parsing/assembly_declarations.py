@@ -1,6 +1,7 @@
 """SPIR-V assembly module declarations in the SPIR-V parser: capabilities, debug names, annotations, entry
 points and execution modes, type declarations, constants and module variables."""
 
+from ..cooperative_matrix_import import cooperative_matrix_type
 from ..cooperative_vector_import import VECTOR_TYPES, cooperative_vector_type
 from ..device_pointer_import import DEVICE_REFERENCE
 from ..float_encodings import check_float_encoding
@@ -78,7 +79,9 @@ class VulkanAssemblyDeclarationMixin:
             return False
         return True
 
-    def spirv_assembly_record_type(self, result_id, opcode, operands, types, constants):
+    def spirv_assembly_record_type(
+        self, result_id, opcode, operands, types, constants, constant_types
+    ):
         """Record a type declaration, and return whether the instruction was one."""
         if result_id and opcode == "OpTypeVoid":
             types[result_id] = {"kind": "scalar", "name": "void"}
@@ -134,17 +137,13 @@ class VulkanAssemblyDeclarationMixin:
             "OpTypeCooperativeMatrixKHR",
             "OpTypeCooperativeMatrixNV",
         }:
-            types[result_id] = {
-                "kind": "cooperative_matrix",
-                "name": self.spirv_cooperative_matrix_type_name(
-                    opcode, operands, types, constants
-                ),
-                "component_type": operands[0],
-                "scope": operands[1],
-                "rows": operands[2],
-                "columns": operands[3],
-                "use": operands[4] if len(operands) >= 5 else None,
-            }
+            types[result_id] = cooperative_matrix_type(
+                opcode,
+                operands,
+                types,
+                constant_types,
+                lambda operand: self.spirv_cooperative_size(operand, constants),
+            )
         elif result_id and opcode == "OpTypeArray" and len(operands) >= 2:
             types[result_id] = {
                 "kind": "array",

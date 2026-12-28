@@ -128,7 +128,9 @@ class ParserPostfixExpressionMixin:
                     left.name.rsplit("::", 1)[-1] == "CooperativeMatrix"
                     and self.current_token[0] == "LPAREN"
                 ):
-                    left = self.parse_cooperative_matrix_constructor(generic_args)
+                    left = self.parse_cooperative_matrix_constructor(
+                        generic_args, left.name
+                    )
                     continue
                 if (
                     left.name in COOPERATIVE_MATRIX_INTRINSICS
