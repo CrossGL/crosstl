@@ -211,7 +211,12 @@ class SlangExpressionNodeMixin:
         condition = self.slang_precise_condition(
             node.condition, self.generate_expression_without_expected(node.condition)
         )
-        if self.current_expression_expected_type is not None:
+        if self.slang_promotes_arms(node):
+            true_expr, false_expr = (
+                f"int({self.generate_expression_without_expected(arm)})"
+                for arm in (node.true_expr, node.false_expr)
+            )
+        elif self.current_expression_expected_type is not None:
             true_expr = self.generate_expression_with_expected(
                 node.true_expr, self.current_expression_expected_type
             )

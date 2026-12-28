@@ -42,7 +42,10 @@ from .match_utils import (
 )
 from .slang_bound_uniforms import constant_buffer_structure
 from .slang_constant_references import slang_constant_value
-from .slang_switch_cases import slang_case_needs_scope
+from .slang_switch_cases import (
+    slang_case_needs_scope,
+    slang_cases_without_fall_through,
+)
 
 
 class SlangControlFlowMixin:
@@ -285,7 +288,9 @@ class SlangControlFlowMixin:
         result = f"switch ({expression})\n{{\n"
 
         self.indent_level += 1
-        cases = list(getattr(node, "cases", []) or [])
+        cases = slang_cases_without_fall_through(
+            self, list(getattr(node, "cases", []) or [])
+        )
         for position, case in enumerate(cases):
             if not isinstance(case, CaseNode):
                 continue

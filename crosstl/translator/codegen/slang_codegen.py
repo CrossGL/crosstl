@@ -108,6 +108,7 @@ from .metal_fragment_interlock import lower_metal_fragment_interlocks
 from .relational_builtins import lower_relational_builtins
 from .rust_gpu_subset import program_stage_names
 from .sampler_pairs import canonicalize_separate_textures
+from .selected_operands import computes_with_selection
 from .slang_block_registers import SlangBlockRegisters
 from .slang_bound_uniforms import bind_uniform_structures
 from .slang_buffer_block_types import SlangBufferBlockTypesMixin
@@ -1507,6 +1508,10 @@ class SlangCodeGen(
             return self.binary_expression_result_type(expr)
         if isinstance(expr, UnaryOpNode):
             operand_type = self.expression_result_type(expr.operand)
+            if expr.op == "!":
+                return self.comparison_expression_result_type(
+                    operand_type, operand_type
+                )
             if self.slang_promotes_unary(expr, operand_type):
                 return "int"
             if expr.op == "&" and operand_type is not None:
@@ -1522,6 +1527,8 @@ class SlangCodeGen(
         if isinstance(expr, AssignmentNode):
             return self.expression_result_type(getattr(expr, "left", None))
         if isinstance(expr, TernaryOpNode):
+            if self.slang_promotes_arms(expr):
+                return "int"
             true_type = self.expression_result_type(expr.true_expr)
             false_type = self.expression_result_type(expr.false_expr)
             if true_type is None:
@@ -1755,7 +1762,7 @@ class SlangCodeGen(
         # The type a use expects of a comparison or a logical operation is not the type of its operands.
         operand = (
             self.generate_expression_without_expected
-            if node.op in _BOOLEAN_RESULT_OPERATORS
+            if node.op in _BOOLEAN_RESULT_OPERATORS or computes_with_selection(node)
             else self.generate_expression
         )
         left = operand(node.left)

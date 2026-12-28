@@ -20,7 +20,7 @@ promotes (``semantics/narrow.py`` PROMOTING_SOURCES, recorded by rule carrying),
 
 from __future__ import annotations
 
-from ..ast import AssignmentNode, BinaryOpNode, UnaryOpNode
+from ..ast import AssignmentNode, BinaryOpNode, TernaryOpNode, UnaryOpNode
 from ..semantics.narrow import PROMOTING_SOURCES
 from ..semantics.rewrite import clone, is_pure
 
@@ -84,6 +84,9 @@ class SlangIntegerPromotionMixin:
             self.slang_narrow_scalar_type(left_type) is not None,
             self.slang_narrow_scalar_type(right_type) is not None,
         )
+        if node.op in _RELATIONAL and (left_type == "bool") != (right_type == "bool"):
+            # Slang converts the other operand of ``b == 5`` to bool, C the bool to int.
+            flags = (flags[0] or left_type == "bool", flags[1] or right_type == "bool")
         if not any(flags):
             return None
         if not (
@@ -101,7 +104,11 @@ class SlangIntegerPromotionMixin:
             return False
         if operand_type is _UNTYPED:
             operand_type = self.expression_result_type(node.operand)
-        return self.slang_narrow_scalar_type(operand_type) is not None
+        # Slang's ``~b`` of a bool is ``!b``. C's is ``~int(b)``, which is never zero.
+        return (
+            self.slang_narrow_scalar_type(operand_type) is not None
+            or operand_type == "bool"
+        )
 
     def slang_promoted_operand_types(self, expr, left_type, right_type):
         """The operand types C computes ``expr`` in: a promoted narrow scalar is ``int``."""
@@ -109,6 +116,22 @@ class SlangIntegerPromotionMixin:
         if flags is None:
             return left_type, right_type
         return ("int" if flags[0] else left_type), ("int" if flags[1] else right_type)
+
+    def slang_promotes_arms(self, node):
+        """Whether both arms of ``c ? a : b`` are written as ``int(...)``.
+
+        C converts arms of two types as it does the operands of ``a + b``. Slang takes one of the narrow types.
+        """
+        if not self.slang_narrow_scalars_promote:
+            return False
+        arms = [
+            self.slang_narrow_scalar_type(arm_type)
+            or ("bool" if arm_type == "bool" else None)
+            for arm_type in map(
+                self.expression_result_type, (node.true_expr, node.false_expr)
+            )
+        ]
+        return None not in arms and arms[0] != arms[1]
 
     def slang_promoted_store(self, expr, value, expected_type):
         """``value`` converted to the narrow scalar ``expected_type`` when it is a promoted ``int`` result."""
@@ -119,6 +142,9 @@ class SlangIntegerPromotionMixin:
             return value
         if isinstance(expr, BinaryOpNode):
             if expr.op not in PROMOTING_BINARY or expr.op in _RELATIONAL:
+                return value
+        elif isinstance(expr, TernaryOpNode):
+            if not self.slang_promotes_arms(expr):
                 return value
         elif not (
             isinstance(expr, UnaryOpNode)
