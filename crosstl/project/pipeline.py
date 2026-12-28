@@ -1746,6 +1746,8 @@ SOFTWARE_SUBGROUP_WIDTH_SOURCE_OPTION = "software_subgroup_width"
 SOFTWARE_SUBGROUP_APPLICABILITY_SOURCE_OPTION = "software_subgroup_applicability"
 DISPATCH_REGION_SOURCE_OPTION = "dispatch_region"
 METAL_BOOLEAN_CONVERSION_OPTION = "binary32_boolean_conversion_profile"
+STORAGE_IMAGE_FORMATS_OPTION = "storage_image_formats"
+STORAGE_IMAGE_FORMAT_SOURCES = frozenset({"directx", "metal"})
 COOPERATIVE_MATRIX_SOFTWARE_LOWERING_SOURCE_OPTION = (
     "cooperative_matrix_software_lowering"
 )
@@ -3731,6 +3733,12 @@ def _as_entry_point_selection_mapping(
     return result
 
 
+def _storage_image_formats(value: Any) -> dict[str, str]:
+    from ..backend.storage_image_texels import StorageImageFormats
+
+    return StorageImageFormats(value).formats
+
+
 def _metal_boolean_conversion_profile(value: Any) -> dict[str, str]:
     from crosstl.backend.Metal.boolean_conversions import boolean_conversion_profile
 
@@ -3770,6 +3778,14 @@ def _as_source_pattern_options(
             ):
                 normalized_pattern_options[per_source_name] = (
                     _metal_boolean_conversion_profile(per_source_value)
+                )
+                continue
+            if (
+                source_backend in STORAGE_IMAGE_FORMAT_SOURCES
+                and per_source_name == STORAGE_IMAGE_FORMATS_OPTION
+            ):
+                normalized_pattern_options[per_source_name] = _storage_image_formats(
+                    per_source_value
                 )
                 continue
             if per_source_name == LINKED_SOURCES_OPTION:
@@ -3861,6 +3877,12 @@ def _as_source_option_table(
                 raise ValueError(
                     f"{_mapping_key_path(option_path, name)}: {exc}"
                 ) from exc
+            continue
+        if (
+            source_backend in STORAGE_IMAGE_FORMAT_SOURCES
+            and name == STORAGE_IMAGE_FORMATS_OPTION
+        ):
+            normalized_options[name] = _storage_image_formats(option_value)
             continue
         if source_backend == "metal" and name == METAL_BOOLEAN_CONVERSION_OPTION:
             normalized_options[name] = _metal_boolean_conversion_profile(option_value)
@@ -54085,6 +54107,8 @@ def _source_options_mapping_contract_reasons(prefix: str, value: Any) -> list[st
             reasons.append(f"{option_prefix} must be an object")
             continue
         validators = {DISPATCH_REGION_SOURCE_OPTION: DispatchRegion.from_json}
+        if source_backend in STORAGE_IMAGE_FORMAT_SOURCES:
+            validators[STORAGE_IMAGE_FORMATS_OPTION] = _storage_image_formats
         if source_backend == "metal":
             validators[METAL_BOOLEAN_CONVERSION_OPTION] = (
                 _metal_boolean_conversion_profile

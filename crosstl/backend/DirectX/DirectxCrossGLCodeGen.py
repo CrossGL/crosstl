@@ -19,6 +19,7 @@ from ..common_ast import (
     TextureSampleNode,
 )
 from ..import_refusals import DirectXImportRefused, ImportRefusalMixin
+from ..storage_image_texels import StorageImageFormats
 from ..switch_scope_declarations import share_switch_declarations
 from .aggregate_casts import HLSLAggregateCastMixin
 from .buffer_pointers import pointer_read
@@ -173,6 +174,7 @@ class HLSLToCrossGLConverter(
         domain_partitioning=None,
         domain_output_topology=None,
         binary32_multiplication_profile=None,
+        storage_image_formats=None,
     ):
         """Create a converter.
 
@@ -234,6 +236,11 @@ class HLSLToCrossGLConverter(
         hull. GLSL needs both on the evaluation shader (see
         :mod:`.domain_modes`).
         """
+        self.bound_storage_formats = (
+            StorageImageFormats(storage_image_formats)
+            if storage_image_formats is not None
+            else None
+        )
         self.domain_modes = {
             "partitioning": check_domain_mode("partitioning", domain_partitioning),
             "outputtopology": check_domain_mode(
@@ -737,6 +744,8 @@ class HLSLToCrossGLConverter(
         """
         share_switch_declarations(ast)
         state_domain_modes(ast, self.domain_modes)
+        if self.bound_storage_formats is not None:
+            return self.bound_storage_formats.render(self, ast)
         return self.refusals.run(self.render_program, ast)
 
     def resolve_names(self, ast):

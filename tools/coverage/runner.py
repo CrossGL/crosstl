@@ -96,7 +96,26 @@ def _first_line(error: BaseException, scratch: str) -> str:
 SOURCE_OPTIONS = {"directx": {"enable_16bit_types": True}}
 
 
-def translate(source: str, suffix: str, backend: str, source_backend: str) -> str:
+def probe_options(feature: Feature) -> dict:
+    """Input bindings known to the host, independent of the target and its probe.
+
+    Metal's ordinary float and normalized image probes are identical shader
+    sources. A typed Direct3D UAV likewise leaves the pixel format to its view.
+    """
+    if (
+        feature.language in ("hlsl", "metal")
+        and feature.name == "integer-storage-image"
+    ):
+        return {"storage_image_formats": {"img": "r32ui"}}
+    # HLSL's normalized probe already carries [[vk::image_format("rgba8")]].
+    if feature.language == "metal" and feature.name == "unorm-storage-image":
+        return {"storage_image_formats": {"img": "rgba8"}}
+    return {}
+
+
+def translate(
+    source: str, suffix: str, backend: str, source_backend: str, **source_options
+) -> str:
     """Translate ``source`` with CrossTL, raising :class:`Refused` or :class:`Broken` on failure.
 
     A failure is a refusal only when it carries a stable diagnostic code, the rule the conformance harness uses
@@ -113,7 +132,11 @@ def translate(source: str, suffix: str, backend: str, source_backend: str) -> st
                 backend=backend,
                 source_backend=source_backend,
                 format_output=False,
-                source_options=SOURCE_OPTIONS.get(source_backend),
+                source_options={
+                    **SOURCE_OPTIONS.get(source_backend, {}),
+                    **source_options,
+                }
+                or None,
             )
         except Exception as error:  # noqa: BLE001 - every failure is classified
             code = getattr(error, "project_diagnostic_code", None)
@@ -490,7 +513,9 @@ def run_input(feature: Feature, language: str) -> Result:
             return result("untested", f"the probe itself is rejected: {native.log}")
     backend = INPUT_BACKENDS[language]
     try:
-        crossgl = translate(probe.source, probe.suffix, "cgl", backend)
+        crossgl = translate(
+            probe.source, probe.suffix, "cgl", backend, **probe_options(feature)
+        )
         _keep(feature, "input", language, "crossgl.cgl", crossgl)
         if entries.empty_import(crossgl):
             if comment := placeholders.placeholder(crossgl):
