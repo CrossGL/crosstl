@@ -167,11 +167,12 @@ class SlangIntegerPromotionMixin:
                 self.expression_result_type, (node.true_expr, node.false_expr)
             )
         ]
-        if types[0] == "bool" and types[1] in _FLOATING:
-            return f"{types[1]}({true_expr})", false_expr
-        if types[1] == "bool" and types[0] in _FLOATING:
-            return true_expr, f"{types[0]}({false_expr})"
-        return true_expr, false_expr
+        texts = [true_expr, false_expr]
+        for i, other in enumerate(types[::-1]):
+            # A refused call is written as 0.
+            if types[i] == "bool" and other in _FLOATING and texts[i] != "0":
+                texts[i] = f"{other}({texts[i]})"
+        return tuple(texts)
 
     @staticmethod
     def slang_chosen_scalar_type(true_type, false_type):

@@ -147,7 +147,6 @@ class SpirvExpressionKindMixin:
                 primitive_type_name in self.SIGNED_INTEGER_TYPES
                 and expected_type_name in self.UNSIGNED_INTEGER_TYPES
                 and literal_value >= 0
-                and (primitive_type_name != "i64" or expected_type_name == "u64")
             ):
                 primitive_type_name = expected_type_name
             primitive_type_name = self.integer_literal_type_for_value(
