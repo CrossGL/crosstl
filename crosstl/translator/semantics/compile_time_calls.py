@@ -19,6 +19,8 @@ stay: the targets' compilers inline them.
 
 from __future__ import annotations
 
+from collections import Counter
+
 from .. import ast as A
 from .constant_calls import _literal_node, _Unresolved, program_evaluators
 from .declared_types import _is_function_form_entry
@@ -39,7 +41,13 @@ def fold_compile_time_calls(program, target) -> int:
     if str(target or "").lower() in _CARRYING or not isinstance(program, A.ShaderNode):
         return 0
     calls, bounded, sized = _call_table(program)
-    recursive = {name for name in calls if name in _reached(calls, name)}
+    # Functions that share a name may call each other without recursion.
+    counts = Counter(
+        function.name for function, _functions_of_scope in _functions(program)
+    )
+    recursive = {
+        name for name in calls if counts[name] == 1 and name in _reached(calls, name)
+    }
     if not recursive and not bounded and not sized:
         return 0
     folder = _CallFolder(recursive)
