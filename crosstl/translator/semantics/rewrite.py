@@ -240,7 +240,7 @@ def get_child(node, field, key):
     if key is None:
         return value
     if key.__class__ is StageSlot:
-        return value.all_for_stage(key.stage)[key.index]
+        return value.stage_at(key.stage, key.index)
     return value[key]
 
 
