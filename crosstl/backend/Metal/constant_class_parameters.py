@@ -28,12 +28,17 @@ _CLASS_TEMPLATE = re.compile(
     r"\btemplate\s*<\s*(?:typename|class)\s+(?P<type>[A-Za-z_]\w*)\s*,\s*(?P=type)\s+(?P<value>[A-Za-z_]\w*)\s*>\s*"
     r"(?:struct|class)\s+(?P<name>[A-Za-z_]\w*)\s*\{"
 )
+_QUALIFIED_NAME = r"(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*[A-Za-z_]\w*"
+_USING = re.compile(rf"\busing\s+({_QUALIFIED_NAME})\s*;")
+_TYPE_DECLARATION = re.compile(
+    r"\b(?:using\s+([A-Za-z_]\w*)\s*=|(?:struct|class)\s+([A-Za-z_]\w*)\s*(?=[{;:]))"
+)
 _ALIAS_TEMPLATE = re.compile(
     r"\btemplate\s*<\s*(?P<type>[A-Za-z_]\w*)\s+(?P<value>[A-Za-z_]\w*)\s*>\s*using\s+(?P<name>[A-Za-z_]\w*)\s*=\s*"
-    r"(?:[A-Za-z_]\w*\s*::\s*)*(?P<target>[A-Za-z_]\w*)\s*<\s*(?P=type)\s*,\s*(?P=value)\s*>\s*;"
+    rf"(?P<target>{_QUALIFIED_NAME})\s*<\s*(?P=type)\s*,\s*(?P=value)\s*>\s*;"
 )
 _TEMPLATE_ID = re.compile(
-    r"(?:const\s+)?(?:thread\s+)?(?:[A-Za-z_]\w*\s*::\s*)*(?P<name>[A-Za-z_]\w*)\s*<(?P<arguments>[^<>]*)>\s*&?"
+    rf"(?:const\s+)?(?:thread\s+)?(?P<name>{_QUALIFIED_NAME})\s*<(?P<arguments>[^<>]*)>\s*&?"
 )
 _INTEGER = re.compile(r"\(?\s*(?P<number>-?\s*\d+)\s*\)?")
 _SCALARS = frozenset(
@@ -49,7 +54,7 @@ _CAST = re.compile(
 _DEDUCED = re.compile(r"\bauto\s*(?:&&?\s*)?[A-Za-z_]\w*\s*=\s*$")
 
 
-def _class_templates(preprocessor: Any, code: str) -> set[str]:
+def _class_templates(preprocessor: Any, code: str) -> set[tuple[str, int]]:
     """The class templates that hold their second argument as a value and convert to it."""
 
     found = set()
@@ -74,34 +79,111 @@ def _class_templates(preprocessor: Any, code: str) -> set[str]:
             rf"\{{\s*return\s+(?:{value}|{re.escape(member[1])})\s*;\s*\}}",
             body,
         ):
-            found.add(match["name"])
+            found.add((match["name"], match.start()))
     return found
 
 
 class _ConstantClasses:
     """Reads the value that a type such as ``Int<4>`` or ``integral_constant<int, 4>`` holds."""
 
-    def __init__(self, preprocessor: Any, code: str):
-        self._templates = _class_templates(preprocessor, code)
-        self._aliases = {
-            match["name"]: match["type"]
-            for match in _ALIAS_TEMPLATE.finditer(code)
-            if match["target"] in self._templates
+    def __init__(self, preprocessor: Any, code: str, masked: str):
+        self._templates: set[str] = set()
+        matches = _class_templates(preprocessor, masked)
+        if not matches:
+            return
+        self._preprocessor = preprocessor
+        self._visibility = preprocessor._metal_namespace_visibility(code)
+        self._spans = list(self._visibility.namespace_spans)
+        self._templates = {
+            self._qualified(name, position) for name, position in matches
         }
+        aliases = list(_ALIAS_TEMPLATE.finditer(masked))
+        names = {name for name, _ in matches} | {alias["name"] for alias in aliases}
+        # Include ordinary templates in lookup. A nearer Float<N> alias or
+        # data-bearing class may hide a constant with the same spelling.
+        self._declarations: dict[str, dict[str, int]] = {}
+        scopes = preprocessor._find_lexical_brace_scopes(code)
+        namespace_scopes = {(start, end) for start, end, _ in self._spans}
+        namespace_scopes.add((0, len(code)))
+
+        def at_namespace_scope(position):
+            return (
+                preprocessor._innermost_lexical_scope(scopes, position, len(code))
+                in namespace_scopes
+            )
+
+        for declaration in _TYPE_DECLARATION.finditer(masked):
+            name = declaration[1] or declaration[2]
+            if name in names and at_namespace_scope(declaration.start()):
+                qualified = self._qualified(name, declaration.start())
+                self._declarations.setdefault(name, {}).setdefault(
+                    qualified, declaration.start()
+                )
+        # A using-declaration introduces the name in its own namespace,
+        # including when that namespace is reopened later in the file.
+        self._imports: dict[str, str] = {}
+        for directive in _USING.finditer(masked):
+            name = directive[1].split("::")[-1].strip()
+            if name not in names or not at_namespace_scope(directive.start()):
+                continue
+            target = self._resolve(directive[1], directive.start())
+            if target is not None:
+                local = self._qualified(name, directive.start())
+                self._declarations[name].setdefault(local, directive.start())
+                self._imports[local] = target
+        self._aliases = {
+            self._qualified(alias["name"], alias.start()): alias["type"]
+            for alias in aliases
+            if at_namespace_scope(alias.start())
+            and self._resolve(alias["target"], alias.start()) in self._templates
+        }
+
+    def _qualified(self, name: str, position: int) -> str:
+        namespace = self._preprocessor._namespace_at(self._spans, position)
+        return f"{namespace}::{name}" if namespace else name
+
+    def _resolve(self, reference: str, position: int, home: str = "") -> str | None:
+        pre = self._preprocessor
+        reference = re.sub(r"\s*::\s*", "::", reference)
+        candidates = self._declarations.get(reference.split("::")[-1])
+        if not candidates:
+            return None
+        namespace = home or pre._namespace_at(self._spans, position)
+        for name in pre._metal_namespace_reference_candidates(
+            reference, namespace, globally_qualified=reference.startswith("::")
+        ):
+            if name in candidates and candidates[name] <= position:
+                return self._imports.get(name, name)
+        if "::" in reference:
+            return None
+        imported = {
+            self._imports.get(name, name)
+            for name, start in candidates.items()
+            if start <= position
+            and pre._metal_namespace_declaration_visible(
+                name.rpartition("::")[0], None, position, self._visibility
+            )
+        }
+        return next(iter(imported)) if len(imported) == 1 else None
 
     def __bool__(self) -> bool:
         return bool(self._templates)
 
-    def value(self, declared: str) -> str | None:
+    def value(self, declared: str, function: Any) -> str | None:
         """The value of ``declared`` as an expression of its type, or ``None`` when it is no such class."""
 
         match = _TEMPLATE_ID.fullmatch(declared.strip())
         if match is None:
             return None
+        pre = self._preprocessor
+        home = pre.lowered_member_namespaces.get(
+            function.name
+        ) or pre._materialized_function_namespaces.get(function.name, "")
+        name = self._resolve(match["name"], function.body_span[0], home)
         arguments = [argument.strip() for argument in match["arguments"].split(",")]
-        if match["name"] in self._aliases and len(arguments) == 1:
-            kind, text = self._aliases[match["name"]], arguments[0]
-        elif match["name"] in self._templates and len(arguments) == 2:
+        if name in self._aliases and len(arguments) == 1:
+            kind, text = self._aliases[name], arguments[0]
+        elif name in self._templates and len(arguments) == 2:
             kind, text = arguments
         else:
             return None
@@ -146,7 +228,7 @@ def read_constant_class_parameters(preprocessor: Any, code: str) -> str:
     if "operator" not in code or "constexpr" not in code:
         return code
     masked = preprocessor._mask_comments_and_literals(code)
-    classes = _ConstantClasses(preprocessor, masked)
+    classes = _ConstantClasses(preprocessor, code, masked)
     if not classes:
         return code
     replacements: list[tuple[int, int, str]] = []
@@ -165,7 +247,7 @@ def read_constant_class_parameters(preprocessor: Any, code: str) -> str:
             preprocessor._parameter_identifier_names(parameters),
             preprocessor._parameter_declared_types(parameters),
         ):
-            value = classes.value(declared)
+            value = classes.value(declared, function)
             if value is None or re.search(rf"\b{name}\b", body) is None:
                 continue
             if hidden is None:

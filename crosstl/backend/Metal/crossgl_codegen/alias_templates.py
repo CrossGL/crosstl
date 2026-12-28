@@ -125,7 +125,8 @@ class MetalAliasTemplateMixin:
     def alias_resolution_namespace(self):
         context = self.current_type_resolution_context
         return self.normalize_qualified_type_name(
-            getattr(context, "namespace", "") if context is not None else ""
+            getattr(context, "namespace", "")
+            or getattr(context, "member_namespace", "")
         )
 
     def scalar_alias_declarations(self, name, context=None):
