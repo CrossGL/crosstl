@@ -33,6 +33,7 @@ from dataclasses import replace
 from ..common_ast import (
     ArrayAccessNode,
     AssignmentNode,
+    ASTNode,
     BinaryOpNode,
     CastNode,
     FunctionCallNode,
@@ -661,7 +662,7 @@ class _Instances:
         if special is not None:
             special.name = spelled
             return spelled
-        clone = copy.deepcopy(template)
+        clone = _copy_template(template)
         clone.name, clone.template_parameters = spelled, None
         if not _is_kernel(clone):
             # Like its template, an instance is emitted only where the unit uses it.
@@ -1202,3 +1203,34 @@ def _substitute(node, bound):
 
     seen = set()
     replaced(node)
+
+
+def _copy_template(template):
+    """Clone a parser tree without invoking the general copy protocol per node.
+
+    CUDA and HIP nodes store their data in instance dictionaries. Keep shared
+    operands shared within the new instance. Delegate other values (including
+    declaration metadata) to deepcopy with the same memo.
+    """
+    memo = {}
+
+    def clone(item):
+        kind = type(item)
+        if item is None or kind is str or kind is bool or kind is int or kind is float:
+            return item
+        key = id(item)
+        if key in memo:
+            return memo[key]
+        if kind is list:
+            copied = memo[key] = []
+            for child in item:
+                copied.append(clone(child))
+            return copied
+        if isinstance(item, ASTNode):
+            copied = memo[key] = object.__new__(kind)
+            for field, child in vars(item).items():
+                setattr(copied, field, clone(child))
+            return copied
+        return copy.deepcopy(item, memo)
+
+    return clone(template)
