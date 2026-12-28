@@ -45,9 +45,6 @@ from ..resource_identity import resource_identity_marker
 from ..semantics.constant_buffers import constant_buffer_element
 from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
-from ..semantics.hub_types import iter_functions
-from ..semantics.local_writes import functions_writing_only_locals
-from ..semantics.rewrite import pure_user_function_names
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..source_licenses import source_license_comments
 from . import hlsl_private_pointer_call_intervals
@@ -2559,8 +2556,7 @@ class HLSLCodeGen(
             and func.name not in self.hlsl_omitted_function_names
         }
         self.current_hlsl_available_functions = global_functions_by_name
-        self.pure_user_function_names = pure_user_function_names(iter_functions(ast))
-        self.functions_writing_only_locals = functions_writing_only_locals(ast)
+        self.collect_harmless_functions(ast)
         functions_code = ""
         function_declaration_sources = []
         ordered_functions = order_functions_by_dependencies(

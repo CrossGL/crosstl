@@ -11,8 +11,10 @@ from ..ast import (
     SwizzleNode,
     VariableNode,
 )
-from ..semantics.local_writes import may_change
+from ..semantics.hub_types import iter_functions
+from ..semantics.local_writes import functions_writing_only_locals, may_change
 from ..semantics.raw_buffer_access import spells_buffer_pointer
+from ..semantics.rewrite import pure_user_function_names
 from .directx_values import (
     DirectXBooleanCompoundAssignmentError,
     DirectXContextualConversionError,
@@ -198,6 +200,13 @@ class DirectXIntegerArithmeticMixin:
             self.hlsl_wide_integer_compound_helpers[key] = name
         call = f"{name}({lhs}, {rhs})"
         return f"({', '.join([*assignments, call])})" if assignments else call
+
+    def collect_harmless_functions(self, program):
+        """Record the functions whose calls write nothing, and those that write only their own variables."""
+        self.pure_user_function_names = pure_user_function_names(
+            iter_functions(program)
+        )
+        self.functions_writing_only_locals = functions_writing_only_locals(program)
 
     def hlsl_value_may_change(self, value, target):
         """Whether evaluating ``value`` may write to the assignment target ``target``."""
