@@ -87,13 +87,8 @@ def _input(name, group, buffer):
 
     from . import execution
 
-    values = execution.inputs(buffer)
-    if name == "short-circuit-logic":
-        # The else-if leaves slots 3 and 4 unchanged. Include zero divisors and
-        # both ways to satisfy the second branch without evaluating a division by zero.
-        pattern = (2, -1, 2, 2, 1, -1) if buffer == "fin" else (1, 0, -1, 2, 0, 1)
-        values[:] = np.resize(pattern, len(values))
-    elif buffer == "fin":
+    values = execution.direct_inputs(name, buffer)
+    if buffer == "fin":
         if name in {"clamp", "smoothstep"}:
             # Ordered edges for each pair of consecutive arguments.
             values[:] = np.linspace(-0.9, 0.9, len(values))
@@ -177,10 +172,7 @@ def _compare(queue, name, group, sources, started):
     if reference is None:
         return {"unrun": "native probe changed an input or a guard"}
     if name == "short-circuit-logic":
-        untouched = execution._UNWRITTEN
-        one, two = np.array([1.0, 2.0], np.float32).view(np.uint32)
-        expected = np.array([one, two, two, untouched, untouched, two], np.uint32)
-        if not np.array_equal(reference, np.resize(expected, len(reference))):
+        if not execution.short_circuit_writes(kind, reference):
             return {
                 "unrun": "native conditional writes differ from the expected pattern"
             }

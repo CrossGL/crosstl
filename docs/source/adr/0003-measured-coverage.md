@@ -111,6 +111,11 @@ translation. These checks use one invocation per workgroup and exclude uniforms,
 memory and atomics. Graphics and WebGL probes retain their link verdicts. Select this runtime directly
 with `--execute --runtimes opengles-llvmpipe`.
 
+The native OpenCL and GLSL ES checks for `short-circuit-logic` repeat six input pairs. They cover
+zero divisors and both ways to enter the second branch. Lanes 3 and 4 of every group retain their
+initial output words. A native probe that deviates from this pattern cannot serve as a reference.
+Once the reference matches, a missing or extra write in the translation counts as a wrong result.
+
 The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a
 fused multiply-add gives the same value. Constants should sum exactly before an input joins the sum, because Mesa

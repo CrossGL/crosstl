@@ -547,6 +547,28 @@ def inputs(buffer: str, atomic: bool = False):
     return data
 
 
+def direct_inputs(name: str, buffer: str):
+    """Inputs for native buffer readbacks that can verify the short-circuit probe's unwritten lanes."""
+    import numpy as np
+
+    if name == "short-circuit-logic":
+        # Exercise zero divisors, both sides of || and both paths that leave the output untouched.
+        if buffer == "fin":
+            return np.resize(np.array([2, -1, 2, 2, 1, -1], np.float32), THREADS + SPAN)
+        if buffer == "iin":
+            return np.resize(np.array([1, 0, -1, 2, 0, 1], np.int32), THREADS + SPAN)
+    return inputs(buffer)
+
+
+def short_circuit_writes(kind: str, words) -> bool:
+    """Require the exact pattern, including untouched lanes 3 and 4 in each block of six."""
+    import numpy as np
+
+    one, two = np.array([1.0, 2.0], np.float32).view(np.uint32)
+    expected = np.array([one, two, two, _UNWRITTEN, _UNWRITTEN, two], np.uint32)
+    return kind == "float" and np.array_equal(words, np.resize(expected, THREADS))
+
+
 def probe_inputs(feature: Feature, buffer: str):
     """The input shared by both shaders, within the operation's domain."""
     if is_checked_vector(feature):
