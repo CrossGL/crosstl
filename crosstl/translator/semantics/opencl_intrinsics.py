@@ -76,8 +76,13 @@ PACKED_DOTS = {
     for operation in ("dot", "dot_acc_sat")
     for signs in ("ss", "su", "us", "uu")
 }
+# Host-defined channel formats are queried directly, independently of the read overload.
+IMAGE_FORMAT_QUERIES = frozenset(
+    {"get_image_channel_order", "get_image_channel_data_type"}
+)
 OPENCL_FUNCTIONS = (
-    frozenset(WORK_ITEM_QUERIES)
+    IMAGE_FORMAT_QUERIES
+    | frozenset(WORK_ITEM_QUERIES)
     | frozenset(OPENCL_MATH)
     | frozenset(VECTOR_MEMORY)
     | frozenset(DATA_FUNCTIONS)

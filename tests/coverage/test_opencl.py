@@ -454,8 +454,15 @@ def test_opencl_output_distinguishes_refusal_missing_probe_and_invalid_code(
         refused = output("all")
     assert refused.outcome == "refused"
     assert "project.translate.opencl-lowering-unsupported" in refused.detail
-    # The image channel order depends on host metadata that CrossGL cannot query.
-    missing = output("get_image_channel_order")
+    assert output("get_image_channel_order").outcome == "supported"
+    # Keep a deliberately unknown argument so coverage gains cannot remove this control.
+    catalog["new_operation"] = Feature(
+        "opencl",
+        "function",
+        "new_operation",
+        Signature(Type("int"), (Param(Type.other("unprobed_t")),)),
+    )
+    missing = output("new_operation")
     assert missing.outcome == "untested"
     assert "no probe" in missing.detail
     monkeypatch.setattr(runner, "translate", lambda *args: "__kernel void bad(")

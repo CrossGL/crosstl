@@ -197,6 +197,12 @@ def _elements(param: Param) -> Param:
 
 # Each query takes an image of the dimensions the native overload uses, without a sampler.
 _IMAGE_QUERIES = {
+    "get_image_channel_order": ("image2d_t", "texture2D", "get_image_channel_order"),
+    "get_image_channel_data_type": (
+        "image2d_t",
+        "texture2D",
+        "get_image_channel_data_type",
+    ),
     "get_image_width": ("image2d_t", "texture2D", "textureSize({0}, 0).x"),
     "get_image_height": ("image2d_t", "texture2D", "textureSize({0}, 0).y"),
     "get_image_depth": ("image3d_t", "texture3D", "textureSize({0}, 0).z"),
