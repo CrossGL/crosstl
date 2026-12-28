@@ -162,11 +162,44 @@ def test_a_glsl_probe_glslang_cannot_lower_keeps_its_validation_result(monkeypat
     assert result.outcome == "supported" and not result.runtime
 
 
-def test_a_glsl_probe_llvmpipe_runs_does_not_run_again(monkeypatch):
+@pytest.mark.parametrize("selected", ["available", "opengl-llvmpipe,vulkan-lavapipe"])
+def test_a_glsl_probe_llvmpipe_runs_does_not_run_again(monkeypatch, selected):
     targets = _opengl_then_vulkan(monkeypatch, {}, written=1)
-    [result], used = execution.run([_glsl()])
+    [result], used = execution.run([_glsl()], selected)
     assert targets == ["glsl"] and used == ["opengl-llvmpipe"]
     assert (result.outcome, result.runtime) == ("supported", "opengl-llvmpipe")
+
+
+@pytest.mark.parametrize("written, expected", [(0, "supported"), (1, "wrong")])
+@pytest.mark.parametrize(
+    "runtime", ["vulkan-lavapipe", "vulkan-moltenvk", "vulkan-kosmickrisp"]
+)
+def test_vulkan_replay_runs_the_glsl_row_without_an_opengl_rejection(
+    monkeypatch, written, expected, runtime
+):
+    fake_harness(monkeypatch, "preserved", written, runtime)
+    monkeypatch.setattr(lowering, "can_lower", lambda language: True)
+    lowered = []
+
+    def as_spirv(language, source, **_):
+        lowered.append(language)
+        return "; glsl as SPIR-V"
+
+    monkeypatch.setattr(execution, "as_spirv", as_spirv)
+    probe = _glsl()
+    # The replay in a GLSL issue names only the runtime that measured the failure.
+    [result], used = execution.run([probe], runtime)
+    assert (result.outcome, result.runtime, used) == (expected, runtime, [runtime])
+    assert lowered == ["glsl", "glsl"]
+    if written:
+        assert execution.failure(result.detail) == execution.DIVERGED
+        assert "as SPIR-V from glslangValidator" in result.detail
+    # Neither a missing OpenGL runtime in ordinary CI nor a missing compiler is evidence.
+    lowered.clear()
+    assert execution.run([probe]) == ([probe], [])
+    monkeypatch.setattr(lowering, "can_lower", lambda language: False)
+    assert execution.run([probe], runtime) == ([probe], [])
+    assert not lowered
 
 
 @pytest.mark.parametrize(

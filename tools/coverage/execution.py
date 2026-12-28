@@ -1855,8 +1855,13 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
             used.add(runtime)
             where = dict.fromkeys([*found, *skipped], runtime)
             if (language, into) == ("glsl", "glsl"):
+                # A replay names the Vulkan runtime that checked these shaders. It can
+                # select that path directly without first failing an OpenGL compilation.
+                replay = not runtime and any(r.startswith("vulkan-") for r in selected)
                 again = [
-                    (i, r) for i, r in items if i in found and _unjudged(*found[i])
+                    (i, r)
+                    for i, r in items
+                    if replay or (i in found and _unjudged(*found[i]))
                 ]
                 rerun, runtime, unran = _pass(
                     language,
