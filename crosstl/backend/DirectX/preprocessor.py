@@ -9,6 +9,8 @@ from crosstl.translator.diagnostics import SourceSpan
 from crosstl.translator.preprocessor.engine import (
     DIRECTIVE_CODE,
     INCLUDE_CODE,
+    INCLUDE_DEPTH_CODE,
+    MAX_INCLUDE_DEPTH,
     PreprocessorError,
 )
 from crosstl.translator.preprocessor.macros import UnterminatedInvocation
@@ -568,6 +570,12 @@ class HLSLPreprocessor:
             included = self._handle_include(f"<{header}>", file_path)
         if included is None:
             return []
+        if self._include_depth >= MAX_INCLUDE_DEPTH:
+            raise self._include_error(
+                f"#include nested deeper than {MAX_INCLUDE_DEPTH} levels",
+                origin,
+                INCLUDE_DEPTH_CODE,
+            )
         if isinstance(included, tuple):
             included_text, included_path = included
         else:
