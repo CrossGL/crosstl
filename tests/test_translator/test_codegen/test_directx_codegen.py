@@ -21509,9 +21509,9 @@ def test_hlsl_bit_count_lowers_to_countbits_intrinsic():
     # https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/countbits
     # CrossGL bitCount follows GLSL 4.60 section 8.8: `genIType bitCount(genUType)`,
     # so the inferred local is signed even though countbits returns uint.
-    assert "int3 vectorCounts = countbits(mask);" in generated_code
+    assert "int3 vectorCounts = int3(countbits(mask));" in generated_code
     assert "uint countbits_ = tid.x;" in generated_code
-    assert "uint scalarCount = (countbits(tid.x) + countbits_);" in generated_code
+    assert "uint scalarCount = (int(countbits(tid.x)) + countbits_);" in generated_code
     assert "bitCount(" not in generated_code
     assert "uint countbits = tid.x;" not in generated_code
 
@@ -21565,13 +21565,13 @@ def test_hlsl_first_bit_builtins_lower_to_native_intrinsics():
     # integer operands, rather than GLSL's findLSB/findMSB spelling.
     # CrossGL findLSB/findMSB follow GLSL 4.60 section 8.8 (`genIType findLSB(genUType)`),
     # so a zero input still reads as -1 through the signed local.
-    assert "int3 lowBits = firstbitlow(mask);" in generated_code
-    assert "int highBit = firstbithigh(tid.x);" in generated_code
-    assert "int3 signedHighBits = firstbithigh(signedMask);" in generated_code
+    assert "int3 lowBits = int3(firstbitlow(mask));" in generated_code
+    assert "int highBit = int(firstbithigh(tid.x));" in generated_code
+    assert "int3 signedHighBits = int3(firstbithigh(signedMask));" in generated_code
     assert "uint firstbitlow_ = tid.x;" in generated_code
     assert "uint firstbithigh_ = tid.y;" in generated_code
     assert (
-        "uint mixed = ((firstbitlow(tid.z) + firstbitlow_) + firstbithigh_);"
+        "uint mixed = ((int(firstbitlow(tid.z)) + firstbitlow_) + firstbithigh_);"
     ) in generated_code
     assert "findLSB(" not in generated_code
     assert "findMSB(" not in generated_code
