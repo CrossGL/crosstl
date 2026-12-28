@@ -598,12 +598,14 @@ def translate_entries(
     source_options: Optional[Mapping[str, Any]] = None,
     narrow_buffer_layout: str = "widened",
     index_ranges: str = "assumed",
+    max_workers: int = 1,
 ) -> dict:
     """Translate each of ``entry_points`` to its own artifact, reading and importing the source once.
 
     Each artifact is what :func:`translate` with that ``entry_point`` returns; a target whose compilation unit
     holds one entry per stage, such as GLSL, refuses a whole file with two entries of a stage and needs this.
-    Returns the artifacts by entry name, in the order given.
+    Returns the artifacts by entry name, in the order given. For large GLSL batches, set
+    ``max_workers`` to opt into parallel generation from an importable main module.
     """
     names = [_validated_entry_point(name) for name in entry_points]
     from .translation_artifacts import render_entries
@@ -619,6 +621,7 @@ def translate_entries(
         source_options=source_options,
         narrow_buffer_layout=narrow_buffer_layout,
         index_ranges=index_ranges,
+        max_workers=max_workers,
     )
     return artifacts
 

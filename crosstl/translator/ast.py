@@ -724,6 +724,11 @@ class StageMap(dict):
     def copy(self):
         return StageMap(self)
 
+    def __reduce__(self):
+        # Initialize the stage lists before a worker restores any dictionary
+        # items. The instance state then restores the full duplicate lists.
+        return type(self), (), vars(self), None, iter(dict.items(self))
+
     def __deepcopy__(self, memo):
         result = StageMap()
         memo[id(self)] = result
