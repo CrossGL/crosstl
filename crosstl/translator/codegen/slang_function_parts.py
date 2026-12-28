@@ -259,11 +259,18 @@ class SlangFunctionPartsMixin:
                             f"Slang entry parameter '{param.name}' has the reference type "
                             f"{param_type}, which a Slang entry point cannot take"
                         )
-                    if shader_type is not None and self.slang_entry_bindings.declare(
-                        param, declaration, param_type_name
-                    ):
-                        emitted_param_names.add(param.name)
-                        continue
+                    if shader_type is not None:
+                        # A uint4 store may occupy four, eight or sixteen bytes.
+                        # Keep the view on the entry parameter or its hoisted binding.
+                        declaration = (
+                            self.slang_storage_image_format_prefix(param_type, param)
+                            + declaration
+                        )
+                        if self.slang_entry_bindings.declare(
+                            param, declaration, param_type_name
+                        ):
+                            emitted_param_names.add(param.name)
+                            continue
                     declaration = (
                         entry_parameter_location_prefix(
                             self, param, semantic, shader_type
