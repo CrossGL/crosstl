@@ -85,6 +85,20 @@ class RustStatementMixin:
             binding_keyword = self.local_let_keyword(stmt)
             binding_name = self.rust_identifier(stmt.name)
             rust_type = self.map_type(vtype)
+            if (
+                rust_type == "RayTracingAccelerationStructure"
+                and self.type_name_string(vtype) not in self.struct_member_types
+            ):
+                # A borrowed temporary dies at the end of an assignment. Locals
+                # own this Copy handle and lend it to consumers on each read.
+                if self.acceleration_locals is None:
+                    self.acceleration_locals = set()
+                self.acceleration_locals.add(stmt.name)
+                rust_type = "AccelerationStructure"
+                if initial_value is None:
+                    return (
+                        f"{indent_str}{binding_keyword} {binding_name}: {rust_type};\n"
+                    )
             if self.pointer_type_parts(rust_type) is not None:
                 # Dereferencing a raw pointer needs unsafe code that rust-gpu's SPIR-V pointer model does not
                 # accept for a pointer into a storage buffer or a local.
@@ -112,6 +126,8 @@ class RustStatementMixin:
                     init_expr = self.normalize_assignment_rhs(
                         vtype, initial_value, init_expr, "="
                     )
+                if self.acceleration_locals and stmt.name in self.acceleration_locals:
+                    init_expr = f"*({init_expr})"
                 if self.expression_contains_block_node(initial_value):
                     init_expr = self.indent_multiline_expression(init_expr, indent)
                 return (

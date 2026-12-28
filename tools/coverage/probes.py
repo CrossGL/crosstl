@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import constructs, execution, lanes, uniform_probes
+from . import constructs, execution, lanes, ray_addresses, uniform_probes
 from .dialect import Buffer, Dialect, NoSpelling, ProbeError
 from .languages import DIALECTS
 from .model import (
@@ -418,7 +418,12 @@ class _Builder:
                 self.lines.append(f"{item} = {self.value(element.element)};")
 
     def body(
-        self, name: str, signature: Signature, baseline: bool = False
+        self,
+        name: str,
+        signature: Signature,
+        baseline: bool = False,
+        *,
+        address_query: bool = False,
     ) -> tuple[list[str], Type]:
         """Statements that call ``name`` once, and the element type of the output buffer."""
         dialect = self.dialect
@@ -440,7 +445,11 @@ class _Builder:
         call = assigned[1] if assigned else dialect.call(name, arguments)
         reading = dialect.reading(result.opaque) if result.opaque else None
         held = dialect.holding(result.opaque) if result.opaque else ""
-        if output is None and reading:
+        if address_query:
+            setup, consume = ray_addresses.query(dialect.language, call)
+            output, stores = self._kept(Type("bool"), consume)
+            stores = setup + stores
+        elif output is None and reading:
             kind, read = reading
             output, stores = self._stored(kind, read.format(call))
         elif output is None and held:
@@ -623,7 +632,15 @@ def build(
     signature = feature.signature
     if crossgl and feature.counterpart:
         signature = feature.counterpart
-    body, output = builder.body(name, signature, baseline)
+    body, output = builder.body(
+        name,
+        signature,
+        baseline,
+        address_query=(
+            dialect.language in {"rust", "crossgl"}
+            and ray_addresses.synthetic_address(feature)
+        ),
+    )
     buffers = [
         (dialect.type(Type(scalar)), _BUFFERS[scalar])
         for scalar in ("float", "int", "uint")

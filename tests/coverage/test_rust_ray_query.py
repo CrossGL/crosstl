@@ -1,9 +1,14 @@
 """spirv_std's RayQuery and AccelerationStructure methods in the Rust feature list, and their probes."""
 
+import re
+from dataclasses import replace
+from unittest.mock import Mock
+
 import pytest
 
-from tools.coverage import probes, rustgpu, validators
+from tools.coverage import execution, lowering, probes, runner, rustgpu, validators
 from tools.coverage.features import ray_query
+from tools.coverage.model import Result
 
 # An excerpt of spirv-std 0.11's ray_tracing.rs, with the shapes the parser reads: asm! strings that continue on the
 # next line after a backslash, an intersection operand defined by an OpConstant, a method without a receiver, a
@@ -26,6 +31,11 @@ impl AccelerationStructure {
             }
             result_slot.assume_init()
         }
+    }
+
+    #[spirv_std_macros::gpu_only]
+    pub unsafe fn from_vec(id: UVec2) -> AccelerationStructure {
+        unsafe { asm!("%result = OpConvertUToAccelerationStructureKHR %ret %id"); }
     }
 
     #[spirv_std_macros::gpu_only]
@@ -209,6 +219,7 @@ def features():
 def test_ray_tracing_methods_are_named_by_their_type(features):
     assert sorted(features) == [
         "AccelerationStructure::from_u64",
+        "AccelerationStructure::from_vec",
         "AccelerationStructure::trace_ray",
         "RayQuery::get_candidate_intersection_type",
         "RayQuery::get_committed_intersection_object_to_world",
@@ -227,7 +238,8 @@ def test_ray_tracing_methods_are_named_by_their_type(features):
 def test_each_method_is_the_dxr_method_of_its_instruction_and_intersection(features):
     crossgl = {name: feature.crossgl for name, feature in features.items()}
     assert crossgl == {
-        "AccelerationStructure::from_u64": "",
+        "AccelerationStructure::from_u64": "accelerationStructureEXT",
+        "AccelerationStructure::from_vec": "accelerationStructureEXT",
         "AccelerationStructure::trace_ray": "TraceRay",
         "RayQuery::get_candidate_intersection_type": "{}.CandidateType()",
         "RayQuery::get_committed_intersection_object_to_world": (
@@ -244,11 +256,84 @@ def test_each_method_is_the_dxr_method_of_its_instruction_and_intersection(featu
         "RayQuery::initialize": "{}.TraceRayInline({}, {}, {}, {})",
         "RayQuery::proceed": "{}.Proceed()",
     }
+
+
+@pytest.mark.parametrize("method", ["from_vec", "from_u64"])
+def test_address_conversion_is_consumed_in_both_probes(method, features):
+    feature = features["AccelerationStructure::" + method]
+    native = probes.build(feature, "rust").source
     assert (
-        "makes none from an address" in features["AccelerationStructure::from_u64"].note
+        f"let scene = unsafe {{ spirv_std::ray_tracing::AccelerationStructure::{method}(a0) }};"
+        in native
     )
-    with pytest.raises(probes.NoSpelling):
-        probes.build(features["AccelerationStructure::from_u64"], "crossgl")
+    assert "query.initialize(&scene," in native
+    assert "let r: bool = unsafe { query.proceed() };" in native
+    assert "outp[i] = if r { 1 } else { 0 };" in native
+    crossgl = probes.build(feature, "crossgl").source
+    assert (
+        "query.TraceRayInline(accelerationStructureEXT(a0), 0u, 255u, ray);" in crossgl
+    )
+    assert "bool r = query.Proceed();" in crossgl
+    assert "outp[i] = r ? 1 : 0;" in crossgl
+    for language in ("rust", "crossgl"):
+        baseline = probes.build(feature, language, baseline=True).source
+        assert (
+            "AccelerationStructure::" not in baseline
+            and "accelerationStructureEXT(" not in baseline
+        )
+        assert "query." not in baseline
+
+
+@pytest.mark.parametrize("method", ["from_vec", "from_u64"])
+def test_synthetic_addresses_never_reach_a_device_or_the_execution_cache(
+    method, features, monkeypatch
+):
+    feature = features["AccelerationStructure::" + method]
+    source = probes.build(feature, "rust").source
+    # The same buffers on a normal feature would be eligible to run.
+    result = Result(feature, "input", "supported", sources=(source, source))
+    assert execution.executable(replace(result, feature=replace(feature, name="other")))
+    assert not execution.executable(result)
+    monkeypatch.setattr(
+        execution, "_pass", lambda *a, **kw: pytest.fail("submitted to a device")
+    )
+    cache = Mock()
+    monkeypatch.setattr(execution, "_kept", lambda _: cache)
+    checks = [
+        result,
+        replace(result, direction="output"),
+        replace(result, direction="pair", into="glsl"),
+    ]
+    checked, used = execution.run(checks)
+    assert not used
+    cache.lookup.assert_not_called()
+    assert all(
+        r.outcome == "supported" and not r.runtime and "synthetic" in r.unrun
+        for r in checked
+    )
+    failure = replace(result, outcome="wrong", detail="compiler rejected the shader")
+    assert execution.run([failure])[0] == [failure]
+
+
+@pytest.mark.skipif(
+    not lowering.can_lower("rust"), reason="needs rust-gpu and spirv-dis"
+)
+@pytest.mark.parametrize("method", ["from_vec", "from_u64"])
+def test_address_queries_keep_the_actual_spirv_conversion(features, method):
+    feature = features["AccelerationStructure::" + method]
+    native = probes.build(feature, "rust")
+    crossgl = probes.build(feature, "crossgl")
+    for source in (
+        native.source,
+        runner.translate(native.source, native.suffix, "rust", "rust"),
+        runner.translate(crossgl.source, crossgl.suffix, "rust", "cgl"),
+    ):
+        assembly = execution.as_spirv("rust", source)
+        (handle,) = re.findall(
+            r"(%\w+) = OpConvertUToAccelerationStructureKHR ", assembly
+        )
+        (query,) = re.findall(rf"OpRayQueryInitializeKHR (%\w+) {handle} ", assembly)
+        assert re.search(rf"OpRayQueryProceedKHR %\w+ {query}\b", assembly)
 
 
 def test_methods_are_called_on_their_receiver_and_a_constructor_by_its_path(features):

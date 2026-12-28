@@ -101,11 +101,6 @@ _POSITION_METHODS = (
     "CandidateTriangleVertexPositions",
     "CommittedTriangleVertexPositions",
 )
-_UNSPELLED = {
-    "OpConvertUToAccelerationStructureKHR": (
-        "CrossGL declares an acceleration structure as a resource, and makes none from an address"
-    ),
-}
 # The probe type of each type a method takes or returns. The result types no buffer element holds are read as
 # :attr:`..kernels.Rust._CONVERTED` gives; a ray's flags are made from a u32 (:attr:`..kernels.Rust._MADE`).
 _TYPES = {
@@ -189,7 +184,7 @@ def _feature(
     intersection = _INTERSECTION.search(body)
     signature = _signature(owner, parsed)
     spelling = f"{'unsafe ' if unsafe else ''}.{bare}"
-    crossgl, counterpart, note = "", None, ""
+    crossgl, counterpart = "", None
     if signature.params and signature.params[0].type.opaque != owner:
         # A method without a receiver, such as from_u64, is called by its path.
         spelling = f"{'unsafe ' if unsafe else ''}spirv_std::ray_tracing::{name}"
@@ -208,8 +203,11 @@ def _feature(
             method = method[int(intersection.group(1))]
         crossgl = method if "{" in method else f"{{}}.{method}()"
         counterpart = prototype(f"{returned} {_bare(method)}(RayQuery)")[1]
+    elif instruction == "OpConvertUToAccelerationStructureKHR":
+        crossgl = "accelerationStructureEXT"
+        counterpart = Signature(Type.other("acceleration_struct"), signature.params)
     else:
-        note = _UNSPELLED[instruction]
+        raise ValueError(f"{name} executes unknown instruction {instruction}")
     return Feature(
         "rust",
         "function",
@@ -218,7 +216,6 @@ def _feature(
         group=owner,
         crossgl=crossgl,
         stage=_STAGES.get(instruction, "compute"),
-        note=note,
         spelling=spelling,
         counterpart=counterpart,
     )
