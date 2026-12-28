@@ -100,6 +100,8 @@ class HLSLPreprocessor:
 
     macro_dialect: MacroDialect = HLSL_MACROS
     toolkit_headers: FrozenSet[str] = HLSL_HEADERS
+    # ``#include_next`` is an extension of GCC and Clang. DXC, slangc and glslang reject it.
+    has_include_next = False
 
     def __init__(
         self,
@@ -312,6 +314,16 @@ class HLSLPreprocessor:
                         del self.macros[name]
                 elif directive == "include":
                     output.emit_lines(self._process_include(rest, file_path, origin))
+                elif directive == "include_next":
+                    if not self.has_include_next:
+                        raise self._include_error(
+                            "#include_next is not supported by this language",
+                            origin,
+                            DIRECTIVE_CODE,
+                        )
+                    output.emit_lines(
+                        self._process_include(rest, file_path, origin, True)
+                    )
                 elif directive == "line":
                     line_info = self._handle_line_directive(rest)
                     if line_info is not None:
@@ -553,19 +565,26 @@ class HLSLPreprocessor:
         return params, remainder, is_variadic
 
     def _process_include(
-        self, rest: str, file_path: Optional[str], origin: Tuple
+        self,
+        rest: str,
+        file_path: Optional[str],
+        origin: Tuple,
+        after_current: bool = False,
     ) -> List[str]:
         """The output lines of what ``#include rest`` in ``file_path`` reads. Their origins name ``origin``, the
         directive's own, as the include site. Text that comes from no other file, such as a system include kept
         for the target, maps to the directive itself. A quoted header that is neither found nor part of
-        the toolkit is refused."""
+        the toolkit is refused. ``after_current`` reads ``#include_next rest`` (see :meth:`_find_header`).
+        """
         operand = self._include_operand(rest, origin)
-        included = self._handle_include(operand, file_path)
+        # Only passed when set: a handler that a caller overrides may not take it.
+        options = {"after_current": True} if after_current else {}
+        included = self._handle_include(operand, file_path, **options)
         if included is None and operand.startswith('"'):
             header = operand[1:].partition('"')[0]
             if header not in self.toolkit_headers:
                 raise self._include_error(f"'{header}' file not found", origin)
-            included = self._handle_include(f"<{header}>", file_path)
+            included = self._handle_include(f"<{header}>", file_path, **options)
         if included is None:
             return []
         if isinstance(included, tuple):
@@ -605,7 +624,7 @@ class HLSLPreprocessor:
         return PreprocessorError(reason, span=SourceSpan(file, line, 1), code=code)
 
     def _handle_include(
-        self, rest: str, file_path: Optional[str]
+        self, rest: str, file_path: Optional[str], after_current: bool = False
     ) -> Optional[Tuple[str, str]]:
         match = re.match(r"\s*([<\"])([^>\"]+)[>\"]", rest)
         if not match:
@@ -613,7 +632,9 @@ class HLSLPreprocessor:
         delimiter = match.group(1)
         target = match.group(2)
 
-        candidate = self._find_header(target, delimiter == '"', file_path)
+        candidate = self._find_header(
+            target, delimiter == '"', file_path, after_current
+        )
         if candidate is not None:
             if self._canonical_path(candidate) in self.pragma_once_files:
                 return "", candidate
