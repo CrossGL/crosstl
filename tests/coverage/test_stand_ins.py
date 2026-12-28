@@ -245,3 +245,57 @@ def test_a_translation_to_glsl_writes_what_glsl_s_own_probe_writes(
     assert (
         execution.DIVERGED in diverged.detail and execution.STAND_IN in diverged.detail
     )
+
+
+@pytest.mark.parametrize("name", ["subgroup-size", "subgroup-size-in-helper"])
+def test_only_cuda_numeric_warp_size_uses_a_fixed_width(name):
+    cuda = construct_feature("cuda", name)
+    source = probes.build(cuda, "cuda").source
+    assert source.count("warpSize") == 1
+    if name.endswith("-in-helper"):
+        assert "return float(warpSize);" in source
+        assert "outp[i] = fin[i] + builtin_value();" in source
+    else:
+        assert "outp[i] = fin[i] + float(warpSize);" in source
+    glsl = construct_feature("glsl", name)
+    reference = pairs.stand_in(cuda, "cuda", "glsl", glsl)
+    assert "outp[i] = fin[i] + 32.0;" in reference
+    hip = construct_feature("hip", name)
+    assert "gl_SubgroupSize" in pairs.stand_in(hip, "hip", "glsl", glsl)
+
+
+@pytest.mark.parametrize(
+    "name", ["subgroup-id", "subgroup-invocation-id", "num-subgroups"]
+)
+def test_cuda_grouping_probes_keep_their_target_builtins(name):
+    for probe in (name, f"{name}-in-helper"):
+        cuda = construct_feature("cuda", probe)
+        glsl = construct_feature("glsl", probe)
+        assert (
+            pairs.stand_in(cuda, "cuda", "glsl", glsl)
+            == probes.build(glsl, "glsl").source
+        )
+
+
+@pytest.mark.skipif(not _spirv_runtime(), reason="no Vulkan runtime")
+@pytest.mark.parametrize("target", ["glsl", "hlsl"])
+@pytest.mark.parametrize("name", ["subgroup-size", "subgroup-size-in-helper"])
+def test_cuda_warp_size_checks_the_width_and_input_on_vulkan(target, name):
+    if not (validators.available(target) and lowering.can_lower(target)):
+        pytest.skip(f"{target} SPIR-V compiler or spirv-dis is not installed")
+    cuda = construct_feature("cuda", name)
+    partner = construct_feature(target, name)
+    result = pairs.run_pair(cuda, "cuda", target, partner)
+    assert (result.outcome, result.reference) == ("supported", target), result.detail
+    native, translated = result.sources
+
+    def changed(before, after):
+        assert translated.count(before) == 1
+        return replace(result, sources=(native, translated.replace(before, after)))
+
+    checks = [result, changed("float(32)", "float(31)"), changed("fin[i]", "0.0")]
+    (same, width, load), _ = execution.run(checks, workers=1)
+    assert same.outcome == "supported" and same.runtime, same.unrun
+    for broken in (width, load):
+        assert broken.outcome == "wrong", broken.unrun
+        assert execution.DIVERGED in broken.detail
