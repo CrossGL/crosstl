@@ -57,18 +57,39 @@ def _assigned(node):
     return None
 
 
-def _straight_line(body, inputs, known):
+def _straight_line(body, inputs, bounds, known, by_value):
     """Follow only a straight-line prefix, including the first iteration of entered loops."""
+
+    def may_assign(node):
+        # An unknown or inout parameter could change a later loop bound.
+        if isinstance(node, A.FunctionCallNode) and call_name(node) not in by_value:
+            return any(
+                isinstance(a, A.IdentifierNode)
+                and (a.name in bounds or a.name in known)
+                for a in node.arguments
+            )
+        name = _assigned(node)
+        return name in bounds or name in known
+
     for statement in body.statements if isinstance(body, A.BlockNode) else [body]:
         if isinstance(statement, _CONTROL):
             return False
         if isinstance(statement, A.BlockNode):
-            if not (yield from _straight_line(statement, inputs.copy(), known.copy())):
+            if not (
+                yield from _straight_line(statement, inputs, bounds, known, by_value)
+            ):
                 return False
             continue
         if isinstance(statement, A.ForNode):
             init, test = statement.init, statement.condition
-            if not isinstance(init, A.VariableNode) or init.name in inputs:
+            # Multiple updates are a list, not a single expression subtree.
+            if not isinstance(statement.update, A.ASTNode):
+                return False
+            if not isinstance(init, A.VariableNode) or any(
+                may_assign(n)
+                for part in (init, test, statement.update)
+                for n in iter_subtree_nodes(part)
+            ):
                 return False
             start = integer(init.initial_value, known)
             if start is None:
@@ -83,15 +104,19 @@ def _straight_line(body, inputs, known):
                 and isinstance(test.left, A.IdentifierNode)
                 and test.left.name == init.name
                 and isinstance(test.right, A.IdentifierNode)
-                and test.right.name in inputs
+                and test.right.name in bounds
             )
             if not (dynamic or integer(test, first)):
                 return False
-            if not (yield from _straight_line(statement.body, inputs.copy(), first)):
+            if not (
+                yield from _straight_line(
+                    statement.body, inputs, bounds, first, by_value
+                )
+            ):
                 return False
             continue
         nodes = list(iter_subtree_nodes(statement))
-        if any((name := _assigned(n)) in inputs or name in known for n in nodes):
+        if any(may_assign(n) for n in nodes):
             return False
         if isinstance(statement, A.VariableNode):
             value = statement.initial_value
@@ -103,7 +128,10 @@ def _straight_line(body, inputs, known):
                 and 0 < (literal_int(value.right) or 0) < (1 << 31)
                 and type_from_node(statement.var_type) in (INT32, UINT32)
             ):
-                inputs.add(statement.name)
+                # One division of a full-width input can give a positive
+                # bound. Its quotient no longer spans the input range:
+                # (n / 65536) / 65536 is zero for every 32-bit n.
+                bounds = bounds | {statement.name}
         if not any(
             isinstance(n, A.TernaryOpNode) or getattr(n, "operator", "") in ("&&", "||")
             for n in nodes
@@ -114,10 +142,10 @@ def _straight_line(body, inputs, known):
     return True
 
 
-def _uses(function, arrays, inputs):
+def _uses(function, arrays, inputs, by_value):
     calls, reads, writes, targets = [], set(), set(), set()
     local = {p.name for p in function.parameters or ()}
-    for node in _straight_line(function.body, set(inputs), {}):
+    for node in _straight_line(function.body, inputs, inputs, {}, by_value):
         if isinstance(node, A.FunctionCallNode):
             calls.append(node)
         elif isinstance(node, A.VariableNode):
@@ -144,6 +172,13 @@ def check_shared_array_outputs(program, entries):
     # calls, and charge a declaration at most once per entry, even for aliases.
     counts = Counter(f.name for f in program.functions)
     functions = {f.name: f for f in program.functions if counts[f.name] == 1}
+    by_value = {
+        f.name
+        for f in functions.values()
+        if not any(
+            {"inout", "out"}.intersection(p.qualifiers or ()) for p in f.parameters
+        )
+    }
     uniforms = frozenset(
         m.name
         for block in program.cbuffers
@@ -164,7 +199,7 @@ def check_shared_array_outputs(program, entries):
                 continue
             seen.add(key)
             if key not in usage:
-                usage[key] = _uses(function, sizes, inputs)
+                usage[key] = _uses(function, sizes, inputs, by_value)
             calls, reads, writes = usage[key]
             for call in calls:
                 callee = functions.get(call_name(call))

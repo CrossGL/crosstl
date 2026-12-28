@@ -127,6 +127,53 @@ def test_host_bound_only_counts_before_mutation(tmp_path):
     _translate(tmp_path, _HELPERS + body.replace("for (int j", "bound = 0; for (int j"))
 
 
+@pytest.mark.parametrize(
+    "integer, bound",
+    [
+        ("int", "int part = n / 65536; int bound = part / 65536;"),
+        ("unsigned", "unsigned part = n / 65536u; unsigned bound = part / 65536u;"),
+        ("int", "int bound = -1;"),
+        ("int", "int bound = n / 2; for (int j = 1; j > 0; j = bound = 0) {}"),
+        ("int", "int bound = n / 2; for (int j = 0; j < 1; ++j, bound = 0) {}"),
+        ("int", "int bound = n / 2; reset(bound);"),
+    ],
+)
+def test_zero_trip_bounds_do_not_require_storage(tmp_path, integer, bound):
+    body = (
+        _BOTH.replace("int *dst)", f"int *dst, {integer} n)").replace(
+            "unsigned lane =",
+            f"{bound} for ({integer} j = 0; j < bound; ++j) {{ unsigned lane =",
+        )
+        + "}"
+    )
+    reset = "__device__ void reset(int &v) { v = 0; }"
+    _translate(tmp_path, _HELPERS + reset + body)
+
+
+@pytest.mark.parametrize(
+    "parameter, argument",
+    [("int", "n / 65536"), ("short", "n"), ("int", "-1")],
+)
+def test_converted_or_reduced_arguments_are_not_full_width_inputs(
+    tmp_path, parameter, argument
+):
+    helper = (
+        _BOTH.replace('extern "C" __global__', "__device__")
+        .replace("int *dst)", f"int *dst, {parameter} limit)")
+        .replace(
+            "unsigned lane =",
+            "int bound = limit / 65536; for (int j = 0; j < bound; ++j) { unsigned lane =",
+        )
+        + "}"
+    )
+    kernel = f"""
+    extern "C" __global__ void entry(const int *src, int *dst, int n) {{
+        combined(src, dst, {argument});
+    }}
+    """
+    _translate(tmp_path, _HELPERS + helper + kernel)
+
+
 @pytest.mark.parametrize("entry", ["one", "other", "combined"])
 def test_selected_entry_executes_at_or_below_the_limit(tmp_path, entry):
     # 'other' reuses a 16,400 byte allocation. 'combined' uses exactly 32 KiB.
