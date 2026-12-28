@@ -158,6 +158,13 @@ of Corpus and Fuzz. A run that failed its checks can still supply results.
 `tools.tracker.artifacts` downloads each candidate separately so a partial
 download cannot mix revisions. The job summary records the runs and commits.
 
+Scheduled Corpus and Conformance jobs check the uploaded results against
+every cell in their platform's committed scoreboard. A smaller selection of
+corpus inputs, missing generated kernels or a compile-only run in place of
+a required runtime can otherwise pass the checks for the selected scope.
+The jobs still upload partial results on failure. Pull requests and manual
+runs keep their selected scope.
+
 Within a priority, the tracker files directly observed regressions, unstable
 translations and incorrect device results before ranking other reports by
 the number of affected cases. A job failure, an older coverage snapshot
