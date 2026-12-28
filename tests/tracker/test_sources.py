@@ -606,6 +606,42 @@ def test_scheduled_native_failure_links_the_right_job_without_daily_edits(workfl
 
 
 @pytest.mark.parametrize(
+    "target,route", [("opengl", "GLSL"), ("directx", "HLSL"), ("metal", "Metal")]
+)
+def test_scheduled_fft_failure_points_to_the_worker_without_guessing_a_shader(
+    workflow, target, route
+):
+    demo = workflow.with_name("demo-project-testing.yml")
+    demo.write_text(workflow.read_text())
+    name = f"MLX upstream op tests ({target}, fft)"
+    step = "Execute unchanged upstream op tests"
+
+    def failed(n, path=demo, check=step):
+        history = [dict(run(n, "failure"), head_sha=f"{n:040x}"), run(n - 1, "failure")]
+        latest = failure_example(name, n * 10, n, check)
+        latest["diagnostic"] = "--entry wrong /home/runner/private"
+        return scan_runs(path, history, {n: [latest], n - 1: [job(name, step=check)]})
+
+    (create,), _ = engine.plan([failed(3)], [])
+    assert create.key == runs._key(demo, name)
+    assert route in create.body and f"`{target}`" in create.body
+    assert "CPU and native" in create.body and "Reproduce with" in create.body
+    assert "/runs/3/job/30#step:16:1" in create.body
+    assert "--entry" not in create.body and "/home/runner" not in create.body
+    issues = engine.applied([], [(create, 1, 1)])
+    assert engine.plan([failed(4)], issues) == ([], 0)
+    skipped = job(name, "success", step)
+    skipped["steps"][0]["conclusion"] = "skipped"
+    pending = scan_runs(demo, [run(5, "success")], {5: [skipped]})
+    assert engine.plan([pending], issues) == ([], 0)
+    passed = scan_runs(demo, [run(6, "success")], {6: [job(name, "success", step)]})
+    (close,) = engine.plan([passed], issues)[0]
+    assert (close.kind, close.number) == ("close", 1)
+    assert "fft_packages" not in failed(3, path=workflow).findings[0].body
+    assert "fft_packages" not in failed(3, check="Install tools").findings[0].body
+
+
+@pytest.mark.parametrize(
     "change",
     [{"id": False}, {"id": 0}, {"id": "1"}, {"run_id": 31}, {"head_sha": "0" * 40}],
 )

@@ -59,6 +59,27 @@ def _key(path: Path, job: str) -> str:
     return make_key("run", path.stem, text.digest(job))
 
 
+def _fft_guidance(path: Path, job: str, step: str) -> tuple[str, ...]:
+    """Identify the scheduled route without guessing which worker or transform failed."""
+    if (
+        path.name != "demo-project-testing.yml"
+        or step != "Execute unchanged upstream op tests"
+    ):
+        return ()
+    match = re.fullmatch(r"MLX upstream op tests \((opengl|directx|metal), fft\)", job)
+    if not match:
+        return ()
+    route = {"opengl": "OpenGL (GLSL)", "directx": "DirectX (HLSL)", "metal": "Metal"}
+    return (
+        f"- This job tests MLX Metal kernels on {route[match[1]]}. Check the CPU and native worker results separately.",
+        "- For a native FFT translation failure, look for `Reproduce with` in the linked step. "
+        "Check out the reported MLX revision in `mlx-upstream` and run the complete `fft_packages` "
+        f"command from the CrossTL root. Its target must be `{match[1]}`. "
+        "If the command is missing or incomplete, inspect `evidence/native.stderr` in the artifacts. "
+        "The source entry alone omits the transform length and direction.",
+    )
+
+
 def _examples(run: dict, jobs: list[dict], repository: str) -> dict[str, str]:
     """Point to one observed failure without fetching logs or trusting URLs in job data."""
     number, sha = run["id"], run.get("head_sha")
@@ -275,7 +296,7 @@ def _finding(
                 [
                     "### Where to look",
                     "",
-                    *([example] if example else []),
+                    *([example, *_fft_guidance(path, job, step)] if example else []),
                     f"- The [scheduled runs]({history}): open the newest and the job's log",
                     f"- The workflow: `.github/workflows/{path.name}`, whose first comment says what it checks",
                     "- `.github/TESTING.md` describes every workflow and how to run its checks locally",
