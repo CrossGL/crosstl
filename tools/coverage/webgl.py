@@ -90,6 +90,8 @@ def projection(feature):
         return "vec4(outp[0], 1.0, 2.0, 3.0)"
     if feature.stage != "compute" or feature.category not in _SCALARS:
         return ""
+    if feature.name == "early-return" and (feature.signature or feature.counterpart):
+        return ""
     if feature.name not in scalar_results(feature.category):
         return ""
     witnesses = _SCALARS[feature.category][1]

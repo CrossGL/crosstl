@@ -45,6 +45,9 @@ _OVERLOADS = {
             "ceil",
             "floor",
             "fract",
+            "dFdx",
+            "dFdy",
+            "fwidth",
             "round",
             "roundEven",
             "sign",
@@ -142,6 +145,14 @@ def _geometry(k, a, b):
     }
 
 
+def _derivatives(a):
+    # At pixel centers every component and both finite differences are exact.
+    dx = tuple(x + 0.25 for x in a)
+    dy = (-2 * dx[1], 0.5 * dx[2], 4 * dx[0])
+    width = tuple(abs(x) + abs(y) for x, y in zip(dx, dy))
+    return {"dFdx": (dx, (*dx, 3)), "dFdy": (dx, (*dy, 3)), "fwidth": (dx, (*width, 3))}
+
+
 def _vectors(k):
     a = tuple(((5 * k + j) % 16 - 8) * 0.5 for j in (0, 3, 6))
     b = tuple(
@@ -151,6 +162,7 @@ def _vectors(k):
     data = {
         **webgl_math.values(k),
         **webgl_encoding.values(k),
+        **_derivatives(a),
         **_matrices(k),
         **_geometry(k, a, b),
     }

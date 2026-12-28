@@ -455,17 +455,26 @@ class _Builder:
         baseline: bool = False,
         *,
         address_query: bool = False,
-        texture_offset: bool = False,
+        webgl_draw: bool = False,
         array_shape: tuple[int, ...] = (),
     ) -> tuple[list[str], Type]:
         """Statements that call ``name`` once, and the element type of the output buffer."""
         dialect = self.dialect
         arguments, output = self._arguments(signature, array_result=bool(array_shape))
-        if texture_offset:
-            if signature.params[-1] != Param(Type("int", (2,)), "const"):
+        if webgl_draw and name.endswith("Offset"):
+            if not signature.params or signature.params[-1] != Param(
+                Type("int", (2,)), "const"
+            ):
                 raise ProbeError("expected a constant two-component texel offset")
             # A dropped offset must affect the WebGL fragment readback.
             arguments[-1] = dialect.construct(signature.params[-1].type, ["1", "-1"])
+        if webgl_draw and name in {"dFdx", "dFdy", "fwidth"}:
+            if signature.params != (Param(Type("float", (3,))),):
+                raise ProbeError("expected a vec3 derivative input")
+            # A derivative of a uniform alone is always zero. Give each pixel
+            # a different position on a plane with two independent slopes.
+            a = arguments[0]
+            arguments[0] = f"{a} * gl_FragCoord.x + {a}.yzx * vec3(-2.0, 0.5, 4.0) * gl_FragCoord.y"
         if (
             name.startswith(("vload", "vstore"))
             and len(signature.params) >= 2
@@ -798,11 +807,7 @@ def build(
         name,
         signature,
         baseline,
-        texture_offset=bool(
-            fragment_color
-            and feature.language == "webgl"
-            and feature.name.endswith("Offset")
-        ),
+        webgl_draw=bool(fragment_color and feature.language == "webgl"),
         array_shape=(
             glam_arrays.dimensions(signature.result, execution.WORDS)
             if feature.language == "rust" and dialect.language in {"rust", "crossgl"}

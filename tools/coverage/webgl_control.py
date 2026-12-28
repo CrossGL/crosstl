@@ -49,6 +49,7 @@ def _branches(k, f):
         "if-else": 1 if f > 0 else 2,
         "switch": (1, 3)[k] if k < 2 else 2,
         "conditional-expression": max(f, 0),
+        "early-return": max(f, 0),
         "switch-fallthrough": (3, 2, 4, 4)[case],
         "vector-conditional": 16 * f + 1 if k > 7 else 32 + 4 * f,
         "chained-conditional": a + 10 * b + 256 * c,

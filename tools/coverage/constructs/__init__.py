@@ -230,6 +230,20 @@ def build(feature: Feature, dialect, *, fragment_color=""):
     if fragment_color and feature.name == "short-circuit-logic":
         # The shader skips stores on two paths. Seed the local before reading it.
         body = ["outp[0] = -99.0;", *body]
+    if fragment_color and feature.name == "early-return":
+        # Project the local store before the original exit, just as the
+        # fragment wrapper does for the normal fallthrough path.
+        if body.count("    return;") != 1:
+            raise ProbeError("expected one conditional return")
+        at = body.index("    return;")
+        if language == "crossgl":
+            body[at : at + 1] = [
+                "    FragmentOutput early;",
+                f"    early.color = {fragment_color};",
+                "    return early;",
+            ]
+        else:
+            body.insert(at, f"    color = {fragment_color};")
     source = dialect.kernel(
         buffers,
         body,

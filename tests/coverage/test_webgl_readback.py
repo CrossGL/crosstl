@@ -293,7 +293,7 @@ def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
     assert not reference.runtime and "native probe" in reference.unrun
 
 
-@pytest.mark.parametrize("category, count", [("control-flow", 56), ("type", 55)])
+@pytest.mark.parametrize("category, count", [("control-flow", 57), ("type", 55)])
 def test_webgl_observes_only_complete_projections(category, count):
     from tools.coverage import features
 
@@ -313,9 +313,20 @@ def test_webgl_observes_only_complete_projections(category, count):
         assert not execution.executable(pair)
         native = runner._row_probe(feature, "webgl")
         if feature.name == "early-return":
-            assert regular == native
-            assert not webgl.projection(feature)
-            continue
+            color = webgl.projection(feature)
+            assert not webgl.projection(replace(feature, stage="vertex"))
+            assert not webgl.projection(replace(feature, target="other"))
+            assert color not in regular.source
+            for dialect in ("webgl", "crossgl-es"):
+                text = runner._row_probe(feature, dialect).source
+                assert text.count(color) == 2
+                assert (
+                    text.index("outp[i] = 0.0;")
+                    < text.index(color)
+                    < text.index("return")
+                    < text.index("outp[i] = fin[i];")
+                    < text.rindex(color)
+                )
         assert native.suffix == regular.suffix and native.source != regular.source
         values = expected[feature.name]
         assert len(values) == 64
@@ -373,6 +384,9 @@ def test_webgl_checks_control_flow_and_writebacks():
     # changing either shader's scalar projection for the writeback cases.
     mutations = [
         ("switch", "outp[i] = 3.0;", "outp[i] = 4.0;", 4),
+        ("early-return", "outp[i] = 0.0;", "outp[i] = 5.0;", 0),
+        ("early-return", "outp[i] = fin[i];", "outp[i] = -fin[i];", 8),
+        ("early-return", "return;", ";", 0),
         ("short-circuit-logic", "-99.0", "-98.0", 12),
         (
             "conditional-side-effect",
@@ -417,7 +431,7 @@ def test_webgl_functions_only_project_observable_rows():
 
     examples = webgl_vectors.cases()
     features = _vector_features()
-    assert len(features) == len(examples) == 71
+    assert len(features) == len(examples) == 74
     for feature in features:
         unknown = replace(feature, signature=None)
         assert not webgl.projection(unknown)
@@ -432,6 +446,10 @@ def test_webgl_functions_only_project_observable_rows():
             assert regular.suffix == row.suffix
             assert webgl.projection(feature) not in regular.source
             assert webgl.projection(feature) in row.source
+            if feature.name in {"dFdx", "dFdy", "fwidth"}:
+                assert "gl_FragCoord" not in regular.source
+                assert "gl_FragCoord.x" in row.source and "gl_FragCoord.y" in row.source
+                assert all(v != 0 for v in pixels)
         pair = Result(
             feature,
             "pair",
@@ -449,6 +467,9 @@ def test_webgl_functions_only_project_observable_rows():
 def test_webgl_vector_lanes_matrix_columns_and_out_arguments():
     mutations = [
         ("floor", "outp[i] = r;", "outp[i] = r.zxy;", 0),
+        ("dFdx", "dFdx(", "dFdy(", 0),
+        ("dFdy", "gl_FragCoord.y", "gl_FragCoord.x", 0),
+        ("fwidth", "fwidth(", "dFdx(", 0),
         ("atan", "atan(a0, a1)", "atan(a1, a0)", 0),
         ("pow", "pow(a0, a1)", "pow(a0, abs(a1))", 0),
         ("normalize", "normalize(a0)", "normalize(a0).yzx", 0),

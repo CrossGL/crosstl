@@ -136,8 +136,8 @@ input pair gets a separate pixel. The browser checks loose uniform arrays or the
 std140 block, including member offsets and array strides. The host compares all sixteen pixels
 against independent arithmetic. Control-flow probes also expose changed arguments and
 loop counters where available. The short-circuit test seeds the output so the two paths
-without a write are observable. An early return that bypasses the projection stays
-link-only. The fifty-five type probes check indexing, conversions and aggregate values.
+without a write are observable. The early-return probe projects the local store
+before each exit. The fifty-five type probes check indexing, conversions and aggregate values.
 Additional color channels expose both sides of a copy and vector or matrix lanes
 that the scalar result alone cannot distinguish. Fifty function probes also
 run on sixteen small, exactly representable input sets. The host checks every
@@ -150,6 +150,9 @@ arguments selected within each function's domain. The host checks each nonzero n
 result against double-precision arithmetic. The relative error limit is 2⁻¹² for
 `acos`, `sin`, `cos` and `tan` and 2⁻¹⁹ for the others. The fourth channel stays
 exact. A translation must reproduce every component of that verified draw exactly.
+Three derivative probes use both fragment coordinates to vary each argument
+along a plane. The host checks the two signed slopes and the sum of their
+absolute values independently for every lane.
 Twenty-six uniform-block probes check each active field's type, offset, array and
 matrix strides and matrix orientation before drawing. The browser binds the parameter
 block separately from round-trip input arrays. For three translations that store
