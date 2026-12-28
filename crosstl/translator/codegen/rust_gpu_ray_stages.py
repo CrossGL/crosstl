@@ -35,15 +35,16 @@ instructions. :func:`lower_rust_ray_stages` therefore rewrites each ray stage en
 
 :func:`generate_rust_ray_call` writes the calls: ``TraceRay`` reads the ``RayDesc`` fields in its operand order, or
 takes GLSL's separate origin, minimum, direction and maximum,
-``CallShader`` takes the shader index as ``execute_callable``'s constant generic parameter, ``ReportHit`` and
+``CallShader`` uses ``execute_callable`` for a literal index and emits its ``OpExecuteCallableKHR`` instruction for
+a run-time index. Incoming ray payloads are copied into and out of a callable data variable. ``ReportHit`` and
 ``reportIntersectionEXT`` report the stage's hit attribute variable, and ``IgnoreHit``/``ignoreIntersectionEXT`` and
 ``AcceptHitAndEndSearch``/``terminateRayEXT`` end the any-hit invocation.
 
 Refused, with the value named: a ray stage written as a stage-qualified function, an entry parameter of another
 kind or in a stage that has no such storage class (an intersection stage receives no payload), a payload, callable
 data or attribute argument that is neither such a parameter nor a local declared once in the entry, a second hit
-attribute variable, a value of one storage class handed where another is required, a shader index that is not an
-integer literal, a call in a stage that cannot make it, an entry parameter name two ray stages give different
+attribute variable, incompatible storage classes, a shader index of unknown or non-32-bit integer type,
+a call in a stage that cannot make it, an entry parameter name two ray stages give different
 records, and every ray state intrinsic (``DispatchRaysIndex()``, ``WorldRayOrigin()``, ...), which these entry
 points do not bind yet.
 """
@@ -52,6 +53,7 @@ from __future__ import annotations
 
 from ..ast import (
     AssignmentNode,
+    CommaExpressionNode,
     FunctionCallNode,
     IdentifierNode,
     LiteralNode,
@@ -61,7 +63,8 @@ from ..ast import (
     VariableNode,
     VectorType,
 )
-from ..semantics.rewrite import child_slots, get_child, set_child
+from ..semantics.declaration_scopes import FreshNames
+from ..semantics.rewrite import child_slots, get_child, is_pure, set_child
 from ..semantics.shader_records import (
     is_shader_record_buffer,
     shader_record_memory_layout,
@@ -305,6 +308,7 @@ class _StagePlan:
         self.builtins = {}
         self.renames = {}
         self.triangle_attributes = None
+        self.callable_copies = {}
 
     def refuse(self, reason):
         self.generator.refuse_lowering(
@@ -427,6 +431,27 @@ class _StagePlan:
             return None
         return IdentifierNode(found[0])
 
+    def plan_payload_copy(self, name, record, index):
+        if not is_pure(index):
+            self.refuse(
+                "a callable index with side effects could modify its incoming payload"
+            )
+            return
+        if name in self.callable_copies:
+            return
+        if self.local_declarations(name):
+            self.refuse(f"a local shadows the incoming payload '{name}'")
+            return
+        names = FreshNames(self.generator.rust_current_program)
+        names.taken.update(self.records)
+        temporary = names.fresh(f"{name}_callable")
+        self.callable_copies[name] = temporary
+        self.records[temporary] = dict(
+            record,
+            node=VariableNode(temporary, record["node"].var_type),
+            attribute="callable_data",
+        )
+
     def plan_handed_values(self):
         promoted = {}
         for node in _walk(self.func):
@@ -462,6 +487,12 @@ class _StagePlan:
                 continue
             record = self.records.get(value.name) or self.variables.get(value.name)
             if record is not None:
+                if (
+                    name == "CallShader"
+                    and record["attribute"] == "incoming_ray_payload"
+                ):
+                    self.plan_payload_copy(value.name, record, arguments[0])
+                    continue
                 if record["attribute"] not in accepted:
                     self.refuse(
                         f"'{name}' hands on '{value.name}', which is the {record['attribute']} variable"
@@ -506,8 +537,27 @@ class _StagePlan:
 
     def rewrite(self, promoted):
         _replace_declarations(self.func, promoted)
+        if self.callable_copies:
+            _rewrite_tree(self.func, self.copy_callable_data)
         if self.triangle_attributes is not None:
             self._rewrite_barycentrics()
+
+    def copy_callable_data(self, node):
+        # DXR permits the incoming ray payload as inout callable data. SPIR-V
+        # requires its own CallableDataKHR variable, including for a guarded call.
+        if _call_name(node) != "CallShader" or len(node.arguments) != 2:
+            return None
+        index, payload = node.arguments
+        name = self.callable_copies.get(getattr(payload, "name", None))
+        if name is None:
+            return None
+        return CommaExpressionNode(
+            [
+                AssignmentNode(IdentifierNode(name), payload),
+                RayTracingOpNode("CallShader", [index, IdentifierNode(name)]),
+                AssignmentNode(IdentifierNode(payload.name), IdentifierNode(name)),
+            ]
+        )
 
     def _rewrite_barycentrics(self):
         name = self.triangle_attributes
@@ -808,15 +858,23 @@ def _call_shader(generator, arguments):
     index, data = arguments
     value = getattr(index, "value", None)
     text = str(value).rstrip("uU") if value is not None else ""
-    if not isinstance(index, LiteralNode) or not text.isdigit():
+    reference = _reference(generator, "CallShader", data)
+    if isinstance(index, LiteralNode) and text.isdigit() and int(text) < 2**32:
+        return f"unsafe {{ spirv_std::arch::execute_callable::<_, {int(text)}>({reference}) }}"
+    scalar = generator.normalize_scalar_type(generator.expression_result_type(index))
+    if scalar not in ("u32", "i32") or isinstance(index, LiteralNode):
         return generator.refuse_lowering(
-            "ray tracing: 'CallShader' takes the shader index as a constant generic parameter of "
-            "execute_callable, which needs an integer literal",
+            "ray tracing: 'CallShader' needs an integer literal or a 32-bit shader index",
             "()",
         )
-    reference = _reference(generator, "CallShader", data)
+    # spirv-std's execute_callable only accepts a const ID. The instruction
+    # itself accepts any 32-bit unsigned scalar, including a buffer load.
+    value = generator.generate_expression(index)
+    if scalar == "i32":
+        value = f"({value} as u32)"
     return (
-        f"unsafe {{ spirv_std::arch::execute_callable::<_, {int(text)}>({reference}) }}"
+        'unsafe { asm!("OpExecuteCallableKHR {index} {data}", '
+        f"index = in(reg) {value}, data = in(reg) {reference}); }}"
     )
 
 
