@@ -14,6 +14,11 @@ OpenGL output gives narrow members 32 bits, as it does in storage buffers, unles
 :func:`read_constant_block_bytes` declares such a block as the 32-bit words of the same bytes and writes each read of
 a member on them, as :mod:`.memory_views` does for storage buffers.
 
+A target that has no declaration for such a layout copied the whole block into variables of each thread before the first
+read: HLSL, GLSL and Slang read ``__constant__ float table[4096]`` of a CUDA program 4,096 times to use one element.
+The arrays that the host of a CUDA or HIP program writes are therefore read from the words too, whatever they hold.
+SPIR-V needs no optional layout for a block of words, where C's spacing of a ``float`` array takes one.
+
 The Metal importer marks a reference whose members MSL places elsewhere than std140 does. In
 ``struct Args { float4 scale; half bias; }`` every member starts at the same byte in both, but a target that gives
 ``bias`` 32 bits reads the two bytes after it too, so :func:`mark_narrow_references` marks such a reference as well.
@@ -39,6 +44,8 @@ from .narrow_storage import keeps_source_layout
 __all__ = ["TARGETS", "mark_narrow_references", "read_constant_block_bytes"]
 
 TARGETS = frozenset({"slang", "spirv", "vulkan", "wgsl"})
+# The targets that read the arrays of a CUDA or HIP host from words.
+ARRAY_TARGETS = TARGETS | {"directx", "hlsl", "opengl", "glsl", "gles", "essl", "rust"}
 
 
 def _is_narrow(value_type, structs, active=()):
@@ -91,30 +98,57 @@ def mark_narrow_references(program, target, source="") -> None:
                 ]
 
 
-def _narrow_blocks(program):
-    """The names of the structures that the constant blocks with narrow members hold."""
+def _holds_array(value_type, structs, active=()):
+    """Whether a value of ``value_type`` is an array or has a member that holds one."""
+    if isinstance(value_type, A.ArrayType):
+        return True
+    name = getattr(value_type, "name", None)
+    if name not in structs or name in active:
+        return False
+    return any(
+        _holds_array(member.member_type, structs, (*active, name))
+        for member in getattr(structs[name], "members", None) or []
+    )
+
+
+def _worded_blocks(program, target, source):
+    """The names of the values that the constant blocks to read from words hold."""
     structs = {struct.name: struct for struct in iter_structs(program)}
-    return {
-        block.members[0].name
+    held = {
+        block.members[0].name: block.members[0]
         for block in getattr(program, "cbuffers", None) or []
         if len(block.members) == 1
         and declared_buffer_layout(block.attributes) == "metal"
-        and not isinstance(block.members[0].member_type, A.ArrayType)
-        and _is_narrow(block.members[0].member_type, structs)
     }
+    narrow = {name for name, m in held.items() if _is_narrow(m.member_type, structs)}
+    if layout_rules(source) == "cuda":
+        if target not in ARRAY_TARGETS:
+            return set()
+        return narrow | {
+            name for name, m in held.items() if _holds_array(m.member_type, structs)
+        }
+    # CrossGL declares ``__constant__`` memory as an array in the uniform address space. The rules of its source place
+    # packed vectors in structures only.
+    arrays = {
+        name for name, m in held.items() if isinstance(m.member_type, A.ArrayType)
+    }
+    placed = {
+        name
+        for name in arrays
+        if not any(a.name == "packed" for a in held[name].attributes or [])
+    }
+    if target in TARGETS or (target == "opengl" and keeps_source_layout(program)):
+        placed |= narrow - arrays
+    return placed if target in ARRAY_TARGETS else set()
 
 
 def read_constant_block_bytes(program, target, source="") -> None:
-    """Declare the constant blocks of ``program`` with narrow members as words, and read the members from them."""
+    """Declare the constant blocks of ``program`` with narrow members or arrays as words, and read them from those."""
     if not isinstance(program, A.ShaderNode):
         return
-    if target not in TARGETS and not (
-        target == "opengl" and keeps_source_layout(program)
-    ):
+    if layout_rules(source) not in ("cuda", "metal"):
         return
-    if layout_rules(source) != "metal":
-        return
-    blocks = _narrow_blocks(program)
+    blocks = _worded_blocks(program, target, source)
     if not blocks:
         return
     lowered = lowered_program(copy.deepcopy(program), target, source, blocks)
