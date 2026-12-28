@@ -1,0 +1,1 @@
+Rust shaders can append to and consume from HLSL structured buffers and use `IncrementCounter` and `DecrementCounter`. Bind each counter as its own writable `uint` storage buffer at the generated binding.
