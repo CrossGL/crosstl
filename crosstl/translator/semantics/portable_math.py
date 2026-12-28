@@ -54,6 +54,7 @@ import re
 from .. import ast as A
 from ..binary32_atan2 import binary32_atan2
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .builtin_definitions import PRECISE_TARGETS
 from .declaration_scopes import FreshNames
 from .helpers import HELPER_MARK, is_helper
 from .hub_types import FLOAT32, HubType, arithmetic_result, call_name, iter_functions
@@ -502,12 +503,15 @@ def helper_program_source(names) -> str:
 
 
 @functools.lru_cache(maxsize=None)
-def _parsed(key):
+def _parsed(key, precise):
     from ..source_registry import SOURCE_REGISTRY, register_default_sources
 
     register_default_sources()
+    definition = _key_source(key)
+    if precise:
+        definition = "@precise\n" + definition
     program = SOURCE_REGISTRY.get("cgl").parse(
-        "shader __cgl_rule_helpers {\n" + _key_source(key) + "\n}\n"
+        "shader __cgl_rule_helpers {\n" + definition + "\n}\n"
     )
     (function,) = program.functions
     return function
@@ -682,7 +686,10 @@ def lower_portable_math(program, target, *, source=None) -> int:
         name = walker.helper_name(key)
         if name in existing:
             continue
-        function = clone(_parsed(key))
+        # Each high/low product has to round before addition. Leave targets
+        # without a contraction control on their existing path.
+        precise = key in ("sin_kernel", "cos_kernel") and target in PRECISE_TARGETS
+        function = clone(_parsed(key, precise))
         function.name = name
         function.annotations[HELPER_MARK] = _MARK
         added.append(function)
