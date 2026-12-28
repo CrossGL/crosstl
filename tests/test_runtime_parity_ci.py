@@ -36,6 +36,51 @@ def test_linux_checks_the_webgpu_comparator_after_installing_its_tools():
     }
 
 
+def test_rust_matrix_runs_the_wgsl_reference_and_checks_a_mutated_translation():
+    workflow = yaml.safe_load(
+        WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
+    )
+    linux, rust = (workflow["jobs"][name] for name in ("linux", "rust"))
+    steps = rust["steps"]
+    measure = _step(rust, "Measure the translation matrix")
+    restore = _step(rust, "Restore Tint for the matrix")
+    install = _step(rust, "Install Tint for the matrix")
+    activate = _step(rust, "Activate Tint for the matrix")
+    check = _step(rust, "Check WGSL references for Rust translations")
+    upload = next(
+        step for step in steps if step.get("with", {}).get("name") == "coverage-rust"
+    )
+    ordered = [
+        _step(rust, "Install naga for the matrix"),
+        restore,
+        install,
+        activate,
+        measure,
+        upload,
+        check,
+    ]
+    assert sorted(ordered, key=steps.index) == ordered
+    condition = (
+        "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+    )
+    assert all(step["if"] == condition for step in (restore, activate, measure, check))
+    assert restore["id"] == "tint"
+    assert restore["with"] == _step(linux, "Restore Tint")["with"]
+    assert install["if"] == f"({condition}) && steps.tint.outputs.cache-hit != 'true'"
+    assert install["run"] == _step(linux, "Install Tint (npm webgpu)")["run"]
+    assert activate["run"] == _step(linux, "Activate Tint")["run"]
+    assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    assert not check.get("continue-on-error")
+    assert shlex.split(check["run"]) == [
+        "python",
+        "-m",
+        "tools.pytest_required",
+        "-q",
+        "-rs",
+        "tests/coverage/test_wgsl_reference.py::test_wgsl_barrier_reference_matches_only_the_unmodified_translation[rust]",
+    ]
+
+
 def test_linux_checks_the_interface_and_readback_of_each_spirv_compiler():
     path = WORKFLOW.with_name("coverage.yml")
     job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["linux"]
