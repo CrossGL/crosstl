@@ -50,7 +50,7 @@ __global__ void k(int* o, S s, unsigned char m) {
 }
 
 
-@pytest.mark.parametrize("target", [*VALUE_TARGETS, "opengl"])
+@pytest.mark.parametrize("target", [*VALUE_TARGETS, "opengl", "rust"])
 @pytest.mark.parametrize("name", list(KERNELS))
 def test_values(tmp_path, name, target):
     source, raw, expected = KERNELS[name]
@@ -129,5 +129,11 @@ kernel void k(global int* o, S s) { float3 t = s.b; o[0] = (int)t.y + s.c; }"""
 
 @pytest.mark.parametrize("name", list(KERNELS))
 def test_rust_reads_what_uniform_rules_do_not_allow_from_words(tmp_path, name):
-    code = translate(tmp_path, KERNELS[name][0], "rust")
-    assert "k_Args_words: [UVec4;" in code
+    source, raw, _ = KERNELS[name]
+    code = translate(tmp_path, source, "rust")
+    # A single argument may keep its own name. Its backing array must
+    # still cover exactly the host bytes rounded up to a uniform slot.
+    slots = (len(raw) + 15) // 16
+    assert re.search(
+        rf"pub struct k_Args \{{\s*pub \w+: \[UVec4; {slots}\],\s*\}}", code
+    )
