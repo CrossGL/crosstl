@@ -31,7 +31,7 @@ from ..local_references import lower_local_references
 from ..match_chains import join_match_arms
 from ..match_statements import lower_match_statements
 from ..matrix_scalar_operands import convert_matrix_scalar_operands
-from ..metal_math_spellings import lower_metal_math_spellings
+from ..metal_math_spellings import METAL_MATH_SPELLINGS, lower_metal_math_spellings
 from ..narrow_operands import convert_narrow_operands
 from ..non_uniform_indices import strip_non_uniform_qualifiers
 from ..numeric_traits import lower_numeric_traits
@@ -91,7 +91,9 @@ def run(program, report, entry_point=None) -> None:
     lower_integer_dots(program, report.target)
     lower_packed_functions(program, report.target)
     rewrite_hlsl_call_forms(program, report.target)
-    lower_metal_math_spellings(program, report.target)
+    # An exported OpenCL call such as native_exp10 can already have become exp10.
+    if report.may_use_part(*METAL_MATH_SPELLINGS):
+        lower_metal_math_spellings(program, report.target)
     lower_powi_calls(program, report.target)
     lower_float_relations(program, report.target)
     if lower_enum_values(program, report.target, source=report.source):

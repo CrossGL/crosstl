@@ -2,9 +2,12 @@
 
 import pytest
 
+import crosstl
+from crosstl.translator import semantics
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.semantics import RuleReport
+from crosstl.translator.semantics.passes import constants, expressions, names, types
 from crosstl.translator.semantics.program_words import (
     ATOMIC_WORDS,
     TEXTURE_WORDS,
@@ -64,3 +67,58 @@ def test_every_pass_runs_when_the_words_were_not_read():
     report = RuleReport(source="metal", target="wgsl")
     assert report.may_use({"anything"})
     assert report.may_use_part("anything")
+
+
+def test_absent_constructs_skip_their_walks_only_with_an_inventory(monkeypatch):
+    source = """
+    shader Ordinary {
+        compute {
+            layout(local_size_x = 1) in;
+            RWStructuredBuffer<uint> values @binding(0);
+            void main() { values[0] = values[1] + 2u; }
+        }
+    }
+    """
+    walks = {
+        names: (
+            "write_character_literals",
+            "write_text_arguments",
+            "lower_metal_half_unpacks",
+            "pass_launch_sized_memory",
+        ),
+        constants: ("write_squared_lengths", "hoist_static_locals"),
+        types: ("lower_match_values",),
+        expressions: ("lower_metal_math_spellings",),
+    }
+    visited = set()
+    for group, names_in_group in walks.items():
+        for name in names_in_group:
+            monkeypatch.setattr(group, name, lambda *args, key=name: visited.add(key))
+
+    def translate():
+        program = Parser(Lexer(source).tokens).parse()
+        semantics.apply_rule_carrying(program, "cgl", "directx")
+
+    translate()
+    assert not visited
+    monkeypatch.setattr(semantics, "program_words", lambda program: None)
+    translate()
+    assert visited == {name for group in walks.values() for name in group}
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+def test_exported_opencl_math_can_acquire_a_shorter_name_between_passes(
+    tmp_path, target
+):
+    source = tmp_path / "math.cl"
+    source.write_text("""
+        __kernel void power(__global float* values) {
+            values[0] = half_powr(values[0], values[1]) + native_exp10(values[2]);
+        }
+    """)
+    hub = source.with_suffix(".cgl")
+    hub.write_text(crosstl.translate(source, backend="cgl", format_output=False))
+    assert "half_powr(" in hub.read_text() and "native_exp10(" in hub.read_text()
+    text = crosstl.translate(hub, backend=target, format_output=False)
+    assert "pow(" in text and "exp2(" in text
+    assert "powr(" not in text and "exp10(" not in text

@@ -81,21 +81,32 @@ def ask_host_about_buffers(program, target) -> int:
     # ids once and draw from the remaining ids in order, including in helpers.
     ids = _free_ids(program)
     kernels = {}
+    global_buffers = None
     for function in functions:
         if function.body is None or not (
             id(function) in entries or function_stage_name(function) == "compute"
         ):
             continue
-        buffers = _buffer_arguments(program, function, textures)
+        if global_buffers is None:
+            # CUDA, HIP and OpenCL declare kernel buffers in front of their functions.
+            global_buffers = {
+                item.name
+                for item in program.global_variables or []
+                if getattr(item.var_type, "name", None) in _BUFFER_TYPES
+            }
+        buffers = _buffer_arguments(global_buffers, function, textures)
         kernels[id(function)] = buffers, _HostConstants(program, function, ids)
     rewrites = answer_helpers(
         functions, kernels, _asks_for_null, _answer, _is_opaque if textures else None
     )
+    helpers = {item.name: item for item in functions if item.body}
     for function in functions:
         buffers, constants = kernels.get(id(function), (None, None))
         if buffers:
-            constants.bound = _tested_by_helpers(program, function, buffers)
-            rewrites += _rewrite(function.body, buffers, constants)
+            questions = list(_questions(function.body, buffers))
+            if any(names[1] == "null" for _, _, _, names, _ in questions):
+                constants.bound = _tested_by_helpers(helpers, function, buffers)
+            rewrites += _rewrite(questions, constants)
     return rewrites
 
 
@@ -105,15 +116,14 @@ def _asks_for_null(function, name):
 
 def _answer(function, name, answer):
     """Read the parameter ``answer`` of ``function`` where it asks whether its parameter ``name`` is null."""
-    return _rewrite(function.body, {name}, _Answered(answer))
+    return _rewrite(list(_questions(function.body, {name})), _Answered(answer))
 
 
-def _tested_by_helpers(program, function, buffers):
+def _tested_by_helpers(helpers, function, buffers):
     """The names in ``buffers`` that ``function`` passes to a helper which compares its parameter with null.
 
     A helper takes every buffer for a bound one, so the constant of the kernel would contradict it.
     """
-    helpers = {item.name: item for item in iter_functions(program) if item.body}
     found = set()
     for node in function.body.walk():
         if not isinstance(node, A.FunctionCallNode) or call_name(node) not in helpers:
@@ -126,16 +136,9 @@ def _tested_by_helpers(program, function, buffers):
     return found
 
 
-def _buffer_arguments(program, function, textures):
-    """The names of the buffers, and with ``textures`` the textures, ``function`` was given and its body reads.
-
-    The import of CUDA, HIP and OpenCL declares a kernel's buffers in front of it.
-    """
-    names = {
-        item.name
-        for item in program.global_variables or []
-        if getattr(item.var_type, "name", None) in _BUFFER_TYPES
-    }
+def _buffer_arguments(global_buffers, function, textures):
+    """Buffers and optional textures visible to this kernel after its parameters shadow module declarations."""
+    names = global_buffers.copy()
     for parameter in function.parameters or []:
         declared = parameter.param_type
         spaces = {str(q).lower() for q in parameter.qualifiers or []}
@@ -195,9 +198,9 @@ class _HostConstants:
         return A.IdentifierNode(self.names[pair])
 
 
-def _rewrite(node, buffers, constants):
+def _rewrite(questions, constants):
     rewrites = 0
-    for owner, field, key, names, same in list(_questions(node, buffers)):
+    for owner, field, key, names, same in questions:
         if names[1] == "null" and names[0] in constants.bound:
             continue
         answer = constants.read(*names)
