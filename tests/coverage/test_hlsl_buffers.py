@@ -44,3 +44,38 @@ def test_byte_exchanges_use_aligned_distinct_offsets(direction, slot, compare):
     assert not buffer_probe(
         replace(row, feature=replace(feature, name=feature.name + "64"))
     )
+
+
+@pytest.mark.parametrize(
+    "owner,slot",
+    [
+        ("StructuredBuffer", 4),
+        ("RWStructuredBuffer", 8),
+        ("AppendStructuredBuffer", 8),
+        ("ConsumeStructuredBuffer", 8),
+    ],
+)
+@pytest.mark.parametrize("direction", ["input", "output", PAIR])
+def test_dimensions_observe_both_element_count_and_stride(owner, slot, direction):
+    feature = Feature("hlsl", "method", f"{owner}.GetDimensions", None)
+    result = Result(
+        feature, direction, "supported", into="wgsl" if direction == PAIR else ""
+    )
+    probe = buffer_probe(result)
+    assert probe.slots(False) == (0, slot, 1)
+    assert probe.slots(True) == (0, 2 if direction == "output" else slot, 1)
+    assert probe.threads == 1 and probe.out_count == 2
+    assert not probe.writable_inputs
+    dummy, buffer = probe.inputs()
+    count = len(buffer)
+    stride = buffer.itemsize
+    assert probe.check_native([count, stride])[0]
+    assert not probe.check_native([len(dummy), stride])[0]
+    assert not probe.check_native([buffer.nbytes, stride])[0]
+    assert not probe.check_native([count, 1])[0]
+    assert not probe.check_native([stride, count])[0]
+    assert not buffer_probe(replace(result, direction=PAIR, into="rust"))
+    assert not buffer_probe(replace(result, reference="wgsl"))
+    assert not buffer_probe(
+        replace(result, feature=replace(feature, name="Texture2D.GetDimensions"))
+    )
