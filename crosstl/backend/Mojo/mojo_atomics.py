@@ -17,7 +17,7 @@ it is a statement of its own: the old value is kept, compared, and assigned.
 
 from __future__ import annotations
 
-from .mojo_value_types import scalar_and_width
+from .mojo_value_types import pointer_element, scalar_and_width
 
 __all__ = [
     "ATOMIC_RULES",
@@ -35,7 +35,7 @@ def pointed_memory(converter, node):
     """``(text, type)`` of the memory the pointer expression ``node`` addresses, ``p[i]`` for ``p + i``."""
     offsets = []
     while type(node).__name__ == "BinaryOpNode" and node.op == "+":
-        if str(converter.expression_type(node.left)).startswith("ptr<"):
+        if pointer_element(converter.expression_type(node.left)) is not None:
             offsets.insert(0, node.right)
             node = node.left
         else:
@@ -43,11 +43,11 @@ def pointed_memory(converter, node):
             node = node.right
     if type(node).__name__ not in {"VariableNode", "MemberAccessNode"}:
         return None
-    kind = converter.expression_type(node)
-    if not isinstance(kind, str) or not kind.startswith("ptr<"):
+    element = pointer_element(converter.expression_type(node))
+    if element is None:
         return None
     index = " + ".join(converter.generate_expression(offset) for offset in offsets)
-    return f"{converter.generate_expression(node)}[{index or '0'}]", kind[4:-1]
+    return f"{converter.generate_expression(node)}[{index or '0'}]", element
 
 
 def _address(converter, call):

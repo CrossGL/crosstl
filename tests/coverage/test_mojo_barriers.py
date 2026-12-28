@@ -88,7 +88,7 @@ def sync_features(sync=SYNC):
 
 def test_a_barrier_object_is_a_pointer_into_shared_memory():
     features = sync_features()
-    shared = Param(Type("float"), "workgroup address")
+    shared = Param(Type("uint64"), "workgroup address")
     assert features["mbarrier_init"].signature == Signature(
         VOID, (shared, Param(Type("int")))
     )
@@ -146,18 +146,23 @@ def test_mojo_allocates_the_barrier_in_shared_memory_and_crossgl_declares_it():
     assert "from std.memory import stack_allocation" in source
     assert "from max.gpu.memory import AddressSpace" in source
     assert (
-        "var a0 = stack_allocation[1, Float32, address_space=AddressSpace.SHARED]()"
+        "var a0 = stack_allocation[1, UInt64, address_space=AddressSpace.SHARED]()"
         in source
     )
-    assert "a0[0] = fin[i + 0]" in source
+    assert "a0[0] = UInt64(uin[i + 0])" in source
     assert "mbarrier_init(a0, a1)" in source
     source = lines(init, "crossgl")
-    assert "shared float a0;" in source
-    assert "a0 = fin[i + 0u];" in source
+    assert "shared uint64_t a0;" in source
+    assert "a0 = uint64_t(uin[i + 0u]);" in source
     assert "mbarrier_init(&a0, a1);" in source
-    # A language without pointers says so rather than spelling one.
-    with pytest.raises(probes.ProbeError, match="no probe passes glsl a pointer"):
+    # Test the address requirement separately from the dialect's 64-bit type check.
+    with pytest.raises(probes.ProbeError, match="no 64-bit integer probe for glsl"):
         probes.build(replace(init, language="glsl"), "glsl")
+    narrow = Signature(
+        VOID, (Param(Type("uint"), "workgroup address"), Param(Type("int")))
+    )
+    with pytest.raises(probes.ProbeError, match="no probe passes glsl a pointer"):
+        probes.build(replace(init, language="glsl", signature=narrow), "glsl")
 
 
 def test_default_wait_counts_leave_a_workgroup_execution_barrier(tmp_path):

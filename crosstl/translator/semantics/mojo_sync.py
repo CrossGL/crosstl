@@ -35,7 +35,27 @@ AMD_MASKS = {
         )
     },
 }
-MOJO_SYNC_FUNCTIONS = NVIDIA_GROUPS | AMD_WAIT | AMD_SCHEDULE
+# MAX 26.7.0 max.gpu.sync.sync. The first operand is always a pointer
+# into workgroup storage. The arrival token occupies a full 64-bit word.
+MEMORY_BARRIERS = {
+    "async_copy_arrive": ("address",),
+    "mbarrier_init": ("shared_mem", "num_threads"),
+    "mbarrier_arrive": ("shared_mem",),
+    "mbarrier_test_wait": ("shared_mem", "state"),
+    "mbarrier_arrive_expect_tx_shared": ("addr", "tx_count"),
+    "mbarrier_arrive_expect_tx_relaxed": ("addr", "tx_count"),
+    "mbarrier_try_wait_parity_shared": ("addr", "phase", "ticks"),
+    "umma_arrive_leader_cta": ("mbar_ptr",),
+    "umma_arrive_peer_cta": ("mbar_ptr",),
+}
+BARRIER_RESULTS = {
+    "mbarrier_arrive": "int64_t",
+    "mbarrier_test_wait": "bool",
+    "mbarrier_arrive_expect_tx_relaxed": "uint64_t",
+}
+MOJO_SYNC_FUNCTIONS = (
+    NVIDIA_GROUPS | AMD_WAIT | AMD_SCHEDULE | frozenset(MEMORY_BARRIERS)
+)
 
 
 def amd_sync_error(name, operands):

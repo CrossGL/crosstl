@@ -401,7 +401,8 @@ def parse(
             "sync",
             definitions(sync),
             exports(sync_init, ".sync"),
-            "float",
+            # NVIDIA mbarriers occupy a naturally aligned 64-bit shared word.
+            "uint64",
             _imported(SYNC, _SYNC_LITERALS),
         ),
         (

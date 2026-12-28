@@ -4,13 +4,18 @@ from crosstl.translator.semantics.mojo_sync import (
     AMD_MASKS,
     AMD_WAIT,
     AMD_WAIT_LIMITS,
+    BARRIER_RESULTS,
     BULK_COMMIT,
+    MEMORY_BARRIERS,
     NAMED_BARRIERS,
     NVIDIA_GROUPS,
     amd_sync_error,
     valid_participants,
     valid_pending_groups,
 )
+
+from .mojo_atomics import pointed_memory
+from .mojo_library_calls import library_call
 
 
 def _fits(positional, keywords, names=()):
@@ -68,7 +73,60 @@ def _sync(converter, call):
     return f"{name}({count}, {str(read).lower()})", None
 
 
-SYNC_RULES = dict.fromkeys(NVIDIA_GROUPS, _sync)
+def uses_barrier_tokens(converter, ast):
+    """A token returned by mbarrier.arrive can cross a helper boundary before test_wait."""
+    for node in converter.iter_ast_nodes(ast.functions):
+        if type(node).__name__ not in {
+            "FunctionCallNode",
+            "MethodCallNode",
+            "CallNode",
+        }:
+            continue
+        call = library_call(converter, node)
+        if call and call.name in {"mbarrier_arrive", "mbarrier_test_wait"}:
+            return True
+    return False
+
+
+def _memory_barrier(converter, call):
+    name = call.name
+    names = MEMORY_BARRIERS[name]
+    if not _fits(call.arguments, call.named_arguments, names) or len(
+        call.arguments
+    ) + len(call.named_arguments) != len(names):
+        return converter.refuse_library_call(call, "expected " + ", ".join(names))
+    pointer = call.argument(0, names[0])
+    kind = converter.expression_type(pointer)
+    memory = pointed_memory(converter, pointer)
+    if memory is None or kind not in {"threadgroup uint64_t*", "threadgroup int64_t*"}:
+        return converter.refuse_library_call(
+            call, "expected a shared 64-bit barrier address"
+        )
+    args = [f"&{memory[0]}"]
+    for i, key in enumerate(names[1:], 1):
+        node = call.argument(i, key)
+        expected = "int64_t" if key == "state" else "int"
+        if converter.expression_type(node) not in {expected, "int literal"}:
+            return converter.refuse_library_call(call, f"expected {expected} for {key}")
+        args.append(converter.generate_expression(node))
+    if call.parameters or call.named_parameters:
+        if (
+            name != "async_copy_arrive"
+            or call.parameters
+            or set(call.named_parameters) != {"noinc"}
+        ):
+            return converter.refuse_library_call(call, "unsupported barrier parameters")
+        noinc = converter.compile_time_bool(call.named_parameters["noinc"], False)
+        if noinc is None:
+            return converter.refuse_library_call(call, "expected a constant noinc flag")
+        args.append(str(noinc).lower())
+    return f"{name}({', '.join(args)})", BARRIER_RESULTS.get(name)
+
+
+SYNC_RULES = {
+    **dict.fromkeys(NVIDIA_GROUPS, _sync),
+    **dict.fromkeys(MEMORY_BARRIERS, _memory_barrier),
+}
 
 
 def _mask(converter, node):

@@ -21,8 +21,8 @@ no effect a program can observe. The native Mojo target retains the exact schedu
 values of a whole block, as CrossGL's ``workgroupAdd`` and its relatives do. CrossGL has to know the size of that
 workgroup, which their ``block_size`` parameter gives.
 
-MAX's named barriers and bulk-copy groups keep their operands for the Mojo target. Transaction barriers
-and cluster operations without a lowering are refused by name.
+MAX's named barriers and bulk-copy groups keep their operands for the Mojo target. Memory barriers refer to
+an aligned 64-bit word in shared memory. Unsupported scopes are refused before the call loses its operands.
 """
 
 from __future__ import annotations
@@ -355,14 +355,6 @@ def _constant(text, kind=None):
     return rule
 
 
-def _refuse(reason):
-    return lambda converter, call: converter.refuse_library_call(call, reason)
-
-
-_HARDWARE_BARRIER = (
-    "it drives a hardware barrier of NVIDIA GPUs that CrossGL does not have"
-)
-
 GROUP_RULES = {
     "fence": _constant("memoryBarrier()"),
     "lane_id": _constant(_LANE, "uint"),
@@ -396,18 +388,4 @@ GROUP_RULES = {
     "block.min": _block("workgroupMin"),
     "block.prefix_sum": _block("workgroupInclusiveAdd"),
     "block.sum": _block("workgroupAdd"),
-    **{
-        name: _refuse(_HARDWARE_BARRIER)
-        for name in (
-            "async_copy_arrive",
-            "mbarrier_arrive",
-            "mbarrier_arrive_expect_tx_relaxed",
-            "mbarrier_arrive_expect_tx_shared",
-            "mbarrier_init",
-            "mbarrier_test_wait",
-            "mbarrier_try_wait_parity_shared",
-            "umma_arrive_leader_cta",
-            "umma_arrive_peer_cta",
-        )
-    },
 }
