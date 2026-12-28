@@ -22,6 +22,8 @@ numbers of that type (:mod:`.sized_enums`).
 from __future__ import annotations
 
 from .. import ast as A
+from .constant_calls import program_evaluators
+from .hub_types import INT32, type_from_node
 from .rewrite import child_slots, get_child, set_child
 from .sized_enums import lower_sized_enums
 
@@ -86,21 +88,53 @@ def integer_value(node, values):
     return None
 
 
+class _Initializers:
+    """The values of enumerators' initializers. One evaluator reads the program's constants and functions."""
+
+    def __init__(self, program):
+        self.program = program
+        self.evaluator = None
+        self.known = []
+
+    def define(self, enum, variant, value):
+        """Let later initializers name ``variant``; those of its own enum name it unqualified."""
+        hub = type_from_node(enum.underlying_type) if enum.underlying_type else INT32
+        if hub is not None and hub.kind in "iu" and hub.lanes == 1:
+            names = (f"{enum.name}::{variant.name}", variant.name)
+            self.known.append((names, value, hub))
+            if self.evaluator is not None:
+                self.evaluator.define_enumerator(names, value, hub)
+
+    def value(self, initializer, values):
+        """The integer of ``initializer``, or ``None``: ``int(Kind::Count) * kLanes + 1`` too, and ``twice(4)``."""
+        value = integer_value(initializer, values)
+        if value is not None:
+            return value
+        if self.evaluator is None:
+            _scope, self.evaluator = next(program_evaluators(self.program))
+            for entry in self.known:
+                self.evaluator.define_enumerator(*entry)
+        value = self.evaluator.value(initializer)
+        return int(value) if isinstance(value, int) else None
+
+
 def enum_values(program) -> dict:
-    """``{"E::A": value}`` for every enumerator whose value is an integer expression of earlier ones."""
+    """``{"E::A": value}`` for every enumerator whose value is a constant integer expression."""
     values = {}
+    initializers = _Initializers(program)
     for enum in _enums(program):
         next_value, own = 0, {}
         for variant in getattr(enum, "variants", None) or []:
             value = next_value
             if getattr(variant, "value", None) is not None:
                 # An initializer may also name an earlier enumerator of its own enum unqualified.
-                value = integer_value(variant.value, {**values, **own})
+                value = initializers.value(variant.value, {**values, **own})
             if value is None:
                 next_value = None
                 continue
             values[f"{enum.name}::{variant.name}"] = own[variant.name] = value
             values.setdefault(variant.name, value)
+            initializers.define(enum, variant, value)
             next_value = value + 1
     return values
 
@@ -193,8 +227,16 @@ def _is_signed_literal(node):
 def _fold_enumerators(enum, values, always) -> int:
     """Give each enumerator that is computed from others, ``B = A << 2``, its value, for a target that may not see ``A``."""
     changed = 0
-    for variant in enum.variants:
+    for previous, variant in zip([None, *enum.variants], enum.variants):
         value = values.get(f"{enum.name}::{variant.name}")
+        if variant.value is None and value is None and previous is not None:
+            # One more than an enumerator that only the target can compute, from a specialization constant.
+            behind = A.IdentifierNode(f"{enum.name}::{previous.name}")
+            variant.value = A.BinaryOpNode(
+                behind, "+", A.LiteralNode(1, A.PrimitiveType("int"))
+            )
+            changed += 1
+            continue
         if variant.value is None or value is None or _is_signed_literal(variant.value):
             continue
         if not always and all(

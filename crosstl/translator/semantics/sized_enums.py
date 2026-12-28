@@ -134,6 +134,8 @@ class _Lowering:
                     continue
                 constant = isinstance(value, A.CaseNode) and field == "value"
                 constant |= isinstance(value, A.ArrayType) and field == "size"
+                # The generators declare enums in front of the program's constants.
+                constant |= isinstance(value, A.EnumVariantNode) and field == "value"
                 changed = self.visit(item, constant)
                 if changed is not item:
                     setattr(value, field, changed)

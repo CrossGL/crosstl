@@ -79,8 +79,8 @@ def test_variant_without_value_is_one_more_than_the_previous_one(tmp_path):
     assert "const Mode_Second: i32 = -4;" in output
     assert "const Mode_Fourth: i32 = 9;" in output
     assert "const Mode_Sixth: i32 = 16;" in output
-    assert "const Mode_Seventh: i32 = BASE;" in output
-    assert "const Mode_Eighth: i32 = Mode_Seventh + 1;" in output
+    assert "const Mode_Seventh: i32 = 4;" in output
+    assert "const Mode_Eighth: i32 = 5;" in output
 
 
 def test_variant_is_an_i32_value(tmp_path):
