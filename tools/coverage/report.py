@@ -27,9 +27,11 @@ from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
-from . import execution, ir, linking, lowering, upstream, validators
+from . import execution, ir, linking, lowering, spirv_fallback, upstream, validators
 from .features import metal
 from .model import DIRECTIONS, OUTCOMES, PAIR, Result, Score
+from .optix import fingerprint as optix_fingerprint
+from .optix import include as optix_include
 
 # 3: the coverage branch stores each backend's feature rows in its own file.
 SCHEMA = 3
@@ -117,10 +119,18 @@ def _score(group: list[Result]) -> dict:
 
 def _verdict(result: Result) -> dict:
     """Evidence for this feature, kept separately from the row or cell totals."""
+    language = result.into or result.feature.language
     return {
         "name": result.feature.name,
         "category": result.feature.category,
         "outcome": result.outcome,
+        **({"rust_profile": result.rust_profile} if result.rust_profile else {}),
+        **(
+            {"validator": result.validator}
+            if result.validator and result.validator != validators.TOOLS.get(language)
+            else {}
+        ),
+        **({"linked": result.linked} if result.linked else {}),
         **({"detail": result.detail} if result.detail else {}),
         **({"runtime": result.runtime} if result.runtime else {}),
         **({"unrun": [result.unrun]} if result.unrun else {}),
@@ -212,6 +222,11 @@ def build(
             )
             if not group:
                 continue
+            retained = (
+                spirv_fallback.retain(group)
+                if (language, direction) == ("spirv", "input") and not execution_only
+                else {}
+            )
             backends.append(
                 {
                     "language": language,
@@ -230,12 +245,10 @@ def build(
                             **_verdict(r),
                             "group": r.feature.group,
                             **(
-                                {"validator": r.validator}
-                                if r.validator
-                                and r.validator != validators.TOOLS[language]
+                                {"native_spirv": retained[r.feature.key]}
+                                if r.feature.key in retained
                                 else {}
                             ),
-                            **({"linked": r.linked} if r.linked else {}),
                             **({"semantic": r.semantic} if r.semantic else {}),
                             **({"expressed": r.expressed} if r.expressed else {}),
                             **(
@@ -256,19 +269,24 @@ def build(
         | ({"spirv-as"} if "spirv" in languages else set())
         # WGSL is checked by naga and then by Tint.
         | ({"tint"} if "wgsl" in languages else set())
-        # Slang functions that SPIR-V lacks, or that slangc cannot write as valid SPIR-V, are compiled for HLSL and
-        # checked by DXC.
-        | ({"dxc"} if "slang" in languages else set())
+        # Slang source targets are checked by DXC or nvcc, including standalone Slang runs.
+        | ({"dxc", "nvcc"} if "slang" in languages else set())
         # HLSL features that need shader model 6.10 are checked by DXC's Shader Model 6.10 preview.
         | ({"dxc-preview"} if "hlsl" in languages else set())
         | ({"spirv-dis"} if set(languages) & set(lowering.SPIRV_COMPILERS) else set())
-        # SPIR-V input probes are glslang's output, and DXC's for the constructs GLSL cannot spell.
+        # GLSL constructs use glslang. The rest use DXC or slangc.
         | (
-            {"glslangValidator", "dxc", "spirv-dis"}
+            {"glslangValidator", "dxc", "slangc", "spirv-dis"}
             if "spirv" in languages and "input" in directions
             else set()
         )
     )
+    versions = {tool: validators.version(tool) or None for tool in tools}
+    if (
+        any(r.feature.target == "optix" and r.validator for r in results)
+        and optix_include()
+    ):
+        versions["optix-headers"] = "sha256:" + optix_fingerprint()
     return {
         "schema": SCHEMA,
         "commit": _commit(),
@@ -277,7 +295,7 @@ def build(
         ),
         "crosstl": _crosstl_version(),
         "sources": _sources(languages),
-        "validators": {tool: validators.version(tool) or None for tool in tools},
+        "validators": versions,
         "backends": backends,
         **({} if cells is None else {"pairs": _pairs(results, cells, execute)}),
         **({"execution_only": True} if execution_only else {}),

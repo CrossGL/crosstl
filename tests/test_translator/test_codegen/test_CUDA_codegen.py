@@ -2739,6 +2739,93 @@ class TestCudaCodeGen:
         assert "(lhs.x % rhs.x)" not in cuda_code
         assert "(lhs.x % rhs)" not in cuda_code
 
+    def test_vector_increments_use_component_helpers(self):
+        source_code = """
+        shader Steps {
+            compute {
+                void main(buffer vec4* items) {
+                    vec3 v = vec3(1.0, 2.0, 3.0);
+                    v++;
+                    vec3 before = v--;
+                    vec3 after = ++v;
+                    uvec2 u = uvec2(1, 2);
+                    --u;
+                    f16vec3 h = f16vec3(1.0, 2.0, 3.0);
+                    h++;
+                    int i = 0;
+                    items[i++]++;
+                    mat3 m = mat3(1.0);
+                    m[1]++;
+                    v.x++;
+                }
+            }
+        }
+        """
+
+        code = CudaCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
+
+        assert (
+            "__device__ inline float3 cgl_float3_postinc(float3& value)\n{\n"
+            "    float3 previous = value;\n"
+            "    ++value.x;\n    ++value.y;\n    ++value.z;\n"
+            "    return previous;\n}"
+        ) in code
+        for statement in (
+            "    cgl_float3_postinc(v);",
+            "float3 before = cgl_float3_postdec(v);",
+            "float3 after = cgl_float3_preinc(v);",
+            "cgl_uint2_predec(u);",
+            "cgl_cgl_half3_postinc(h);",
+            "cgl_float4_postinc(items[i++]);",
+            # The column view writes to the matrix, where m.column(1) is a copy.
+            "cgl_float3_postinc_column(m[1]);",
+            "v.x++;",
+        ):
+            assert statement in code
+
+    def test_swizzle_increments_write_to_the_vector(self):
+        source_code = """
+        shader Steps {
+            compute {
+                void main(buffer vec4* items) {
+                    vec3 v = vec3(1.0, 2.0, 3.0);
+                    v.xy++;
+                    vec2 before = v.zx--;
+                    vec2 after = ++v.bg;
+                    v.zyx.xy++;
+                    v.zy.x++;
+                    int i = 0;
+                    items[i++].yz++;
+                    mat3 m = mat3(1.0);
+                    m[1].xy++;
+                }
+            }
+        }
+        """
+
+        code = CudaCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
+
+        assert (
+            "__device__ inline float2 cgl_float3_postdec_zx(float3& value)\n{\n"
+            "    float2 previous = make_float2(value.z, value.x);\n"
+            "    --value.z;\n    --value.x;\n"
+            "    return previous;\n}"
+        ) in code
+        assert (
+            "    ++value.z;\n    ++value.y;\n"
+            "    return make_float2(value.z, value.y);\n}"
+        ) in code
+        for statement in (
+            "    cgl_float3_postinc_xy(v);",
+            "float2 before = cgl_float3_postdec_zx(v);",
+            "float2 after = cgl_float3_preinc_zy(v);",
+            "    cgl_float3_postinc_zy(v);",
+            "    v.z++;",
+            "cgl_float4_postinc_yz(items[i++]);",
+            "cgl_float3_postinc_column_xy(m[1]);",
+        ):
+            assert statement in code
+
     def test_half_abs_and_sign_compute_in_float(self):
         source_code = """
         shader Sign {

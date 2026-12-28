@@ -6,6 +6,45 @@ Notable changes to CrossTL for people who install and use it, newest first. Inte
 
 ---
 
+## [3.11.0] - 2026-12-28
+
+The [full 3.11.0 notes](https://github.com/CrossGL/crosstl/blob/d184c60a879f6d98d342c1708d036e9ac60d95bb/CHANGELOG.md#3110---2026-12-28) describe each of the release's 503 changes.
+
+### Breaking Changes
+
+- Host code that fills the `__constant__` memory of CUDA and HIP kernels may need a change. Its arrays and structures are now read at C's offsets: copy the C data unchanged instead of padding it. In HLSL, GLSL, SPIR-V, Slang, Metal, OpenCL C and Rust output, the elements of `__constant__ float weights[4]` were 16 bytes apart and are 4 bytes apart now. Arrays of `float3` step 12 bytes instead of 16, in WGSL output too. SPIR-V output that reads doubles from this memory may need Vulkan's `scalarBlockLayout` feature.
+- Some resources bind differently. Metal's `constant array<T, N>&` and `constant T (&)[N]` arguments are read-only storage buffers in SPIR-V, WGSL, GLSL and Slang output, with the source's stride, where they were uniform buffers. A uniform of a Rust shader that holds one value, such as `view_proj: &Mat4`, is a uniform block with the source's binding, where GLSL and HLSL output had a loose uniform. Vulkan GLSL from Rust declares images and samplers separately, as the source does.
+- WGSL output reads a `bfloat` constant of a Metal kernel from the 2 bytes that Metal's host writes. It read a 32-bit float.
+- A Mojo structure with a three-lane SIMD field that is passed by value has other offsets in every output but CUDA, HIP and Mojo. After `a: Float32`, the field `dir: SIMD[DType.float32, 3]` is at byte 4 instead of 16, and `scale: Float32` and `n: Int32` follow at bytes 16 and 20. A structure like this that is also the element of a buffer is refused.
+- OpenCL C output needs OpenCL C 2.0 or later for 32-bit atomics on global buffers. `gles` output of desktop GLSL with samplers or uniforms is `#version 310 es` and has bindings; `webgl` output stays at `#version 300 es`.
+- CrossGL source that assigns or passes a vector to a type with fewer components is refused. Name the components, as in `v.xy`.
+
+### Added
+
+- CUDA and HIP kernels may take structures that hold pointers; each pointer becomes a buffer bound after the others. Template template parameters, `<type_traits>`, member template packs, `typeof`, statement expressions and loops over brace lists are read. Warp shuffles, votes and reductions with the mask `0xffffffff` translate when the host chooses the block size.
+- Metal input reads pointers held in buffer arrays, helpers that set their caller's pointers through a reference, `is_null_texture`, and functions passed as template arguments. More of PyTorch's Metal kernel files translate to valid WGSL and Slang. The source option `linked_sources` names the other files of a Metal library.
+- Kernels that ask whether a buffer is null translate to HLSL, GLSL, SPIR-V, WGSL, Slang and Rust. The host answers with a boolean constant named after the kernel and the buffer, such as `fill_info_is_null`.
+- Cooperative vectors of Slang, GLSL and SPIR-V and long vectors of HLSL, GLSL and SPIR-V are read. Every output writes them as arrays with loops. The hit objects of shader execution reordering are read, and written in HLSL, GLSL, SPIR-V and Slang.
+- Rust input reads iterators with closures, local closures, `const fn`, structures with constant and type parameters, trait defaults, structure updates and about 60 more integer methods.
+- OpenCL C output writes device queues, pipes, `printf`, program-scope variables and 64-bit atomics. From Metal and OpenCL C it calls the native functions for saturating sums and high products, and for bit reversal, insertion and extraction of up to 32 bits where the device has them.
+- Mojo input reads structures and functions with compile-time parameters. Mojo output writes HLSL's append buffers and structured buffers with counters.
+- GLSL ES output writes 64-bit integers as pairs of words, as WGSL and WebGL output do.
+- `erf`, `cbrt`, `hypot`, `log10` and similar functions of `double` operands translate from CUDA to HLSL, GLSL, SPIR-V, Slang and Rust. Atomic additions to doubles translate to the same targets.
+- `crosstl.check(source)` checks CrossGL text without generating a shader.
+
+### Improved
+
+- HLSL and Slang output unrolls the loops that a Metal or CUDA program marks only while the copies stay small. 3.10.0 unrolled all of them, which made some of MLX's matrix product kernels twice as large in DXIL and slower to compile.
+- Metal files with many kernels translate faster. `translate_entries` and `translate_artifacts` take `max_workers` to generate GLSL in several processes.
+
+### Fixed
+
+- 353 fixes across all languages. Many correct results that were wrong without an error: `inverse` of small matrices in HLSL and Metal output, which gave the identity, buffer pointers that a loop moves in SPIR-V output, the offset of a pointer that a Metal function returns, `double` constants and functions that were computed in 32 bits, comparisons after `&`, `^` and `|` in Rust and Mojo input, and the changes that a Mojo function makes to a `mut` parameter.
+- Some output needs more from the host. GLSL output takes the length of a Metal array of buffers that has none in the source from a macro such as `CROSSGL_BUFFERS_TABLES_DATA`, and it needs 64-bit integer atomics for atomics on doubles. Metal output binds arrays of more than 16 samplers or 128 textures through an argument buffer.
+- More programs that used to translate to wrong or invalid code are refused with an error, such as calls to undeclared functions whose names start with `__`, and shaders from SPIR-V that read `gl_DeviceIndex` for WGSL, Metal, CUDA and HIP.
+
+---
+
 ## [3.10.0] - 2026-12-25
 
 The [full 3.10.0 notes](https://github.com/CrossGL/crosstl/blob/582ee26765ddace6fd0ffa537411637053623174/CHANGELOG.md#3100---2026-12-25) describe each of the release's 639 changes.

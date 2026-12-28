@@ -35425,7 +35425,7 @@ class TestSpirvShaderValidation:
             "spirv.cooperative_matrix.store-uniform-control-flow",
         )
 
-    def test_opt_in_profile_rejects_matrix_memory_in_helper_function(self):
+    def test_opt_in_profile_rejects_matrix_memory_in_divergently_called_helper(self):
         matrix_type = cooperative_matrix_type_source("float", 8, 8, "matrix_a")
         profile_source = f"""
         shader CooperativeMatrixHelperControlFlow {{
@@ -35438,7 +35438,7 @@ class TestSpirvShaderValidation:
                 }}
 
                 void main() {{
-                    load_matrix();
+                    if (gl_LocalInvocationIndex == 0u) {{ load_matrix(); }}
                 }}
             }}
         }}
@@ -35446,7 +35446,7 @@ class TestSpirvShaderValidation:
 
         assert_cooperative_matrix_memory_rejected(
             profile_source,
-            "load directly in an entry point so subgroup participation can be proven",
+            "The controlling expression depends on gl_LocalInvocationIndex",
             "cooperative-matrix-load-control-flow",
             "spirv.cooperative_matrix.load-uniform-control-flow",
         )

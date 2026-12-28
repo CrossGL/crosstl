@@ -13,6 +13,7 @@ from ..ast import (
     CooperativeMatrixType,
     FunctionCallNode,
     IdentifierNode,
+    LambdaNode,
     LiteralNode,
     MemberAccessNode,
     MeshOpNode,
@@ -127,7 +128,9 @@ class ParserPostfixExpressionMixin:
                     left.name.rsplit("::", 1)[-1] == "CooperativeMatrix"
                     and self.current_token[0] == "LPAREN"
                 ):
-                    left = self.parse_cooperative_matrix_constructor(generic_args)
+                    left = self.parse_cooperative_matrix_constructor(
+                        generic_args, left.name
+                    )
                     continue
                 if (
                     left.name in COOPERATIVE_MATRIX_INTRINSICS
@@ -159,7 +162,16 @@ class ParserPostfixExpressionMixin:
                     arguments = self.parse_lambda_call_arguments()
                 else:
                     self.eat("LPAREN")
-                    arguments = self.parse_call_arguments()
+                    if (
+                        isinstance(left, MemberAccessNode)
+                        and left.member == "map"
+                        and self.current_token == ("IDENTIFIER", "lambda")
+                        and self.peek()[0] == "LPAREN"
+                        and self.peek(2)[1] in {"float", "double", "int", "uint"}
+                    ):
+                        arguments = [self.parse_scalar_map_lambda()]
+                    else:
+                        arguments = self.parse_call_arguments()
                     self.eat("RPAREN")
                 if isinstance(left, IdentifierNode):
                     if left.name in WAVE_INTRINSICS:
@@ -550,6 +562,16 @@ class ParserPostfixExpressionMixin:
                 if token_type in ["SEMICOLON", "FAT_ARROW"]:
                     return False
             offset += 1
+
+    def parse_scalar_map_lambda(self):
+        """Keep a vector map's typed parameter and expression in scope for semantic checks."""
+        self.eat("IDENTIFIER")
+        self.eat("LPAREN")
+        parameter = self.parse_parameter()
+        self.eat("COMMA")
+        body = self.parse_expression()
+        self.eat("RPAREN")
+        return LambdaNode([parameter], body)
 
     def parse_lambda_call_arguments(self):
         """Parse CrossGL's compact lambda syntax without splitting typed params."""

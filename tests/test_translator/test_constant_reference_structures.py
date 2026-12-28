@@ -7,6 +7,7 @@ import re
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tools.coverage import validators
 
 KERNEL = """#include <metal_stdlib>
@@ -90,3 +91,35 @@ kernel void k(device float* out [[buffer(0)]], constant Frame& frame [[buffer(1)
     assert "@host_layout(metal)" in _translate(tmp_path, "cgl", source)
     for target in ("wgsl", "metal", "directx"):
         assert "host_layout" not in _translate(tmp_path, target, source)
+
+
+ARRAYS = """#include <metal_stdlib>
+using namespace metal;
+struct Light { float3 direction; float power; };
+struct Tight { packed_float3 at; float power; };
+kernel void k(LIGHTS [[buffer(0)]], TIGHT [[buffer(1)]], device float* out [[buffer(2)]],
+              uint i [[threadgroup_position_in_grid]]) {
+  out[i] = lights[i].direction.y + 10 * lights[i].power + 100 * tight[i].at.z + 1000 * tight[i].power;
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "lights,tight",
+    (
+        ("constant array<Light, 2>& lights", "constant array<Tight, 2>& tight"),
+        ("constant Light (&lights)[2]", "constant Tight (&tight)[2]"),
+    ),
+    ids=("array", "reference"),
+)
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_an_array_of_structures(tmp_path, target, lights, tight):
+    source = ARRAYS.replace("LIGHTS", lights).replace("TIGHT", tight)
+    # A float3 of MSL takes 16 bytes, and a structure that holds one a multiple of them.
+    buffers = [
+        ("f", [0, 1, 0, 0, 2, 0, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0]),
+        ("f", [0, 0, 5, 6, 0, 0, 7, 8]),
+        ("f", [0, 0]),
+    ]
+    result = kernel_values(tmp_path, source, target, buffers, 2, ".metal")
+    assert result[-1] == [1 + 20 + 500 + 6000, 3 + 40 + 700 + 8000]

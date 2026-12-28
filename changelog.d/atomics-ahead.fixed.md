@@ -1,1 +1,0 @@
-Atomic operations whose result an index, a function argument or a loop uses, such as `list[atomicAdd(count, 1)] = item`, now translate to HLSL and Slang. Slang output no longer runs an atomic operation in a branch of `?:` or behind `&&` and `||` that is not taken.

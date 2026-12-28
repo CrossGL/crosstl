@@ -5,6 +5,7 @@ name: Coverage
 # job measures GLSL, GLSL ES 3.x, WebGL (GLSL ES 3.00), HLSL, SPIR-V, WGSL and Slang with glslang, DXC, spirv-val, naga,
 # Tint and slangc (and nvcc for the Slang functions only CUDA has, and DXC's Shader Model 6.10 preview for the HLSL
 # intrinsics that need shader model 6.10), and OpenCL C with the runner image's clang-18, and
+# runs selected WebGL 2 graphics probes in headless Chrome on SwiftShader. The Linux job also
 # runs the GLSL and SPIR-V compute probes on Mesa's llvmpipe and lavapipe, and the HLSL, Slang and WGSL ones on lavapipe
 # as the SPIR-V DXC, slangc and naga write for them. Three more Linux jobs measure CUDA, HIP and Mojo with nvcc, hipcc
 # and the Mojo compiler, one measures Rust with rust-gpu and runs the Rust compute probes on lavapipe as the SPIR-V
@@ -185,6 +186,21 @@ jobs:
           tests/coverage/test_tint.py::test_workgroup_readback_checks_the_first_lane_and_the_trailing_guard
           tests/coverage/test_tint.py::test_all_wgsl_workgroup_array_probes_run_in_both_directions
 
+      # Use the runner's Chrome when available. The locked playwright-core version fixes the
+      # headless shell revision for runners without Chrome. Both must identify SwiftShader.
+      - name: Activate the WebGL 2 browser worker
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/webgpu/node_modules/playwright-core"
+          echo "CROSSTL_COVERAGE_PLAYWRIGHT=$package" >> "$GITHUB_ENV"
+          if ! command -v google-chrome && ! command -v chromium; then
+            node "$package/cli.js" install --only-shell chromium
+          fi
+
+      - name: Check WebGL 2 draw and transform feedback readbacks
+        timeout-minutes: 3
+        run: python -m tools.pytest_required -q -rs tests/coverage/test_webgl_readback.py
+
       # The release tools/coverage/upstream.py reads Slang's standard library from.
       - name: Install slangc ${{ env.SLANG_VERSION }}
         uses: ./.github/actions/install-slangc
@@ -343,6 +359,17 @@ jobs:
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes
           tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl
+
+      # Compare the original OpenCL C kernel directly with each translated shader.
+      - name: Check OpenCL C samplers on PoCL and lavapipe
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 3
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/conformance/test_opencl_sampling.py::test_translated_sampler_reads_match_pocl
 
   # One leg per language: each compiles four probes per feature, and together they would outlast a job's timeout.
   compute:
@@ -662,8 +689,8 @@ jobs:
           CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
         run: python -m tools.coverage run --strict --execute --jobs 3 --backend metal --output coverage-metal.json
 
-      # A spirv-to-metal probe is compiled from a GLSL probe and disassembled (tools/coverage/spirv_input.py). macOS has
-      # no DXC, so the few constructs only HLSL spells stay untested in that cell.
+      # Compile GLSL probes here. For constructs only HLSL or Slang can spell, revalidate the published
+      # Linux input with SPIRV-Tools before translating it and checking the result with the Metal compiler.
       - name: Install pinned glslang and SPIRV-Tools for the matrix
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         uses: ./.github/actions/install-shader-validators

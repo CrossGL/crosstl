@@ -138,3 +138,69 @@ def test_delimiter_scans_skip_plain_source_runs(kind):
     else:
         assert preprocessor._find_namespace_spans(source) == []
     assert source.character_reads < 10
+
+
+def test_reference_scans_keep_free_calls_separate_from_member_and_value_uses():
+    code = """
+    value . method(); ptr -> indirect(); Record::member();
+    math::apply
+       (nested()); apply; ignored_apply(); apply_suffix();
+    holder.field; callback; temp /* comment */ (5);
+    """
+    names = {
+        "method",
+        "indirect",
+        "Record",
+        "member",
+        "apply",
+        "nested",
+        "ignored",
+        "field",
+        "callback",
+        "temp",
+    }
+    preprocessor = MetalPreprocessor()
+    assert preprocessor._find_function_references(code, names, {"Record"}) == {
+        "apply",
+        "nested",
+    }
+    assert preprocessor._find_identifier_references(code, names) == names - {"ignored"}
+
+
+@pytest.mark.parametrize(
+    "tail", ['"hidden()\\', "'hidden()", "/* hidden()", "// hidden()"]
+)
+def test_reference_scans_handle_quotes_comments_and_unterminated_text(tail):
+    source = (
+        '"quoted() \\" still_quoted()" '
+        "'char_literal()' /* block() */ // line()\n actual() " + tail
+    )
+    names = {
+        "actual",
+        "hidden",
+        "quoted",
+        "still_quoted",
+        "char_literal",
+        "line",
+        "block",
+    }
+    preprocessor = MetalPreprocessor()
+    assert preprocessor._find_function_references(source, names) == {"actual"}
+    assert preprocessor._find_identifier_references(source, names) == {"actual"}
+
+
+def test_reference_scans_start_at_letters_after_numbers_but_keep_internal_digits():
+    source = "123foo(); ²_é(); Ⅳα(); a1b(); b²(); c²def(); ²();"
+    expected = {"foo", "_é", "α", "a1b", "b²", "c²def"}
+    names = expected | {"b", "def", "²", "Ⅳα"}
+    preprocessor = MetalPreprocessor()
+    assert preprocessor._find_function_references(source, names) == expected
+    assert preprocessor._find_identifier_references(source, names) == expected
+
+
+def test_function_reference_scan_skips_ordinary_identifiers():
+    source = _CountedSource("x = scale * y + z;\n" * 10000 + "finish();")
+    assert MetalPreprocessor()._find_function_references(
+        source, {"finish", "scale"}
+    ) == {"finish"}
+    assert source.character_reads < 10

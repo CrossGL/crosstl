@@ -93,7 +93,7 @@ class MetalSourceTypes:
         struct_fields: Mapping[str, Mapping[str, str]] | None = None,
     ):
         self.source = source
-        self.struct_fields = struct_fields or {}
+        self.struct_fields = {} if struct_fields is None else struct_fields
         self._constants: dict[str, str] | None = None
         self._defined: dict[str, bool] = {}
 

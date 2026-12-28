@@ -57,7 +57,12 @@ def lower_memory_calls(program, types, language="CUDA"):
     ]
     index_name = None
     for function in functions:
-        for node in [function, *walk(function.body)]:
+        nodes = [function, *walk(function.body)]
+        # Only calls in the body can be statements of a nested node. The
+        # function itself can also hold statements outside its body.
+        if not any(map(_is_memory_call, nodes)):
+            nodes = (function,)
+        for node in nodes:
             for field, value in list(getattr(node, "__dict__", {}).items()):
                 statements = value if isinstance(value, list) else [value]
                 if (isinstance(value, list) and field in ("args", "elements")) or (

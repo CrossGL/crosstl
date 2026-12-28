@@ -804,15 +804,6 @@ class MetalStructScopedAliasMixin:
         aliases: Dict[str, List[_MetalTypeAliasBinding]],
         position: int,
     ) -> str:
-        replacements = {
-            alias: resolved
-            for alias in aliases
-            if "::" not in alias
-            and (
-                resolved := self._resolve_struct_type_alias_at(aliases, alias, position)
-            )
-            is not None
-        }
         resolved = self._normalize_template_argument_text(type_text)
         for _ in range(max(len(aliases), 1)):
             qualified_replacements = []
@@ -827,6 +818,16 @@ class MetalStructScopedAliasMixin:
                 resolved,
                 qualified_replacements,
             )
+            # A qualified replacement can expose a plain alias. Resolve only
+            # words in this expansion, keeping the template and member checks
+            # in _replace_identifiers.
+            replacements = {}
+            for alias in dict.fromkeys(re.findall(r"\w+", candidate)):
+                if alias not in aliases:
+                    continue
+                target = self._resolve_struct_type_alias_at(aliases, alias, position)
+                if target is not None:
+                    replacements[alias] = target
             candidate = self._replace_identifiers(
                 candidate,
                 replacements,

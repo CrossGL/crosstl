@@ -1,1 +1,0 @@
-OpenCL C output now uses four-byte integer dot products, including mixed signedness, packed words and saturating accumulators. It emits an inline arithmetic fallback for devices without the corresponding feature.

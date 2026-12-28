@@ -1,1 +1,0 @@
-Slang supports the eight OptiX multilevel traversal queries, preserving 64-bit handles and matrix indexing. Set `CROSSTL_COVERAGE_OPTIX_INCLUDE` to the OptiX SDK include directory to check both translation directions with slangc and nvcc.

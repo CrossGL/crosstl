@@ -220,8 +220,9 @@ def packed_layout_type(layout_type, member_name=""):
     """``layout_type`` stored in MSL's packed form: a vector, or an array of vectors, of a ``@ packed`` member."""
     if layout_type.kind == "vector":
         return replace(layout_type, packed=True)
-    if layout_type.kind == "array" and layout_type.element.kind == "vector":
-        return replace(layout_type, element=replace(layout_type.element, packed=True))
+    if layout_type.kind == "array":
+        element = packed_layout_type(layout_type.element, member_name)
+        return replace(layout_type, element=element)
     raise HlslLayoutError(
         f"member '{member_name}' is marked packed, but only vectors and arrays of vectors have a packed form"
     )

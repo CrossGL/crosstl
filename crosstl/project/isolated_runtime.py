@@ -26,11 +26,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 import weakref
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 from .runtime_verification import (
     RuntimeAdapterDispatchError,
@@ -168,8 +170,15 @@ class IsolatedComputeRuntime:
     def _exchange(self, request: bytes, details: dict[str, Any]) -> dict[str, Any]:
         """The answer of the worker to ``request``. A worker that gives none is ended."""
         try:
-            if self._worker is None or not self._worker.is_current():
-                self.close()
+            if self._worker is not None and not self._worker.is_current():
+                try:
+                    self.close()
+                except (OSError, subprocess.SubprocessError) as exc:
+                    raise _WorkerFailure(
+                        "worker-cleanup-failed",
+                        {"cleanupError": f"{type(exc).__name__}: {exc}"},
+                    ) from exc
+            if self._worker is None:
                 self._worker = _Worker()
             return self._worker.exchange(request, self.timeout_seconds)
         except _WorkerFailure as failure:
@@ -183,6 +192,9 @@ class IsolatedComputeRuntime:
                 "operation-timeout": (
                     f"The {self.name} runtime did not finish {details['operation']} within "
                     f"{self.timeout_seconds:g} seconds."
+                ),
+                "worker-cleanup-failed": (
+                    f"Could not retire the previous {self.name} runtime process."
                 ),
                 "worker-exited": (
                     f"The process of the {self.name} runtime ended during {details['operation']}."
@@ -218,6 +230,31 @@ class _WorkerFailure(Exception):
     def __init__(self, reason: str, details: dict[str, Any]):
         super().__init__(reason)
         self.reason, self.details = reason, details
+
+
+_T = TypeVar("_T")
+
+
+def _worker_file(operation: Callable[[], _T]) -> _T:
+    """Allow Windows to release a busy worker file, without replaying a dispatch."""
+    for delay in (0.01, 0.03, 0.09):
+        try:
+            return operation()
+        except OSError as exc:
+            # Access denied, sharing violation, lock violation, directory not empty.
+            if getattr(exc, "winerror", None) not in (5, 32, 33, 145):
+                raise
+            time.sleep(delay)
+    return operation()
+
+
+def _read_diagnostic(path: Path, start: int | None) -> str:
+    """Keep the timeout marker at the head of the stack and the tail of this operation's log."""
+    with path.open("rb") as stream:
+        if start is not None:
+            end = stream.seek(0, io.SEEK_END)
+            stream.seek(max(start, end - _MAX_DIAGNOSTIC_BYTES))
+        return stream.read(_MAX_DIAGNOSTIC_BYTES).decode(errors="replace")
 
 
 class _Worker:
@@ -302,10 +339,16 @@ class _Worker:
 
     def _diagnostics(self) -> dict[str, str]:
         result = {}
-        for name, start in (("stack", 0), ("output", self._output_start)):
+        for name, start in (("stack", None), ("output", self._output_start)):
             path = self.directory / name
-            payload = path.read_bytes()[start:] if path.is_file() else b""
-            result[name] = payload[-_MAX_DIAGNOSTIC_BYTES:].decode(errors="replace")
+            result[name] = ""
+            try:
+                result[name] = _worker_file(partial(_read_diagnostic, path, start))
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                # A busy output log must not mask a timeout recorded in the stack.
+                result[f"{name}Error"] = f"{type(exc).__name__}: {exc}"
         return result
 
 
@@ -404,7 +447,7 @@ def _end(process: subprocess.Popen, directory: tempfile.TemporaryDirectory) -> N
             process.stdin.close()
         except OSError:
             pass
-        directory.cleanup()
+        _worker_file(directory.cleanup)
 
 
 def _records(state: Any) -> dict[str, Any]:

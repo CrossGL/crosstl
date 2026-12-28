@@ -48,16 +48,20 @@ class DriverCheck:
             and re.search(operation, text)
         )
 
-    def judge(self, result: Result, translated: str) -> Result:
+    def judge(
+        self, result: Result, translated: str, *, partner: Feature | None = None
+    ) -> Result:
         """Check both unmodified shaders in the same ES driver context, including on a compile-only run."""
-        feature = result.feature
+        # A matrix result identifies the input language. The ES control is the target's own probe.
+        feature = partner or result.feature
         native = probes.build(feature, "gles").source
         diagnostic = f"glslangValidator: {self.diagnostic}"
+        subject = "the target's own probe" if partner else "the probe itself"
         untested = replace(
             result,
             outcome="untested",
             validator="",
-            detail=f"the probe itself is rejected: {self.diagnostic}",
+            detail=f"{subject} is rejected: {self.diagnostic}",
         )
         if not self.uses(native):
             return untested

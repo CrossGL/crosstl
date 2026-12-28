@@ -94,7 +94,9 @@ def run(program, report, entry_point=None) -> None:
     lower_metal_math_spellings(program, report.target)
     lower_powi_calls(program, report.target)
     lower_float_relations(program, report.target)
-    lower_enum_values(program, report.target)
+    if lower_enum_values(program, report.target):
+        # An enumeration that is a number now has a number's zero.
+        zero_empty_scalar_initializers(program, report.target)
     lower_local_references(program, report.target)
     write_out_union_byte_updates(program, report.target)
     split_union_word_views(program, report.target)

@@ -151,7 +151,17 @@ def test_glsl_output_compiles(tmp_path):
     code = crosstl.translate(
         _write(tmp_path, COMPUTE), backend="opengl", format_output=False
     )
-    assert re.search(r"modf\([^;]*, value_20_whole\)", code)
+    # The signed binary32 modf helper returns the fraction and writes the
+    # whole part, just as frexp returns the significand and writes the exponent.
+    assert re.search(
+        r"vec2 value_20_fract = cgl_rule_builtin_out_modf_f32_v2\([^;]*, value_20_whole\);",
+        code,
+    )
+    assert re.search(
+        r"vec2 value_30_significand = frexp\([^;]*, value_30_exponent\);", code
+    )
+    assert "value_20_fract * value_20_whole[1]" in code
+    assert "value_30_significand * float(value_30_exponent[0])" in code
     if not shutil.which("glslangValidator"):
         pytest.skip("glslangValidator is not on PATH")
     path = tmp_path / "shader.comp"

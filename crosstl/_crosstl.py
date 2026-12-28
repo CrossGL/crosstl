@@ -13,11 +13,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
-from .backend.OpenCL.target_lowering import (
-    normalize_opencl_intermediate_for_target,
-    validate_opencl_intermediate_for_target,
-)
-from .backend.SPIRV.binary_module import assembly_from_binary, is_binary_module
 from .output_target import target_for_output
 from .translator.codegen import (
     backend_names,
@@ -156,13 +151,15 @@ def _read_shader_source(file_path: str, source_name: str) -> str:
     with open(file_path, "rb") as file:
         shader_bytes = file.read()
 
-    # Some tools write the assembly text to a ``.spv`` file; text has no zero byte.
-    if source_name == "vulkan" and (
-        is_binary_module(shader_bytes)
-        or file_path.lower().endswith(_BINARY_SPIRV_EXTENSIONS)
-        and (b"\0" in shader_bytes or b"Op" not in shader_bytes)
-    ):
-        return assembly_from_binary(shader_bytes)
+    if source_name == "vulkan":
+        from .backend.SPIRV.binary_module import assembly_from_binary, is_binary_module
+
+        # Some tools write the assembly text to a ``.spv`` file; text has no zero byte.
+        if is_binary_module(shader_bytes) or (
+            file_path.lower().endswith(_BINARY_SPIRV_EXTENSIONS)
+            and (b"\0" in shader_bytes or b"Op" not in shader_bytes)
+        ):
+            return assembly_from_binary(shader_bytes)
 
     return shader_bytes.decode("utf-8", errors="replace")
 
@@ -295,12 +292,35 @@ class _TargetProgram:
     code: Optional[str] = None
     index_ranges: str = "assumed"
     kernel_entries: tuple = ()
+    compute_entries: Any = None
 
 
 def _linked_source_backend(path, file_path, source_backend):
     """The language of a linked file: that of the file it is linked with, or the one its own suffix names."""
     same = os.path.splitext(path)[1] == os.path.splitext(file_path)[1]
     return source_backend if same else None
+
+
+def _normalize_import(program, source, target):
+    """Load OpenCL normalization only for imports that use it."""
+    opencl = source == "opencl" and target != "webgl"
+    if not (
+        opencl
+        or (source in {"cuda", "mojo"} and target in {"directx", "metal", "vulkan"})
+        or (source == "hip" and target == "directx")
+    ):
+        return program
+
+    from .backend.OpenCL.target_lowering import (
+        normalize_opencl_intermediate_for_target,
+        validate_opencl_intermediate_for_target,
+    )
+
+    if opencl:
+        program = normalize_opencl_intermediate_for_target(program, target)
+        validate_opencl_intermediate_for_target(program, target)
+        return program
+    return normalize_opencl_intermediate_for_target(program)
 
 
 def _target_program(
@@ -434,6 +454,10 @@ def _target_program(
                 generated_code,
             )
             if source_spec.name == "opencl":
+                from .backend.OpenCL.target_lowering import (
+                    validate_opencl_intermediate_for_target,
+                )
+
                 validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
             target.code = generated_code
             return target
@@ -457,19 +481,7 @@ def _target_program(
         cgl_ast = cgl_spec.parse(intermediate_code)
         if source_spec.name == "hip":
             copy_written_uniform_arguments(cgl_ast)
-        if source_spec.name == "opencl" and normalized_backend != "webgl":
-            cgl_ast = normalize_opencl_intermediate_for_target(
-                cgl_ast, normalized_backend
-            )
-            validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
-        if source_spec.name in {"cuda", "mojo"} and normalized_backend in {
-            "directx",
-            "metal",
-            "vulkan",
-        }:
-            cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
-        if source_spec.name == "hip" and normalized_backend == "directx":
-            cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
+        cgl_ast = _normalize_import(cgl_ast, source_spec.name, normalized_backend)
         program = cgl_ast
     if imported_only:
         target.program = program
@@ -514,10 +526,18 @@ def _generate_for_target(target, entry_point, program=None):
     set_index_ranges = getattr(codegen, "set_index_ranges", None)
     if callable(set_index_ranges):
         set_index_ranges(target.index_ranges)
+    name = _validated_entry_point(entry_point) if entry_point is not None else None
+    # A word-view retry may have imported another program. Only the original
+    # shares this index, and module diagnostics still use the full program.
+    source = program
+    if (
+        target.compute_entries is not None
+        and program is target.program
+        and name is not None
+    ):
+        source = target.compute_entries.view(program, name, codegen)
     selected_ast, remaining_entry_point = prepare_entry_scoped_target(
-        codegen,
-        program,
-        _validated_entry_point(entry_point) if entry_point is not None else None,
+        codegen, source, name
     )
     validate_pointer_reinterpretation_target(selected_ast, target.normalized_backend)
     code = _generate_target_code(

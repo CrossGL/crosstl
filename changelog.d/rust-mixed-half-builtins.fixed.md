@@ -1,1 +1,0 @@
-Keep the promoted precision of Rust built-ins such as lerp and max when half and wider values are mixed. Convert half values to integers through exact f32 widening so rust-gpu can compile scalar and vector casts.

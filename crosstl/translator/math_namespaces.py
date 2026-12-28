@@ -22,13 +22,14 @@ of zero, and ``tanh`` of NaN, on Mesa.
 
 METAL_MATH_NAMESPACE_ANNOTATION = "metal.math_namespace"
 
-# Metal fast:: functions whose CrossGL builtin has the same name and arity and
-# which the Metal backend emits as the plain standard-library call.
+# Metal fast:: functions whose CrossGL builtin has the same name and arity.
+# Keep the explicit namespace even where the default calls the precise overload.
 METAL_FAST_MATH_FUNCTIONS = frozenset(
     {
         "cos",
         "exp",
         "exp2",
+        "fmod",
         "log",
         "log2",
         "pow",
@@ -46,6 +47,7 @@ METAL_PRECISE_MATH_FUNCTIONS = frozenset(
         "asinh",
         "atanh",
         "cosh",
+        "fmod",
         "log10",
         "log2",
         "sinh",
