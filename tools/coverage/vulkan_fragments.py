@@ -18,6 +18,7 @@ PROBES = {
     "fragment": "stage",
     "discard": "control-flow",
     "front-facing": "graphics",
+    "primitive-id": "graphics",
     "fragment-coordinate": "graphics",
     "multiple-render-targets": "graphics",
 }
@@ -26,7 +27,10 @@ NOT_SELECTED = "no Vulkan runtime was selected for a fragment draw"
 
 def _supported(language: str, target: str, name: str) -> bool:
     if language == "rust":
-        return target == rustgpu.FRAGMENT_CORE and name in rustgpu.FRAGMENT_PROBES
+        return (
+            name in rustgpu.FRAGMENT_PROFILES
+            and target == rustgpu.FRAGMENT_PROFILES[name]
+        )
     return language in LANGUAGES and target == ""
 
 
@@ -69,6 +73,12 @@ def tools(results: list[Result]) -> set[str]:
     return compilers
 
 
+def _primitive(x: int, y: int) -> int:
+    # Each half is a quad split along its descending diagonal. No pixel
+    # center lies on the edge. The first two primitives cover the left half.
+    return 2 * (x // 2) + int(2 * (x % 2) + y >= 3)
+
+
 def expected(name: str):
     """Expected RGBA32F words in attachment, row, column and channel order."""
     import numpy as np
@@ -79,15 +89,12 @@ def expected(name: str):
             for x in range(4):
                 u, v = (x + 0.5) / 4, (y + 0.5) / 4
                 if name == "flat-interpolation":
-                    # Each half is two triangles. The first vertex of each
-                    # triangle supplies the flat UV, even on the back face.
-                    first = 2 * (x % 2) + y < 3
-                    if x < 2:
-                        u, v = 0, 0 if first else 1
-                    else:
-                        u, v = (0.5 if first else 1), 0
+                    # The first vertex supplies the flat UV, even on the back face.
+                    u, v = ((0, 0), (0, 1), (0.5, 0), (1, 0))[_primitive(x, y)]
                 if name == "discard" and x < 2:
                     values.extend((-11, -12, -13, -14))
+                elif name == "primitive-id":
+                    values.extend((u, v, _primitive(x, y), 1))
                 elif name == "fragment-coordinate":
                     values.extend((u + (x + 0.5) / 2, v + (y + 0.5) / 2, 0.375, 1))
                 elif attachment or (name == "front-facing" and x >= 2):
@@ -159,14 +166,23 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
         opcode, args = definitions[args[1]]
         if opcode == "OpTypeBool":
             width = 0
+        elif (
+            location[key] == ("BuiltIn", "PrimitiveId")
+            and opcode == "OpTypeInt"
+            and args in (["32", "0"], ["32", "1"])
+        ):
+            width = 1
         elif opcode == "OpTypeVector" and definitions[args[0]] == (
             "OpTypeFloat",
             ["32"],
         ):
             width = int(args[1])
         else:
-            raise InterfaceChanged("Expected binary32 fragment vectors or front facing")
-        if kind == "Input" and location[key][0] == "Location":
+            raise InterfaceChanged("Unexpected fragment interface type")
+        if location[key] == ("BuiltIn", "PrimitiveId"):
+            if interpolation.pop(key, None) != "Flat":
+                raise InterfaceChanged("Expected flat primitive ID")
+        elif kind == "Input" and location[key][0] == "Location":
             if interpolation.pop(key, None) != _INTERPOLATION.get(name):
                 raise InterfaceChanged(f"Expected {name} fragment UV interpolation")
         elif (
@@ -183,6 +199,8 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
     ]
     if name == "front-facing":
         wanted.append(("Input", "BuiltIn", "FrontFacing", 0))
+    if name == "primitive-id":
+        wanted.append(("Input", "BuiltIn", "PrimitiveId", 1))
     if name == "fragment-coordinate":
         wanted.append(("Input", "BuiltIn", "FragCoord", 4))
     if name == "multiple-render-targets":
@@ -235,15 +253,21 @@ def _lower(language: str, source: str, profile: str):
     )
 
 
-def _supported_module(assembly: str, profile: str) -> bool:
+def _supported_module(assembly: str, profile: str, name: str = "fragment") -> bool:
     """Require only the exact capabilities and extensions the worker enables."""
     capabilities = set(re.findall(r"^\s*OpCapability (\w+)", assembly, re.M))
     extensions = set(re.findall(r'^\s*OpExtension "([^"]+)"', assembly, re.M))
-    if profile == rustgpu.FRAGMENT_CORE:
-        return capabilities == {"Shader", "VulkanMemoryModel"} and extensions == {
+    required = {"Shader"}
+    if name == "primitive-id":
+        required.add("Geometry")
+    if profile:
+        if profile != rustgpu.FRAGMENT_PROFILES.get(name):
+            return False
+        required.add("VulkanMemoryModel")
+        return capabilities == required and extensions == {
             "SPV_KHR_vulkan_memory_model"
         }
-    return capabilities == {"Shader"} and not extensions
+    return capabilities == required and not extensions
 
 
 def _module(
@@ -289,17 +313,19 @@ def _module(
     if not verdict.accepted or not module.is_file():
         return None, {"outcome": "harness-error", "message": verdict.log}
     assembly = module.read_text()
-    if not _supported_module(assembly, profile):
+    # A missing primitive input can remove the Geometry capability too.
+    # Diagnose the actual layout change before checking device requirements.
+    try:
+        symbol = entry(assembly, name, uv_location)
+    except InterfaceChanged as error:
+        return None, {"outcome": "interface-changed", "message": str(error)}
+    if not _supported_module(assembly, profile, name):
         return None, {
             "outcome": "unavailable",
             "message": (
                 "fragment draw needs additional Vulkan capabilities or extensions"
             ),
         }
-    try:
-        symbol = entry(assembly, name, uv_location)
-    except InterfaceChanged as error:
-        return None, {"outcome": "interface-changed", "message": str(error)}
     return (binary, symbol), {}
 
 
@@ -395,7 +421,8 @@ def run(items, selection, root: Path):
                 binary,
                 symbol,
                 2 if name == "multiple-render-targets" else 1,
-                vulkan_memory_model=profile == rustgpu.FRAGMENT_CORE,
+                vulkan_memory_model=profile in rustgpu.FRAGMENT_FLAGS,
+                geometry_shader=name == "primitive-id",
             )
             jobs[job] = (label, name)
     if jobs:

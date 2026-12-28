@@ -33,6 +33,7 @@ def _row(name="fragment", language="glsl"):
         "fragment",
         "discard",
         "front-facing",
+        "primitive-id",
         "fragment-coordinate",
         "multiple-render-targets",
         "flat-interpolation",
@@ -142,6 +143,30 @@ def test_only_the_requested_interpolation_mode_on_the_uv_is_accepted(name, mode,
     ):
         with pytest.raises(InterfaceChanged):
             vulkan_fragments.entry(_INTERFACE + wrong, name)
+
+
+@pytest.mark.parametrize("signed", [0, 1])
+def test_primitive_id_requires_a_flat_scalar_int32_input(signed):
+    assembly = _INTERFACE.replace('"main" %2 %3', '"main" %2 %3 %9') + f"""
+OpDecorate %9 BuiltIn PrimitiveId
+OpDecorate %9 Flat
+%10 = OpTypeInt 32 {signed}
+%11 = OpTypePointer Input %10
+%9 = OpVariable %11 Input
+"""
+    assert vulkan_fragments.entry(assembly, "primitive-id") == "main"
+    for changed in (
+        _INTERFACE,
+        assembly.replace("OpTypeInt 32", "OpTypeInt 16"),
+        assembly.replace("OpTypeInt 32", "OpTypeInt 64"),
+        assembly.replace("PrimitiveId", "SampleId"),
+        assembly.replace("OpDecorate %9 Flat", ""),
+        assembly.replace("OpVariable %11 Input", "OpVariable %11 Output"),
+    ):
+        with pytest.raises(InterfaceChanged):
+            vulkan_fragments.entry(changed, "primitive-id")
+    with pytest.raises(InterfaceChanged):
+        vulkan_fragments.entry(assembly, "fragment")
 
 
 @pytest.mark.parametrize("length", [None, 255, 257, 512])
@@ -271,3 +296,44 @@ def test_interpolation_requires_both_the_qualifier_and_the_pixel_values(mode):
     )
     assert "16 output words differ" in wrong.detail
     assert not both_wrong.runtime and "native probe diverged" in both_wrong.unrun
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_primitive_id_observes_all_four_generated_triangles():
+    device = runtimes.provision(runtimes.RUNTIMES["vulkan-lavapipe"])
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("the pinned GLSL and SPIR-V compilers are required")
+    row = runner.run_output(construct_feature("glsl", "primitive-id"), "glsl")
+    assert row.outcome == "supported" and row.sources
+    native, translated = row.sources
+
+    def masked(source):
+        # Keep the BuiltIn, but every ID in this four-triangle draw becomes zero.
+        assert "gl_PrimitiveID" in source
+        return source.replace("gl_PrimitiveID", "(gl_PrimitiveID & 4)")
+
+    controls = [
+        (native, masked(translated)),
+        (masked(native), masked(translated)),
+        (native, translated.replace("gl_PrimitiveID", "0")),
+    ]
+    checked, devices = execution.run(
+        [row, *(replace(row, sources=values) for values in controls)],
+        "vulkan-lavapipe",
+        workers=1,
+    )
+    assert devices == ["vulkan-lavapipe"]
+    good, masked_only, both, removed = checked
+    assert good.outcome == "supported" and good.runtime == devices[0]
+    assert masked_only.outcome == "wrong"
+    assert execution.failure(masked_only.detail) == execution.DIVERGED
+    assert "12 output words differ. The first, word 10" in masked_only.detail
+    assert not both.runtime and "color 0 pixel (2, 0) component 2" in both.unrun
+    assert (
+        removed.outcome == "wrong"
+        and execution.failure(removed.detail) == execution.REBOUND
+    )

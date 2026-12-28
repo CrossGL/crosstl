@@ -24,7 +24,15 @@ void main() {{
 
 
 def stage(
-    directory, runtime, vertex, fragment, entry, colors, *, vulkan_memory_model=False
+    directory,
+    runtime,
+    vertex,
+    fragment,
+    entry,
+    colors,
+    *,
+    vulkan_memory_model=False,
+    geometry_shader=False,
 ):
     """Stage two validated modules for a fresh draw in the isolated Vulkan worker."""
     if runtime.adapter != "vulkan":
@@ -44,6 +52,7 @@ def stage(
                 entry=entry,
                 colors=colors,
                 vulkan_memory_model=vulkan_memory_model,
+                geometry_shader=geometry_shader,
             )
         )
     )

@@ -240,7 +240,7 @@ def toolchain(language: str, target: str = "") -> tuple[str, ...]:
     if language == "rust" and target in (
         rustgpu.OPTIMIZED,
         rustgpu.SLICE_COPY,
-        rustgpu.FRAGMENT_CORE,
+        *rustgpu.FRAGMENT_FLAGS,
     ):
         return ("rust-gpu", "spirv-val")
     return {
@@ -788,13 +788,13 @@ def compile_rust(
     compiler = rustgpu.command(rustgpu.target(stage))
     if not profile:
         return run([*compiler, *arguments], scratch)
-    if profile == rustgpu.FRAGMENT_CORE and stage == "fragment":
+    if stage == "fragment" and profile in rustgpu.FRAGMENT_FLAGS:
         # Avoid declaring unused extensions, including ray tracing. Validate
         # the unmodified compiler output just like the optimized profiles.
         compiler = tuple(
             arg for arg in compiler if not arg.startswith("-Ctarget-feature=")
         )
-        flags = ()
+        flags = rustgpu.FRAGMENT_FLAGS[profile]
     elif profile == rustgpu.SLICE_COPY and stage == "compute":
         compiler = tuple(flag for flag in compiler if flag != "-Zinline-mir=off")
         flags = rustgpu.SLICE_COPY_FLAGS

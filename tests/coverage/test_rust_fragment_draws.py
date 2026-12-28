@@ -20,11 +20,13 @@ from tools.coverage.model import PAIR, Result
 from .construct_grammar import construct_feature
 
 
-@pytest.mark.parametrize("name", sorted(rustgpu.FRAGMENT_PROBES))
+@pytest.mark.parametrize("name", sorted(rustgpu.FRAGMENT_PROFILES))
 def test_the_draw_profile_is_required_at_either_end_of_a_comparison(name):
     native = construct_feature("rust", name)
     partner = construct_feature("glsl", name)
-    profile = rustgpu.FRAGMENT_CORE
+    profile = (
+        rustgpu.FRAGMENT_PRIMITIVE if name == "primitive-id" else rustgpu.FRAGMENT_CORE
+    )
     assert native.target == profile
     assert construct_feature("rust", "fragment-depth").target == ""
     row = Result(native, "input", "supported", sources=("native", "translation"))
@@ -37,6 +39,10 @@ def test_the_draw_profile_is_required_at_either_end_of_a_comparison(name):
     ):
         assert execution.executable(match)
         assert report._verdict(match)["rust_profile"] == profile
+    for wrong in rustgpu.FRAGMENT_FLAGS.keys() - {profile}:
+        assert not execution.executable(
+            replace(row, feature=replace(native, target=wrong))
+        )
     plain = replace(native, target="")
     assert not execution.executable(replace(row, feature=plain))
     assert not execution.executable(
@@ -82,6 +88,16 @@ def test_an_unsupported_extension_or_capability_is_never_accepted():
         )
         assert not vulkan_fragments._supported_module(
             valid + 'OpExtension "SPV_KHR_ray_tracing"\n', profile
+        )
+    for plain, profile in [(shader, ""), (core, rustgpu.FRAGMENT_PRIMITIVE)]:
+        module = plain + "OpCapability Geometry\n"
+        assert vulkan_fragments._supported_module(module, profile, "primitive-id")
+        assert not vulkan_fragments._supported_module(plain, profile, "primitive-id")
+        assert not vulkan_fragments._supported_module(
+            module + "OpCapability GeometryStreams\n", profile, "primitive-id"
+        )
+        assert not vulkan_fragments._supported_module(
+            module, rustgpu.FRAGMENT_CORE, "primitive-id"
         )
     assert not vulkan_fragments._supported_module(core, "")
     assert not vulkan_fragments._supported_module(shader, rustgpu.FRAGMENT_CORE)

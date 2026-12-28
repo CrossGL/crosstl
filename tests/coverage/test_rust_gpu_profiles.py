@@ -162,8 +162,15 @@ def test_a_pair_cannot_reuse_a_verdict_for_a_different_profile(monkeypatch, tmp_
 
 
 @pytest.mark.parametrize("rejected", ["", "rustc", "spirv-val"])
+@pytest.mark.parametrize(
+    "profile, flags",
+    [
+        (rustgpu.FRAGMENT_CORE, []),
+        (rustgpu.FRAGMENT_PRIMITIVE, ["-Ctarget-feature=+Geometry"]),
+    ],
+)
 def test_fragment_profile_limits_target_features_before_compiling_both_sides(
-    monkeypatch, rejected
+    monkeypatch, rejected, profile, flags
 ):
     calls = _capture(monkeypatch, rejected)
     monkeypatch.setattr(
@@ -181,7 +188,6 @@ def test_fragment_profile_limits_target_features_before_compiling_both_sides(
         "run",
         lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="module"),
     )
-    profile = rustgpu.FRAGMENT_CORE
     assert validators.toolchain("rust", profile) == ("rust-gpu", "spirv-val")
     verdict = validators.validate("rust", "", "fragment", target=profile)
     assembly, log = lowering.lower("rust", "", stage="fragment", rust_profile=profile)
@@ -189,7 +195,15 @@ def test_fragment_profile_limits_target_features_before_compiling_both_sides(
     assert assembly == ("" if rejected else "module")
     assert log == verdict.log == (f"{rejected} failed" if rejected else "")
     expected = [
-        ["rustc", rustgpu.TARGET, "-Zinline-mir=off", "probe.rs", "--out-dir", "."]
+        [
+            "rustc",
+            rustgpu.TARGET,
+            "-Zinline-mir=off",
+            *flags,
+            "probe.rs",
+            "--out-dir",
+            ".",
+        ]
     ]
     if rejected != "rustc":
         expected.append(["spirv-val", "--target-env", "vulkan1.1", "probe.spv"])

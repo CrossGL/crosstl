@@ -300,6 +300,8 @@ def execute_vulkan_draw(job):
     ]
     if job.get("vulkan_memory_model"):
         args.append("--vulkan-memory-model")
+    if job.get("geometry_shader"):
+        args.append("--geometry-shader")
     identity = _run_vulkan(job, args)
     if not output.is_file() or output.stat().st_size != colors * 4 * 4 * 16:
         raise RuntimeError("Missing or incomplete Vulkan color readback")

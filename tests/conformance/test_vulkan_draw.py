@@ -123,20 +123,30 @@ void main() {
     assert pixels == expected
 
 
-def test_vulkan_draw_forwards_the_memory_model_requirement_to_the_device(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "memory_model, geometry, expected",
+    [
+        (True, False, ["--vulkan-memory-model"]),
+        (False, True, ["--geometry-shader"]),
+        (True, True, ["--vulkan-memory-model", "--geometry-shader"]),
+    ],
+)
+def test_vulkan_draw_forwards_feature_requirements_to_the_device(
+    tmp_path, monkeypatch, memory_model, geometry, expected
 ):
+    feature = "geometry shader support" if geometry else "Vulkan memory model"
+
     def unsupported(command, **kwargs):
-        assert command[-1] == "--vulkan-memory-model"
+        assert list(command[6:]) == expected
         return process.CommandResult(
             tuple(command),
             "rejected",
             3,
-            "unavailable the device has no Vulkan memory model",
+            f"unavailable the device has no {feature}",
         )
 
     monkeypatch.setattr(native, "run", unsupported)
-    with pytest.raises(native.RuntimeUnavailable, match="no Vulkan memory model"):
+    with pytest.raises(native.RuntimeUnavailable, match=f"no {feature}"):
         native.execute_vulkan_draw(
             dict(
                 directory=tmp_path,
@@ -144,7 +154,8 @@ def test_vulkan_draw_forwards_the_memory_model_requirement_to_the_device(
                 binary="f.spv",
                 entry="main",
                 colors=1,
-                vulkan_memory_model=True,
+                vulkan_memory_model=memory_model,
+                geometry_shader=geometry,
             )
         )
 
