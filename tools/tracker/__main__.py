@@ -20,6 +20,7 @@ from .sources import (
     conformance,
     corpus,
     coverage,
+    demo,
     determinism,
     fixture_latency,
     fixture_support,
@@ -135,6 +136,9 @@ def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
     if args.conformance:
         with _read("conformance", args.allow_partial):
             found += _conformance(args)
+    if args.demo:
+        with _read("native demo checks", args.allow_partial):
+            found += demo.scan(args.demo, args.repository)
     if args.fuzz:
         with _read("fuzz", args.allow_partial):
             # The collector writes commit.txt beside the download. The campaign itself can be one level deeper.
@@ -229,6 +233,9 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         metavar="DIR",
         help="read the committed scoreboards and optionally a directory of conformance artifacts",
+    )
+    file.add_argument(
+        "--demo", type=Path, help="the collected open-source demo reports"
     )
     file.add_argument("--fuzz", type=Path, help="the output folder of a fuzz campaign")
     file.add_argument("--runs", action="store_true", help="check the scheduled runs")
