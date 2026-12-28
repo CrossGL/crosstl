@@ -30,7 +30,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import DATA, InventoryError, curated, download, dumps, validate
+from . import DATA, InventoryError, curated, download, download_file, dumps, validate
 
 REPOSITORY = "KhronosGroup/GLSL"
 COMMIT = "0099bf83b0288469917fc2e2972cb0a2b74d6711"
@@ -768,10 +768,11 @@ def read_inputs(directory):
 
 
 def fetch(directory):
-    base = f"https://raw.githubusercontent.com/{REPOSITORY}/{COMMIT}/chapters/"
     for name in SHA256:
         if name.endswith(".adoc"):
-            (Path(directory) / name).write_bytes(download(base + name))
+            (Path(directory) / name).write_bytes(
+                download_file(REPOSITORY, COMMIT, f"chapters/{name}")
+            )
     listing = json.loads(
         download(
             f"https://api.github.com/repos/{REPOSITORY}/git/trees/{COMMIT}?recursive=1"
