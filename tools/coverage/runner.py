@@ -177,9 +177,17 @@ def _verdict(
         accepted, _, log = path.read_text().partition("\n")
     except FileNotFoundError:
         pass
+    except PermissionError:
+        # Windows can deny an open while another worker publishes this
+        # source. Check it independently and leave the other worker's file alone.
+        return validators.validate(language, source, stage, entry, target)
     else:
-        # A verdict this run used survives _forget_unused.
-        os.utime(path)
+        # A verdict this run used survives _forget_unused. If the timestamp
+        # is locked, losing the entry later only costs a fresh validation.
+        try:
+            os.utime(path)
+        except PermissionError:
+            pass
         return validators.Verdict(accepted == "1", log)
     verdict = validators.validate(language, source, stage, entry, target)
     if verdict.timed_out:
@@ -187,7 +195,12 @@ def _verdict(
     # Written aside and renamed, so a worker validating the same source at the same time never reads half a file.
     partial = path.with_suffix(f".{os.getpid()}")
     partial.write_text(("1" if verdict.accepted else "0") + "\n" + verdict.log)
-    partial.replace(path)
+    try:
+        partial.rename(path)
+    except FileExistsError:
+        # Windows rename leaves an existing verdict intact. Another worker
+        # finished the same check while we were compiling.
+        partial.unlink()
     return verdict
 
 
