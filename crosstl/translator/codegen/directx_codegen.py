@@ -1325,7 +1325,6 @@ class HLSLCodeGen(
         self.current_hlsl_dispatch_mesh_payload_types = set()
         self.current_hlsl_has_amplification_stage = False
         self.hlsl_hoisted_groupshared_declarations = []
-        self.hlsl_common_groupshared_declarations = []
         self.hlsl_hoisted_groupshared_aliases_by_declaration = {}
         self.hlsl_hoisted_groupshared_constants_by_declaration = {}
         self.hlsl_hoisted_groupshared_scope_names_by_declaration = {}
