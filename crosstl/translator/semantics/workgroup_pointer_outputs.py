@@ -150,7 +150,7 @@ def _move_arrays(program, function, taken):
 
 
 def pass_workgroup_arrays(program):
-    """Expose static array addresses before the memory pass follows local pointers."""
+    """Expose static array addresses and return the names of the moved arrays."""
     candidates = {}
     for function in program.functions or []:
         writes = _outputs(function)
@@ -164,6 +164,7 @@ def pass_workgroup_arrays(program):
     callers = _callers(program, functions, unique)
     if not callers:
         return
+    first = len(program.global_variables)
     taken = FreshNames(program).taken | _global_names(program)
     changed = {}
     for name, users in callers.items():
@@ -186,3 +187,14 @@ def pass_workgroup_arrays(program):
                     A.ExpressionStatementNode(A.AssignmentNode(place, clone(value)))
                 )
         caller.body.statements = statements
+    return {array.name for array in program.global_variables[first:]}
+
+
+def record_shared_arrays(program, arrays, groups):
+    """Only count arrays a pointer selects unambiguously (or null, which cannot be dereferenced)."""
+    for sources in groups.values():
+        if len(set(sources) - {None}) > 1:
+            # A dispatch helper can mention every possible alias even when
+            # the compiler sees a constant selector and eliminates all but one.
+            arrays.difference_update(sources)
+    program.annotations["cuda_shared_arrays"] = tuple(sorted(arrays))

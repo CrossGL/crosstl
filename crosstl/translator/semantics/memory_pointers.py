@@ -114,7 +114,7 @@ from .rewrite import child_slots, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
-from .workgroup_pointer_outputs import pass_workgroup_arrays
+from .workgroup_pointer_outputs import pass_workgroup_arrays, record_shared_arrays
 
 __all__ = [
     "TARGETS",
@@ -2007,8 +2007,9 @@ def lowered_program(work, target, source, blocks=frozenset()):
         work
     )  # A pointer names its buffer, so ``src`` of two kernels has to be two names.
     separate_pointer_names(work)
+    shared_arrays = None
     if source == "cuda" and target in {"vulkan", "spirv", "opengl", "glsl", "directx"}:
-        pass_workgroup_arrays(work)
+        shared_arrays = pass_workgroup_arrays(work)
     aim_references(work)
     _point_references(work)
     _index_pointer_parameters(work)
@@ -2029,6 +2030,8 @@ def lowered_program(work, target, source, blocks=frozenset()):
                 _declare_words(lowering)
                 declare_shared_memory_first(work, target)
                 drop_unused_unions(work)
+                if shared_arrays and target == "directx":
+                    record_shared_arrays(work, shared_arrays, lowering.groups)
                 return work
             except _Needs as needed:
                 needs = needed.needs
