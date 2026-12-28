@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 
+from tests.coverage.test_gles_feedback import _feedback_row
 from tests.coverage.test_gles_feedback import _row as _vertex
 from tests.coverage.test_gles_images import _run
 from tools.coverage import (
@@ -11,23 +12,13 @@ from tools.coverage import (
     gles_compute,
     gles_feedback,
     gles_geometry,
-    probes,
-    runner,
 )
-from tools.coverage.model import Feature, Result
+from tools.coverage.model import Feature
 
 
 def _row(name, direction="input"):
     feature = Feature("gles", gles_geometry.PROBES[name], name, None, stage="geometry")
-    native = probes.build(feature, "gles")
-    if direction == "input":
-        cgl = runner.translate(
-            native.source, native.suffix, "cgl", runner.INPUT_BACKENDS["gles"]
-        )
-    else:
-        cgl = probes.build(feature, "crossgl").source
-    target = runner.translate(cgl, ".cgl", "gles", "cgl")
-    return Result(feature, direction, "supported", sources=(native.source, target))
+    return _feedback_row(feature, direction)
 
 
 @pytest.mark.parametrize("name", sorted(gles_geometry.PROBES))

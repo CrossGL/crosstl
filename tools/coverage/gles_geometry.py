@@ -31,15 +31,6 @@ _LAYOUTS = {
 }
 PROBES = {name: "stage" if name == "geometry" else "graphics" for name in _LAYOUTS}
 NATIVE_MISMATCH = "native geometry feedback differs from the expected values"
-VERTEX = """#version 320 es
-precision highp float;
-layout(location = 0) in vec4 data;
-layout(location = 0) out vec4 position;
-void main() {
-    position = data;
-    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
-}
-"""
 _INPUT = re.compile(r"layout\(location = 0\) in vec4 \w+\[(\d*)\];")
 
 

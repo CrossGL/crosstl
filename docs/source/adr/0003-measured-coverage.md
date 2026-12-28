@@ -459,6 +459,13 @@ invocation count before drawing. It compares every emitted position in order and
 untouched guard words with an independent host calculation. This also checks both invocations
 and all vertices of each line or triangle strip.
 
+Tessellation evaluation uses a companion control stage with one writer per patch constant.
+An independent draw measures the tessellator's input coordinates and primitive order. The
+worker checks linked modes, the mesh, winding and guard words before using these coordinates.
+Power-of-two inputs let the host calculate each expected position exactly, including the
+driver's quantized centre of the fractional-even mesh. Both programs must produce the expected
+bytes in order. A missing or invalid coordinate draw leaves the row unmeasured.
+
 The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a
 fused multiply-add gives the same value. Constants should sum exactly before an input joins the sum, because Mesa

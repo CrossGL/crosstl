@@ -1,11 +1,11 @@
-"""Capture GLSL ES vertex and geometry results before clipping on the link worker's real context."""
+"""Capture GLSL ES positions and extra outputs before clipping on the link worker's real context."""
 
 import ctypes
 import re
 import struct
 from contextlib import ExitStack
 
-from . import gles_draw, gles_geometry
+from . import gles_draw, gles_geometry, gles_tessellation
 
 PROBES = {
     "vertex": "stage",
@@ -16,11 +16,28 @@ PROBES = {
     "cull-distance": "graphics",
 }
 NATIVE_MISMATCH = "native vertex feedback differs from the expected values"
+STAGES = {
+    "vertex": (PROBES, NATIVE_MISMATCH),
+    "geometry": (gles_geometry.PROBES, gles_geometry.NATIVE_MISMATCH),
+    "tessellation-evaluation": (
+        gles_tessellation.PROBES,
+        gles_tessellation.NATIVE_MISMATCH,
+    ),
+}
 _EXTRA = {
     "point-size": "gl_PointSize",
     "clip-distance": "gl_ClipDistance[0]",
     "cull-distance": "gl_CullDistance[0]",
 }
+_PASS_THROUGH_VERTEX = """#version 320 es
+precision highp float;
+layout(location = 0) in vec4 data;
+layout(location = 0) out vec4 position;
+void main() {
+    position = data;
+    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+}
+"""
 _POSITIONS = (
     (-0.25, 0.5, -0.75, 1.0),
     (0.25, -0.125, 0.375, 0.5),
@@ -39,6 +56,8 @@ def _shape(text, name):
         text,
     ):
         return False
+    if name in gles_tessellation.PROBES:
+        return gles_tessellation.shape(text, name)
     if name in gles_geometry.PROBES:
         return gles_geometry.shape(text, name)
     if (
@@ -54,7 +73,7 @@ def _shape(text, name):
 
 def accepts(result):
     feature = result.feature
-    probes = {"vertex": PROBES, "geometry": gles_geometry.PROBES}.get(feature.stage, {})
+    probes, _ = STAGES.get(feature.stage, ({}, None))
     return (
         not result.into
         and result.direction in ("input", "output")
@@ -81,8 +100,14 @@ def _vertices(name):
                 yield 2 if name == "point-size" else x
 
 
-def _expected(name):
-    if name in gles_geometry.PROBES:
+def _expected(name, driver=None):
+    if name in gles_tessellation.PROBES:
+
+        def read(source, words):
+            return _read(driver, source, name, words)
+
+        yield from gles_tessellation.expected(name, read, _GUARD)
+    elif name in gles_geometry.PROBES:
         yield from gles_geometry.expected(name)
     else:
         yield from _vertices(name)
@@ -92,9 +117,15 @@ def _expected(name):
 def _read(driver, shader, name, count):
     gl = driver._gl
     geometry = shader if name in gles_geometry.PROBES else None
-    vertex = gles_geometry.VERTEX if geometry else shader
-    positions = gles_geometry.positions(name) if geometry else _POSITIONS
-    attribute = b"data" if geometry else b"position"
+    tessellation = None
+    positions = _POSITIONS
+    if name in gles_tessellation.PROBES:
+        tessellation = (gles_tessellation.control(name), shader)
+        positions = gles_tessellation.positions(name)
+    elif geometry:
+        positions = gles_geometry.positions(name)
+    vertex = shader if name in PROBES else _PASS_THROUGH_VERTEX
+    attribute = b"position" if name in PROBES else b"data"
     varyings = [b"gl_Position"]
     if extra := _EXTRA.get(name):
         varyings.append(extra.encode())
@@ -107,15 +138,22 @@ void main() {{ color = vec4(1.0); }}
     with ExitStack() as stack:
         gles_draw.prepare(driver, stack)
         program = gles_draw.program(
-            driver, stack, vertex, fragment, feedback=varyings, geometry=geometry
+            driver,
+            stack,
+            vertex,
+            fragment,
+            feedback=varyings,
+            geometry=geometry,
+            tessellation=tessellation,
         )
         if gl("glGetAttribLocation", _I, _U, ctypes.c_char_p)(program, attribute) != 0:
             raise RuntimeError("expected position at attribute 0")
-        mode, capture = (
-            gles_geometry.modes(driver, program, name)
-            if geometry
-            else (_POINTS, _POINTS)
-        )
+        if tessellation:
+            mode, capture = gles_tessellation.modes(driver, stack, program, name)
+        elif geometry:
+            mode, capture = gles_geometry.modes(driver, program, name)
+        else:
+            mode, capture = _POINTS, _POINTS
         gles_draw.targets(driver, stack, 1)
         gl("glBindTransformFeedback", None, _U, _U)(
             _FEEDBACK, gles_draw.new(gl, stack, "TransformFeedbacks")
@@ -144,7 +182,7 @@ void main() {{ color = vec4(1.0); }}
         end = gl("glEndTransformFeedback", None)
         begin(capture)
         try:
-            draw(mode, 0, len(positions), 1 if geometry else _INSTANCES)
+            draw(mode, 0, len(positions), _INSTANCES if name in PROBES else 1)
         finally:
             end()
         if error := gl("glGetError", _U)():
@@ -170,19 +208,25 @@ void main() {{ color = vec4(1.0); }}
 def compare(sources, name, driver):
     from . import execution
 
-    geometry = name in gles_geometry.PROBES
-    stage = "geometry" if geometry else "vertex"
+    stage = next((key for key, (probes, _) in STAGES.items() if name in probes), None)
 
     if (
         driver is None
         or len(sources) != 2
-        or (not geometry and name not in PROBES)
+        or not stage
         or not all(_shape(t, name) for t in sources)
     ):
         return {
             "unrun": f"{stage} feedback requires the ES context and position interface"
         }
-    values = tuple(_expected(name))
+    try:
+        values = tuple(_expected(name, driver))
+    except (RuntimeError, ValueError) as error:
+        return {
+            "unrun": (
+                f"coordinate control did not run (harness-error)\n{str(error)[:400]}"
+            )
+        }
     expected = struct.pack(f"={len(values)}f", *values)
     for index, text in enumerate(sources):
         role = "the translation" if index else "its native probe"
@@ -195,9 +239,7 @@ def compare(sources, name, driver):
         if actual == expected:
             continue
         if not index:
-            return {
-                "unrun": gles_geometry.NATIVE_MISMATCH if geometry else NATIVE_MISMATCH
-            }
+            return {"unrun": STAGES[stage][1]}
         word = next(i for i, (a, b) in enumerate(zip(actual, expected)) if a != b) // 4
         result = struct.unpack_from("=f", actual, word * 4)[0]
         return {
