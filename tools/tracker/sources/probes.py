@@ -13,7 +13,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
-from tools.coverage import ir, linking, validators
+from tools.coverage import execution, ir, linking, validators
 from tools.coverage.report import execution_verdicts, link_verdicts
 
 from .. import coverage_revisions, text
@@ -43,6 +43,19 @@ _INVALID_EMISSION = re.compile(
     r"|entry point \S+ at compute is invalid:\s+expression \[\d+\] can't be introduced\b)",
     re.IGNORECASE,
 )
+
+
+def _reference_check(reason: str) -> bool:
+    """The native shader executed and failed an explicit expected-value or guard check."""
+    header, _, detail = reason.partition("\n")
+    match = _RUNTIME.fullmatch(header)
+    if not match or "No second run repeats the kernel" in reason:
+        return False
+    message = match[2]
+    return message == "its native probe changed an input or the output guard" or (
+        message == "its native probe diverged from the expected output"
+        and bool(detail.strip())
+    )
 
 
 @dataclass(frozen=True)
@@ -92,8 +105,17 @@ class _Probe:
     def diagnostic(self) -> tuple[str, ...]:
         """A target probe and a matrix translation can fail with the same checker diagnostic."""
         header, _, detail = self.reason.partition("\n")
+        # Native results in a direct matrix comparison come from the source.
+        # A stand-in uses the target's own reference instead.
+        language = self.language
+        if (
+            self.source
+            and _reference_check(self.reason)
+            and execution.runs_pair(self.source, self.language)
+        ):
+            language = self.source
         return (
-            self.language,
+            language,
             self.category,
             self.name,
             header.replace("its native probe", "the translation"),
@@ -157,7 +179,8 @@ def _finding(
     groups: dict[str, list[str]] = defaultdict(list)
     for probe in probes:
         lines = probe.reason.splitlines()
-        cause = " ".join(lines[:2]) if matrix and first.runtime else lines[0]
+        detail = (matrix and first.runtime) or _reference_check(probe.reason)
+        cause = " ".join(lines[:2]) if detail else lines[0]
         groups[cause].append(probe.description())
     listed = []
     for reason, names in sorted(
@@ -170,7 +193,12 @@ def _finding(
         f"The coverage workflow could not verify {text.count(len(probes), 'probe')}. "
         "A missing check leaves the result unknown. A compiler or driver limitation can also cause this."
     ]
-    if matrix and first.runtime:
+    if any(_reference_check(probe.reason) for probe in probes):
+        intro.append(
+            "A native reference shader ran and failed a value or buffer check. Verify the input data, "
+            "expected output and buffer bindings before comparing the translation."
+        )
+    elif matrix and first.runtime:
         intro.append(
             "The reference compiled, but the checker could not compare the translated shader. "
             "Validate the emitted program with the same compiler and target environment."
@@ -332,7 +360,10 @@ def _missing_checks(
         if not match:
             continue
         device, message = match.groups()
-        if probe.source:
+        if observed is not None and _reference_check(reason):
+            field = "runtime"
+            actionable = True
+        elif probe.source:
             # _judge requires a reference verdict. Earlier compilation failures have a
             # separate diagnostic only if the reference produced SPIR-V.
             field = "runtime"
@@ -488,7 +519,7 @@ def matrix(
                     and feature["outcome"] == "supported"
                     and feature.get("unrun")
                 ):
-                    for failure in _missing_checks(feature, probe):
+                    for failure in _missing_checks(feature, probe, observed=observed):
                         if diagnosed and failure.diagnostic in diagnosed:
                             # Do not open another report or infer a matrix recovery from a row.
                             continue

@@ -474,6 +474,76 @@ def test_matrix_ignores_native_failures_unsupported_devices_and_conflicting_evid
     assert "harness-error" in finding.body
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "its native probe diverged from the expected output\nunexpected native queue, counter or output",
+        "its native probe changed an input or the output guard",
+    ],
+)
+def test_failed_reference_checks_share_a_row_issue_and_need_proof_of_recovery(message):
+    feature = _supported("size", unrun=[f"on vulkan-lavapipe, {message}"])
+    row = _row(feature, language="hlsl")
+    cell = _runtime_cell("wgsl", feature, source="hlsl")
+    diagnosed = set()
+    rows = probes.rows(coverage_report(row), "o/r", diagnosed=diagnosed)
+    (failure,) = rows.findings
+    assert failure.key == "probe/hlsl/runtime/vulkan-lavapipe"
+    assert "native reference shader ran" in failure.body
+    assert "--runtimes vulkan-lavapipe" in failure.body
+    assert _plan(rows, _issue(failure)) == []
+    # HLSL is the native source, even though WGSL is the matrix target.
+    pairs = coverage_report() | {"pairs": [cell]}
+    assert not probes.matrix(pairs, "o/r", diagnosed=diagnosed).findings
+    (matrix_failure,) = _matrix(cell).findings
+    assert matrix_failure.key == "pair-check/wgsl/runtime/vulkan-lavapipe"
+    assert "native reference shader ran" in matrix_failure.body
+    assert "checker could not compare the translated shader" not in matrix_failure.body
+    assert (
+        _plan(_rows(_row(_supported("size"), language="hlsl")), _issue(failure)) == []
+    )
+    measured = _supported("size", runtime="vulkan-lavapipe")
+    fixed = _rows(_row(measured, language="hlsl"))
+    assert _plan(fixed, _issue(failure))[0].kind == "close"
+    other = _runtime_cell("wgsl", measured, source="slang")
+    assert not _plan(_matrix(other), _issue(matrix_failure))
+    restored = _runtime_cell("wgsl", measured, source="hlsl")
+    assert _plan(_matrix(restored), _issue(matrix_failure))[0].kind == "close"
+
+
+def test_reference_reports_distinguish_sources_and_require_consistent_evidence():
+    fault = "on vulkan-lavapipe, its native probe changed an input or the output guard"
+    feature = _supported("size", unrun=[fault])
+    diagnosed = set()
+    probes.rows(
+        coverage_report(_row(feature, language="wgsl")), "o/r", diagnosed=diagnosed
+    )
+    # A native Slang reference is independent of the WGSL row. A CUDA comparison
+    # uses a WGSL stand-in and can share the matching WGSL checker report.
+    direct = _runtime_cell("wgsl", feature, source="slang")
+    stand_in = _runtime_cell("wgsl", feature, source="cuda")
+    data = coverage_report() | {"pairs": [direct, stand_in]}
+    (failure,) = probes.matrix(data, "o/r", diagnosed=diagnosed).findings
+    assert items_of(failure.body) == {
+        "runtime/vulkan-lavapipe/slang/wgsl/function/size"
+    }
+    for row in (
+        _row(feature) | {"executes": False},
+        _row(feature) | {"executed": False},
+        _row(feature | {"runtime": "vulkan-lavapipe"}),
+        _row(feature | {"runtime_failures": {"vulkan-lavapipe": "timeout"}}),
+        _row(
+            _supported(
+                "size",
+                unrun=[
+                    "on vulkan-lavapipe, its native probe diverged from the expected output"
+                ],
+            )
+        ),
+    ):
+        assert not _rows(row).findings
+
+
 def test_only_an_active_row_with_the_same_target_and_diagnostic_covers_a_matrix_gap(
     monkeypatch,
 ):
