@@ -785,7 +785,15 @@ def difference(
 
 
 def _case(
-    identity: str, path: Path, language: str, data, constants, capture, group: int
+    identity: str,
+    path: Path,
+    language: str,
+    data,
+    constants,
+    capture,
+    group: int,
+    *,
+    slots=None,
 ):
     import numpy as np
 
@@ -807,6 +815,7 @@ def _case(
         out_count=THREADS * WORDS,
         check=check,
         constants=constants,
+        slots=slots,
         src=path,
         lang=language,
     )
@@ -830,10 +839,12 @@ def rebinding(
     constants: bool,
     *,
     input_count: int = 1,
+    translated_slots: tuple[int, ...] | None = None,
 ) -> str:
     """Why the harness cannot bind the ``translated`` probe the way it binds the ``native`` one, or an empty string
     when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
     both get a constants block. ``input_count`` is the number of storage inputs the host supplies to both probes.
+    A kernel's translated storage slots can differ from its stand-in's when the kernel declares global constants.
     """
     from tests.conformance.interface import (
         InterfaceChanged,
@@ -842,9 +853,9 @@ def rebinding(
     )
 
     objections = []
-    for path in (native, translated):
+    for path, slots in ((native, None), (translated, translated_slots)):
         try:
-            interface(path, runs_as, 1, constants, input_count=input_count)
+            interface(path, runs_as, 1, constants, input_count=input_count, slots=slots)
             objections.append("")
         except WorkgroupSizeUnread:
             return ""
@@ -961,9 +972,22 @@ def _execute(
         constants = CONSTANTS if block else None
         # A subgroup operation's probes run as one workgroup (:mod:`.lanes`), every other probe one per invocation.
         group = THREADS if lanes.cooperative(result.feature) else 1
+        slots = None
+        if result.reference and result.storage_offset:
+            start = result.storage_offset
+            slots = tuple(range(start, start + len(data) + 1))
         for role, path, text in zip(("native", "translated"), paths, texts):
             identity = f"{index:05d}-{role}"
-            case = _case(identity, path, runs_as, data, constants, outputs, group)
+            case = _case(
+                identity,
+                path,
+                runs_as,
+                data,
+                constants,
+                outputs,
+                group,
+                slots=slots if role == "translated" else None,
+            )
             # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
             if (
                 role == "translated"
@@ -975,7 +999,9 @@ def _execute(
             environments[identity] = validators.spirv_environment(
                 [text] if via_spirv else []
             )
-        rebound[index] = rebinding(runs_as, *paths, block, input_count=len(data))
+        rebound[index] = rebinding(
+            runs_as, *paths, block, input_count=len(data), translated_slots=slots
+        )
     if not cases:
         return {}, skipped
     # Each module is assembled for the oldest environment that takes the SPIR-V version its compiler wrote, and a SPIR-V

@@ -357,6 +357,9 @@ class Result:
     linked: str = ""
     # Runtime and status when the native probe ran but executing the translation failed.
     runtime_failures: dict[str, str] = field(default_factory=dict)
+    # In matrix comparisons with a target-language reference, kernel-scope buffer parameters
+    # follow the source's program-scope constant bindings. The reference keeps its own slots.
+    storage_offset: int = 0
 
     def __post_init__(self):
         if self.outcome not in OUTCOMES:

@@ -139,6 +139,13 @@ identifies the target compiler and quotes up to six lines of the diagnostic. It 
 target-language reference when one stands in for the source. These probes keep their original
 validation verdict and receive no execution credit.
 
+For CUDA, HIP and OpenCL kernels the importers reserve bindings for program-scope constants
+before the kernel's storage parameters. The matrix derives this offset from the original
+probe declarations. It binds the translated shader at those slots and the target-language
+reference at its own slots. The host checks both interfaces and compares the same input
+bytes. An unexpected slot still prevents the comparison. Running the target pair provides
+no evidence of native execution on the source platform.
+
 ### 4. The CrossGL IR is measured as its own row
 
 CrossGL has no compatibility guarantee: its goal is to express everything any backend can, so that every backend can
