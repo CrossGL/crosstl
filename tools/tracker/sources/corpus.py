@@ -393,44 +393,55 @@ def _slow(
     programs = defaultdict(dict)
     for record in records:
         programs[(record["slice"], record["unit"])][record["target"]] = record
-    ordinary = len(programs)
     cpu = frozenset(r["cell"] for group in repeated for r in group)
     related = set()
-    refusals = {}
+    refusals = defaultdict(list)
     for group in repeated:
-        refusals[(group[0]["slice"], group[0]["unit"])] = group
-        for record in group:
-            programs[(record["slice"], record["unit"])][record["target"]] = record
+        refusals[(group[0]["slice"], group[0]["unit"])].append(group)
     records = [*records, *(r for group in repeated for r in group)]
     ordered = sorted(
-        programs, key=lambda key: (-max(map(_band, programs[key].values())), key)
+        programs.keys() | refusals.keys(),
+        key=lambda key: (
+            -max(map(_band, programs.get(key, {}).values()), default=0),
+            key,
+        ),
     )
     targets = sorted({r["target"] for r in records}, key=text.name)
     table = [
         "| Program | " + " | ".join(map(text.name, targets)) + " |",
         "| --- |" + " --- |" * len(targets),
     ]
+
+    def row(label: str, timings: dict[str, str]) -> str:
+        cells = [label, *(timings.get(t, "—") for t in targets)]
+        return "| " + " | ".join(cells) + " |"
+
     # Leave room for the cell marker, instructions and any carried-over failures from an incomplete run.
     room = text.BODY_LIMIT // 2
     for index, unit in enumerate(ordered):
-        entries = programs[unit]
-        label = _program(next(iter(entries.values())), projects)
-        if group := refusals.get(unit):
+        lines = []
+        if entries := programs.get(unit):
+            timings = {
+                target: _SLOW.get(entry["outcome"], f"over {_band(entry)} s")
+                for target, entry in entries.items()
+            }
+            lines.append(row(_program(next(iter(entries.values())), projects), timings))
+        # The same program can hit different diagnostics on disjoint sets of targets.
+        for group in refusals.get(unit, ()):
             representative = group[0]
             ref = make_key("corpus", text.digest(*_cause(representative)))
             related.add(ref)
             code = text.code(representative["diagnosticCode"])
-            label += f" — {code}, refusal {text.code(ref)}"
-        row = [label]
-        for target in targets:
-            entry = entries.get(target)
-            if entry is None:
-                row.append("—")
-            elif entry["cell"] in cpu:
-                row.append(f"over {SLOW_SECONDS / len(refusals[unit]):.2f} CPU s")
-            else:
-                row.append(_SLOW.get(entry["outcome"], f"over {_band(entry)} s"))
-        line = "| " + " | ".join(row) + " |"
+            label = (
+                _program(representative, projects)
+                + f" — {code}, refusal {text.code(ref)}"
+            )
+            # Rounding up could put the displayed bound above the fastest measurement.
+            bound = (100 * SLOW_SECONDS // len(group)) / 100
+            lines.append(
+                row(label, {r["target"]: f"over {bound:.2f} CPU s" for r in group})
+            )
+        line = "\n".join(lines)
         if len(line) > room:
             table += [
                 "",
@@ -441,31 +452,32 @@ def _slow(
         table.append(line)
         room -= len(line) + 1
     key = make_key("latency", source)
-    first = {
-        target: row
-        for target, row in programs[ordered[0]].items()
-        if row["cell"] not in cpu
-    }
     title = f"{text.name(source)} programs that take over {SLOW_SECONDS} seconds to translate"
     intro = []
-    if ordinary:
+    reproduce = []
+    if programs:
+        dash = (
+            "A dash marks a target outside that row's group."
+            if repeated
+            else "A dash means the run reported no slow translation for that target."
+        )
         intro.append(
-            f"{text.count(ordinary, 'real program')} from {text.name(source)} took more than"
-            f" {SLOW_SECONDS} seconds to process or reached the time limit on the CI runner."
-            " A dash means the run reported no slow translation for that target."
+            f"{text.count(len(programs), 'real program')} from {text.name(source)} took more than"
+            f" {SLOW_SECONDS} seconds to process or reached the time limit on the CI runner. {dash}"
             " Timing includes the time spent diagnosing unsupported inputs."
         )
-    reproduce = _command(next(iter(first.values())), first) if ordinary else []
+        first = programs[ordered[0]]
+        reproduce = _command(next(iter(first.values())), first)
     done = f"Every program takes under {SLOW_SECONDS} seconds with the same output or typed diagnostic,"
     resolved = f"no program takes over {SLOW_SECONDS} seconds"
     if repeated:
         title = f"Reduce the cost of translating {text.name(source)} programs, including repeated refusals"
         intro.append(
-            f"For {text.count(len(repeated), 'program')}, the translator spent more than {SLOW_SECONDS} CPU seconds"
-            " diagnosing the same refusal across at least three targets. The table gives a lower bound"
-            " per target based on the fastest measurement. Check the related refusal before starting a fix."
+            f"For {text.count(len(refusals), 'program')}, the translator spent more than {SLOW_SECONDS} CPU seconds"
+            " diagnosing the same refusal across at least three targets. Each row gives a lower bound"
+            " per target for one diagnostic. Check the related refusal before starting a fix."
         )
-        if ordinary:
+        if programs:
             reproduce += ["", "Reproduce the repeated refusal separately.", ""]
         group = repeated[0]
         reproduce += [

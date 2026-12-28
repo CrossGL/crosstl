@@ -70,6 +70,51 @@ def test_repeated_cpu_costs_do_not_displace_individual_wall_time_or_timeout_repo
     assert same.body.count("over 3.33 CPU s") == 3
 
 
+def test_distinct_refusals_on_one_program_keep_their_own_targets_limits_and_links():
+    rows = repeated(4, 4, 4) + [
+        cell(
+            "a.cu",
+            target,
+            message="unsupported parameter type",
+            diagnosticCode="project.translate.parameter-type",
+            seconds=3,
+            cpuSeconds=2.6,
+        )
+        for target in ("spirv", "rust", "slang", "wgsl")
+    ]
+    (report,) = latency(rows)
+    assert report.weight == 1 and "For 1 program," in report.body
+    assert items_of(report.body) == {"time/cpu/" + r["cell"] for r in rows}
+    lines = [
+        line
+        for line in report.body.splitlines()
+        if line.startswith("| ") and "a.cu" in line
+    ]
+    assert len(lines) == len(report.references) == 2
+    for code, limit, n in (
+        ("undeclared-type", "3.33", 3),
+        ("parameter-type", "2.50", 4),
+    ):
+        (line,) = (line for line in lines if f"project.translate.{code}" in line)
+        assert line.count(f"over {limit} CPU s") == line.count("CPU s") == n
+    existing = issued(findings([dict(r, cpuSeconds=1) for r in rows]))
+    (action,), _ = engine.plan(findings(rows), existing)
+    assert all(
+        f"#{i.number}" in action.body for i in existing if i.key in report.references
+    )
+    current = engine.applied(existing, [(action, 100, 101)])
+    assert engine.plan(findings(rows[::-1]), current) == ([], 0)
+
+
+def test_displayed_lower_bound_never_rounds_up_past_a_measured_cpu_time():
+    rows = [
+        cell("a.cu", target, message="refusal", seconds=2, cpuSeconds=1.668)
+        for target in ("glsl", "hlsl", "metal", "spirv", "wgsl", "slang")
+    ]
+    (report,) = latency(rows)
+    assert report.body.count("over 1.66 CPU s") == 6
+
+
 @pytest.mark.parametrize(
     "times",
     [
