@@ -1,1 +1,0 @@
-- Metal input that tests the type of an argument with an undeclared parameter, `Block<Pair<T>, N> b;`, is refused at once. The translation did not end.

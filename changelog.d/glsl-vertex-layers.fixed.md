@@ -1,1 +1,0 @@
-- GLSL vertex shaders that write `gl_Layer`, `gl_ViewportIndex` or `gl_PrimitiveShadingRateEXT` translate to HLSL, Slang and Metal (Metal has no shading rate for a primitive). They were refused.

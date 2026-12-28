@@ -1,1 +1,0 @@
-In Rust sources, `let (a, b) = …` that hides variables its own value reads, and a `let` in an inner block that hides an already hidden variable, no longer read the new variable too early or declare a name twice.

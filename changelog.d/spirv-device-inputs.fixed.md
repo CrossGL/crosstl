@@ -1,1 +1,0 @@
-Shaders that read `gl_DeviceIndex` and come from SPIR-V are refused by WGSL, Metal, CUDA and HIP output, which have no such value, and Slang output reads it. These targets declared a variable that nothing writes, so the shader read zero.

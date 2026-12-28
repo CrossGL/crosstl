@@ -1,1 +1,0 @@
-- Slang geometry shaders can now emit up to four point streams through the HLSL target. Multi-stream entries declare `[require(hlsl)]` because Slang’s SPIR-V emitter only supports one stream.

@@ -1,1 +1,0 @@
-OpenCL C output reads each `bool` in constant memory from one byte, as in `__constant__ bool on` or a structure behind a Metal `constant` reference, because the hosts of CUDA, HIP and Metal store it that way. For CUDA and HIP it read 32 bits before.
