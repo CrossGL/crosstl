@@ -124,7 +124,7 @@ context, and of each GLSL ES and WebGL 2 probe in an OpenGL ES 3.2 context, on l
 separable program; a translation the driver rejects or cannot link, where the native probe links, is wrong, and the
 row gives the number linked.
 
-For GLSL ES, the Linux job also dispatches eligible buffer-only compute shaders in the same OpenGL ES
+For GLSL ES, the Linux job also dispatches eligible compute shaders in the same OpenGL ES
 3.2 context. The input row compares the native probe with its round trip through CrossGL. The output row
 compares the native probe with the GLSL ES generated from the corresponding CrossGL probe. Each shader
 gets fresh input buffers and a guarded output buffer. Both dispatches must produce comparable evidence
@@ -136,8 +136,17 @@ exercise both values for each lane. For the eight unsigned atomic memory functio
 owns one output word. The host checks every native update against a 32-bit calculation, including
 wraparound and both outcomes of compare-and-swap. These probes measure final values only and make
 no claim about contention, ordering or the previous value returned by an operation.
-These checks use one invocation per workgroup and exclude loose uniforms, textures, shared memory
-and atomic counters. Graphics and WebGL probes retain their link verdicts.
+
+The 2D sampler probes use a 32 by 16 floating-point texture with a distinct pattern at every mip
+level. The native and round-trip programs must retain their explicit units. The standalone CrossGL
+probe allocates its first OpenGL texture at unit zero. The worker checks the linked sampler type,
+unit and array size, then compares the two programs using the same data. Queries must report the
+expected mip dimensions. For sampling, each component must track a known change to the texels
+between launches, with independent changes to the two textures of an array. Fetch coordinates
+and mip indices stay in bounds and projective coordinates have a nonzero divisor.
+
+These checks use one invocation per workgroup and exclude other loose uniforms and textures, shared
+memory and atomic counters. Graphics and WebGL probes retain their link verdicts.
 Select this runtime directly with `--execute --runtimes opengles-llvmpipe`.
 
 The native OpenCL and GLSL ES checks for `short-circuit-logic` repeat six input pairs. They cover

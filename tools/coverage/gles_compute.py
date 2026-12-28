@@ -1,4 +1,4 @@
-"""Compare buffer-only GLSL ES compute probes in the link worker's OpenGL ES 3.2 context."""
+"""Compare GLSL ES compute probes in the link worker's OpenGL ES 3.2 context."""
 
 from __future__ import annotations
 
@@ -7,13 +7,13 @@ import struct
 from dataclasses import replace
 from pathlib import Path
 
-from . import gles_atomics
+from . import gles_atomics, gles_samplers
 from .model import Result
 
 RUNTIME = "opengles-llvmpipe"
 
-# The coverage templates bind scalar inputs, then a single output array. Only the uniform
-# probes receive a std140 block. Exclude other resources, synchronization and larger groups.
+# The coverage templates bind scalar inputs, then a single output array. Only known probes
+# receive a std140 block or textures. Exclude other resources, synchronization and larger groups.
 # In particular, a barrier followed by a constant write cannot test ordering with a single lane.
 _EXTRA = re.compile(
     r"\b(uniform|shared|atomic\w*|subgroup\w*|sampler\w*|image\w*"
@@ -51,6 +51,8 @@ def _extra_resources(source, feature, *, native=False):
         source = gles_atomics.checked_header(source, feature, native=native)
         if source is None:
             return True
+    if feature in gles_samplers.PROBES:
+        source = gles_samplers.remaining(source, feature)
     if feature.startswith("uniform-"):
         # The uniform probes place one std140 block after the storage buffers.
         blocks = _UNIFORM.findall(source)
@@ -153,12 +155,37 @@ class _UniformMismatch(ValueError):
     pass
 
 
-def _readbacks(context, source, inputs, initial, constants, expected_size=None):
+def _readbacks(
+    context,
+    source,
+    inputs,
+    initial,
+    constants,
+    expected_size=None,
+    *,
+    sampled=None,
+    output=False,
+):
     import moderngl
 
     shader = context.compute_shader(source)
     try:
         size = None
+        if sampled:
+            slots = gles_samplers.units(shader, sampled, output)
+            if slots is None:
+                raise _UniformMismatch(
+                    "unexpected sampler type, array length or texture unit"
+                )
+            return (
+                gles_samplers.readbacks(
+                    context,
+                    sampled,
+                    slots,
+                    lambda: _dispatch(context, shader, inputs, initial, None),
+                ),
+                size,
+            )
         if constants[0] is not None:
             blocks = [
                 shader[key]
@@ -179,7 +206,9 @@ def _readbacks(context, source, inputs, initial, constants, expected_size=None):
         shader.release()
 
 
-def compare(sources: list[str], names: list[str], feature: str) -> dict:
+def compare(
+    sources: list[str], names: list[str], feature: str, *, output=False
+) -> dict:
     """Compare the linked sources. A missing or invalid reference never establishes a wrong translation."""
     from . import execution
 
@@ -197,7 +226,10 @@ def compare(sources: list[str], names: list[str], feature: str) -> dict:
     try:
         context = moderngl.get_context()
         atomic = feature in gles_atomics.OPERATIONS
-        if atomic:
+        sampled = feature if feature in gles_samplers.PROBES else None
+        if sampled:
+            inputs = [gles_samplers.inputs(sampled, names).tobytes()]
+        elif atomic:
             if tuple(names) != ("uin",):
                 return {"unrun": "expected one unsigned input for an atomic update"}
             inputs = [execution.inputs("uin", atomic=True).tobytes()]
@@ -216,7 +248,9 @@ def compare(sources: list[str], names: list[str], feature: str) -> dict:
         data = initial.tobytes()
         end = count * 4
         constants = _constants(feature)
-        references, size = _readbacks(context, native, inputs, data, constants)
+        references, size = _readbacks(
+            context, native, inputs, data, constants, sampled=sampled
+        )
         for reference, touched in references:
             if touched or reference[end:] != data[end:]:
                 return {"unrun": "its native probe did not produce a valid readback"}
@@ -249,10 +283,27 @@ def compare(sources: list[str], names: list[str], feature: str) -> dict:
                 )
                 if not complete:
                     return {"unrun": "its native probe leaves output lanes unwritten"}
-        if len(references) > 1 and len({output for output, _ in references}) == 1:
+        if sampled and not gles_samplers.valid_reference(
+            sampled, inputs[0], references, count
+        ):
+            return {
+                "unrun": (
+                    "native probe did not reflect the supplied texture data or dimensions"
+                )
+            }
+        if len(constants) > 1 and len({value for value, _ in references}) == 1:
             return {"unrun": "native probe did not respond to the uniform inputs"}
         role = "the translation"
-        actuals, _ = _readbacks(context, translated, inputs, data, constants, size)
+        actuals, _ = _readbacks(
+            context,
+            translated,
+            inputs,
+            data,
+            constants,
+            size,
+            sampled=sampled,
+            output=output,
+        )
     except _UniformMismatch as error:
         if role == "its native probe":
             return {"unrun": f"{role} has an invalid layout: {error}"}
