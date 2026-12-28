@@ -611,7 +611,11 @@ class SpirvStageBuiltinMixin:
         if (
             storage_class == "Input"
             and self.current_stage_builtin_execution_model() == "Fragment"
-            and self.interface_type_requires_flat(type_id)
+            # SampleMask is an array of integer words, outside the scalar/vector check.
+            and (
+                builtin_name == "SampleMask"
+                or self.interface_type_requires_flat(type_id)
+            )
         ):
             # Vulkan VUID-StandaloneSpirv-Flat-04744 covers built-in inputs too (gl_FragSizeEXT, gl_SampleID).
             self.decorations.append(f"OpDecorate %{id_value} Flat")
