@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 from . import chart, decorations, execution, ir, linking, placeholders, publish
 from .causes import Causes, causes_of, diagnostic, grouped, headline
 from .model import MATRIX_AGE_HOURS, kept_folder
+from .report import execution_verdicts, link_verdicts
 
 if TYPE_CHECKING:
     from .github import GitHub
@@ -118,7 +119,7 @@ class _Plan:
     managed: dict[str, Issue]
     repository: str
     actions: list[Action] = field(default_factory=list)
-    # Features of open device bugs for which this publication gives no comparable verdict.
+    # Features of open bugs for which this publication gives no comparable verdict.
     pending: dict[str, list[str]] = field(default_factory=dict)
 
     def ensure(
@@ -237,63 +238,41 @@ def _device_check(detail: str) -> tuple[str, str] | None:
     return None
 
 
-def _devices(value: str | None) -> set[str]:
-    return (
-        {name.strip() for name in value.split(",")} if isinstance(value, str) else set()
-    )
-
-
-def _observed(row: dict, feature: dict, check: tuple[str, str]) -> bool:
-    """A verdict on a second device cannot establish that the original failure disappeared."""
-    field, device = check
-    if device not in _devices(feature.get(field)):
-        return False
-    if feature.get("outcome") != "supported" and not (
-        feature.get("outcome") == "wrong"
-        and _device_check(feature.get("detail") or "") == check
-    ):
-        return False
-    if field == "linked":
-        return (
-            type(row.get("linked")) is int
-            and 0 < row["linked"] <= len(row["features"])
-            and device in _devices(row.get("linker"))
-        )
-    counts = row.get("executions")
-    count = counts.get(device) if isinstance(counts, dict) else None
-    failures = feature.get("runtime_failures", {})
-    unrun = feature.get("unrun", [])
-    return (
-        row.get("executes") is True
-        and type(row.get("executed")) is int
-        and type(count) is int
-        and 0 < count <= row["executed"] <= len(row["features"])
-        and device in _devices(row.get("runtime"))
-        and isinstance(failures, dict)
-        and device not in failures
-        and isinstance(unrun, list)
-        and all(isinstance(s, str) and not s.startswith(f"on {device},") for s in unrun)
-    )
+def _row_checks(row: dict) -> set[tuple[str, tuple[str, str]]]:
+    """A passing check or a changed failure on the same device can supersede the previous finding."""
+    observed = set()
+    for field, verdicts in (("linked", link_verdicts), ("runtime", execution_verdicts)):
+        if field == "runtime" and not row.get("runtime"):
+            continue
+        for feature, device in verdicts(row):
+            check = (field, device)
+            if (
+                feature["outcome"] == "supported"
+                or _device_check(feature.get("detail") or "") == check
+            ):
+                observed.add((feature["name"], check))
+    return observed
 
 
 def _retain_unmeasured(plan: _Plan, row: dict) -> None:
     """Keep open reports on this route until the affected probes have evidence on the same device."""
     prefix = key("wrong", row["language"], row["direction"]) + "/"
-    features = {f["name"]: f for f in row["features"]}
+    untested = {f["name"] for f in row["features"] if f["outcome"] == "untested"}
+    observed = None
     for issue in plan.managed.values():
         if issue.state != "open" or not issue.key.startswith(prefix):
             continue
         # The generated diagnostic preserves the original runtime id, unlike the normalized title.
         body = (issue.body or "").replace("\r\n", "\n")
         check = _device_check(body.partition("```text\n")[2])
-        if not check and " --execute --keep probes" not in body:
-            continue
         names = _covered(body)
-        missing = [
-            name
-            for name in names
-            if not check or not _observed(row, features.get(name, {}), check)
-        ]
+        if not check and " --execute --keep probes" not in body:
+            if missing := [name for name in names if name in untested]:
+                plan.pending[issue.key] = missing
+            continue
+        if observed is None:
+            observed = _row_checks(row)
+        missing = [name for name in names if not check or (name, check) not in observed]
         if missing or not names:
             plan.pending[issue.key] = missing
 
@@ -525,7 +504,8 @@ def bug_body(
     if unseen:
         shown = ", ".join(f"`{name}`" for name in unseen[:LISTED])
         rest = f" and {len(unseen) - LISTED} more" if len(unseen) > LISTED else ""
-        lines += [f"Still awaiting the same device check for {shown}{rest}.", ""]
+        verdict = "the same device check" if executed else "a compiler verdict"
+        lines += [f"Still awaiting {verdict} for {shown}{rest}.", ""]
     lines += [
         "Reproduce it with:",
         "",

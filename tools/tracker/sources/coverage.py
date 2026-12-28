@@ -30,6 +30,7 @@ from tools.coverage import (
     publish,
     runner,
 )
+from tools.coverage.report import successful_executions
 
 from .. import text
 from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
@@ -682,7 +683,7 @@ def matrix(report: dict, repository: str) -> Scan:
     observed = _observed(cells, "source", "target") | frozenset(
         f"runtime/{device}/{cell['source']}/{cell['target']}/{feature['name']}"
         for cell in cells
-        for feature, device in runtime.successes(cell)
+        for feature, device in successful_executions(cell)
     )
     small: dict[str, list] = defaultdict(list)
     for (target, outcome, cause), gaps in sorted(groups.items()):

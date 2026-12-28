@@ -24,6 +24,7 @@ import json
 import re
 import subprocess
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 from . import execution, ir, linking, lowering, upstream, validators
@@ -270,6 +271,99 @@ def build(
 def _runtimes(feature: dict) -> set[str]:
     """The runtimes a feature's probes ran on."""
     return {name.strip() for name in feature.get("runtime", "").split(",")} - {""}
+
+
+def execution_verdicts(row: dict) -> Iterator[tuple[dict, str]]:
+    """Runtime comparisons with a verdict, including mismatches, consistent with the per-device totals."""
+    total = row.get("executed")
+    counts = row.get("executions")
+    if (
+        row.get("executes") is not True
+        or type(total) is not int
+        or total <= 0
+        or not isinstance(counts, dict)
+    ):
+        return
+    measured = []
+    named = Counter()
+    for feature in row.get("features", []):
+        names = feature.get("runtime", "")
+        if not isinstance(names, str):
+            return
+        devices = {s.strip() for s in names.split(",")} - {""}
+        if devices:
+            measured.append((feature, devices))
+            named.update(devices)
+    # Older matrix reports contain a total but no per-feature evidence.
+    if len(measured) != total:
+        return
+    declared = row.get("runtime", "")
+    if not isinstance(declared, str):
+        return
+    devices_in_summary = {name.strip() for name in declared.split(",")}
+    for feature, devices in measured:
+        errors = feature.get("runtime_failures", {})
+        unrun = feature.get("unrun", [])
+        if (
+            feature.get("outcome") not in ("supported", "wrong")
+            or not isinstance(errors, dict)
+            or not isinstance(unrun, list)
+            or not all(isinstance(reason, str) for reason in unrun)
+        ):
+            continue
+        for device in devices - errors.keys():
+            if (
+                re.fullmatch("[a-z][a-z0-9-]*", device)
+                and ("runtime" not in row or device in devices_in_summary)
+                and type(counts.get(device)) is int
+                and counts[device] == named[device]
+                and not any(reason.startswith(f"on {device},") for reason in unrun)
+            ):
+                yield feature, device
+
+
+def successful_executions(row: dict) -> Iterator[tuple[dict, str]]:
+    """Features with a successful verdict on a runtime."""
+    for feature, device in execution_verdicts(row):
+        if feature["outcome"] == "supported":
+            yield feature, device
+
+
+def link_verdicts(row: dict) -> Iterator[tuple[dict, str]]:
+    """Driver checks with a verdict, including rejected translations, consistent with the linked total."""
+    total, contexts = row.get("linked"), row.get("linker")
+    if type(total) is not int or total <= 0 or not isinstance(contexts, str):
+        return
+    measured = [f for f in row.get("features", []) if f.get("linked")]
+    if len(measured) != total:
+        return
+    declared = {name.strip() for name in contexts.split(",")}
+    for feature in measured:
+        context = feature["linked"]
+        unrun = feature.get("unrun", [])
+        if (
+            feature.get("outcome") in ("supported", "wrong")
+            and isinstance(context, str)
+            and context in declared
+            # The driver can link a compute probe whose subsequent execution has no verdict.
+            and isinstance(unrun, list)
+            and all(
+                isinstance(reason, str)
+                and not (
+                    reason.startswith(f"on {context},")
+                    and linking.missing_verdict(reason)
+                )
+                for reason in unrun
+            )
+        ):
+            yield feature, context
+
+
+def successful_links(row: dict) -> Iterator[tuple[dict, str]]:
+    """Supported probes whose native and translated shaders both linked on the recorded context."""
+    for feature, context in link_verdicts(row):
+        if feature["outcome"] == "supported":
+            yield feature, context
 
 
 def _with_executions(row: dict, extra: dict) -> dict:

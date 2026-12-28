@@ -137,3 +137,37 @@ def test_old_webgpu_diagnostics_and_incomplete_device_reports_stay_open():
         legacy = replace(bug, body=body.replace("\n", "\r\n"))
         partial = _row(feature_entry("p", "supported") | {"runtime": DEVICE})
         assert not issues.plan(coverage_report(partial), [legacy])
+
+
+def test_an_inconsistent_per_device_counter_cannot_retire_an_issue():
+    state, _ = _open(_row(_failed("p")))
+    passed = feature_entry("p", "supported") | {"runtime": DEVICE}
+    other = feature_entry("q", "supported") | {"runtime": OTHER}
+    row = _row(passed, other)
+    assert (
+        issues.plan(coverage_report(row | {"executions": {DEVICE: 2, OTHER: 1}}), state)
+        == []
+    )
+    assert issues.plan(coverage_report(row | {"runtime": OTHER}), state) == []
+    assert issues.plan(coverage_report(row | {"runtime": None}), state) == []
+    assert (
+        issues.plan(
+            coverage_report(row | {"features": [passed, other | {"runtime": None}]}),
+            state,
+        )
+        == []
+    )
+    assert {a.kind for a in issues.plan(coverage_report(row), state)} == {"close"}
+
+
+def test_partial_compiler_runs_also_retain_unmeasured_group_members():
+    def wrong(name):
+        return feature_entry(name, "wrong", detail="bad declaration")
+
+    state, bug = _open(_row(wrong("sin"), wrong("cos")))
+    partial = coverage_report(_row(wrong("sin"), feature_entry("cos", "untested")))
+    changes = issues.plan(partial, state)
+    [edit] = [a for a in changes if a.number == bug.number]
+    assert set(issues._covered(edit.body)) == {"sin", "cos"}
+    assert "Still awaiting a compiler verdict for `cos`." in edit.body
+    assert not issues.plan(partial, issues_after(changes, state))

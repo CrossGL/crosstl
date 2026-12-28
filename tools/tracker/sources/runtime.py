@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import re
 import shlex
-from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections import defaultdict
 
 from tools.coverage import execution
+from tools.coverage.report import successful_executions
 
 from .. import coverage_revisions, text
 from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
@@ -85,50 +85,6 @@ def _finding(
     )
 
 
-def successes(row: dict) -> Iterator[tuple[dict, str]]:
-    """Features with a successful verdict on a runtime, consistent with the per-device totals."""
-    total = row.get("executed")
-    counts = row.get("executions")
-    if (
-        row.get("executes") is not True
-        or type(total) is not int
-        or total <= 0
-        or not isinstance(counts, dict)
-    ):
-        return
-    measured = []
-    named = Counter()
-    for feature in row.get("features", []):
-        names = feature.get("runtime", "")
-        if not isinstance(names, str):
-            return
-        devices = {s.strip() for s in names.split(",")} - {""}
-        if devices:
-            measured.append((feature, devices))
-            named.update(devices)
-    # Older matrix reports contain a total but no per-feature evidence.
-    if len(measured) != total:
-        return
-    for feature, devices in measured:
-        errors = feature.get("runtime_failures", {})
-        unrun = feature.get("unrun", [])
-        if (
-            feature.get("outcome") != "supported"
-            or not isinstance(errors, dict)
-            or not isinstance(unrun, list)
-            or not all(isinstance(reason, str) for reason in unrun)
-        ):
-            continue
-        for device in devices - errors.keys():
-            if (
-                re.fullmatch("[a-z][a-z0-9-]*", device)
-                and type(counts.get(device)) is int
-                and counts[device] == named[device]
-                and not any(reason.startswith(f"on {device},") for reason in unrun)
-            ):
-                yield feature, device
-
-
 def _scans(row: dict, repository: str, commit: str):
     """Observe each direction, runtime and feature independently, including after a partial rerun."""
     if row.get("executes") is not True or type(row.get("executed")) is not int:
@@ -143,7 +99,7 @@ def _scans(row: dict, repository: str, commit: str):
     totals = row.get("executions") or {}
     if not isinstance(totals, dict) or row["executed"] < 0:
         return
-    for feature, runtime in successes(row):
+    for feature, runtime in successful_executions(row):
         observed[runtime].add(f"{feature['category']}/{feature['name']}")
     for feature in row.get("features", []):
         if feature.get("outcome") != "supported" or not feature.get("runtime_failures"):
