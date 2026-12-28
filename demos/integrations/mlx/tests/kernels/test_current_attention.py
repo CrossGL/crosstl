@@ -11,7 +11,8 @@ both mask types. Their tiles use 21.5 KiB of threadgroup memory. The
 float32 tiles exceed 32 KiB. Head dimension 256 uses the ``wn2``
 entries, whose two simdgroups per row each multiply half of the head dimension
 and add their partial scores through the K/V tile viewed as float32. The gate
-covers their float32 entries. ``NOT_COVERED`` lists each remaining entry
+covers float32 with a 16-key block and both narrow storage types with a
+32-key block. ``NOT_COVERED`` lists each remaining entry
 and its exclusion reason. Every covered entry freezes the aligned, masked
 constants that host code selects for sequence lengths that are multiples of the
 blocks. Four more configurations freeze the other sets the host selects: unaligned sequences
@@ -279,8 +280,8 @@ def _not_covered(variant):
     """Why the gate excludes this entry, if applicable."""
     if variant.head_dim == 192 and variant.dtype == "float32":
         return "float32 tiles exceed 32 KiB of threadgroup memory"
-    if variant.wn == 2 and variant.dtype != "float32":
-        return "wn2 score exchange through a float32 view of a 16-bit tile"
+    if variant.wn == 2 and variant.dtype != "float32" and variant.bk == 16:
+        return "wn2 with 16 keys needs 34304 bytes including software scratch"
     return None
 
 
@@ -312,7 +313,9 @@ def _selected_variants():
     index, count = int(index), int(count)
     if not 0 <= index < count:
         raise RuntimeError(f"attention shard {index} is outside [0, {count})")
-    return VARIANTS[index::count]
+    # Spread the larger workgroups evenly over the native runners.
+    by_width = sorted(VARIANTS, key=lambda v: v.head_dim, reverse=True)
+    return tuple(by_width[index::count])
 
 
 SELECTED_VARIANTS = _selected_variants()
@@ -462,14 +465,14 @@ def test_attention_variants_cover_every_entry_but_the_tracked_ones():
 
     Translating an entry proves that it is instantiated upstream. The only
     entries left out are float32 at head dimension 192 and the 16-bit wn2
-    entries. Every other function constant is set by at least one
+    entries with 16-key blocks. Every other function constant is set by at least one
     configuration and cleared by another.
     """
     assert len({variant.name for variant in VARIANTS}) == len(VARIANTS)
     assert len(INSTANTIATED) == len({v.entry for v in INSTANTIATED}) == 52
     assert Variant("float32", 32, 32, 64).specializations == SPECIALIZATIONS
     default = [v for v in VARIANTS if v.specializations == SPECIALIZATIONS]
-    assert len({variant.entry for variant in default}) == len(default) == 42
+    assert len({variant.entry for variant in default}) == len(default) == 46
     assert {v.entry for v in default} == {
         v.entry for v in INSTANTIATED if v.entry not in NOT_COVERED
     }
@@ -477,7 +480,12 @@ def test_attention_variants_cover_every_entry_but_the_tracked_ones():
     assert {(v.dtype, v.boolean_mask) for v in default if v.head_dim == 192} == {
         (dtype, mask) for dtype in ("float16", "bfloat16") for mask in (False, True)
     }
-    assert len(NOT_COVERED) == 10
+    assert {(v.dtype, v.boolean_mask, v.bk) for v in default if v.wn == 2} == {
+        (dtype, mask, 16 if dtype == "float32" else 32)
+        for dtype in ("float32", "float16", "bfloat16")
+        for mask in (False, True)
+    }
+    assert len(NOT_COVERED) == 6
     assert {
         (v.dtype, v.head_dim, v.wn) for v in INSTANTIATED if v.entry in NOT_COVERED
     } == {
@@ -515,7 +523,13 @@ def test_attention_shards_partition_the_variants(monkeypatch):
     assert sorted(v.name for shard in shards for v in shard) == sorted(
         v.name for v in VARIANTS
     )
-    assert [len(shard) for shard in shards] == [16, 15, 15]
+    assert [len(shard) for shard in shards] == [17, 17, 16]
+    assert all(sum(v.wn == 2 for v in shard) == 2 for shard in shards)
+    assert sorted(sum(v.wn == 2 and v.bk == 32 for v in shard) for shard in shards) == [
+        1,
+        1,
+        2,
+    ]
     assert sorted(sum(v.head_dim == 192 for v in shard) for shard in shards) == [
         1,
         1,
@@ -1109,13 +1123,13 @@ def test_current_attention_executes(
                 },
                 "result": result,
                 "scope": (
-                    "42 of steel_attention.metal's 52 entries with aligned, "
+                    "46 of steel_attention.metal's 52 entries with aligned, "
                     "masked constants. All element types with head dimensions "
                     "64 to 128 and (96, 64), float16 and bfloat16 at 192, and "
-                    "float32 at 256. Each uses both float and boolean masks. "
+                    "all types at 256. Each uses both float and boolean masks. "
                     "Four additional configurations cover causal masks, "
                     "unaligned sequences, sinks and the logsumexp. "
-                    "This gate excludes float32 at 192 and narrow wn2 entries."
+                    "This gate excludes float32 at 192 and narrow 16-key blocks at 256."
                 ),
             },
         )
