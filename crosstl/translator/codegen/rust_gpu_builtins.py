@@ -296,7 +296,7 @@ def _lanewise_call(generator, name, args):
         if _computed_as(name, scalar) != scalar:
             names = [f"({text} as {_computed_as(name, scalar)})" for text in names]
         operands.append(names)
-    result = scalar = next((kind for kind, _size in shapes if kind != "bool"), "bool")
+    result = scalar = _lane_result_scalar(generator, name, args, shapes)
     computed = _computed_as(name, scalar)
     narrow = f" as {scalar}" if computed != scalar else ""
     if name in _LANE_REDUCTIONS:
@@ -322,6 +322,19 @@ def _lanewise_call(generator, name, args):
         parts = [f"({part}){narrow}" for part in parts]
     value = f"{_rust_type(result, size)}::new({', '.join(parts)})" if size else parts[0]
     return f"{{ {bindings}{value} }}"
+
+
+def _lane_result_scalar(generator, name, args, shapes):
+    """Choose the component type of the intrinsic result after promotion."""
+    first = next((kind for kind, _ in shapes if kind != "bool"), "bool")
+    if first == "f16" and any(kind == "f32" for kind, _ in shapes):
+        # A half and a float both compute as f32. Only a half result rounds back
+        # to f16, and a selector or exponent need not contribute to the result type.
+        value_type = generator.builtin_function_result_type(name, args)
+        component = generator.vector_or_scalar_component_type(value_type)
+        if generator.normalize_scalar_type(component) == "f32":
+            return "f32"
+    return first
 
 
 def _computed_as(name, scalar):

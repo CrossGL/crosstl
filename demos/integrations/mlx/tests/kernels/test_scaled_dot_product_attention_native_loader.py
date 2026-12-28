@@ -486,7 +486,9 @@ def _translate_artifact(mlx_root: Path, work_dir: Path, target: str) -> Path:
         ]
         assert "[numthreads(1024, 1, 1)]" in generated
         assert "[WaveSize(32)]" in generated
-        assert "static const bool has_mask = false;" in generated
+        assert "static const bool bool_mask = false;" in generated
+        # Nothing reads has_mask: it decides whether the host binds the mask.
+        assert "has_mask" not in generated
         assert generated.count("WaveActiveSum(") == 3
         assert generated.count("WaveActiveMax(") == 1
         assert "groupshared uint __crossgl_physical_subgroup_leaders[32];" in generated

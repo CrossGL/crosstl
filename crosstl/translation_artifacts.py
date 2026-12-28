@@ -11,16 +11,21 @@ translation.
 :func:`translate_artifacts` decides before importing. When the target holds one entry per stage and the source's
 entry discovery (the same discovery the project pipeline splits units by, :mod:`crosstl.project.glsl_entry_split`)
 finds two entries of one stage, it translates the discovered entries with one import. Otherwise it translates the
-whole file, and still splits it on the generator's refusal when discovery could not see the entries. Each artifact
+whole file, and still splits it on the generator's refusal when discovery could not see the entries.
+CUDA, HIP and OpenCL C kernel macros can produce many entries. For GLSL, select those kernels from
+the imported program before lowering it. Each artifact
 is exactly what :func:`crosstl.translate` returns for the whole file or for that ``entry_point``.
 """
 
 from __future__ import annotations
 
+import copy
+import functools
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
+from .entry_workers import check_workers, parallel_entries
 from .translator.codegen.registry import BACKEND_REGISTRY, normalize_backend_name
 from .translator.entry_discovery import ENTRY_DISCOVERY_AVAILABLE
 from .translator.source_registry import SOURCE_REGISTRY, register_default_sources
@@ -60,15 +65,18 @@ def translate_artifacts(
     include_paths: Sequence[str] | None = None,
     defines: Mapping[str, str] | None = None,
     source_options: Mapping[str, Any] | None = None,
+    max_workers: int = 1,
 ) -> tuple[TranslationArtifact, ...]:
     """Translate ``file_path`` to ``backend`` as the artifacts the target needs, importing the source once.
 
     Returns one whole-file artifact, or one artifact per entry, in source order, when the target's compilation unit
     holds one entry per stage and the source has two entries of a stage. A refusal of the whole file, or of any
-    entry, is raised as :func:`crosstl.translate` raises it.
+    entry, is raised as :func:`crosstl.translate` raises it. With ``max_workers`` above one, independent GLSL entries
+    can be generated in separate processes. Call from an importable main module with a main guard.
     """
     from . import _crosstl
 
+    check_workers(max_workers)
     options = {
         "include_paths": include_paths,
         "defines": defines,
@@ -86,11 +94,28 @@ def translate_artifacts(
                 format_output,
                 source_backend,
                 options,
+                max_workers,
             )
         except ValueError as error:
             if getattr(error, "reason", None) not in _UNSELECTABLE_ENTRY_REASONS:
                 raise
     try:
+        if not stage_entries and _kernel_source(file_path, backend, source_backend):
+            artifacts, entries = render_entries(
+                file_path,
+                backend,
+                source_backend,
+                None,
+                format_output,
+                max_workers=max_workers,
+                **options,
+            )
+            if entries:
+                return tuple(
+                    TranslationArtifact(artifacts[name], entry_point=name, stage=stage)
+                    for stage, name in entries
+                )
+            return (TranslationArtifact(artifacts[None]),)
         code = _crosstl.translate(
             file_path,
             backend=backend,
@@ -103,7 +128,13 @@ def translate_artifacts(
         if not stage_entries:
             raise
         return _entry_artifacts(
-            file_path, backend, stage_entries, format_output, source_backend, options
+            file_path,
+            backend,
+            stage_entries,
+            format_output,
+            source_backend,
+            options,
+            max_workers,
         )
     return (TranslationArtifact(code),)
 
@@ -174,7 +205,13 @@ def discovered_repeated_stage_entries(
 
 
 def _entry_artifacts(
-    file_path, backend, stage_entries, format_output, source_backend, options
+    file_path,
+    backend,
+    stage_entries,
+    format_output,
+    source_backend,
+    options,
+    max_workers,
 ):
     from ._crosstl import translate_entries
 
@@ -185,9 +222,112 @@ def _entry_artifacts(
         names,
         format_output,
         source_backend,
+        max_workers=max_workers,
         **options,
     )
     return tuple(
         TranslationArtifact(artifacts[name], entry_point=name, stage=stage)
         for stage, name in stage_entries
     )
+
+
+def _kernel_source(file_path, backend, source_backend):
+    """The C-family kernel importers that split GLSL by compute entry after macro expansion."""
+    if normalize_backend_name((backend or "").strip().lower()) != "opengl":
+        return False
+    register_default_sources()
+    spec = (
+        SOURCE_REGISTRY.get(source_backend)
+        if source_backend
+        else SOURCE_REGISTRY.get_by_extension(str(file_path))
+    )
+    return spec is not None and spec.name in {"cuda", "hip", "opencl"}
+
+
+def imported_kernel_entries(program):
+    """Use the same source order as the generator's repeated-stage diagnostic."""
+    from .translator.codegen.glsl_stage_entries import GLSL_STAGE_ENTRY_TYPES
+    from .translator.codegen.stage_utils import collect_stage_entry_records
+
+    records = collect_stage_entry_records(program, None, GLSL_STAGE_ENTRY_TYPES)
+    entries = tuple((stage, function.name) for _, stage, function in records)
+    if len(entries) < 2 or any(
+        stage != "compute" or not name for stage, name in entries
+    ):
+        return ()
+    if len({name for _, name in entries}) != len(entries):
+        return ()
+    return entries
+
+
+def render_entries(
+    file_path,
+    backend,
+    source_backend,
+    names,
+    format_output,
+    *,
+    include_paths,
+    defines,
+    source_options,
+    narrow_buffer_layout="widened",
+    index_ranges="assumed",
+    max_workers=1,
+):
+    """Import once for selected entries, or discover the kernels during import if names is None."""
+    from . import _crosstl
+    from .translator.codegen import get_codegen
+    from .translator.codegen.index_range_contracts import check_index_ranges
+    from .translator.semantics.word_view_fallback import (
+        generate_or_view_words,
+        import_or_view_words,
+    )
+
+    check_workers(max_workers)
+    import_target = functools.lru_cache(maxsize=None)(
+        lambda word_views=False: _crosstl._target_program(
+            file_path,
+            backend,
+            source_backend,
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
+            entry_point=names[0] if names else None,
+            entry_points=names,
+            split_kernels=names is None,
+            narrow_buffer_layout=narrow_buffer_layout,
+            word_views=word_views,
+        )
+    )
+    target = import_or_view_words(import_target)
+    generator = get_codegen(target.requested_backend)
+    copies = callable(getattr(generator, "entry_scoped_ast", None))
+    check_index_ranges(index_ranges)
+    target.index_ranges = index_ranges
+    artifacts = {}
+    selected = (
+        names
+        if names is not None
+        else [name for _, name in target.kernel_entries] or [None]
+    )
+
+    def generate_entry(name):
+        def generate(program):
+            # A generator legalizes the program it is given in place; entry_scoped_ast returns a copy instead.
+            program = program if copies else copy.deepcopy(program)
+            return _crosstl._generate_for_target(target, name, program)
+
+        code, _codegen = generate_or_view_words(
+            target.program, generate, lambda: import_target(True).program
+        )
+        return code
+
+    batch = parallel_entries(generator, target, selected, max_workers)
+    for name in selected:
+        code = batch.get(name)
+        if code is None:
+            code = generate_entry(name)
+        artifacts[name] = _crosstl._finish_output(
+            code, target.normalized_backend, format_output, None
+        )
+    return artifacts, target.kernel_entries

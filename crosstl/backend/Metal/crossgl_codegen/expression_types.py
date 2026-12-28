@@ -8,6 +8,7 @@ from ....translator.integer_literals import integer_literal_parts
 from ....translator.semantics.metal_lane_functions import RETURNS_FIRST_ARGUMENT_TYPE
 from ....translator.standard_constants import standard_math_constant
 from ..array_members import array_data_pointer
+from ..builtin_operator_operands import builtin_integer_result
 from ..generic_call_return_types import (
     expression_call_return_type,
     same_arity_overloads,
@@ -358,6 +359,9 @@ class MetalExpressionTypeMixin:
             return self.resolve_type_alias(
                 getattr(selected_operator, "return_type", None)
             )
+        integer_type = builtin_integer_result(self, expr.op, left_type, right_type)
+        if integer_type is not None:
+            return integer_type
         bfloat_plan = self.metal_bfloat_arithmetic_plan(
             expr.op, left_type, right_type, getattr(expr, "source_location", None)
         )

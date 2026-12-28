@@ -258,7 +258,7 @@ RUST = {
     **storage.RUST,
     **samplers.RUST,
     "global-constant": Template("outp[i] = fin[i] * SCALE;", "const SCALE: f32 = 2.0;"),
-    "runtime-array-length": Template("outp[i] = outp.len() as f32;"),
+    "runtime-array-length": Template("outp[i] = fin.len() as f32;"),
     "compute": Template("outp[i] = fin[i];"),
     "half": Template(
         "let v: f16 = fin[i] as f16;\noutp[i] = (v * v) as f32;",
@@ -336,13 +336,7 @@ RUST = {
         "        spirv_std::arch::end_primitive();\n    }\n",
     ),
     # A triangle patch of three control points, tessellated once.
-    "tessellation-control": _rust_stage(
-        "tessellation_control(output_vertices = 3)",
-        params="#[spirv(invocation_id)] id: u32, position: [Vec4; 3], out_position: &mut [Vec4; 3], "
-        "#[spirv(tess_level_outer)] outer: &mut [f32; 4], #[spirv(tess_level_inner)] inner: &mut [f32; 2]",
-        body="    out_position[id as usize] = position[id as usize] * 2.0;\n"
-        "    outer[0] = 1.0;\n    outer[1] = 1.0;\n    outer[2] = 1.0;\n    inner[0] = 1.0;\n",
-    ),
+    "tessellation-control": tessellation.RUST_CONTROL,
     "tessellation-evaluation": _rust_stage(
         "tessellation_evaluation(triangles, spacing_equal, vertex_order_ccw)",
         params="#[spirv(tess_coord)] coord: Vec3, position: [Vec4; 3], #[spirv(position)] out_position: &mut Vec4",

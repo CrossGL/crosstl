@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import os
 import re
 import shlex
 from collections import defaultdict
 
 from tools.coverage import execution
+from tools.coverage.report import successful_executions
 
-from .. import text
+from .. import coverage_revisions, text
 from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 
 
@@ -26,8 +26,11 @@ def _finding(
     if "source" in row:
         source, target = row["source"], row["target"]
         route = f"{text.name(source)} to {text.name(target)}"
-        options = f"--backend {target} --pairs coverage.json"
-        setup = "Use coverage.json and the features directory from this measurement."
+        options = f"--backend {target} --pairs published/coverage.json"
+        setup = (
+            "Copy `coverage.json` and the full `features/` directory, including `features/pairs/`, from this"
+            " measurement into `published/`. Install the native compilers and the named runtime."
+        )
     else:
         target, direction = row["language"], row["direction"]
         route = f"{text.name(target)} {direction}"
@@ -96,18 +99,19 @@ def _scans(row: dict, repository: str, commit: str):
     totals = row.get("executions") or {}
     if not isinstance(totals, dict) or row["executed"] < 0:
         return
+    for feature, runtime in successful_executions(row):
+        observed[runtime].add(f"{feature['category']}/{feature['name']}")
     for feature in row.get("features", []):
-        if feature.get("outcome") != "supported":
+        if feature.get("outcome") != "supported" or not feature.get("runtime_failures"):
             continue
         item = f"{feature['category']}/{feature['name']}"
-        ran = {s.strip() for s in feature.get("runtime", "").split(",")} - {""}
+        names = feature.get("runtime", "")
+        if not isinstance(names, str):
+            continue
+        ran = {s.strip() for s in names.split(",")} - {""}
         errors = feature.get("runtime_failures", {})
         if not isinstance(errors, dict):
             continue
-        for runtime in ran - errors.keys():
-            count = totals.get(runtime)
-            if type(count) is int and 0 < count <= row["executed"]:
-                observed[runtime].add(item)
         for runtime, status in errors.items():
             if (
                 runtime not in ran
@@ -133,17 +137,10 @@ def _scans(row: dict, repository: str, commit: str):
         )
 
 
-def scan(report: dict, repository: str) -> list[Scan]:
-    """The published matrix can be older than the rows, even within one coverage report."""
-    revision = os.environ.get("GITHUB_SHA")
+def scan(report: dict, repository: str, *, published: bool = False) -> list[Scan]:
+    """Published reports have independent revisions verified together by the daily tracker."""
     scans = []
-    for section in ("backends", "pairs"):
-        stamp = report.get("matrix", report) if section == "pairs" else report
-        commit = (stamp or {}).get("commit") or ""
-        if not re.fullmatch("[0-9a-f]{40}", commit):
-            continue
-        if revision and revision != commit:
-            continue
+    for section, commit in coverage_revisions.sections(report, published=published):
         for row in report.get(section, []):
             scans.extend(_scans(row, repository, commit))
     return scans

@@ -31,7 +31,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import DATA, InventoryError, curated, download, dumps, validate
+from . import DATA, InventoryError, curated, download, download_file, dumps, validate
 
 SPEC = (
     "microsoft/hlsl-specs",
@@ -499,9 +499,7 @@ def fetch(directory):
     for name, ((repository, commit, _), path) in INPUTS.items():
         if path:
             (Path(directory) / name).write_bytes(
-                download(
-                    f"https://raw.githubusercontent.com/{repository}/{commit}/{path}"
-                )
+                download_file(repository, commit, path)
             )
     repository, commit, subdirectory = DOCS
     tree = json.loads(

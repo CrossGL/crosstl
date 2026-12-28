@@ -37,6 +37,9 @@ def test_a_call_without_arguments_declares_the_input_the_harness_binds(language)
         assert "fin" not in native + crossgl
         return
     assert native.count("fin") == 1 and native.index("fin") < native.index("outp")
+    if language == "slang":
+        assert "[[vk::binding(0, 0)]] RWStructuredBuffer<float> fin;" in native
+        assert "[[vk::binding(1, 0)]] RWStructuredBuffer<uint> outp;" in native
     assert "buffer float* fin;\n        buffer uint* outp;" in crossgl
 
 

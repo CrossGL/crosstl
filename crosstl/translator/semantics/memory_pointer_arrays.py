@@ -54,9 +54,23 @@ def _sizes(declared):
     return sizes
 
 
+def _declares_pointer_array(function):
+    """Check the same parameters and locals that copy joining and _Function can use."""
+    if not isinstance(getattr(function, "body", None), A.BlockNode):
+        return False
+    if any(is_pointer_array(p.param_type) for p in function.parameters or ()):
+        return True
+    return any(
+        isinstance(node, A.VariableNode) and is_pointer_array(node.var_type)
+        for node in function_body_nodes(function)
+    )
+
+
 def index_pointer_arrays(program):
     """Write the local pointer arrays of ``program`` that point into one buffer each as offsets."""
-    functions = list(program_function_nodes(program))
+    functions = program_function_nodes(program)
+    if not any(_declares_pointer_array(function) for function in functions):
+        return
     stored = _stored_parameters(functions)
     for function in functions:
         if isinstance(getattr(function, "body", None), A.BlockNode):

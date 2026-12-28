@@ -77,6 +77,56 @@ def test_bit_comparison_preserves_zero_sign_and_nan_class():
     assert not compare(case, actual.tobytes())[0]
 
 
+@pytest.mark.parametrize(
+    "name", ["x_integer_powers", "m_precise_pow", "c_special_functions"]
+)
+def test_an_ulp_bound_cannot_turn_infinity_into_a_finite_result(name):
+    case = BY_ID[name]
+    expected = case.expected().astype(case.out_dtype)
+    actual = expected.copy()
+    infinite = np.isinf(expected)
+    assert infinite.any()
+    actual[infinite] = np.copysign(np.finfo(actual.dtype).max, expected[infinite])
+    ok, detail = compare(case, actual.tobytes())
+    assert not ok
+    assert detail["mismatches"] == int(infinite.sum())
+    assert detail["first_index"] == int(np.flatnonzero(infinite)[0])
+
+
+def test_ulp_comparison_preserves_infinity_sign_and_nan_class():
+    largest = np.finfo(np.float32).max
+    expected = np.array([largest, -largest, np.inf, -np.inf, np.nan], np.float32)
+    case = replace(
+        BY_ID["x_integer_powers"], oracle=lambda _: expected, out_count=len(expected)
+    )
+    actual = expected.copy()
+    actual[:2] = np.nextafter(expected[:2], np.float32(0.0))
+    actual.view(np.uint32)[4] ^= 1  # A different NaN payload is still a NaN.
+    assert compare(case, actual.tobytes())[0]
+    actual[:] = [np.inf, -np.inf, -np.inf, np.inf, np.inf]
+    ok, detail = compare(case, actual.tobytes())
+    assert not ok and detail["mismatches"] == len(expected)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["m_atan2", "x_integer_powers", "u_sinf_range", "x_portable_pi", "u_atan2f_zero"],
+)
+def test_signed_zeros_are_exact_within_an_ulp_bound(name):
+    case = BY_ID[name]
+    expected = case.expected().astype(case.out_dtype)
+    zero = expected == 0
+    assert zero.any()
+    # Flip the sign, or keep the sign and move one ULP to the smallest subnormal.
+    for change in (0x80000000, 1):
+        actual = expected.copy()
+        actual.view(np.uint32)[zero] ^= change
+        ok, detail = compare(case, actual.tobytes())
+        assert not ok
+        assert detail["mismatches"] == int(zero.sum())
+        assert detail["first_index"] == int(np.flatnonzero(zero)[0])
+
+
 def test_heldout_generation_is_deterministic_and_does_not_mutate_fixtures(tmp_path):
     from . import cases
 

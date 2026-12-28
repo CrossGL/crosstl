@@ -15,7 +15,7 @@ import subprocess
 import pytest
 
 from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
-from tools.coverage import rustgpu
+from tools.coverage import rustgpu, validators
 
 from .test_codegen.test_rust_codegen import generate_code, parse_code, tokenize_code
 
@@ -24,7 +24,7 @@ def _rust(source):
     return generate_code(parse_code(tokenize_code(source)))
 
 
-def _assert_compiles(code, tmp_path):
+def _assert_compiles(code, tmp_path, levels=()):
     """Link ``code`` as a rust-gpu shader crate, which validates the SPIR-V module rust-gpu writes."""
     command = rustgpu.command(rustgpu.TARGET)
     if not command:
@@ -39,6 +39,28 @@ def _assert_compiles(code, tmp_path):
         text=True,
     )
     assert result.returncode == 0, result.stderr + "\n\n" + code
+    # Older rust-gpu validators predate VUID 10880. Check the actual interface
+    # variables, including both copies in a combined control/evaluation crate.
+    module = str(tmp_path / "generated.spv")
+    validate = validators.command("spirv-val")
+    if validate:
+        subprocess.run([*validate, "--target-env", "vulkan1.1", module], check=True)
+    disassemble = validators.command("spirv-dis")
+    if disassemble:
+        assembly = subprocess.check_output(
+            [*disassemble, "--raw-id", module], text=True
+        )
+        builtins = re.findall(
+            r"OpDecorate (%\d+) BuiltIn TessLevel(Inner|Outer)", assembly
+        )
+        assert sorted(kind for _, kind in builtins) == sorted(levels)
+        for variable, _ in builtins:
+            assert f"OpDecorate {variable} Patch" in assembly
+            assert any(
+                variable in line.split()
+                for line in assembly.splitlines()
+                if "OpEntryPoint" in line
+            )
 
 
 def _parameter(code, attribute, name, rust_type):
@@ -106,7 +128,11 @@ def test_hlsl_hull_and_domain_stages_become_rust_gpu_entry_points(tmp_path):
     # The control stage writes the levels; the evaluation stage reads its own copies of them.
     assert _parameter(code, "tess_level_outer", "gl_TessLevelOuter", "&mut [f32; 4]")
     assert _parameter(code, "tess_level_inner", "gl_TessLevelInner", "&mut [f32; 2]")
-    assert _parameter(code, "tess_level_outer", "gl_TessLevelOuterIn", "[f32; 4]")
+    assert "let gl_TessLevelOuterIn = unsafe {" in code
+    assert '"OpDecorate %var BuiltIn TessLevelOuter"' in code
+    assert '"OpDecorate %var Patch"' in code
+    for output in ("gl_TessLevelInner", "gl_TessLevelOuter"):
+        assert f'"OpDecorate {{level}} Patch", level = in(reg) {output}' in code
     assert _parameter(code, "tess_coord", "gl_TessCoord", "Vec3"), code
     assert _parameter(code, "position", "gl_Position", "&mut Vec4"), code
     assert "gl_TessLevelOuter[2] = hs_patch.edges[2];" in code, code
@@ -114,7 +140,7 @@ def test_hlsl_hull_and_domain_stages_become_rust_gpu_entry_points(tmp_path):
     assert "ds_patch.edges[1] = gl_TessLevelOuterIn[1];" in code, code
     assert "(*gl_Position) = ds_vertex.position;" in code, code
     assert "InputPatch" not in code and "OutputPatch" not in code
-    _assert_compiles(code, tmp_path)
+    _assert_compiles(code, tmp_path, ("Outer", "Inner", "Outer", "Inner"))
 
 
 def test_glsl_control_stage_writes_levels_and_synchronizes(tmp_path):
@@ -149,7 +175,7 @@ def test_glsl_control_stage_writes_levels_and_synchronizes(tmp_path):
         "{ spirv_std::memory::Scope::Invocation as u32 }, "
         "{ spirv_std::memory::Semantics::NONE.bits() }>()" in code
     ), code
-    _assert_compiles(code, tmp_path)
+    _assert_compiles(code, tmp_path, ("Outer", "Inner"))
 
 
 def test_glsl_evaluation_stage_layout_and_built_ins(tmp_path):
@@ -174,8 +200,12 @@ def test_glsl_evaluation_stage_layout_and_built_ins(tmp_path):
     assert _parameter(code, "patch_vertices", "gl_PatchVerticesIn", "i32"), code
     assert _parameter(code, "primitive_id", "gl_PrimitiveID", "i32"), code
     assert _parameter(code, "point_size", "gl_PointSize", "&mut f32"), code
-    assert _parameter(code, "tess_level_outer", "gl_TessLevelOuter", "[f32; 4]"), code
-    _assert_compiles(code, tmp_path)
+    assert "let gl_TessLevelOuter = unsafe { let mut levels = [0.0f32; 4];" in code
+    assert '"OpDecorate %var BuiltIn TessLevelOuter"' in code
+    assert '"OpDecorate %var Patch"' in code
+    assert '"%value = OpLoad _ %var", "OpStore {ptr} %value"' in code
+    assert "tess_level_outer" not in code
+    _assert_compiles(code, tmp_path, ("Outer",))
 
 
 def test_glsl_evaluation_stage_takes_glsl_defaults(tmp_path):

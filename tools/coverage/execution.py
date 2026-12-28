@@ -8,13 +8,13 @@ lines of the runtime's message. The harness binds both probes the way it finds t
 translation that turns those buffers into something else, such as pointers in a uniform block, cannot run in the native
 probe's place.
 
-Slang, WGSL and Rust have no runtime on the coverage hosts, so both probes run as the SPIR-V that the language's
-reference compiler (slangc, naga or rust-gpu) writes for them, on the harness's Vulkan runtime. So do HLSL probes on a
-host without the harness's Direct3D 12 runtime, as the SPIR-V DXC writes. The two go through the same compiler, so a
+Slang, WGSL and Rust normally run as the SPIR-V that the language's reference compiler (slangc, naga or rust-gpu)
+writes for them, on the harness's Vulkan runtime. Selected WGSL probes run directly on WebGPU. HLSL probes on a
+host without the harness's Direct3D 12 runtime run as the SPIR-V DXC writes. The two go through the same compiler, so a
 difference between them comes from the translation. A probe the compiler cannot
 lower keeps its validation result, and so does one whose SPIR-V declares a 16-bit float, because lavapipe skips
-rounding through it. rust-gpu leaves out a storage buffer the probe never reads, so a Rust probe of a call that takes
-no argument binds only its output and keeps its validation result too.
+rounding through it. rust-gpu leaves out the dummy storage buffer of calls that read no arguments. In a matrix
+comparison, the other module can prove that this input is unused while both outputs stay at binding 1.
 DXC declares a counter buffer for each RWStructuredBuffer a function takes as a parameter; the source declares no such
 buffer, so one that nothing uses is left out of the SPIR-V instead of asking the host for a binding.
 The harness assembles and validates that SPIR-V for the oldest Vulkan version whose SPIR-V version is at least the
@@ -48,7 +48,9 @@ output element, which starts as the harness's fill word, and none of those
 inputs equals it or lies beyond it, so a compare-exchange with swapped arguments would write the same words as a right
 one. Its inputs therefore hold a few chosen words too (:data:`_ATOMIC_WORDS`).
 
-The two probes must write the same words, with three exceptions, each where the native probe's compiler or runtime
+The two probes must write the same words. When the native output buffer holds only floats, NaNs may differ in their
+payloads. An integer such as -1 has the bits of a NaN too, so integer and mixed outputs keep every bit.
+There are three further exceptions, each where the native probe's compiler or runtime
 computes another value than the function the languages define. CrossGL's ``fmod`` is the exact remainder of C and
 MSL, which the HLSL documentation also gives (``x = i * y + f``). SPIR-V's ``OpFRem`` need not compute it: the Vulkan
 specification's precision table gives ``OpFRem`` the error inherited from ``x - y * trunc(x / y)``, and lavapipe
@@ -62,8 +64,9 @@ native probe runs as HLSL that calls ``frexp``, a translated word also matches w
 argument (:func:`mantissas`). rust-gpu sets the overflow flag of a signed add or subtract when its other operand is
 0, so its ``i32::saturating_add_unsigned`` and ``saturating_sub_unsigned``, and glam's vector methods that call them,
 saturate where the sum is exact. Where a Rust native probe calls one of them, a translated word also matches when it
-is the exact saturated sum or difference (:func:`saturations`), and one of a ``checked_add`` or ``checked_sub``, which
-the flag makes ``None``, when it is the exact one (:func:`checked_sums`). rust-gpu also lowers ``f32``'s ``cbrt``, ``exp_m1``,
+is the exact saturated sum or difference (:func:`saturations`). For checked vector sums the same flag turns a valid
+result into ``None``, so both the components and the tag must equal the exact checked result (:func:`checked_sums`).
+rust-gpu also lowers ``f32``'s ``cbrt``, ``exp_m1``,
 ``ln_1p`` and ``powi`` to less precise instructions that are undefined for a negative base, so a translated word matches
 there when it is the function's exact value within :data:`_FUNCTION_ERROR` (:func:`functions`). Any other word still
 differs.
@@ -75,8 +78,8 @@ floats match within a few rounding errors there (:func:`rounding`).
 A cell of the translation matrix (:mod:`.pairs`) translates a native probe in one language into another. The two run
 on the same runtime only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
 for HLSL and glslang for GLSL, on the Vulkan runtime. A translation out of Metal, CUDA, HIP, OpenCL C or Mojo has no
-native probe that runs there. A language construct's probes compute the same results in every language, though, so the
-target's own probe of the construct stands in for the native one (:func:`stands_in`). Those languages, apart from Metal,
+native probe that runs there. The target's probe stands in when it has the same semantics, with CUDA and OpenCL C numeric
+widths supplied independently of the Vulkan device (:func:`stands_in`). Those languages, apart from Metal,
 leave the binding of a kernel's buffers to CrossTL, so a translation that binds them elsewhere is not wrong and only
 stays unrun. A function's probe has no stand-in, because two languages need not round a function alike. A cell into a
 language that does not lower to SPIR-V keeps its validation result.
@@ -92,8 +95,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import executed, lanes, lowering, tint, validators
+from . import executed, gles_compute, lanes, lowering, ray_addresses, tint, validators
 from .model import Feature, Result, Type
+from .rust_vector_options import is_checked_vector, seed_checked_inputs
+
+# Row comparators with their own native host. Each decides which two-source compute probes
+# it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
+_DIRECT = {"gles": gles_compute}
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
 SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spvasm"}
@@ -112,6 +120,16 @@ WORDS = 16
 # Input elements one thread may read past its own: three 4x4 matrix arguments.
 SPAN = 48
 _INPUT = re.compile(r"\b(fin|iin|uin)\b")
+# The output declarations of the native compute probes that run without lowering to SPIR-V.
+_FLOAT_OUTPUT = {
+    "glsl": re.compile(r"\b(?:float|vec[234]|mat[234](?:x[234])?)\s+outp\s*\["),
+    "hlsl": re.compile(
+        r"\bRWStructuredBuffer<\s*float(?:[234](?:x[234])?)?\s*>\s+outp\b"
+    ),
+    "metal": re.compile(
+        r"\bfloat(?:[234](?:x[234])?)?\s*\*\s*(?:__restrict\s+)?outp\b"
+    ),
+}
 _SPIRV_ENTRY = re.compile(r"^\s*OpEntryPoint\b", re.M)
 _IMAGE_1D = re.compile(r"\bOpTypeImage\s+%\S+\s+1D\b")
 _BINDING = re.compile(r"^\s*OpDecorate (%\S+) Binding (\d+)\s*$", re.M)
@@ -152,6 +170,8 @@ _DRAW_PARAMETERS = re.compile(r"\b(gl_DrawID|gl_BaseVertex|gl_BaseInstance)\b")
 # rounds through a 16-bit float writes its unrounded input there. Probes whose SPIR-V declares a 16-bit float keep
 # their validation result on every Vulkan runtime, so a verdict does not depend on the runtime that ran it.
 _FLOAT16 = re.compile(r"\bOpTypeFloat 16\b")
+# VK_KHR_shader_abort reports a fault to the host. No buffer readback can compare its messages.
+_ABORT = re.compile(r"^\s*OpAbortKHR\b", re.MULTILINE)
 # Two runs of a probe need not agree when it reads a clock, or queries a ray query: the harness binds no acceleration
 # structure, so the query is never initialized and SPV_KHR_ray_query leaves what it returns undefined. Such probes
 # keep their validation result.
@@ -227,6 +247,13 @@ def failure(detail: str) -> str:
     first = detail.partition("\n")[0]
     if not first.startswith("on "):
         return ""
+    # Older Dawn diagnostics included the failing lane or pipeline rejection on this line.
+    webgpu = "on webgpu-vulkan, the translation computes different results:"
+    if first.startswith(webgpu):
+        reason = first.removeprefix(webgpu).strip()
+        return (
+            REJECTED if reason.startswith("invalid WebGPU translation:") else DIVERGED
+        )
     said = (DIVERGED, REBOUND, *_BROKEN.values())
     return next((text for text in said if f"the translation {text}" in first), "")
 
@@ -256,7 +283,11 @@ def _said(record: dict) -> str:
 
 def _quoted(record: dict) -> str:
     """The first lines of what the runtime said when it rejected the artifact of the harness ``record``."""
-    message = _said(record)
+    return _excerpt(_said(record))
+
+
+def _excerpt(message: str) -> str:
+    """Bound compiler and runtime diagnostics before publishing them with each feature."""
     lines = [line.rstrip() for line in message.splitlines() if line.strip()]
     text = "\n".join(lines[:_QUOTED_LINES])
     if len(text) > _QUOTED_CHARS:
@@ -304,9 +335,11 @@ def _spirv_inputs(assembly: str) -> tuple[str, ...]:
     return tuple(_SCALAR_INPUTS.get(kind, kind) for kind in kinds)
 
 
-def _writes_floats(assembly: str) -> bool:
-    """Whether the output buffer of a SPIR-V module holds nothing but 32-bit floats, alone or in vectors or matrices."""
-    defined, buffers = _spirv_buffers(assembly)
+def _writes_floats(native: str, language: str = "spirv") -> bool:
+    """Whether the native output holds only 32-bit floats, alone or in vectors or matrices."""
+    if language != "spirv":
+        return bool(_FLOAT_OUTPUT[language].search(native))
+    defined, buffers = _spirv_buffers(native)
     op, words = defined[buffers[-1]] if buffers else ("", [])
     while op in ("OpTypeVector", "OpTypeMatrix", "OpTypeArray"):
         op, words = defined.get(words[0], ("", []))
@@ -325,8 +358,11 @@ def executable(result: Result) -> bool:
         result.outcome != "supported"
         or len(result.sources) != 2
         or result.feature.stage != "compute"
+        or ray_addresses.synthetic_address(result.feature)
     ):
         return False
+    if not result.into and (host := _DIRECT.get(result.feature.language)):
+        return host.accepts(result)
     native = input_buffers(result.sources[0])
     if not native or not set(_SCALAR_INPUTS.values()).issuperset(native):
         return False
@@ -358,6 +394,38 @@ def bound_inputs(texts: list[str]) -> str:
     )
 
 
+def _omitted_input(result: Result, texts: list[str]) -> str:
+    """Which Rust module omits the unused input of a generated compute probe, if any.
+
+    A probe that reads no arguments still declares ``fin`` at binding 0. Check the original
+    source as well as the other module's SPIR-V. A missing read in the translation alone
+    cannot establish that the native probe needs no input.
+    """
+    spoken = languages(result)
+    if result.reference or spoken.count("rust") != 1:
+        return ""
+    rust = spoken.index("rust")
+    kept = texts[1 - rust]
+    if _spirv_inputs(kept) != ("fin",) or len(_spirv_buffers(texts[rust])[1]) != 1:
+        return ""
+    if spoken[0] != "spirv" and _INPUT.findall(result.sources[0]) != ["fin"]:
+        return ""
+    if spoken[0] == "rust" and "fin: &[f32]" not in result.sources[0]:
+        return ""
+    if spoken[0] == "slang" and "[[vk::binding(1, 0)]]" not in result.sources[0]:
+        # Without an explicit output slot, dropping an unused parameter can change
+        # implicit numbering without violating the source shader's interface.
+        return ""
+    # A SPIR-V source is itself the retained module. Identify the descriptor by binding,
+    # since its debug name may be absent. Only metadata and the declaration may name it.
+    variables = {name for name, slot in _BINDING.findall(kept) if slot == "0"}
+    if len(variables) != 1 or not lowering.unused_buffers(
+        variables, kept.splitlines(), ignore_debug=True
+    ):
+        return ""
+    return ("native", "translated")[rust]
+
+
 def runnable(language: str, source: str) -> str:
     """``source`` as the runtime for ``language`` compiles it."""
     if language != "glsl" or not _GLSL_460.search(source):
@@ -376,7 +444,7 @@ def runnable(language: str, source: str) -> str:
 
 def runs(language: str) -> bool:
     """Whether the harness runs probes in ``language``, directly or as SPIR-V."""
-    return language in SUFFIXES or language in VIA_SPIRV
+    return language in _DIRECT or language in SUFFIXES or language in VIA_SPIRV
 
 
 def languages(result: Result) -> tuple[str, str]:
@@ -403,10 +471,25 @@ def stands_in(source: str, target: str) -> bool:
     return source in _STOOD_IN and target in _ON_VULKAN
 
 
-def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
+def reads_subgroup_size(feature: Feature) -> bool:
+    """The two constructs that read the numeric width on its own."""
+    return feature.name in {
+        "subgroup-size",
+        "subgroup-size-in-helper",
+    }
+
+
+def as_spirv(
+    language: str,
+    source: str,
+    *,
+    dx_layout: bool = False,
+    diagnostics: list[str] | None = None,
+) -> str:
     """The SPIR-V assembly ``language``'s reference compiler writes for a compute ``source``, or an empty string when
     it rejects the source. A SPIR-V ``source`` is its own assembly. ``dx_layout`` lowers HLSL with Direct3D's memory
-    layout (:data:`.lowering.DX_LAYOUT`)."""
+    layout (:data:`.lowering.DX_LAYOUT`). Append any compiler error to ``diagnostics`` when supplied.
+    """
     if language == "spirv":
         return source
     # GLSL's entry point is main, and naga and rust-gpu take none; HLSL and Slang name theirs after [numthreads(...)],
@@ -417,7 +500,7 @@ def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
         entry = validators.slang_entry(source, "compute")
     else:
         entry = validators.hlsl_entry(source, "compute")
-    assembly, _ = lowering.lower(
+    assembly, log = lowering.lower(
         language,
         source,
         entry,
@@ -425,6 +508,8 @@ def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
         dx_layout=dx_layout,
         shift_samplers=True,
     )
+    if diagnostics is not None and not assembly and log.strip():
+        diagnostics.append(_excerpt(log))
     if language == "hlsl":
         return lowering.with_image_bindings(lowering.without_unused_counters(assembly))
     if language == "rust" and assembly:
@@ -455,8 +540,30 @@ def inputs(buffer: str, atomic: bool = False):
 
 def probe_inputs(feature: Feature, buffer: str):
     """The input shared by both shaders, within the operation's domain."""
+    if is_checked_vector(feature):
+        data = inputs(buffer)
+        seed_checked_inputs(buffer, data)
+        return data
     signature = feature.signature
+    if buffer == "fin" and feature.language == "rust":
+        from . import rust_rotations
+
+        if feature.name in rust_rotations.EXPRESSIONS:
+            return rust_rotations.inputs(feature.name, inputs(buffer), THREADS)
     data = inputs(buffer, signature is not None and signature.atomic)
+    if (
+        buffer == "fin"
+        and feature.language == "rust"
+        and feature.name == "Float::classify"
+    ):
+        import numpy as np
+
+        # A uniform draw near zero gives only normal numbers. Exercise both signs of each category
+        # and both sides of the subnormal/normal and finite/infinite boundaries as raw bits.
+        cases = (0, 1, 0x007FFFFF, 0x00800000, 0x7F7FFFFF, 0x7F800000, 0x7FC00001)
+        words = data.view(np.uint32)
+        words[: len(cases)] = cases
+        words[len(cases) : 2 * len(cases)] = words[: len(cases)] | np.uint32(0x80000000)
     if (
         buffer == "iin"
         and feature.language == "rust"
@@ -570,6 +677,7 @@ def checked_sums(feature: Feature):
 
     The probe reads its operands as the one of :func:`saturations` does, and the second one after the first when both
     are signed. It stores the sum, or 0 in every component where one of them overflows.
+    For checked three-vectors a fourth word distinguishes a valid zero sum from overflow.
     """
     import numpy as np
 
@@ -588,14 +696,16 @@ def checked_sums(feature: Feature):
         return None
     width = kinds[0].shape[0] if kinds[0].shape else 1
     elements = np.arange(THREADS)[:, None] + np.arange(width)[None, :]
-    lhs = inputs("iin")[elements].astype(np.int64)
+    lhs = probe_inputs(feature, "iin")[elements].astype(np.int64)
     signed = kinds[1].scalar == "int"
-    rhs = inputs("iin" if signed else "uin")[elements + width * signed]
+    rhs = probe_inputs(feature, "iin" if signed else "uin")[elements + width * signed]
     exact = lhs + sign * rhs.astype(np.int64)
     bounds = np.iinfo(np.int32)
     overflows = ((exact < bounds.min) | (exact > bounds.max)).any(axis=1)
     exact[overflows] = 0
     words = exact.astype(np.int32).view(np.uint32)
+    if width == 3 and is_checked_vector(feature):
+        return np.column_stack((words, (~overflows).astype(np.uint32))).reshape(-1)
     if width == 3:
         words = np.pad(words, ((0, 0), (0, 1)), constant_values=_UNWRITTEN)
     return words.reshape(-1)
@@ -686,43 +796,79 @@ def difference(
     exact=None,
     within: float | None = None,
     exact_within: float = 0.0,
+    *,
+    floating: bool = True,
+    checked_vector: bool = False,
 ) -> str:
     """How the output words ``translated`` differ from ``native``, or an empty string when they match.
 
-    Two words that are both NaN as 32-bit floats match, whatever their payload. ``exact``, when given, holds the words
+    In a floating output, two NaNs match whatever their payload. ``exact``, when given, holds the words
     the exact result writes at the start of the output (:func:`exact_words`); a translated word there also matches
-    when it is the exact one, or a float at most ``exact_within`` times the exact one from it. ``within``, when given, is the relative distance of :func:`rounding` at which two floats
-    still match; 0 lets only zeros of either sign match.
+    when it is the exact one, or a float at most ``exact_within`` times the exact one from it. ``within``, when given, is
+    the relative distance of :func:`rounding` at which two floats match. Zero allows zeros of either sign to match.
+
+    For checked integer vectors the exact result, if available, is required. All words are compared bitwise,
+    including integers whose bits would describe NaNs.
     """
     import numpy as np
 
-    floats = (native.view(np.float32), translated.view(np.float32))
-    differ = (native != translated) & ~(np.isnan(floats[0]) & np.isnan(floats[1]))
+    if checked_vector:
+        expected = native
+        if exact is not None:
+            expected = native.copy()
+            expected[: len(exact)] = exact
+        return _disagreement(expected, translated, expected != translated, exact)
+
+    differ = native != translated
+    if floating:
+        floats = (native.view(np.float32), translated.view(np.float32))
+        differ &= ~(np.isnan(floats[0]) & np.isnan(floats[1]))
     if exact is not None:
         count = len(exact)
         written = translated[:count]
-        nan = np.isnan(written.view(np.float32)) & np.isnan(exact.view(np.float32))
-        differ[:count] &= (written != exact) & ~nan
-        if exact_within:
+        differ[:count] &= written != exact
+        if floating:
+            differ[:count] &= ~(
+                np.isnan(floats[1][:count]) & np.isnan(exact.view(np.float32))
+            )
+        if floating and exact_within:
             values = exact.view(np.float32).astype(np.float64)
             error = np.abs(written.view(np.float32) - values)
             differ[:count] &= ~(error <= exact_within * np.abs(values))
-    if within is not None:
+    if floating and within is not None:
         wide = [np.where(np.isfinite(f), f, np.nan).astype(np.float64) for f in floats]
         largest = np.fmax(np.fmax(np.abs(wide[0]), np.abs(wide[1])), _LARGEST_DOT)
         near = np.abs(wide[0] - wide[1]) <= within * largest
         differ &= ~near | (native == _UNWRITTEN) | (translated == _UNWRITTEN)
+    return _disagreement(native, translated, differ)
+
+
+def _disagreement(expected, translated, differ, exact=None) -> str:
+    import numpy as np
+
     if not differ.any():
         return ""
     word = int(np.argmax(differ))
+    checked = exact is not None and word < len(exact)
+    reference = "the exact checked result is" if checked else "the native probe writes"
+    detail = f"{DIVERGED}'s exact checked result" if checked else DIVERGED
     return (
-        f"{DIVERGED}\n{int(differ.sum())} output words differ. The first, word {word}, is "
-        f"{int(translated[word]):#010x}; the native probe writes {int(native[word]):#010x}."
+        f"{detail}\n{int(differ.sum())} output words differ. The first, word {word}, is "
+        f"{int(translated[word]):#010x}; {reference} {int(expected[word]):#010x}."
     )
 
 
 def _case(
-    identity: str, path: Path, language: str, data, constants, capture, group: int
+    identity: str,
+    path: Path,
+    language: str,
+    data,
+    constants,
+    capture,
+    group: int,
+    *,
+    slots=None,
+    omitted_input=False,
 ):
     import numpy as np
 
@@ -744,6 +890,8 @@ def _case(
         out_count=THREADS * WORDS,
         check=check,
         constants=constants,
+        slots=slots,
+        omitted_input=omitted_input,
         src=path,
         lang=language,
     )
@@ -767,10 +915,13 @@ def rebinding(
     constants: bool,
     *,
     input_count: int = 1,
+    translated_slots: tuple[int, ...] | None = None,
+    omitted: str = "",
 ) -> str:
     """Why the harness cannot bind the ``translated`` probe the way it binds the ``native`` one, or an empty string
     when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
     both get a constants block. ``input_count`` is the number of storage inputs the host supplies to both probes.
+    A kernel's translated storage slots can differ from its stand-in's when the kernel declares global constants.
     """
     from tests.conformance.interface import (
         InterfaceChanged,
@@ -779,15 +930,43 @@ def rebinding(
     )
 
     objections = []
-    for path in (native, translated):
+    for role, path, slots in (
+        ("native", native, None),
+        ("translated", translated, translated_slots),
+    ):
         try:
-            interface(path, runs_as, 1, constants, input_count=input_count)
+            interface(
+                path,
+                runs_as,
+                1,
+                constants,
+                input_count=input_count,
+                slots=slots,
+                omitted_input=role == omitted,
+            )
             objections.append("")
         except WorkgroupSizeUnread:
             return ""
         except InterfaceChanged as error:
             objections.append(str(error))
     return "" if objections[0] else objections[1]
+
+
+_LOCAL_SIZE_ID = re.compile(
+    r"^[ \t]*OpExecutionModeId[ \t]+%\S+[ \t]+LocalSizeId\b", re.M
+)
+
+
+def _assembly_environment(language: str, source: str) -> str:
+    """The Vulkan environment for this module, including native SPIR-V input."""
+    if language != "spirv":
+        return validators.SPIRV_ENVIRONMENT
+    target = validators.spirv_environment([source])
+    # slangc emits LocalSizeId in a 1.5 module. This needs maintenance4, a Vulkan 1.3 core feature
+    # enabled by vkrun. Never upgrade pre-1.4 interfaces, which need different entry point lists.
+    if target == validators.SPIRV_1_4_ENVIRONMENT and _LOCAL_SIZE_ID.search(source):
+        return "vulkan1.3"
+    return target
 
 
 def _execute(
@@ -798,21 +977,22 @@ def _execute(
     via_spirv: bool,
 ):
     """Run one chunk of results, as SPIR-V when ``via_spirv``; return ``{index: (native record, translated record,
-    outputs, lowered, rebound, via_spirv, exact, within)}`` and ``{index: reason}`` for the results it does not run.
+    outputs, lowered, rebound, via_spirv, exact, within, floating)}`` and ``{index: reason}`` for results it does not run.
 
     ``lowered`` says whether the runtime compiles the translation at a lower language version than it declares,
     ``rebound`` is :func:`rebinding`'s objection to the translation's resources, and ``exact`` holds the words of an
     exact result where the native probe's compiler computes another (:func:`exact_words`), or ``None``. ``within`` is
-    how far apart the two may round (:func:`rounding`).
+    how far apart the two may round (:func:`rounding`). ``floating`` says whether NaN payloads may differ.
     """
     from tests.conformance import runner
 
     runs_as = "spirv" if via_spirv else language
     suffix, cases, outputs, lowered = SUFFIXES[runs_as], [], {}, set()
-    rebound, exact, within, skipped = {}, {}, {}, {}
+    rebound, comparisons, skipped = {}, {}, {}
     # Each case's Vulkan environment, by the case's identity.
     environments = {}
     for index, result in chunk:
+        omitted = ""
         data = tuple(
             probe_inputs(result.feature, name)
             for name in input_buffers(result.sources[0])
@@ -822,17 +1002,27 @@ def _execute(
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that
             # stands in for another language's is compared under Direct3D's layout at both ends.
             cell = _cell(result)
+            translation_errors = [] if cell else None
             texts = [
                 as_spirv(
                     spoken,
                     text,
                     dx_layout=cell and (role == "native" or bool(result.reference)),
+                    diagnostics=translation_errors if role == "translated" else None,
                 )
                 for role, spoken, text in zip(
                     ("native", "translated"), languages(result), result.sources
                 )
             ]
             if not all(texts):
+                if texts[0] and translation_errors:
+                    # Only compilation is known here. The reference has not run yet.
+                    compiler = validators.TOOLS[result.into]
+                    skipped[index] = (
+                        f"{compiler} writes no SPIR-V for the translation\n{translation_errors[0]}"
+                        + (f"\n{STAND_IN}." if result.reference else "")
+                    )
+                    continue
                 failed = list(
                     dict.fromkeys(
                         validators.TOOLS[spoken]
@@ -845,12 +1035,19 @@ def _execute(
                 continue
             mismatch = bound_inputs(texts) if cell else ""
             if mismatch:
-                skipped[index] = mismatch
-                continue
+                omitted = _omitted_input(result, texts)
+                if not omitted:
+                    skipped[index] = mismatch
+                    continue
         else:
             texts = [runnable(language, source) for source in result.sources]
             if texts[1] != result.sources[1]:
                 lowered.add(index)
+        if runs_as == "spirv" and any(_ABORT.search(text) for text in texts):
+            skipped[index] = (
+                "OpAbortKHR terminates shader execution with a message to the host"
+            )
+            continue
         if runs_as == "spirv" and any(_FLOAT16.search(text) for text in texts):
             skipped[index] = "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
             continue
@@ -862,8 +1059,17 @@ def _execute(
         if runs_as == "hlsl" and any(_UNREPEATABLE_HLSL.search(t) for t in texts):
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
-        exact[index] = exact_words(result.feature, runs_as, texts[0])
-        within[index] = rounding(texts) if _cell(result) else None
+        if _cell(result):
+            within = rounding(texts)
+            floating = within is not None
+        else:
+            within = None
+            floating = _writes_floats(texts[0], runs_as)
+        comparisons[index] = (
+            exact_words(result.feature, runs_as, texts[0]),
+            within,
+            floating,
+        )
         paths = []
         for role, text in zip(("native", "translated"), texts):
             path = root / "sources" / f"{index:05d}-{role}{suffix}"
@@ -874,9 +1080,23 @@ def _execute(
         constants = CONSTANTS if block else None
         # A subgroup operation's probes run as one workgroup (:mod:`.lanes`), every other probe one per invocation.
         group = THREADS if lanes.cooperative(result.feature) else 1
+        slots = None
+        if result.reference and result.storage_offset:
+            start = result.storage_offset
+            slots = tuple(range(start, start + len(data) + 1))
         for role, path, text in zip(("native", "translated"), paths, texts):
             identity = f"{index:05d}-{role}"
-            case = _case(identity, path, runs_as, data, constants, outputs, group)
+            case = _case(
+                identity,
+                path,
+                runs_as,
+                data,
+                constants,
+                outputs,
+                group,
+                slots=slots if role == "translated" else None,
+                omitted_input=role == omitted,
+            )
             # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
             if (
                 role == "translated"
@@ -885,16 +1105,22 @@ def _execute(
             ):
                 case.row_texture_source = paths[0]
             cases.append(case)
-            environments[identity] = validators.spirv_environment(
-                [text] if via_spirv else []
+            environments[identity] = _assembly_environment(
+                language=runs_as, source=text
             )
-        rebound[index] = rebinding(runs_as, *paths, block, input_count=len(data))
+        rebound[index] = rebinding(
+            runs_as,
+            *paths,
+            block,
+            input_count=len(data),
+            translated_slots=slots,
+            omitted=omitted,
+        )
     if not cases:
         return {}, skipped
-    # Each module is assembled for the oldest environment that takes the SPIR-V version its compiler wrote, and a SPIR-V
-    # probe, which declares none, for Vulkan 1.1 as the validators check it. A native probe and its translation may come
-    # from different compilers: DXC's SPIR-V 1.0 decorates storage blocks with BufferBlock, which no environment from
-    # SPIR-V 1.4 on accepts, while slangc writes SPIR-V 1.5.
+    # Native SPIR-V probes also carry their compiler's version. Slang's pointer probes list storage buffers in
+    # the SPIR-V 1.5 entry interface, which 1.3 rejects. Their translations can use BufferBlock, which 1.4 and
+    # newer reject. Select each environment separately, keeping Vulkan 1.1 for assembly without a version.
     grouped: dict[str, list] = {}
     for case in cases:
         grouped.setdefault(environments[case.id], []).append(case)
@@ -923,8 +1149,7 @@ def _execute(
             index in lowered,
             rebound.get(index, ""),
             via_spirv,
-            exact.get(index),
-            within.get(index),
+            *comparisons[index],
         )
         for index, roles in found.items()
     }, skipped | {
@@ -945,6 +1170,8 @@ def _judge(
     exact,
     within: float | None,
     index: int,
+    *,
+    floating: bool = False,
 ) -> Result:
     """``result`` with the verdict of its run, or with the reason the run gave none in ``unrun``."""
     if not native or not translated:
@@ -971,6 +1198,11 @@ def _judge(
     stand_in = ""
     if result.reference:
         stand_in = f"\n{STAND_IN}, because no {result.feature.language} probe runs on this runtime."
+        if reads_subgroup_size(result.feature):
+            if result.feature.language == "cuda":
+                stand_in += " It uses CUDA's warp size of 32."
+            elif result.feature.language == "opencl":
+                stand_in += " The OpenCL C probe requires one work-item per workgroup."
     if rebound:
         if result.reference and result.feature.language not in _STATES_BINDINGS:
             return replace(result, unrun=f"the translation {REBOUND}\n{rebound}")
@@ -1002,6 +1234,8 @@ def _judge(
         exact,
         within,
         _FUNCTION_ERROR if functions(result.feature) is not None else 0.0,
+        floating=floating,
+        checked_vector=is_checked_vector(result.feature),
     )
     if found:
         first, _, rest = found.partition("\n")
@@ -1071,7 +1305,9 @@ def _pass(
 
 # naga 30 writes ArrayStride on these Workgroup arrays, which spirv-val rejects under
 # VUID-StandaloneSpirv-None-10684. Both WGSL programs still have to pass naga and Tint.
-_WGSL_WORKGROUP_ARRAYS = frozenset(
+# These six constructs have a WGSL reference with one input and one invocation per workgroup.
+# Keep specialization-array-size on the direct WGSL rows only.
+_WGSL_SHARED_ARRAYS = frozenset(
     {
         "barrier-in-loop",
         "shared-2d-array",
@@ -1079,15 +1315,22 @@ _WGSL_WORKGROUP_ARRAYS = frozenset(
         "shared-memory-in-helper",
         "shared-struct-array",
         "shared-vector-array",
-        "specialization-array-size",
     }
 )
+_WGSL_WORKGROUP_ARRAYS = _WGSL_SHARED_ARRAYS | {"specialization-array-size"}
 
 
 def _webgpu(result: Result) -> bool:
-    """Only same-language WGSL rows. Matrix cells measure the SPIR-V each compiler emits."""
+    """Compare two WGSL shaders directly. Different reference languages still meet in SPIR-V."""
     feature = result.feature
-    if result.into or feature.language != "wgsl":
+    if result.into:
+        if not (
+            result.into == result.reference == "wgsl"
+            and stands_in(feature.language, result.into)
+            and feature.name in _WGSL_SHARED_ARRAYS
+        ):
+            return False
+    elif feature.language != "wgsl":
         return False
     return feature.name == "subgroupElect" or (
         feature.category == "compute"
@@ -1110,11 +1353,17 @@ def _run_webgpu(result: Result) -> Result:
         return replace(result, unrun=f"on {runtime}, {detail}")
     if matches:
         return replace(result, runtime=runtime)
+    reason = REJECTED if detail.startswith("invalid WebGPU translation:") else DIVERGED
+    if result.reference:
+        detail += (
+            f"\n{STAND_IN}. WebGPU runs both WGSL shaders here. "
+            f"The {result.feature.language} source is translated without running it."
+        )
     return replace(
         result,
         runtime=runtime,
         outcome="wrong",
-        detail=f"on {runtime}, the translation computes different results: {detail}",
+        detail=f"on {runtime}, the translation {reason}\n{detail}",
     )
 
 
@@ -1127,11 +1376,30 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     ``unrun``.
     """
     results = list(results)
-    kept = _kept(runtimes)
+    # Direct runtimes use their own device checks and do not share the conformance execution cache.
+    selected = runtimes.split(",")
+    direct = {
+        language: []
+        for language, host in _DIRECT.items()
+        if runtimes == "available" or host.RUNTIME in selected
+    }
+    separate = {host.RUNTIME for host in _DIRECT.values()}
+    runtimes = ",".join(r for r in selected if r not in separate) or "none"
+    kept = _kept(runtimes) if runtimes != "none" else None
     by_language: dict[tuple[str, str], list[tuple[int, Result]]] = {}
     used = set()
     for index, result in enumerate(results):
         if not _attempted(result) or not executable(result):
+            if result.outcome == "supported" and ray_addresses.synthetic_address(
+                result.feature
+            ):
+                results[index] = replace(
+                    result, unrun="the acceleration structure address is synthetic"
+                )
+            continue
+        if not result.into and result.feature.language in _DIRECT:
+            if result.feature.language in direct:
+                direct[result.feature.language].append((index, result))
             continue
         # Keep direct WebGPU comparisons out of the SPIR-V harness's execution cache.
         if runtimes == "available" and _webgpu(result):
@@ -1146,6 +1414,13 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
         own = result.feature.language
         by_language.setdefault((own, result.into or own), []).append((index, result))
     with tempfile.TemporaryDirectory(prefix="crosstl-coverage-execution-") as scratch:
+        for language, items in direct.items():
+            if not items:
+                continue
+            host = _DIRECT[language]
+            for index, checked in host.run(items, Path(scratch, language), workers):
+                results[index] = checked
+                used.add(checked.runtime)
         for (language, into), items in by_language.items():
             found, runtime, skipped = {}, "", {}
             folder = language if into == language else f"{language}-to-{into}"
@@ -1186,7 +1461,8 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
             for index in where:
                 judged = results[index]
                 if index in found:
-                    judged = _judge(judged, *found[index], index)
+                    *records, floating = found[index]
+                    judged = _judge(judged, *records, index, floating=floating)
                 # A run that gave no verdict ends with a reason; a later pass's reason for not running it wins.
                 reason = "" if judged.runtime else skipped.get(index, judged.unrun)
                 if reason:

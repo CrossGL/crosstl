@@ -13,13 +13,14 @@ from pathlib import Path
 
 from tools.coverage.github import GitHubError
 
-from . import engine, organise, roadmap, triage
+from . import coverage_revisions, engine, organise, roadmap, triage
 from .client import GitHub
 from .model import Scan
 from .sources import (
     conformance,
     corpus,
     coverage,
+    demo,
     determinism,
     fixture_latency,
     fixture_support,
@@ -40,6 +41,29 @@ def _read(name: str, allow_partial: bool):
         print(
             f"::warning::Skipped {name} measurements ({type(error).__name__}): {reason}"
         )
+
+
+def _corpus_records(paths: list[Path], allow_partial: bool) -> list[dict]:
+    """Read complete profiles independently. The scheduled run has one writer for each target."""
+    if not allow_partial:
+        return corpus.read(paths)
+    cells = {}
+    conflicts = set()
+    for path in paths:
+        profile = path.parent.parent if path.parent.name == "corpus" else path.parent
+        with _read(f"corpus profile {profile.name}", allow_partial):
+            records = corpus.read([path])
+            if not records:
+                raise ValueError("No corpus results")
+            for record in records:
+                cell = record["cell"]
+                if cells.setdefault(cell, record) != record:
+                    conflicts.add(cell)
+    if conflicts:
+        print(f"::warning::Ignoring {len(conflicts)} conflicting corpus measurements.")
+        for cell in conflicts:
+            del cells[cell]
+    return list(cells.values())
 
 
 def _conformance(args: argparse.Namespace) -> list[Scan]:
@@ -99,16 +123,27 @@ def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
         from tools.coverage import report
 
         with _read("coverage", args.allow_partial):
-            found += coverage.scan(report.load(args.coverage), args.repository)
+            measurements = coverage.scan(
+                report.load(args.coverage), args.repository, published=True
+            )
+            found += coverage_revisions.for_checkout(
+                measurements, github, os.environ.get("GITHUB_SHA", "")
+            )
     if args.corpus:
         with _read("corpus", args.allow_partial):
             manifest = json.loads(corpus.MANIFEST.read_text(encoding="utf-8"))
             found += corpus.scan(
-                corpus.read(args.corpus), manifest, args.repository, args.corpus_commit
+                _corpus_records(args.corpus, args.allow_partial),
+                manifest,
+                args.repository,
+                args.corpus_commit,
             )
     if args.conformance:
         with _read("conformance", args.allow_partial):
             found += _conformance(args)
+    if args.demo:
+        with _read("native demo checks", args.allow_partial):
+            found += demo.scan(args.demo, args.repository)
     if args.fuzz:
         with _read("fuzz", args.allow_partial):
             # The collector writes commit.txt beside the download. The campaign itself can be one level deeper.
@@ -203,6 +238,9 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         metavar="DIR",
         help="read the committed scoreboards and optionally a directory of conformance artifacts",
+    )
+    file.add_argument(
+        "--demo", type=Path, help="the collected open-source demo reports"
     )
     file.add_argument("--fuzz", type=Path, help="the output folder of a fuzz campaign")
     file.add_argument("--runs", action="store_true", help="check the scheduled runs")

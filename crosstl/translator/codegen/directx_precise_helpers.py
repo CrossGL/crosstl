@@ -13,6 +13,7 @@ from ..math_namespaces import (
 )
 from ..refusals import DirectXRefusal
 from ..semantics.hlsl_geometry_streams import EMPTY_STREAM_VERTEX_ATTRIBUTE
+from ..semantics.hlsl_optix_reports import EMPTY_HIT_ATTRIBUTES
 from ..semantics.hlsl_ray_payloads import (
     PAYLOAD_ACCESS_ATTRIBUTES,
     PAYLOAD_STAGES,
@@ -1210,8 +1211,13 @@ complex64_t __crossgl_complex64_wave_shuffle_and_fill_up(
             for member in getattr(node, "members", [])
             if not self.hlsl_static_struct_member(member)
         ]
-        if not members and not self.hlsl_union_attribute(
-            node, EMPTY_STREAM_VERTEX_ATTRIBUTE
+        if (
+            not members
+            and not self.hlsl_union_attribute(node, EMPTY_STREAM_VERTEX_ATTRIBUTE)
+            and not (
+                isinstance(node, StructNode)
+                and node.get_annotation(EMPTY_HIT_ATTRIBUTES)
+            )
         ):
             code += "    int _crossgl_empty;\n"
         default_member_semantics = self.hlsl_default_struct_member_semantics(node)

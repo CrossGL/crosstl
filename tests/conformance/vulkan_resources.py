@@ -269,6 +269,36 @@ def _descriptor(name, pointee, defined):
     raise InterfaceChanged(f"The Vulkan harness binds no {opcode or pointee} ({name})")
 
 
+def buffer_bindings(text: str) -> dict[tuple[int, int], str]:
+    """Map each distinct (descriptor set, binding) to the buffer mode vkrun needs."""
+    defined, decorated = _definitions(text), _decorations(text)
+    storage = set(re.findall(r"OpDecorate\s+(%\S+)\s+BufferBlock\b", text))
+    result = {}
+    for name, (opcode, operands) in defined.items():
+        if opcode != "OpVariable" or operands[1:2] not in (
+            ["Uniform"],
+            ["StorageBuffer"],
+        ):
+            continue
+        decoration = decorated.get(name, {})
+        if set(decoration) != {"DescriptorSet", "Binding"}:
+            raise InterfaceChanged(
+                f"The SPIR-V buffer {name} has no descriptor set and binding"
+            )
+        slot = decoration["DescriptorSet"], decoration["Binding"]
+        pointer, words = defined.get(operands[0], ("", []))
+        if pointer != "OpTypePointer" or len(words) != 2:
+            raise InterfaceChanged(f"The SPIR-V buffer {name} has no pointer type")
+        # Before SPIR-V 1.3 a storage buffer is Uniform with a BufferBlock decoration.
+        uniform = operands[1] == "Uniform" and words[1] not in storage
+        # Slang can give a ByteAddressBuffer several typed storage views, all
+        # referring to the same binding. A single descriptor backs every view.
+        mode = "uniform" if uniform else "inout"
+        if result.setdefault(slot, mode) != mode:
+            raise InterfaceChanged(f"Incompatible SPIR-V buffers use descriptor {slot}")
+    return result
+
+
 def declarations(text: str) -> list[dict]:
     """The descriptor records of the ``UniformConstant`` variables of the SPIR-V assembly ``text``.
 

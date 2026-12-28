@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from demos.integrations.mlx import ci_legs
+from demos.integrations.mlx import ci_legs, ci_native
 
 WORKFLOW = ".github/workflows/demo-project-testing.yml"
 FULL_PATHS = (
@@ -27,10 +27,12 @@ PLAN_JOB = f"{WORKFLOW}#ci-plan"
 PLANNER_PATHS = (
     "demos/integrations/mlx/ci_leg_guard.py",
     "demos/integrations/mlx/ci_legs.py",
+    "demos/integrations/mlx/ci_native.py",
     "demos/integrations/mlx/ci_plan.py",
     "demos/integrations/mlx/smoke_canary.py",
     "demos/integrations/mlx/tests/test_ci_legs.py",
     "demos/integrations/mlx/tests/test_ci_leg_selection.py",
+    "demos/integrations/mlx/tests/test_ci_native.py",
     "demos/integrations/mlx/tests/test_ci_plan.py",
     "demos/integrations/mlx/tests/test_smoke_canary.py",
     "demos/integrations/mlx/*.md",
@@ -65,7 +67,8 @@ def validation_plan(event, paths, full_requested=False):
     several hundred jobs on macOS, Windows and Linux runners that every open
     pull request shares, and the queue builds one group at a time, so a group
     that cannot affect MLX must not wait hours for it. Every merge-queue group
-    still runs the smoke tier on the exact commit that lands.
+    still runs the smoke tier on the exact commit that lands, and one that
+    changes the translator runs its native checks as well (``ci_native``).
     """
     if event in {"schedule", "workflow_dispatch"}:
         return {"heavy": True, "smoke": False}
@@ -202,7 +205,7 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     full_requested = args.full_requested == "true"
-    change = None
+    change, native = None, set()
     if args.event in {"schedule", "workflow_dispatch"}:
         plan = validation_plan(args.event, ())
     elif args.event in {"push", "merge_group"} and (
@@ -220,7 +223,10 @@ def main(argv=None):
             # A pull request reaches the full tier only through ci:full,
             # which asks for every leg.
             change = (args.base, args.head, paths)
+        if args.event == "merge_group":
+            native = native_legs(args.workflow, paths)
     legs = plan_legs(args.workflow, change) if plan["heavy"] else []
+    legs = sorted({*legs, *native})
     if args.event in QUEUE_EVENTS:
         deferred = [leg for leg in legs if is_upstream_leg(leg)]
         if deferred:
@@ -253,6 +259,15 @@ def plan_jobs(workflow, legs):
         return []
     after = yaml.safe_load(Path(workflow).read_text(encoding="utf-8"))
     return ci_legs.selected_jobs(after, legs)
+
+
+def native_legs(workflow, paths):
+    """Return the legs that run the native checks a change can alter (``ci_native``)."""
+    jobs = ci_native.native_jobs(paths)
+    if not jobs:
+        return set()
+    after = yaml.safe_load(Path(workflow).read_text(encoding="utf-8"))
+    return set(jobs) & set(ci_legs.workflow_legs(after))
 
 
 def plan_legs(workflow, change=None):

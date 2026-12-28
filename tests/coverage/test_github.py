@@ -198,3 +198,117 @@ def test_github_queries_send_their_variables(monkeypatch):
             {"query": "q", "variables": {"n": 1}},
         )
     ]
+
+
+def _duplicate():
+    key = "tracking/hlsl/output"
+    marker = issues.MARKER.format(key)
+    primary = _item(31, marker, id=93002, comments=1)
+    copy = _item(
+        43,
+        marker,
+        id=93071,
+        comments=0,
+        assignees=[],
+        user={"login": "github-actions[bot]"},
+    )
+    action = issues.Action(
+        "close",
+        key,
+        "t",
+        marker,
+        number=43,
+        reason="duplicate",
+        duplicate_of=31,
+        comment="Duplicate of #31.",
+    )
+    return primary, copy, action
+
+
+def test_duplicate_close_uses_a_fresh_database_id_and_preserves_the_body():
+    primary, copy, action = _duplicate()
+    copy["labels"].append({"name": "priority:high"})
+    copy["parent_issue_url"] = "/issues/3"
+    client = _FakeGitHub([primary, copy])
+    assert client.apply(action) == 43
+    assert client.calls == [
+        ("GET", "issues/31", None),
+        ("GET", "issues/43", None),
+        (
+            "PATCH",
+            "issues/43",
+            {
+                "state": "closed",
+                "state_reason": "duplicate",
+                "duplicate_issue_id": 93002,
+            },
+        ),
+        ("POST", "issues/43/comments", {"body": "Duplicate of #31."}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "primary_changes,copy_changes",
+    [
+        ({"number": 33}, {}),
+        ({"state": "closed"}, {}),
+        ({"body": issues.MARKER.format("tracking/hlsl/input")}, {}),
+        ({"pull_request": {}}, {}),
+        ({}, {"labels": [{"name": "coverage"}, {"name": "limitation"}]}),
+        ({}, {"user": {"login": "somebody"}}),
+        ({}, {"assignee": {"login": "owner"}}),
+        ({}, {"assignees": [{"login": "owner"}]}),
+        ({}, {"comments": 1}),
+        ({}, {"locked": True}),
+        ({}, {"state": "closed"}),
+        ({}, {"title": "I am working on this"}),
+        (
+            {},
+            {"body": issues.MARKER.format("tracking/hlsl/output") + "\nMore evidence"},
+        ),
+        ({}, {"sub_issues_summary": {"total": 1}}),
+    ],
+)
+def test_duplicate_preflight_leaves_changed_reports_untouched(
+    primary_changes, copy_changes
+):
+    primary, copy, action = _duplicate()
+    client = _FakeGitHub([primary | primary_changes, copy | copy_changes])
+    assert client.apply(action) is None
+    assert all(method == "GET" for method, _, _ in client.calls)
+
+
+def test_a_failed_duplicate_patch_never_posts_a_comment():
+    primary, copy, action = _duplicate()
+
+    class Reject(_FakeGitHub):
+        def _api(self, method, path, payload=None):
+            data = super()._api(method, path, payload)
+            if method == "PATCH":
+                raise github.GitHubError("unavailable")
+            return data
+
+    client = Reject([primary, copy])
+    with pytest.raises(github.GitHubError, match="unavailable"):
+        client.apply(action)
+    assert [method for method, _, _ in client.calls] == ["GET", "GET", "PATCH"]
+
+
+@pytest.mark.parametrize("identifier", [None, 0, True])
+def test_a_missing_database_id_is_never_replaced_with_the_issue_number(identifier):
+    primary, copy, action = _duplicate()
+    client = _FakeGitHub([primary | {"id": identifier}, copy])
+    with pytest.raises(github.GitHubError, match="database ID"):
+        client.apply(action)
+    assert all(method == "GET" for method, _, _ in client.calls)
+
+
+def test_reconcile_does_not_count_or_retry_a_duplicate_claimed_after_planning():
+    primary, copy, _ = _duplicate()
+    changed = copy | {"assignees": [{"login": "owner"}]}
+    client = _FakeGitHub([[primary, copy], [], primary, changed])
+    messages = []
+    actions = issues.reconcile(coverage_report(hlsl_row()), client, log=messages.append)
+    assert any(line.startswith("skip") and "#43" in line for line in messages)
+    assert not any(action.number == 43 for action in actions)
+    assert [m for m, path, _ in client.calls if path.startswith("issues/43")] == ["GET"]

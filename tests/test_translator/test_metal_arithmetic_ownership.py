@@ -188,7 +188,7 @@ def test_ci_requires_arithmetic_ownership_in_existing_math_job():
         / ".github/workflows/demo-project-testing.yml"
     ).read_text()
     step = workflow_text.workflow_job_step_section(
-        workflow, "mlx-metal-porting", "Validate binary32 arithmetic"
+        workflow, "translator-native", "Validate binary32 arithmetic"
     )
     assert f'{REQUIRE_ENV}: "1"' in step
     test = "tests/test_translator/test_metal_arithmetic_ownership.py::test_arithmetic_builtin_ownership_executes"

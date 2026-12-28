@@ -1,0 +1,1 @@
+Preserve non-uniform texture and sampler selection when importing rust-gpu shaders with descriptor indexing capabilities. Exercise both translation directions with a native probe that selects a texture from each invocation's input.

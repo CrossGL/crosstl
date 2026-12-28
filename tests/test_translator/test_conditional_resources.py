@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -19,8 +20,8 @@ from crosstl.project import (
     translate_project,
 )
 from crosstl.project.directx_toolchain import dxc_specialization_arguments
+from tests.test_translator import test_loop_updates as loop_updates
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
-from tests.test_translator.test_loop_updates import _execute
 from tests.test_translator.test_metal_builtin_ownership import _compile
 
 REQUIRE_ENV = "CROSTL_REQUIRE_CONDITIONAL_RESOURCES"
@@ -174,20 +175,22 @@ def test_conditional_resources_saved_intermediate_round_trip(tmp_path):
     _compile(generated, "metal", tmp_path)
 
 
-def test_conditional_resources_directx_leaves_values_to_the_host(tmp_path):
-    request, _expected, descriptor = _request(tmp_path, "directx", (True, False), True)
+@pytest.mark.parametrize("values", CONDITIONS)
+def test_conditional_resources_directx_leaves_values_to_the_host(tmp_path, values):
+    request, _expected, descriptor = _request(tmp_path, "directx", values, True)
     assert {
         item["id"]: item["status"] for item in descriptor["specializationConstants"]
     } == {2: "required", 6: "required"}
     code = request.artifact_path.read_text()
-    values = dxc_specialization_arguments(code, {2: True, 6: False})
-    assert values == (
+    # Run the native gate's validation compile even on hosts without a DirectX runtime.
+    with patch.object(loop_updates, "_compile", wraps=_compile) as compile_variant:
+        loop_updates._compile_request(request, tmp_path)
+    assert compile_variant.call_args.kwargs["directx_compile_flags"] == (
         "-D",
-        "CROSSGL_SPECIALIZE_use_left=1",
+        f"CROSSGL_SPECIALIZE_use_left={int(values[0])}",
         "-D",
-        "CROSSGL_SPECIALIZE_use_right=0",
+        f"CROSSGL_SPECIALIZE_use_right={int(values[1])}",
     )
-    _compile(code, "directx", tmp_path, directx_compile_flags=values)
     # A value the host leaves out keeps the #error that names it.
     assert dxc_specialization_arguments(code, {6: False}) == (
         "-D",
@@ -245,7 +248,7 @@ def test_conditional_resources_execute(tmp_path, values, deferred):
         pytest.skip(f"set {REQUIRE_ENV}=1 for required conditional resource execution")
     target = {"darwin": "metal", "win32": "directx", "linux": "opengl"}[sys.platform]
     request, expected, _ = _request(tmp_path, target, values, deferred)
-    _execute(
+    loop_updates._execute(
         request,
         expected,
         tmp_path,

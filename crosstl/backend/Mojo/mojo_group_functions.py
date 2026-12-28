@@ -241,12 +241,41 @@ def _match_any(converter, call):
     return _mask(converter, call, f"WaveMatch({bits})", "mask_type", 0)
 
 
+# MAX 26.7, max/gpu/primitives/warp.mojo: match_all compares two votes at
+# the requested mask width. For uint32, a disagreement in the upper word
+# of an AMD wave64 cannot affect the result. Keep the key in a parameter so
+# producing it (including any side effects) happens just once.
+_MATCH_ALL = """    uint {name}(uint bits) {{
+        uint first = WaveReadLaneFirst(bits);
+        uint matched = WaveActiveBallot(bits == first).x;
+        uint active = WaveActiveBallot(true).x;
+        return matched == active ? active : 0u;
+    }}
+"""
+
+
 def _match_all(converter, call):
     bits = _bits(converter, call)
     if bits is None:
         return converter.refuse_library_call(call, "its operand is not a 32-bit scalar")
-    text, kind = _mask(converter, call, "WaveActiveBallot(true)", "mask_type", 0)
-    return (f"(WaveActiveAllEqual({bits}) ? {text} : 0u)" if kind else text), kind
+    if converter.compile_time_dtype(call.parameter(0, "mask_type")) != "uint":
+        return converter.refuse_library_call(call, "its mask_type is not DType.uint32")
+    functions = ["WaveReadLaneFirst", "WaveActiveBallot"]
+    if converter.declared_value_type(call.argument(0, "value")) == "float":
+        if converter.is_scoped_value_name("floatBitsToUint"):
+            return converter.refuse_library_call(call, "a local hides floatBitsToUint")
+        functions.append("floatBitsToUint")
+    if any(converter.is_user_defined_function(name) for name in functions):
+        return converter.refuse_library_call(
+            call, "a function of the program hides a lane operation"
+        )
+    stem = "mojo_match_all"
+    while converter.is_user_defined_function(stem) or converter.is_scoped_value_name(
+        stem
+    ):
+        stem += "_"
+    name = converter.library_function(stem, lambda name: _MATCH_ALL.format(name=name))
+    return f"{name}(uint({bits}))", "uint"
 
 
 def _block(function):

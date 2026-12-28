@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import types
+from unittest.mock import Mock
 
 import pytest
 
@@ -15,6 +16,7 @@ from crosstl.project import (
     DirectXComputeRuntime,
     IsolatedComputeRuntime,
     WebGPURuntimeParityAdapter,
+    isolated_runtime,
     native_runtime_parity_adapter,
 )
 from crosstl.project.runtime_verification import (
@@ -166,10 +168,47 @@ def test_errors_of_the_runtime_reach_the_caller(isolated, tmp_path, action, expe
     assert expected in str(result["executor"]["details"])
 
 
+def test_worker_failure_survives_cleanup_error(isolated, tmp_path, monkeypatch):
+    end = isolated_runtime._end
+
+    def cleanup(*args):
+        end(*args)
+        raise PermissionError("directory is busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(isolated_runtime, "_end", cleanup)
+        result = _run(isolated, tmp_path, "readback opens")
+    details = result["executor"]["details"]
+    assert details.get("reasonKind") == "runtime-not-transferable", result
+    assert "generator" in details["stack"]
+    assert details["cleanupError"] == "PermissionError: directory is busy"
+    retry = tmp_path / "retry"
+    retry.mkdir()
+    assert _run(isolated, retry)["status"] == "passed"
+
+
+def test_windows_reaps_worker_when_taskkill_times_out(monkeypatch):
+    process = Mock(pid=1234, returncode=None)
+    directory = Mock()
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "win32")
+        patch.setattr(
+            subprocess,
+            "run",
+            Mock(side_effect=subprocess.TimeoutExpired("taskkill", 15)),
+        )
+        with pytest.raises(subprocess.TimeoutExpired):
+            isolated_runtime._end(process, directory)
+    process.kill.assert_called_once_with()
+    process.wait.assert_called_once_with()
+    process.stdin.close.assert_called_once_with()
+    directory.cleanup.assert_called_once_with()
+
+
 def test_what_cannot_be_sent_is_refused(isolated, tmp_path, monkeypatch):
     result = _run(isolated, tmp_path, "readback opens")
     details = result["executor"]["details"]
-    assert details["reasonKind"] == "runtime-not-transferable", result
+    assert details.get("reasonKind") == "runtime-not-transferable", result
 
     module = types.ModuleType("only_in_this_process")
     module.Runtime = type("Runtime", (), {"__module__": module.__name__})

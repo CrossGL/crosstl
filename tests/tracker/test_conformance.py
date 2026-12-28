@@ -64,10 +64,49 @@ def test_new_crossgl_case_outside_the_scoreboard_is_one_issue_with_evidence():
     )
     assert "Expected 1.0, got 0.99999" in case.body
     assert "error: no such member" in case.body
-    assert "--cases x_portable_pi --targets glsl,metal" in case.body
+    assert (
+        "--cases x_portable_pi --targets glsl --runtimes opengl-llvmpipe" in case.body
+    )
+    assert "--cases x_portable_pi --targets metal --runtimes metal-apple" in case.body
     assert measured.commit == "new"
     rerun = scan(glsl, dict(metal, execution={"seconds": 5}), commit="newer")
     assert engine.plan([rerun], created(measured)) == ([], 0)
+
+
+def test_each_reproduction_targets_only_the_runtime_and_settings_that_failed():
+    warp = result("diverged", case="g_precise", target="hlsl", runtime="d3d12-warp")
+    compiled = dict(warp, outcome="invalid", runtime="compile-only@linux")
+    case = scan(
+        warp,
+        dict(warp, config="relaxed"),
+        dict(warp, environment="vulkan1.2"),
+        compiled,
+        dict(compiled, config="relaxed", outcome="compiled-only"),
+    ).findings[0]
+    commands = [
+        line.split() for line in case.body.splitlines() if line.startswith("python -m ")
+    ]
+    assert len(commands) == 3
+    settings = {}
+    for command in commands:
+        assert command[:5] == [
+            "python",
+            "-m",
+            "tests.conformance.runner",
+            "--cases",
+            "g_precise",
+        ]
+        options = dict(zip(command[5::2], command[6::2]))
+        assert options["--targets"] == "hlsl"
+        key = options["--runtimes"], options["--environment"]
+        settings[key] = set(options["--configs"].split(","))
+    assert settings == {
+        ("d3d12-warp", "vulkan1.1"): {"strict", "relaxed"},
+        ("d3d12-warp", "vulkan1.2"): {"strict"},
+        ("none", "vulkan1.1"): {"strict"},
+    }
+    assert len({cmd[cmd.index("--output") + 1] for cmd in commands}) == 3
+    assert "results.jsonl" in case.body and "unavailable" in case.body
 
 
 @pytest.mark.parametrize(
@@ -187,6 +226,7 @@ def test_generated_case_reproduces_the_live_family_size_and_requires_matching_ev
     record = result("invalid", case="x_glsl_wrap_0", language="glsl")
     one = scan(record)
     assert "--heldout-per-family 1" in one.findings[0].body
+    assert "--targets metal --runtimes metal-apple" in one.findings[0].body
     assert "--cases x_glsl_wrap_0" not in one.findings[0].body
     other = scan(
         dict(record, outcome="preserved"),
@@ -223,7 +263,15 @@ def test_a_broken_profile_keeps_the_others_and_the_measured_commit(
 
 
 @pytest.mark.parametrize(
-    "bad", [{"case": "x; false"}, {"target": "bad-label"}, {"outcome": []}]
+    "bad",
+    [
+        {"case": "x; false"},
+        {"target": "bad-label"},
+        {"outcome": []},
+        {"runtime": "vulkan-lavapipe; false"},
+        {"environment": "vulkan1.1\nfalse"},
+        {"config": "strict$(false)"},
+    ],
 )
 def test_malformed_run_fields_never_enter_issue_commands_or_labels(tmp_path, bad):
     path = write_profile(tmp_path, "linux", result("translator-error") | bad)

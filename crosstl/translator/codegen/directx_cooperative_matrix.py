@@ -1083,6 +1083,11 @@ class DirectXCooperativeMatrixMixin:
     def hlsl_builtin_function_call(self, func_name, args, *, source_location=None):
         if not func_name or func_name in getattr(self, "function_return_types", {}):
             return None
+        if func_name == "abort" and args:
+            return self.refuse_lowering(
+                "abort with a message requires Slang's VK_KHR_shader_abort support, which DXC lacks",
+                "0",
+            )
         bfloat_argument_types = [
             self.hlsl_source_expression_type(argument) for argument in args
         ]

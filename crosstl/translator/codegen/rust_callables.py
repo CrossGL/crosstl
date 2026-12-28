@@ -760,11 +760,21 @@ class RustCallableMixin:
         param_types = self.user_function_param_types.get(func_name, [])
         return param_types[index] if index < len(param_types) else None
 
-    def normalize_vector_typed_expression(self, expr, target_type):
+    def normalize_vector_typed_expression(self, expr, generated_expr, target_type):
         target_info = self.vector_type_info(target_type)
-        source_info = self.vector_type_info(self.expression_result_type(expr))
-        if target_info is None or source_info is None:
+        if target_info is None:
             return None
+        source_type = self.expression_result_type(expr)
+        source_info = self.vector_type_info(source_type)
+        if source_info is None:
+            if self.normalize_scalar_type(source_type) is None:
+                return None
+            # HLSL assigns one scalar to every component. Convert it once before
+            # the splat, including when the expression updates an inout argument.
+            value = self.normalize_scalar_assignment_value(
+                expr, generated_expr, source_type, target_info["component_type"]
+            )
+            return f"{self.map_type(target_type)}::splat({value})"
         if target_info["size"] != source_info["size"]:
             return None
         if target_info["component_type"] == source_info["component_type"]:

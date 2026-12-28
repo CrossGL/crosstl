@@ -3834,7 +3834,7 @@ class MetalPreprocessor(
             written_arguments = template_arguments
             if not (matching_partials or has_unmaterializable_partial):
                 template_arguments = canonical_struct_template_arguments(
-                    self,
+                    spellings,
                     primary_template,
                     template_arguments,
                     discovered_materialized_structs,
