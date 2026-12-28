@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from .dialect import Dialect
-from .model import Feature, Signature, Type
+from .model import Feature, Param, Signature, Type
 
 _FLOAT = Type("float")
 _WORD = Type("uint")
+_UNARY_ATOMICS = frozenset({"atomic_i_increment", "atomic_i_decrement", "atomic_load"})
+_UNARY_SIGNATURE = Signature(_WORD, (Param(_WORD, "inout"),))
 
 
 def _constant(dialect: Dialect, name: str, baseline: bool) -> str:
@@ -26,6 +28,20 @@ def _constant(dialect: Dialect, name: str, baseline: bool) -> str:
     return dialect.kernel(buffers, body)
 
 
+def _atomic(dialect: Dialect, name: str, baseline: bool) -> str:
+    """Observe the return separately from the updated word, without competing writers."""
+    buffers = [(dialect.type(_WORD), "uin"), (dialect.type(_WORD), "outp")]
+    index = "i * 2" if dialect.language == "rust" else "i * 2u"
+    cell = f"outp[{index}]"
+    old = cell if baseline else dialect.call(name, [dialect.out_argument(cell)])
+    body = [
+        f"{cell} = {dialect.read('uin', 0)};",
+        dialect.declare(_WORD, "old", old),
+        f"outp[{index} + 1] = old;",
+    ]
+    return dialect.kernel(buffers, body)
+
+
 def kernel(
     feature: Feature, dialect: Dialect, name: str, baseline: bool
 ) -> tuple[str, tuple[str, ...]] | None:
@@ -35,4 +51,7 @@ def kernel(
         _FLOAT, ()
     ):
         return _constant(dialect, name, baseline), ("float", f"-> {_WORD!r}")
+    if feature.name in _UNARY_ATOMICS and feature.signature == _UNARY_SIGNATURE:
+        reads = ("uint", f"-> atomic {_WORD!r}", f"-> {_WORD!r}")
+        return _atomic(dialect, name, baseline), reads
     return None
