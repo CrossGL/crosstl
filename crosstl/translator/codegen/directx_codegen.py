@@ -78,6 +78,7 @@ from .constant_guards import (
     guard_bool_value,
 )
 from .constant_ordering import partition_constants_by_struct_dependency
+from .cooperative_matrix_inputs import widen_fragment_inputs
 from .counter_loops import any_start_counter_loops
 from .directx_aggregate_initializers import DirectXAggregateInitializerMixin
 from .directx_atomic_resources import DirectXAtomicResourceMixin
@@ -1073,6 +1074,11 @@ class HLSLCodeGen(
                 self, "workgroup_access_assertions", ()
             ),
         )
+        if (
+            self.cooperative_matrix_software_lowering
+            and self.software_subgroup_width == 32
+        ):
+            ast = widen_fragment_inputs(ast)
         ast = lower_reference_aliases(ast, copy=not owned)
         ast = lower_private_vector_views(ast, "directx")
         ast = canonicalize_separate_textures(ast)

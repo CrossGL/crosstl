@@ -81,6 +81,7 @@ from .comma_expressions import (
     is_comma_expression,
 )
 from .constant_ordering import partition_constants_by_struct_dependency
+from .cooperative_matrix_inputs import widen_fragment_inputs
 from .enum_utils import (
     collect_enum_struct_variant_fields,
     collect_enum_type_names,
@@ -2842,6 +2843,11 @@ class GLSLCodeGen(
             storage_pointer_parameters=True,
             workgroup_access_assertions=self.workgroup_access_assertions,
         )
+        if (
+            self.cooperative_matrix_software_lowering
+            and self.software_subgroup_width == 32
+        ):
+            ast = widen_fragment_inputs(ast)
         ast = lower_reference_aliases(ast)
         ast = lower_private_vector_views(ast, "opengl")
         # Shared arrays cannot alias another element type, so views of
