@@ -90,6 +90,18 @@ class SlangDynamicObjects:
             f"{indent}{text}\n" for text in self.methods.get(owner, {}).values()
         )
 
+    @staticmethod
+    def handles(callee, user_functions):
+        """Leave overloads supplied by the program to the ordinary call generator."""
+        return (
+            isinstance(callee, str)
+            and (
+                callee == "createDynamicObject"
+                or callee.startswith("createDynamicObject<")
+            )
+            and "createDynamicObject" not in user_functions
+        )
+
     def call(self, generator, callee, args):
         match = _CALL.fullmatch(callee)
         if not match or len(args) != 2:
