@@ -5,6 +5,7 @@ from bisect import (
     bisect_left,
     bisect_right,
 )
+from functools import cache
 from heapq import (
     heappop,
     heappush,
@@ -180,6 +181,19 @@ class MetalFunctionDefinitionMixin:
             buffer_element_types,
             local_variable_types,
         )
+
+        # An auto initializer consults integral constants only when resolving
+        # a conditional type alias. Keep the table local to this source.
+        @cache
+        def integral_constants():
+            return self._collect_local_integral_constant_bindings(
+                code,
+                [(0, len(code))],
+                source_type_aliases,
+                self._active_static_constexpr_functions,
+                include_file_scope=True,
+            )
+
         self._collect_auto_local_variable_types(
             code,
             scan_skip_spans,
@@ -187,13 +201,7 @@ class MetalFunctionDefinitionMixin:
             local_variable_types,
             structs_by_name,
             type_aliases=source_type_aliases,
-            local_integral_constants=self._collect_local_integral_constant_bindings(
-                code,
-                [(0, len(code))],
-                source_type_aliases,
-                self._active_static_constexpr_functions,
-                include_file_scope=True,
-            ),
+            local_integral_constants=integral_constants,
             receiver_variable_types=receiver_variable_types,
         )
         return _MetalReachabilityTypeContext(
