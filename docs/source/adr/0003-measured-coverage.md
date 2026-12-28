@@ -133,6 +133,12 @@ for a backend and direction is `supported / (supported + refused + wrong)`; `unt
 `coverage.json`. A language whose reference tool is missing comes out untested; `python -m tools.coverage tools`
 shows which tools a local run will find.
 
+For a Vulkan matrix comparison the reference and translated shader must both produce SPIR-V.
+If the reference compiles and the translation fails this step, the feature's `unrun` entry
+identifies the target compiler and quotes up to six lines of the diagnostic. It identifies a
+target-language reference when one stands in for the source. These probes keep their original
+validation verdict and receive no execution credit.
+
 ### 4. The CrossGL IR is measured as its own row
 
 CrossGL has no compatibility guarantee: its goal is to express everything any backend can, so that every backend can

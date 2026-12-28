@@ -270,7 +270,11 @@ def _said(record: dict) -> str:
 
 def _quoted(record: dict) -> str:
     """The first lines of what the runtime said when it rejected the artifact of the harness ``record``."""
-    message = _said(record)
+    return _excerpt(_said(record))
+
+
+def _excerpt(message: str) -> str:
+    """Bound compiler and runtime diagnostics before publishing them with each feature."""
     lines = [line.rstrip() for line in message.splitlines() if line.strip()]
     text = "\n".join(lines[:_QUOTED_LINES])
     if len(text) > _QUOTED_CHARS:
@@ -428,10 +432,17 @@ def reads_cuda_warp_size(feature: Feature) -> bool:
     }
 
 
-def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
+def as_spirv(
+    language: str,
+    source: str,
+    *,
+    dx_layout: bool = False,
+    diagnostics: list[str] | None = None,
+) -> str:
     """The SPIR-V assembly ``language``'s reference compiler writes for a compute ``source``, or an empty string when
     it rejects the source. A SPIR-V ``source`` is its own assembly. ``dx_layout`` lowers HLSL with Direct3D's memory
-    layout (:data:`.lowering.DX_LAYOUT`)."""
+    layout (:data:`.lowering.DX_LAYOUT`). Append any compiler error to ``diagnostics`` when supplied.
+    """
     if language == "spirv":
         return source
     # GLSL's entry point is main, and naga and rust-gpu take none; HLSL and Slang name theirs after [numthreads(...)],
@@ -442,7 +453,7 @@ def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
         entry = validators.slang_entry(source, "compute")
     else:
         entry = validators.hlsl_entry(source, "compute")
-    assembly, _ = lowering.lower(
+    assembly, log = lowering.lower(
         language,
         source,
         entry,
@@ -450,6 +461,8 @@ def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
         dx_layout=dx_layout,
         shift_samplers=True,
     )
+    if diagnostics is not None and not assembly and log.strip():
+        diagnostics.append(_excerpt(log))
     if language == "hlsl":
         return lowering.with_image_bindings(lowering.without_unused_counters(assembly))
     if language == "rust" and assembly:
@@ -872,17 +885,27 @@ def _execute(
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that
             # stands in for another language's is compared under Direct3D's layout at both ends.
             cell = _cell(result)
+            translation_errors = [] if cell else None
             texts = [
                 as_spirv(
                     spoken,
                     text,
                     dx_layout=cell and (role == "native" or bool(result.reference)),
+                    diagnostics=translation_errors if role == "translated" else None,
                 )
                 for role, spoken, text in zip(
                     ("native", "translated"), languages(result), result.sources
                 )
             ]
             if not all(texts):
+                if texts[0] and translation_errors:
+                    # Only compilation is known here. The reference has not run yet.
+                    compiler = validators.TOOLS[result.into]
+                    skipped[index] = (
+                        f"{compiler} writes no SPIR-V for the translation\n{translation_errors[0]}"
+                        + (f"\n{STAND_IN}." if result.reference else "")
+                    )
+                    continue
                 failed = list(
                     dict.fromkeys(
                         validators.TOOLS[spoken]

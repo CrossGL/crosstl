@@ -229,11 +229,11 @@ def test_only_cells_whose_ends_lower_to_spirv_run():
 def test_a_cell_lowers_each_source_with_its_own_language(monkeypatch, tmp_path):
     lowered = []
 
-    def as_spirv(language, source, dx_layout=False):
+    def lower(language, source, entry, *, dx_layout, **options):
         lowered.append((language, dx_layout))
-        return ""
+        return "", "Both compilers failed"
 
-    monkeypatch.setattr(execution, "as_spirv", as_spirv)
+    monkeypatch.setattr(lowering, "lower", lower)
     mad = CATALOG["hlsl"][0]
     result = Result(mad, PAIR, "supported", sources=("a", "b"), into="glsl")
     assert execution._execute("hlsl", [(0, result)], {}, tmp_path, True) == (
@@ -242,6 +242,34 @@ def test_a_cell_lowers_each_source_with_its_own_language(monkeypatch, tmp_path):
     )
     # The native HLSL probe runs with Direct3D's layout, which its translation must keep.
     assert lowered == [("hlsl", True), ("glsl", False)]
+
+
+@pytest.mark.parametrize("failed", ["reference", "translated"])
+def test_only_a_translated_failure_after_reference_emission_keeps_its_log(
+    monkeypatch, tmp_path, failed
+):
+    def lower(language, source, entry, **options):
+        if source == failed:
+            return "", "Internal compiler error: invalid expression\n" + "x" * 1200
+        return "; SPIR-V", ""
+
+    monkeypatch.setattr(lowering, "lower", lower)
+    result = Result(
+        CATALOG["hlsl"][0],
+        PAIR,
+        "supported",
+        sources=("reference", "translated"),
+        into="glsl",
+    )
+    records, skipped = execution._execute("hlsl", [(0, result)], {}, tmp_path, True)
+    assert records == {}
+    if failed == "reference":
+        assert skipped == {0: "dxc writes no SPIR-V for it"}
+    else:
+        first, _, log = skipped[0].partition("\n")
+        assert first == "glslangValidator writes no SPIR-V for the translation"
+        assert log.startswith("Internal compiler error")
+        assert len(log) == execution._QUOTED_CHARS and log.endswith("…")
 
 
 def test_run_executes_a_cell_as_spirv_and_skips_one_on_two_runtimes(monkeypatch):

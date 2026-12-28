@@ -149,19 +149,29 @@ def test_a_binding_the_source_does_not_state_is_not_wrong():
     assert execution.REBOUND in metal.detail and execution.STAND_IN in metal.detail
 
 
-def test_both_ends_run_under_direct3d_s_layout(monkeypatch, tmp_path):
+@pytest.mark.parametrize("compiled", [False, True])
+def test_both_ends_run_under_direct3d_s_layout(monkeypatch, tmp_path, compiled):
     lowered = []
 
-    def as_spirv(language, source, dx_layout=False):
+    def lower(language, source, entry, *, dx_layout, **options):
         lowered.append((language, dx_layout))
-        return ""
+        if compiled and len(lowered) == 1:
+            return "; SPIR-V", ""
+        return "", "fatal error: generated SPIR-V is invalid\n" + "line\n" * 10
 
-    monkeypatch.setattr(execution, "as_spirv", as_spirv)
+    monkeypatch.setattr(lowering, "lower", lower)
     _, skipped = execution._execute(
         "metal", [(0, stood_in("metal", "hlsl"))], {}, tmp_path, True
     )
     assert lowered == [("hlsl", True), ("hlsl", True)]
-    assert skipped == {0: "dxc writes no SPIR-V for it"}
+    if compiled:
+        lines = skipped[0].splitlines()
+        assert lines[0] == "dxc writes no SPIR-V for the translation"
+        assert lines[1] == "fatal error: generated SPIR-V is invalid"
+        assert len(lines) == execution._QUOTED_LINES + 2
+        assert lines[-1] == f"{execution.STAND_IN}."
+    else:
+        assert skipped == {0: "dxc writes no SPIR-V for it"}
 
 
 def test_a_stand_in_cell_runs_as_spirv_apart_from_the_target_s_row(monkeypatch):
