@@ -84,6 +84,48 @@ def test_each_vendor_checks_the_symbols_in_its_own_module():
     )
 
 
+def test_optional_frontends_compile_the_original_programs_and_round_trips():
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["frontend-smoke"]
+    coverage = yaml.safe_load(
+        WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
+    )
+    vendors = coverage["jobs"]["compute"]["steps"]
+    assert job["runs-on"] == "ubuntu-24.04"
+    assert job["strategy"]["fail-fast"] is False
+    assert job["name"] == "Native frontend (${{ matrix.compiler }})"
+    verify = _step(job, "Verify the compiler")
+    assert verify["env"]["COMPILER"] == "${{ matrix.compiler }}"
+    assert 'command -v "$COMPILER"' in verify["run"]
+    assert '"$COMPILER" --version' in verify["run"]
+    assert not verify.get("continue-on-error")
+    expected = {
+        "nvcc": {
+            "CUDA/test_nvcc_smoke.py",
+            "CUDA/test_parameter_defaults.py::test_the_cuda_round_trip_compiles_with_nvcc",
+            "CUDA/test_struct_methods.py::test_the_cuda_round_trip_compiles_with_nvcc",
+            "HIP/test_struct_methods.py::test_the_round_trip_compiles[cuda]",
+        },
+    }
+    assert set(job["strategy"]["matrix"]["compiler"]) == set(expected)
+    for compiler, tests in expected.items():
+        install = next(
+            s for s in vendors if s.get("name", "").startswith(f"Install {compiler} ")
+        )
+        setup = _step(job, install["name"])
+        check = _step(job, f"Compile samples with {compiler}")
+        steps = job["steps"]
+        assert steps.index(setup) < steps.index(verify) < steps.index(check)
+        assert setup["uses"] == install["uses"]
+        assert setup.get("with") == install.get("with")
+        assert setup["if"] == check["if"] == f"matrix.compiler == '{compiler}'"
+        assert not setup.get("continue-on-error") and not check.get("continue-on-error")
+        args = shlex.split(check["run"])
+        assert args[:3] == ["python", "-m", "tools.pytest_required"]
+        assert {arg for arg in args if arg.startswith("tests/")} == {
+            f"tests/test_backend/test_{name}" for name in tests
+        }
+
+
 def test_directx_parity_runs_with_the_provisioned_windows_smoke_job():
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     parity = jobs["runtime-parity"]
