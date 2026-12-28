@@ -19,12 +19,14 @@ from .model import (
     ATOMIC_OPERANDS,
     POINTER_SIZED,
     RAYTRACING_STAGES,
+    STRING,
     VOID,
     Feature,
     Param,
     Signature,
     Type,
     tuple_element,
+    tuple_of,
 )
 from .objects import Receiver, Uniforms, local_object
 
@@ -434,10 +436,29 @@ class _Builder:
         if self.receiver:
             name = self.receiver.call(name)
         result = signature.result
+        if name == "getStringHash" and signature.params == (Param(STRING, "const"),):
+            # Slang folds the hash at compile time. The empty literal hashes
+            # to zero, which would also pass for a dropped call.
+            arguments = ['"CrossGL"']
         assigned = dialect.assignment(name, result, arguments)
         if assigned:
             self.lines += assigned[0]
         call = assigned[1] if assigned else dialect.call(name, arguments)
+        if (
+            name == "concat"
+            and result == tuple_of("int", 2)
+            and signature.params == (Param(tuple_of("int", 1)),) * 2
+        ):
+            # Read both members. The baseline reads the same two input
+            # elements so its index addition is not credited to concat.
+            if baseline:
+                pair = [f"{arg}._0" for arg in arguments]
+            else:
+                self.lines.append(dialect.declare(result, "joined", call))
+                pair = ["joined._0", "joined._1"]
+            vector = Type("int", (2,))
+            output, stores = self._stored(vector, dialect.construct(vector, pair))
+            return self.lines + stores, output
         reading = dialect.reading(result.opaque) if result.opaque else None
         held = dialect.holding(result.opaque) if result.opaque else ""
         if output is None and reading:

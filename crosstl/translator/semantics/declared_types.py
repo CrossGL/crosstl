@@ -615,6 +615,9 @@ def _refused_type_uses(program, target, entry_point):
     if str(target or "").lower() in INSTANTIATING_TARGETS:
         skip |= _uninstantiated_templates(program, skip)
     generic_functions = _generic_function_names(program)
+    if target == "slang":
+        # Tuple<T, ...> constructors also have explicit type arguments.
+        generic_functions.add("Tuple")
     value_names = declared_values if generic_functions else frozenset()
     for node in _nodes(program, skip, children_of):
         element = _vector_element_name(node)
