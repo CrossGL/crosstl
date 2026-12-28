@@ -149,6 +149,24 @@ def test_specialized_workgroup_size_reaches_spirv_output(tmp_path):
     _validate_spirv(tmp_path, code)
 
 
+@pytest.mark.parametrize("width", [None, 8], ids=["default", "override"])
+def test_wgsl_reads_the_specialized_workgroup_component(tmp_path, width):
+    code = _translate(tmp_path, GLSLANG_BUILTIN, backend="wgsl")
+    assert "@id(4)\noverride crossgl_workgroup_size_x: u32 = 64u;" in code
+    assert "@workgroup_size(crossgl_workgroup_size_x, 1, 1)" in code
+    assert "= crossgl_workgroup_size_x;" in code
+    if shutil.which("naga"):
+        shader, binary = tmp_path / "out.wgsl", tmp_path / "out.spv"
+        shader.write_text(code)
+        override = [] if width is None else ["--override", f"4={width}"]
+        _run(["naga", *override, str(shader), str(binary)])
+        if shutil.which("spirv-val"):
+            _run(["spirv-val", str(binary)])
+        if shutil.which("spirv-dis"):
+            assembly = _run(["spirv-dis", str(binary)])
+            assert f"LocalSize {width or 64} 1 1" in assembly
+
+
 def test_specialized_workgroup_size_reaches_glsl_output(tmp_path):
     code = _translate(tmp_path, GLSLANG_BUILTIN, backend="opengl")
 

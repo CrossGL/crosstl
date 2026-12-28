@@ -60,15 +60,14 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(DEBUG_PRINTF_FUNCTIONS):
         refuse_debug_printf(program, report.target)
         refuse_debug_printf_values(program, report.source, report.target)
-    if report.may_use_part(*TEXTURE_WORDS):
+    textures = report.may_use_part(*TEXTURE_WORDS)
+    if textures:
         write_texel_offset_forms(program, report.target)
-    if report.may_use_part(*TEXTURE_WORDS):
         convert_texture_operands(program, report.target)
-    check_texture_operands(program, report.target)
-    if report.may_use_part(*TEXTURE_WORDS):
+        check_texture_operands(program, report.target)
         add_multisample_offsets(program, report.target)
-    refuse_texture_lod_clamp(program, report.target)
-    refuse_texture_residency(program, report.target)
+        refuse_texture_lod_clamp(program, report.target)
+        refuse_texture_residency(program, report.target)
     if report.may_use(FEEDBACK_TEXTURE_TYPES):
         refuse_feedback_textures(program, report.target)
     declare_hlsl_residency_status(program, report.target)
@@ -83,18 +82,22 @@ def run(program, report, entry_point=None) -> None:
     if report.source in {"cgl", "crossgl"} and report.may_use({"imageLoad"}):
         infer_surface_assignments(program, report.target)
     format_image_parameters(program, report.target)
-    if report.may_use_part(*TEXTURE_WORDS):
+    if textures:
         legalize_shadow_samples(program, report.target)
         if legalize_offset_gathers(program, report.target):
             legalize_texel_offsets(program, report.target)
-    legalize_implicit_lod(program, report.target)
-    if report.may_use_part(*TEXTURE_WORDS):
+    # The stage check also rejects derivatives, even without a single texture.
+    if textures or report.may_use_part(
+        "dfdx", "dfdy", "ddx", "ddy", "dpdx", "dpdy", "fwidth"
+    ):
+        legalize_implicit_lod(program, report.target)
+    if textures:
         lower_webgl_gathers(program, report.target)
     size_webgl_texture_arrays(program, report.target)
     select_sampler_array_elements(program, report.target)
     select_nonuniform_elements(program, report.target)
     select_block_array_elements(program, report.target)
-    if report.may_use_part(*TEXTURE_WORDS):
+    if textures:
         write_lod_queries(program, report.target)
     lower_resource_arrays(program, report.target)
     copy_readers_of_writable_buffers(program, report.target)

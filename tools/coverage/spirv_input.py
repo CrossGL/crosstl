@@ -19,10 +19,9 @@ The NaN-aware instructions and the ones they are renamed from agree on every inp
 
 GLSL.std.450 encodes ``frexp`` and ``modf`` twice, with an out pointer (``Frexp``, ``Modf``) or a struct result
 (``FrexpStruct``, ``ModfStruct``). glslang, like DXC, writes the struct forms, so they are probed with the GLSL call,
-and a round trip that writes the other form still makes the call. The feature list gives the struct forms no
-signature, because the output row cannot tell them apart: CrossGL's ``frexp`` leaves the form to the generator. The
-pointer forms' probe is the struct form's module with the call rewritten to write the out variable directly, as
-other SPIR-V producers do.
+and a round trip that writes the other form still makes the call. The pointer probes rewrite glslang's call to
+write the out variable directly, as other SPIR-V producers do. The struct probes keep both members and require
+the struct instruction itself in the output row.
 """
 
 from __future__ import annotations
@@ -32,8 +31,8 @@ import re
 
 from . import constructs, lowering, probes, semantic, validators
 from .dialect import ProbeError
-from .features.spirv import NAN_AWARE, is_core
-from .model import Feature, Param, Signature, Type
+from .features.spirv import NAN_AWARE, STRUCT_FORMS, is_core
+from .model import Feature
 
 # The language whose probe, compiled by DXC, stands in for a construct GLSL has no spelling for.
 FALLBACK = "hlsl"
@@ -41,12 +40,6 @@ FALLBACK = "hlsl"
 # cannot spell either.
 FALLBACKS = (FALLBACK, "slang")
 _STAND_INS = {"NMin": "FMin", "NMax": "FMax", "NClamp": "FClamp"}
-_VEC3, _IVEC3 = Type("float", (3,)), Type("int", (3,))
-# Each struct form, with its GLSL call and the GLSL signature the pointer form's probe uses.
-_STRUCT_FORMS = {
-    "FrexpStruct": ("frexp", Signature(_VEC3, (Param(_VEC3), Param(_IVEC3, "out")))),
-    "ModfStruct": ("modf", Signature(_VEC3, (Param(_VEC3), Param(_VEC3, "out")))),
-}
 # The sets of instructions a round trip may write for a feature's own.
 _ENCODINGS = {
     "Frexp": ({"Frexp"}, {"FrexpStruct"}),
@@ -174,8 +167,8 @@ def build(feature: Feature, *, uniforms: bool = False) -> probes.Probe:
     instruction = "" if constructs.is_construct(feature) else feature.name
     glsl = dataclasses.replace(feature, language="glsl")
     struct_form = _POINTER_FORMS.get(instruction, instruction)
-    if struct_form in _STRUCT_FORMS:
-        spelling, signature = _STRUCT_FORMS[struct_form]
+    if instruction in STRUCT_FORMS:
+        spelling, signature = STRUCT_FORMS[instruction]
         glsl = dataclasses.replace(glsl, signature=signature, spelling=spelling)
     elif instruction:
         if feature.signature is None:
@@ -221,6 +214,16 @@ def dropped(feature: Feature, assembly: str) -> str:
     if constructs.is_construct(feature) or _calls(feature, assembly):
         return ""
     return f"the round trip no longer calls {feature.name}"
+
+
+def missing_struct_result(feature: Feature, assembly: str) -> str:
+    """A pointer call can round-trip a struct call, but cannot demonstrate output of the struct instruction."""
+    if (
+        feature.name in STRUCT_FORMS
+        and f"GLSL.std.450:{feature.name}" not in semantic.instructions(assembly)
+    ):
+        return f"the translation does not call {feature.name}"
+    return ""
 
 
 def ignores_nan(feature: Feature, assembly: str) -> str:

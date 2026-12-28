@@ -539,9 +539,19 @@ class VulkanLayoutMixin:
             if base_type is None:
                 return None, ""
             length_id = type_info.get("length_id")
-            length = self.spirv_constant_expression_text(
-                constants.get(length_id, str(length_id).lstrip("%"))
-            )
+            # A directly specialized extent must refer to its pipeline constant
+            # rather than the default. Keep derived expressions expanded: a
+            # struct can precede the declaration of a named OpSpecConstantOp.
+            extent = constants.get(length_id, str(length_id).lstrip("%"))
+            if (
+                names
+                and length_id in names
+                and length_id in self.spirv_module_spec_constants
+            ):
+                decorations = self.spirv_module_decorations.get(length_id, ())
+                if self.spirv_spec_constant_id(decorations) is not None:
+                    extent = names[length_id]
+            length = self.spirv_constant_expression_text(extent)
             return base_type, f"[{length}]{suffix}"
 
         if type_info.get("kind") == "runtime_array":

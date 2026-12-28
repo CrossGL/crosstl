@@ -40,6 +40,11 @@ WEBGL = dict.fromkeys(NAMES, ABSENT)
 HLSL = {
     "unorm-storage-image": Template(
         "img[uint2(0, 0)] = float4(fin[i], fin[i], fin[i], fin[i]);\noutp[i] = 0.0;",
+        # DXC otherwise emits Rgba32f for SPIR-V. Keep the format visible to source
+        # importers too. DXC's Direct3D target warns on Vulkan attributes.
+        "#if defined(__spirv__) || !defined(__HLSL_VERSION)\n"
+        '[[vk::image_format("rgba8")]]\n'
+        "#endif\n"
         "RWTexture2D<unorm float4> img : register(u3);",
     ),
     "integer-storage-image": Template(

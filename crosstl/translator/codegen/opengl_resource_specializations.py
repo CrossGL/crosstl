@@ -50,10 +50,10 @@ class OpenGLResourceSpecializationMixin:
         aliases,
         *,
         lexical_call_source_types=None,
-        semantic_call_locations=None,
+        caller=None,
     ):
         lexical_call_source_types = lexical_call_source_types or {}
-        semantic_call_locations = semantic_call_locations or {}
+        semantic_call_locations = None
 
         def visit_sequence(value, visible_aliases):
             statements = getattr(value, "statements", value)
@@ -63,6 +63,7 @@ class OpenGLResourceSpecializationMixin:
                 visit(statement, visible_aliases)
 
         def visit(node, visible_aliases):
+            nonlocal semantic_call_locations
             if node is None or isinstance(node, (str, int, float, bool)):
                 return
             if isinstance(node, dict):
@@ -202,6 +203,14 @@ class OpenGLResourceSpecializationMixin:
                         None,
                     )
                     if specialization_key is not None:
+                        # Only a proved specialization needs stable locations for
+                        # matching calls in copies of its caller.
+                        if semantic_call_locations is None and caller is not None:
+                            semantic_call_locations = (
+                                self.glsl_resource_function_call_semantic_locations(
+                                    caller
+                                )
+                            )
                         plan = (func_name, len(args), specialization_key)
                         self.record_glsl_prepared_resource_function_call_plan(
                             func_name,

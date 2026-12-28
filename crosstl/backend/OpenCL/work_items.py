@@ -25,6 +25,14 @@ from __future__ import annotations
 import re
 
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from crosstl.translator.semantics.opencl_intrinsics import (
+    ENQUEUE_BLOCKS,
+    ND_RANGE_FUNCTIONS,
+)
+
+_NATIVE_GRID = (
+    ENQUEUE_BLOCKS | ND_RANGE_FUNCTIONS | {"get_work_dim", "get_global_offset"}
+)
 
 
 class OpenCLWorkItemUnsupportedError(TranslationDiagnostic):
@@ -86,8 +94,7 @@ def uses_native_grid(converter, program):
     if getattr(converter, "target", None) == "opencl":
         return True
     return converter.normalize_target_safe_cgl and any(
-        call.name in ("get_work_dim", "get_global_offset")
-        and not converter.is_user_defined_function(call.name)
+        call.name in _NATIVE_GRID and not converter.is_user_defined_function(call.name)
         for call in converter.iter_opencl_function_calls(program)
     )
 

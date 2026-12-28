@@ -1,9 +1,11 @@
 import dataclasses
+import json
 
 import pytest
 
-from tools.coverage import lowering, runner, spirv_input, validators
+from tools.coverage import lowering, probes, runner, spirv_input, validators
 from tools.coverage.dialect import ProbeError
+from tools.coverage.features import spirv
 from tools.coverage.model import VOID, Feature, Param, Signature, Type
 
 VEC3 = Type("float", (3,))
@@ -134,11 +136,49 @@ def test_the_pointer_form_rewrite_refuses_any_other_shape(assembly):
 
 @needs_glslang
 def test_a_struct_form_is_probed_with_the_glsl_call_glslang_lowers_to_it():
-    # The feature list gives the struct forms no signature (tools/coverage/features/spirv.py).
+    # A stored list from before the output probes may lack a signature.
     frexp = Feature("spirv", "function", "FrexpStruct", None, note="alternative")
     probe = spirv_input.build(frexp)
     assert " FrexpStruct " in probe.source
     assert validators.validate("spirv", probe.source).accepted
+
+
+def _struct_result(name):
+    instruction = {"opname": name, "operands": [{"kind": "IdRef"}]}
+    (feature,) = spirv.parse(json.dumps({"instructions": [instruction]}), "")
+    return feature
+
+
+@pytest.mark.parametrize(
+    "name, kind", [("FrexpStruct", "ivec2"), ("ModfStruct", "vec2")]
+)
+def test_a_struct_result_keeps_both_vectors_in_disjoint_lanes(name, kind):
+    feature = _struct_result(name)
+    source = probes.build(feature, "crossgl").source
+    assert "vec2 a0 = vec2(fin[i + 0u], fin[i + 1u]);" in source
+    assert f"{kind} a1;" in source
+    assert f"vec2 r = {name.removesuffix('Struct').lower()}(a0, a1);" in source
+    assert "outp[i] = vec4(r, vec2(a1));" in source
+    assert "buffer vec4* outp;" in source
+
+
+@needs_glslang
+@pytest.mark.parametrize("name", ["FrexpStruct", "ModfStruct"])
+def test_a_pointer_call_round_trips_but_does_not_cover_struct_output(name, monkeypatch):
+    feature = _struct_result(name)
+    result = runner.run_output(feature, "spirv")
+    assert result.outcome == "supported", result.detail
+    native = spirv_input.build(feature).source
+    assert "OpTypeVector %float 4" in native
+    pointer = spirv_input._pointer_form(native, name.removesuffix("Struct"))
+    assert validators.validate("spirv", pointer).accepted
+    assert not spirv_input.dropped(feature, pointer)
+    monkeypatch.setattr(
+        runner, "translate", lambda *args: pointer + f"; OpExtInst %s %1 {name} %x\n"
+    )
+    missing = runner.run_output(feature, "spirv")
+    assert missing.outcome == "wrong"
+    assert missing.detail == f"the translation does not call {name}"
 
 
 @needs_glslang

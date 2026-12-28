@@ -87,9 +87,11 @@ class Scan:
     # The commit that was measured. An issue closed by a later fix is not reopened by an older measurement.
     commit: str = ""
     observed: frozenset[str] | None = None
+    # Historical failures may identify new work, but never decide the state of an existing report.
+    create_only: bool = False
 
     def owns(self, key: str) -> bool:
-        return any(
+        return not self.create_only and any(
             key == name or (name.endswith("/") and key.startswith(name))
             for name in self.owned
         )
