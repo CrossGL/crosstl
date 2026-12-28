@@ -39,7 +39,7 @@ from .c_reference_parameters import (
 from .cuda_subscripts import matrix_column_output_arguments
 from .generic_function_utils import generic_function_specialization_named
 
-__all__ = ["copied_output_call", "with_fixed_indices"]
+__all__ = ["copied_output_call", "unused_local_name", "with_fixed_indices"]
 
 
 def copied_output_call(codegen, name, arguments, render, parameter_type, argument_type):
@@ -157,6 +157,19 @@ def _copied_positions(codegen, parameters, arguments, parameter_type, argument_t
     return sorted(positions)
 
 
+def unused_local_name(codegen, stem):
+    """The next ``stem_N`` that hides no variable or function of the program."""
+    counters = codegen.__dict__.setdefault("_local_name_counters", {})
+    while True:
+        index = counters.get(stem, 0)
+        counters[stem] = index + 1
+        name = f"{stem}_{index}"
+        if name not in codegen.variable_types and (
+            name not in codegen.function_return_types
+        ):
+            return name
+
+
 def with_fixed_indices(codegen, argument, statements):
     """``argument`` with each index held in a local, or ``None`` for an argument that is not a path of a variable."""
     if isinstance(argument, IdentifierNode):
@@ -177,8 +190,7 @@ def with_fixed_indices(codegen, argument, statements):
         fields = ("index_expr", "index")
         _field, index = _child(argument, *fields)
         if not isinstance(index, LiteralNode):
-            local = f"cgl_index_{getattr(codegen, '_output_index_index', 0)}"
-            codegen._output_index_index = getattr(codegen, "_output_index_index", 0) + 1
+            local = unused_local_name(codegen, "cgl_index")
             index_type = codegen.expression_result_type(index)
             statements.append(f"const auto {local} = {codegen.visit(index)}")
             codegen.register_variable_type(local, index_type or "int")

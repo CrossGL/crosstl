@@ -23,6 +23,7 @@ from ..ast import (
     WaveOpNode,
 )
 from ..refusals import HipRefusal
+from ..semantics.assignment_order import evaluates_target_first
 from ..semantics.constant_table_arguments import constant_array_parameters
 from ..semantics.declared_types import declared_type_names
 from ..semantics.double_literals import type_double_literals
@@ -257,6 +258,7 @@ class HipCodeGen(
         self.variable_counter = 0
         self.match_temp_variable_index = 0
         self.variable_types = {}
+        self.assignment_target_first = False
         self.image_resource_accesses = {}
         self.surface_texels = {}
         self.buffer_resource_accesses = {}
@@ -318,6 +320,7 @@ class HipCodeGen(
         pending, and a rendered program that still carries a ``/* unsupported ... */`` loss marker is refused.
         """
         refuse_cooperative_matrices(node, label="HIP", target="hip")
+        self.assignment_target_first = evaluates_target_first(node)
         return merge_adjacent_cuda_barriers(
             self.refusals.run(self.render_checked_program, node)
         )

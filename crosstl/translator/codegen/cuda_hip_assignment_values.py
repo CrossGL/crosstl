@@ -6,12 +6,16 @@ written as one assignment per component. Where an expression is needed, such as 
 the components that were written:
 
     [&]() { int2 t = e; v.y = t.x; v.x = t.y; return make_int2(v.y, v.x); }()
+
+An index in the target is evaluated once, into a local, because the target is written and then read back. The value
+is evaluated before that index, or after it when the source language does so (see
+:mod:`crosstl.translator.semantics.assignment_order`).
 """
 
 from __future__ import annotations
 
-from ..ast import AssignmentNode
-from .cuda_hip_output_copies import with_fixed_indices
+from ..ast import AssignmentNode, IdentifierNode
+from .cuda_hip_output_copies import unused_local_name, with_fixed_indices
 
 __all__ = ["swizzle_assignment_value"]
 
@@ -21,13 +25,18 @@ def swizzle_assignment_value(codegen, node):
     if len(codegen.member_swizzle_components(node.target) or ()) < 2:
         return None
     saved_types = dict(codegen.variable_types)
-    statements = []
+    statements, indices, value = [], [], node.value
     try:
-        # The target is written and then read back, so its indices are evaluated once, before both.
-        target = with_fixed_indices(codegen, node.target, statements)
+        target = with_fixed_indices(codegen, node.target, indices)
         if target is None:
             target = node.target
-        assignment = AssignmentNode(target, node.value, node.operator)
+        if indices and not codegen.assignment_target_first:
+            name = unused_local_name(codegen, "cgl_assigned")
+            statements.append(f"const auto {name} = {codegen.visit(value)}")
+            codegen.register_variable_type(name, codegen.expression_result_type(value))
+            value = IdentifierNode(name)
+        statements += indices
+        assignment = AssignmentNode(target, value, node.operator)
         statements.append(codegen.format_assignment_expression(assignment))
         statements.append(f"return {codegen.visit(target)}")
     finally:

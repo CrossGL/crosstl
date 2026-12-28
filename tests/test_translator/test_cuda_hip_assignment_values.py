@@ -14,6 +14,7 @@ PROGRAM = """
 RWStructuredBuffer<float> o : register(u0);
 struct Record { int3 lanes; };
 void increment(inout int2 value) { value += 1; }
+int2 pick(inout int index) { index = 1; return int2(5, 6); }
 [numthreads(1, 1, 1)]
 void compute_main() {
     int x = 1, w = 7, i = 0;
@@ -69,6 +70,26 @@ CASES = {
         "for (int j = 0; j < 3; q.wx = q.xw, j++) { o[j] = q.x; }",
         [1, 4, 1],
     ),
+    # DXC evaluates the call, which changes the index, before the target.
+    "swizzle_value_first": (
+        "v = (b[i].yx = pick(i)); o[0] = b[0].y; o[1] = b[1].y; o[2] = v.x;",
+        [1, 5, 5],
+    ),
+    "swizzle_compound_value_first": (
+        "v = (b[i].yx *= pick(i)); o[0] = b[0].y; o[1] = b[1].y; o[2] = b[1].x;",
+        [1, 10, 12],
+    ),
+    # Source variables that have the names of the temporaries.
+    "index_name_in_target": (
+        "int cgl_index_0 = 1; v = (b[cgl_index_0].yx = int2(5, 6));"
+        "o[0] = b[0].y; o[1] = b[1].y; o[2] = v.y;",
+        [1, 5, 6],
+    ),
+    "index_name_in_value": (
+        "int cgl_index_0 = 4, cgl_assigned_0 = 3;"
+        "v = (b[i].yx = int2(cgl_index_0, cgl_assigned_0)); o[0] = b[0].y; o[1] = v.y;",
+        [4, 3],
+    ),
     # The call copies the swizzle in and out through the same helper.
     "inout_index_once": (
         "increment(b[i++].yx); o[0] = i; o[1] = b[0].x; o[2] = b[1].x;",
@@ -86,3 +107,13 @@ def test_value_of_an_assignment(tmp_path, name, backend):
     code = crosstl.translate(str(path), backend=backend, format_output=False)
     result = run_on_host(tmp_path, HEADERS + code, {"o": [0.0] * len(expected)})
     assert result["o"] == expected
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+def test_slang_fixes_the_index_before_the_value(tmp_path, backend):
+    path = tmp_path / "program.slang"
+    statements = "v = (b[i].yx = pick(i)); o[0] = b[0].y; o[1] = b[1].y; o[2] = v.x;"
+    path.write_text(PROGRAM % statements, encoding="utf-8")
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    result = run_on_host(tmp_path, HEADERS + code, {"o": [0.0] * 3})
+    assert result["o"] == [5, 2, 5]
