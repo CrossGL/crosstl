@@ -5,6 +5,7 @@ import re
 from copy import deepcopy
 from dataclasses import replace
 from functools import lru_cache
+from itertools import chain
 from typing import (
     Any,
     Callable,
@@ -3339,6 +3340,15 @@ class MetalPreprocessor(
             )
             owner_contexts.append((struct, method_spans, constants))
 
+        # A later pass often sees only the original declarations. Build the
+        # local bindings only if a reference survives outside those spans.
+        references = self._struct_template_references(
+            code, struct_templates_by_name, excluded_spans
+        )
+        first = next(references, None)
+        if first is None:
+            return [], {}
+
         local_binding_owner_spans = [
             function.body_span
             for function in self._find_non_template_function_definitions(
@@ -3382,20 +3392,8 @@ class MetalPreprocessor(
             self, partial_match_type_aliases, concrete_structs_by_name
         )
         resume = 0
-        for match in named_identifiers(code, struct_templates_by_name):
-            i = match.start()
+        for i, ident, j in chain((first,), references):
             if i < resume:
-                continue
-            span = self._containing_span(i, excluded_spans)
-            if span is not None:
-                resume = span[1]
-                continue
-            ident = match.group()
-            consumed = len(ident)
-            j = i + consumed
-            while j < len(code) and code[j].isspace():
-                j += 1
-            if j >= len(code) or code[j] != "<":
                 continue
             angle_end = self._find_matching_angle(code, j)
             if angle_end is None:
@@ -3405,7 +3403,7 @@ class MetalPreprocessor(
             reference_name = re.sub(
                 r"\s*::\s*",
                 "::",
-                code[reference_start : i + consumed].strip(),
+                code[reference_start : i + len(ident)].strip(),
             )
             if "::" in reference_name:
                 globally_qualified = reference_name.startswith("::")
