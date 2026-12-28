@@ -124,6 +124,12 @@ def import_options(source_backend: str, overrides: dict) -> dict:
     return {**SOURCE_OPTIONS.get(source_backend, {}), **overrides}
 
 
+def reported_import_options(language: str, feature: dict) -> dict:
+    """Recover settings from the probe definition, never from options in an artifact."""
+    probe = Feature(language, feature["category"], feature["name"], None)
+    return import_options(INPUT_BACKENDS[language], probe_options(probe))
+
+
 def translate(
     source: str, suffix: str, backend: str, source_backend: str, **source_options
 ) -> str:

@@ -33,7 +33,6 @@ from tools.coverage import (
     report,
     runner,
 )
-from tools.coverage.model import Feature
 from tools.coverage.report import execution_verdicts
 
 from .. import text
@@ -351,8 +350,7 @@ def _translation_replay(source: str, target: str, feature: dict) -> list[str]:
     )
     importer = runner.INPUT_BACKENDS[source]
     backend = runner.OUTPUT_BACKENDS[target]
-    probe = Feature(source, feature["category"], name, None)
-    options = runner.import_options(importer, runner.probe_options(probe))
+    options = runner.reported_import_options(source, feature)
     if not options:
         return [
             write,
