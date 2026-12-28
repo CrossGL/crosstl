@@ -1,0 +1,1 @@
+- Slang input now joins two tuples with `concat`, keeping every member in order and evaluating each argument once.

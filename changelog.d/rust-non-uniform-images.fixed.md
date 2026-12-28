@@ -1,0 +1,1 @@
+Keep non-uniform selection of sampled textures in Rust output, including Metal argument buffers and HLSL descriptor arrays. Only shaders using the marked indices request non-uniform sampling capabilities.

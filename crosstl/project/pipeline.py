@@ -51144,7 +51144,7 @@ def _artifact_identity(record: Mapping[str, Any]) -> ArtifactIdentity | None:
 
 
 def _expected_artifact_identity(
-    root_path: Path,
+    resolved_root: Path | PureWindowsPath,
     project_output_path: Path,
     source: str,
     target: str,
@@ -51166,10 +51166,20 @@ def _expected_artifact_identity(
     )
     if normalized_target == "webgl" and stage in WEBGL_PROJECT_GLSLANG_STAGE_BY_LABEL:
         expected_relative = _webgl_stage_relative_path(expected_relative, stage)
-    expected_path = (output_base / expected_relative).resolve()
-    if not _is_relative_to(expected_path, root_path):
+    # A parallel publisher may replace this file between two resolutions. Use
+    # one snapshot for containment and naming. If NTFS reported the old handle
+    # under its delete-pending directory, resolve the original path once more.
+    path = output_base / expected_relative
+    resolved = _resolved_comparison_path(path)
+    if isinstance(resolved, PureWindowsPath) and resolved.is_relative_to(
+        PureWindowsPath(resolved.anchor, "$Extend", "$Deleted")
+    ):
+        resolved = _resolved_comparison_path(path)
+    try:
+        relative = resolved.relative_to(resolved_root)
+    except ValueError:
         return None
-    return source, normalized_target, _relpath(expected_path, root_path), variant
+    return source, normalized_target, relative.as_posix(), variant
 
 
 def _artifact_variant_identity(record: Mapping[str, Any]) -> str | None:
@@ -51268,6 +51278,7 @@ def _expected_artifact_identities(
     ) = None,
 ) -> set[ArtifactIdentity]:
     expected_identities = set()
+    resolved_root = _resolved_comparison_path(root_path)
     for unit in units:
         source = (
             unit.relative_path
@@ -51294,7 +51305,7 @@ def _expected_artifact_identities(
                         artifacts, source, target, variant
                     ):
                         identity = _expected_artifact_identity(
-                            root_path,
+                            resolved_root,
                             project_output_path,
                             source,
                             target,

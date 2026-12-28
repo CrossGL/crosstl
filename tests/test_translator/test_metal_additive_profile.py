@@ -478,7 +478,7 @@ def test_native_precise_additive_ci_requires_all_target_execution():
         Path(__file__).resolve().parents[2]
         / ".github/workflows/demo-project-testing.yml"
     ).read_text()
-    for job in ("mlx-metal-porting", "portable-host"):
+    for job in ("translator-native", "portable-host"):
         step = workflow_text.workflow_job_step_section(
             workflow, job, "Validate binary32 arithmetic"
         )

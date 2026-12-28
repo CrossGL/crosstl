@@ -384,10 +384,16 @@ def _publish(args: argparse.Namespace) -> int:
         data = pairs.reconcile(rows, measured)
     elif args.previous and args.previous.is_file():
         try:
-            data = pairs.reconcile(data, report.load(args.previous))
+            if data.get("pairs"):
+                # A full new measurement can repair a damaged previous publication.
+                data = pairs.reconcile(data)
+            else:
+                rows = {k: v for k, v in data.items() if k not in ("pairs", "matrix")}
+                data = pairs.reconcile(rows, report.load(args.previous))
         except (OSError, ValueError, KeyError) as error:
-            # Losing the carried matrix for one run is better than not publishing the rows.
-            print(f"warning: cannot read {args.previous}: {error}", file=sys.stderr)
+            # Replacing the branch here would discard the previous matrix and its measurement history.
+            print(f"error: cannot read {args.previous}: {error}", file=sys.stderr)
+            return 2
     try:
         paths = publish.write_site(data, args.output_dir, previous, args.repository)
     except ValueError as error:

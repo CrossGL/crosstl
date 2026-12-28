@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.rust_gpu_images import formatless_image_type
 from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
 from crosstl.translator.codegen.texture_lod_clamp import TextureLodClampUnsupportedError
 
@@ -35,8 +36,8 @@ shader Probe {{
 """
 
 
-def _translate(source, tmp_path, format_output=False):
-    path = tmp_path / "probe.cgl"
+def _translate(source, tmp_path, format_output=False, suffix=".cgl"):
+    path = tmp_path / f"probe{suffix}"
     path.write_text(source, encoding="utf-8")
     return crosstl.translate(str(path), backend="rust", format_output=format_output)
 
@@ -520,3 +521,83 @@ def test_images_rust_gpu_cannot_express_are_refused(
 ):
     with pytest.raises(RustLoweringRefused, match=message):
         _translate(_kernel(declarations, body, helpers), tmp_path)
+
+
+def test_only_valid_storage_formats_are_stripped_from_image_types():
+    assert formatless_image_type("imageBuffer<unknown>") == "imageBuffer"
+    assert formatless_image_type("uimageBuffer<r32ui>") == "uimageBuffer"
+    for invalid in (
+        "imageBuffer<bogus>",
+        "imageBuffer<r32ui>",
+        "samplerBuffer<unknown>",
+    ):
+        assert formatless_image_type(invalid) is None
+
+
+@pytest.mark.parametrize(
+    "suffix, declarations, binding",
+    [
+        (
+            ".hlsl",
+            """
+RWStructuredBuffer<float> fin : register(u0);
+RWStructuredBuffer<float4> outp : register(u1);
+RWBuffer<float4> img : register(u3);
+""",
+            3,
+        ),
+        (
+            ".slang",
+            """
+RWStructuredBuffer<float> fin;
+RWStructuredBuffer<float4> outp;
+RWBuffer<float4> img;
+[shader("compute")]
+""",
+            2,
+        ),
+    ],
+)
+def test_typed_texel_buffer_store_and_load_keep_their_index_and_binding(
+    tmp_path, suffix, declarations, binding
+):
+    source = declarations + """
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x;
+    img[int(i)] = float4(fin[i], 1.0, 2.0, 3.0);
+    outp[i] = img.Load(int(i));
+}
+"""
+    code = _translate(source, tmp_path, suffix=suffix)
+    flat = _flat(code)
+    assert (
+        f"binding = {binding})] img: &Image!(buffer, type=f32, sampled=false)" in flat
+    )
+    assert "img.write((i as i32), Vec4::new(fin[i as usize], 1.0, 2.0, 3.0))" in flat
+    assert "outp[i as usize] = img.read((i as i32))" in flat
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+def test_hlsl_storage_image_queries_return_texel_count_width_and_layers(tmp_path):
+    source = """
+RWStructuredBuffer<uint4> outp : register(u0);
+RWBuffer<float4> buf : register(u3);
+RWTexture1DArray<float4> tex : register(u8);
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint count;
+    uint width;
+    uint layers;
+    buf.GetDimensions(count);
+    tex.GetDimensions(width, layers);
+    outp[id.x] = uint4(count, width, layers, id.x);
+}
+"""
+    code = _translate(source, tmp_path, suffix=".hlsl")
+    flat = _flat(code)
+    assert "buf.query_size::<u32>()" in flat
+    assert "tex.query_size::<UVec2>().as_ivec2().x" in flat
+    assert "tex.query_size::<UVec2>().as_ivec2().y" in flat
+    assert "UVec4::new(count, width, layers, id.x)" in flat
+    assert_generated_rust_smoke_compiles(code, tmp_path)

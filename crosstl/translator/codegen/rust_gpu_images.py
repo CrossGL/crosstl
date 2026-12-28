@@ -53,6 +53,7 @@ from ..ast import (
     PrimitiveType,
     VariableNode,
 )
+from ..semantics.non_uniform_indices import NON_UNIFORM_INDEX_FUNCTIONS
 from ..semantics.texture_operands import (
     COMPARE_BIAS,
     register_texture_operand_target,
@@ -142,7 +143,7 @@ _COMPARE_METHODS = {
     ),
 }
 # The calls that read an image's description and none of its texels.
-_QUERY_PREFIXES = ("textureSize", "textureQuery", "textureSamples")
+_QUERY_PREFIXES = ("textureSize", "textureQuery", "textureSamples", "imageSize")
 _IMAGE_ONLY_CALLS = frozenset(
     {
         "texelFetch",
@@ -249,7 +250,9 @@ def formatless_image_type(type_name):
     """The CrossGL image type of a storage image type with its format (``image2D`` for ``image2D<rgba32f>``)."""
     name = str(type_name or "")
     shape = image_shape(name) if "<" in name else None
-    return name.split("<", 1)[0] if shape is not None and shape.format else None
+    # Typed UAV imports use <unknown> for formatless storage. image_shape validates the
+    # type and normalizes this marker to None, but it still needs the base image name.
+    return name.split("<", 1)[0] if shape is not None and not shape.sampled else None
 
 
 # The format the HLSL and Slang importers spell for a typed UAV, whose declaration has none.
@@ -752,7 +755,26 @@ def _operand_shape(generator, expr):
     )
 
 
-def _image_operand(generator, expr):
+def _sampled_image_index(generator, index):
+    """Keep spirv-std's NonUniform decorations on the sampled image selected by this index."""
+    name = _callee_name(index)
+    if (
+        name in NON_UNIFORM_INDEX_FUNCTIONS
+        and len(index.arguments or []) == 1
+        and not generator.is_user_defined_function(name)
+    ):
+        # rust-gpu strips spirv-std's NonUniform decorations unless the module declares
+        # ShaderNonUniform. Scope the capability request to shaders using such a sample.
+        value = generator.generate_expression(index.arguments[0])
+        return (
+            '{ unsafe { asm!(r#"OpExtension "SPV_EXT_descriptor_indexing""#, '
+            '"OpCapability ShaderNonUniform", "OpCapability SampledImageArrayNonUniformIndexing"); } '
+            f"{value} }}"
+        )
+    return generator.generate_expression(index)
+
+
+def _image_operand(generator, expr, *, sampling=False):
     """``(image, shape, reference)``: the Rust expression of an image (or of an element of an image array), its
     shape, and an expression of a reference to it, or ``(None, None, None)``."""
     shape = _operand_shape(generator, expr)
@@ -762,7 +784,11 @@ def _image_operand(generator, expr):
         array_type = generator.expression_result_type(expr.array_expr)
         sizes = _array_parts(generator, array_type)[1]
         array = generator.generate_expression(expr.array_expr)
-        index = generator.generate_expression(expr.index_expr)
+        index = (
+            _sampled_image_index(generator, expr.index_expr)
+            if sampling
+            else generator.generate_expression(expr.index_expr)
+        )
         if sizes == [None]:
             element = f"unsafe {{ {array}.index(({index}) as usize) }}"
             return element, shape, element
@@ -935,7 +961,7 @@ def _gather_call(generator, image, shape, sampler, arguments):
 
 
 def _sampled_call(generator, name, arguments):
-    image, shape, _reference = _image_operand(generator, arguments[0])
+    image, shape, _reference = _image_operand(generator, arguments[0], sampling=True)
     if image is None:
         return None
     if not shape.needs_sampler:

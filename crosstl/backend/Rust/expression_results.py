@@ -29,6 +29,7 @@ from .RustAst import (
     UnaryOpNode,
     VectorConstructorNode,
 )
+from .spirv_image_asm import spirv_image_read
 
 
 class RustExpressionResultMixin:
@@ -615,6 +616,14 @@ class RustExpressionResultMixin:
         if isinstance(expression, BreakNode):
             return self.generate_break_statement(expression, indent, loop_contexts)
         if isinstance(expression, FunctionCallNode):
+            if result_target is None and expression.name in (
+                "asm!",
+                "core::arch::asm!",
+                "std::arch::asm!",
+            ):
+                read = spirv_image_read(self, expression)
+                if read is not None:
+                    return f"{indent_str}{read};\n"
             trace = self.ray_trace_statement(expression, indent_str)
             if trace is None:
                 trace = self.ray_query_initialize_statement(expression, indent_str)

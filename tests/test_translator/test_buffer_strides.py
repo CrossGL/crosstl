@@ -344,3 +344,69 @@ def test_strides_execute_on_opengl(tmp_path):
         for buffer in buffers:
             buffer.release()
         context.release()
+
+
+@pytest.mark.parametrize(
+    "suffix, element, stride",
+    [
+        ("hlsl", "float", 4),
+        ("slang", "float", 4),
+        ("hlsl", "float3", 12),
+        ("slang", "float3", 16),
+    ],
+)
+def test_rust_structured_buffer_count_and_declared_byte_stride(
+    tmp_path, suffix, element, stride
+):
+    from .test_codegen.test_rust_codegen import assert_generated_rust_smoke_compiles
+
+    source = f"""
+StructuredBuffer<{element}> fin : register(t0);
+RWStructuredBuffer<uint2> outp : register(u1);
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {{
+    uint count;
+    uint stride;
+    fin.GetDimensions(count, stride);
+    outp[id.x] = uint2(count, stride);
+}}
+"""
+    if suffix == "slang":
+        source = source.replace("[numthreads", '[shader("compute")]\n[numthreads')
+    code = translate(tmp_path, "rust", source, suffix)
+    assert "fin.len() as u32" in code
+    assert f"stride = {stride};" in code
+    assert "UVec2::new(count, stride)" in code
+    if stride == 12:
+        # Packed HLSL float3 is bound as words. The query must still count elements.
+        assert "fin: &[u32]" in code and "/ 3" in code
+    else:
+        assert "count = (fin.len() as u32);" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+def test_rust_count_output_preserves_conditional_indexed_destination(tmp_path):
+    from .test_codegen.test_rust_codegen import assert_generated_rust_smoke_compiles
+
+    source = """
+shader main {
+    StructuredBuffer<vec2> points;
+    RWStructuredBuffer<uint> results;
+    compute {
+        @ numthreads(1, 1, 1)
+        void main() {
+            uint counts[2];
+            counts[1] = 0u;
+            if (results[0] > 0u) {
+                buffer_dimensions(points, counts[1]);
+            }
+            results[0] = counts[1];
+        }
+    }
+}
+"""
+    code = translate(tmp_path, "rust", source, "cgl")
+    assert re.search(
+        r"if [^{]+\{\s*counts\[1(?: as usize)?\] = \(points\.len\(\) as u32\);", code
+    ), code
+    assert_generated_rust_smoke_compiles(code, tmp_path)

@@ -22,7 +22,12 @@ from .hub_types import call_name
 from .rewrite import call, child_slots, get_child, set_child
 from .storage_blocks import _walk
 
-__all__ = ["entry_local_names", "separate_inout_sample_masks", "write_at_returns"]
+__all__ = [
+    "entry_local_names",
+    "place_slang_mask_word",
+    "separate_inout_sample_masks",
+    "write_at_returns",
+]
 
 _TARGETS = frozenset({"vulkan", "slang"})
 _GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl", "webgl"})
@@ -188,7 +193,7 @@ def _place_glsl_mask(function, index, parameter, attribute):
         _place_in_local(function, index, parameter, attribute, reads, writes)
 
 
-def _place_slang_mask_word(function, parameter):
+def place_slang_mask_word(function, parameter):
     """Expose one uint on SV_Coverage and keep the original word array inside the entry."""
     array = parameter.param_type
     if not isinstance(array, A.ArrayType):
@@ -248,6 +253,6 @@ def separate_inout_sample_masks(program, target) -> None:
                 _place_glsl_mask(function, index, parameter, attribute)
                 continue
             if target == "slang":
-                _place_slang_mask_word(function, parameter)
+                place_slang_mask_word(function, parameter)
             if "inout" in {str(q).lower() for q in parameter.qualifiers or []}:
                 _separate(function, index, parameter, attribute)

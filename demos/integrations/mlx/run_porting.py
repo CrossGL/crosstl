@@ -532,17 +532,12 @@ MLX_DIRECTX_VULKAN_FRONTIER_SOURCES = (
 # Before #2256 these produced SPIR-V that dropped the construct, so they were never translated correctly.
 # binary_two.metal left this set when the exact binary16 fmod helper reached SPIR-V (#3981); it is part
 # of the clean Vulkan frontier again, so it must translate and pass the Vulkan toolchain.
-# LayerNorm passes thread-local pointers to its threadgroup_sum helper, which SPIR-V
-# cannot lower yet (https://github.com/CrossGL/crosstl/issues/2283).
+# layer_norm.metal passes thread-local pointers to its threadgroup_sum helper; it
+# joined the clean Vulkan frontier when SPIR-V output learned to pass them (#2283).
 # random.metal's rbits union views a uint2 as uchar4[2]. SPIR-V refused that sub-word view
 # (#4795) until #4800 lowered a union's uchar4 byte view over its 32-bit storage words, so
 # random.metal is part of the clean Vulkan frontier again and must pass the Vulkan toolchain.
-MLX_VULKAN_FRONTIER_REFUSALS: dict[str, tuple[str, str]] = {
-    MLX_LAYER_NORM_SOURCE: (
-        "project.translate.vulkan-lowering-unsupported",
-        "https://github.com/CrossGL/crosstl/issues/2283",
-    ),
-}
+MLX_VULKAN_FRONTIER_REFUSALS: dict[str, tuple[str, str]] = {}
 # Sources whose kernels take the host's threadgroup size. Project translation sizes
 # such kernels at dispatch: HLSL reads the CROSSGL_WORKGROUP_SIZE_* macros and SPIR-V
 # declares LocalSizeId specialization constants, so DirectX and Vulkan translate them.
@@ -1361,6 +1356,9 @@ FFT_DIRECTX_WORKGROUP_ACCESS_ASSERTIONS = (
 # DirectX: MLX dispatches that kernel in (1, 1, 64) groups for a power-of-two
 # 256-point transform with four elements per thread.
 FFT_OPENGL_ENTRY_POINT = FFT_DIRECTX_ENTRY_POINT
+# Workgroup memory is named after its kernel, and the pointers into it are offsets.
+FFT_DIRECTX_WORKGROUP_MEMORY = f"{FFT_DIRECTX_ENTRY_POINT}_shared_in"
+FFT_OPENGL_WORKGROUP_MEMORY = f"{FFT_OPENGL_ENTRY_POINT}_shared_in"
 FFT_OPENGL_WORKGROUP_SIZE = FFT_DIRECTX_WORKGROUP_SIZE
 FFT_OPENGL_SPECIALIZATION_CONSTANTS = FFT_DIRECTX_SPECIALIZATION_CONSTANTS
 FFT_OPENGL_WORKGROUP_ACCESS_ASSERTIONS = FFT_DIRECTX_WORKGROUP_ACCESS_ASSERTIONS
@@ -8491,7 +8489,7 @@ def _check_fft_directx_toolchain(
     generated = generated_path.read_text(encoding="utf-8")
     _require(
         len(re.findall(r"\bvoid\s+CSMain\s*\(", generated)) == 1
-        and "groupshared float2 crosstl_workgroup_shared_in[256];" in generated
+        and f"groupshared float2 {FFT_DIRECTX_WORKGROUP_MEMORY}[256];" in generated
         and "[numthreads(1, 1, 64)]" in generated
         and "crossglNumWorkGroups * uint3(1, 1, 64)" in generated
         and "static const bool inv_ = false;" in generated
@@ -8503,11 +8501,16 @@ def _check_fft_directx_toolchain(
     )
     _require(
         re.search(r"\bgroupshared\s+[^;]*\*", generated) is None
-        and "crosstl_resource_ref_vec2 crosstl_ptr_buf" in generated
-        and "crosstl_workgroup_store_vec2(crosstl_ptr_buf," in generated
-        and "crosstl_workgroup_load_vec2(crosstl_ptr_buf," in generated
+        and re.search(
+            rf"^\s*{FFT_DIRECTX_WORKGROUP_MEMORY}\[[^;=]*_offset\b[^;=]*\] = ",
+            generated,
+            re.M,
+        )
+        and re.search(
+            rf"= {FFT_DIRECTX_WORKGROUP_MEMORY}\[[^;=]*_offset\b[^;=]*\];", generated
+        )
         and "nullptr" not in generated,
-        "DirectX FFT workgroup reference contract changed",
+        "DirectX FFT workgroup memory access contract changed",
     )
 
     dxc = shutil.which("dxc")
@@ -8775,7 +8778,7 @@ def _check_fft_opengl_toolchain(
     _require(
         generated.count(f"layout({local_size}) in;") == 1
         and re.search(
-            r"\bshared\s+vec2\s+crosstl_workgroup_shared_in\[256\];", generated
+            rf"\bshared\s+vec2\s+{FFT_OPENGL_WORKGROUP_MEMORY}\[256\];", generated
         )
         is not None,
         "OpenGL FFT artifact lost its host workgroup size or shared_in extent",

@@ -45,6 +45,7 @@ from .slang_object_nodes import (
     is_static,
     map_texts,
     node_name,
+    plain_function,
     reference,
     rename,
     texts,
@@ -77,6 +78,7 @@ from .SlangAst import (
     InitializerListNode,
     MemberAccessNode,
     MethodCallNode,
+    ReturnNode,
     StructNode,
     TernaryOpNode,
     UnaryOpNode,
@@ -233,6 +235,8 @@ class _Importer(
         self.structs = {}
         self.generic_structs = {}
         self.instances = {}  # concrete name -> (generic name, arguments)
+        self.tuple_structs = {}  # tuple arity -> generated generic struct name
+        self.tuple_concats = {}  # tuple type pair -> function combining their members
         self.functions = {}
         self.generic_functions = {}
         self.interfaces = {
@@ -873,6 +877,10 @@ class _Importer(
         known = type_query(self, node)
         if known is not None:
             return known
+        if name == "concat":
+            joined = self.tuple_concat_types(node)
+            if joined is not None:
+                return self.tuple_concat(node, *joined)
         if name == "makeTuple" and name not in self.functions:
             return self.tuple_value(node, expected)
         variable = self.lookup(name)
@@ -970,6 +978,29 @@ class _Importer(
             for item, member in zip(arguments, fields)
         ]
         return node
+
+    def tuple_concat(self, node, kinds, result):
+        # Slang's core.meta.slang expands each tuple into the result. Pass the two tuple
+        # values to a helper so an expression producing several members runs only once.
+        if kinds not in self.tuple_concats:
+            name = self.unique("crossgl_concat")
+            params = [
+                VariableNode(kind, side) for kind, side in zip(kinds, ("left", "right"))
+            ]
+            values = [
+                MemberAccessNode(reference(param.name), member.name)
+                for param in params
+                for member in self.structs[param.vtype].members
+            ]
+            body = [ReturnNode(FunctionCallNode(result, values))]
+            helper = plain_function(result, name, params, body)
+            self.functions[name] = [helper]
+            self.written_functions.append(helper)
+            self.tuple_concats[kinds] = name
+        return FunctionCallNode(
+            self.tuple_concats[kinds],
+            [self.expression(arg, kind) for arg, kind in zip(node.args, kinds)],
+        )
 
     def tuple_value(self, node, expected):
         kind = self.resolved(expected) if expected else None

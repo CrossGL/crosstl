@@ -244,6 +244,49 @@ def _write(path, data):
         (path.parent / name).write_text(text)
 
 
+def test_an_empty_matrix_cannot_replace_the_last_measurement(tmp_path):
+    previous = tmp_path / "previous" / "coverage.json"
+    _write(previous, _published())
+    current = tmp_path / "current" / "coverage.json"
+    _write(current, {**_published(), "commit": "e" * 40, "pairs": []})
+    site = tmp_path / "site"
+    args = [
+        "publish",
+        str(current),
+        "--previous",
+        str(previous),
+        "--output-dir",
+        str(site),
+    ]
+    assert cli.main(args) == 0
+    kept = report.load(site / "coverage.json")
+    assert kept["commit"] == "e" * 40 and kept["pairs"]
+    assert kept["matrix"] == _published()["matrix"]
+
+
+def test_a_full_matrix_can_repair_a_missing_split_file(tmp_path):
+    previous = tmp_path / "previous" / "coverage.json"
+    _write(previous, _published())
+    (previous.parent / "features" / "pairs" / "hlsl-to-glsl.json").unlink()
+    current = tmp_path / "current" / "coverage.json"
+    _write(current, _published())
+    site = tmp_path / "site"
+    assert (
+        cli.main(
+            [
+                "publish",
+                str(current),
+                "--previous",
+                str(previous),
+                "--output-dir",
+                str(site),
+            ]
+        )
+        == 0
+    )
+    assert report.load(site / "coverage.json")["pairs"]
+
+
 def test_publish_keeps_the_previous_matrix_for_a_report_without_one(tmp_path):
     previous = _published()
     _write(tmp_path / "previous" / "coverage.json", previous)
@@ -520,12 +563,17 @@ def test_reconcile_drops_stale_reasons_and_runtimes_and_shows_skips():
     mad["unrun"] = [
         f"on {device}, its native probe did not run (invalid)\ncompiler details"
     ]
-    sqrt.update(outcome="supported", unrun=["stale reason"])
+    sqrt.update(
+        outcome="supported",
+        unrun=["stale reason"],
+        runtime_failures={device: "timeout"},
+    )
     gone["runtime"] = device
     (kept,) = pairs.reconcile(data)["pairs"]
     assert kept["executed"] == 0
     assert "executions" not in kept and "runtime" not in kept
     assert "unrun" not in kept["features"][1]
+    assert "runtime_failures" not in kept["features"][1]
     page = publish.cell_markdown(kept, data)
     assert "No compute probe returned a runtime verdict" in page
     assert "did not run (invalid)" in page and "`mad`" in page

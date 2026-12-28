@@ -987,12 +987,13 @@ class RustOperatorMixin:
         self.validate_swizzle_assignment_target(target, components)
 
         target_type = self.expression_result_type(target)
-        rhs = self.generate_expression_with_type(value, target_type)
-        rhs = self.normalize_assignment_rhs(target_type, value, rhs, operator)
         rhs_info = self.vector_type_info(self.expression_result_type(value))
         target_info = self.vector_type_info(target_type)
         if rhs_info is None and target_info is not None:
-            rhs = self.normalize_typed_expression_value(value, rhs, target_type)
+            # The component writes below already broadcast a scalar temporary.
+            target_type = target_info["component_type"]
+        rhs = self.generate_expression_with_type(value, target_type)
+        rhs = self.normalize_assignment_rhs(target_type, value, rhs, operator)
 
         object_expr = getattr(target, "object_expr", getattr(target, "object", None))
         self.assignment_lhs_depth += 1
@@ -1135,7 +1136,9 @@ class RustOperatorMixin:
         if reference_expr is not None:
             return reference_expr
 
-        vector_expr = self.normalize_vector_typed_expression(expr, target_type)
+        vector_expr = self.normalize_vector_typed_expression(
+            expr, generated_expr, target_type
+        )
         if vector_expr is not None:
             return vector_expr
         matrix_expr = self.normalize_matrix_typed_expression(expr, target_type)

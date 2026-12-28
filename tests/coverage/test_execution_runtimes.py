@@ -8,7 +8,7 @@ import pytest
 from tests.conformance import runner as harness
 from tests.conformance import runtimes
 from tools.coverage import execution, lanes, lowering, probes, validators
-from tools.coverage.model import Feature, Result, Signature, Type
+from tools.coverage.model import VOID, Feature, Result, Signature, Type
 
 from .execution_cases import CALLS, NATIVE, SIN, fake_harness, hlsl_result
 
@@ -313,6 +313,34 @@ def test_a_probe_that_reads_a_clock_or_a_ray_query_keeps_its_validation_result(
         monkeypatch.setattr(execution, "as_spirv", lambda language, text, **_: source)
         probe = Result(feature, "input", "supported", sources=(source, source))
         assert execution.run([probe])[0][0].outcome == outcome
+
+
+@pytest.mark.parametrize("aborts", ["native", "translated"])
+def test_shader_abort_is_validated_without_submitting_the_shader(monkeypatch, aborts):
+    fake_harness(monkeypatch, "preserved", 1, "vulkan-lavapipe")
+    monkeypatch.setattr(lowering, "can_lower", lambda language: True)
+    monkeypatch.setattr(
+        harness,
+        "run_suite",
+        lambda *_args, **_kwargs: pytest.fail("submitted an abort shader"),
+    )
+
+    def assembly(language, text, **_):
+        return (
+            "  OpAbortKHR %message %value\n"
+            if text.startswith(aborts)
+            else "OpReturn\n"
+        )
+
+    monkeypatch.setattr(execution, "as_spirv", assembly)
+    feature = Feature("slang", "function", "abort", Signature(VOID, ()))
+    probe = Result(
+        feature, "input", "supported", sources=("native fin", "translated fin")
+    )
+    (result,), _ = execution.run([probe])
+    assert result.outcome == "supported"
+    assert not result.runtime
+    assert "OpAbortKHR" in result.unrun
 
 
 @pytest.mark.parametrize("language", sorted(execution.VIA_SPIRV))

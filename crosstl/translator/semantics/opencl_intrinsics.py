@@ -43,4 +43,47 @@ for _op in ("vload", "vstore"):
             VECTOR_MEMORY[_op + _tail] = (_width, True, False)
             if _width > 1:
                 VECTOR_MEMORY[_op + "a" + _tail] = (_width, True, True)
-OPENCL_FUNCTIONS = frozenset(OPENCL_MATH) | frozenset(VECTOR_MEMORY)
+# OpenCL C 6.15.6 returns signed masks from comparisons, including for double vectors.
+OPENCL_COMPARISONS = frozenset(
+    "isequal isnotequal isgreater isgreaterequal isless islessequal islessgreater".split()
+)
+# OpenCL C 6.15.1. The three dimensionless queries take no argument. Every
+# result except get_work_dim is the device's size_t, including the linear IDs.
+WORK_ITEM_QUERIES = {
+    "get_work_dim": 0,
+    "get_global_linear_id": 0,
+    "get_local_linear_id": 0,
+    "get_global_size": 1,
+    "get_global_id": 1,
+    "get_local_size": 1,
+    "get_enqueued_local_size": 1,
+    "get_local_id": 1,
+    "get_num_groups": 1,
+    "get_group_id": 1,
+    "get_global_offset": 1,
+}
+DATA_FUNCTIONS = {"upsample": 2, "shuffle": 2, "shuffle2": 3, "vec_step": 1}
+EXTENDED_BITS = {
+    "bit_reverse": 1,
+    "bitfield_extract_signed": 3,
+    "bitfield_extract_unsigned": 3,
+    "bitfield_insert": 4,
+}
+# OpenCL C 6.15.3. The unpacked operands are char4 or uchar4. Packed
+# operands are uint words, with the signedness of their bytes in the name.
+PACKED_DOTS = {
+    f"{operation}_4x8packed_{signs}_{'uint' if signs == 'uu' else 'int'}": signs
+    for operation in ("dot", "dot_acc_sat")
+    for signs in ("ss", "su", "us", "uu")
+}
+OPENCL_FUNCTIONS = (
+    frozenset(WORK_ITEM_QUERIES)
+    | frozenset(OPENCL_MATH)
+    | frozenset(VECTOR_MEMORY)
+    | frozenset(DATA_FUNCTIONS)
+    | frozenset(EXTENDED_BITS)
+    | frozenset(PACKED_DOTS)
+    | {"dot_acc_sat"}
+    | OPENCL_COMPARISONS
+    | {"bitselect", "select"}
+)

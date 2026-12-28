@@ -1,12 +1,12 @@
 // vkrun: execute one SPIR-V compute entry point on the first Vulkan device the loader exposes.
 //
-// usage: vkrun <module.spv> <entry> <gx> <gy> <gz> [<set>.]<binding>:<in|out|inout|uniform|addresses>:<file>[:<bytes>] ...
+// usage: vkrun <module.spv> <entry> <gx> <gy> <gz> [<set>.]<binding>:<in|out|inout|uniform|addresses|uniform-addresses>:<file>[:<bytes>] ...
 //              [push:<file>] [res:<manifest>]
 //   A buffer lives in descriptor set 0 unless its binding names another set. `in`/`out`/`inout` buffers are
 //   storage buffers: for `in`/`inout` the file is uploaded, for `out`/`inout` the buffer is written back to the
 //   same path (an `out` buffer needs :<bytes>). A `uniform` buffer is a uniform buffer uploaded from the file.
 //   An `addresses` buffer is a storage buffer that holds the 64-bit device address of every buffer, in the order of
-//   the arguments; its file is not read.
+//   the arguments; its file is not read. `uniform-addresses` binds the same table as a uniform buffer.
 //   `push:<file>` pushes the file's first bytes, up to maxPushConstantsSize, as compute push constants at offset 0.
 //   `res:<manifest>` binds images, samplers and texel buffers, one per manifest line:
 //     <set> <binding> <VkDescriptorType> <count> <VkFormat> <VkImageType> <VkImageViewType> <width> <height>
@@ -116,6 +116,19 @@ static VkDeviceMemory host_buffer(VkPhysicalDevice pd, VkDevice dev, VkDeviceSiz
   return mem;
 }
 
+// A set or binding must be decimal and leave room for its one-past count.
+static int descriptor_index(const char *text, uint32_t *out) {
+  if (!*text) return 0;
+  uint64_t value = 0;
+  for (; *text; text++) {
+    if (*text < '0' || *text > '9') return 0;
+    value = value * 10 + (*text - '0');
+    if (value >= UINT32_MAX) return 0;
+  }
+  *out = (uint32_t)value;
+  return 1;
+}
+
 static Res *read_manifest(const char *path, int *n) {
   FILE *f = fopen(path, "r");
   if (!f) {
@@ -129,11 +142,13 @@ static Res *read_manifest(const char *path, int *n) {
   char name[1024];
   for (;;) {
     Res r = {0};
-    int got = fscanf(f, "%u %u %u %u %u %u %u %u %u %u %u %u %u %u %1023[^\n]", &r.set, &r.binding, &r.type, &r.count,
+    char set[32], binding[32];
+    int got = fscanf(f, "%31s %31s %u %u %u %u %u %u %u %u %u %u %u %u %1023[^\n]", set, binding, &r.type, &r.count,
                      &r.format, &r.image_type, &r.view_type, &r.width, &r.height, &r.depth, &r.layers, &r.levels,
                      &r.samples, &r.compares, name);
     if (got == EOF) break;
-    if (got != 15 || !r.count || !r.levels || r.type > VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER || dir + strlen(name) >= sizeof r.path) {
+    if (got != 15 || !descriptor_index(set, &r.set) || !descriptor_index(binding, &r.binding) ||
+        !r.count || !r.levels || r.type > VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER || dir + strlen(name) >= sizeof r.path) {
       printf("error bad resource line %d in %s\n", *n + 1, path);
       exit(1);
     }
@@ -302,20 +317,41 @@ int main(int argc, char **argv) {
     char tmp[1200] = {0};
     strncpy(tmp, argv[a], sizeof tmp - 1);
     char *b = strtok(tmp, ":"), *m = strtok(NULL, ":"), *p = strtok(NULL, ":"), *s = strtok(NULL, ":");
-    if (!b || !m || !p) {
+    if (!b || !m || !p || argv[a][0] == ':' || strstr(argv[a], "::") || strlen(argv[a]) >= sizeof tmp) {
       printf("error bad buffer spec %s\n", argv[a]);
       return 1;
     }
     Buf *buf = &bufs[nb++];
-    const char *dot = strchr(b, '.');
-    buf->set = dot ? (uint32_t)atoi(b) : 0;
-    buf->binding = (uint32_t)atoi(dot ? dot + 1 : b);
-    buf->uniform = !strcmp(m, "uniform");
-    buf->addresses = !strcmp(m, "addresses");
+    char *dot = strchr(b, '.');
+    if (dot) *dot++ = '\0';
+    if ((dot && !descriptor_index(b, &buf->set)) || !descriptor_index(dot ? dot : b, &buf->binding)) {
+      printf("error bad descriptor binding in %s\n", argv[a]);
+      return 1;
+    }
+    int uniform_addresses = !strcmp(m, "uniform-addresses");
+    buf->uniform = uniform_addresses || !strcmp(m, "uniform");
+    buf->addresses = uniform_addresses || !strcmp(m, "addresses");
+    if (!buf->uniform && !buf->addresses && strcmp(m, "in") && strcmp(m, "out") && strcmp(m, "inout")) {
+      printf("error bad buffer mode %s\n", m);
+      return 1;
+    }
     use_addresses |= buf->addresses;
     buf->mode = buf->addresses ? 0 : !strcmp(m, "in") || buf->uniform ? 1 : !strcmp(m, "out") ? 2 : 3;
     strncpy(buf->path, p, sizeof buf->path - 1);
     buf->size = s ? (VkDeviceSize)atoll(s) : 0;
+  }
+
+  // Binding numbers may have gaps and repeat in different sets, but each pair must be unique.
+  for (int i = 0; i < nb + nr; i++) {
+    uint32_t set = i < nb ? bufs[i].set : res[i - nb].set;
+    uint32_t binding = i < nb ? bufs[i].binding : res[i - nb].binding;
+    for (int j = 0; j < i; j++) {
+      if (set == (j < nb ? bufs[j].set : res[j - nb].set) &&
+          binding == (j < nb ? bufs[j].binding : res[j - nb].binding)) {
+        printf("error duplicate descriptor binding %u.%u\n", set, binding);
+        return 1;
+      }
+    }
   }
 
   VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "vkrun", 1, "none", 1, VK_API_VERSION_1_3};

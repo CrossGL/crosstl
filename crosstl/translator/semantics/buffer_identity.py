@@ -77,6 +77,9 @@ def ask_host_about_buffers(program, target) -> int:
     textures = target not in _SIZE_TELLS_NULL_TEXTURES and all(
         function.name != _NULL_TEXTURE for function in functions
     )
+    # Every entry adds constants to the same module. Reserve the host's three size
+    # ids once and draw from the remaining ids in order, including in helpers.
+    ids = _free_ids(program)
     kernels = {}
     for function in functions:
         if function.body is None or not (
@@ -84,7 +87,7 @@ def ask_host_about_buffers(program, target) -> int:
         ):
             continue
         buffers = _buffer_arguments(program, function, textures)
-        kernels[id(function)] = buffers, _HostConstants(program, function)
+        kernels[id(function)] = buffers, _HostConstants(program, function, ids)
     rewrites = answer_helpers(
         functions, kernels, _asks_for_null, _answer, _is_opaque if textures else None
     )
@@ -164,8 +167,9 @@ class _Answered:
 class _HostConstants:
     """The constants that tell which arguments of ``function`` are one buffer, and which are null."""
 
-    def __init__(self, program, function):
+    def __init__(self, program, function, ids):
         self.program, self.function = program, function
+        self.ids = ids
         self.names = {}
         self.bound = set()  # The buffers that are never null.
 
@@ -176,9 +180,7 @@ class _HostConstants:
             name = _unique(
                 f"{self.function.name}_{left}_is_{right}", _global_names(self.program)
             )
-            number = A.LiteralNode(
-                next(_free_ids(self.program)), A.PrimitiveType("int")
-            )
+            number = A.LiteralNode(next(self.ids), A.PrimitiveType("int"))
             constant = A.VariableNode(
                 name,
                 A.PrimitiveType("bool"),

@@ -240,6 +240,57 @@ def test_a_local_sm_id_is_not_a_register_read(tmp_path):
     assert "gl_SMIDNV" not in imported
 
 
+def test_warp_match_all_compares_ballots_at_the_requested_mask_width(tmp_path):
+    prelude = (
+        "def mojo_match_all(u: UInt32) -> UInt32:\n    return u\n\n"
+        "def advance(mut x: Float32) -> Float32:\n    x += 1.0\n    return x\n\n"
+    )
+    body = (
+        "var r = warp.match_all[mask_type=DType.uint32](advance(x))\n"
+        "var s = warp.match_all[mask_type=DType.uint32](a)\n"
+        "outp[i] = Int32(r | s | mojo_match_all(u))"
+    )
+    imported = _import(tmp_path, body, prelude)
+    assert imported.count("advance(x)") == 1
+    assert "mojo_match_all_(uint(floatBitsToUint(advance(x))))" in imported
+    assert "mojo_match_all_(uint(a))" in imported
+    assert "mojo_match_all(u)" in imported
+    # For a wave64 with only bit 47 disagreeing, both low words are all ones.
+    # A whole-wave equality check would incorrectly return zero.
+    assert imported.count("uint mojo_match_all_(uint bits)") == 1
+    assert "WaveReadLaneFirst(bits)" in imported
+    assert "WaveActiveBallot(bits == first).x" in imported
+    assert "WaveActiveBallot(true).x" in imported
+    assert "matched == active ? active : 0u" in imported
+    assert "WaveActiveAllEqual" not in imported
+
+
+@pytest.mark.parametrize("parameters", ["", "[mask_type=DType.uint64]"])
+def test_warp_match_all_does_not_narrow_an_unknown_or_wide_mask(tmp_path, parameters):
+    with pytest.raises(MojoImportRefused, match="mask_type is not DType.uint32"):
+        _import(tmp_path, f"outp[i] = Int32(warp.match_all{parameters}(x))")
+
+
+def test_a_local_cannot_capture_the_warp_match_helper(tmp_path):
+    imported = _import(
+        tmp_path,
+        "var mojo_match_all = a\n"
+        "var r = warp.match_all[mask_type=DType.uint32](u)\n"
+        "outp[i] = Int32(r) + mojo_match_all",
+    )
+    assert "uint mojo_match_all_(uint bits)" in imported
+    assert "mojo_match_all_(uint(u))" in imported
+
+
+def test_a_user_function_cannot_capture_a_warp_match_ballot(tmp_path):
+    with pytest.raises(MojoImportRefused, match="hides a lane operation"):
+        _import(
+            tmp_path,
+            "outp[i] = Int32(warp.match_all[mask_type=DType.uint32](x))",
+            "def WaveActiveBallot(x: Bool) -> UInt32:\n    return UInt32(x)\n\n",
+        )
+
+
 @pytest.mark.parametrize(
     ("statement", "crossgl"),
     [

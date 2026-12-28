@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Translate every example to every backend its category supports.
 
-A translation passes when it writes non-trivial output with no leaked AST node
-names, or, for a pair listed in EXPECTED_REJECTIONS, when the backend refuses
-it. Any other outcome fails the run, including a listed pair that now
-translates: delete its entry so the pair is tested from then on.
+A translation passes when it writes fresh, non-trivial output with no leaked
+AST node names. A pair in EXPECTED_REJECTIONS must raise the listed diagnostic.
+If it now translates, remove that entry so the generated output is tested.
 """
 
 import argparse
 import os
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -101,37 +101,28 @@ BACKEND_COMPATIBILITY = {
     ],
     "gpu_computing": ["cuda", "hip", "mojo", "opencl", "rust", "webgl", "wgsl"],
 }
+# Match the diagnostic code. A crash or an unrelated refusal always fails the example.
 EXPECTED_REJECTIONS = {
+    # WebGL has no compute stage.
     (
         "compute",
         "ParticleSimulation",
         "webgl",
-    ): (
-        "WebGL codegen intentionally rejects compute stages; use WebGPU/WGSL for compute."
-    ),
+    ): "project.translate.webgl-stage-unsupported",
     (
         "gpu_computing",
         "MatrixMultiplication",
         "webgl",
-    ): (
-        "WebGL codegen intentionally rejects compute stages; use WebGPU/WGSL for compute."
-    ),
+    ): "project.translate.webgl-stage-unsupported",
+    # The divergent warp shuffle would need a workgroup barrier in non-uniform control flow.
     (
         "gpu_computing",
         "MatrixMultiplication",
         "wgsl",
-    ): (
-        "WGSL allows workgroup barriers only in uniform control flow (WGSL "
-        "section 15.2), and the warp shuffle inside the divergent branch needs one."
-    ),
-    # Rust output writes rust-gpu (spirv_std) kernels and refuses, by construct, what it does not lower yet:
-    # textures and samplers, uniforms whose std140 layout differs from rust-gpu's #[repr(C)]
-    # glam layout, Booleans in buffers and buffer pointers passed to helpers.
+    ): "project.translate.wgsl-cuda-warp-intrinsic-unsupported",
+    # The resource layouts and buffer pointers in these examples have no rust-gpu lowering.
     **{
-        (category, name, "rust"): (
-            "Rust output refuses resources and intrinsics rust-gpu does not lower yet "
-            "with a typed diagnostic instead of writing code rust-gpu rejects."
-        )
+        (category, name, "rust"): "project.translate.rust-lowering-unsupported"
         for category, name in (
             ("advanced", "GenericPatternMatching"),
             ("cross_platform", "UniversalPBRShader"),
@@ -139,12 +130,9 @@ EXPECTED_REJECTIONS = {
             ("gpu_computing", "MatrixMultiplication"),
         )
     },
-    # CUDA and HIP declare only __global__ kernels, so a vertex or fragment entry has no form there.
+    # CUDA, HIP and OpenCL C support kernels only. These examples have graphics stages.
     **{
-        (category, name, backend): (
-            f"{backend.upper()} has no graphics pipeline: a __global__ kernel is its only "
-            "entry point, so the example's vertex and fragment entries are refused."
-        )
+        (category, name, backend): f"project.translate.{backend}-stage-unsupported"
         for category, name in (
             ("advanced", "ArrayTest"),
             ("advanced", "GenericPatternMatching"),
@@ -152,31 +140,19 @@ EXPECTED_REJECTIONS = {
             ("graphics", "PerlinNoise"),
             ("graphics", "SimpleShader"),
         )
-        for backend in ("cuda", "hip")
+        for backend in ("cuda", "hip", "opencl")
     },
-    # OpenCL C declares only __kernel functions, so a vertex or fragment entry has no form there either.
-    **{
-        (category, name, "opencl"): (
-            "OpenCL C has no graphics pipeline: a __kernel is its only entry point, so the "
-            "example's vertex and fragment entries are refused."
-        )
-        for category, name in (
-            ("advanced", "ArrayTest"),
-            ("advanced", "GenericPatternMatching"),
-            ("cross_platform", "UniversalPBRShader"),
-            ("graphics", "ComplexShader"),
-            ("graphics", "PerlinNoise"),
-            ("graphics", "SimpleShader"),
-        )
-    },
+    (
+        "cross_platform",
+        "UniversalPBRShader",
+        "opencl",
+    ): "project.translate.opencl-stage-unsupported",
+    # OpenCL C pads a float3 to 16 bytes where std430 can use the last four bytes for another member.
     (
         "compute",
         "ParticleSimulation",
         "opencl",
-    ): (
-        "OpenCL C pads a float3 inside a structure to 16 bytes, where the std430 vec3 "
-        "leaves its last 4 bytes to the next member, so the buffer structures are refused."
-    ),
+    ): "project.translate.opencl-lowering-unsupported",
 }
 
 
@@ -191,7 +167,9 @@ def parse_args(argv=None):
 
 
 def validate_generated_output(output_file):
-    if not output_file.exists() or output_file.stat().st_size <= 100:
+    if not output_file.is_file():
+        return f"Translator did not write {output_file.name}"
+    if output_file.stat().st_size <= 100:
         return "Output file too small"
 
     output_text = output_file.read_text(encoding="utf-8", errors="replace")
@@ -219,8 +197,11 @@ def translate_example(source, backend, output_file):
         return [output_file]
     except OpenGLRepeatedStageEntryError as refusal:
         entries = [entry for _stage, entry in refusal.stage_entries]
+    outputs = crosstl.translate_entries(str(source), backend, entries)
+    if not entries or sorted(outputs) != sorted(entries):
+        raise ValueError(f"Expected entry points {entries}, got {list(outputs)}")
     written = []
-    for entry, code in crosstl.translate_entries(str(source), backend, entries).items():
+    for entry, code in outputs.items():
         entry_file = output_file.with_name(f"{source.stem}.{entry}{BACKENDS[backend]}")
         entry_file.write_text(code, encoding="utf-8")
         written.append(entry_file)
@@ -231,18 +212,32 @@ def run_case(category, name, backend, output_root):
     """Return None when the case behaves as expected, else the reason it failed."""
     source = EXAMPLES_ROOT / category / f"{name}.cgl"
     output_file = output_root / backend / category / f"{name}{BACKENDS[backend]}"
-    output_file.parent.mkdir(parents=True, exist_ok=True)
-    rejected = (category, name, backend) in EXPECTED_REJECTIONS
+    expected = EXPECTED_REJECTIONS.get((category, name, backend))
     try:
-        written = translate_example(source, backend, output_file)
+        output_file.parent.mkdir(parents=True, exist_ok=True)
+        # A previous run can leave valid-looking files behind. Validate all new entries before replacing any.
+        with TemporaryDirectory(dir=output_file.parent) as folder:
+            written = translate_example(
+                source, backend, Path(folder) / output_file.name
+            )
+            if expected:
+                return "This route now translates. Please delete its EXPECTED_REJECTIONS entry."
+            for path in written:
+                error = validate_generated_output(path)
+                if error:
+                    return error
+            for path in written:
+                path.replace(output_file.parent / path.name)
     except Exception as exc:
-        return None if rejected else f"{type(exc).__name__}: {exc}"
-    if rejected:
-        return "translates now; delete its EXPECTED_REJECTIONS entry"
-    for path in written:
-        error = validate_generated_output(path)
-        if error:
-            return error
+        code = getattr(exc, "project_diagnostic_code", None)
+        if expected and code == expected:
+            return None
+        failure = f"{type(exc).__name__}: {exc}"
+        if expected:
+            return (
+                f"Expected {expected}, got {code or 'no diagnostic code'} ({failure})"
+            )
+        return failure
     return None
 
 

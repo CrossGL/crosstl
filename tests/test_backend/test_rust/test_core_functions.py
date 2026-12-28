@@ -7,6 +7,7 @@ import pytest
 
 import crosstl
 from crosstl.backend.Rust.core_functions import FLOAT_TEMPLATES
+from tests.kernel_value_helpers import kernel_values
 from tests.test_backend.test_rust.test_codegen import parse_and_generate
 
 SHADER = """
@@ -75,6 +76,79 @@ def test_wrapping_methods_apply_to_any_integer_expression():
 def test_category_constants_are_the_numbers_classify_gives():
     result = flat("if o[0].classify() == FpCategory::Infinite { u[0] = 1; }")
     assert "glam_float_classify(o[0]) == 1u" in result
+
+
+def test_integer_decode_projection_types():
+    result = flat(
+        "let m = o[0].integer_decode().0; let e = o[0].integer_decode().1; let s = o[0].integer_decode().2;"
+    )
+    assert "uint64_t m = glam_float_integer_decode(o[0]).field0;" in result
+    assert "int16_t e = glam_float_integer_decode(o[0]).field1;" in result
+    assert "int8_t s = glam_float_integer_decode(o[0]).field2;" in result
+    assert result.count("floatBitsToUint(x)") == 1
+    assert "double_integer_decode" not in result
+
+
+def test_integer_decode_respects_user_methods():
+    result = parse_and_generate(
+        "struct S { a: f32 } impl S { fn integer_decode(self) -> (u32, bool) { (7u32, true) } }"
+        "fn take(x: S) -> u32 { x.integer_decode().0 }"
+    )
+    assert "return S_integer_decode(x).field0;" in result
+    assert "glam_float_integer_decode" not in result
+
+
+# Raw input bits, then the two words of the significand, signed exponent and sign
+# from num_traits::Float::integer_decode. Keep the NaN payload and negative zero.
+_DECODE = {
+    "f32": [
+        (0x80000000, 0, 0, -150, -1),
+        (0x00000001, 2, 0, -150, 1),
+        (0x007FFFFF, 0xFFFFFE, 0, -150, 1),
+        (0x00800000, 0x800000, 0, -149, 1),
+        (0xBFC00000, 0xC00000, 0, -23, -1),
+        (0x7F800000, 0x800000, 0, 105, 1),
+        (0xFFC0004D, 0xC0004D, 0, 105, -1),
+    ],
+    "f64": [
+        (0x8000000000000000, 0, 0, -1075, -1),
+        (0x0000000000000001, 2, 0, -1075, 1),
+        (0x000FFFFFFFFFFFFF, -2, 0x1FFFFF, -1075, 1),
+        (0x0010000000000000, 0, 0x100000, -1074, 1),
+        (0xBFF8000000000000, 0, 0x180000, -52, -1),
+        (0x7FF0000000000000, 0, 0x100000, 972, 1),
+        (0xFFF800000000004D, 77, 0x180000, 972, -1),
+    ],
+}
+
+
+@pytest.mark.parametrize("target", ["rust", "vulkan"])
+@pytest.mark.parametrize("scalar", _DECODE)
+def test_integer_decode_values(tmp_path, scalar, target):
+    source = """#![no_std]
+use spirv_std::{spirv, glam::UVec3, num_traits::Float};
+#[spirv(compute(threads(1)))]
+pub fn decode(
+    #[spirv(global_invocation_id)] id: UVec3,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] x: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] outp: &mut [i32],
+) {
+    let i = id.x as usize;
+    let (m, e, s) = x[i].integer_decode();
+    outp[i * 4] = m as i32;
+    outp[i * 4 + 1] = (m >> 32) as i32;
+    outp[i * 4 + 2] = e as i32;
+    outp[i * 4 + 3] = s as i32;
+}
+""".replace("f32", scalar)
+    rows = _DECODE[scalar]
+    inputs = [row[0] for row in rows]
+    expected = [value for row in rows for value in row[1:]]
+    buffers = [("I" if scalar == "f32" else "Q", inputs), ("i", [42] * len(expected))]
+    _, values = kernel_values(
+        tmp_path, source, target, buffers, len(rows), suffix=".rs"
+    )
+    assert list(values) == expected
 
 
 def test_a_function_of_the_program_keeps_its_name():
