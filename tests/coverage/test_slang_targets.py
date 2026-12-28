@@ -28,7 +28,6 @@ def _slang_compiler(monkeypatch, accepts: set[str]) -> list[tuple[str, str]]:
 
     monkeypatch.setattr(validators, "available", lambda language, target="": True)
     monkeypatch.setattr(runner, "_validated", validated)
-    monkeypatch.setattr(runner, "parse_crossgl", lambda source: None)
     monkeypatch.setattr(runner, "translate", lambda *args: "translated slang")
     monkeypatch.setattr(
         runner,
