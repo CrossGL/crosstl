@@ -24,6 +24,7 @@ from .enum_utils import (
 )
 from .hlsl_constant_matrices import hlsl_constant_matrix_member_type
 from .hlsl_entry_arguments import rename_references
+from .hlsl_texel_buffers import texel_buffer_base_type
 from .image_access_contracts import (
     TEXTURE_COMPARE_INTRINSIC_NAMES,
     TEXTURE_GATHER_COMPARE_INTRINSIC_NAMES,
@@ -647,6 +648,7 @@ class DirectXResourceGlobalMixin:
         return (
             bool(qualifiers & {"uniform", "buffer"})
             or self.is_resource_parameter_type(vtype)
+            or texel_buffer_base_type(vtype) is not None
             or self.is_hlsl_readonly_buffer_type(vtype)
             or self.is_hlsl_uav_buffer_type(vtype)
             or self.is_hlsl_constant_buffer_type(vtype)
