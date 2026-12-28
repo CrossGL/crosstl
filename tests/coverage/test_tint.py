@@ -327,7 +327,7 @@ def test_webgpu_keeps_ordinary_probes_pairs_and_explicit_runtimes_on_spirv(
         assert selection == runtimes and items == [(0, result)]
         native = {"outcome": "invalid", "message": error}
         translated = {"outcome": "preserved"}
-        record = (native, translated, {}, False, "", True, None, None)
+        record = (native, translated, {}, False, "", True, None, None, False)
         return {0: record}, "vulkan-lavapipe", {}
 
     monkeypatch.setattr(execution, "_kept", lambda _: None)

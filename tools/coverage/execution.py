@@ -48,7 +48,9 @@ output element, which starts as the harness's fill word, and none of those
 inputs equals it or lies beyond it, so a compare-exchange with swapped arguments would write the same words as a right
 one. Its inputs therefore hold a few chosen words too (:data:`_ATOMIC_WORDS`).
 
-The two probes must write the same words, with three exceptions, each where the native probe's compiler or runtime
+The two probes must write the same words. When the native output buffer holds only floats, NaNs may differ in their
+payloads. An integer such as -1 has the bits of a NaN too, so integer and mixed outputs keep every bit.
+There are three further exceptions, each where the native probe's compiler or runtime
 computes another value than the function the languages define. CrossGL's ``fmod`` is the exact remainder of C and
 MSL, which the HLSL documentation also gives (``x = i * y + f``). SPIR-V's ``OpFRem`` need not compute it: the Vulkan
 specification's precision table gives ``OpFRem`` the error inherited from ``x - y * trunc(x / y)``, and lavapipe
@@ -112,6 +114,16 @@ WORDS = 16
 # Input elements one thread may read past its own: three 4x4 matrix arguments.
 SPAN = 48
 _INPUT = re.compile(r"\b(fin|iin|uin)\b")
+# The output declarations of the native compute probes that run without lowering to SPIR-V.
+_FLOAT_OUTPUT = {
+    "glsl": re.compile(r"\b(?:float|vec[234]|mat[234](?:x[234])?)\s+outp\s*\["),
+    "hlsl": re.compile(
+        r"\bRWStructuredBuffer<\s*float(?:[234](?:x[234])?)?\s*>\s+outp\b"
+    ),
+    "metal": re.compile(
+        r"\bfloat(?:[234](?:x[234])?)?\s*\*\s*(?:__restrict\s+)?outp\b"
+    ),
+}
 _SPIRV_ENTRY = re.compile(r"^\s*OpEntryPoint\b", re.M)
 _IMAGE_1D = re.compile(r"\bOpTypeImage\s+%\S+\s+1D\b")
 _BINDING = re.compile(r"^\s*OpDecorate (%\S+) Binding (\d+)\s*$", re.M)
@@ -306,9 +318,11 @@ def _spirv_inputs(assembly: str) -> tuple[str, ...]:
     return tuple(_SCALAR_INPUTS.get(kind, kind) for kind in kinds)
 
 
-def _writes_floats(assembly: str) -> bool:
-    """Whether the output buffer of a SPIR-V module holds nothing but 32-bit floats, alone or in vectors or matrices."""
-    defined, buffers = _spirv_buffers(assembly)
+def _writes_floats(native: str, language: str = "spirv") -> bool:
+    """Whether the native output holds only 32-bit floats, alone or in vectors or matrices."""
+    if language != "spirv":
+        return bool(_FLOAT_OUTPUT[language].search(native))
+    defined, buffers = _spirv_buffers(native)
     op, words = defined[buffers[-1]] if buffers else ("", [])
     while op in ("OpTypeVector", "OpTypeMatrix", "OpTypeArray"):
         op, words = defined.get(words[0], ("", []))
@@ -688,28 +702,35 @@ def difference(
     exact=None,
     within: float | None = None,
     exact_within: float = 0.0,
+    *,
+    floating: bool = True,
 ) -> str:
     """How the output words ``translated`` differ from ``native``, or an empty string when they match.
 
-    Two words that are both NaN as 32-bit floats match, whatever their payload. ``exact``, when given, holds the words
+    In a floating output, two NaNs match whatever their payload. ``exact``, when given, holds the words
     the exact result writes at the start of the output (:func:`exact_words`); a translated word there also matches
-    when it is the exact one, or a float at most ``exact_within`` times the exact one from it. ``within``, when given, is the relative distance of :func:`rounding` at which two floats
-    still match; 0 lets only zeros of either sign match.
+    when it is the exact one, or a float at most ``exact_within`` times the exact one from it. ``within``, when given, is
+    the relative distance of :func:`rounding` at which two floats match. Zero allows zeros of either sign to match.
     """
     import numpy as np
 
-    floats = (native.view(np.float32), translated.view(np.float32))
-    differ = (native != translated) & ~(np.isnan(floats[0]) & np.isnan(floats[1]))
+    differ = native != translated
+    if floating:
+        floats = (native.view(np.float32), translated.view(np.float32))
+        differ &= ~(np.isnan(floats[0]) & np.isnan(floats[1]))
     if exact is not None:
         count = len(exact)
         written = translated[:count]
-        nan = np.isnan(written.view(np.float32)) & np.isnan(exact.view(np.float32))
-        differ[:count] &= (written != exact) & ~nan
-        if exact_within:
+        differ[:count] &= written != exact
+        if floating:
+            differ[:count] &= ~(
+                np.isnan(floats[1][:count]) & np.isnan(exact.view(np.float32))
+            )
+        if floating and exact_within:
             values = exact.view(np.float32).astype(np.float64)
             error = np.abs(written.view(np.float32) - values)
             differ[:count] &= ~(error <= exact_within * np.abs(values))
-    if within is not None:
+    if floating and within is not None:
         wide = [np.where(np.isfinite(f), f, np.nan).astype(np.float64) for f in floats]
         largest = np.fmax(np.fmax(np.abs(wide[0]), np.abs(wide[1])), _LARGEST_DOT)
         near = np.abs(wide[0] - wide[1]) <= within * largest
@@ -800,18 +821,18 @@ def _execute(
     via_spirv: bool,
 ):
     """Run one chunk of results, as SPIR-V when ``via_spirv``; return ``{index: (native record, translated record,
-    outputs, lowered, rebound, via_spirv, exact, within)}`` and ``{index: reason}`` for the results it does not run.
+    outputs, lowered, rebound, via_spirv, exact, within, floating)}`` and ``{index: reason}`` for results it does not run.
 
     ``lowered`` says whether the runtime compiles the translation at a lower language version than it declares,
     ``rebound`` is :func:`rebinding`'s objection to the translation's resources, and ``exact`` holds the words of an
     exact result where the native probe's compiler computes another (:func:`exact_words`), or ``None``. ``within`` is
-    how far apart the two may round (:func:`rounding`).
+    how far apart the two may round (:func:`rounding`). ``floating`` says whether NaN payloads may differ.
     """
     from tests.conformance import runner
 
     runs_as = "spirv" if via_spirv else language
     suffix, cases, outputs, lowered = SUFFIXES[runs_as], [], {}, set()
-    rebound, exact, within, skipped = {}, {}, {}, {}
+    rebound, comparisons, skipped = {}, {}, {}
     # Each case's Vulkan environment, by the case's identity.
     environments = {}
     for index, result in chunk:
@@ -869,8 +890,17 @@ def _execute(
         if runs_as == "hlsl" and any(_UNREPEATABLE_HLSL.search(t) for t in texts):
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
-        exact[index] = exact_words(result.feature, runs_as, texts[0])
-        within[index] = rounding(texts) if _cell(result) else None
+        if _cell(result):
+            within = rounding(texts)
+            floating = within is not None
+        else:
+            within = None
+            floating = _writes_floats(texts[0], runs_as)
+        comparisons[index] = (
+            exact_words(result.feature, runs_as, texts[0]),
+            within,
+            floating,
+        )
         paths = []
         for role, text in zip(("native", "translated"), texts):
             path = root / "sources" / f"{index:05d}-{role}{suffix}"
@@ -930,8 +960,7 @@ def _execute(
             index in lowered,
             rebound.get(index, ""),
             via_spirv,
-            exact.get(index),
-            within.get(index),
+            *comparisons[index],
         )
         for index, roles in found.items()
     }, skipped | {
@@ -952,6 +981,8 @@ def _judge(
     exact,
     within: float | None,
     index: int,
+    *,
+    floating: bool = False,
 ) -> Result:
     """``result`` with the verdict of its run, or with the reason the run gave none in ``unrun``."""
     if not native or not translated:
@@ -1009,6 +1040,7 @@ def _judge(
         exact,
         within,
         _FUNCTION_ERROR if functions(result.feature) is not None else 0.0,
+        floating=floating,
     )
     if found:
         first, _, rest = found.partition("\n")
@@ -1193,7 +1225,8 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
             for index in where:
                 judged = results[index]
                 if index in found:
-                    judged = _judge(judged, *found[index], index)
+                    *records, floating = found[index]
+                    judged = _judge(judged, *records, index, floating=floating)
                 # A run that gave no verdict ends with a reason; a later pass's reason for not running it wins.
                 reason = "" if judged.runtime else skipped.get(index, judged.unrun)
                 if reason:
