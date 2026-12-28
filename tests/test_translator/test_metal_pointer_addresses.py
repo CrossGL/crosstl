@@ -83,6 +83,55 @@ kernel void run(device uint* o [[buffer(0)]], device char* data [[buffer(1)]], c
     assert data == expected
 
 
+HALVES = HEADER + """
+template <typename T> static void add_to(device atomic<uint>* data, long offset, T value) {
+  auto addr = reinterpret_cast<ulong>(data);
+  auto misalign = (addr % alignof(atomic<uint>)) / sizeof(T);
+  data = reinterpret_cast<device atomic<uint>*>(reinterpret_cast<device char*>(data) - misalign * sizeof(T));
+  offset += misalign;
+  auto ptr = data + (offset / 2);
+  auto old = atomic_load_explicit(ptr, memory_order_relaxed);
+  union { uint i; T t[2]; } val;
+  do {
+    val.i = old;
+    UPDATE;
+  } while (!atomic_compare_exchange_weak_explicit(ptr, &old, val.i, memory_order_relaxed, memory_order_relaxed));
+}
+kernel void run(device DATA* data [[buffer(0)]]) { CALLS }
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize(
+    "update",
+    ["val.t[offset & 1] += value", "val.t[offset & 1] = val.t[offset & 1] + value"],
+    ids=["compound", "written-out"],
+)
+@pytest.mark.parametrize(
+    "data, calls",
+    [
+        ("atomic<uint>", "add_to<ushort>(data, 3, 5); add_to<ushort>(data, 0, 7);"),
+        (
+            "ushort",
+            "add_to<ushort>(reinterpret_cast<device atomic<uint>*>(data + 1), 2, 5);"
+            " add_to<ushort>(reinterpret_cast<device atomic<uint>*>(data), 0, 7);",
+        ),
+    ],
+    ids=["aligned", "misaligned"],
+)
+def test_an_atomic_on_half_a_word(tmp_path, target, update, data, calls):
+    """PyTorch's ``atomic_add_helper``: neither form of the update may leave the conversion of a buffer to a number."""
+    source = HALVES.replace("UPDATE", update).replace("DATA", data)
+    (result,) = _results(
+        tmp_path,
+        target,
+        source.replace("CALLS", calls),
+        ".metal",
+        [[0x00020001, 0x00040003]],
+    )
+    assert result == [0x00020008, 0x00090003]
+
+
 @pytest.mark.parametrize("target", TARGETS)
 def test_a_whole_address_is_refused(tmp_path, target):
     path = tmp_path / "whole.metal"

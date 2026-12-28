@@ -2163,7 +2163,12 @@ def lower_memory_pointers(program, target, source="") -> None:
         and program.annotations.get("narrow_buffer_layout") != "source"
     ):
         misread = _misread(program, target, source)
-        if misread is lost is None and not _writes_shared_references(program):
+        if (
+            misread is lost is None
+            and not _writes_shared_references(program)
+            # The generators write an address as a conversion of the buffer.
+            and address_conversion(program, target, source) is None
+        ):
             program.annotations[WORD_VIEWS] = False
             return
     for work in _forms(program, target):
