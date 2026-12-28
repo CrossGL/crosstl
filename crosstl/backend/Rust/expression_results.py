@@ -620,6 +620,9 @@ class RustExpressionResultMixin:
                 trace = self.ray_query_initialize_statement(expression, indent_str)
             if trace is not None:
                 return trace
+            write = self.glam_slice_write(expression, indent_str)
+            if write is not None:
+                return write
         if isinstance(expression, ContinueNode):
             return self.generate_continue_statement(expression, indent, loop_contexts)
         if isinstance(expression, LabeledBlockNode):
