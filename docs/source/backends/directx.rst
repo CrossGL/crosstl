@@ -96,9 +96,25 @@ include the draw's base. Direct3D offers the bases
 (``SV_StartVertexLocation``, ``SV_StartInstanceLocation``) from Shader Model 6.8
 on. A shader that reads ``gl_BaseVertex`` or ``gl_BaseInstance`` needs that
 shader model already, so its output adds the base to ``SV_VertexID`` and
-``SV_InstanceID`` and matches the source for every draw. The output of any
-other shader keeps the lower shader model and matches the source for draws with
-a zero base vertex and a zero base instance.
+``SV_InstanceID`` and matches the source for every draw. For other shaders the default
+DirectX target assumes a zero base vertex and a zero base instance.
+
+For draws with nonzero bases, select ``directx-12-draw-bases`` as the backend
+or as a project target. A shader that reads only ``gl_VertexIndex`` then takes
+both ``SV_VertexID`` and ``SV_StartVertexLocation`` and adds them. The same
+rule applies independently to the instance index. OpenGL's ``gl_InstanceID``
+and Direct3D's own relative IDs stay relative. A shader that needs neither
+base keeps its ordinary shader model.
+
+.. code-block:: python
+
+   hlsl = crosstl.translate("mesh.vert", backend="directx-12-draw-bases")
+
+Compile vertex entries that read either base with ``vs_6_8`` or later. Project
+reports record the requested profile in ``provenance.targetProfile``, and the
+runtime loader selects the compiler profile for each entry. A project's
+DirectX targets share one output directory, so select one DirectX profile
+per translation.
 
 Domain Shaders without Their Hull Shader
 ----------------------------------------

@@ -99,3 +99,213 @@ def test_direct3d_indices_round_trip_unchanged(tmp_path):
     assert "input.id +" not in code
     assert "SV_StartVertexLocation" in code
     compile_hlsl(tmp_path, code)
+
+
+PROFILE = "directx-12-draw-bases"
+CGL = """shader Draw {
+    vertex {
+        vec4 main() @ gl_Position {
+            return vec4(float(gl_VertexIndex), float(gl_InstanceIndex), 0.0, 1.0);
+        }
+    }
+}"""
+METAL_INDICES = """#include <metal_stdlib>
+using namespace metal;
+struct VOut { float4 position [[position]]; };
+vertex VOut vmain(uint vid [[vertex_id]], uint iid [[instance_id]]) {
+    VOut out;
+    out.position = float4(vid, iid, 0, 1);
+    return out;
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "source,name", [(NO_BASE, "vk.vert"), (METAL_INDICES, "in.metal"), (CGL, "in.cgl")]
+)
+def test_profile_adds_missing_bases_once(source, name, tmp_path):
+    code = translate(tmp_path, source, name, PROFILE)
+    for semantic in (
+        "VertexID",
+        "InstanceID",
+        "StartVertexLocation",
+        "StartInstanceLocation",
+    ):
+        assert code.count("SV_" + semantic) == 1
+    assert re.search(VERTEX_SUM, code), code
+    assert re.search(
+        r"(\w*[iI]nstance\w*|iid_index)\)? \+ (?:uint\()?(\w*[bB]ase\w*)", code
+    )
+    compile_hlsl(tmp_path, code)
+
+
+def test_profile_keeps_opengl_instance_relative(tmp_path):
+    source = NO_BASE.replace("gl_VertexIndex", "gl_VertexID").replace(
+        "gl_InstanceIndex", "gl_InstanceID"
+    )
+    code = translate(tmp_path, source, "gl.vert", PROFILE)
+    assert "SV_StartInstanceLocation" not in code
+    assert "SV_InstanceID" in code
+    assert re.search(VERTEX_SUM, code)
+    compile_hlsl(tmp_path, code)
+
+
+def test_profile_leaves_relative_direct3d_inputs_alone(tmp_path):
+    source = """
+    float4 main(uint v : SV_VertexID, uint i : SV_InstanceID) : SV_Position {
+        return float4(v, i, 0, 1);
+    }
+    """
+    code = translate(tmp_path, source, "relative.hlsl", PROFILE)
+    assert "SV_VertexID" in code and "SV_InstanceID" in code
+    assert "SV_Start" not in code
+    compile_hlsl(tmp_path, code, "vs_6_0")
+
+
+def test_profile_accepts_shaders_already_reading_the_bases(tmp_path):
+    code = translate(tmp_path, METAL, "explicit.metal", PROFILE)
+    assert code == translate(tmp_path, METAL, "explicit.metal", "directx")
+    compile_hlsl(tmp_path, code)
+
+
+def test_profile_reaches_helpers_and_only_adds_the_needed_base(tmp_path):
+    source = """#version 460
+    int id() { return gl_VertexIndex; }
+    void main() { gl_Position = vec4(id(), 0, 0, 1); }
+    """
+    code = translate(tmp_path, source, "helper.vert", PROFILE)
+    assert "SV_StartInstanceLocation" not in code
+    assert "SV_InstanceID" not in code
+    assert code.index("SV_VertexID") < code.index("SV_StartVertexLocation")
+    compile_hlsl(tmp_path, code)
+
+
+def test_profile_accepts_raw_ast_without_changing_other_generators(tmp_path):
+    from crosstl.translator import parse
+    from crosstl.translator.codegen import get_codegen
+    from crosstl.translator.semantics import apply_rule_carrying
+    from crosstl.translator.semantics.direct3d_draw_bases import (
+        DrawBaseUnsupportedError,
+    )
+
+    ast = parse(CGL)
+    generator = get_codegen(PROFILE)
+    assert generator.target_profile == "dx12"
+    code = generator.generate_stage(ast, "vertex")
+    assert "SV_StartVertexLocation" in code and "SV_StartInstanceLocation" in code
+    assert "SV_Start" not in get_codegen("directx-12").generate_stage(ast, "vertex")
+    apply_rule_carrying(ast, "cgl", "directx")
+    with pytest.raises(DrawBaseUnsupportedError, match="before lowering"):
+        generator.generate(ast)
+    compile_hlsl(tmp_path, code)
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_project_keeps_draw_profile_out_of_other_targets(tmp_path, workers):
+    import json
+
+    from crosstl.project import (
+        ProjectConfig,
+        translate_project,
+        validate_project_report,
+    )
+
+    (tmp_path / "test.cgl").write_text(CGL, encoding="utf-8")
+    config = ProjectConfig(
+        root=tmp_path,
+        include_patterns=("*.cgl",),
+        targets=(PROFILE, "vulkan"),
+        output_dir="out",
+    )
+    report = translate_project(config, format_output=False, max_workers=workers)
+    path = tmp_path / "report.json"
+    report.write_json(path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["summary"]["translatedCount"] == 2, payload["diagnostics"]
+    artifacts = {a["target"]: a for a in payload["artifacts"]}
+    assert "targetProfile" not in artifacts["vulkan"]["provenance"]
+    dx = artifacts["directx"]
+    assert dx["provenance"]["targetProfile"] == PROFILE
+    code = (tmp_path / dx["path"]).read_text(encoding="utf-8")
+    assert "SV_StartVertexLocation" in code and "SV_StartInstanceLocation" in code
+    assert validate_project_report(path)["success"]
+    dx["provenance"]["targetProfile"] = "vulkan-khr-cooperative-matrix"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert not validate_project_report(path)["success"]
+
+
+def test_project_keeps_different_draw_profiles_from_overwriting_each_other(tmp_path):
+    from crosstl.project import ProjectConfig, translate_project
+
+    (tmp_path / "test.cgl").write_text(CGL, encoding="utf-8")
+    config = ProjectConfig(
+        root=tmp_path,
+        include_patterns=("*.cgl",),
+        targets=(PROFILE, "directx"),
+        output_dir="out",
+    )
+    with pytest.raises(ValueError, match="one DirectX profile"):
+        translate_project(config)
+
+
+def test_draw_profile_in_runtime_loader(tmp_path):
+    import json
+
+    from crosstl.project import (
+        ProjectConfig,
+        build_runtime_artifact_manifest,
+        build_runtime_loader_manifest,
+        build_runtime_package,
+        translate_project,
+    )
+
+    (tmp_path / "example.cgl").write_text(CGL, encoding="utf-8")
+    config = ProjectConfig(
+        root=tmp_path, include_patterns=("*.cgl",), targets=(PROFILE,), output_dir="out"
+    )
+    report = translate_project(config, format_output=False)
+    path = tmp_path / "report.json"
+    report.write_json(path)
+    manifest = build_runtime_artifact_manifest(path)
+    assert manifest["success"], manifest.get("diagnostics")
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    package = tmp_path / "pack"
+    build_runtime_package(manifest_path, package)
+    loader = build_runtime_loader_manifest(package / "runtime-package.json")
+    steps = loader["loadUnits"][0]["loadSteps"]
+    metadata = steps[0]["metadata"]
+    assert metadata["targetProfiles"] == ["directx-12"]
+    assert metadata["minimumShaderModel"] == "6.8"
+    assert metadata["entryProfiles"] == [{"entry": "VSMain", "profile": "vs_6_8"}]
+    command_input = steps[-1]["metadata"]["commandInput"]
+    assert command_input["commands"][0][1:3] == ["-T", "vs_6_8"]
+
+
+def test_dxc_can_lower_implicit_indices_with_nonzero_base_flags(tmp_path):
+    if not (shutil.which("dxc") and shutil.which("spirv-val")):
+        pytest.skip("needs DXC and SPIR-V validation")
+    code = translate(tmp_path, NO_BASE, "vk.vert", PROFILE)
+    path = tmp_path / "out.hlsl"
+    path.write_text(code, encoding="utf-8")
+    output = tmp_path / "out.spv"
+    result = subprocess.run(
+        [
+            "dxc",
+            "-T",
+            "vs_6_8",
+            "-E",
+            "VSMain",
+            "-spirv",
+            "-fspv-target-env=vulkan1.1",
+            "-fvk-support-nonzero-base-vertex",
+            "-fvk-support-nonzero-base-instance",
+            "-Fo",
+            str(output),
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    subprocess.run(["spirv-val", "--target-env", "vulkan1.1", str(output)], check=True)

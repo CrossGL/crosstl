@@ -33,6 +33,7 @@ from .translator.semantics import (
     apply_rule_carrying,
     generate_refusing_undeclared_identifiers,
 )
+from .translator.semantics.direct3d_draw_bases import request_draw_bases
 from .translator.semantics.linked_programs import link_sources, split_linked_sources
 from .translator.semantics.narrow_storage import LAYOUTS as NARROW_BUFFER_LAYOUTS
 from .translator.semantics.narrow_storage import (
@@ -510,6 +511,7 @@ def _target_program(
         request_word_views(program)
     request_narrow_buffer_layout(program, narrow_buffer_layout, normalized_backend)
     keep_native_matrices(program, requested_backend)
+    request_draw_bases(program, requested_backend)
     apply_rule_carrying(
         program, source_spec.name, normalized_backend, entry_points or entry_point
     )

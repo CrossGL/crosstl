@@ -43,6 +43,7 @@ from ..cooperative_matrix import get_cooperative_matrix_fragment_mapping
 from ..refusals import DirectXRefusal
 from ..resource_identity import resource_identity_marker
 from ..semantics.constant_buffers import constant_buffer_element
+from ..semantics.direct3d_draw_bases import DRAW_BASE_PROFILE
 from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
 from ..semantics.hub_types import iter_functions
@@ -441,6 +442,9 @@ class HLSLCodeGen(
     ):
         """Initialize DirectX type maps and per-generation resource state."""
         self.target_profile = self.normalize_directx_target_profile(target_profile)
+        self.preserve_draw_bases = (
+            str(target_profile).strip().lower().replace("_", "-") == DRAW_BASE_PROFILE
+        )
         self.metadata_preconditions = []
         self.immutable_storage = []
         self.hlsl_immutable_storage_names = frozenset()
