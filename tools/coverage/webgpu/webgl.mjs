@@ -41,12 +41,12 @@ function draw({ requests, positions }) {
     for (const attachment of [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]) {
       const texture = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, 4, 4);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, 16, 4);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, attachment, gl.TEXTURE_2D, texture, 0);
     }
     const depth = gl.createRenderbuffer();
     gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, 4, 4);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, 16, 4);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
     gl.viewport(0, 0, 4, 4);
     check();
@@ -56,15 +56,84 @@ function draw({ requests, positions }) {
   const renderable = framebuffer();
   function companion(name) {
     const point = name === 'point-coordinate';
-    const qualifier = name === 'flat-interpolation' ? 'flat ' : '';
-    // An oversized triangle covers every pixel. Its last vertex supplies the flat input.
+    const centroid = name === 'centroid-interpolation';
+    const qualifier = name === 'flat-interpolation' ? 'flat ' : centroid ? 'centroid ' : '';
+    const views = name === 'view-index' ? '#extension GL_OVR_multiview2 : require\nlayout(num_views=2) in;' : '';
+    // The oversized triangle's last vertex supplies the flat input. For the
+    // centroid test shrink the edge from x+y=8 to x+y=3.625 pixels instead.
     return `#version 300 es
+      ${views}
       ${qualifier}out vec2 uv;
       void main() {
         uv = ${point ? 'vec2(0.75, 0.25)' : 'vec2((gl_VertexID << 1) & 2, gl_VertexID & 2)'};
+        ${centroid ? "uv *= 0.453125;" : ""}
         gl_Position = ${point ? 'vec4(0.0, 0.0, 0.0, 1.0)' : 'vec4(uv * 2.0 - 1.0, 0.0, 1.0)'};
         gl_PointSize = 4.0;
       }`;
+  }
+
+  function multiviewPixels(multiview) {
+    const previous = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const output = gl.createFramebuffer(), layer = gl.createFramebuffer();
+    const texture = gl.createTexture();
+    try {
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+      gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA32F, 4, 4, 2);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, output);
+      multiview.framebufferTextureMultiviewOVR(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, 0, 0, 2);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        return { unrun: 'no two-view floating-point framebuffer' };
+      }
+      gl.clearBufferfv(gl.COLOR, 0, [-1, -2, -3, -4]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      // A multiview attachment cannot be read directly. Reattach each
+      // layer to a normal framebuffer after the single two-view draw.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, layer);
+      const values = [];
+      for (let view = 0; view < 2; ++view) {
+        gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, 0, view);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          return { unrun: 'no multiview layer readback' };
+        }
+        const pixels = new Float32Array(64);
+        gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.FLOAT, pixels);
+        values.push(...pixels);
+      }
+      return { values };
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, previous);
+      gl.deleteTexture(texture);
+      gl.deleteFramebuffer(layer);
+      gl.deleteFramebuffer(output);
+    }
+  }
+
+  function centroidPixels() {
+    const previous = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const draw = gl.createFramebuffer(), color = gl.createRenderbuffer();
+    try {
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, draw);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, gl.RGBA32F, 4, 4);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        return { unrun: 'no four-sample floating-point framebuffer' };
+      }
+      gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, previous);
+      gl.blitFramebuffer(0, 0, 4, 4, 0, 0, 4, 4, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, previous);
+      gl.readBuffer(gl.COLOR_ATTACHMENT0);
+      const pixels = new Float32Array(64);
+      gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.FLOAT, pixels);
+      return { values: Array.from(pixels) };
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, previous);
+      gl.deleteRenderbuffer(color);
+      gl.deleteFramebuffer(draw);
+    }
   }
 
   function pixels(name) {
@@ -118,8 +187,210 @@ function draw({ requests, positions }) {
     return Array.from(data);
   }
 
-  function read({ name, vertex }, source) {
+  function bindTextures(program, { sampler, kind, count, width, height, levels }, textures) {
+    const types = {
+      '2D': [gl.TEXTURE_2D, gl.SAMPLER_2D, 1],
+      '3D': [gl.TEXTURE_3D, gl.SAMPLER_3D, 3],
+      'CUBE': [gl.TEXTURE_CUBE_MAP, gl.SAMPLER_CUBE, 6],
+      '2D_ARRAY': [gl.TEXTURE_2D_ARRAY, gl.SAMPLER_2D_ARRAY, 3],
+    };
+    const [target, type, depth] = types[kind];
+    const name = j => count === 1 ? sampler : sampler + '[' + j + ']';
+    const active = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
+    const info = Array.from({ length: active }, (_, j) => gl.getActiveUniform(program, j))
+      .find(item => item.name === name(0));
+    if (!info || info.type !== type || info.size !== count) return false;
+
+    // A distinct exact RGBA32F pattern for each face, layer, mip and unit.
+    function texels(unit, level, first, layers, w, h) {
+      const data = new Float32Array(w * h * layers * 4);
+      let i = 0;
+      for (let z = first; z < first + layers; ++z) {
+        for (let y = 0; y < h; ++y) {
+          for (let x = 0; x < w; ++x) {
+            const v = 1 + x + 8*y + 40*z + 64*(level + unit);
+            data.set([v / 256, (2*v - 480) / 256, 1 + v / 256, 1 - v / 256], i);
+            i += 4;
+          }
+        }
+      }
+      return data;
+    }
+
+    for (let unit = 0; unit < count; ++unit) {
+      const location = gl.getUniformLocation(program, name(unit));
+      if (!location) return false;
+      // Move off default unit zero so the shader cannot accidentally sample
+      // a framebuffer attachment. Check both locations of a sampler array.
+      gl.uniform1i(location, unit + 1);
+      if (gl.getUniform(program, location) !== unit + 1) return false;
+      gl.activeTexture(gl.TEXTURE1 + unit);
+      const texture = gl.createTexture();
+      textures.push(texture);
+      gl.bindTexture(target, texture);
+      gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_NEAREST);
+      gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(target, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      if (target === gl.TEXTURE_3D || target === gl.TEXTURE_2D_ARRAY) {
+        gl.texStorage3D(target, levels, gl.RGBA32F, width, height, depth);
+        gl.texSubImage3D(target, 0, 0, 0, 0, width, height, depth, gl.RGBA, gl.FLOAT,
+          texels(unit, 0, 0, depth, width, height));
+      } else {
+        gl.texStorage2D(target, levels, gl.RGBA32F, width, height);
+        for (let level = 0; level < levels; ++level) {
+          const w = Math.max(1, width >> level), h = Math.max(1, height >> level);
+          for (let face = 0; face < depth; ++face) {
+            const image = target === gl.TEXTURE_2D ? target : gl.TEXTURE_CUBE_MAP_POSITIVE_X + face;
+            gl.texSubImage2D(image, level, 0, 0, w, h, gl.RGBA, gl.FLOAT, texels(unit, level, face, 1, w, h));
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  function paramsIndex(program, active, params, translated) {
+    const block = gl.getUniformBlockIndex(program, 'Params');
+    if (block === gl.INVALID_INDEX ||
+        gl.getActiveUniformBlockParameter(program, block, gl.UNIFORM_BLOCK_BINDING) !== 0 ||
+        gl.getActiveUniformBlockParameter(program, block, gl.UNIFORM_BLOCK_DATA_SIZE) !== params.size * 4) {
+      return -1;
+    }
+    const fields = translated && params.registers
+      ? [['crossgl_cbuffer_registers[0]', 'UNSIGNED_INT_VEC4', 0, params.size / 4, 4]]
+      : params.fields;
+    const members = gl.getActiveUniformBlockParameter(program, block, gl.UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES);
+    if (members.length !== fields.length) return -1;
+    const indices = fields.map(([name]) => active.findIndex(item => item.name === name));
+    if (indices.some(index => !members.includes(index))) return -1;
+    const offsets = gl.getActiveUniforms(program, indices, gl.UNIFORM_OFFSET);
+    const arrays = gl.getActiveUniforms(program, indices, gl.UNIFORM_ARRAY_STRIDE);
+    const matrices = gl.getActiveUniforms(program, indices, gl.UNIFORM_MATRIX_STRIDE);
+    const rows = gl.getActiveUniforms(program, indices, gl.UNIFORM_IS_ROW_MAJOR);
+    for (const [i, [, type, offset, size = 1, stride = 0, matrix = 0, row = false]] of fields.entries()) {
+      const info = active[indices[i]];
+      if (info.type !== gl[type] || info.size !== size || offsets[i] !== offset * 4 ||
+          arrays[i] !== stride * 4 || matrices[i] !== matrix * 4 || Boolean(rows[i]) !== row) return -1;
+    }
+    return block;
+  }
+
+  function uniformRows(program, names, block, { samples, wordInputs, wordOutputs, params, texture }, translated) {
+    // Native and direct shaders use loose arrays. The round trip groups them
+    // into one std140 block in source order, with a 16-byte stride per element.
+    const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
+    const blocks = gl.getProgramParameter(program, gl.ACTIVE_UNIFORM_BLOCKS);
+    const mismatch = { rebound: 'unexpected WebGL uniform layout' };
+    const fieldCount = params ? (translated && params.registers ? 1 : params.fields.length) : 0;
+    if (count !== names.length + fieldCount + Number(Boolean(texture)) || blocks !== Number(block) + Number(Boolean(params))) return mismatch;
+    const active = Array.from({ length: count }, (_, i) => gl.getActiveUniform(program, i));
+    const indices = names.map(key => active.findIndex(item => item.name === key + '[0]'));
+    const types = { fin: gl.FLOAT, iin: gl.INT, uin: gl.UNSIGNED_INT };
+    const arrays = names.map(key => ({ fin: Float32Array, iin: Int32Array, uin: Uint32Array })[key]);
+    for (const [j, index] of indices.entries()) {
+      const info = active[index];
+      if (!info || info.size !== 32 || info.type !== types[names[j]]) {
+        return mismatch;
+      }
+    }
+    const index = params ? paramsIndex(program, active, params, translated) : -1;
+    if (params && index < 0) return { rebound: 'unexpected WebGL Params block' };
+    const storage = new ArrayBuffer(512 * names.length);
+    const locations = [];
+    let buffer;
+    if (block) {
+      const offsets = gl.getActiveUniforms(program, indices, gl.UNIFORM_OFFSET);
+      const strides = gl.getActiveUniforms(program, indices, gl.UNIFORM_ARRAY_STRIDE);
+      const input = gl.getUniformBlockIndex(program, 'Uniforms');
+      if (input === gl.INVALID_INDEX || input === index ||
+          gl.getActiveUniforms(program, indices, gl.UNIFORM_BLOCK_INDEX).some(slot => slot !== input) ||
+          gl.getActiveUniformBlockParameter(program, input, gl.UNIFORM_BLOCK_BINDING) !== 0 ||
+          gl.getActiveUniformBlockParameter(program, input, gl.UNIFORM_BLOCK_DATA_SIZE) !== storage.byteLength ||
+          offsets.some((offset, i) => offset !== 512 * i) || strides.some(stride => stride !== 16)) {
+        return mismatch;
+      }
+      buffer = gl.createBuffer();
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, buffer);
+    } else {
+      for (const name of names) {
+        const location = gl.getUniformLocation(program, name + '[0]');
+        if (!location) return mismatch;
+        locations.push(location);
+      }
+    }
+
+    // Program-local block indices are independent of binding points. Keep
+    // the round-trip input arrays at 0 and bind the verified Params at 1.
+    const constants = params ? gl.createBuffer() : null;
+    if (params) {
+      gl.uniformBlockBinding(program, index, 1);
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, constants);
+    }
+
+    // Draw each input pair into a separate pixel and read the entire row once.
+    // Other array elements differ from index 0 even after a wrong reindexing.
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.readBuffer(gl.COLOR_ATTACHMENT0);
+    gl.clearBufferfv(gl.COLOR, 0, [-1, -2, -3, -4]);
+    for (let k = 0; k < 16; ++k) {
+      for (const [i, ArrayType] of arrays.entries()) {
+        const data = block ? new ArrayType(storage, 512 * i, 128) : new ArrayType(32);
+        // Keep the original bits of signed zeros, infinities and NaNs across JSON.
+        const elements = wordInputs ? new Uint32Array(data.buffer, data.byteOffset, data.length) : data;
+        const row = samples && samples[names[i]][k];
+        for (let j = 0; j < 32; ++j) {
+          const sample = j === 0 ? k : (k + 1 + j % 15) % 16;
+          const value = names[i] === 'iin' ? sample : (5 * sample % 16) * 0.5 - 3.75;
+          // Keep sentinels beyond the arguments to detect an incorrect index.
+          elements[j * (block ? 4 : 1)] = row ? (row[j] ?? 8 + sample) : value;
+        }
+        if (!block) {
+          if (names[i] === 'iin') gl.uniform1iv(locations[i], data);
+          else if (names[i] === 'uin') gl.uniform1uiv(locations[i], data);
+          else gl.uniform1fv(locations[i], data);
+        }
+      }
+      if (block) {
+        gl.bindBuffer(gl.UNIFORM_BUFFER, buffer);
+        gl.bufferData(gl.UNIFORM_BUFFER, storage, gl.DYNAMIC_DRAW);
+      }
+      if (params) {
+        gl.bindBuffer(gl.UNIFORM_BUFFER, constants);
+        gl.bufferData(gl.UNIFORM_BUFFER, new Uint32Array(params.rows[k]), gl.DYNAMIC_DRAW);
+      }
+      gl.viewport(k, 0, 1, 1);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    gl.viewport(0, 0, 4, 4);
+    if (block) gl.deleteBuffer(buffer);
+    if (params) {
+      const actual = new Uint32Array(params.size);
+      gl.getBufferSubData(gl.UNIFORM_BUFFER, 0, actual);
+      gl.deleteBuffer(constants);
+      if (actual.some((v, j) => v !== params.rows[15][j])) return mismatch;
+    }
+    const values = new Float32Array(64);
+    gl.readPixels(0, 0, 16, 1, gl.RGBA, gl.FLOAT, values);
+    return { values: Array.from(wordOutputs ? new Uint32Array(values.buffer) : values) };
+  }
+
+  function read(request, source, index) {
+    const { name, vertex, inputs, roundTrip, texture } = request;
+    const textures = [];
     if (!vertex && !renderable) return { unrun: 'no floating-point framebuffer' };
+    const multiview = name === 'view-index' ? gl.getExtension('OVR_multiview2') : null;
+    if (name === 'view-index' && (!multiview || gl.getParameter(multiview.MAX_VIEWS_OVR) < 2)) {
+      return { unrun: 'no two-view OVR_multiview2 support' };
+    }
+    if (name === 'centroid-interpolation' &&
+        !gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA32F, gl.SAMPLES).includes(4)) {
+      return { unrun: 'no four-sample RGBA32F support' };
+    }
+    const invariant = name === 'invariant-position';
+    const debug = invariant ? gl.getExtension('WEBGL_debug_shaders') : null;
+    if (invariant && !debug) return { unrun: 'no compiled position metadata' };
+    let module;
     const program = gl.createProgram();
     const size = name === 'point-size';
     try {
@@ -131,10 +402,15 @@ function draw({ requests, positions }) {
         const shader = gl.createShader(type);
         gl.shaderSource(shader, code);
         gl.compileShader(shader);
+        if (invariant && type === gl.VERTEX_SHADER && gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+          module = debug.getTranslatedShaderSource(shader);
+        }
         gl.attachShader(program, shader);
         gl.deleteShader(shader);
         if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-          return { rejected: gl.getShaderInfoLog(shader) || 'compilation failed' };
+          const log = gl.getShaderInfoLog(shader) || 'compilation failed';
+          if (code !== source) return { unrun: 'companion shader failed: ' + log };
+          return { rejected: log };
         }
       }
       if (vertex) {
@@ -147,13 +423,36 @@ function draw({ requests, positions }) {
         return { rejected: gl.getProgramInfoLog(program) || 'link failed' };
       }
       gl.useProgram(program);
+      if (texture && !bindTextures(program, texture, textures)) {
+        return { rebound: 'unexpected WebGL sampler type, length or unit' };
+      }
+      if (invariant) return { values: feedback(false), module };
+      if (multiview) return multiviewPixels(multiview);
+      if (name === 'centroid-interpolation') return centroidPixels();
+      if (inputs.length) return uniformRows(program, inputs, roundTrip && index === 1, request, index === 1);
       return { values: vertex ? feedback(size) : pixels(name) };
     } finally {
+      for (const bound of textures) gl.deleteTexture(bound);
+      if (textures.length) gl.activeTexture(gl.TEXTURE0);
       gl.deleteProgram(program);
       check();
     }
   }
 
-  const results = requests.map(row => row.sources.map(source => read(row, source)));
+  // The same reference is shared by both directions and mutation controls.
+  // Cache only successful reads in this context, with the complete draw state.
+  // roundTrip affects only the translation, which always executes separately.
+  const native = new Map();
+  const results = requests.map(row => row.sources.map((source, i) => {
+    if (i) return read(row, source, i);
+    // JSON normally folds -0 to 0. Mark negative zeros in the numeric
+    // payloads so the key preserves the sign of every uniform value.
+    const key = JSON.stringify({ ...row, sources: [source], roundTrip: false },
+      (_, value) => Object.is(value, -0) ? '-0' : value);
+    if (native.has(key)) return native.get(key);
+    const result = read(row, source, i);
+    if (result.values) native.set(key, result);
+    return result;
+  }));
   return { version, renderer, results };
 }

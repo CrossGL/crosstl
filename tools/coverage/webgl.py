@@ -10,23 +10,45 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
+from array import array
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 
+from . import (
+    webgl_control,
+    webgl_encoding,
+    webgl_invariant,
+    webgl_math,
+    webgl_operators,
+    webgl_textures,
+    webgl_types,
+    webgl_uniforms,
+    webgl_vectors,
+)
 from .model import Result
 
 RUNTIME = "webgl2-swiftshader"
 PACKAGE = "CROSSTL_COVERAGE_PLAYWRIGHT"
 SCRIPT = Path(__file__).with_name("webgpu") / "webgl.mjs"
-VERTEX = {"vertex", "vertex-index", "instance-index", "point-size"}
+VERTEX = {
+    "vertex",
+    "vertex-index",
+    "instance-index",
+    "point-size",
+    "invariant-position",
+}
 FRAGMENT = {
     "fragment",
     "discard",
     "fragment-coordinate",
     "front-facing",
     "flat-interpolation",
+    "centroid-interpolation",
+    "view-index",
     "multiple-render-targets",
     "point-coordinate",
     "fragment-depth",
@@ -38,9 +60,91 @@ _POSITIONS = (
 )
 
 
+_SCALARS = {
+    "operator": (webgl_operators.values, {}),
+    "control-flow": (webgl_control.values, webgl_control.WITNESSES),
+    "type": (webgl_types.values, webgl_types.WITNESSES),
+}
+
+
+@lru_cache(maxsize=len(_SCALARS))
+def scalar_results(category):
+    """Use all sixteen input pairs and project each result to one RGBA32F pixel."""
+    evaluate, witnesses = _SCALARS[category]
+    rows = [evaluate(k, ((5 * k) % 16) * 0.5 - 3.75) for k in range(16)]
+    values = {}
+    for name in rows[0]:
+        words = array("f")
+        for row in rows:
+            item = row[name]
+            words.extend(item if name in witnesses else (item, 1, 2, 3))
+        values[name] = words.tolist()
+    return values
+
+
+def projection(feature):
+    """The observable color for the exact row template, before translation."""
+    if feature.language != "webgl" or feature.target:
+        return ""
+    if feature.name in webgl_textures.NAMES:
+        return webgl_textures.projection(feature)
+    if feature.stage == "fragment" and feature.category == "function":
+        return webgl_vectors.projection(feature)
+    if (
+        feature.stage == "compute"
+        and feature.category == "resource"
+        and feature.signature is None
+        and feature.name in webgl_uniforms.NAMES
+    ):
+        return "vec4(outp[0], 1.0, 2.0, 3.0)"
+    if feature.stage != "compute" or feature.category not in _SCALARS:
+        return ""
+    if feature.name == "early-return" and (feature.signature or feature.counterpart):
+        return ""
+    if feature.name not in scalar_results(feature.category):
+        return ""
+    witnesses = _SCALARS[feature.category][1]
+    channels = witnesses.get(feature.name, "1.0, 2.0, 3.0")
+    return f"vec4(outp[0], {channels})"
+
+
+def _uniform_inputs(result):
+    color = projection(result.feature)
+    if color and f"color = {color};" in result.sources[0]:
+        return re.findall(
+            r"uniform (?:float|int|uint) (fin|iin|uin)\[32\];", result.sources[0]
+        )
+    return []
+
+
 def accepts(result: Result) -> bool:
     """The other WebGL templates lack observable results or need different draw state."""
     feature = result.feature
+    if (
+        feature.language != "webgl"
+        or feature.target
+        or result.into
+        or result.direction not in ("input", "output")
+    ):
+        return False
+    names = _uniform_inputs(result)
+    if feature.name in webgl_textures.NAMES:
+        return names == [webgl_textures.input_name(feature.name)]
+    if feature.category == "function":
+        return bool(names) and names == [_function_input(feature)]
+    if feature.category == "resource" and feature.name in webgl_uniforms.NAMES:
+        return (
+            names == webgl_uniforms.inputs(feature.name)
+            and "layout(std140) uniform Params {" in result.sources[0]
+        )
+    if names in (["iin"], ["fin"], ["fin", "iin"]):
+        return True
+    if feature.name in {
+        "centroid-interpolation",
+        "view-index",
+        "invariant-position",
+    } and (feature.category != "graphics" or feature.signature or feature.counterpart):
+        return False
     return (feature.stage == "vertex" and feature.name in VERTEX) or (
         feature.stage == "fragment" and feature.name in FRAGMENT
     )
@@ -58,10 +162,13 @@ def _positions(name):
 
 def _pixels(name):
     # All pixel centers, interpolants and depth values are exactly representable.
-    # A second image captures the other face orientation or color attachment.
-    count = {"front-facing": 2, "multiple-render-targets": 2, "fragment-depth": 4}.get(
-        name, 1
-    )
+    # A second image captures the other face orientation, view or color attachment.
+    count = {
+        "front-facing": 2,
+        "multiple-render-targets": 2,
+        "fragment-depth": 4,
+        "view-index": 2,
+    }.get(name, 1)
     for image in range(count):
         for y in range(4):
             for x in range(4):
@@ -70,6 +177,16 @@ def _pixels(name):
                     name == "fragment-depth" and x != image
                 ):
                     yield from (-1, -2, -3, -4)  # discarded or failed the depth test
+                elif name == "view-index":
+                    yield from (u, v, image, 1)
+                elif name == "centroid-interpolation" and x + y >= 3:
+                    # At x+y=3 the center lies outside the triangle. Only the
+                    # (3/8,1/8) sample is covered. The resolve averages its
+                    # interpolant with three zero samples. Further out none hit.
+                    if x + y == 3:
+                        yield from ((x + 0.375) / 16, (y + 0.125) / 16, 0, 0.25)
+                    else:
+                        yield from (0, 0, 0, 0)
                 elif name == "fragment-coordinate":
                     yield from (3 * u, 3 * v, 0.5, 1)
                 elif name == "flat-interpolation":
@@ -80,6 +197,27 @@ def _pixels(name):
                     yield from (v, u, 1, 1)
                 else:
                     yield from (u, v, 0, 1)
+
+
+def _function_input(feature):
+    scalar = feature.signature.params[0].type.scalar
+    return {"int": "iin", "uint": "uin"}.get(scalar, "fin")
+
+
+def _samples(feature):
+    name = feature.name
+    if name in webgl_textures.NAMES:
+        return webgl_textures.cases(name)[0]
+    if feature.category == "function" and webgl_vectors.projection(feature):
+        return {_function_input(feature): webgl_vectors.cases()[name][0]}
+    if name != "short-circuit-logic":
+        return None
+    from . import execution
+
+    return {
+        key: [[v] for v in execution.direct_inputs(name, key)[:16].tolist()]
+        for key in ("fin", "iin")
+    }
 
 
 def _readbacks(items):
@@ -93,7 +231,22 @@ def _readbacks(items):
     requests = [
         {
             "name": r.feature.name,
+            "samples": _samples(r.feature),
+            "texture": (
+                webgl_textures.descriptor(r.feature.name)
+                if r.feature.name in webgl_textures.NAMES
+                else None
+            ),
+            "params": (
+                webgl_uniforms.parameters(r.feature.name, r.direction)
+                if r.feature.name in webgl_uniforms.NAMES
+                else None
+            ),
+            "wordInputs": r.feature.name in webgl_encoding.WORD_INPUTS,
+            "wordOutputs": r.feature.name in webgl_encoding.WORD_OUTPUTS,
             "vertex": r.feature.stage == "vertex",
+            "inputs": _uniform_inputs(r),
+            "roundTrip": r.direction == "input",
             "sources": r.sources,
         }
         for _, r in items
@@ -141,32 +294,77 @@ def _judge(result, identity, pair):
     ):
         return replace(result, unrun=f"on {RUNTIME}, incomplete WebGL 2 comparison")
     name = result.feature.name
-    expected = list(_positions(name) if name in VERTEX else _pixels(name))
+    if name in webgl_textures.NAMES:
+        expected = webgl_textures.cases(name)[1]
+    elif result.feature.category == "function" and name in webgl_vectors.cases():
+        expected = webgl_vectors.cases()[name][1]
+    elif result.feature.category == "resource" and name in webgl_uniforms.NAMES:
+        expected = webgl_uniforms.expected(name)
+    elif _uniform_inputs(result):
+        expected = scalar_results(result.feature.category)[name]
+    else:
+        expected = list(_positions(name) if name in VERTEX else _pixels(name))
     for index, record in enumerate(pair):
         role = "the translation" if index else "its native probe"
         rejected = record.get("rejected")
-        if rejected and index:
+        if rejected and not index:
+            # A browser can reject a reference that both glslang and EGL accepted.
+            return replace(
+                result,
+                unrun=f"on {RUNTIME}, {role} did not run (invalid)\n{rejected[:400]}",
+            )
+        if record.get("rebound") and index:
+            message = f"{execution.REBOUND}\n{record['rebound']}"
+        elif rejected:
             message = f"{execution.REJECTED}\n{rejected[:400]}"
         elif (
-            rejected
+            record.get("rebound")
             or record.get("unrun")
             or not isinstance(record.get("values"), list)
             or len(record["values"]) != len(expected)
         ):
-            reason = rejected or record.get("unrun") or "incomplete readback"
+            reason = (
+                record.get("rebound") or record.get("unrun") or "incomplete readback"
+            )
             return replace(
                 result, unrun=f"on {RUNTIME}, {role} did not run: {reason[:400]}"
             )
         else:
             values = record["values"]
-            if values == expected:
-                continue
-            slot = next(i for i, (x, y) in enumerate(zip(values, expected)) if x != y)
+            if not index and name in webgl_math.NAMES:
+                slot = webgl_math.native_difference(name, values, expected)
+                if slot is None:
+                    # The translation must reproduce the native draw exactly,
+                    # even where both would meet the host's error bound.
+                    expected = values
+                    continue
+            elif values == expected:
+                if name != "invariant-position":
+                    continue
+                # Equal position values alone cannot establish invariance.
+                invariant = webgl_invariant.position(record.get("module"))
+                if invariant:
+                    continue
+                if invariant is None or not index:
+                    return replace(
+                        result,
+                        unrun=f"on {RUNTIME}, {role} has no verified invariant position",
+                    )
+                return replace(
+                    result,
+                    outcome="wrong",
+                    runtime=RUNTIME,
+                    detail=f"on {RUNTIME}, the translation {execution.LOST_INVARIANCE}\nThe compiled gl_Position output lacks Invariant.\n{identity}",
+                )
+            else:
+                slot = next(
+                    i for i, (x, y) in enumerate(zip(values, expected)) if x != y
+                )
             detail = f"Component {slot} is {values[slot]}, expected {expected[slot]}."
             if not index:
                 return replace(
                     result,
-                    unrun=f"on {RUNTIME}, {role} failed the host check. {detail}",
+                    unrun=f"on {RUNTIME}, {role} diverged from the expected output\n{detail}",
                 )
             message = f"{execution.DIVERGED}\n{detail}"
         return replace(
@@ -183,7 +381,12 @@ def _judge(result, identity, pair):
 
 
 def run(items, root, workers):
-    """One isolated, time-bounded browser worker serves the entire batch."""
+    """Bound shader compilation and draw counts within each browser timeout."""
+    for start in range(0, len(items), 128):
+        yield from _batch(items[start : start + 128])
+
+
+def _batch(items):
     try:
         identity, pairs = _readbacks(items)
     except (
