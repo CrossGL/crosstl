@@ -314,14 +314,11 @@ jobs:
             apt_packages: glslang-tools libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri mesa-utils
           - os: ubuntu-latest
             adapter: vulkan
-            required_tools: spirv-val,spirv-as
+            required_tools: glslangValidator,spirv-val,spirv-as
             apt_packages: glslang-tools libvulkan-dev libvulkan1 mesa-vulkan-drivers spirv-tools vulkan-tools
           - os: macOS-latest
             adapter: metal
             required_tools: xcrun
-          - os: windows-latest
-            adapter: directx
-            required_tools: dxc
 
     steps:
       - name: Checkout repository
@@ -352,7 +349,6 @@ jobs:
         run: xcrun -sdk macosx -f metal
 
       - name: Probe runtime parity adapter availability
-        id: probe_runtime_parity
         shell: bash
         env:
           RUNTIME_PARITY_ADAPTER: ${{ matrix.adapter }}
@@ -369,66 +365,58 @@ jobs:
               if tool
           ]
           missing = [tool for tool in required_tools if shutil.which(tool) is None]
-          available = "false" if missing else "true"
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"available={available}\n")
-              output.write(f"missing={','.join(missing)}\n")
           if missing:
-              print(
+              raise SystemExit(
                   f"Runtime parity adapter unavailable for {adapter}: "
                   + ", ".join(missing)
               )
-          else:
-              print(f"Runtime parity adapter available for {adapter}")
+          print(f"Runtime parity adapter available for {adapter}")
           PY
 
       - name: Install dependencies
-        if: steps.probe_runtime_parity.outputs.available == 'true'
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[test]"
 
       - name: Install optional Vulkan runtime dependency
-        if: matrix.adapter == 'vulkan' && steps.probe_runtime_parity.outputs.available == 'true'
+        if: matrix.adapter == 'vulkan'
         run: |
           python -m pip install vulkan==1.3.275.1
 
       - name: Install OpenGL runtime dependency
-        if: matrix.adapter == 'opengl' && steps.probe_runtime_parity.outputs.available == 'true'
+        if: matrix.adapter == 'opengl'
         run: |
           python -m pip install "moderngl>=5.10,<6"
 
       - name: Run runtime parity tests
-        if: steps.probe_runtime_parity.outputs.available == 'true'
         shell: bash
         env:
           RUNTIME_PARITY_ADAPTER: ${{ matrix.adapter }}
         run: |
-          mkdir -p build/reports
+          tests=(tests/test_translator/test_runtime_verification.py)
           if [ "$RUNTIME_PARITY_ADAPTER" = "vulkan" ]; then
+            # The runtime_parity device cases in this module all dispatch on Vulkan.
+            tests+=(tests/test_translator/test_native_runtime_drivers.py)
             export CROSTL_RUN_VULKAN_DEVICE_TEST=1
             vulkaninfo --summary || true
           fi
-          python -m pytest -q \
-            tests/test_translator/test_runtime_verification.py \
-            tests/test_translator/test_native_runtime_drivers.py \
-            -k "runtime_parity" \
+          python -m tools.pytest_required -q -rs "${tests[@]}" -k runtime_parity \
             --junitxml build/reports/runtime-parity-${{ matrix.adapter }}-${{ matrix.os }}.xml
 
       - name: Run OpenGL compute runtime test
-        if: matrix.adapter == 'opengl' && steps.probe_runtime_parity.outputs.available == 'true'
+        if: matrix.adapter == 'opengl'
         shell: bash
         env:
           CROSTL_RUN_OPENGL_DEVICE_TEST: "1"
           EGL_PLATFORM: surfaceless
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
-          python -m pytest -q \
+          python -m tools.pytest_required -q -rs \
             tests/test_translator/test_native_runtime_drivers.py \
             -k "opengl_compute_runtime_executes_vector_scale_on_device"
 
       - name: Check HLSL evaluation semantics on the native driver
-        if: (matrix.adapter == 'opengl' || matrix.adapter == 'metal') && steps.probe_runtime_parity.outputs.available == 'true'
+        if: matrix.adapter == 'opengl' || matrix.adapter == 'metal'
         shell: bash
         env:
           CROSSTL_REQUIRE_BUFFER_STRIDE_EXECUTION: "1"
@@ -472,7 +460,7 @@ jobs:
 
       # The conformance harness builds vkrun against libvulkan-dev and runs it on the host lavapipe ICD.
       - name: Check SPIR-V member placements on lavapipe
-        if: matrix.adapter == 'vulkan' && steps.probe_runtime_parity.outputs.available == 'true'
+        if: matrix.adapter == 'vulkan'
         shell: bash
         env:
           CROSSTL_CONFORMANCE_MESA: host
@@ -483,7 +471,7 @@ jobs:
             tests/test_translator/test_nested_member_placement_registers.py
 
       - name: Run WGSL kernels on WebGPU over lavapipe
-        if: matrix.adapter == 'vulkan' && steps.probe_runtime_parity.outputs.available == 'true'
+        if: matrix.adapter == 'vulkan'
         shell: bash
         env:
           CROSSTL_REQUIRE_WEBGPU_EXECUTION: "1"
@@ -491,17 +479,7 @@ jobs:
           python -m pip install -e ".[webgpu-runtime]"
           python -m pytest -q tests/test_translator/test_webgpu_native_runtime.py
 
-      - name: Record unavailable runtime parity adapter
-        if: steps.probe_runtime_parity.outputs.available != 'true'
-        shell: bash
-        run: |
-          {
-            echo "## Runtime Parity Adapter Skipped"
-            echo "- Adapter: ${{ matrix.adapter }}"
-            echo "- OS: ${{ matrix.os }}"
-            echo "- Missing tools: ${{ steps.probe_runtime_parity.outputs.missing }}"
-          } >> "$GITHUB_STEP_SUMMARY"
-
+  # Keep Windows parity with the pinned DXC and Direct3D runtime. A fresh Windows runner lacks dxc.
   directx-native-runtime-smoke:
     name: Direct3D 12 Native Runtime Smoke (Windows)
     needs: plan
@@ -556,9 +534,17 @@ jobs:
       - name: Install Direct3D runtime dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[directx-runtime]"
+          python -m pip install -e ".[directx-runtime,test]"
+
+      - name: Run runtime parity tests
+        shell: bash
+        run: |
+          python -m tools.pytest_required -q -rs tests/test_translator/test_runtime_verification.py \
+            -k runtime_parity --junitxml build/reports/runtime-parity-directx-windows-latest.xml
 
       - name: Run native Direct3D runtime smoke test
+        env:
+          CROSSTL_REQUIRE_DIRECTX_SMOKE: "1"
         run: python tools/directx_runtime_smoke.py
 
   compiler-smoke-linux:

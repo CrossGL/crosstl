@@ -29,6 +29,7 @@ class _ProbeRuntime:
 
 def test_directx_runtime_smoke_reports_skip_for_missing_adapter(tmp_path, monkeypatch):
     module = _load_smoke_module()
+    monkeypatch.delenv("CROSSTL_REQUIRE_DIRECTX_SMOKE", raising=False)
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     runtime = _ProbeRuntime(
@@ -41,6 +42,23 @@ def test_directx_runtime_smoke_reports_skip_for_missing_adapter(tmp_path, monkey
 
     assert module._probe_runtime(runtime, tmp_path) is False
     assert "Status: skipped" in summary.read_text(encoding="utf-8")
+
+
+def test_directx_runtime_smoke_requires_device_readback_in_ci(tmp_path, monkeypatch):
+    module = _load_smoke_module()
+    monkeypatch.setenv("CROSSTL_REQUIRE_DIRECTX_SMOKE", "1")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    runtime = _ProbeRuntime(
+        RuntimeExecutorAvailability(
+            False,
+            reason="No Direct3D 12 compute device is available.",
+            details={"reasonKind": "device-unavailable"},
+        )
+    )
+    with pytest.raises(RuntimeError, match="No Direct3D 12 compute device"):
+        module._probe_runtime(runtime, tmp_path)
+    assert "Status: unavailable" in summary.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(

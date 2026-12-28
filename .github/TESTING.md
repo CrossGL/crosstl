@@ -71,6 +71,14 @@ The merge queue requires:
 - `Lint result`
 - `MLX validation result`
 
+The Complete Test Suite runs the Windows parity tests in the Direct3D 12
+smoke job after installing DXC. The adapter tests check the verification
+pipeline. The smoke test also translates, compiles and reads back three
+shaders. CI sets `CROSSTL_REQUIRE_DIRECTX_SMOKE=1` so an unavailable
+device fails that job. For the adapter and device selections that require
+every case to run, `python -m tools.pytest_required` accepts pytest's
+arguments and fails if a selected case skips.
+
 A gating workflow runs on every pull request and uses a planning job, not a
 `paths` filter, to skip work, so its `result` job always reports.
 
