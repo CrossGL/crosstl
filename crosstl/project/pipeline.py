@@ -1743,6 +1743,7 @@ TARGET_SOURCE_OPTIONS_KEY = "target_options"
 SOFTWARE_SUBGROUP_WIDTH_SOURCE_OPTION = "software_subgroup_width"
 SOFTWARE_SUBGROUP_APPLICABILITY_SOURCE_OPTION = "software_subgroup_applicability"
 DISPATCH_REGION_SOURCE_OPTION = "dispatch_region"
+METAL_BOOLEAN_CONVERSION_OPTION = "binary32_boolean_conversion_profile"
 COOPERATIVE_MATRIX_SOFTWARE_LOWERING_SOURCE_OPTION = (
     "cooperative_matrix_software_lowering"
 )
@@ -2045,6 +2046,7 @@ REPORT_ARTIFACT_PROVENANCE_FIELDS = frozenset(
         "binary16RemainderProfile",
         "binary16WideningProfile",
         "narrowBufferLayout",
+        "binary32BooleanConversionProfile",
         "binary32ComparisonProfile",
         "binary32RemainderProfile",
         "binary32AdditiveProfile",
@@ -3726,8 +3728,15 @@ def _as_entry_point_selection_mapping(
     return result
 
 
+def _metal_boolean_conversion_profile(value: Any) -> dict[str, str]:
+    from crosstl.backend.Metal.boolean_conversions import boolean_conversion_profile
+
+    return boolean_conversion_profile(value)
+
+
 def _as_source_pattern_options(
     value: Any,
+    source_backend: str,
     *,
     field_name: str,
 ) -> dict[str, dict[str, Any]]:
@@ -3751,6 +3760,14 @@ def _as_source_pattern_options(
                     )
                 except ValueError as exc:
                     raise ValueError(f"{source_path}.{per_source_name}: {exc}") from exc
+                continue
+            if (
+                source_backend == "metal"
+                and per_source_name == METAL_BOOLEAN_CONVERSION_OPTION
+            ):
+                normalized_pattern_options[per_source_name] = (
+                    _metal_boolean_conversion_profile(per_source_value)
+                )
                 continue
             if per_source_name == LINKED_SOURCES_OPTION:
                 normalized_pattern_options[per_source_name] = _as_str_list(
@@ -3789,6 +3806,7 @@ def _as_source_option_table(
         if name == SOURCE_OPTION_PATTERNS_KEY:
             normalized_options[name] = _as_source_pattern_options(
                 option_value,
+                source_backend,
                 field_name=_mapping_key_path(option_path, name),
             )
             continue
@@ -3840,6 +3858,9 @@ def _as_source_option_table(
                 raise ValueError(
                     f"{_mapping_key_path(option_path, name)}: {exc}"
                 ) from exc
+            continue
+        if source_backend == "metal" and name == METAL_BOOLEAN_CONVERSION_OPTION:
+            normalized_options[name] = _metal_boolean_conversion_profile(option_value)
             continue
         if name == LINKED_SOURCES_OPTION:
             normalized_options[name] = _as_str_list(
@@ -30027,6 +30048,13 @@ def _translate_project_impl(
                         artifact["provenance"][
                             "binary32RemainderProfile"
                         ] = remainder_profile
+                    boolean_profile = source_options.get(
+                        METAL_BOOLEAN_CONVERSION_OPTION
+                    )
+                    if unit.source_backend == "metal" and boolean_profile is not None:
+                        artifact["provenance"]["binary32BooleanConversionProfile"] = (
+                            _metal_boolean_conversion_profile(boolean_profile)
+                        )
                     comparison_profile = source_options.get(
                         "binary32_comparison_profile"
                     )
@@ -48566,6 +48594,19 @@ def _provenance_contract_reasons(
             reasons.append(
                 f"{prefix}.binary32RemainderProfile must be preserve-subnormals or flush-arithmetic-subnormals"
             )
+    if "binary32BooleanConversionProfile" in provenance:
+        if artifact.get("sourceBackend") != "metal":
+            reasons.append(
+                f"{prefix}.binary32BooleanConversionProfile requires a Metal source"
+            )
+        try:
+            _metal_boolean_conversion_profile(
+                provenance["binary32BooleanConversionProfile"]
+            )
+        except ValueError as exc:
+            reasons.append(
+                f"{prefix}.binary32BooleanConversionProfile is invalid ({exc})"
+            )
     if "binary32ComparisonProfile" in provenance:
         if artifact.get("sourceBackend") != "metal":
             reasons.append(
@@ -48776,6 +48817,18 @@ def _provenance_contract_reasons(
         if provenance.get("floatingContractionProfile") != expected_contraction_profile:
             reasons.append(
                 f"{prefix}.floatingContractionProfile must match the resolved project source options"
+            )
+        expected_boolean_profile = (
+            options.get(METAL_BOOLEAN_CONVERSION_OPTION)
+            if artifact["sourceBackend"] == "metal"
+            else None
+        )
+        if (
+            provenance.get("binary32BooleanConversionProfile")
+            != expected_boolean_profile
+        ):
+            reasons.append(
+                f"{prefix}.binary32BooleanConversionProfile must match the resolved project source options"
             )
         expected_comparison_profile = (
             options.get("binary32_comparison_profile")
@@ -53940,16 +53993,17 @@ def _subgroup_width_rule_mapping_contract_reasons(
     return reasons
 
 
-def _dispatch_region_options_contract_reasons(
-    prefix: str, options: Mapping[str, Any]
+def _structured_source_option_reasons(
+    prefix: str, options: Mapping[str, Any], validators: Mapping[str, Any]
 ) -> list[str]:
-    if DISPATCH_REGION_SOURCE_OPTION not in options:
-        return []
-    try:
-        DispatchRegion.from_json(options[DISPATCH_REGION_SOURCE_OPTION])
-    except ValueError as exc:
-        return [f"{prefix}.{DISPATCH_REGION_SOURCE_OPTION}: {exc}"]
-    return []
+    reasons = []
+    for name, validator in validators.items():
+        if name in options:
+            try:
+                validator(options[name])
+            except ValueError as exc:
+                reasons.append(f"{prefix}.{name}: {exc}")
+    return reasons
 
 
 def _source_options_mapping_contract_reasons(prefix: str, value: Any) -> list[str]:
@@ -53966,8 +54020,13 @@ def _source_options_mapping_contract_reasons(prefix: str, value: Any) -> list[st
         if not isinstance(options, Mapping):
             reasons.append(f"{option_prefix} must be an object")
             continue
+        validators = {DISPATCH_REGION_SOURCE_OPTION: DispatchRegion.from_json}
+        if source_backend == "metal":
+            validators[METAL_BOOLEAN_CONVERSION_OPTION] = (
+                _metal_boolean_conversion_profile
+            )
         reasons.extend(
-            _dispatch_region_options_contract_reasons(option_prefix, options)
+            _structured_source_option_reasons(option_prefix, options, validators)
         )
         for name, option_value in options.items():
             if not _is_non_empty_string(name):
@@ -53996,15 +54055,15 @@ def _source_options_mapping_contract_reasons(prefix: str, value: Any) -> list[st
                     if any(
                         not isinstance(pattern_value, (str, int, bool))
                         for pattern_key, pattern_value in pattern_options.items()
-                        if pattern_key != DISPATCH_REGION_SOURCE_OPTION
+                        if pattern_key not in validators
                     ):
                         reasons.append(
                             f"{pattern_prefix} values must be strings, "
                             "integers, or booleans"
                         )
                     reasons.extend(
-                        _dispatch_region_options_contract_reasons(
-                            pattern_prefix, pattern_options
+                        _structured_source_option_reasons(
+                            pattern_prefix, pattern_options, validators
                         )
                     )
                 continue
@@ -54030,8 +54089,8 @@ def _source_options_mapping_contract_reasons(prefix: str, value: Any) -> list[st
                         reasons.append(f"{target_prefix} must be an object")
                         continue
                     reasons.extend(
-                        _dispatch_region_options_contract_reasons(
-                            target_prefix, target_options
+                        _structured_source_option_reasons(
+                            target_prefix, target_options, validators
                         )
                     )
                     for (
@@ -54082,19 +54141,19 @@ def _source_options_mapping_contract_reasons(prefix: str, value: Any) -> list[st
                                     for pattern_key, pattern_value in (
                                         pattern_options.items()
                                     )
-                                    if pattern_key != DISPATCH_REGION_SOURCE_OPTION
+                                    if pattern_key not in validators
                                 ):
                                     reasons.append(
                                         f"{pattern_prefix} values must be strings, "
                                         "integers, or booleans"
                                     )
                                 reasons.extend(
-                                    _dispatch_region_options_contract_reasons(
-                                        pattern_prefix, pattern_options
+                                    _structured_source_option_reasons(
+                                        pattern_prefix, pattern_options, validators
                                     )
                                 )
                             continue
-                        if target_option_name == DISPATCH_REGION_SOURCE_OPTION:
+                        if target_option_name in validators:
                             continue
                         if not isinstance(target_option_value, (str, int, bool)):
                             reasons.append(
@@ -54102,7 +54161,7 @@ def _source_options_mapping_contract_reasons(prefix: str, value: Any) -> list[st
                                 "integers, booleans, or source_patterns objects"
                             )
                 continue
-            if name == DISPATCH_REGION_SOURCE_OPTION:
+            if name in validators:
                 continue
             if not isinstance(option_value, (str, int, bool)):
                 reasons.append(
