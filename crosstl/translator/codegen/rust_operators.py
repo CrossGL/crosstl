@@ -929,6 +929,12 @@ class RustOperatorMixin:
                 lhs_type, node.right, rhs, getattr(node, "operator", "=")
             )
             op = getattr(node, "operator", "=")
+        if (
+            self.acceleration_locals
+            and self.simple_identifier_expression_name(target_expr)
+            in self.acceleration_locals
+        ):
+            rhs = f"*({rhs})"
         return f"{lhs} {op} {rhs}"
 
     def generate_vector_compound_assignment(self, target, value, operator):

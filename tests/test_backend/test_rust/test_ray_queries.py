@@ -168,7 +168,7 @@ def test_rust_output_keeps_the_template_flags_of_a_query_parameter(tmp_path):
 @pytest.mark.parametrize(
     "address, method", [("u64", "from_u64"), ("UVec2", "from_vec")]
 )
-@pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize("local", ["inline", "local", "block"])
 def test_query_from_device_address(tmp_path, address, method, local):
     # A real consumer ensures the optimizer cannot simply drop the conversion.
     source = PRELUDE + QUERY % {"body": TRAVERSAL, "helper": ""}
@@ -177,7 +177,9 @@ def test_query_from_device_address(tmp_path, address, method, local):
         f"#[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ids: &[{address}],",
     )
     handle = f"AccelerationStructure::{method}(ids[0])"
-    if local:
+    if local == "block":
+        init = f"let scene = unsafe {{ {handle} }}; query.initialize(&scene,"
+    elif local == "local":
         init = f"let scene = {handle}; query.initialize(&scene,"
     else:
         init = f"query.initialize(&spirv_std::ray_tracing::{handle},"
@@ -189,8 +191,9 @@ def test_query_from_device_address(tmp_path, address, method, local):
     code = crosstl.translate(str(path), backend="rust", format_output=False)
     assert code.count(handle) == 1
     assert "query.initialize(" in code
-    if local:
-        assert "let scene: &AccelerationStructure" in code
+    if local != "inline":
+        assert "scene: AccelerationStructure" in code
+        assert "query.initialize((&scene)," in code
     assert_generated_rust_smoke_compiles(code, tmp_path)
 
 

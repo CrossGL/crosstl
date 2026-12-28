@@ -359,3 +359,23 @@ shader Probe {
     message = str(refused.value)
     assert "ray query: 'globalQuery' is declared at module scope" in message
     assert "ray query: member 'query' of struct 'Holder' is a RayQuery" in message
+
+
+def test_an_address_handle_assigned_in_a_branch_owns_its_value(tmp_path):
+    body = """
+            accelerationStructureEXT chosen;
+            if (i == 0u) {
+                chosen = scene;
+            } else {
+                chosen = accelerationStructureEXT(uvec2(i, 1u));
+            }
+            accelerationStructureEXT copy = chosen;
+"""
+    body += TRACE.replace("TraceRayInline(scene,", "TraceRayInline(copy,")
+    body += "outp[i] = q.Proceed() ? 1.0 : 0.0;"
+    code = _translate(_kernel(body), tmp_path)
+    assert "scene: &AccelerationStructure" in code
+    assert "chosen: AccelerationStructure;" in code
+    assert "copy: AccelerationStructure" in code
+    assert "q.initialize((&copy)," in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
