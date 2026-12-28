@@ -8,6 +8,15 @@ PROBES = dict.fromkeys(
     ("sample-index", "sample-interpolation", "sample-mask", "sample-mask-input"),
     "graphics",
 )
+CENTROID = {"centroid-interpolation", "interpolateAtCentroid"}
+PARTIAL = CENTROID | {"sample-mask-input"}
+PROBES.update(
+    {
+        "centroid-interpolation": "graphics",
+        "interpolateAtCentroid": "function",
+        "interpolateAtSample": "function",
+    }
+)
 _SAMPLES = 4
 _SIDE = gles_draw.SIDE
 _U, _I, _F, _PTR = ctypes.c_uint, ctypes.c_int, ctypes.c_float, ctypes.c_void_p
@@ -145,28 +154,60 @@ def expected(name, positions, clear):
         or any(not (0 <= value < 1) for point in positions for value in point)
     ):
         raise RuntimeError("unknown four-sample positions")
+    if (
+        name == "interpolateAtSample"
+        and len({sx + 2 * sy for sx, sy in positions}) != _SAMPLES
+    ):
+        raise RuntimeError("sample interpolation requires distinct values")
     result = np.full((2, _SAMPLES, _SIDE, _SIDE, 4), clear, np.float32)
     bits = set()
+    partial = set()
     for reverse, frame in enumerate(result):
         for y in range(4):
             for x in range(4):
                 covered = (
                     _coverage(x, y, reverse, positions)
-                    if name == "sample-mask-input"
-                    else None
+                    if name in PARTIAL
+                    else [True] * _SAMPLES
                 )
-                for index, (sx, sy) in enumerate(positions):
-                    if name == "sample-mask" and index != 0:
+                if name in CENTROID and any(covered) and not all(covered):
+                    # The pixel centre lies outside these triangles on the
+                    # diagonal. A sole covered sample gives an exact centroid.
+                    if sum(covered) != 1 or x + y != 3:
+                        raise RuntimeError("ambiguous centroid for a partial pixel")
+                    partial.add(reverse)
+                for index, active in enumerate(covered):
+                    if not active or (name == "sample-mask" and index):
                         continue
-                    value = index if name == "sample-index" else 0
-                    if covered is not None:
-                        if not covered[index]:
-                            continue
-                        value = int(covered[0])
-                        bits.add(value)
-                    if name != "sample-interpolation":
-                        sx = sy = 0.5
-                    frame[index, y + 1, x + 1] = ((x + sx) / 4, (y + sy) / 4, value, 1)
-    if name == "sample-mask-input" and bits != {0, 1}:
+                    if name == "sample-mask-input":
+                        bits.add(covered[0])
+                    frame[index, y + 1, x + 1] = _pixel(
+                        name, positions, x, y, index, covered
+                    )
+    if name == "sample-mask-input" and bits != {False, True}:
         raise RuntimeError("draw does not distinguish both sample mask values")
+    if name in CENTROID and partial != {0, 1}:
+        raise RuntimeError("centroid requires partially covered pixels")
     return result
+
+
+def _pixel(name, positions, x, y, index, covered):
+    def plane(sx, sy):
+        return ((x + sx) + 2 * (y + sy)) / 4
+
+    if name == "interpolateAtSample":
+        return tuple(plane(*position) for position in positions)
+    at_sample = name == "sample-interpolation" or (
+        name in CENTROID and not all(covered)
+    )
+    sx, sy = positions[index] if at_sample else (0.5, 0.5)
+    if name == "interpolateAtCentroid":
+        center = plane(0.5, 0.5)
+        centroid = plane(sx, sy)
+        return centroid, center, centroid - center, 1
+    value = 0
+    if name == "sample-index":
+        value = index
+    elif name == "sample-mask-input":
+        value = int(covered[0])
+    return (x + sx) / 4, (y + sy) / 4, value, 1

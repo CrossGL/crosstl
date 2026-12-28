@@ -7,7 +7,7 @@ import pytest
 
 from tests.coverage.test_gles_fragments import _row
 from tests.coverage.test_gles_images import _run
-from tools.coverage import execution, gles_compute, gles_fragments
+from tools.coverage import execution, gles_compute, gles_fragments, probes, runner
 
 _POSITIONS = ((0.375, 0.125), (0.875, 0.375), (0.125, 0.625), (0.625, 0.875))
 
@@ -74,6 +74,88 @@ def test_incorrect_indices_masks_and_pixel_center_interpolation_are_detected():
         assert ok.outcome == "supported" and ok.runtime == gles_compute.RUNTIME, ok
         assert bad.outcome == "wrong" and execution.DIVERGED in bad.detail, bad
         assert "sample " in bad.detail
+        assert (
+            not failed.runtime and gles_fragments.NATIVE_MISMATCH in failed.unrun
+        ), failed
+
+
+def test_centroid_requires_a_single_covered_sample_and_observes_both_edges():
+    np = pytest.importorskip("numpy")
+    uv = gles_fragments._expected("centroid-interpolation", _POSITIONS)
+    assert np.array_equal(uv[0, 0, 1, 4], (0.84375, 0.03125, 0, 1))
+    assert np.array_equal(uv[1, 3, 1, 4], (0.90625, 0.21875, 0, 1))
+    scalar = gles_fragments._expected("interpolateAtCentroid", _POSITIONS)
+    assert np.array_equal(scalar[0, 0, 1, 4], (0.90625, 1.125, -0.21875, 1))
+    assert np.array_equal(scalar[1, 3, 1, 4], (1.34375, 1.125, 0.21875, 1))
+    with pytest.raises(RuntimeError, match="ambiguous centroid"):
+        gles_fragments._expected(
+            "centroid-interpolation", ((0.125, 0.125), (0.25, 0.125), *_POSITIONS[2:])
+        )
+    with pytest.raises(RuntimeError, match="partially covered"):
+        gles_fragments._expected(
+            "interpolateAtCentroid", ((0.25, 0.5), *_POSITIONS[1:])
+        )
+
+
+def test_distinct_scalar_values_for_all_four_sample_indices():
+    np = pytest.importorskip("numpy")
+    pixels = gles_fragments._expected("interpolateAtSample", _POSITIONS)
+    assert np.all(pixels[:, :, 1, 1] == (0.15625, 0.40625, 0.34375, 0.59375))
+    with pytest.raises(RuntimeError, match="distinct values"):
+        gles_fragments._expected(
+            "interpolateAtSample", ((0.125, 0.25), _POSITIONS[0], *_POSITIONS[2:])
+        )
+    row = _row("interpolateAtSample")
+    native, target = row.sources
+    bad = native.replace("interpolateAtSample(uv, 3)", "interpolateAtSample(uv, 4)")
+    assert bad != native and not execution.executable(
+        replace(row, sources=(bad, target))
+    )
+    assert "unrun" in gles_fragments.compare((native, bad), row.feature.name, object())
+
+
+@pytest.mark.parametrize("name", ["interpolateAtSample", "interpolateAtCentroid"])
+def test_only_scalar_direct_rows_switch_to_pixel_outputs(name):
+    row = _row(name)
+    for language in ("gles", "crossgl"):
+        original = probes.build(row.feature, language)
+        direct = runner._row_probe(row.feature, language)
+        assert "outp[i] = r;" in original.source and "outp[" not in direct.source
+        assert direct.entry == original.entry and direct.suffix == original.suffix
+    changed = replace(
+        row.feature, signature=gles_fragments.INTERPOLANTS["interpolateAtOffset"]
+    )
+    assert not execution.executable(replace(row, feature=changed))
+    assert not gles_fragments.interpolant(changed)
+
+
+def test_centroid_and_sample_interpolation_are_observable_in_both_directions():
+    rows = []
+    for name, before, after in (
+        ("centroid-interpolation", "centroid in", "in"),
+        ("interpolateAtCentroid", "interpolateAtCentroid(uv)", "uv"),
+        (
+            "interpolateAtSample",
+            "interpolateAtSample(uv, 3)",
+            "interpolateAtSample(uv, 0)",
+        ),
+    ):
+        for direction in ("input", "output"):
+            row = _row(name, direction)
+            native, target = row.sources
+            assert before in native and before in target
+            rows.extend(
+                (
+                    row,
+                    replace(row, sources=(native, target.replace(before, after))),
+                    replace(row, sources=(native.replace(before, after), target)),
+                )
+            )
+    results = _run(rows)
+    assert len(results) == len(rows)
+    for ok, bad, failed in zip(results[::3], results[1::3], results[2::3]):
+        assert ok.runtime == gles_compute.RUNTIME and ok.outcome == "supported", ok
+        assert bad.outcome == "wrong" and execution.DIVERGED in bad.detail, bad
         assert (
             not failed.runtime and gles_fragments.NATIVE_MISMATCH in failed.unrun
         ), failed

@@ -24,8 +24,10 @@ def _row(name, direction="input"):
         feature = replace(
             feature, crossgl=name, signature=Signature(vector, (Param(vector),))
         )
-    if name == "interpolateAtOffset":
-        feature = replace(feature, crossgl=name, signature=gles_fragments.OFFSET)
+    if name in gles_fragments.INTERPOLANTS:
+        feature = replace(
+            feature, crossgl=name, signature=gles_fragments.INTERPOLANTS[name]
+        )
     if name in gles_fragment_textures.SIGNATURES:
         feature = replace(
             feature,
@@ -61,6 +63,10 @@ def test_only_known_gles_fragment_rows_have_a_host_oracle(name):
     native = row.sources[0]
     invalid_input = {
         "flat-interpolation": ("flat in", "in"),
+        "centroid-interpolation": (
+            "location = 0) centroid in",
+            "location = 2) centroid in",
+        ),
         "sample-interpolation": ("location = 0) sample in", "location = 2) sample in"),
         "noperspective-interpolation": (
             "location = 0) noperspective in",
@@ -281,7 +287,7 @@ def test_offset_interpolation_preserves_the_scalar_function_and_the_pair_probes(
         dict(spelling="other"),
     ):
         feature = replace(row.feature, **change)
-        assert not gles_fragments.offset(feature)
+        assert not gles_fragments.interpolant(feature)
         assert not execution.executable(replace(row, feature=feature))
     native, target = row.sources
     for before, after in (
