@@ -448,6 +448,12 @@ For direct ES derivatives, three smooth input planes have distinct, nonzero slop
 axis. Per-pixel outputs expose every signed derivative or absolute width and an independent
 varying in alpha. Pair and IR checks keep the original buffer-based probes.
 
+Direct ES fragment samples use a 16 by 16 RGBA32F texture with five distinct mip levels.
+A four-pixel span selects level two, or level one after projection by two. Signed offsets
+wrap across opposite edges. The worker checks the linked sampler type and unit and every
+channel of each output pixel. The second draw changes the texels on all levels. Pair and
+IR checks retain their storage buffers.
+
 The vertex checks use transform feedback before clipping. Three positions across two instances
 expose both indices, all four position components, point size and signed clip or cull distances.
 Four guard words catch extra writes. Each extension still requires its independent driver

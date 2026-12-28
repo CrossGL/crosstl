@@ -482,18 +482,16 @@ def _serve(request: Path, answers: Path) -> int:
                 and identity == gles_compute.RUNTIME
                 and native["status"] == translated["status"] == "linked"
             ):
-                if job["stage"] in (
-                    "vertex",
-                    "geometry",
-                    "tessellation-evaluation",
-                    "fragment",
-                ):
-                    from . import gles_feedback, gles_fragments
+                if job["stage"] == "fragment":
+                    from . import gles_fragments
 
-                    draw = (
-                        gles_fragments if job["stage"] == "fragment" else gles_feedback
+                    verdict["readback"] = gles_fragments.compare(
+                        job["sources"], job["feature"], context, output=job["output"]
                     )
-                    verdict["readback"] = draw.compare(
+                elif job["stage"] in ("vertex", "geometry", "tessellation-evaluation"):
+                    from . import gles_feedback
+
+                    verdict["readback"] = gles_feedback.compare(
                         job["sources"], job["feature"], context
                     )
                 else:
