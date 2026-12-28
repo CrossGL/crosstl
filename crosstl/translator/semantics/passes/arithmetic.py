@@ -42,6 +42,7 @@ from ..subgroup_rotations import lower_wave_rotations
 from ..threadgroup_memory import place_threadgroup_memory
 from ..unroll_sizes import limit_unrolling
 from ..unsigned_promotion import promote_unsigned_operands
+from ..volatile_values import drop_volatile_values
 from ..warp import WARP_INTRINSICS, legalize_cuda_warp_intrinsics
 from ..warp_barrier_checks import check_warp_barriers
 from ..webgl_bit_functions import lower_webgl_bit_functions
@@ -109,6 +110,7 @@ def run(program, report, entry_point=None) -> None:
     wrap_nested_arrays(program, report.target)
     if report.may_use_part("volatile"):
         drop_atomic_volatile(program, report.target)
+        drop_volatile_values(program, report.target, report.source)
     if report.may_use_part("atomic"):
         run_atomics_ahead(program, report.target)
     if report.may_use(("unroll",)):

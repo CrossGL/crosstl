@@ -14,7 +14,12 @@ from ..codegen.memory_qualifier_names import memory_qualifier_name
 from .hub_types import call_name, iter_functions
 from .rewrite import child_slots, get_child
 
-__all__ = ["drop_atomic_volatile", "is_only_indexed"]
+__all__ = [
+    "drop_atomic_volatile",
+    "drop_volatile",
+    "is_named_volatile",
+    "is_only_indexed",
+]
 
 # CUDA and HIP output takes the qualifier away in each atomic call. The atomic functions of Metal and OpenCL C take it.
 _KEEPS = frozenset({"", "cgl", "crossgl", "cuda", "hip", "metal", "opencl"})
@@ -41,6 +46,17 @@ def _holders(declaration):
             values = getattr(node, field, None)
             if isinstance(values, list) and any(map(_is_volatile, values)):
                 yield values
+
+
+def is_named_volatile(declaration) -> bool:
+    """Whether ``declaration`` or its type has the qualifier."""
+    return any(True for _values in _holders(declaration))
+
+
+def drop_volatile(declaration) -> None:
+    """Remove the qualifier from ``declaration`` and its type."""
+    for values in list(_holders(declaration)):
+        values[:] = [value for value in values if not _is_volatile(value)]
 
 
 def _atomic_parameters(functions):
@@ -133,14 +149,13 @@ def drop_atomic_volatile(program, target) -> None:
         return
     functions = list(iter_functions(program))
     if not any(
-        True
+        is_named_volatile(declaration)
         for owner in (program, *functions)
         for declaration in (
             getattr(owner, "global_variables", None)
             or getattr(owner, "parameters", None)
             or []
         )
-        for _values in _holders(declaration)
     ):
         return
     parameters = _atomic_parameters(functions)
@@ -148,12 +163,10 @@ def drop_atomic_volatile(program, target) -> None:
     scopes += [(function.parameters or [], [function]) for function in functions]
     for declarations, users in scopes:
         for declaration in declarations:
-            holders = list(_holders(declaration))
-            if not holders or any(
+            if not is_named_volatile(declaration) or any(
                 declaration.name in _plain_names(function.body, parameters)
                 for function in users
                 if isinstance(function.body, A.ASTNode)
             ):
                 continue
-            for values in holders:
-                values[:] = [value for value in values if not _is_volatile(value)]
+            drop_volatile(declaration)

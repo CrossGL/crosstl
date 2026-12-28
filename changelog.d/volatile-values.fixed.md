@@ -1,0 +1,2 @@
+- A function with a `volatile` parameter passed by value, such as `safe_mod(volatile T x, U y)` in PyTorch's Metal headers, now translates to GLSL and OpenCL C, which refused it.
+- Metal output of a Metal program keeps `volatile` on such parameters and on local numbers. It was left out, although programs use it against wrong optimizations of Apple's compiler.
