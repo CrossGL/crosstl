@@ -27,7 +27,7 @@ from itertools import count
 
 from .. import ast as A
 from ..codegen.host_workgroup_size_ids import (
-    host_workgroup_size_ids,
+    allocate_host_workgroup_size_ids,
     program_specialization_ids,
 )
 from ..codegen.stage_utils import function_stage_name
@@ -78,7 +78,8 @@ def _int(value):
 
 def _free_ids(program):
     """The specialization ids that the program and its host-chosen workgroup size leave free, in order."""
-    used = program_specialization_ids(program) | set(host_workgroup_size_ids(program))
+    used = program_specialization_ids(program)
+    used.update(allocate_host_workgroup_size_ids(used))
     yield from (number for number in count() if number not in used)
 
 
