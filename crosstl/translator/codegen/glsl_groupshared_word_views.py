@@ -1,4 +1,10 @@
-"""Pack GLSL shared arrays that a pointer of another scalar width views into 32-bit words.
+"""Pack shared arrays for GLSL pointer views and the portable workgroup storage limit.
+
+OpenGL 4.3 guarantees 32 KiB of shared memory. If the static declarations alone exceed that
+limit, pack the eligible binary16 and bfloat16 tiles two per word. This includes program globals
+introduced by resource-aggregate lowering. Reads use an atomic operation too, because a different
+invocation can be writing the adjacent lane in the same word. Smaller arrays keep the ordinary
+layout unless a pointer view already requires packing.
 
 GLSL cannot alias a ``shared`` array as another element type. A Metal or CrossGL kernel can view
 ``threadgroup half tile[128]`` through ``threadgroup float* words = (threadgroup float*)tile``, so before the
@@ -12,7 +18,7 @@ the array and of its views:
   lane with ``atomicAnd`` and then sets it with ``atomicOr``, so two threads that write different lanes of one
   word do not race, just as their separate elements did not.
 
-The pass rewrites a function-local array only when
+For pointer views, the pass rewrites a function-local array only when
 
 - it is a one-dimensional array of 8-, 16- or 32-bit scalars with a constant length and no initializer;
 - at least one view has a scalar width other than the element's, or another scalar at 16 or 8 bits, so the
@@ -51,12 +57,17 @@ from ..ast import (
     SwizzleNode,
     UnaryOpNode,
     VariableNode,
+    VectorType,
 )
+from ..refusals import OpenGLRefusal
 from ..semantics.rewrite import child_slots, clone, get_child, is_pure, set_child
 
 __all__ = ["lower_glsl_groupshared_word_views"]
 
 _WORKGROUP_SPACES = frozenset({"threadgroup", "workgroup", "groupshared", "shared"})
+
+_PORTABLE_WORDS = 32 * 1024 // 4
+_TILE_SCALARS = frozenset({"float16", "bfloat16"})
 
 # CrossGL scalar spelling -> (canonical spelling, kind, bits).
 _SCALARS = {
@@ -126,11 +137,14 @@ def _sites(root):
     return found
 
 
-def _scalar(type_node):
+def _scalar(type_node, *, include_bfloat=False):
     if isinstance(type_node, NamedType) and getattr(type_node, "generic_args", None):
         return None
     if isinstance(type_node, (PrimitiveType, NamedType)):
-        return _SCALARS.get(getattr(type_node, "name", None))
+        name = getattr(type_node, "name", None)
+        if include_bfloat and name in ("bfloat", "bfloat16"):
+            return ("bfloat16", "bfloat16", 16)
+        return _SCALARS.get(name)
     return None
 
 
@@ -168,10 +182,11 @@ def _call(name, *arguments):
 class _Array:
     """A candidate array: its declaration, scalar and views (name -> (scalar, element offset))."""
 
-    def __init__(self, declaration, scalar, length):
+    def __init__(self, declaration, scalar, length, *, compact=False):
         self.declaration = declaration
         self.scalar = scalar
         self.length = length
+        self.compact = compact
         self.views = {}
         self.view_sites = []
 
@@ -245,7 +260,9 @@ class _Function:
         if array is None:
             return
         target = node.initial_value.target_type
-        scalar = _scalar(getattr(target, "pointee_type", None))
+        scalar = _scalar(
+            getattr(target, "pointee_type", None), include_bfloat=array.compact
+        )
         if (
             scalar is None
             or not isinstance(node.var_type, PointerType)
@@ -296,7 +313,7 @@ class _Function:
             parent = site.parent
             if not isinstance(parent, ArrayAccessNode) or parent.array_expr is not node:
                 raise _Unsupported(node.name)
-            accesses.append(self._access(parent, names[node.name]))
+            accesses.append(self._access(parent, names[node.name], array.compact))
         return accesses
 
     def _is_view_base(self, node, initializers):
@@ -332,13 +349,16 @@ class _Function:
             and _operator(address) == "&"
         )
 
-    def _access(self, access, view):
+    def _access(self, access, view, compact):
         site = self.by_node[id(access)]
         parent = site.parent
         scalar, offset = view
         if isinstance(parent, AssignmentNode) and parent.target is access:
             statement = self.parent_of(parent)
-            if not self._is_statement_of(statement, parent):
+            if compact and isinstance(statement, BlockNode):
+                # Resource-aggregate helpers put a bare assignment in the block.
+                statement = parent
+            elif not self._is_statement_of(statement, parent):
                 raise _Unsupported("assignment value")
             return ("write", statement, access, scalar, offset, _operator(parent))
         if isinstance(parent, UnaryOpNode) and _operator(parent) in _STEP_OPERATORS:
@@ -379,6 +399,7 @@ class _Emitter:
 
     def __init__(self, array, fresh):
         self.name = array.declaration.name
+        self.compact = array.compact
         self.fresh = fresh
 
     def _word(self, position, bits):
@@ -408,6 +429,8 @@ class _Emitter:
         position = self._position(index, offset)
         bits = scalar[2]
         word = self._word(position, bits)
+        if self.compact:
+            word = _call("atomicOr", word, _uint(0))
         return self._decode(word, clone(position), scalar)
 
     def _decode(self, word, position, scalar):
@@ -416,7 +439,7 @@ class _Emitter:
         GLSL has no bit cast between a ``uint`` word and a 32-bit scalar other than ``uintBitsToFloat`` and
         ``int(word)``, and no 16- or 8-bit scalar type in a ``shared`` array, so a narrow lane is extracted with
         ``unpackHalf2x16`` for ``half`` and ``bitfieldExtract`` for integers. ``bitfieldExtract`` sign-extends a
-        signed lane, so no manual sign extension is needed.
+        signed lane. Compact tiles use the exact lane bit casts so that NaN payloads also survive.
         """
         _, kind, bits = scalar
         if bits == 32:
@@ -426,6 +449,9 @@ class _Emitter:
                 return _call("int", word)
             return _call("uintBitsToFloat", word)
         shift = self._shift(position, bits)
+        if self.compact and scalar[0] in _TILE_SCALARS:
+            lane = _call("uint16", BinaryOpNode(word, ">>", shift))
+            return _call(f"as_type<{scalar[0]}>", lane)
         if kind == "float":
             # MemberAccessNode, not SwizzleNode: the parser spells ``.x`` on a
             # call result as a member access, and the GLSL expression lowering
@@ -448,8 +474,7 @@ class _Emitter:
             _int(bits),
         )
 
-    @staticmethod
-    def encode(value, scalar):
+    def encode(self, value, scalar):
         """The 32-bit word bits of ``value`` as a ``scalar`` element.
 
         ``floatBitsToUint`` is the bit cast for a 32-bit float; ``uint(int(value))`` keeps the bits of a signed
@@ -457,6 +482,8 @@ class _Emitter:
         ``packHalf2x16(vec2(value, 0.0))``; a narrow integer keeps only its lane bits.
         """
         _, kind, bits = scalar
+        if self.compact and scalar[0] in _TILE_SCALARS:
+            return _call("as_type<uint16>", _call(scalar[0], value))
         typed = _call(kind, value)
         if bits == 32:
             if kind == "float":
@@ -476,9 +503,9 @@ class _Emitter:
     def store(self, statement_site, access, scalar, offset, value_of, reads_old):
         """Replace the statement that writes ``access`` with the word writes.
 
-        ``value_of(old)`` builds the new element value; ``old()`` builds the element's previous value. A narrow
-        write that reads its previous value takes it from the word ``atomicAnd`` returns as it clears the lane, so
-        the lane is never read by a plain load that the atomics could be reordered with.
+        ``value_of(old)`` builds the new element value and ``old()`` reads its previous value. Compact
+        tiles evaluate the whole right-hand side before clearing any bits, even for ``a[i] += a[i]``.
+        For narrow alias writes, the clear operation itself returns the old word.
         """
         bits = scalar[2]
         index_name = self.fresh("__crossgl_word_index")
@@ -518,7 +545,7 @@ class _Emitter:
                 BinaryOpNode(_uint((1 << bits) - 1), "<<", self._shift(index(), bits)),
             ),
         )
-        if reads_old:
+        if reads_old and not self.compact:
             original_name = self.fresh("__crossgl_word_original")
             statements.append(VariableNode(original_name, PrimitiveType("uint"), clear))
             value = value_of(
@@ -534,7 +561,9 @@ class _Emitter:
                 VariableNode(
                     bits_name,
                     PrimitiveType("uint"),
-                    self.encode(value_of(None), scalar),
+                    self.encode(
+                        value_of(lambda: self.load(index(), scalar, 0)), scalar
+                    ),
                 )
             )
             statements.append(ExpressionStatementNode(clear))
@@ -557,13 +586,21 @@ class _Emitter:
         )
 
 
-def _names(program):
+def _inventory(program):
+    """Collect identifiers, functions and shared declarations in a single program walk."""
     names = set()
+    functions = []
+    shared = []
     for site in _sites(program):
-        name = getattr(site.node, "name", None)
+        node = site.node
+        name = getattr(node, "name", None)
         if isinstance(name, str):
             names.add(name)
-    return names
+        if isinstance(node, FunctionNode):
+            functions.append(node)
+        elif isinstance(node, VariableNode) and _is_workgroup(node):
+            shared.append(node)
+    return names, functions, shared
 
 
 def _program_names(program):
@@ -597,7 +634,7 @@ def _rewrite(function, array, accesses, fresh):
             )
             continue
         statement_site = function.by_node[id(site)]
-        assignment = site.expression
+        assignment = site if isinstance(site, AssignmentNode) else site.expression
         if kind == "step":
             step = _STEP_OPERATORS[operator]
 
@@ -630,13 +667,76 @@ def _rewrite(function, array, accesses, fresh):
         del getattr(site.parent, site.field)[site.key]
 
 
+def _shared_words(type_node):
+    """Count known scalar lanes in widened declarations, excluding any implementation padding."""
+    words = 1
+    while isinstance(type_node, (ArrayType, VectorType)):
+        size = _constant_int(type_node.size)
+        if size is None or size <= 0:
+            return 0
+        words *= size
+        type_node = type_node.element_type
+    return words if _scalar(type_node, include_bfloat=True) is not None else 0
+
+
+def _pack_tiles(ast, shared, functions, taken, writing_functions, fresh):
+    """Pack the narrow tiles of an over-budget program, including global workgroup helpers."""
+    words = 0
+    tiles = []
+    for node in shared:
+        size = _shared_words(node.var_type)
+        words += size
+        if not size or not isinstance(node.var_type, ArrayType):
+            continue
+        scalar = _scalar(node.var_type.element_type, include_bfloat=True)
+        if scalar and scalar[0] in _TILE_SCALARS:
+            tiles.append(_Array(node, scalar, size, compact=True))
+    if words <= _PORTABLE_WORDS or not tiles:
+        return
+
+    # Resolve local declarations within their function. A promoted global needs
+    # all its uses in the program, including loads and stores in separate helpers.
+    scopes = {id(v): ast for v in getattr(ast, "global_variables", None) or []}
+    if any(id(tile.declaration) not in scopes for tile in tiles):
+        for function in functions:
+            for site in _sites(function):
+                if isinstance(site.node, VariableNode):
+                    scopes[id(site.node)] = function
+    for tile in tiles:
+        variable = tile.declaration
+        scope = scopes.get(id(variable))
+        if scope is None or variable.initial_value is not None:
+            continue
+        analysis = _Function(
+            scope, taken if scope is not ast else set(), writing_functions
+        )
+        if variable.name in analysis.taken or analysis.declared[variable.name] != 1:
+            continue
+        arrays = {variable.name: tile}
+        for site in analysis.sites:
+            analysis._add_view(site, arrays)
+        if not arrays:
+            continue
+        try:
+            accesses = analysis.plan(tile)
+        except _Unsupported:
+            continue
+        _rewrite(analysis, tile, accesses, fresh)
+        words -= tile.length - tile.words()
+    if words > _PORTABLE_WORDS:
+        raise OpenGLRefusal(
+            f"Shared declarations need at least {words * 4} bytes after packing 16-bit tiles, "
+            "exceeding the portable OpenGL workgroup limit of 32768 bytes"
+        )
+
+
 def lower_glsl_groupshared_word_views(ast):
-    """Pack the function-local workgroup arrays of ``ast`` that views of another width alias, in place.
+    """Pack workgroup arrays for width-changing views and oversized static tiles in place.
 
     ``ast`` must be the generator's private copy; it is returned for chaining.
     """
     taken = _program_names(ast)
-    used = _names(ast)
+    used, functions, shared = _inventory(ast)
     counter = Counter()
 
     def fresh(stem):
@@ -647,9 +747,6 @@ def lower_glsl_groupshared_word_views(ast):
                 used.add(name)
                 return name
 
-    functions = [
-        site.node for site in _sites(ast) if isinstance(site.node, FunctionNode)
-    ]
     writing_functions = {
         function.name
         for function in functions
@@ -674,4 +771,5 @@ def lower_glsl_groupshared_word_views(ast):
             except _Unsupported:
                 continue
             _rewrite(function, array, accesses, fresh)
+    _pack_tiles(ast, shared, functions, taken, writing_functions, fresh)
     return ast
