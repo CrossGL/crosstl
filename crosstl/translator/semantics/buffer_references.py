@@ -19,6 +19,7 @@ import re
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name
+from .vulkan_hlsl import VULKAN_HLSL
 
 __all__ = [
     "BufferReferenceUnsupportedError",
@@ -106,7 +107,9 @@ def legalize_buffer_references(program, target) -> None:
         else:
             continue
         if name in names:
-            if target in _ADDRESS_TARGETS | _NARROWED:
+            if target in _ADDRESS_TARGETS | _NARROWED or (
+                target in ("directx", "hlsl") and program.annotations.get(VULKAN_HLSL)
+            ):
                 from .device_addresses import lower_buffer_references
 
                 lower_buffer_references(program, target)

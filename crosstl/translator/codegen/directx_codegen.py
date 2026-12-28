@@ -6029,6 +6029,10 @@ class HLSLCodeGen(
         if isinstance(expr, WaveOpNode):
             return self.hlsl_wave_intrinsic_return_type(expr.operation, expr.arguments)
         if isinstance(expr, FunctionCallNode):
+            device_access = expr.annotations.get("hlsl_device_access")
+            if device_access:
+                verb, type_name = device_access
+                return self.map_type(type_name) if verb == "load" else "void"
             ray_query_call = self.hlsl_ray_query_call_parts(expr)
             if ray_query_call is not None:
                 operation, _query_expr, _args = ray_query_call
