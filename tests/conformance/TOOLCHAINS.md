@@ -63,6 +63,12 @@ python -m tests.conformance.runner --output /tmp/conformance-run --configs stric
   --baseline tests/conformance/scoreboards/darwin-arm64.json
 ```
 
+The Vulkan worker reports `unavailable` for a missing executable, device or
+required device capability. The runner marks capability failures with exit
+code 3 and a line beginning with `unavailable`. A driver rejection, timeout
+or other runtime failure retains its own status. Only an executed comparison
+provides evidence about the translated values.
+
 ## CI tiers
 
 `.github/workflows/conformance.yml` runs when translator, backend or harness files change, on every push to

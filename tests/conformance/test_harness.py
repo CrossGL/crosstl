@@ -915,6 +915,59 @@ def test_lavapipe_keeps_host_discovery_and_checks_driver_identity(
     assert not found.available and "unexpected driver" in found.reason
 
 
+@pytest.mark.parametrize(
+    "status,code,message,outcome",
+    [
+        ("unavailable", None, "vkrun absent", "unavailable"),
+        ("rejected", 3, "unavailable no device", "unavailable"),
+        (
+            "rejected",
+            3,
+            "unavailable the device has no buffer device addresses",
+            "unavailable",
+        ),
+        ("rejected", 3, "error malformed resource", "runtime-error"),
+        ("rejected", 2, "unavailable in an arbitrary error", "runtime-error"),
+        (
+            "rejected",
+            2,
+            "error vkGetPhysicalDeviceImageFormatProperties failed (-2)",
+            "runtime-error",
+        ),
+        (
+            "rejected",
+            2,
+            "error vkCreateComputePipelines failed (-13)",
+            "driver-rejected",
+        ),
+        ("timeout", None, "device hung", "timeout"),
+    ],
+)
+def test_vulkan_worker_distinguishes_unsupported_devices_from_failures(
+    tmp_path, monkeypatch, status, code, message, outcome
+):
+    from .worker import execute_job
+
+    monkeypatch.setattr(
+        native, "run", lambda *a, **kw: CommandResult((), status, code, message)
+    )
+    result = execute_job(
+        dict(
+            adapter="vulkan",
+            runtime="vulkan-lavapipe",
+            directory=str(tmp_path),
+            bindings=[0, 1],
+            binary="probe.spv",
+            entry="main",
+            threads=1,
+            group=(1, 1, 1),
+        )
+    )
+    assert result["status"] == outcome, result
+    if outcome == "unavailable":
+        assert result["message"] == message.removeprefix("unavailable ")
+
+
 def test_unavailable_runtime_reports_every_job(tmp_path):
     absent = runtimes.Provision("vulkan-lavapipe", "spirv", False, None, "no driver")
     assert (
