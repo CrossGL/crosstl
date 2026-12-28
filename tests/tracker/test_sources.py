@@ -425,7 +425,8 @@ def test_each_conformance_case_with_a_changed_result_is_one_issue():
     issue = found["conformance/g_mod"]
     assert issue.title == "GLSL case `g_mod` changes meaning in HLSL and Metal"
     assert "priority:high" in issue.labels
-    assert "--cases g_mod --targets hlsl,metal" in issue.body
+    assert "--cases g_mod --targets hlsl --runtimes d3d12-warp" in issue.body
+    assert "--cases g_mod --targets metal --runtimes metal-apple" in issue.body
 
 
 def test_the_committed_scoreboards_can_be_read():
