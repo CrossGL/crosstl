@@ -369,6 +369,73 @@ def _runtime_cell(target, *features, source="spirv"):
 TRANSLATED = INVALID.replace("its native probe", "the translation")
 
 
+def test_invalid_reference_spirv_follows_the_source_checker_across_targets():
+    reason = INVALID.replace(
+        "invalid layout", "error: line 33: Invalid explicit layout decorations"
+    )
+    missing = _supported("shared-memory", category="compute", unrun=[reason])
+    cells = [
+        _runtime_cell(target, missing, source="wgsl") for target in ("glsl", "hlsl")
+    ]
+    (finding,) = _matrix(*cells).findings
+    assert finding.key == "pair-check/wgsl/runtime/vulkan-lavapipe"
+    assert "WGSL" in finding.title
+    assert "native reference" in finding.body
+    assert "--backend glsl --pairs published/coverage.json" in finding.body
+    assert "--runtimes vulkan-lavapipe" in finding.body
+    assert items_of(finding.body) == {
+        f"runtime/vulkan-lavapipe/wgsl/{target}/compute/shared-memory"
+        for target in ("glsl", "hlsl")
+    }
+    assert finding.recheck_after
+    # A translated WGSL module rejected by the same validator belongs on the same report.
+    emitted = _runtime_cell("wgsl", _supported("tile", unrun=[TRANSLATED]))
+    (combined,) = _matrix(emitted, *cells).findings
+    assert combined.key == finding.key and combined.weight == 3
+    assert not combined.recheck_after
+    commands = [
+        line for line in combined.body.splitlines() if line.startswith("python ")
+    ]
+    assert len(commands) == 2
+    assert "--backend wgsl" in commands[0] and "--feature tile" in commands[0]
+    assert "--backend glsl" in commands[1] and "--feature shared-memory" in commands[1]
+    assert "--keep reference-probes --output reference-check.json" in commands[1]
+    issue = _issue(finding)
+    assert not _plan(_matrix(*cells), issue)
+    passed = missing | {"unrun": [], "runtime": "vulkan-lavapipe"}
+    done = [_runtime_cell(target, passed, source="wgsl") for target in ("glsl", "hlsl")]
+    assert not _plan(_matrix(done[0]), issue)
+    assert _plan(_matrix(*done), issue)[0].kind == "close"
+
+
+def test_invalid_reference_requires_the_same_host_and_an_unreported_direct_source():
+    reason = INVALID.replace("invalid layout", "error: line 17: invalid pointer")
+    missing = _supported("copy", unrun=[reason])
+    pair = _runtime_cell("glsl", missing, source="rust")
+    (finding,) = _matrix(pair).findings
+    assert finding.key == "pair-check/rust/runtime/vulkan-lavapipe"
+    for language in ("rust", "glsl"):
+        diagnosed = set()
+        row = coverage_report(_row(missing, language=language))
+        probes.rows(row, "o/r", diagnosed=diagnosed)
+        scan = probes.matrix(row | {"pairs": [pair]}, "o/r", diagnosed=diagnosed)
+        assert bool(scan.findings) == (language != "rust")
+        assert not _plan(scan, _issue(finding))
+    for source, reason_text in (
+        ("cuda", reason),  # A stand-in is not the source.
+        ("wgsl", reason.replace("vulkan-lavapipe", "webgpu-vulkan")),
+        ("wgsl", reason.replace("invalid)", "driver-rejected)")),
+        ("wgsl", reason.replace("17: invalid pointer", "0: ")),
+        ("wgsl", reason.splitlines()[0]),
+    ):
+        cell = _runtime_cell("glsl", missing | {"unrun": [reason_text]}, source=source)
+        assert not _matrix(cell).findings
+    assert not _matrix(pair | {"executes": False}).findings
+    assert not _matrix(
+        _runtime_cell("glsl", missing | {"runtime": "vulkan-lavapipe"}, source="rust")
+    ).findings
+
+
 def test_a_missing_webgpu_stand_in_readback_needs_the_original_comparison():
     device = "webgpu-vulkan"
     reason = f"on {device}, invalid native readback at lane 63"

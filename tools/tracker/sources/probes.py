@@ -37,6 +37,9 @@ _EXECUTION = re.compile(
     r"|the runtime compiles the translation only at a lower version.*)"
 )
 _TRANSLATED = re.compile(r"the translation did not run \((?:invalid|harness-error)\)")
+_INVALID_REFERENCE = re.compile(
+    r"on vulkan-lavapipe, its native probe did not run \(invalid\)\nerror: line [1-9][0-9]*: \S"
+)
 # A compiler can decline SPIR-V emission for an unsupported feature. Require an explicit
 # internal failure or invalid artifact before opening a checker issue from compilation alone.
 _INVALID_EMISSION = re.compile(
@@ -72,6 +75,18 @@ class _Probe:
     source: str = ""
     check: str = ""
 
+    def invalid_reference(self, reason: str | None = None) -> bool:
+        """Only a direct comparison can attribute a validator error to the original source."""
+        return bool(
+            self.source
+            and execution.runs_pair(self.source, self.language)
+            and _INVALID_REFERENCE.match(self.reason if reason is None else reason)
+        )
+
+    @property
+    def checker(self) -> str:
+        return self.source if self.invalid_reference() else self.language
+
     @property
     def item(self) -> str:
         route = (
@@ -82,7 +97,7 @@ class _Probe:
         device = f"{self.check}/{self.runtime}/" if self.runtime else ""
         return f"{device}{route}/{self.category}/{self.name}"
 
-    def command(self) -> str:
+    def command(self, *, prefix: str = "") -> str:
         route = (
             "--pairs published/coverage.json"
             if self.source
@@ -93,7 +108,7 @@ class _Probe:
             run += f" --runtimes {self.runtime}"
         return (
             f"python -m tools.coverage run --backend {self.language} {route}"
-            f" --feature {shlex.quote(self.name)}{run} --keep probes --output check.json"
+            f" --feature {shlex.quote(self.name)}{run} --keep {prefix}probes --output {prefix}check.json"
         )
 
     def description(self) -> str:
@@ -110,7 +125,7 @@ class _Probe:
         header, _, detail = self.reason.partition("\n")
         # Native results in a direct matrix comparison come from the source.
         # A stand-in uses the target's own reference instead.
-        language = self.language
+        language = self.checker
         if (
             self.source
             and _reference_check(self.reason)
@@ -166,7 +181,7 @@ def _finding(
     matrix = bool(first.source)
     if matrix and first.runtime:
         title = (
-            f"Restore {text.name(first.language)} matrix comparisons on {first.runtime}"
+            f"Restore {text.name(first.checker)} matrix comparisons on {first.runtime}"
         )
     elif matrix:
         tool = first.reason.partition(" is not installed")[0]
@@ -203,7 +218,19 @@ def _finding(
             "Check the selected overload and the type handling in `tools/coverage/dialect.py`. "
             "Validate the generated input or CrossGL probe before judging the translation."
         )
-    if any(_reference_check(probe.reason) for probe in probes):
+    invalid = [probe for probe in probes if probe.invalid_reference()]
+    extra = []
+    if invalid:
+        intro.append(
+            "The SPIR-V validator rejected a native reference before the runtime could compare "
+            "the translation. Check the original probe and its compiler output on the same Vulkan host."
+        )
+        if len(invalid) < len(probes):
+            # Keep separate artifacts when the same checker also rejected a translation.
+            first = next(p for p in probes if not p.invalid_reference())
+            extra = [invalid[0].command(prefix="reference-")]
+            intro.append("The second command isolates the rejected native reference.")
+    elif any(_reference_check(probe.reason) for probe in probes):
         intro.append(
             "A native reference shader ran and failed a value or buffer check. Verify the input data, "
             "expected output and buffer bindings before comparing the translation."
@@ -266,6 +293,7 @@ def _finding(
                         else []
                     ),
                     first.command(),
+                    *extra,
                     "```",
                     "",
                     text.fence(first.reason),
@@ -296,9 +324,10 @@ def _finding(
             "effort:medium",
         ),
         weight=len(probes),
-        # Probe construction runs before translation. If it was the only blocker,
-        # avoid filing after a generator update until a new measurement confirms it.
-        recheck_after=("tools/coverage/",) if construction == len(probes) else (),
+        # Changes to the probe or its lowering can resolve a reference-only gap.
+        recheck_after=(
+            ("tools/coverage/",) if construction + len(invalid) == len(probes) else ()
+        ),
     )
 
 
@@ -404,13 +433,17 @@ def _missing_checks(
             detail = reason.partition("\n")[2].strip()
             compiler = validators.TOOLS.get(probe.language)
             actionable = (
-                _TRANSLATED.fullmatch(message)
-                and detail
-                and "No second run repeats the kernel" not in reason
-            ) or (
-                compiler
-                and message == f"{compiler} writes no SPIR-V for the translation"
-                and _INVALID_EMISSION.match(detail)
+                probe.invalid_reference(reason)
+                or (
+                    _TRANSLATED.fullmatch(message)
+                    and detail
+                    and "No second run repeats the kernel" not in reason
+                )
+                or (
+                    compiler
+                    and message == f"{compiler} writes no SPIR-V for the translation"
+                    and _INVALID_EMISSION.match(detail)
+                )
             )
         elif linking.missing_verdict(message):
             field = "linked"
@@ -519,7 +552,7 @@ def rows(
 def matrix(
     report: dict, repository: str, *, diagnosed: set[tuple[str, ...]] | None = None
 ) -> Scan:
-    """Group missing toolchains by checker and matrix validation gaps by target and runtime."""
+    """Group missing toolchains by checker and matrix validation gaps by shader language and runtime."""
     groups: dict[str, list[_Probe]] = defaultdict(list)
     observed = set()
     for cell in report.get("pairs", ()):
@@ -558,7 +591,9 @@ def matrix(
                         if diagnosed and failure.diagnostic in diagnosed:
                             # Do not open another report or infer a matrix recovery from a row.
                             continue
-                        key = make_key("pair-check", target, "runtime", failure.runtime)
+                        key = make_key(
+                            "pair-check", failure.checker, "runtime", failure.runtime
+                        )
                         groups[key].append(failure)
             elif feature["outcome"] == "untested" and (
                 missing := _MISSING.match(reason)
