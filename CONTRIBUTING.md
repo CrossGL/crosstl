@@ -123,7 +123,16 @@ The tracker groups rejected probes by language, missing comparisons by
 language and device, and missing matrix tools by toolchain. Reproduce a
 probe with the command in its issue and check the reference compiler or
 runtime first. An output that compiles still needs its own runtime check
-before an execution gap can close.
+before an execution gap can close. A matrix failure found by running the
+translation stays open until that feature succeeds on the same runtime.
+Running a different probe in the same language pair leaves it pending.
+
+The daily tracker checks the measured commits of the coverage rows and the
+translation matrix separately. An older result can identify a new issue even
+when work on `main` moved ahead of the measurement. The report links to the
+tested revision. The tracker updates or closes existing reports only after a
+current measurement or when it can verify that intervening changes left the
+inputs untouched. An unknown or unrelated revision leaves its issues pending.
 
 To preview coverage issue changes, fetch the index together with the feature
 files it names. The tracker files up to 25 new issues per run in priority

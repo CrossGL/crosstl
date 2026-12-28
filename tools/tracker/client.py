@@ -59,6 +59,31 @@ class GitHub(CoverageGitHub):
                 time.sleep(wait)
         return super()._api(method, path, payload)
 
+    def changed_paths(self, base: str, head: str) -> frozenset[str] | None:
+        """Files changed since a measured ancestor, or None when the comparison may be truncated."""
+        comparison = self._api("GET", f"compare/{base}...{head}?per_page=1")
+        if (
+            comparison["status"] != "ahead"
+            or comparison["merge_base_commit"]["sha"] != base
+        ):
+            raise GitHubError(
+                "The measured commit is not an ancestor of the current checkout"
+            )
+        entries = comparison["files"]
+        if not isinstance(entries, list):
+            raise GitHubError("Missing changed files in the commit comparison")
+        # GitHub returns at most 300 changed files, all on the first page.
+        if len(entries) >= 300:
+            return None
+        paths = set()
+        for entry in entries:
+            paths.add(entry["filename"])
+            if entry["status"] == "renamed":
+                paths.add(entry["previous_filename"])
+        if not all(isinstance(path, str) and path for path in paths):
+            raise GitHubError("Invalid path in the commit comparison")
+        return frozenset(paths)
+
     def pages(self, path: str, limit: int = 0) -> list[dict]:
         """Every item of a list endpoint, or those of its first ``limit`` pages."""
         items: list[dict] = []

@@ -171,6 +171,18 @@ def _pending(scans: Iterable[Scan], issue: Issue) -> frozenset[str] | None:
     # reading must not resolve an earlier timeout when the tracker first sees those markers.
     if issue.key.startswith("latency/"):
         items = frozenset(i if i.startswith("time/") else "time/" + i for i in items)
+    if issue.key.startswith(("matrix/", "construct/")):
+        from .sources.coverage import legacy_summary_measured, previous_matrix_items
+
+        if not items and issue.key.startswith("matrix/") and issue.key.count("/") == 1:
+            scans = tuple(scans)
+            if not scans or not all(
+                legacy_summary_measured(issue, scan) for scan in scans
+            ):
+                return None
+        items = previous_matrix_items(issue.key, issue.body, items)
+        if items is None:
+            return None
     return frozenset().union(*(scan.pending(items) for scan in scans))
 
 
@@ -207,6 +219,11 @@ def plan(
     wanted: dict[str, Finding] = {}
     for scan in scans:
         for finding in scan.findings:
+            if scan.create_only and (
+                finding.key in managed
+                or any(old.key in managed for old in finding.previous)
+            ):
+                continue
             if finding.key in wanted:
                 raise ValueError(f"two findings share the key {finding.key}")
             wanted[finding.key] = finding
@@ -404,7 +421,13 @@ def reconcile(
         if apply:
             done.append((action, *github.apply(action)))
     state = applied(known, done)
-    parents = {f.key: (f.parent,) for scan in scans for f in scan.findings if f.parent}
+    created = {action.key for action, _, _ in done if action.kind == "create"}
+    parents = {
+        f.key: (f.parent,)
+        for scan in scans
+        for f in scan.findings
+        if f.parent and (not scan.create_only or f.key in created)
+    }
     actions += link(
         {issue.number: parents[issue.key] for issue in state if issue.key in parents},
         state,

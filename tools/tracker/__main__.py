@@ -13,7 +13,7 @@ from pathlib import Path
 
 from tools.coverage.github import GitHubError
 
-from . import engine, organise, roadmap, triage
+from . import coverage_revisions, engine, organise, roadmap, triage
 from .client import GitHub
 from .model import Scan
 from .sources import (
@@ -123,7 +123,12 @@ def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
         from tools.coverage import report
 
         with _read("coverage", args.allow_partial):
-            found += coverage.scan(report.load(args.coverage), args.repository)
+            measurements = coverage.scan(
+                report.load(args.coverage), args.repository, published=True
+            )
+            found += coverage_revisions.for_checkout(
+                measurements, github, os.environ.get("GITHUB_SHA", "")
+            )
     if args.corpus:
         with _read("corpus", args.allow_partial):
             manifest = json.loads(corpus.MANIFEST.read_text(encoding="utf-8"))

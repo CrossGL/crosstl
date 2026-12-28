@@ -68,6 +68,19 @@ DRIVER = "is rejected by the OpenGL driver"
 UNLINKED = "does not link"
 
 
+def missing_verdict(reason: str) -> bool:
+    """Whether the driver left the probe without a link verdict."""
+    return any(
+        phrase in reason.partition("\n")[0]
+        for phrase in (
+            "the driver stopped while linking",
+            "the driver compiles the translation only at a lower version",
+            DRIVER,
+            UNLINKED,
+        )
+    )
+
+
 def stage(result: Result) -> str:
     """The stage ``result``'s probes link as, or an empty string when they do not link."""
     language = result.feature.language
