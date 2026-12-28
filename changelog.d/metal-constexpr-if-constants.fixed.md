@@ -1,0 +1,1 @@
+- Metal: `if constexpr` accepts the program's named constants and enumerators, as in `if constexpr (kLanes > 2 && kFast)` and `if constexpr (kKind == second)`. It was refused unless a template argument or a local constant gave the value.

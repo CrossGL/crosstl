@@ -60,6 +60,9 @@ STATEMENTS = {
     "reference": (
         "auto p = args.params[t] + 1; auto g = args.grads[t]; step(*(p + i), *(g + i), 0.5f);"
     ),
+    "taken": (
+        "auto p = args.params[t] + 2u * t - i; auto g = args.grads[t] - t + 8; p[i] -= g[i + 1] + twice(g - i);"
+    ),
 }
 
 
@@ -158,6 +161,37 @@ def test_the_values_of_the_chosen_buffer(tmp_path, chosen, subscript):
     assert after[3] == expected
     assert after[chosen] == [here[0], here[1], 9.0, 10.0]
     assert after[1 - chosen] == other
+
+
+def test_the_values_in_front_of_a_place(tmp_path):
+    """``p + 3 - back`` with an unsigned ``back`` counts down from ``p + 3``, also where the sum has 64 bits."""
+    source = """shader Probe {
+        RWStructuredBuffer<float> rws[2];
+        RWStructuredBuffer<uint> pick;
+        RWStructuredBuffer<float> outp;
+        float next(buffer float* v) { return v[1]; }
+        compute {
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            void main() {
+                uint back = pick[0];
+                int64_t far = int64_t(back);
+                buffer float* p = rws[back - 1u] + 3 - back;
+                buffer float* q = rws[back - 1u] - back + far + 1;
+                outp[0] = p[0];
+                outp[1] = p[-1] + q[2];
+                outp[2] = next(rws[0] + 2 - back);
+                outp[3] = next(p - back);
+                outp[4] = next(rws[0] - back + 3);
+            }
+        }
+    }
+    """
+    code = translate(tmp_path, source, "opengl", ".cgl")
+    validate(code, "opengl")
+    first, second = [1.0, 2.0, 3.0, 4.0], [10.0, 20.0, 30.0, 40.0]
+    buffers = {0: ("f", first), 1: ("f", second), 2: ("I", [2]), 3: ("f", [0.0] * 5)}
+    after = run_opengl(code, buffers)
+    assert after[3] == [20.0, 10.0 + 40.0, 2.0, 10.0, 3.0]
 
 
 @pytest.mark.parametrize("target", ["directx", "vulkan"])

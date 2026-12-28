@@ -5,11 +5,13 @@ import re
 from ....translator.codegen.array_utils import evaluate_literal_int_expression
 from ..MetalAst import (
     AssignmentNode,
+    FunctionCallNode,
     ReturnNode,
     VariableNode,
 )
 from ..MetalLexer import MetalLexer
 from ..MetalParser import MetalParser
+from ..namespace_scope_variables import _nodes
 from .support import MetalTemplateArgumentResolutionError
 
 
@@ -81,7 +83,9 @@ class MetalConstexprMixin:
                 function_index=self.constexpr_value_template_functions,
                 prefer_constexpr_non_template=True,
             )
-            if function is None:
+            if function is None or self.recurses_on_dependent_arguments(
+                function, getattr(call, "args", []) or [], is_main
+            ):
                 return None
             rendered = self.evaluate_struct_static_constexpr_helper(
                 function,
@@ -110,6 +114,19 @@ class MetalConstexprMixin:
                 self.struct_static_constant_resolution_stack[-1]
             )
         return rendered
+
+    def recurses_on_dependent_arguments(self, function, arguments, is_main):
+        """Whether ``function`` calls itself and gets ``N`` of a template here: its recursion would not end."""
+        return any(
+            isinstance(node, FunctionCallNode) and node.name == function.name
+            for node in _nodes(getattr(function, "body", None) or [])
+        ) and any(
+            self.evaluate_value_template_constant_expression(
+                self.generate_expression(argument, is_main)
+            )
+            is None
+            for argument in arguments
+        )
 
     def contextualize_materialized_constexpr_resolution_error(
         self,

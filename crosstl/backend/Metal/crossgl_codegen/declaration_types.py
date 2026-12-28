@@ -513,13 +513,19 @@ class MetalDeclarationTypeMixin:
     def split_generic_arguments(self, inner):
         args = []
         current = []
-        depth = 0
+        depth = nested = 0
         for char in inner:
-            if char == "<":
+            if char in "([{":
+                nested += 1
+            elif char in ")]}":
+                nested -= 1
+            elif nested:
+                pass  # The commas and comparisons of `max(2, 3)` are the argument's own.
+            elif char == "<":
                 depth += 1
             elif char == ">":
                 depth -= 1
-            if char == "," and depth == 0:
+            if char == "," and depth == 0 and nested == 0:
                 args.append("".join(current).strip())
                 current = []
                 continue

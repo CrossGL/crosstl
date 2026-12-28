@@ -361,6 +361,11 @@ def mentions_narrow(program) -> bool:
             return True
         if isinstance(node, A.CastNode) and narrow_of(node.target_type) is not None:
             return True
+        if (
+            isinstance(node, A.ConstructorNode)
+            and narrow_of(node.constructor_type) is not None
+        ):
+            return True
     return False
 
 
@@ -575,6 +580,9 @@ class NarrowLegalizer:
             return node
         if isinstance(node, A.FunctionCallNode):
             return self.rewrite_call(node)
+        if isinstance(node, A.ConstructorNode):
+            narrow = narrow_of(node.constructor_type)
+            return node if narrow is None else self.braced_value(node, narrow)
         if isinstance(node, A.CastNode):
             narrow = narrow_of(node.target_type)
             if narrow is not None:
@@ -596,6 +604,15 @@ class NarrowLegalizer:
             # An in-range result keeps its narrow type for the enclosing operation.
             node.annotations["cgl_narrow"] = narrow
         return node
+
+    def braced_value(self, node, narrow):
+        """``u16vec3{a, b}`` as a vector of these components, and zero for those that the list leaves out."""
+        components = list(node.arguments or [])
+        lanes = sum(getattr(self.scope.infer(c), "lanes", 1) for c in components)
+        components += [_literal(0, 1) for _ in range(narrow.lanes - lanes)]
+        if narrow.lanes == 1:
+            return self.converted(components[0], narrow)
+        return normalized(call(f"ivec{narrow.lanes}", components), narrow)
 
     def step_value(self, node):
         """``++p[i]`` as ``p[i] = T(p[i] + 1)``, and ``p[i]++`` as ``T`` of that value less one."""
