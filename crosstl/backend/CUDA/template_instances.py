@@ -204,6 +204,19 @@ def _is_kernel(function):
     return type(function).__name__ == "KernelNode"
 
 
+def type_aliases(program):
+    """Top-level CUDA or HIP type aliases that name a non-array type."""
+    return {
+        str(node.name): str(node.alias_type)
+        for name in ("typedefs", "statements")
+        for node in getattr(program, name, None) or []
+        if isinstance(node, TypeAliasNode)
+        and not template_parameters(node)
+        and not getattr(node, "array_sizes", None)
+        and not getattr(node, "declarator_type_suffix", "")
+    }
+
+
 class _Instances:
     def __init__(self, program, parsed=None):
         self.parsed = parsed
@@ -220,15 +233,7 @@ class _Instances:
             for item in items
             if isinstance(item, FunctionNode) and isinstance(item.name, str)
         ]
-        self.aliases = {
-            str(node.name): str(node.alias_type)
-            for name in ("typedefs", "statements")
-            for node in getattr(program, name, None) or []
-            if isinstance(node, TypeAliasNode)
-            and not template_parameters(node)
-            and not getattr(node, "array_sizes", None)
-            and not getattr(node, "declarator_type_suffix", "")
-        }
+        self.aliases = type_aliases(program)
         self.constants = IntegerConstants(getattr(program, "functions", None))
         self.templates, self.special = {}, {}
         self.requested = list(getattr(program, "explicit_instantiations", None) or [])

@@ -69,6 +69,7 @@ from .minifloats import lower_minifloats
 from .numeric_limits import resolve_numeric_limits
 from .parameter_defaults import parameter_default_suffix
 from .pointer_casts import crossgl_cast, referenced_type
+from .product_profile import ProfiledProducts, checked_profile
 from .record_bases import flatten_base_structures
 from .record_operators import lower_record_operators
 from .record_sizes import fold_record_sizes
@@ -302,7 +303,11 @@ class CudaToCrossGLConverter(
         "var",
     }
 
-    def __init__(self, threadgroup_size=None):
+    def __init__(self, threadgroup_size=None, binary32_multiplication_profile=None):
+        self.binary32_multiplication_profile = checked_profile(
+            binary32_multiplication_profile
+        )
+        self.products = None
         # The host picks a CUDA kernel's block size at launch time; this option names it.
         self.threadgroup_size = normalize_threadgroup_size_option(threadgroup_size)
         self.indent_level = 0
@@ -460,6 +465,15 @@ class CudaToCrossGLConverter(
         self.union_layout_contracts = UnionLayoutContracts("CUDA")
         self.block_votes = BlockVoteLibrary(self.source_identifier_names)
         self.directed_rounding = DirectedRoundingLibrary(self.source_identifier_names)
+        self.products = (
+            ProfiledProducts(
+                ast_node,
+                self.source_identifier_names,
+                self.binary32_multiplication_profile,
+            )
+            if self.binary32_multiplication_profile is not None
+            else None
+        )
         self.visit(ast_node)
         self.union_layout_contracts.apply(
             self.output,
@@ -474,6 +488,8 @@ class CudaToCrossGLConverter(
         insert_directed_rounding_functions(
             self.output, self.directed_rounding, "// CUDA to CrossGL conversion"
         )
+        if self.products is not None:
+            self.products.insert(self.output)
         return "\n".join(self.output)
 
     def visit(self, node):
