@@ -92,8 +92,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import executed, lanes, lowering, tint, validators
+from . import executed, gles_compute, lanes, lowering, tint, validators
 from .model import Feature, Result, Type
+
+# Row comparators with their own native host. Each decides which two-source compute probes
+# it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
+_DIRECT = {"gles": gles_compute}
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
 SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spvasm"}
@@ -327,6 +331,8 @@ def executable(result: Result) -> bool:
         or result.feature.stage != "compute"
     ):
         return False
+    if not result.into and (host := _DIRECT.get(result.feature.language)):
+        return host.accepts(result)
     native = input_buffers(result.sources[0])
     if not native or not set(_SCALAR_INPUTS.values()).issuperset(native):
         return False
@@ -376,7 +382,7 @@ def runnable(language: str, source: str) -> str:
 
 def runs(language: str) -> bool:
     """Whether the harness runs probes in ``language``, directly or as SPIR-V."""
-    return language in SUFFIXES or language in VIA_SPIRV
+    return language in _DIRECT or language in SUFFIXES or language in VIA_SPIRV
 
 
 def languages(result: Result) -> tuple[str, str]:
@@ -1127,11 +1133,24 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     ``unrun``.
     """
     results = list(results)
-    kept = _kept(runtimes)
+    # Direct runtimes use their own device checks and do not share the conformance execution cache.
+    selected = runtimes.split(",")
+    direct = {
+        language: []
+        for language, host in _DIRECT.items()
+        if runtimes == "available" or host.RUNTIME in selected
+    }
+    separate = {host.RUNTIME for host in _DIRECT.values()}
+    runtimes = ",".join(r for r in selected if r not in separate) or "none"
+    kept = _kept(runtimes) if runtimes != "none" else None
     by_language: dict[tuple[str, str], list[tuple[int, Result]]] = {}
     used = set()
     for index, result in enumerate(results):
         if not _attempted(result) or not executable(result):
+            continue
+        if not result.into and result.feature.language in _DIRECT:
+            if result.feature.language in direct:
+                direct[result.feature.language].append((index, result))
             continue
         # Keep direct WebGPU comparisons out of the SPIR-V harness's execution cache.
         if runtimes == "available" and _webgpu(result):
@@ -1146,6 +1165,13 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
         own = result.feature.language
         by_language.setdefault((own, result.into or own), []).append((index, result))
     with tempfile.TemporaryDirectory(prefix="crosstl-coverage-execution-") as scratch:
+        for language, items in direct.items():
+            if not items:
+                continue
+            host = _DIRECT[language]
+            for index, checked in host.run(items, Path(scratch, language), workers):
+                results[index] = checked
+                used.add(checked.runtime)
         for (language, into), items in by_language.items():
             found, runtime, skipped = {}, "", {}
             folder = language if into == language else f"{language}-to-{into}"
