@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from tests.coverage.issue_cases import backend_row, coverage_report, feature_entry
+from tools.coverage import execution
 from tools.coverage.github import GitHubError
 from tools.tracker import __main__ as cli
 from tools.tracker import engine
@@ -363,3 +364,44 @@ def test_large_matrix_trackers_wait_for_the_same_complete_inventory(daily):
     assert engine.plan(measured(4999, "supported"), issues) == ([], 0)
     closed, _ = engine.plan(measured(5000, "supported"), issues)
     assert [a.kind for a in closed] == ["close", "close"]
+
+
+def test_a_changed_stand_in_does_not_file_a_stale_mismatch_or_clear_an_open_one(daily):
+    device = "vulkan-lavapipe"
+    detail = f"on {device}, the translation {execution.DIVERGED}"
+
+    def cell(source, name, diagnostic):
+        feature = feature_entry(name, "wrong", "compute", diagnostic) | {
+            "runtime": device
+        }
+        return backend_row(source, "output", [feature]) | {
+            "source": source,
+            "target": "glsl",
+            "executes": True,
+            "executed": 1,
+            "executions": {device: 1},
+        }
+
+    data = report(HEAD, MATRIX, "supported")
+    data["pairs"] = [cell("cuda", "subgroup-size", detail + "\n" + execution.STAND_IN)]
+    current = daily(data | {"matrix": {"commit": HEAD}}, History({}))
+    filed, _ = engine.plan(current, [])
+    key = "construct/cuda/subgroup-size"
+    assert {a.key for a in filed} == {key, "matrix/glsl"}
+    unchanged = daily(
+        data, History({MATRIX: changed(MATRIX, "crosstl/translator/parser.py")})
+    )
+    assert {a.key for a in engine.plan(unchanged, [])[0]} == {key, "matrix/glsl"}
+
+    for paths in (["tools/coverage/pairs.py"], [f"docs/{n}" for n in range(300)]):
+        history = History({MATRIX: changed(MATRIX, *paths)})
+        historical = daily(data, history)
+        assert engine.plan(historical, []) == ([], 0)
+        assert engine.plan(historical, applied(filed)) == ([], 0)
+        # A direct source comparison in the same target still has independent evidence.
+        mixed = data | {"pairs": [*data["pairs"], cell("hlsl", "sin", detail)]}
+        actions, _ = engine.plan(daily(mixed, history), [])
+        assert [a.kind for a in actions] == ["create", "create"]
+        assert actions[0].key == "matrix/glsl"
+        assert actions[1].key.startswith("matrix/glsl/")
+        assert all(f"/commit/{MATRIX}" in action.body for action in actions)

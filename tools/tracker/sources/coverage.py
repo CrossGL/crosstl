@@ -41,6 +41,9 @@ MATRIX = "Every language pair"
 RESULTS = "Same results"
 FIXED = "No coverage probe fails this way any more, so the issue is closed."
 _GAPS = ("refused", "wrong")
+# A target probe can stand in for the original source. pairs.stand_in chooses the
+# reference, including the different numeric widths of CUDA and OpenCL subgroups.
+_REFERENCE_BUILDER = ("tools/coverage/pairs.py",)
 # The refusal of a whole stage says that the target has no such programs, which no change to CrossTL can lift.
 _NO_STAGE = re.compile(r"-stage-unsupported\b")
 _LIBRARY = re.compile(r"[\w-]+")
@@ -514,6 +517,7 @@ def _construct(
             "effort:medium",
             "help wanted",
         ),
+        recheck_after=_REFERENCE_BUILDER,
         milestone=RESULTS,
         weight=len(gaps),
     )
@@ -681,12 +685,13 @@ def _matrix_tracking(
                 *text.bullets(listed, 150),
             ]
         )
-    items = {
-        _matrix_item(cell, feature)
-        for cell in cells
-        for feature in cell["features"]
-        if feature["outcome"] in _GAPS
-    }
+    items = set()
+    only_stand_ins = True
+    for cell in cells:
+        for feature in cell["features"]:
+            if feature["outcome"] in _GAPS:
+                items.add(_matrix_item(cell, feature))
+                only_stand_ins = only_stand_ins and _computes_otherwise(feature)
     marker, batched = probes.inventory_marker(items, observed)
     if batched:
         sections.append(
@@ -713,6 +718,7 @@ def _matrix_tracking(
         milestone=MATRIX,
         weight=gaps,
         structural=True,
+        recheck_after=_REFERENCE_BUILDER if only_stand_ins else (),
     )
 
 

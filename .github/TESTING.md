@@ -162,6 +162,9 @@ revisions separately against `GITHUB_SHA`. An older snapshot, an unmeasured
 direction or a different device cannot resolve a missing check. Reserved
 instructions, alternate encodings, nonrepeatable kernels and explicit
 extension limitations stay outside the reports.
+When the target supplies the comparison shader in place of a native source,
+a change to that reference builder requires a fresh measurement before
+filing a mismatch. Independent native comparisons can still be reported.
 
 Conformance also runs on pushes to `main`. The tracker reads the latest
 run's `translated/results.jsonl` files across all platforms. A new case can
