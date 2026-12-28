@@ -91,7 +91,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--execute",
         action="store_true",
-        help="also run supported compute probes on available runtimes and compare them with the "
+        help="also run supported compute and WebGL graphics probes on available runtimes and compare them with the "
         "native probe, and link supported GLSL, GLSL ES and WebGL probes in an OpenGL or OpenGL ES context",
     )
     run.add_argument(

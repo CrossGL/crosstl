@@ -113,6 +113,23 @@ A mixed comparison records both devices as one runtime, for example `webgpu-vulk
 Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. Selecting only
 `--runtimes vulkan-lavapipe` preserves the SPIR-V path and its validation diagnostics.
 
+The Linux job runs twelve WebGL 2 graphics probes on headless Chromium's SwiftShader renderer.
+The browser compiles the native and translated stages unchanged, each with the same companion
+stage. Four vertex probes capture positions and point size by transform feedback across three
+vertices and two instances. Eight fragment probes use a four-by-four floating-point framebuffer.
+They check pixel centers, discard, both face orientations, flat interpolation, point coordinates,
+both color attachments and exact depth equality. The host verifies the native values before
+judging the translation. These checks are separate from linking individual shaders on Mesa.
+The WebGL templates that write only a local array receive no execution credit.
+
+For a local replay, install the locked Node packages with
+`npm ci --prefix tools/coverage/webgpu --ignore-scripts` and set `CROSSTL_COVERAGE_PLAYWRIGHT`
+to the absolute path of `tools/coverage/webgpu/node_modules/playwright-core`.
+Use the system Google Chrome or Chromium, or install the pinned headless shell with
+`node "$CROSSTL_COVERAGE_PLAYWRIGHT/cli.js" install --only-shell chromium`.
+Select `--execute --runtimes webgl2-swiftshader`. Measured features retain the browser version,
+WebGL version and renderer in their details.
+
 llvmpipe's OpenGL lacks extensions such as the explicit arithmetic types, so when it rejects a
 native GLSL probe, or a 4.60 translation it can only compile as 4.50, both run again as the SPIR-V glslang writes for
 them on lavapipe. CI executes the Metal rows on the macOS job, the GLSL, SPIR-V, HLSL, Slang and WGSL rows on Mesa's
