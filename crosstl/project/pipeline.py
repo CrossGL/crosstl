@@ -28074,7 +28074,9 @@ def _crossgl_ast_for_project_target(
     link_sources(
         ast, input_path, split_linked_sources(source_options)[0], target, load=None
     )
-    ast = fold_frozen_specialization_branches(ast, frozen_constants)
+    ast = fold_frozen_specialization_branches(
+        ast, frozen_constants, entry_point=entry_point
+    )
     if word_views:
         request_word_views(ast)
     request_narrow_buffer_layout(ast, narrow_buffer_layout, target)
