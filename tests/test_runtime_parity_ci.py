@@ -88,6 +88,8 @@ def test_each_vendor_checks_the_symbols_in_its_own_module():
 
 
 def test_optional_frontends_compile_the_original_programs_and_round_trips():
+    from tools.coverage.validators import HIP_ARCH
+
     job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["frontend-smoke"]
     coverage = yaml.safe_load(
         WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
@@ -95,6 +97,7 @@ def test_optional_frontends_compile_the_original_programs_and_round_trips():
     vendors = coverage["jobs"]["compute"]["steps"]
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["strategy"]["fail-fast"] is False
+    assert job["env"]["HCC_AMDGPU_TARGET"] == HIP_ARCH
     assert job["name"] == "Native frontend (${{ matrix.compiler }})"
     verify = _step(job, "Verify the compiler")
     assert verify["env"]["COMPILER"] == "${{ matrix.compiler }}"
@@ -107,6 +110,11 @@ def test_optional_frontends_compile_the_original_programs_and_round_trips():
             "CUDA/test_parameter_defaults.py::test_the_cuda_round_trip_compiles_with_nvcc",
             "CUDA/test_struct_methods.py::test_the_cuda_round_trip_compiles_with_nvcc",
             "HIP/test_struct_methods.py::test_the_round_trip_compiles[cuda]",
+        },
+        "hipcc": {
+            "HIP/test_hipcc_smoke.py",
+            "HIP/test_parameter_defaults.py::test_the_hip_round_trip_compiles_with_hipcc",
+            "HIP/test_struct_methods.py::test_the_round_trip_compiles[hip]",
         },
     }
     assert set(job["strategy"]["matrix"]["compiler"]) == set(expected)
@@ -124,9 +132,26 @@ def test_optional_frontends_compile_the_original_programs_and_round_trips():
         assert not setup.get("continue-on-error") and not check.get("continue-on-error")
         args = shlex.split(check["run"])
         assert args[:3] == ["python", "-m", "tools.pytest_required"]
-        assert {arg for arg in args if arg.startswith("tests/")} == {
-            f"tests/test_backend/test_{name}" for name in tests
+        language = {"nvcc": "cuda", "hipcc": "hip"}[compiler]
+        shared = {
+            f"CUDA/test_{name}.py::test_the_round_trip_compiles[{language}]"
+            for name in ("bit_intrinsics", "block_votes", "pointer_math_import")
         }
+        assert {arg for arg in args if arg.startswith("tests/test_backend/")} == {
+            f"tests/test_backend/test_{name}" for name in tests | shared
+        }
+        emitted = [arg for arg in args if arg.startswith("tests/test_translator/")]
+        assert len(emitted) == len(set(emitted))
+        assert (
+            f"tests/test_translator/test_cuda_hip_narrow_vector_names.py::test_{compiler}_accepts_narrow_vectors"
+            in emitted
+        )
+        cube = (
+            "tests/test_translator/test_codegen/test_hip_codegen.py::TestHipCodeGen::"
+            "test_hip_cube_array_texels_compile_with_separate_layers_and_faces"
+        )
+        assert (cube in emitted) == (compiler == "hipcc")
+        assert all(compiler in selector for selector in emitted if selector != cube)
 
 
 def test_directx_parity_runs_with_the_provisioned_windows_smoke_job():
