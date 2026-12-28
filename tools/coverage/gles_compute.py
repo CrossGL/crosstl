@@ -7,6 +7,7 @@ import struct
 from dataclasses import replace
 from pathlib import Path
 
+from . import gles_atomics
 from .model import Result
 
 RUNTIME = "opengles-llvmpipe"
@@ -46,6 +47,10 @@ def _shape(source: str, kind: str) -> tuple[int, int]:
 
 
 def _extra_resources(source, feature, *, native=False):
+    if feature in gles_atomics.OPERATIONS:
+        source = gles_atomics.checked_header(source, feature, native=native)
+        if source is None:
+            return True
     if feature.startswith("uniform-"):
         # The uniform probes place one std140 block after the storage buffers.
         blocks = _UNIFORM.findall(source)
@@ -191,7 +196,15 @@ def compare(sources: list[str], names: list[str], feature: str) -> dict:
     role = "its native probe"
     try:
         context = moderngl.get_context()
-        inputs = [execution.direct_inputs(feature, name).tobytes() for name in names]
+        atomic = feature in gles_atomics.OPERATIONS
+        if atomic:
+            if tuple(names) != ("uin",):
+                return {"unrun": "expected one unsigned input for an atomic update"}
+            inputs = [execution.inputs("uin", atomic=True).tobytes()]
+        else:
+            inputs = [
+                execution.direct_inputs(feature, name).tobytes() for name in names
+            ]
         kind = _OUTPUT.search(native)[1]
         vectors, width = _shape(native, kind)
         # Each three-component vector, including a matrix column, occupies four words.
@@ -214,6 +227,16 @@ def compare(sources: list[str], names: list[str], feature: str) -> dict:
                         "unrun": (
                             "native conditional writes differ from the expected pattern"
                         )
+                    }
+            elif atomic:
+                # A conditional update may legitimately leave a slot unchanged. Check
+                # every word and require some updates to have taken effect.
+                old = initial[:count]
+                values = np.frombuffer(inputs[0], dtype=np.uint32)
+                expected = gles_atomics.expected(feature, values, old)
+                if np.array_equal(words, old) or not np.array_equal(words, expected):
+                    return {
+                        "unrun": "native atomic update differs from the expected words"
                     }
             else:
                 # Require every declared component, excluding padding. For structs with

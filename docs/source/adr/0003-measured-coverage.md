@@ -132,8 +132,12 @@ before the row gets execution credit. A missing context or invalid reference can
 translation. A native vector or matrix must write every component, excluding std430 padding.
 Uniform probes bind one std140 block at binding 3. The host checks the reflected block size and
 binding and requires the native results to vary across different inputs to the block. Boolean probes
-exercise both values for each lane. These checks use one invocation per workgroup and exclude loose
-uniforms, textures, shared memory and atomics. Graphics and WebGL probes retain their link verdicts.
+exercise both values for each lane. For the eight unsigned atomic memory functions, each invocation
+owns one output word. The host checks every native update against a 32-bit calculation, including
+wraparound and both outcomes of compare-and-swap. These probes measure final values only and make
+no claim about contention, ordering or the previous value returned by an operation.
+These checks use one invocation per workgroup and exclude loose uniforms, textures, shared memory
+and atomic counters. Graphics and WebGL probes retain their link verdicts.
 Select this runtime directly with `--execute --runtimes opengles-llvmpipe`.
 
 The native OpenCL and GLSL ES checks for `short-circuit-logic` repeat six input pairs. They cover
