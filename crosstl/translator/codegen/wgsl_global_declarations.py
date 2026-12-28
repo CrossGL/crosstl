@@ -155,7 +155,8 @@ class WGSLGlobalDeclarationMixin:
                 self.explicit_binding_attributes(node) or self.next_binding_attributes()
             )
         elif qualifier_names & WORKGROUP_QUALIFIERS:
-            address_space = "workgroup"
+            if node.name not in self._private_workgroup_arrays:
+                address_space = "workgroup"
         elif "task_payload" in qualifier_names:
             address_space = "task_payload"
         elif qualifier_names & {"ray_payload", "incoming_ray_payload"}:

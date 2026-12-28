@@ -24,12 +24,13 @@ from collections import Counter
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..semantics.hub_types import call_name
 from ..semantics.structured_layouts import _substitute
 
 __all__ = [
     "WGSLWorkgroupLocalError",
     "hoist_workgroup_locals",
-    "scalar_workgroup_arrays",
+    "workgroup_array_storage",
 ]
 
 WORKGROUP_QUALIFIERS = frozenset({"threadgroup", "workgroup", "shared", "groupshared"})
@@ -245,17 +246,58 @@ def _literal_integer(expr, value):
     return (type(number) is int and number == value) or number == str(value)
 
 
-def scalar_workgroup_arrays(program):
-    """One-element arrays whose only uses select element zero.
+def _single_invocation(program, generator):
+    """Only one compute entry, with no way to specialize the size at dispatch."""
+    stages = _stages(program)
+    if len(stages) != 1 or stages[0].stage != A.ShaderStage.COMPUTE:
+        return False
+    stage = stages[0]
+    return (
+        stage.entry_point is not None
+        and not generator.workgroup_size_constants()
+        and generator.stage_workgroup_size_values(stage) == ("1", "1", "1")
+        and all(
+            not entry or function is stage.entry_point
+            for function, entry in _functions(program, generator._function_stage_name)
+        )
+    )
 
-    A scalar in the same address space preserves the element's address and
-    sharing. It also avoids Naga's invalid ArrayStride decoration on Workgroup
-    arrays. Keep the array if its size can change, its name is shadowed, a
-    subscript might have effects or a caller can observe the whole array.
+
+def _small_fixed_array(value):
+    """Avoid moving large tiles into per-invocation storage."""
+    count = 1
+    while isinstance(value, A.ArrayType):
+        size = value.size
+        if isinstance(size, A.LiteralNode):
+            size = size.value
+        if type(size) is not int or not 1 <= size <= 16:
+            return False
+        count *= size
+        value = value.element_type
+    return 1 < count <= 16
+
+
+def _requires_workgroup_address(node, generator):
+    if isinstance(node, A.UnaryOpNode):
+        return node.operator == "&"
+    if isinstance(node, A.FunctionCallNode):
+        return generator.semantic_key(call_name(node)) == "workgroupuniformload"
+    if isinstance(node, A.ParameterNode):
+        return isinstance(node.param_type, A.PointerType) or any(
+            str(q).lower() in {"out", "inout", "ref"} for q in node.qualifiers
+        )
+    return False
+
+
+def workgroup_array_storage(program, generator, variables):
+    """Pick scalar and private representations for small shared arrays.
+
+    A shared scalar preserves the element's address and sharing when every
+    access selects element zero. In a fixed one-invocation workgroup a
+    private array has the same lifetime and zero initialization, including
+    across calls to helpers. Both avoid invalid ArrayStride decorations on
+    Workgroup arrays in Naga's SPIR-V output.
     """
-    variables = list(getattr(program, "global_variables", None) or [])
-    for stage in _stages(program):
-        variables.extend(getattr(stage, "local_variables", None) or [])
     candidates = {
         var.name: var
         for var in variables
@@ -263,7 +305,15 @@ def scalar_workgroup_arrays(program):
         and all(str(q).lower() in WORKGROUP_QUALIFIERS for q in var.qualifiers)
         and not var.resource_qualifiers
         and isinstance(var.var_type, A.ArrayType)
-        and _literal_integer(var.var_type.size, 1)
+        and var.initial_value is None
+        and not var.attributes
+    }
+    if not candidates:
+        return set(), set()
+    scalar = {
+        name
+        for name, var in candidates.items()
+        if _literal_integer(var.var_type.size, 1)
         and isinstance(var.var_type.element_type, A.PrimitiveType)
         and var.var_type.element_type.name in {
             "float",
@@ -273,29 +323,37 @@ def scalar_workgroup_arrays(program):
             "i32",
             "u32",
         }
-        and var.initial_value is None
-        and not var.attributes
     }
+    private = {
+        name
+        for name, var in candidates.items()
+        if _small_fixed_array(var.var_type)
+        and not generator.declares_atomic_memory(None, name, var.var_type)
+    }
+    if private and not _single_invocation(program, generator):
+        private.clear()
+    if not scalar and not private:
+        return set(), set()
+
     indexed = set()
-    if not candidates:
-        return indexed
     for parent in _walk(program):
         if isinstance(parent, A.IdentifierNode):
             continue
+        if private and _requires_workgroup_address(parent, generator):
+            private.clear()
         name = getattr(parent, "name", None)
         if isinstance(name, str) and candidates.get(name) is not parent:
             candidates.pop(name, None)
         for child in parent.child_nodes():
             if not isinstance(child, A.IdentifierNode) or child.name not in candidates:
                 continue
-            if (
-                isinstance(parent, A.ArrayAccessNode)
-                and parent.array_expr is child
-                and _literal_integer(parent.index_expr, 0)
-            ):
+            if isinstance(parent, A.ArrayAccessNode) and parent.array_expr is child:
                 indexed.add(child.name)
+                if not _literal_integer(parent.index_expr, 0):
+                    scalar.discard(child.name)
             else:
                 del candidates[child.name]
-        if not candidates:
+        if not candidates or not (scalar or private):
             break
-    return indexed.intersection(candidates)
+    indexed.intersection_update(candidates)
+    return scalar & indexed, private & indexed
