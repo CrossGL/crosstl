@@ -237,7 +237,8 @@ def test_rust_clip_distance_attaches_to_the_member_and_copies_the_element(tmp_pa
 
 
 def test_rust_clip_distances_reach_both_vertex_returns(tmp_path):
-    code = translate(tmp_path, "planes.rs", RUST_TWO_PLANES)
+    # clang-format wraps the more deeply indented copy after the assignment sign.
+    code = " ".join(translate(tmp_path, "planes.rs", RUST_TWO_PLANES).split())
     assert "float _crossglClip [[clip_distance]][2];" in code
     assert (
         code.count(
