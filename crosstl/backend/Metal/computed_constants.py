@@ -32,7 +32,10 @@ _COMPUTES = re.compile(r"\b(?:for|while|do|if|switch)\b|\+\+|--|[-+*/%&|^]=|<<=|
 _VARIABLE = re.compile(
     r"[;{]\s*(?!return\b|constexpr\b|const\b|static\b)[A-Za-z_]\w*\s+[A-Za-z_]\w*\s*[=;{]"
 )
-_CONSTANT_CONTEXT = re.compile(r"\bif\s+(constexpr)\s*\(|\bcase\b")
+_CONSTEXPR_CONDITION = re.compile(r"if\s+constexpr\s*\(")
+_LABEL_END = re.compile(r"::|[?:;{}]")
+_DECLARED_TYPE = re.compile(r"([A-Za-z_]\w*)\s+$")
+_BEFORE_VALUES = frozenset({"return", "else", "do", "case"})
 _NAMES = re.compile(r"[A-Za-z_]\w*")
 
 
@@ -164,6 +167,8 @@ def fold_computed_calls(preprocessor, code):
             start <= call.span[0] < end for start, end in constants
         ):
             continue
+        if _is_declaration(code, *call.span):
+            continue
         value = preprocessor._evaluate_static_constexpr_call(
             call, functions, call.span[0]
         )
@@ -172,17 +177,46 @@ def fold_computed_calls(preprocessor, code):
     return preprocessor._apply_text_replacements(code, replacements)
 
 
+def _is_declaration(code, start, end):
+    """Whether ``code[start:end]`` declares or defines a function, ``constexpr short factor() {``, and calls none."""
+    following = code[end:].lstrip()[:1] if end < len(code) else ""
+    if following != ";":
+        return following == "{"
+    declared = _DECLARED_TYPE.search(code, max(0, start - 200), start)
+    return declared is not None and declared.group(1) not in _BEFORE_VALUES
+
+
 def _constant_contexts(preprocessor, code):
     """The spans of the conditions of ``if constexpr`` and of the ``case`` labels."""
     spans = []
-    for match in _CONSTANT_CONTEXT.finditer(code):
-        if match.group(1):
-            end = preprocessor._find_matching_delimiter(code, match.end() - 1, "(", ")")
-        else:
-            end = code.find(":", match.end())
-        if end is not None and end > 0:
-            spans.append((match.end(), end))
+    for match in named_identifiers(code, {"if", "case"}):
+        if match.group() == "case":
+            end = _label_end(code, match.end())
+            if end is not None:
+                spans.append((match.end(), end))
+            continue
+        condition = _CONSTEXPR_CONDITION.match(code, match.start())
+        if condition is not None:
+            opening = condition.end() - 1
+            end = preprocessor._find_matching_delimiter(code, opening, "(", ")")
+            if end is not None:
+                spans.append((opening + 1, end))
     return spans
+
+
+def _label_end(code, start):
+    """The position of the colon that ends the ``case`` label whose value starts at ``start``."""
+    choices = 0
+    for match in _LABEL_END.finditer(code, start):
+        if match.group() == "?":
+            choices += 1
+        elif match.group() == ":":
+            if not choices:
+                return match.start()
+            choices -= 1
+        elif match.group() != "::":
+            return None
+    return None
 
 
 def finish_computed_calls(preprocessor, code):
