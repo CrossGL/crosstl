@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from tests.coverage.issue_cases import backend_row, coverage_report, feature_entry
+from tools.coverage import execution
 from tools.coverage.github import GitHubError
 from tools.tracker import __main__ as cli
 from tools.tracker import engine
@@ -134,6 +135,95 @@ def test_verified_documentation_changes_can_clear_issues_and_renames_cannot(dail
 def test_truncated_comparison_cannot_establish_recovery(daily):
     history = History({ROWS: changed(ROWS, *[f"docs/{n}.md" for n in range(300)])})
     assert all(s.create_only for s in daily(report(ROWS, ROWS), history))
+
+
+@pytest.mark.parametrize(
+    "paths, expected",
+    [
+        (["tools/coverage/opencl.py"], False),
+        (["tools/coverage/probes.py"], False),
+        ([f"docs/{i}.md" for i in range(300)], False),
+        (["crosstl/translator/parser.py"], True),
+        (["docs/README.md"], True),
+    ],
+)
+def test_probe_builder_changes_require_an_updated_measurement(daily, paths, expected):
+    missing = feature_entry(
+        "async_work_group_copy",
+        "untested",
+        detail="no probe for parameters of type event_t",
+    )
+    row = backend_row("opencl", "output", [missing])
+    data = report(ROWS, ROWS)
+    data["backends"].append(row)
+    history = History({ROWS: changed(ROWS, *paths)})
+    scans = daily(data, history)
+    actions, _ = engine.plan(scans, [])
+    key = "probe/opencl/validator"
+    assert len(history.calls) == 1
+    assert any(a.key.startswith("refusal/") for a in actions)
+    assert any(a.key == key for a in actions) is expected
+    current = daily(data | {"commit": HEAD, "matrix": {"commit": HEAD}}, History({}))
+    [created] = [a for a in engine.plan(current, [])[0] if a.key == key]
+    assert not any(a.key == key for a in engine.plan(scans, applied([created]))[0])
+
+
+def test_stale_groups_keep_independent_probe_and_translation_failures(daily):
+    data = report(ROWS, ROWS, "supported")
+    data["backends"] = [
+        backend_row(
+            "opencl",
+            "output",
+            [
+                feature_entry(
+                    "copy", "untested", detail="no probe for parameters of type event_t"
+                ),
+                feature_entry(
+                    "cos",
+                    "untested",
+                    detail="the probe itself is rejected: invalid identifier",
+                ),
+            ],
+        )
+    ]
+    device = "vulkan-lavapipe"
+
+    def missing(source, target, name, role):
+        reason = (
+            f"on {device}, {role} did not run (invalid)\nerror: line 36: invalid layout"
+        )
+        feature = feature_entry(name, "supported", "compute") | {"unrun": [reason]}
+        return backend_row(source, "input", [feature]) | {
+            "source": source,
+            "target": target,
+            "executes": True,
+            "executed": 0,
+            "executions": {},
+        }
+
+    data["pairs"] = [
+        missing("wgsl", "glsl", "shared-memory", "its native probe"),
+        missing("hlsl", "wgsl", "barrier-in-loop", "the translation"),
+    ]
+    current = daily(data | {"commit": HEAD, "matrix": {"commit": HEAD}}, History({}))
+    actions, waiting = engine.plan(current, [])
+    assert not waiting and len(actions) == 2
+    assert all(len(items_of(a.body)) == 2 for a in actions)
+    for paths in (["tools/coverage/execution.py"], [f"docs/{n}" for n in range(300)]):
+        older = daily(data, History({ROWS: changed(ROWS, *paths)}))
+        kept, waiting = engine.plan(older, [])
+        assert not waiting
+        assert {a.key: items_of(a.body) for a in kept} == {
+            "probe/opencl/validator": {"opencl/output/function/cos"},
+            f"pair-check/wgsl/runtime/{device}": {
+                f"runtime/{device}/hlsl/wgsl/compute/barrier-in-loop"
+            },
+        }
+        assert all(
+            "event_t" not in a.body and "shared-memory" not in a.body for a in kept
+        )
+        assert all(f"/commit/{ROWS}" in a.body for a in kept)
+        assert engine.plan(older, applied(actions)) == ([], 0)
 
 
 @pytest.mark.parametrize(
@@ -274,3 +364,44 @@ def test_large_matrix_trackers_wait_for_the_same_complete_inventory(daily):
     assert engine.plan(measured(4999, "supported"), issues) == ([], 0)
     closed, _ = engine.plan(measured(5000, "supported"), issues)
     assert [a.kind for a in closed] == ["close", "close"]
+
+
+def test_a_changed_stand_in_does_not_file_a_stale_mismatch_or_clear_an_open_one(daily):
+    device = "vulkan-lavapipe"
+    detail = f"on {device}, the translation {execution.DIVERGED}"
+
+    def cell(source, name, diagnostic):
+        feature = feature_entry(name, "wrong", "compute", diagnostic) | {
+            "runtime": device
+        }
+        return backend_row(source, "output", [feature]) | {
+            "source": source,
+            "target": "glsl",
+            "executes": True,
+            "executed": 1,
+            "executions": {device: 1},
+        }
+
+    data = report(HEAD, MATRIX, "supported")
+    data["pairs"] = [cell("cuda", "subgroup-size", detail + "\n" + execution.STAND_IN)]
+    current = daily(data | {"matrix": {"commit": HEAD}}, History({}))
+    filed, _ = engine.plan(current, [])
+    key = "construct/cuda/subgroup-size"
+    assert {a.key for a in filed} == {key, "matrix/glsl"}
+    unchanged = daily(
+        data, History({MATRIX: changed(MATRIX, "crosstl/translator/parser.py")})
+    )
+    assert {a.key for a in engine.plan(unchanged, [])[0]} == {key, "matrix/glsl"}
+
+    for paths in (["tools/coverage/pairs.py"], [f"docs/{n}" for n in range(300)]):
+        history = History({MATRIX: changed(MATRIX, *paths)})
+        historical = daily(data, history)
+        assert engine.plan(historical, []) == ([], 0)
+        assert engine.plan(historical, applied(filed)) == ([], 0)
+        # A direct source comparison in the same target still has independent evidence.
+        mixed = data | {"pairs": [*data["pairs"], cell("hlsl", "sin", detail)]}
+        actions, _ = engine.plan(daily(mixed, history), [])
+        assert [a.kind for a in actions] == ["create", "create"]
+        assert actions[0].key == "matrix/glsl"
+        assert actions[1].key.startswith("matrix/glsl/")
+        assert all(f"/commit/{MATRIX}" in action.body for action in actions)
