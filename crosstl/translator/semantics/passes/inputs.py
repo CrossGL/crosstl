@@ -10,6 +10,7 @@ from ..builtin_stage_functions import refuse_misplaced_builtin_functions
 from ..builtin_stage_identifiers import refuse_misplaced_builtin_identifiers
 from ..builtin_stages import refuse_misplaced_builtins
 from ..compiler_hints import drop_compiler_hints
+from ..compute_input_parameters import bind_compute_input_aliases
 from ..declared_builtin_inputs import read_builtin_inputs_by_name
 from ..device_variables import refuse_device_variables
 from ..direct3d_draw_bases import add_direct3d_draw_bases
@@ -42,6 +43,8 @@ def run(program, report, entry_point=None) -> None:
         write_double_constants(program, report.source, report.target)
     refuse_misplaced_builtins(program, report.target)
     read_builtin_inputs_by_name(program, report.target)
+    if report.may_use_part("input"):
+        bind_compute_input_aliases(program, report.target)
     refuse_misplaced_builtin_identifiers(program, report.target)
     refuse_misplaced_builtin_functions(program, report.target)
     add_direct3d_draw_bases(program, report.target)
