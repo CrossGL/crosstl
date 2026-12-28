@@ -56,6 +56,7 @@ class CalleeResourceHintMixin:
 
     # Direct calls on individual functions have no program-wide identifier set.
     _uses_resource_calls = True
+    EXTRA_RESOURCE_CALLS = frozenset()
 
     def collect_program_resource_hints(self, program, functions, textures, surfaces):
         """Collect access types only when a texture fetch or surface access can supply one.
@@ -66,6 +67,7 @@ class CalleeResourceHintMixin:
         self._uses_resource_calls = not (
             self.source_identifier_names.isdisjoint(textures)
             and self.source_identifier_names.isdisjoint(surfaces)
+            and self.source_identifier_names.isdisjoint(self.EXTRA_RESOURCE_CALLS)
         )
         if not self._uses_resource_calls:
             self.global_resource_object_type_hints = {}

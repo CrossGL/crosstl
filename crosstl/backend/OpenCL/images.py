@@ -39,6 +39,11 @@ class OpenCLImageMixin:
         "read_imageui": "uimage",
         "read_imageh": "image",
     }
+    # OpenCL uses the HIP function emitter. Its own image calls also
+    # supply the resource types of helper parameters.
+    EXTRA_RESOURCE_CALLS = frozenset(OPENCL_IMAGE_READ_PREFIXES) | frozenset(
+        OPENCL_IMAGE_WRITE_PREFIXES
+    )
     OPENCL_IMAGE_STORE_SHAPES = {"1D", "1DArray", "Buffer", "2D", "2DArray", "3D"}
     # OpenCL addresses 3D images and 2D image arrays with a four-component
     # coordinate; imageStore and the reads take the three the image has.
