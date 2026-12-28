@@ -1,9 +1,9 @@
 """Brace lists that initialize structures, vectors and arrays, with every value where its member is.
 
-C, C++, MSL, CUDA, HLSL and Slang let a brace list leave out the inner braces: the members of an inner structure,
-array or vector take their values from the enclosing list (C++ [dcl.init.aggr], "brace elision"; HLSL and clang's
-vector types do the same for the components of a vector). ``struct P { float a; float2 b; };`` can be initialized by
-``P p = {1.0, 2.0, 3.0};`` as well as by ``{1.0, float2(2.0, 3.0)}``. The importers keep the list as it is written.
+C++ allows a structure or array to take values from an enclosing initializer list (brace elision, [dcl.init.aggr]).
+HLSL extends this to vector lanes. Given ``struct P { float a; float2 b; };``, HLSL accepts ``P p = {1.0, 2.0, 3.0};``.
+Metal requires a separate initializer for the vector, for example ``{1.0, float2(2.0, 3.0)}``. The importers preserve
+the original list.
 
 The other targets have no such rule. GLSL (4.60 section 4.1.11) and WGSL need one value for each member, a SPIR-V
 ``OpCompositeConstruct`` takes constituents of the member types, and Rust and Mojo build a structure only with its
@@ -37,7 +37,8 @@ from .type_aliases import type_constructor_name
 __all__ = ["type_brace_initializers"]
 
 _CARRYING = frozenset({"", "cgl", "crossgl"})
-# Targets with brace elision for vectors as well. CUDA and HIP vectors are structures, HIP's with constructors.
+# These targets accept braced values directly at calls. A Metal vector
+# nested in an aggregate still requires a constructor for its components.
 _ELIDING_TARGETS = frozenset({"metal", "opencl"})
 _CONSTRUCTOR_TARGETS = frozenset({"rust", "mojo"})
 # These importers write ``P{x, y}`` as the call ``P(x, y)`` too, and a call of a constructor the structure declares as
@@ -139,12 +140,14 @@ class _BraceWalker(ScopedWalker):
         self.parameters = parameter_types_by_call(program)
         self.constructs = target in _CONSTRUCTOR_TARGETS
         self.elides = target in _ELIDING_TARGETS
+        self.keep_scalar_lists = target == "metal"
         # The OpenCL C generator writes a list with values as a compound literal, ``(P){x, y}``, from a constructor.
         self.constructs_lists = target == "opencl"
         # Slang repeats the one value of ``float2 v = {1.0}``, and so do some generators for CrossGL's own lists.
         self.fills_vectors = target == "slang" or self.braced_calls
         self.changed = 0
         self.elided = False
+        self.shaped_vector = False
         self.return_type = None
 
     # Where a brace list has a type -----------------------------------------------------------------------------
@@ -294,8 +297,11 @@ class _BraceWalker(ScopedWalker):
                 if not self.constructs or isinstance(declared, A.ArrayType):
                     return value
                 return self._zero(declared)
+            self.shaped_vector = False
             shaped = self._constructed_list(declared, value)
-            if self.elides and not self.constructs_lists:
+            # Leave elided array and structure braces intact on Metal
+            # unless a vector in the list needs to collect its lanes.
+            if self.keep_scalar_lists and not self.shaped_vector:
                 return value
         except _Unfit:
             try:
@@ -423,6 +429,7 @@ class _BraceWalker(ScopedWalker):
         raise _Unfit
 
     def _vector(self, declared, vector, values):
+        self.shaped_vector = True
         name = type_constructor_name(declared)
         if name is None:
             raise _Unfit

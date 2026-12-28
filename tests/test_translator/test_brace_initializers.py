@@ -1,6 +1,6 @@
 """Initializer lists whose inner braces are left out, or that give a structure fewer values than it has members.
 
-HLSL, C++ and the languages built on it let ``P p = {1.0, 2.0, 3.0}`` fill ``struct P { float a; float2 b; }``. The
+HLSL lets ``P p = {1.0, 2.0, 3.0}`` fill ``struct P { float a; float2 b; }``. The
 cases ``h_brace_lists`` and ``m_brace_lists`` in ``tests/conformance`` compare the values; the tests here check the
 text and compile it with the tools that are installed.
 """
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -93,7 +94,7 @@ def translate(tmp_path, body, target, source=HLSL, module=""):
         ("hip", "P p = {x, make_float2(2.0f, 3.0f)};"),
         ("rust", "let p: P = P::new(x, Vec2::new(2.0, 3.0));"),
         ("mojo", f"var p: P = P(x, {VEC2}(2.0, 3.0))"),
-        ("metal", "P p = {x, 2.0, 3.0};"),
+        ("metal", "P p = {x, float2(2.0, 3.0)};"),
     ],
 )
 def test_a_vector_member_takes_its_components(tmp_path, target, value):
@@ -124,6 +125,54 @@ def test_hlsl_ignores_the_inner_braces(tmp_path, values):
 def test_module_constants(tmp_path, target):
     module = "static const S T = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7};"
     translate(tmp_path, "r[0] = T.p[1].b.x + x;", target, module=module)
+
+
+def test_metal_vectors_take_one_initializer_inside_aggregates(tmp_path):
+    module = "static const S T = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7};"
+    body = """
+    float2 pairs[2] = {x, 2.0, 3.0, x};
+    S s = {known(x), 1.0, 2.0, x, 9};
+    r[0] = T.p[1].b.y + pairs[1].x + s.p[1].b.y;
+    """
+    code = translate(tmp_path, body, "metal", module=module)
+    assert "T = {{{1.0, float2(2.0, 3.0)}, {4.0, float2(5.0, 6.0)}}, 7};" in code
+    assert "pairs[2] = {float2(x, 2.0), float2(3.0, x)};" in code
+    assert "s = {{known(x), {1.0, float2(2.0, x)}}, 9};" in code
+
+
+def test_metal_return_and_vector_composition(tmp_path):
+    body = """
+    float4 mixed = {float2(x, 2.0), 3.0, 4.0};
+    float4 cut = float4{float2(x, 3.0)};
+    r[0] = make(x).b.y + mixed.z + cut.w;
+    """
+    code = translate(tmp_path, body, "metal", source=METAL)
+    assert "return {x, float2(2.0, x)};" in code
+    assert "mixed = float4(float2(x, 2.0), 3.0, 4.0);" in code
+    assert "cut = float4(float2(x, 3.0), 0" in code
+
+
+@pytest.mark.parametrize("case", ["h_brace_lists", "m_brace_lists"])
+def test_metal_brace_list_kernels(tmp_path, case):
+    folder = Path(__file__).parents[1] / "conformance" / "cases" / case
+    source = next(folder.glob("src.*"))
+    shader = tmp_path / "translated.metal"
+    code = crosstl.translate(str(source), backend="metal", format_output=False)
+    shader.write_text(code, encoding="utf-8")
+    assert "float2(2.0, 3.0)" in code
+    if (
+        shutil.which("xcrun")
+        and not subprocess.run(
+            ["xcrun", "-sdk", "macosx", "-f", "metal"], capture_output=True
+        ).returncode
+    ):
+        for path in (shader, source) if source.suffix == ".metal" else (shader,):
+            subprocess.run(
+                ["xcrun", "-sdk", "macosx", "metal", "-c", str(path), "-o", "out.air"],
+                cwd=tmp_path,
+                check=True,
+                timeout=120,
+            )
 
 
 def test_mojo_constructs_structures(tmp_path):
