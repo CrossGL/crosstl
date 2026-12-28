@@ -40,6 +40,8 @@ positive operands, ``hypot`` 2, ``remainder`` 0, ``tanpi`` 5, ``asinpi`` 4, ``si
 
 from __future__ import annotations
 
+from ..binary32_atan2 import reduced_ratio
+
 __all__ = ["CORE_FUNCTIONS", "SPECIAL_FUNCTIONS"]
 
 
@@ -759,22 +761,11 @@ SPECIAL_FUNCTIONS = {
         "T",
         "T y, T x",
         f"""
-    uint a = floatBitsToUint(y) & 0x7FFFFFFFu;
-    uint b = floatBitsToUint(x) & 0x7FFFFFFFu;
-    if (a > 0x7F800000u || b > 0x7F800000u) {{
-        return {_NAN};
-    }}
-    float largest = uintBitsToFloat(max(a, b));
-    float value = 0.0;
-    if (a == b) {{
-        value = a == 0u ? 0.0 : 0.25;
-    }} else if (max(a, b) != 0x7F800000u) {{
-        float scale = largest > 1.0e30 ? 9.5367431640625e-07 : 1.0;
-        value = {{p}}arc_tangent((uintBitsToFloat(min(a, b)) * scale) / (largest * scale));
-    }}
-    value = a > b ? 0.5 - value : value;
-    value = (floatBitsToUint(x) >> 31u) != 0u ? 1.0 - value : value;
-    return uintBitsToFloat(floatBitsToUint(value) | (floatBitsToUint(y) & 0x80000000u));""",
+{reduced_ratio(inv_pi=True)}
+    float value = {{p}}arc_tangent(reduced);
+    if (invert) {{ value = 0.5 - value; }}
+    if (negativeX) {{ value = 1.0 - value; }}
+    return uintBitsToFloat(floatBitsToUint(value) | sign);""",
     ),
     "tanpi": (
         _F,

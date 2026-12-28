@@ -27,7 +27,7 @@ from .vocabulary import (
 class ParserCooperativeMatrixMixin:
     """Cooperative matrix members of ``Parser``."""
 
-    def cooperative_matrix_type(self, generic_args):
+    def cooperative_matrix_type(self, generic_args, name="CooperativeMatrix"):
         """Build the canonical cooperative matrix type from generic arguments."""
         if not 3 <= len(generic_args) <= 12:
             raise CrossGLSyntaxError(
@@ -89,6 +89,10 @@ class ParserCooperativeMatrixMixin:
                 fragment_provenance,
                 fragment_mapping,
                 fragment_mapping_provenance,
+                spirv_variant={
+                    "spirv_khr::CooperativeMatrix": "KHR",
+                    "spirv_nv::CooperativeMatrix": "NV",
+                }.get(name),
             )
         except ValueError as error:
             raise CrossGLSyntaxError(str(error)) from error
@@ -216,6 +220,7 @@ class ParserCooperativeMatrixMixin:
         if field in {"use", "layout"}:
             return value == CooperativeMatrixType.UNSPECIFIED_FRAGMENT_CONTRACT
         if field in {
+            "spirv_variant",
             "fragment_layout",
             "subgroup_size",
             "elements_per_lane",
@@ -268,6 +273,7 @@ class ParserCooperativeMatrixMixin:
                 values["fragment_provenance"],
                 values["fragment_mapping"],
                 values["fragment_mapping_provenance"],
+                spirv_variant=values.get("spirv_variant"),
             )
         except ValueError as error:
             raise CrossGLSyntaxError(
@@ -282,6 +288,7 @@ class ParserCooperativeMatrixMixin:
             "cols": contract.cols,
             "scope": contract.scope,
             "use": contract.use,
+            "spirv_variant": contract.spirv_variant,
             "layout": contract.layout,
             "fragment_layout": contract.fragment_layout,
             "subgroup_size": contract.subgroup_size,
@@ -434,6 +441,14 @@ class ParserCooperativeMatrixMixin:
                 "rows": left.rows,
                 "cols": right.cols,
                 "scope": left.scope,
+                "spirv_variant": self.merge_cooperative_matrix_field(
+                    operation,
+                    "spirv_variant",
+                    left.spirv_variant,
+                    right.spirv_variant,
+                    left_label,
+                    right_label,
+                ),
                 "use": CooperativeMatrixType.UNSPECIFIED_FRAGMENT_CONTRACT,
                 "layout": CooperativeMatrixType.UNSPECIFIED_FRAGMENT_CONTRACT,
                 "subgroup_size": subgroup_size,
@@ -561,14 +576,16 @@ class ParserCooperativeMatrixMixin:
         operation_node.set_result_contract(result)
         return operation_node
 
-    def parse_cooperative_matrix_constructor(self, generic_args):
+    def parse_cooperative_matrix_constructor(
+        self, generic_args, name="CooperativeMatrix"
+    ):
         """Parse ``CooperativeMatrix<...>(value)``, the diagonal constructor.
 
         Like a GLSL ``matN(s)`` constructor, the one value fills the diagonal
         and every other element is zero; it is the canonical
         ``cooperative_matrix_diagonal`` with the written type as its result.
         """
-        matrix_type = self.cooperative_matrix_type(generic_args)
+        matrix_type = self.cooperative_matrix_type(generic_args, name)
         self.eat("LPAREN")
         arguments = self.parse_call_arguments()
         self.eat("RPAREN")

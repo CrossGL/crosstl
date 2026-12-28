@@ -1,4 +1,4 @@
-"""Run supported compute probes on a device and compare what they compute with the native probe.
+"""Run supported probes on a device and compare their outputs with the native probe.
 
 A translation the reference tool accepts can still compute something else. Where Core's conformance harness
 (``tests/conformance``) has a runtime for a language, the native probe and CrossTL's translation run there on the
@@ -106,15 +106,16 @@ from . import (
     ray_addresses,
     tint,
     validators,
+    webgl,
 )
 from .model import Feature, Result, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .storage_probes import BufferProbe, buffer_probe
 from .storage_writes import expected as expected_storage_write
 
-# Row comparators with their own native host. Each decides which two-source compute probes
+# Row comparators with their own native host. Each decides which two-source probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
-_DIRECT = {"gles": gles_compute, "opencl": opencl_compute}
+_DIRECT = {"gles": gles_compute, "opencl": opencl_compute, "webgl": webgl}
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
 SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spvasm"}
@@ -361,18 +362,19 @@ def _writes_floats(native: str, language: str = "spirv") -> bool:
 
 
 def executable(result: Result) -> bool:
-    """Whether ``result`` is a supported compute probe whose native probe declares inputs that :func:`inputs` fills,
-    and whose translation declares the same ordered inputs.
+    """Whether a native host can evaluate this row, or the compute harness can supply its input buffers.
+    WebGL 2 runs graphics probes on its own browser host.
 
     A translation matrix cell runs both modules as SPIR-V (:func:`runs_pair`), so :func:`_execute` compares the
     inputs the two modules bind there (:func:`bound_inputs`) instead of the names in the sources. A translation need
     not keep the probe's names: SPIR-V names a storage buffer after its variable, which glslang leaves unnamed.
     """
-    if (
-        result.outcome != "supported"
-        or len(result.sources) != 2
-        or result.feature.stage != "compute"
-        or ray_addresses.synthetic_address(result.feature)
+    if result.outcome != "supported" or len(result.sources) != 2:
+        return False
+    if result.feature.language == "webgl":
+        return not result.into and webgl.accepts(result)
+    if result.feature.stage != "compute" or ray_addresses.synthetic_address(
+        result.feature
     ):
         return False
     if not result.into and (host := _DIRECT.get(result.feature.language)):
@@ -507,11 +509,13 @@ def as_spirv(
     source: str,
     *,
     dx_layout: bool = False,
+    rust_profile: str = "",
     diagnostics: list[str] | None = None,
 ) -> str:
     """The SPIR-V assembly ``language``'s reference compiler writes for a compute ``source``, or an empty string when
     it rejects the source. A SPIR-V ``source`` is its own assembly. ``dx_layout`` lowers HLSL with Direct3D's memory
     layout (:data:`.lowering.DX_LAYOUT`). Append any compiler error to ``diagnostics`` when supplied.
+    ``rust_profile`` retains the selected Rust compiler flags.
     """
     if language == "spirv":
         return source
@@ -530,6 +534,7 @@ def as_spirv(
         keep_bindings=True,
         dx_layout=dx_layout,
         shift_samplers=True,
+        **({"rust_profile": rust_profile} if rust_profile else {}),
     )
     if diagnostics is not None and not assembly and log.strip():
         diagnostics.append(_excerpt(log))
@@ -599,7 +604,7 @@ def probe_inputs(feature: Feature, buffer: str):
     if (
         buffer == "fin"
         and feature.language == "rust"
-        and feature.name == "Float::classify"
+        and feature.name in ("Float::classify", "Float::integer_decode")
     ):
         import numpy as np
 
@@ -621,6 +626,14 @@ def probe_inputs(feature: Feature, buffer: str):
         if feature.name == "IVec3::saturating_div":
             # Exercise the one quotient that saturates, a zero dividend and a negative quotient.
             data[:6] = (-(1 << 31), 0, -11, -1, 3, 2)
+    if (
+        buffer == "fin"
+        and feature.language == "rust"
+        and feature.name in {"Vec3::normalize_and_length", "Vec3::try_normalize"}
+    ):
+        # Invocation i reads i..i+2. Include zero, a length-five vector, and finite
+        # vectors whose squared length underflows or overflows single precision.
+        data[:13] = (0, 0, 0, 3, 4, 0, 0, 1e-30, 0, 0, 1e30, 0, 0)
     return data
 
 
@@ -1117,6 +1130,11 @@ def _execute(
                     text,
                     dx_layout=cell and (role == "native" or bool(result.reference)),
                     diagnostics=translation_errors if role == "translated" else None,
+                    **(
+                        {"rust_profile": result.rust_profile}
+                        if spoken == "rust" and result.rust_profile
+                        else {}
+                    ),
                 )
                 for role, spoken, text in zip(
                     ("native", "translated"), languages(result), result.sources

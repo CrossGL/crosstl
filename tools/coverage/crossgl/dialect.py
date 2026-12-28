@@ -25,6 +25,7 @@ from ..model import (
     tuple_element,
 )
 from ..objects import HIT_OBJECT, OBJECTS, RECORD, STORAGE_BUFFER, VERTEX
+from ..rust_spellings import NORMALIZATION
 from ..spellings import ELEMENT, SUBSCRIPT
 
 # The stage block of each ray-tracing stage a probe runs in.
@@ -96,6 +97,9 @@ class CrossGL(Dialect):
         return f"{layout}uniform {spelling} {name};"
 
     def handle(self, kind: Type, name: str) -> Handle | None:
+        if kind.opaque in {"Fn(f32) -> f32", "FnMut(f32) -> f32"}:
+            # Mirror the noncapturing closure of Rust.handle, keeping the actual map call.
+            return Handle("lambda(float x, x + x)")
         if kind.opaque == "sampler_t":
             # The same unnormalized pixel sampler as the native OpenCL C probe.
             state = "sampler(coord::pixel, address::clamp_to_edge, filter::nearest)"
@@ -108,7 +112,7 @@ class CrossGL(Dialect):
         the ``@buffer_layout`` rule it is marked with, where it is not CrossGL's default, and the buffers named in
         ``parts["read_only"]`` are ``readonly``."""
         # Native slangc puts the device address uniforms in binding 0, ahead of the storage buffers.
-        references = parts.get("word_references")
+        references = parts.get("word_references") or parts.get("device_pointers")
         layouts = parts.get("layouts", {})
         read_only = parts.get("read_only", ())
         return [
@@ -410,6 +414,12 @@ class CrossGL(Dialect):
     def assignment(
         self, name: str, kind: Type, arguments: list[str]
     ) -> tuple[list[str], str] | None:
+        if name in NORMALIZATION.values():
+            (vector,) = arguments
+            return [
+                f"float size = length({vector});",
+                "float scale = 1.0 / size;",
+            ], name.format(vector)
         if name != ELEMENT:
             return None
         vector, index, element = arguments
@@ -432,6 +442,9 @@ class CrossGL(Dialect):
     _VOTE_MASKS = {"simd_vote": Type("uint64"), "quad_vote": Type("uint")}
 
     def reading(self, opaque: str) -> tuple[Type, str] | None:
+        if opaque == "(u64, i16, i8)":
+            # Rust's integer_decode spelling writes the entire tuple as four words.
+            return Type("uint", (4,)), "{}"
         if opaque == "FpCategory":
             # The expression for Rust's float classification already computes the enum's discriminant.
             return Type("uint"), "{}"

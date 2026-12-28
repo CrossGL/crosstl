@@ -14,12 +14,13 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from .. import text
-from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
+from ..model import LABEL, MARKER, Finding, Scan, items_marker, items_of, make_key
 
 MILESTONE = "Same results"
 SCOREBOARDS = Path("tests/conformance/scoreboards")
 CASES = Path("tests/conformance/cases")
-_FINE = {"preserved", "observed", "compiled-only", "refused"}
+_ACCEPTED = {"preserved", "observed", "compiled-only"}
+_FINE = _ACCEPTED | {"refused"}
 _MEANING = {
     "diverged": "runs and computes different values",
     "driver-rejected": "passes the checker, but the driver rejects it",
@@ -45,15 +46,26 @@ _LANGUAGES = {"cgl": "crossgl"}
 _GENERATED = re.compile(r"x_[a-z]+_[a-z]+_(\d+)")
 
 
-def read(paths: Iterable[Path]) -> dict[str, str]:
-    """The outcome of every cell of the scoreboards CI checks against."""
+def read(paths: Iterable[Path]) -> dict[str, dict]:
+    """Keep the same input hashes the conformance gate checks alongside each outcome."""
     cells = {}
     for path in paths:
         board = json.loads(path.read_text(encoding="utf-8"))
-        cells |= {
-            identity: cell["outcome"] for identity, cell in board["cells"].items()
-        }
+        for identity, cell in board["cells"].items():
+            if not isinstance(cell.get("outcome"), str):
+                raise ValueError(f"Invalid outcome for {identity}")
+            cells[identity] = cell
     return cells
+
+
+def _inputs(cell: dict) -> tuple[str, ...]:
+    """A case name can outlive a change of shader, input data or specialization constants."""
+    hashes = [cell.get("sourceSHA256"), cell.get("inputSHA256")]
+    if "constantsSHA256" in cell:
+        hashes.append(cell["constantsSHA256"])
+    if all(isinstance(h, str) and re.fullmatch("[a-f0-9]{64}", h) for h in hashes):
+        return tuple(hashes)
+    return ()
 
 
 def results(path: Path) -> dict[str, dict]:
@@ -122,7 +134,10 @@ def _heldout(identities: Iterable[str]) -> int:
 
 
 def _reproduce(
-    case: str, profiles: dict[tuple[str, str, str], set[str]], heldout: int
+    case: str,
+    profiles: dict[tuple[str, str, str], set[str]],
+    heldout: int,
+    references: set[tuple[str, str, str]],
 ) -> list[str]:
     if _GENERATED.fullmatch(case):
         # Generated cases are not in the runner's --cases lookup. The count affects the seeded program sequence.
@@ -141,14 +156,21 @@ def _reproduce(
     # Commands for different devices may need different hosts. Each also needs a fresh output directory.
     for (target, runtime, environment), configs in sorted(profiles.items()):
         selected = "none" if runtime.startswith("compile-only@") else runtime
+        runner = (
+            f"python -m tests.conformance.runner {selection} --targets {target} --runtimes {selected}"
+            f" --environment {environment}"
+        )
+        folder = f"conformance-out/{target}-{runtime}-{environment}"
         lines += [
             "",
             "```bash",
-            f"python -m tests.conformance.runner {selection} --targets {target} --runtimes {selected}"
-            f" --environment {environment} --configs {','.join(sorted(configs))}"
-            f" --output conformance-out/{target}-{runtime}-{environment}",
-            "```",
+            f"{runner} --configs {','.join(sorted(configs))} --output {folder}",
         ]
+        if (target, runtime, environment) in references:
+            lines.append(
+                f"{runner} --configs strict --reference --output {folder}-source"
+            )
+        lines.append("```")
     return lines
 
 
@@ -171,6 +193,72 @@ def _measured_failure(outcome: str, record: dict) -> bool:
     return outcome == "diverged" and record.get("numericalMatch") is False
 
 
+def _additional_mismatches(strict: dict, relaxed: dict, native: dict) -> int:
+    """A lower bound on new bad positions, even if every native mismatch also occurs after translation."""
+    # The reference runs in strict mode only. Require both translated modes to reproduce the entire
+    # output on the same device before ranking an issue where the reference itself diverged.
+    shared = (
+        "sourceSHA256",
+        "inputSHA256",
+        "constantsSHA256",
+        "host",
+        "rule",
+        "writableInputs",
+    )
+    for row in (strict, relaxed, native):
+        if (
+            row.get("outcome") != "diverged"
+            or not _measured_failure("diverged", row)
+            or row.get("inputUnchanged") is not True
+            or row.get("outputGuardIntact") is not True
+            or row.get("readings") != {"spec": True}
+            or not row.get("rule")
+            or not row.get("host")
+            or any(row.get(k) != strict.get(k) for k in shared)
+            or not row["execution"].get("device")
+            or row["execution"]["device"] != strict["execution"]["device"]
+        ):
+            return 0
+        for field in (
+            "sourceSHA256",
+            "inputSHA256",
+            "artifactSHA256",
+            "outputSHA256",
+            "constantsSHA256",
+        ):
+            if field == "constantsSHA256" and field not in row:
+                continue
+            digest = row.get(field)
+            if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+                return 0
+        comparison = row.get("comparison")
+        if not isinstance(comparison, dict):
+            return 0
+        n, count, first = (
+            comparison.get(k) for k in ("n", "mismatches", "first_index")
+        )
+        if not (
+            all(type(value) is int for value in (n, count, first))
+            and 0 <= first < n
+            and 0 < count <= n - first
+            and {"want", "got"} <= comparison.keys()
+        ):
+            return 0
+    if (
+        native["artifactSHA256"] != native["sourceSHA256"]
+        or strict["artifactSHA256"] != relaxed["artifactSHA256"]
+        or strict["artifactSHA256"] == native["artifactSHA256"]
+        or strict["outputSHA256"] != relaxed["outputSHA256"]
+        or strict["outputSHA256"] == native["outputSHA256"]
+        or strict["comparison"] != relaxed["comparison"]
+        or strict["comparison"]["n"] != native["comparison"]["n"]
+    ):
+        return 0
+    return max(
+        0, strict["comparison"]["mismatches"] - native["comparison"]["mismatches"]
+    )
+
+
 def _case(
     case: str,
     failures: dict[str, str],
@@ -183,6 +271,7 @@ def _case(
     profiles = defaultdict(set)
     details = {}
     same_failure = False
+    additional = {}
     urgent = False
     direct_evidence = False
     for identity, outcome in sorted(failures.items()):
@@ -191,16 +280,24 @@ def _case(
         record = records.get(identity, {})
         native = records.get(identity.replace("|translated|", "|reference|"), {})
         reference = None
-        if record and all(
-            record.get(k) == native.get(k)
-            for k in ("sourceSHA256", "inputSHA256", "constantsSHA256")
-        ):
+        if native and (inputs := _inputs(record)) and inputs == _inputs(native):
             reference = native.get("outcome")
         groups[(target, outcome, runtime, reference or "—")].add(config)
         same_failure |= reference == outcome
         urgent |= outcome in _SERIOUS and reference != outcome
         if not native or reference == "preserved":
             direct_evidence |= _measured_failure(outcome, record)
+        if config == "strict" and reference == outcome == "diverged":
+            relaxed = records.get(
+                identity.replace("|strict|translated|", "|relaxed|translated|"), {}
+            )
+            extra = _additional_mismatches(record, relaxed, native)
+            if extra:
+                additional[target, runtime, environment] = (
+                    f"On {text.code(runtime)}, strict and relaxed translations produced identical output"
+                    f" with at least {extra} additional mismatches. The strict source reported"
+                    f" {text.code(text.short(_detail(native), 350))}"
+                )
         detail = _detail(record)
         if detail:
             details.setdefault(
@@ -223,7 +320,7 @@ def _case(
             "The source also failed on the same runtime. Check the source rule and driver before changing the translation.",
         ]
     if details:
-        rows += ["", *text.bullets(details.values())]
+        rows += ["", *text.bullets([*additional.values(), *details.values()])]
     key = make_key("conformance", case)
     verdict = (
         "changes meaning"
@@ -243,7 +340,7 @@ def _case(
                     " The source column shows the result without translation when that check ran.",
                 ],
                 rows,
-                _reproduce(case, profiles, heldout),
+                _reproduce(case, profiles, heldout, set(additional)),
                 [
                     "### Where to look",
                     "",
@@ -279,12 +376,64 @@ def _case(
         parent="conformance",
         milestone=MILESTONE,
         weight=len(failures),
-        direct_evidence=direct_evidence and not same_failure,
+        direct_evidence=bool(additional) or (direct_evidence and not same_failure),
     )
 
 
+def _measurement(
+    identity: str, record: dict, expected: dict, generated: int, observed: set[str]
+) -> tuple[str, str]:
+    """Match the old cell and the measured program separately, including new cases outside the board."""
+    family = f"{generated}/" if _GENERATED.fullmatch(record["case"]) else ""
+    item = f"run/{family}{identity}"
+    outcome = record["outcome"]
+    inputs = _inputs(record)
+    if not inputs:
+        return item, outcome
+    if not expected or inputs == _inputs(expected):
+        # Earlier reports used a cell marker without an input hash.
+        observed.update((identity, item))
+        if outcome == "refused" and expected.get("outcome") in _ACCEPTED:
+            outcome = "regressed"
+
+    item += "/" + text.digest(*inputs)
+    observed.add(item)
+    # A scoreboard change alone cannot restore a previously accepted translation.
+    if outcome in _ACCEPTED or outcome == "regressed":
+        observed.add("support/" + item)
+    if outcome == "regressed":
+        item = "support/" + item
+    return item, outcome
+
+
+def remaining_inputs(body: str, pending: frozenset[str]) -> str | None:
+    """Two inputs for the same cell cannot both appear in one results file."""
+
+    def cells(items: frozenset[str]) -> set[str]:
+        # The marker may also include the family size, input hash or support prefix.
+        return {
+            part for item in items for part in item.split("/") if "|translated|" in part
+        }
+
+    previous = items_of(body)
+    if not cells(previous - pending) & cells(pending):
+        return None
+    marker = items_marker(previous)
+    if body.count(marker) != 1:
+        return None
+    remaining = items_marker(pending)
+    note = (
+        "A later run cleared some of the failures below. Other inputs for the same case"
+        " still need verification."
+    )
+    if note not in body:
+        remaining += "\n\n" + note
+    updated = body.replace(marker, remaining, 1)
+    return updated if len(updated) <= text.BODY_LIMIT else None
+
+
 def scan(
-    cells: dict[str, str],
+    cells: dict[str, dict],
     repository: str,
     *,
     records: dict[str, dict] | None = None,
@@ -307,8 +456,8 @@ def scan(
         case, _, _, _, route, _, runtime = identity.split("|")
         if route != "translated":
             continue
-        expected = cells.get(identity)
-        outcome = records[identity]["outcome"] if identity in records else expected
+        expected = cells.get(identity, {})
+        outcome = records.get(identity, expected)["outcome"]
         if outcome not in _FINE and outcome not in _MEANING:
             continue  # An unavailable runtime or broken harness says nothing about the translation.
         if outcome == "compiled-only" and not runtime.startswith("compile-only@"):
@@ -318,26 +467,17 @@ def scan(
             process = records.get(identity, {}).get("execution", {}).get("process", {})
             if "batch" in process and process.get("returncode") is None:
                 continue
-        # Earlier issues used just the case name. A failure found by running a new cell, including a regression
-        # of a cell whose scoreboard is green, needs a matching measurement before it can be cleared.
-        observed.add(identity)
-        live = (
-            f"run/{generated}/{identity}"
-            if _GENERATED.fullmatch(case)
-            else f"run/{identity}"
-        )
         if identity in records:
-            observed.add(live)
-        if outcome == "refused" and expected in {
-            "preserved",
-            "compiled-only",
-            "observed",
-        }:
-            outcome = "regressed"
+            item, outcome = _measurement(
+                identity, records[identity], expected, generated, observed
+            )
+        else:
+            item = identity
+            observed.add(item)
         if outcome in _FINE:
             continue
         found[case][identity] = outcome
-        items[case].add(live if identity in records else identity)
+        items[case].add(item)
 
     # A legacy case marker does not name the failing profile. Every expected cell must be accounted for.
     observed.update(case for case, keys in scope.items() if keys <= observed)

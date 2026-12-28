@@ -42,6 +42,17 @@ EXPECTED = {
 }
 
 
+# An enumeration that names another type than ``int`` is a number of that type.
+UNSIGNED = {
+    "cuda": "uint m = 0u;",
+    "directx": "uint m = 0;",
+    "metal": "uint m = 0;",
+    "opengl": "uint m = 0;",
+    "rust": "let m: u32 = 0;",
+    "wgsl": "var m: u32 = u32(0);",
+}
+
+
 def translate(tmp_path, source, backend, suffix):
     path = tmp_path / f"shader{suffix}"
     path.write_text(source)
@@ -68,15 +79,13 @@ def test_empty_brace_enum_initializer_translates_to_spirv(tmp_path):
     translate(tmp_path, SHADER, "spirv", ".cgl")
 
 
-@pytest.mark.parametrize("backend", sorted(EXPECTED))
-def test_empty_brace_initializer_of_an_enum_with_an_underlying_type_is_int_zero(
+@pytest.mark.parametrize("backend", sorted(UNSIGNED))
+def test_empty_brace_initializer_of_an_enum_with_an_underlying_type_is_its_zero(
     tmp_path, backend
 ):
-    # The generators write a ``Mode`` variable as ``int`` whatever type the enumeration names; glslang rejects
-    # ``int m = 0u;``.
     source = SHADER.replace("enum Mode {", "enum Mode : uint {")
     output = translate(tmp_path, source, backend, ".cgl")
-    assert EXPECTED[backend] in output
+    assert UNSIGNED[backend] in output
 
 
 @pytest.mark.parametrize(

@@ -130,7 +130,7 @@ _builtin(
     "SPIRV_codegen",
     "VulkanSPIRVCodeGen",
     aliases=("spirv", "spv"),
-    target_profiles=("vulkan-khr-cooperative-matrix",),
+    target_profiles=("vulkan-khr-cooperative-matrix", "vulkan-cooperative-matrix"),
     file_extensions=(".spvasm",),
     format_backend="vulkan",
 )

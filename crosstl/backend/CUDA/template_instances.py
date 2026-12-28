@@ -33,6 +33,7 @@ from dataclasses import replace
 from ..common_ast import (
     ArrayAccessNode,
     AssignmentNode,
+    ASTNode,
     BinaryOpNode,
     CastNode,
     FunctionCallNode,
@@ -59,6 +60,7 @@ from .array_extents import (
     integral_constant_declaration_value,
 )
 from .deduced_types import DeducedTypes, names_deduced_types
+from .function_constants import member_scope, resolve_function_constants
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
 from .member_templates import MemberTemplates, member_templates
@@ -204,6 +206,19 @@ def _is_kernel(function):
     return type(function).__name__ == "KernelNode"
 
 
+def type_aliases(program):
+    """Top-level CUDA or HIP type aliases that name a non-array type."""
+    return {
+        str(node.name): str(node.alias_type)
+        for name in ("typedefs", "statements")
+        for node in getattr(program, name, None) or []
+        if isinstance(node, TypeAliasNode)
+        and not template_parameters(node)
+        and not getattr(node, "array_sizes", None)
+        and not getattr(node, "declarator_type_suffix", "")
+    }
+
+
 class _Instances:
     def __init__(self, program, parsed=None):
         self.parsed = parsed
@@ -220,14 +235,9 @@ class _Instances:
             for item in items
             if isinstance(item, FunctionNode) and isinstance(item.name, str)
         ]
-        self.aliases = {
-            str(node.name): str(node.alias_type)
-            for name in ("typedefs", "statements")
-            for node in getattr(program, name, None) or []
-            if isinstance(node, TypeAliasNode)
-            and not template_parameters(node)
-            and not getattr(node, "array_sizes", None)
-            and not getattr(node, "declarator_type_suffix", "")
+        self.aliases = type_aliases(program)
+        self.function_pointers = {
+            name for name, text in self.aliases.items() if text.endswith("(*)")
         }
         self.constants = IntegerConstants(getattr(program, "functions", None))
         self.templates, self.special = {}, {}
@@ -369,6 +379,11 @@ class _Instances:
         if not self.templates and not self.has_records():
             return 0
         self.taken = set(source_identifier_names(self.program))
+        # DeducedTypes.rewrite handles decltype and auto pointer casts. Template
+        # arguments can introduce either spelling, so check the entire program.
+        self.deduced = self.parsed is not None and not self.taken.isdisjoint(
+            ("auto", "decltype")
+        )
         if self.has_records():
             self.name_records()
         for name in self.requested:
@@ -501,9 +516,12 @@ class _Instances:
         self.constants.push()
         try:
             self.declare_locals(function)
-            if self.parsed is not None:
+            if self.deduced:
                 DeducedTypes(self.types, self.parsed).rewrite(function)
             self.records.rewrite(function)
+            resolve_function_constants(
+                function, self.function_pointers, self.records.instances, self.callback
+            )
             if self.records.active or self.members.records:
                 for node in _operands_first(function.body):
                     self.deduce_auto(node, function)
@@ -532,6 +550,28 @@ class _Instances:
             self.constants.declare(node.name, value)
         for name in values:
             self.constants.declare(name, values[name])
+
+    def callback(self, target, calls, owner):
+        """The function named by taking its address, independent of the types at later calls."""
+        match = _TEMPLATED.fullmatch(target)
+        if not match or len(self.templates.get(match["base"], ())) != 1:
+            return None
+        template = self.templates[match["base"]][0]
+        given = self.explicit(match)
+        if (
+            _has_pack(template)
+            or _is_kernel(template)
+            or len(given) != len(template_parameters(template))
+            or any(len(call.args or []) != len(template.params or []) for call in calls)
+        ):
+            return None
+        previous = self.constants
+        try:
+            if owner is not None:
+                self.constants = member_scope(previous, owner)
+            return self.instance(match["base"], given, [], None)
+        finally:
+            self.constants = previous
 
     def rewrite_call(self, node, function):
         name = _callee(node)
@@ -632,7 +672,7 @@ class _Instances:
         if special is not None:
             special.name = spelled
             return spelled
-        clone = copy.deepcopy(template)
+        clone = _copy_template(template)
         clone.name, clone.template_parameters = spelled, None
         if not _is_kernel(clone):
             # Like its template, an instance is emitted only where the unit uses it.
@@ -643,7 +683,7 @@ class _Instances:
             fold_traits(clone, self.canonical, self.constants)
             keep_chosen_branches(clone, self.constants)
         self.records.rewrite(clone.params)
-        if self.parsed is not None:
+        if self.deduced:
             DeducedTypes(self.types, self.parsed).rewrite(clone)
         clone.return_type = self.records.resolve(
             self.types.returned_type(clone) or str(clone.return_type)
@@ -899,17 +939,15 @@ class TypeReader:
         }
         return results.pop() if len(results) == 1 else None
 
-    def operator_result(self, node, caller):
+    def operator_result(self, node, types):
         """The type of an operator on structures, or ``None`` when no structure is an operand."""
-        operands = _operands(node)
-        types = [self.type_of(item, caller) for item in operands]
-        if not any(
-            _type_words(text or "")[:1] and _type_words(text)[0] in self.members
+        if not self.members or not any(
+            (words := _type_words(text or "")) and words[0] in self.members
             for text in types
         ):
             return None
         name = f"operator{node_operator(node)}"
-        found = self.method_result(types[0], name, len(operands) - 1)
+        found = self.method_result(types[0], name, len(types) - 1)
         if found is not None:
             return found
         wanted = [_record_words(text) for text in types]
@@ -947,12 +985,23 @@ class TypeReader:
             return self.type_of(node.true_expr, caller)
         if isinstance(node, FunctionCallNode):
             return self.result_type(node, caller)
-        if isinstance(node, (BinaryOpNode, UnaryOpNode)) and node.op != "&":
-            result = self.operator_result(node, caller)
-            if result is not None:
-                return result
+        # Re-walking the operands after an unsuccessful overload lookup
+        # doubles the work at each level of a nested arithmetic expression.
+        # Keep types only for this query: another pass can change a declaration.
+        if isinstance(node, BinaryOpNode):
+            left = self.type_of(node.left, caller)
+            right = self.type_of(node.right, caller)
+            if node.op != "&":
+                result = self.operator_result(node, (left, right))
+                if result is not None:
+                    return result
+            return self.operation_type(node, left, right)
         if isinstance(node, UnaryOpNode):
             inner = self.type_of(node.operand, caller)
+            if node.op != "&":
+                result = self.operator_result(node, (inner,))
+                if result is not None:
+                    return result
             if node.op == "*":
                 return _pointee(inner)
             if node.op == "&":
@@ -966,18 +1015,15 @@ class TypeReader:
             )
         if isinstance(node, PostfixOpNode):
             return self.type_of(node.operand, caller)
-        if isinstance(node, BinaryOpNode):
-            return self.operation_type(node, caller)
         return None
 
-    def operation_type(self, node, caller):
+    @staticmethod
+    def operation_type(node, left, right):
         """The type of the operator ``node`` on values that are not structures, or ``None``."""
         if node.op in _TRUTH_OPERATORS:
             return "bool"
-        left = self.type_of(node.left, caller)
         if node.op in ("<<", ">>"):
             return promoted_type(left)
-        right = self.type_of(node.right, caller)
         if node.op in ("+", "-"):
             pointer = _pointee(left) is not None and left is not None
             if pointer:
@@ -1097,7 +1143,9 @@ class TypeReader:
 
 
 def _type_words(text):
-    text = re.sub(r"(&&|[*&])", r" \1 ", str(text))
+    text = str(text)
+    if "&" in text or "*" in text:
+        text = re.sub(r"(&&|[*&])", r" \1 ", text)
     skipped = ("const", "volatile", "__restrict__", "__restrict", "restrict")
     words = [word for word in text.split() if word not in skipped]
     while len(words) > 1 and words[0] in _OPENCL_SPACES and words[1] not in "*&&":
@@ -1165,3 +1213,34 @@ def _substitute(node, bound):
 
     seen = set()
     replaced(node)
+
+
+def _copy_template(template):
+    """Clone a parser tree without invoking the general copy protocol per node.
+
+    CUDA and HIP nodes store their data in instance dictionaries. Keep shared
+    operands shared within the new instance. Delegate other values (including
+    declaration metadata) to deepcopy with the same memo.
+    """
+    memo = {}
+
+    def clone(item):
+        kind = type(item)
+        if item is None or kind is str or kind is bool or kind is int or kind is float:
+            return item
+        key = id(item)
+        if key in memo:
+            return memo[key]
+        if kind is list:
+            copied = memo[key] = []
+            for child in item:
+                copied.append(clone(child))
+            return copied
+        if isinstance(item, ASTNode):
+            copied = memo[key] = object.__new__(kind)
+            for field, child in vars(item).items():
+                setattr(copied, field, clone(child))
+            return copied
+        return copy.deepcopy(item, memo)
+
+    return clone(template)

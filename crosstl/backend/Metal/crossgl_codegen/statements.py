@@ -555,7 +555,10 @@ class MetalStatementMixin:
                 initializer_type = self.expression_metal_type(node.left)
         elif isinstance(node.right, InitializerListNode):
             initializer_type = self.expression_metal_type(node.left)
-        if self.binary16_widening_profile is not None and not initializer_type:
+        if (
+            self.binary16_widening_profile is not None
+            or "assignment" in self.binary32_boolean_conversion_profile
+        ) and not initializer_type:
             initializer_type = self.expression_metal_type(node.left)
         if (
             not initializer_type
@@ -606,6 +609,11 @@ class MetalStatementMixin:
                         self.declaration_constructor_receiver_address_space(node.left)
                         if isinstance(node.left, VariableNode)
                         else None
+                    ),
+                    boolean_form=(
+                        "initializer"
+                        if getattr(node.left, "vtype", None)
+                        else "assignment" if node.operator == "=" else None
                     ),
                     copy_initialize_lvalue=(
                         isinstance(node.left, VariableNode)
@@ -708,6 +716,7 @@ class MetalStatementMixin:
         expected_array=False,
         receiver_address_space=None,
         copy_initialize_lvalue=False,
+        boolean_form="initializer",
     ):
         wrapper_read = (
             self.generate_storage_wrapper_value_read(expr, is_main, expected_type)
@@ -858,6 +867,16 @@ class MetalStatementMixin:
         value = self.generate_expression(expr, is_main)
         if not expected_array:
             value = convert_atomic_result(self, expr, value, expected_type)
+        if (
+            boolean_form in self.binary32_boolean_conversion_profile
+            and not expected_array
+        ):
+            value = (
+                self.profiled_boolean_value(
+                    expr, boolean_form, is_main, target=expected_type, rendered=value
+                )
+                or value
+            )
         if self.binary16_widening_profile is not None and not expected_array:
             value = self.render_metal_half_widening(
                 value,
@@ -967,7 +986,10 @@ class MetalStatementMixin:
                 )
             else:
                 element_type = None
-                if self.binary16_widening_profile is not None:
+                if (
+                    self.binary16_widening_profile is not None
+                    or "initializer" in self.binary32_boolean_conversion_profile
+                ):
                     vector = self.metal_small_vector_type_parts(expected_type)
                     if expected_array:
                         element_type = expected_type

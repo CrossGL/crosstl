@@ -42,6 +42,7 @@ from . import (
     placeholders,
     probes,
     runner,
+    spirv_fallback,
     spirv_input,
     validators,
 )
@@ -280,6 +281,7 @@ def plan(
     names: Iterable[str] = (),
     *,
     hosts: Mapping[tuple[str, str], str] | None = None,
+    versions: Mapping[str, str | None] | None = None,
 ) -> Plan:
     """How to measure every cell of the rows ``backends`` whose target is one of ``targets``.
 
@@ -290,7 +292,8 @@ def plan(
     the source's compiler rejects the probe, or the row could not check it, so translating the probe would show
     nothing about CrossTL. So is one whose translation to the target would show nothing for another reason
     (:func:`unmeasurable`). When splitting a run by compiler, ``hosts`` moves entire cells
-    to the named job so a merge still has exactly one measurement per cell.
+    to the named job so a merge still has exactly one measurement per cell. The input rows' validator
+    ``versions`` identify the DXC and slangc assemblies a Metal worker can revalidate.
     """
     wanted, only = set(targets), set(names)
     hosts = hosts or {}
@@ -336,9 +339,15 @@ def plan(
                 if partner is not None
             ]
             if candidates:
-                measured.jobs.append(
-                    (feature, DIRECTION, target, choose_partner(candidates, feature))
-                )
+                job = (feature, DIRECTION, target, choose_partner(candidates, feature))
+                if (
+                    (source, target) == ("spirv", "metal")
+                    and row["outcome"] == "supported"
+                    and isinstance(row.get("native_spirv"), dict)
+                    and isinstance(versions, Mapping)
+                ):
+                    job += ((row["native_spirv"], versions),)
+                measured.jobs.append(job)
     return measured
 
 
@@ -580,7 +589,13 @@ def _storage_offset(language: str, source: str) -> int:
     return 0
 
 
-def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Result:
+def run_pair(
+    feature: Feature,
+    source: str,
+    target: str,
+    partner: Feature,
+    retained: tuple[dict, Mapping[str, str | None]] | None = None,
+) -> Result:
     """Translate ``feature``'s native probe in ``source`` straight to ``target`` and classify the translation.
 
     ``partner`` is the feature of ``target``'s row with the same semantic key (:func:`choose_partner`): the translation
@@ -596,13 +611,26 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
 
     def result(outcome: str, detail: str = "") -> Result:
         tool = validators.TOOLS[target] if outcome in ("supported", "wrong") else ""
-        verdict = Result(feature, DIRECTION, outcome, detail, tool, into=target)
+        verdict = Result(
+            feature,
+            DIRECTION,
+            outcome,
+            detail,
+            tool,
+            into=target,
+            partner_target=partner.target,
+        )
         return driver.judge(verdict, translated, partner=partner) if driver else verdict
 
     uniforms = uniform_shaped(feature, source, target)
     try:
         if source == "spirv":
-            probe = spirv_input.build(feature, uniforms=uniforms)
+            published = (
+                spirv_fallback.recover(feature, *retained)
+                if target == "metal" and retained
+                else None
+            )
+            probe = published or spirv_input.build(feature, uniforms=uniforms)
         else:
             probe = probes.build(feature, source, uniforms=uniforms)
     except probes.ProbeError as error:
@@ -632,6 +660,7 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
             probe.suffix,
             runner.OUTPUT_BACKENDS[target],
             runner.INPUT_BACKENDS[source],
+            **runner.probe_options(feature),
         )
     except runner.Refused as error:
         return result("refused", str(error))
@@ -668,9 +697,9 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
     comment = placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment))
-    lost = entries.missing(target, stage, translated) or decorations.lost(
-        partner, target, translated, imported=source
-    )
+    lost = entries.missing(
+        target, stage, translated, probe=probe.source
+    ) or decorations.lost(partner, target, translated, imported=source)
     if lost:
         return result("wrong", lost)
     if target == "spirv":

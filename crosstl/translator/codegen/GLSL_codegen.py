@@ -231,6 +231,7 @@ from .metadata_call_bounds import (
 from .opengl_aggregate_assignments import OpenGLAggregateAssignmentMixin
 from .opengl_call_arguments import OpenGLCallArgumentMixin
 from .opengl_call_expressions import OpenGLCallExpressionMixin
+from .opengl_call_order import declare_call_captures
 from .opengl_compound_statements import OpenGLCompoundStatementMixin
 from .opengl_cooperative_matrix import OpenGLCooperativeMatrixMixin
 from .opengl_expression_forms import OpenGLExpressionFormMixin
@@ -4726,6 +4727,15 @@ class GLSLCodeGen(
                 return self.glsl_source_expression_type(expression)
 
         def aggregate_updates(expression, intervals, *, additive=False):
+            # An update needs a stable, unescaped owner. Only then inspect
+            # every argument's type to rule out untracked aggregate aliases.
+            if not any(
+                isinstance(argument, IdentifierNode)
+                and argument.name not in escaped_names
+                and stable_lexical_type(argument) is not None
+                for argument in expression.arguments or ()
+            ):
+                return None
             source_types = lexical_source_types(expression)
             if source_types is None:
                 return None
@@ -5063,19 +5073,17 @@ class GLSLCodeGen(
                 ):
                     active_intervals.pop(interval_key, None)
 
-        def call_argument_mutation_keys(
-            function_name,
-            arguments,
-            argument_index,
-            argument,
-        ):
+        def call_candidates(node):
+            function_name = self.function_call_name(node)
             candidates = list(
                 self.glsl_function_overloads_by_name.get(function_name, ())
             )
             fallback = self.function_definitions.get(function_name)
             if fallback is not None and fallback not in candidates:
                 candidates.append(fallback)
-            argument_name = expression_debug_name(argument)
+            return candidates
+
+        def call_argument_mutation_keys(candidates, argument_index, argument):
             result = set()
             for candidate in candidates:
                 parameters = list(
@@ -5110,7 +5118,10 @@ class GLSLCodeGen(
                     for key in mutations
                     if key == parameter_name or key.startswith(f"{parameter_name}.")
                 }
-                if not argument_name and relevant:
+                if not relevant:
+                    continue
+                argument_name = expression_debug_name(argument)
+                if not argument_name:
                     return target_interval_keys(argument)
                 for key in relevant:
                     result.add(f"{argument_name}{key[len(parameter_name) :]}")
@@ -5162,24 +5173,15 @@ class GLSLCodeGen(
                     if relevant(node.operand):
                         mutated.update(target_interval_keys(node.operand))
                 elif isinstance(node, FunctionCallNode):
-                    function_name = self.function_call_name(node)
-                    candidates = list(
-                        self.glsl_function_overloads_by_name.get(function_name, ())
-                    )
-                    fallback = self.function_definitions.get(function_name)
-                    if fallback is not None and fallback not in candidates:
-                        candidates.append(fallback)
-                    for argument_index, argument in enumerate(node.arguments or []):
-                        if not relevant(argument):
-                            continue
-                        mutated.update(
-                            call_argument_mutation_keys(
-                                function_name,
-                                list(node.arguments or []),
-                                argument_index,
-                                argument,
-                            )
-                        )
+                    candidates = call_candidates(node)
+                    if candidates:
+                        for index, argument in enumerate(node.arguments or ()):
+                            if relevant(argument):
+                                mutated.update(
+                                    call_argument_mutation_keys(
+                                        candidates, index, argument
+                                    )
+                                )
                 if hasattr(node, "child_nodes"):
                     for child in node.child_nodes():
                         collect(child)
@@ -5877,17 +5879,13 @@ class GLSLCodeGen(
                             )
                         )
                 updates = aggregate_updates(value, intervals)
-                function_name = self.function_call_name(value)
-                for argument_index, argument in enumerate(arguments):
-                    clear_interval_targets(
-                        intervals,
-                        call_argument_mutation_keys(
-                            function_name,
-                            arguments,
-                            argument_index,
-                            argument,
-                        ),
-                    )
+                candidates = call_candidates(value)
+                if candidates:
+                    for index, argument in enumerate(arguments):
+                        clear_interval_targets(
+                            intervals,
+                            call_argument_mutation_keys(candidates, index, argument),
+                        )
                 if updates is not None:
                     intervals.update(updates)
                 return
@@ -8955,7 +8953,9 @@ class GLSLCodeGen(
         for copy_type, copy_name, input_name in precise_parameter_copies:
             declaration = format_c_style_array_declaration(copy_type, copy_name)
             code += f"    precise {declaration} = {input_name};\n"
-        precise_capture_insertion_index = len(code)
+        capture_index = len(code)
+        previous_call_captures = self.current_glsl_call_captures
+        self.current_glsl_call_captures = []
         code += self.generate_glsl_mutable_storage_pointer_root_declarations(func, 1)
         for declaration in self.stage_builtin_parameter_local_alias_declarations(
             func, shader_type
@@ -8991,16 +8991,8 @@ class GLSLCodeGen(
         elif isinstance(body, list):
             for stmt in body:
                 code += self.generate_statement(stmt, 1)
-        if self.current_glsl_precise_captures:
-            declarations = "".join(
-                f"    precise {format_c_style_array_declaration(capture_type, name)};\n"
-                for capture_type, name in self.current_glsl_precise_captures
-            )
-            code = (
-                code[:precise_capture_insertion_index]
-                + declarations
-                + code[precise_capture_insertion_index:]
-            )
+        code = declare_call_captures(self, code, capture_index)
+        self.current_glsl_call_captures = previous_call_captures
         self.current_glsl_precise_captures = previous_precise_captures
         self.current_sampler_parameters = previous_sampler_parameters
         self.current_texture_parameters = previous_texture_parameters

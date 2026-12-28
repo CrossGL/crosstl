@@ -262,6 +262,38 @@ Required native CI also exercises the unchanged pinned MLX integer
 negative indices and output guard regions. This kernel-level proof does not
 implement MLX's host ``ScatterAxis`` primitive or establish full-suite parity.
 
+Storage Image Formats
+---------------------
+
+A Metal texture declaration specifies the type a shader reads or writes.
+The host selects the texture's pixel format. For example, the same
+``texture2d<float, access::write>`` declaration can write either
+``RGBA8Unorm`` or ``RGBA32Float``. Pass the view's format to CrossTL when the
+destination needs it in the shader.
+
+.. code-block:: python
+
+    import crosstl
+
+    hlsl = crosstl.translate(
+        "store.metal",
+        backend="hlsl",
+        source_options={"storage_image_formats": {"color": "rgba8", "count": "r32ui"}},
+    )
+
+Keys are the names of storage textures in the source. Values use CrossGL's
+image format names. The mapping applies to matching declarations throughout
+the source unit. A missing name, an unknown format or a component kind
+incompatible with the texture declaration stops translation. Textures left
+out of the mapping keep their existing translation.
+
+A project can set the formats per source file.
+
+.. code-block:: toml
+
+    [project.source_options.metal.source_patterns."store.metal"]
+    storage_image_formats = { color = "rgba8", count = "r32ui" }
+
 Implementation Notes
 --------------------
 

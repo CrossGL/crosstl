@@ -43,6 +43,19 @@ The backend is the primary path for DirectX shader integration:
 * HLSL-specific resource validation for duplicate constant-buffer names and
   resource/member shadowing
 
+Typed Storage Views
+-------------------
+
+A typed UAV such as ``RWTexture2D<uint> counts`` can use several view
+formats. To carry a known host binding through translation, pass
+``source_options={"storage_image_formats": {"counts": "r32ui"}}`` to
+``crosstl.translate``. For a project, set ``storage_image_formats`` under
+``[project.source_options.directx]``. Each key names a storage resource in
+the source and each value is a CrossGL image format. CrossTL checks the
+texel's numeric kind, component count, any normalization modifier and
+any explicit ``[[vk::image_format(...)]]`` against the view. Omit the
+mapping to keep the existing behavior for runtime-selected views.
+
 Reading Colour Attachments
 --------------------------
 

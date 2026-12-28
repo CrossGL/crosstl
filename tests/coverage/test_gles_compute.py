@@ -210,3 +210,37 @@ def test_es_comparisons_are_isolated_from_the_next_probe_and_the_link_pass(monke
         [bug] = [a for a in issues.plan(data, []) if a.key.startswith("wrong/")]
         assert bug.key.startswith(f"wrong/gles/{direction}/")
         assert f"--direction {direction} --feature addition --execute" in bug.body
+
+
+@pytest.mark.parametrize(
+    "kind,partial,last",
+    [
+        ("vec3", "outp[i].xy = vec2(iin[i]);", "outp[i].z = 2.0;"),
+        ("ivec3", "outp[i].xy = ivec2(iin[i]);", "outp[i].z = 2;"),
+        ("uvec4", "outp[i].xyz = uvec3(iin[i]);", "outp[i].w = 2u;"),
+        ("mat2", "outp[i][0] = vec2(iin[i]);", "outp[i][1] = vec2(2.0);"),
+        ("mat2x3", "outp[i][0] = vec3(iin[i]);", "outp[i][1] = vec3(2.0);"),
+        (
+            "layout(row_major) mat2x3",
+            "outp[i][0] = vec3(iin[i]);",
+            "outp[i][1] = vec3(2.0);",
+        ),
+    ],
+)
+def test_readback_requires_each_component_but_not_std430_padding(kind, partial, last):
+    pytest.importorskip("moderngl")
+    from tests.coverage.test_linking import _context
+
+    if not _context("opengles"):
+        pytest.skip("EGL cannot make an OpenGL ES context here")
+    header = SOURCE.replace("int outp[]", f"{kind} outp[]")
+    short = header.replace(WRITE, partial)
+    full = header.replace(WRITE, f"{partial} {last}")
+    cases = [_probe(full, full), _probe(short, short), _probe(full, short)]
+    (valid, invalid, wrong), used = execution.run(
+        cases, gles_compute.RUNTIME, workers=1
+    )
+    assert used == [gles_compute.RUNTIME]
+    assert valid.runtime == used[0] and valid.outcome == "supported"
+    assert not invalid.runtime and "leaves output lanes unwritten" in invalid.unrun
+    assert wrong.outcome == "wrong" and execution.DIVERGED in wrong.detail

@@ -66,6 +66,19 @@ kernel void probe(device float* o [[buffer(0)]], uint i [[thread_position_in_gri
 """,
         "probe.metal",
     )
+    # The enumeration's type is unsigned, and so is each enumerator.
+    assert "float apply(float x, uint m)" in code
+    assert "__constant uint Mode_Scale = 4u;" in code
+    assert "m == Mode_Scale" in code
+    assert "apply(o[i], Mode_Add)" in code
+    code = translate(
+        tmp_path,
+        METAL + """enum Mode { Add = 1, Scale = 4 };
+float apply(float x, Mode m) { return m == Scale ? x * 2.0f : x; }
+kernel void probe(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) { o[i] = apply(o[i], Add); }
+""",
+        "probe.metal",
+    )
     assert "m == 4" in code
     assert "apply(o[i], 1)" in code
 
