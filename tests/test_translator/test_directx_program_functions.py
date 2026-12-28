@@ -6,6 +6,7 @@ import pytest
 import crosstl
 from crosstl.translator import ast as A
 from crosstl.translator.codegen import directx_codegen as directx
+from crosstl.translator.codegen.ast_walk import walk_ast_values
 from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
 from crosstl.translator.codegen.hlsl_program_functions import HlslProgramFunctions
 
@@ -137,11 +138,9 @@ def test_a_changed_function_container_makes_the_generator_walk_again(change):
     else:
         root.structs.append(A.StructNode("S", []))
     assert generator.hlsl_program_functions.lookup(root) is None
-    walked = [
-        id(node)
-        for node in generator.walk_ast(root)
-        if isinstance(node, A.FunctionNode)
-    ]
+    expected = list(walk_ast_values(root))
+    assert list(generator.walk_ast(root)) == expected
+    walked = [id(node) for node in expected if isinstance(node, A.FunctionNode)]
     assert [id(f) for f in generator.collect_functions(root)] == walked
 
 
@@ -172,3 +171,35 @@ def test_emission_runs_without_a_kept_list(monkeypatch):
     monkeypatch.setattr(directx, "source_license_comments", recording)
     generator.generate(crosstl.translator.parse(SAMPLED))
     assert seen == [None]
+
+
+def test_subgroup_retry_analyzes_the_rewritten_body_each_time(monkeypatch):
+    from tests.test_translator.test_subgroup_early_exits import (
+        ACTIVE,
+        EXIT,
+        REDUCE,
+        STORE,
+        _source,
+    )
+
+    generator = HLSLCodeGen(
+        software_subgroup_width=32, relative_wave_shuffle_out_of_range="self"
+    )
+    shader = crosstl.translator.parse(_source(f"{EXIT} {REDUCE} {STORE}"))
+    original = generator.hlsl_mapped_overload_reserved_names
+    attempts = []
+
+    def inspect(ast):
+        kept = generator.hlsl_program_functions
+        assert kept.root is ast
+        assert list(generator.walk_ast(ast)) == list(walk_ast_values(ast))
+        attempts.append(kept)
+        return original(ast)
+
+    monkeypatch.setattr(generator, "hlsl_mapped_overload_reserved_names", inspect)
+    expected = generator.generate_stage(shader, "compute")
+    assert ACTIVE.search(expected)
+    assert len(attempts) == 2
+    assert generator.hlsl_program_functions is None
+    assert generator.generate_stage(shader, "compute") == expected
+    assert len(set(attempts)) == 4

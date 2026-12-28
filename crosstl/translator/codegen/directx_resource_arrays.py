@@ -1161,6 +1161,9 @@ class DirectXResourceArrayMixin:
         ) or self.is_hlsl_uav_buffer_type(base_type)
 
     def walk_ast(self, root):
+        kept = getattr(self, "hlsl_program_functions", None)
+        if kept is not None:
+            return kept.walk(root)
         return walk_ast_values(root)
 
     def expression_name(self, expr):

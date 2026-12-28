@@ -389,9 +389,15 @@ class OpenGLFixedArrayParameterMixin:
         return binding
 
     def glsl_checked_private_pointer_interval(
-        self, expression, intervals, constants, *, require_arithmetic_types=False
+        self,
+        expression,
+        intervals,
+        constants,
+        *,
+        require_arithmetic_types=False,
+        destination_type=None,
     ):
-        """Do not use mathematical bounds that depend on source integer overflow."""
+        """Check overflow at every operation. Only a store can tolerate a proven congruent wrap."""
         # No proof can be used without bounds on the result. In particular,
         # a data-dependent index need not type every operator beneath it.
         result = self.glsl_private_pointer_interval(expression, intervals, constants)
@@ -418,8 +424,17 @@ class OpenGLFixedArrayParameterMixin:
                         return None
                     continue
                 if not domain.minimum <= bounds[0] <= bounds[1] <= domain.maximum:
-                    return None
-        return result
+                    break
+            else:
+                return result
+
+        # Only overflowing arithmetic can benefit from a modular proof. An
+        # expression without mathematical bounds cannot gain them by wrapping.
+        if destination_type is None or require_arithmetic_types:
+            return None
+        return self.glsl_congruent_storage_interval(
+            expression, intervals, constants, destination_type
+        )
 
     def glsl_simple_struct_constructor_member_intervals(
         self,

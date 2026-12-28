@@ -260,7 +260,6 @@ from .hlsl_mesh_semantics import collect_hlsl_mesh_output_struct_offsets
 from .hlsl_narrow_integers import HLSLNarrowIntegerMixin
 from .hlsl_narrow_system_values import hlsl_narrow_compute_system_value_bridge
 from .hlsl_precise_functions import HLSLPreciseFunctionMixin
-from .hlsl_program_functions import HlslProgramFunctions
 from .hlsl_ray_queries import hlsl_ray_query_expression, hlsl_ray_query_helpers
 from .hlsl_register_slots import SharedResourceSlots
 from .hlsl_resource_access_variants import HLSLResourceAccessVariantsMixin
@@ -1262,6 +1261,7 @@ class HLSLCodeGen(
         self.hlsl_fixed_array_return_struct_metadata = {}
         self.required_hlsl_fixed_array_read_helpers = set()
         self.hlsl_struct_constructor_names = {}
+        self.keep_program_functions(ast)
         self.hlsl_struct_constructor_reserved_names = {
             node.name
             for node in self.walk_ast(ast)
@@ -1492,7 +1492,6 @@ class HLSLCodeGen(
         self.global_variable_types.update(self.directx_specialization_constant_types)
         self.global_variable_types.update(self.collect_cbuffer_member_types(cbuffers))
         functions = self.collect_functions(ast)
-        self.hlsl_program_functions = HlslProgramFunctions(ast, functions)
         self.hlsl_entry_resources = HlslEntryResources(self, ast, functions)
         self.hlsl_compute_num_workgroups_uniform = (
             self.hlsl_compute_num_workgroups_uniform_names(
@@ -1816,9 +1815,9 @@ class HLSLCodeGen(
             self.generic_enum_specializations,
         )
 
+        self.keep_program_functions(ast)
         self.hlsl_atomic_resources.prepare(ast)
         self.storage_parameter_texels.prepare(ast)
-        self.keep_program_functions(ast)
         comparison_texture_names, comparison_sampler_names = (
             self.collect_comparison_resources(ast)
         )

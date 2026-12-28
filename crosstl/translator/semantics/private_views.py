@@ -40,7 +40,7 @@ from .memory_views import (
     packs_vectors,
     spelling,
 )
-from .rewrite import call, child_slot_list, get_child, is_pure, set_child
+from .rewrite import call, child_slot_list, child_values, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker
 from .structured_layouts import _layout, _parse_helpers
 
@@ -768,8 +768,7 @@ def _nodes(root):
     while pending:
         node = pending.pop()
         yield node
-        for field, key in child_slot_list(node):
-            pending.append(get_child(node, field, key))
+        pending.extend(child_values(node))
 
 
 def _has_casts(function):

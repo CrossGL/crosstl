@@ -13,7 +13,13 @@ import pytest
 
 from crosstl.translator import ast as A
 from crosstl.translator.semantics import declared_types as D
-from crosstl.translator.semantics.rewrite import StageSlot, child_slot_list, child_slots
+from crosstl.translator.semantics.rewrite import (
+    StageSlot,
+    child_slot_list,
+    child_slots,
+    child_values,
+    get_child,
+)
 
 
 class _ListSubclass(list):
@@ -132,6 +138,30 @@ def test_child_slots_name_replaceable_slots_once_per_container(slots):
         ("stages", StageSlot("vertex", 1)),
         ("stages", StageSlot("fragment", 0)),
     ]
+
+
+def test_direct_children_snapshot_preserves_slot_order_and_aliases():
+    node = _node_with_every_field_kind()
+    slots = child_slot_list(node)
+    values = child_values(node)
+    assert values == [get_child(node, *slot) for slot in slots]
+    assert _names(values) == ["shared", "l0", "l1", "d0", "d1", "v0", "v1", "f0"]
+    node.items[0] = _leaf("new")
+    assert values[1].name == "l0"
+    assert get_child(node, *slots[1]) is node.items[0]
+    assert child_values(node)[1] is node.items[0]
+
+
+def test_single_child_snapshot_tracks_field_kind_changes():
+    node = A.ASTNode()
+    node.item = None
+    assert child_values(node) == []
+    node.item = _leaf("direct")
+    assert child_values(node) == [node.item]
+    node.item = _ListSubclass([0, _leaf("element")])
+    assert child_values(node) == [node.item[1]]
+    node.item = "empty"
+    assert child_values(node) == []
 
 
 def test_slot_list_snapshots_mixed_fields_and_rechecks_a_new_leaf_type():
