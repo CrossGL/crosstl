@@ -124,6 +124,58 @@ def test_rust_spirv_declares_only_the_capabilities_it_uses():
     ).replace("               OpCapability StencilExportEXT\n", "")
 
 
+def _vulkan_probe(width):
+    return (
+        OVERDECLARED.replace(
+            "OpCapability RayTracingKHR",
+            """OpCapability RayTracingKHR
+               OpCapability Geometry
+               OpCapability Int64
+               OpCapability VulkanMemoryModel""",
+        )
+        .replace(
+            'OpExtension "SPV_KHR_ray_tracing"',
+            '''OpExtension "SPV_KHR_ray_tracing"
+               OpExtension "SPV_KHR_vulkan_memory_model"''',
+        )
+        .replace("Logical GLSL450", "Logical Vulkan")
+        .replace("OpTypeFloat 64", f"OpTypeFloat {width}")
+    )
+
+
+@pytest.mark.parametrize("width", [32, 64])
+def test_rust_probe_batches_only_unused_capabilities(monkeypatch, width):
+    if not (validators.command("spirv-as") and validators.command("spirv-val")):
+        pytest.skip("spirv-as or spirv-val is not installed")
+    calls = []
+    run = validators.run
+
+    def counted(command, scratch):
+        calls.append(command)
+        return run(command, scratch)
+
+    source = _vulkan_probe(width)
+    monkeypatch.setattr(validators, "run", counted)
+    result = lowering.without_unused_capabilities(source)
+    expected = ["Shader", "VulkanMemoryModel"]
+    if width == 64:
+        expected.append("Float64")
+    else:
+        # At most four assembly and validation pairs even for a long declaration list.
+        assert len(calls) <= 8
+    assert lowering._CAPABILITY.findall(result) == expected
+    assert lowering._CAPABILITY.sub("", result) == lowering._CAPABILITY.sub("", source)
+
+
+@pytest.mark.parametrize("invalid", ["Unknown", "Kernel"])
+def test_rust_probe_preserves_invalid_original_capabilities(invalid):
+    if not (validators.command("spirv-as") and validators.command("spirv-val")):
+        pytest.skip("spirv-as or spirv-val is not installed")
+    # The assembler rejects Unknown and the Vulkan validator rejects Kernel.
+    source = _vulkan_probe(32).replace("OpCapability Int64", f"OpCapability {invalid}")
+    assert lowering.without_unused_capabilities(source) == source
+
+
 def test_only_rust_spirv_loses_capabilities(monkeypatch):
     monkeypatch.setattr(lowering, "lower", lambda *args, **kwargs: (OVERDECLARED, ""))
     monkeypatch.setattr(lowering, "without_unused_capabilities", lambda text: "trimmed")
