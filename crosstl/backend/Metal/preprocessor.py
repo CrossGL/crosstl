@@ -394,6 +394,7 @@ class MetalPreprocessor(
             str, Tuple[str, Tuple[str, ...]]
         ] = {}
         self._materialized_struct_specialization_namespaces: Dict[str, str] = {}
+        self.lowered_member_namespaces: Dict[str, str] = {}
         self._materialized_struct_primary_templates: Dict[str, _MetalTemplateStruct] = (
             {}
         )
@@ -529,6 +530,7 @@ class MetalPreprocessor(
         self._lexical_scope_lookup_cache.clear()
         self._materialized_struct_specializations.clear()
         self._materialized_struct_specialization_namespaces.clear()
+        self.lowered_member_namespaces.clear()
         self._materialized_struct_primary_templates.clear()
         self._known_member_function_return_types.clear()
         self._instantiated_aliases = None
