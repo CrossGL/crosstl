@@ -1,0 +1,183 @@
+"""Pass binary64 data through Metal kernels that only move it.
+
+Metal has no double type. A scalar can still travel from an eight-byte
+buffer slot or kernel argument to another slot unchanged, even when it
+holds a signed zero or a NaN payload. Check every use before changing any
+declaration. Leave conversions and arithmetic to the usual diagnostic.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from copy import copy
+
+from .. import ast as A
+from .hub_types import call_name, element_type_node, iter_functions
+from .scoped_walk import ScopedWalker, parameter_type
+
+__all__ = ["copy_double_words"]
+
+_VALUE = "value"
+_BUFFER = "buffer"
+_STORE = "store"
+_BUFFERS = {"ptr", "StructuredBuffer", "RWStructuredBuffer"}
+
+
+def _double(node):
+    return isinstance(node, A.PrimitiveType) and node.name in {"f64", "double"}
+
+
+def _kind(declared):
+    if _double(declared):
+        return _VALUE
+    if (
+        isinstance(declared, A.ArrayType)
+        and declared.size is None
+        and _double(declared.element_type)
+    ):
+        return _BUFFER
+    if isinstance(declared, A.NamedType) and declared.name in _BUFFERS:
+        if len(declared.generic_args) == 1 and _double(declared.generic_args[0]):
+            return _BUFFER
+    return None
+
+
+class _NotACopy(Exception):
+    pass
+
+
+class _Copies(ScopedWalker):
+    """Propagate a word from a declared name through subscript and selection."""
+
+    def __init__(self, program):
+        super().__init__(program)
+        self.kinds = {}
+        self.signatures = {}
+        self.declarations = []
+        self.types = set()
+        self.stores = 0
+
+    def record(self, node, field):
+        declared = getattr(node, field, None)
+        kind = _kind(declared)
+        if kind is None:
+            return
+        if (
+            getattr(node, "default_value", None) is not None
+            or getattr(node, "initial_value", None) is not None
+        ):
+            raise _NotACopy
+        scalar = declared if kind == _VALUE else element_type_node(declared)
+        self.types.add(id(scalar))
+        self.declarations.append((node, field, declared))
+
+    def collect(self):
+        for variable in self.program.global_variables or []:
+            if _kind(getattr(variable, "var_type", None)) == _BUFFER:
+                self.record(variable, "var_type")
+        for block in self.program.cbuffers or []:
+            if (block.annotations or {}).get("entry_argument"):
+                for member in block.members:
+                    self.record(member, "member_type")
+        functions = [
+            f for f in iter_functions(self.program) if isinstance(f, A.FunctionNode)
+        ]
+        names = Counter(f.name for f in functions)
+        for function in functions:
+            params = function.parameters or []
+            signature = [_kind(parameter_type(p)) for p in params]
+            if not any(signature):
+                continue
+            if names[function.name] != 1 or function.body is None:
+                raise _NotACopy
+            self.signatures[function.name] = signature
+            for parameter in params:
+                self.record(parameter, "param_type")
+
+    def kind(self, node):
+        return self.kinds.get(id(node))
+
+    def visit(self, node):
+        if isinstance(node, A.IdentifierNode):
+            kind = _kind(self.scope.node_type(node))
+            if kind is not None:
+                self.kinds[id(node)] = kind
+            return
+        if isinstance(node, A.MemberAccessNode) and _kind(self.scope.node_type(node)):
+            raise _NotACopy
+        if isinstance(node, A.FunctionCallNode):
+            signature = self.signatures.get(call_name(node))
+            if signature is not None:
+                if signature != [self.kind(arg) for arg in node.arguments]:
+                    raise _NotACopy
+                return
+        if not any(self.kind(child) for child in node.child_nodes()):
+            return
+        if isinstance(node, A.ArrayAccessNode):
+            if self.kind(node.array_expr) == _BUFFER and not self.kind(node.index_expr):
+                self.kinds[id(node)] = _VALUE
+                return
+        if isinstance(node, A.TernaryOpNode):
+            if (
+                not self.kind(node.condition)
+                and self.kind(node.true_expr) == self.kind(node.false_expr) == _VALUE
+            ):
+                self.kinds[id(node)] = _VALUE
+                return
+        if isinstance(node, A.AssignmentNode):
+            if (
+                node.operator == "="
+                and isinstance(node.target, A.ArrayAccessNode)
+                and self.kind(node.target) == self.kind(node.value) == _VALUE
+            ):
+                self.kinds[id(node)] = _STORE
+                self.stores += 1
+                return
+        # An assignment used as a value can still undergo a conversion.
+        if (
+            isinstance(node, A.ExpressionStatementNode)
+            and self.kind(node.expression) == _STORE
+        ):
+            return
+        if isinstance(node, A.BlockNode) and all(
+            self.kind(child) in {None, _STORE} for child in node.statements
+        ):
+            return
+        raise _NotACopy
+
+    def visit_declaration(self, node):
+        self.visit(node)
+
+    def rewrite(self):
+        for node, field, declared in self.declarations:
+            word = A.PrimitiveType("uint64_t")
+            if _kind(declared) == _BUFFER:
+                wrapper = copy(declared)
+                if isinstance(wrapper, A.ArrayType):
+                    wrapper.element_type = word
+                else:
+                    wrapper.generic_args = [word]
+                word = wrapper
+            setattr(node, field, word)
+            if isinstance(node, A.VariableNode):
+                node.vtype = word
+
+
+def copy_double_words(program):
+    """Use unsigned 64-bit storage only for copies between matching types."""
+    if not isinstance(program, A.ShaderNode):
+        return
+    doubles = {id(node) for node in program.walk() if _double(node)}
+    if not doubles:
+        return
+    check = _Copies(program)
+    try:
+        check.collect()
+        # A local, structure member, cast or return type needs a separate proof.
+        if check.types != doubles:
+            return
+        check.run_program()
+    except _NotACopy:
+        return
+    if check.stores:
+        check.rewrite()
