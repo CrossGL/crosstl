@@ -43,9 +43,10 @@ def _has_own_type(enum):
     )
 
 
-def _is_unsigned_int(enum):
+def _has_named_values(enum):
+    """Whether the enumerators stay constants: every target has some form of a constant of up to 32 bits."""
     underlying = type_from_node(enum.underlying_type) if enum.underlying_type else None
-    return underlying is not None and (underlying.kind, underlying.bits) == ("u", 32)
+    return underlying is not None and underlying.kind in "iu" and underlying.bits <= 32
 
 
 def _name_unsigned_type(enum, values):
@@ -65,7 +66,7 @@ class _Lowering:
     def __init__(self, program, enums, values):
         self.program = program
         self.types = {enum.name: enum.underlying_type or _INT for enum in enums}
-        self.unsigned = {enum.name for enum in enums if _is_unsigned_int(enum)}
+        self.named = {enum.name for enum in enums if _has_named_values(enum)}
         self.constants = {}
         self.numbers = {
             f"{enum.name}::{variant.name}": (
@@ -77,8 +78,8 @@ class _Lowering:
         }
         self.visited = set()
 
-    def _constant(self, enumerator, number):
-        """The name of the constant that holds an enumerator of ``unsigned int``."""
+    def _constant(self, enumerator, number, underlying):
+        """The name of the constant that holds an enumerator."""
         if enumerator not in self.constants:
             taken = {
                 node.name
@@ -89,9 +90,11 @@ class _Lowering:
             name = enumerator.replace("::", "_")
             while name in taken:
                 name += "_"
-            literal = A.LiteralNode(number, A.PrimitiveType("uint"))
+            literal = _literal(number)
+            if getattr(underlying, "name", "") == "uint":
+                literal = A.LiteralNode(number, A.PrimitiveType("uint"))
             self.constants[enumerator] = A.ConstantNode(
-                name, A.PrimitiveType("uint"), literal
+                name, copy.deepcopy(underlying), literal
             )
         return self.constants[enumerator].name
 
@@ -103,8 +106,10 @@ class _Lowering:
                 return _literal(number)
             if enum.underlying_type is None:
                 return _literal(number)
-            if enum.name in self.unsigned and number >= 0:
-                return A.IdentifierNode(self._constant(value.name, number))
+            if enum.name in self.named:
+                return A.IdentifierNode(
+                    self._constant(value.name, number, enum.underlying_type)
+                )
             name = str(getattr(enum.underlying_type, "name", enum.underlying_type))
             return A.FunctionCallNode(A.IdentifierNode(name), [_literal(number)])
         if isinstance(value, A.NamedType) and value.name in self.types:
