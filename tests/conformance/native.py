@@ -31,6 +31,10 @@ METAL_LANGUAGE_VERSION = (3, 1)
 METAL_LANGUAGE_VERSIONS = ((3, 1), (3, 2), (4, 0), (4, 1))
 
 
+class RuntimeUnavailable(RuntimeError):
+    """The runtime or a capability required for the probe is absent."""
+
+
 class DriverRejected(RuntimeError):
     """The driver's own compiler or pipeline creation refused an artifact the offline checker accepted."""
 
@@ -225,7 +229,14 @@ def execute_opengl(job):
             constants.bind_to_uniform_block(block["slot"])
         resources = glsl_resources.bind(job)
         shader.run(group_x=_groups(job))
+        if job.get("read_storage"):
+            context.memory_barrier(
+                moderngl.TEXTURE_UPDATE_BARRIER_BIT | moderngl.BUFFER_UPDATE_BARRIER_BIT
+            )
         context.finish()
+        if job.get("read_storage"):
+            data = glsl_resources.read_storage(job, resources)
+            (Path(job["directory"]) / "storage.bin").write_bytes(data)
         for buffer, filename in buffers:
             if filename is not None:
                 (Path(job["directory"]) / filename).write_bytes(buffer.read())
@@ -263,12 +274,20 @@ def execute_vulkan(job):
 
         # The images, samplers and texel buffers :mod:`.vulkan_resources` describes.
         args.append(f"res:{vulkan_resources.manifest(job['resources'], directory)}")
+    if job.get("read_storage"):
+        args.append(f"readback:{directory / 'storage.bin'}")
     # lavapipe runs the workgroups in index order without worker threads, so image atomics do not depend on
     # scheduling (:mod:`.vulkan_resources`).
     env = {**os.environ, "LP_NUM_THREADS": "0"} if job.get("ordered") else None
     result = run(args, timeout=job.get("timeout", VULKAN_TIMEOUT), env=env)
     if result.status == "timeout":
         raise ExecutionTimeout(f"vkrun exceeded {job.get('timeout', VULKAN_TIMEOUT)} s")
+    if result.status == "unavailable" or (
+        result.returncode == 3 and result.log.startswith("unavailable ")
+    ):
+        raise RuntimeUnavailable(
+            result.log.removeprefix("unavailable ").strip()[-1500:]
+        )
     if re.match(r"error (vkCreateShaderModule|vkCreateComputePipelines)", result.log):
         raise DriverRejected(result.log[-1500:])
     if result.status != "accepted" or not result.log.startswith("ok"):

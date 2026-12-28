@@ -6,7 +6,9 @@ from ..ast import (
     UnaryOpNode,
 )
 from ..refusals import SlangRefusal
+from ..semantics.slang_traversal import TRAVERSAL_QUERIES
 from .array_utils import split_array_type_suffix
+from .slang_wave_extensions import WAVE_INTEGER_TYPE, WAVE_VALUE_TYPE
 from .slang_wave_shuffles import (
     SLANG_WAVE_SHUFFLE_ARITIES,
     render_slang_wave_shuffle_helper,
@@ -26,12 +28,17 @@ class SlangWaveMeshOpsMixin:
         )
 
     def generate_slang_ray_tracing_call_expression(self, operation, arguments):
-        result_type = self.slang_ray_tracing_result_type(operation)
-        target_reason = self.slang_ray_tracing_target_type_rejection_reason(result_type)
-        if target_reason is not None:
-            return self.slang_ray_tracing_diagnostic_expression(
-                operation, target_reason
+        # A traversal result can be part of a larger expression. For instance,
+        # M(h)[c][r] expects a scalar even though M returns a float3x4.
+        if operation not in TRAVERSAL_QUERIES:
+            result_type = self.slang_ray_tracing_result_type(operation)
+            target_reason = self.slang_ray_tracing_target_type_rejection_reason(
+                result_type
             )
+            if target_reason is not None:
+                return self.slang_ray_tracing_diagnostic_expression(
+                    operation, target_reason
+                )
 
         args = [self.generate_expression(arg) for arg in arguments]
         if operation == "TraceRay" and len(args) == 11:
@@ -214,21 +221,14 @@ class SlangWaveMeshOpsMixin:
         return None
 
     def is_slang_wave_value_type(self, type_name):
-        return self.is_scalar_value_type(type_name) or self.is_vector_value_type(
-            type_name
+        return (
+            self.is_scalar_value_type(type_name)
+            or self.is_vector_value_type(type_name)
+            or WAVE_VALUE_TYPE.fullmatch(str(type_name)) is not None
         )
 
     def is_slang_wave_integer_value_type(self, type_name):
-        return type_name in {
-            "int",
-            "uint",
-            "int2",
-            "int3",
-            "int4",
-            "uint2",
-            "uint3",
-            "uint4",
-        }
+        return WAVE_INTEGER_TYPE.fullmatch(str(type_name)) is not None
 
     def unsupported_slang_wave_op_expression(self, operation, reason):
         return self.refuse_lowering(
@@ -495,6 +495,10 @@ class SlangWaveMeshOpsMixin:
         ):
             # A task stage built alone: the mesh stage it launches is another program.
             return
+        if not payload_types and str(
+            self.slang_dispatch_mesh_payload_argument_type(arguments[3])
+        ).startswith("CrossGLMeshPayload"):
+            return  # The payload of hlsl_stage_interfaces.py for a call without one.
         if not payload_types:
             raise SlangRefusal(
                 "Slang DispatchMesh payload argument requires a mesh stage "

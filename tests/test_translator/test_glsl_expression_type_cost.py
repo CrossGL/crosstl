@@ -9,9 +9,40 @@ independent of the machine's speed, and check that the memoised types leave the 
 import pytest
 
 import crosstl.translator.codegen.opengl_call_arguments as call_arguments
+import crosstl.translator.codegen.opengl_resource_bindings as bindings
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
+
+
+def test_plain_types_skip_generic_specialization(monkeypatch):
+    generator = GLSLCodeGen()
+    generator.enforce_concrete_glsl_types = True
+
+    def unexpected(*args):
+        pytest.fail("a type without arguments has no specialization")
+
+    monkeypatch.setattr(bindings, "generic_enum_specialized_type_name", unexpected)
+    monkeypatch.setattr(bindings, "generic_struct_specialized_type_name", unexpected)
+    monkeypatch.setattr(generator, "materialized_generic_type_name", unexpected)
+    assert generator.map_type("float") == "float"
+    assert generator.map_type("vec3") == "vec3"
+    assert generator.map_type("uint[4]") == "uint[4]"
+
+
+def test_type_arguments_after_alias_resolution_and_substitution():
+    generator = GLSLCodeGen()
+    generator.enforce_concrete_glsl_types = True
+    generator.current_type_aliases = {"Position": "vec<float, 3>"}
+    generator.generic_type_parameter_names = {"T"}
+    assert generator.map_type("Position") == "vec3"
+    assert generator.map_type("Node_float<float>") == "Node_float"
+    with pytest.raises(
+        bindings.OpenGLTemplateTypeError, match="unresolved template type 'T'"
+    ):
+        generator.map_type("T")
+    generator.current_generic_function_substitutions = {"T": "vec<float, 2>"}
+    assert generator.map_type("T") == "vec2"
 
 
 def _program(expression):
@@ -105,3 +136,130 @@ def test_memoised_types_leave_the_output_unchanged(monkeypatch, form):
 def test_memoised_sum_leaves_the_output_unchanged(monkeypatch):
     source = _program(_sum(12))
     assert _generate(source) == _uncached_generation(monkeypatch, source)
+
+
+def test_mapped_numeric_types_keep_aliases_and_user_names_in_scope():
+    generator = GLSLCodeGen()
+    generator.current_type_aliases = {"Count": "const short &"}
+    signed = generator.glsl_value_type_info("Count")
+    assert signed["narrow"]["signed"] is True
+    assert signed["mapped"] == "int"
+    generator.current_type_aliases["Count"] = "volatile ushort"
+    other = generator.glsl_value_type_info("Count")
+    assert other["narrow"]["signed"] is False
+    assert other["mapped"] == "uint"
+    assert generator.map_type("uint") == "uint"
+    generator.current_generic_function_substitutions = {"uint": "vec<float, 2>"}
+    assert generator.map_type("uint") == "vec2"
+    generator.current_generic_function_substitutions = {}
+    generator.enum_type_names = {"uint"}
+    assert generator.map_type("uint") == "int"
+    generator.enum_type_names.clear()
+    generator.glsl_type_identifier_names["uint"] = "uint_record"
+    assert generator.map_type("uint") == "uint_record"
+
+
+def test_plain_numeric_types_skip_resource_and_matrix_resolution(monkeypatch):
+    generator = GLSLCodeGen()
+
+    def unexpected(*args):
+        pytest.fail("a mapped numeric type needs no resource or emulated matrix")
+
+    monkeypatch.setattr(generator, "canonical_resource_type", unexpected)
+    monkeypatch.setattr(generator, "glsl_emulated_matrix_mapped_type", unexpected)
+    for source, expected in [
+        ("float", "float"),
+        ("u32", "uint"),
+        ("bfloat16", "float"),
+        ("float3", "vec3"),
+    ]:
+        assert generator.map_type(source) == expected
+
+
+def test_an_unbounded_expression_needs_no_operand_range_checks(monkeypatch):
+    from crosstl.translator.ast import BinaryOpNode, IdentifierNode
+
+    generator = GLSLCodeGen()
+    expression = BinaryOpNode(IdentifierNode("i"), "+", IdentifierNode("j"))
+
+    def unnecessary(*args, **kwargs):
+        pytest.fail("an unbounded result cannot be used for a pointer offset")
+
+    monkeypatch.setattr(generator, "glsl_integer_type_domain", unnecessary)
+    for strict in (False, True):
+        assert (
+            generator.glsl_checked_private_pointer_interval(
+                expression, {}, {}, require_arithmetic_types=strict
+            )
+            is None
+        )
+    monkeypatch.setattr(generator, "glsl_congruent_storage_interval", unnecessary)
+    assert (
+        generator.glsl_checked_private_pointer_interval(
+            expression, {}, {}, destination_type="uint"
+        )
+        is None
+    )
+
+
+def test_only_stores_can_recover_a_provably_congruent_unsigned_wrap():
+    from crosstl.translator.ast import BinaryOpNode, IdentifierNode
+
+    generator = GLSLCodeGen()
+    generator.local_variable_source_types = {"i": "uint", "j": "uint"}
+    expression = BinaryOpNode(IdentifierNode("i"), "-", IdentifierNode("j"))
+    facts = {"i": (0, 2), "j": (1, 4)}
+    checked = generator.glsl_checked_private_pointer_interval
+    assert checked(expression, facts, {}) is None
+    assert checked(expression, facts, {}, destination_type="uint") == (-4, 1)
+    assert checked(expression, facts, {}, destination_type="uint64_t") is None
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_range_checks_still_reject_intermediate_overflow(monkeypatch, strict):
+    from crosstl.translator.ast import (
+        BinaryOpNode,
+        IdentifierNode,
+        LiteralNode,
+        PrimitiveType,
+    )
+
+    generator = GLSLCodeGen()
+    generator.local_variable_source_types = {"i": "int"}
+    one = LiteralNode(1, PrimitiveType("int"))
+    inner = BinaryOpNode(IdentifierNode("i"), "+", one)
+    expression = BinaryOpNode(inner, "-", one)
+    original = generator.glsl_private_pointer_interval
+    roots = []
+
+    def traced(node, *args, **kwargs):
+        if node is expression:
+            roots.append(node)
+        return original(node, *args, **kwargs)
+
+    monkeypatch.setattr(generator, "glsl_private_pointer_interval", traced)
+    for value, expected in [(3, (3, 3)), (2**31 - 1, None)]:
+        roots.clear()
+        assert (
+            generator.glsl_checked_private_pointer_interval(
+                expression, {"i": (value, value)}, {}, require_arithmetic_types=strict
+            )
+            == expected
+        )
+        assert roots == [expression]
+
+
+def test_interval_annotation_uses_the_scanned_functions_lexical_bindings(monkeypatch):
+    annotate = GLSLCodeGen.annotate_glsl_control_flow_intervals
+    reused = set()
+
+    def record(self, function, *, lexical=None):
+        if lexical is not None:
+            assert lexical == self.glsl_scalar_array_view_lexical_bindings(function)
+            reused.add(function.name)
+        return annotate(self, function, lexical=lexical)
+
+    monkeypatch.setattr(GLSLCodeGen, "annotate_glsl_control_flow_intervals", record)
+    source = _program("helper(z, data[i + 2u])")
+    assert "helper(" in _generate(source)
+    assert {"main", "helper"} <= reused

@@ -11,29 +11,33 @@ from __future__ import annotations
 import re
 
 from .wgsl_stage_io import WGSLStageIOUnsupportedError, refuse_unmapped_system_semantic
+from .wgsl_stage_kinds import WORKGROUP_STAGES
 
 __all__ = ["refuse_misplaced_builtins"]
 
-_COMPUTE_INPUT = frozenset({("compute", "input")})
+_WORKGROUP_INPUT = frozenset((stage, "input") for stage in WORKGROUP_STAGES)
 _FRAGMENT_INPUT = frozenset({("fragment", "input")})
 _VERTEX_INPUT = frozenset({("vertex", "input")})
 _PLACES = {
+    "barycentric": _FRAGMENT_INPUT,
+    "barycentric_no_perspective": _FRAGMENT_INPUT,
+    "draw_index": _VERTEX_INPUT | {("mesh", "input"), ("task", "input")},
     "frag_depth": frozenset({("fragment", "output")}),
     "front_facing": _FRAGMENT_INPUT,
-    "global_invocation_id": _COMPUTE_INPUT,
+    "global_invocation_id": _WORKGROUP_INPUT,
     "instance_index": _VERTEX_INPUT,
-    "local_invocation_id": _COMPUTE_INPUT,
-    "local_invocation_index": _COMPUTE_INPUT,
-    "num_subgroups": _COMPUTE_INPUT,
-    "num_workgroups": _COMPUTE_INPUT,
+    "local_invocation_id": _WORKGROUP_INPUT,
+    "local_invocation_index": _WORKGROUP_INPUT,
+    "num_subgroups": _WORKGROUP_INPUT,
+    "num_workgroups": _WORKGROUP_INPUT,
     "position": frozenset({("vertex", "output"), ("fragment", "input")}),
     "sample_index": _FRAGMENT_INPUT,
     "sample_mask": frozenset({("fragment", "input"), ("fragment", "output")}),
-    "subgroup_id": _COMPUTE_INPUT,
-    "subgroup_invocation_id": _COMPUTE_INPUT | _FRAGMENT_INPUT,
-    "subgroup_size": _COMPUTE_INPUT | _FRAGMENT_INPUT,
+    "subgroup_id": _WORKGROUP_INPUT,
+    "subgroup_invocation_id": _WORKGROUP_INPUT | _FRAGMENT_INPUT,
+    "subgroup_size": _WORKGROUP_INPUT | _FRAGMENT_INPUT,
     "vertex_index": _VERTEX_INPUT,
-    "workgroup_id": _COMPUTE_INPUT,
+    "workgroup_id": _WORKGROUP_INPUT,
 }
 _BUILTIN_RE = re.compile(r"@builtin\((\w+)\)")
 
@@ -50,7 +54,7 @@ def refuse_misplaced_builtins(codegen, entry_point, stage_name):
             continue
         context = f"{stage_name} entry-point parameter '{parameter.name}'"
         _check(codegen, parameter, stage_name, "input", context)
-        if stage_name == "compute" and not codegen.is_stage_resource_parameter(
+        if stage_name in WORKGROUP_STAGES and not codegen.is_stage_resource_parameter(
             parameter
         ):
             # Vertex and fragment parameters are checked where their locations are assigned.

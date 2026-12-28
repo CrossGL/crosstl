@@ -10,12 +10,13 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Collection, Iterator
 
-__all__ = ["library_array_declarations"]
+__all__ = ["library_array_declarations", "names_subscripted_storage"]
 
 _ARRAY = re.compile(r"(?<![\w:.])(?:(?:::\s*)?metal\s*::\s*)?array\s*<")
 _DECLARATOR = re.compile(
     r"\s*(?:const\s*)?&?\s*(?P<name>[A-Za-z_]\w*)\s*(?=[;={,()]|\[\[)"
 )
+_MATRIX = re.compile(r"(?:(?:::\s*)?metal\s*::\s*)?(?:float|half)[234]x[234]")
 
 
 def _array_arguments(
@@ -69,3 +70,23 @@ def library_array_declarations(
             or innermost in aggregates
         ):
             yield declarator.group("name"), element, match.start()
+
+
+def names_subscripted_storage(
+    preprocessor: Any, type_text: str, array_suffix: str, subscripts: int
+) -> bool:
+    """Whether a member ``type_text m array_suffix`` with ``subscripts`` indices names an object a reference can bind.
+
+    ``float v[3]`` needs its one index, ``array<float, 3> v`` takes none or one, and one more index names the column
+    of a matrix. The components of a vector are no objects: MSL does not bind a reference to one.
+    """
+    least = array_suffix.count("[")
+    most, element = least, type_text.strip()
+    while (nested := _ARRAY.match(element)) is not None:
+        inner = _array_arguments(preprocessor, element, nested.end() - 1)
+        if inner is None or element[inner[1] :].strip():
+            break
+        element, most = inner[0], most + 1
+    if _MATRIX.fullmatch(element):
+        most += 1
+    return least <= subscripts <= most

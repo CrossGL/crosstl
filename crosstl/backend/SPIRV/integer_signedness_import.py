@@ -119,6 +119,19 @@ def _integer_shape(type_id, types):
     return shape[0], shape[1], count
 
 
+def _typed_literal(value, shape):
+    """The left operand ``value`` of a shift, converted to its type where it is a literal that CrossGL reads as ``int``.
+
+    A shift has the type of its left operand, so ``1 << 40`` of a 64-bit constant would be computed in 32 bits.
+    """
+    signed, width, count = shape
+    if count is not None or (signed, width) == (True, 32):
+        return value
+    if not isinstance(value, (str, int)) or not str(value).lstrip("-").isdigit():
+        return value
+    return FunctionCallNode(_SCALAR_NAMES[(signed, width)], [value])
+
+
 def _shape_name(signed, width, count, vector_type_name):
     scalar = _SCALAR_NAMES[(signed, width)]
     if count is None:
@@ -205,6 +218,21 @@ def spirv_integer_binary_expression(
             result_shape,
             vector_type_name,
         )
+
+    if operation in _RIGHT_SHIFT_OPS or operation == "ShiftLeftLogical":
+        typed = _typed_literal(lhs, lhs_shape)
+        if typed is not lhs:
+            signed = _RIGHT_SHIFT_OPS.get(operation, lhs_shape[0])
+            return _wrap_result(
+                BinaryOpNode(
+                    _reinterpret(typed, lhs_shape, signed, vector_type_name),
+                    ">>" if operation in _RIGHT_SHIFT_OPS else "<<",
+                    rhs,
+                ),
+                _computed_shape(lhs_shape, signed),
+                result_shape,
+                vector_type_name,
+            )
 
     if operation in _RIGHT_SHIFT_OPS:
         signed = _RIGHT_SHIFT_OPS[operation]

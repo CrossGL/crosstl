@@ -2,6 +2,9 @@
 
 import re
 
+# The suffixes that give an integer literal of C++, CUDA, HIP and Slang 64 bits.
+WIDE_INTEGER_SUFFIXES = {"int64_t": "ll", "uint64_t": "ull"}
+
 
 class IntegerLiteralError(ValueError):
     """An integer spelling has no supported, exact source type."""
@@ -26,6 +29,15 @@ def crossgl_legacy_octal(text):
     if not set(digits) <= set("01234567"):
         raise IntegerLiteralError(f"Invalid octal integer literal '{text}'")
     return f"0o{digits}{match.group('suffix')}"
+
+
+def crossgl_integer_literal(digits, suffix):
+    """Return a C++ integer literal in CrossGL; ``u`` and ``l`` keep its sign and its 64 bits."""
+    sign = "U" if "U" in suffix else "u"
+    kept = (sign if "u" in suffix.lower() else "") + (
+        "l" if "l" in suffix.lower() else ""
+    )
+    return crossgl_legacy_octal(f"{digits}{kept}")
 
 
 def integer_literal_parts(value, *, legacy_octal=False):

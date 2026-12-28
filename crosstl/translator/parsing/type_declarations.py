@@ -83,6 +83,11 @@ class ParserTypeDeclarationMixin:
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
 
+        self.struct_member_types[name] = {
+            member.name: member.member_type
+            for member in members
+            if isinstance(member, StructMemberNode)
+        }
         return StructNode(
             name=name,
             members=members,

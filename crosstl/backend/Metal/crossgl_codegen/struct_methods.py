@@ -749,6 +749,32 @@ class MetalStructMethodMixin:
         that no entry point calls. ``None`` when the receiver is not a struct of the program, or when an uncalled
         function has no lowered method to call.
         """
+        call, owner, candidates, reason = self.value_receiver_method_call(expression)
+        if call is not None:
+            return self.generate_expression(call, is_main)
+        if owner is None or not self.function_is_reachable(self.current_function):
+            return None
+        raise MetalStructMethodCallResolutionError(
+            owner,
+            str(expression.method),
+            tuple(
+                self.expression_mapped_type(argument) or "<unknown>"
+                for argument in expression.args
+            ),
+            tuple(
+                self.lowered_method_candidate_signature(candidate, 0)
+                for candidate in candidates
+            ),
+            reason,
+            getattr(expression, "source_location", None),
+        )
+
+    def value_receiver_method_call(self, expression):
+        """``(call, structure, candidates, reason)`` of a method called on a computed object.
+
+        ``call`` is the call of the lowered method, or ``None`` for the ``reason``; the structure is ``None`` when the
+        receiver has another type.
+        """
         receiver_value = expression.object
         is_lvalue = isinstance(
             receiver_value, (ArrayAccessNode, MemberAccessNode, VariableNode)
@@ -760,10 +786,10 @@ class MetalStructMethodMixin:
             owner = self.expression_metal_type(receiver_value)
         except MetalIndexedComponentTypeResolutionError:
             # An element of an array of library objects, which no struct of the program is.
-            return None
+            return None, None, [], ""
         owner = self.normalized_metal_type(self.resolve_type_alias(owner))
         if not owner or owner not in self.struct_declarations:
-            return None
+            return None, None, [], ""
         method_name = str(expression.method)
         candidates = [
             candidate
@@ -791,26 +817,9 @@ class MetalStructMethodMixin:
                 self.readonly_parameter(receiver, qualifiers)
                 and not {"device", "constant", "threadgroup"} & set(qualifiers)
             ):
-                return self.generate_expression(
-                    FunctionCallNode(
-                        candidates[0].name, [receiver_value, *expression.args]
-                    ),
-                    is_main,
+                call = FunctionCallNode(
+                    candidates[0].name, [receiver_value, *expression.args]
                 )
+                return call, owner, candidates, ""
             reason = "a value can only be the receiver of a const thread method"
-        if not self.function_is_reachable(self.current_function):
-            return None
-        raise MetalStructMethodCallResolutionError(
-            owner,
-            method_name,
-            tuple(
-                self.expression_mapped_type(argument) or "<unknown>"
-                for argument in expression.args
-            ),
-            tuple(
-                self.lowered_method_candidate_signature(candidate, 0)
-                for candidate in candidates
-            ),
-            reason,
-            getattr(expression, "source_location", None),
-        )
+        return None, owner, candidates, reason

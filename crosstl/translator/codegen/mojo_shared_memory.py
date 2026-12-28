@@ -9,19 +9,23 @@ writes a shared scalar, vector or structure as an array of one element. An array
 ``int copy[8] = tile``, is read and written through the pointer as the ``StaticTuple`` its elements make up.
 """
 
+import re
+
 from ..ast import (
     ArrayNode,
     AssignmentNode,
     FunctionCallNode,
     FunctionNode,
     IdentifierNode,
+    MemberAccessNode,
     PointerType,
     ReturnNode,
     VariableNode,
 )
 from ..refusals import MojoRefusal
+from .c_family_operands import postfix_operand
 
-__all__ = ["MOJO_SHARED_ADDRESS_SPACES", "MojoSharedMemoryMixin"]
+__all__ = ["MOJO_SHARED_ADDRESS_SPACES", "MojoSharedMemoryMixin", "accessed_pointer"]
 
 # The CrossGL address-space qualifiers of a pointee that name workgroup-shared memory.
 MOJO_SHARED_ADDRESS_SPACES = frozenset(
@@ -100,6 +104,19 @@ def split_pointee_address_space(pointee):
     return None, str(pointee).strip()
 
 
+def _names_shared_memory(pointee):
+    return split_pointee_address_space(pointee)[0] in MOJO_SHARED_ADDRESS_SPACES
+
+
+# A pointer member read as a value.
+_READ = ".as_unsafe_any_origin()"
+
+
+def accessed_pointer(text):
+    """The pointer ``text`` where its memory is accessed or it is assigned, which needs no origin conversion."""
+    return text.removesuffix(_READ)
+
+
 class MojoSharedMemoryMixin:
     """Workgroup-shared memory members of ``MojoCodeGen``."""
 
@@ -116,6 +133,60 @@ class MojoSharedMemoryMixin:
         # Mojo 1.2 cannot infer a pointer's origin from a declaration; MutAnyOrigin is the origin a kernel's
         # buffer arguments carry and allows both reads and writes.
         return f"UnsafePointer[{mapped}, MutAnyOrigin]"
+
+    def mojo_generic_pointer(self, expr, code, target_type):
+        """``code``, the value of ``expr``, as a pointer into any memory where ``target_type`` is one."""
+        target = pointee_type_text(self.type_name(target_type))
+        if target is None or _names_shared_memory(target):
+            return code
+        source = pointee_type_text(self.type_name(self.expression_result_type(expr)))
+        if source is None or not _names_shared_memory(source):
+            return code
+        return f"{postfix_operand(code)}.address_space_cast[AddressSpace.GENERIC]().as_unsafe_any_origin()"
+
+    def mojo_member_pointer(self, mapped):
+        """``mapped``, a pointer type, as the type of a structure member.
+
+        Mojo refuses ``MutAnyOrigin``, the origin of every other pointer, in a member.
+        """
+        return re.sub(r"\bMutAnyOrigin\]$", "MutUntrackedOrigin]", mapped)
+
+    def mojo_member_pointer_read(self, text, member_type):
+        """``text``, a structure's member, as a value: a pointer gets the origin of the other pointers."""
+        if not self.is_pointer_type_name(self.type_name(member_type)):
+            return text
+        mapped = self.map_type(member_type)
+        return text if self.mojo_member_pointer(mapped) == mapped else text + _READ
+
+    def mojo_written_pointer(self, expr, code):
+        """``code``, the argument ``expr`` of a ``mut`` parameter: a structure's pointer member in the parameter's type."""
+        if not isinstance(expr, MemberAccessNode) or not code.endswith(_READ):
+            return code
+        mapped = self.map_type(self.expression_result_type(expr))
+        return f"UnsafePointer(to={accessed_pointer(code)}).bitcast[{mapped}]()[]"
+
+    def mojo_member_pointer_value(self, target, target_type, value):
+        """``value`` as it is assigned to ``target``, with the origin of a structure's pointer member."""
+        if not isinstance(target, MemberAccessNode) or target_type is None:
+            return value
+        mapped = self.map_type(target_type)
+        if self.mojo_member_pointer(mapped) == mapped:
+            return value
+        return f"({value}).unsafe_origin_cast[MutUntrackedOrigin]()"
+
+    def mojo_pointer_member_constructor(self, fields):
+        """The member-wise constructor of a structure with pointer members, from pointers of any origin.
+
+        ``fields`` lists each member's name and Mojo type. Without a pointer among them ``@fieldwise_init`` writes it.
+        """
+        if all(self.mojo_member_pointer(mapped) == mapped for _, mapped in fields):
+            return ""
+        code = f"    def __init__(out self, {', '.join(f'{n}: {t}' for n, t in fields)}):\n"
+        for name, mapped in fields:
+            cast = ".unsafe_origin_cast[MutUntrackedOrigin]()"
+            suffix = "" if self.mojo_member_pointer(mapped) == mapped else cast
+            code += f"        self.{name} = {name}{suffix}\n"
+        return f"\n{code}"
 
     def mojo_shared_declared_type(self, node):
         if isinstance(node, ArrayNode):

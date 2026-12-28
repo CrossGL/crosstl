@@ -73,7 +73,17 @@ def test_fetched_members_resolve_their_enumerators(tmp_path):
     assert re.search(r"lighting @location\(RenderTargetLighting\);", code), code
 
 
-@pytest.mark.parametrize("backend", ["vulkan", "webgl", "directx"])
+def test_vulkan_and_directx_bind_the_fetched_attachments(tmp_path):
+    code = _translate(tmp_path, SINGLE_PASS, "vulkan")
+    assert sorted(re.findall(r"InputAttachmentIndex (\d)", code)) == ["0", "1", "3"]
+    code = _translate(tmp_path, SINGLE_PASS, "directx")
+    # The attachment that the shader also writes is ordered between triangles; the others are only read.
+    assert re.search(r"RasterizerOrderedTexture2D<\w+4> cgl_color_attachment_0", code)
+    reads = re.findall(r"^Texture2D cgl_color_input_(\d)", code, re.M)
+    assert sorted(reads) == ["1", "3"], code
+
+
+@pytest.mark.parametrize("backend", ["webgl", "wgsl", "rust"])
 def test_targets_without_framebuffer_fetch_refuse_the_fetch(tmp_path, backend):
     with pytest.raises(ColourAttachmentInputUnsupportedError, match="gbuffer"):
         _translate(tmp_path, SINGLE_PASS, backend)

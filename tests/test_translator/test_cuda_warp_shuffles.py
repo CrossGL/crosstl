@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -17,6 +18,7 @@ import pytest
 import crosstl
 from crosstl.translator import ast as A
 from crosstl.translator import parse
+from crosstl.translator.semantics import warp
 from crosstl.translator.semantics.warp import (
     WARP_TARGETS,
     CudaWarpIntrinsicUnsupportedError,
@@ -209,19 +211,110 @@ def test_wgsl_emulates_in_uniform_control_flow(tmp_path):
         assert checked.returncode == 0, checked.stderr
 
 
-def test_wgsl_refuses_after_a_divergent_break(tmp_path):
-    body = """
-            for (int k = 0; k < count; k++) {
-                if (v > 3) break;
+def test_warp_fixed_point_scans_the_write_paths_once():
+    # Each round can propagate the last assignment back by just one declaration.
+    names = [f"p{index}" for index in range(16)]
+    declarations = " ".join(f"int {name} = 0;" for name in names)
+    copies = " ".join(f"{a} = {b};" for a, b in zip(names, names[1:]))
+    shader = parse(program(f"{declarations} {copies} {names[-1]} = v;"))
+    entry = warp._entries(shader)[0]
+    keys = {
+        id(node)
+        for node in entry.walk()
+        if isinstance(node, A.VariableNode) and node.name in names
+    }
+    legalizer = WarpLegalizer(shader, "metal")
+    with patch.object(warp, "child_slot_list", wraps=warp.child_slot_list) as slots:
+        nonuniform = legalizer.nonuniform_locals(entry.body)
+    assert len(keys) == len(names)
+    assert keys <= nonuniform
+    visits = [id(call.args[0]) for call in slots.call_args_list]
+    assert all(visits.count(key) == 1 for key in keys)
+
+
+def _loop_with_late_divergence(jump):
+    return f"for (int k = 0; k < 3; k++) {{ if (a > 0) {jump}; b = 1; }} a = v;"
+
+
+@pytest.mark.parametrize(
+    "backend, body, expected",
+    [
+        ("metal", "if (v != 0) { b = ++a; }", ["a", "b"]),
+        ("metal", "if (a++ != 0) { b = 1; }", ["b"]),
+        ("metal", "if (v != 0) { int a = v; } b = a;", ["a"]),
+        ("metal", "ivec2 pair; pair.x = v; b = pair.y;", ["b"]),
+        ("metal", "switch (v) { case 1: a = 1; break; default: b = 2; }", ["a", "b"]),
+        ("metal", _loop_with_late_divergence("break"), ["a", "b"]),
+        ("metal", _loop_with_late_divergence("continue"), ["a", "b"]),
+        ("metal", _loop_with_late_divergence("return"), ["a"]),
+        ("directx", _loop_with_late_divergence("return"), ["a", "b"]),
+    ],
+)
+def test_warp_fixed_point_keeps_control_and_scope_rules(backend, body, expected):
+    shader = parse(program(f"int a = 0; int b = 0; {body}"))
+    entry = warp._entries(shader)[0]
+    legalizer = WarpLegalizer(shader, backend)
+    legalizer.strict = True
+    legalizer._prepare_entry(entry)
+    nonuniform = legalizer.nonuniform_locals(entry.body)
+    variables = {
+        id(node): node.name
+        for node in entry.walk()
+        if isinstance(node, A.VariableNode) and node.name in {"a", "b"}
+    }
+    varying = [name for key, name in variables.items() if key in nonuniform]
+    assert sorted(varying) == expected
+
+
+def test_only_the_entry_with_a_reduction_tracks_lanes_that_return():
+    shader = parse("""
+shader MixedWarps {
+    buffer int* values;
+    compute reduce {
+        layout(local_size_x = 64) in;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            if (values[i] == 0) return;
+            values[i] = __reduce_add_sync(0xFFFFFFFF, values[i]);
+        }
+    }
+    compute shuffle {
+        layout(local_size_x = 64) in;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            for (int j = 0; j < 4; j++)
+                values[i] = __shfl_down_sync(0xFFFFFFFF, values[i], 1);
+        }
+    }
+}
+""")
+    reduce, shuffle = shader.stages.values()
+    reduction_body = reduce.entry_point.body
+    with patch.object(warp, "returns_before", wraps=warp.returns_before) as returns:
+        assert WarpLegalizer(shader, "metal").run()
+    assert returns.call_count == 1
+    assert returns.call_args.args[0] is reduction_body
+    assert any(v.name.startswith("cgl_warp_running") for v in reduce.local_variables)
+    assert not any(
+        v.name.startswith("cgl_warp_running") for v in shuffle.local_variables
+    )
+    assert any(v.name.startswith("cgl_warp_exchange") for v in shuffle.local_variables)
+
+
+@pytest.mark.parametrize("jump", ["break", "continue"])
+def test_wgsl_refuses_after_a_divergent_jump(tmp_path, jump):
+    body = f"""
+            for (int k = 0; k < count; k++) {{
+                if (v > 3) {jump};
                 v += __shfl_down_sync(0xFFFFFFFF, v, 1);
-            }
+            }}
 """
     assert refusal(tmp_path, program(body), "wgsl") == "non-uniform-control-flow"
     assert "cgl_warp_exchange_0" in translate(tmp_path, program(body), "metal")
 
 
-def test_wgsl_refuses_under_a_lane_dependent_condition(tmp_path):
-    body = "if (i > 4u) { v = __shfl_xor_sync(0xFFFFFFFF, v, 1); }"
+def test_wgsl_refuses_in_a_loop_of_lane_dependent_length(tmp_path):
+    body = "while (v > 4) { v = __shfl_xor_sync(0xFFFFFFFF, v, 1); }"
     assert refusal(tmp_path, program(body), "wgsl") == "non-uniform-control-flow"
 
 
@@ -254,8 +347,8 @@ def test_multi_warp_glsl_validates(tmp_path):
 @pytest.mark.parametrize(
     "body",
     [
-        "if (i > 4u) { v = __shfl_xor_sync(0xFFFFFFFF, v, 1); }",
-        "if (v > 3) { return; }\n" + REDUCTION,
+        "if (i > 4u) { v = __shfl_xor_sync(0xFFFFFFFF, v, 1); } "
+        "else { v = __shfl_xor_sync(0xFFFFFFFF, v, 2); }",
         "for (int k = 0; k < v; k++) { v += __shfl_down_sync(0xFFFFFFFF, v, 1); }",
     ],
 )
@@ -264,6 +357,23 @@ def test_multi_warp_workgroup_refuses_at_lane_dependent_points(tmp_path, body, b
     # Warps may take different paths there, so not every invocation would reach the workgroup barrier.
     source = program(body, MULTI_WARP)
     assert refusal(tmp_path, source, backend) == "non-uniform-control-flow"
+
+
+@pytest.mark.parametrize("backend", EMULATING + ("wgsl",))
+def test_the_lanes_outside_a_branch_wait_for_the_shuffle_in_it(tmp_path, backend):
+    body = "if (i > 4u) { v = __shfl_xor_sync(0xFFFFFFFF, v, 1); }"
+    generated = translate(tmp_path, program(body, MULTI_WARP), backend)
+    assert "__shfl" not in generated
+    if backend != "vulkan":
+        assert generated.count("if (taken)") == 3
+
+
+@pytest.mark.parametrize("backend", EMULATING + ("wgsl",))
+def test_a_multi_warp_workgroup_is_kept_in_step_after_a_return(tmp_path, backend):
+    body = "if (v > 3) { return; }\n" + REDUCTION
+    generated = translate(tmp_path, program(body, MULTI_WARP), backend)
+    # Metal's barrier waits for the invocations that still run.
+    assert ("still_running" in generated) == (backend != "metal")
 
 
 def test_multi_warp_mask_names_one_warp(tmp_path):
@@ -282,7 +392,6 @@ def test_partial_workgroup_reads_only_existing_lanes(tmp_path):
 @pytest.mark.parametrize(
     "body,layout,reason",
     [
-        (REDUCTION, "", "workgroup-size"),
         ("v = __shfl_sync(0x0000FFFF, v, 0);", None, "mask"),
         ("v = __shfl_sync(__activemask(), v, 0);", None, "intrinsic"),
         ("v = __shfl_sync(0xFFFFFFFF, v, 0, 12);", None, "width"),
@@ -313,7 +422,7 @@ def test_partial_workgroup_reads_only_existing_lanes(tmp_path):
         ("v = int(__reduce_or_sync(0xFFFFFFFF, v, 1));", None, "arguments"),
         ("__syncwarp(0x0000FFFF);", None, "mask"),
         (
-            "if (v > 3) { __syncwarp(); }",
+            "while (v > 3) { v--; __syncwarp(); }",
             "layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;",
             "non-uniform-control-flow",
         ),
@@ -380,6 +489,9 @@ def test_every_target_without_cuda_warps_is_covered():
         "vulkan",
         "wgsl",
         "slang",
+        "rust",
+        "opencl",
+        "mojo",
     }
 
 
@@ -419,12 +531,11 @@ def test_cuda_source_shuffle_is_emulated_for_the_dispatched_block(tmp_path, back
         assert wave not in generated
 
 
-def test_cuda_source_shuffle_without_a_block_size_is_refused(tmp_path):
+def test_cuda_source_shuffle_without_a_block_size_has_room_for_every_thread(tmp_path):
     path = tmp_path / "reduce.cu"
     path.write_text(CUDA_REDUCTION)
-    with pytest.raises(CudaWarpIntrinsicUnsupportedError) as raised:
-        crosstl.translate(str(path), backend="vulkan", format_output=False)
-    assert raised.value.reason_code == "workgroup-size"
+    code = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    assert "cgl_warp_exchange_0: array<i32, 1024>" in code
 
 
 def test_cuda_source_partial_mask_vote_is_refused_not_zeroed(tmp_path):

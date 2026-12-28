@@ -26,6 +26,7 @@ from dataclasses import dataclass
 
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 
+from .name_patterns import any_name
 from .namespaced_functions import nominated_namespaces_in_scope
 from .text_scanners import mask_comments_and_literals
 
@@ -276,7 +277,7 @@ def distinct_struct_homonyms(code: str) -> str:
                 return found.pop()
         return None
 
-    pattern = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(homonyms))) + r")\b")
+    pattern = re.compile(r"\b(?:" + any_name(sorted(homonyms)) + r")\b")
     edits: list[tuple[int, int, str]] = []
     kept: set[str] = set()
     for match in pattern.finditer(masked):

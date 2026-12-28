@@ -315,6 +315,37 @@ def _named_reference_text(parameters: str) -> str:
     return re.sub(r"&\s*[A-Za-z_]\w*(?=\s*(?:,|$))", "&", parameters)
 
 
+def _without_empty_packs(pre: Any, matches: Sequence[Any], count: int) -> list[Any]:
+    """``matches`` without those whose parameter pack takes none of ``count`` arguments, where another has no pack.
+
+    ``void f(T)`` is more specialized than ``void f(T, Args...)`` for ``f(x)`` ([temp.deduct.partial]/11).
+    """
+
+    def types(match: Any) -> tuple[str, ...]:
+        template, arguments, parameters = match
+        bindings = dict(zip(template.template_parameters, arguments))
+        return tuple(
+            pre._replace_identifiers(type_text, bindings)
+            for type_text, _name, variadic in parameters
+            if not variadic
+        )
+
+    exact = {
+        types(match)
+        for match in matches
+        if not any(variadic for _type, _name, variadic in match[2])
+    }
+    return [
+        match
+        for match in matches
+        if not (
+            any(variadic for _type, _name, variadic in match[2])
+            and len(types(match)) == count
+            and types(match) in exact
+        )
+    ]
+
+
 def select_template_matches(
     pre: Any,
     matches: Sequence[tuple[Any, list[str], list[tuple[str, str, bool]]]],
@@ -328,6 +359,7 @@ def select_template_matches(
         _with_address_space(argument, type_text, environment)
         for argument, type_text in zip(call_arguments, argument_types)
     ]
+    matches = _without_empty_packs(pre, matches, len(call_arguments))
     viable = []
     for match in matches:
         template, arguments, parameters = match

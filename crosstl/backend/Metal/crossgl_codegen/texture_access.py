@@ -10,6 +10,7 @@ from ..MetalAst import (
     MethodCallNode,
     VariableNode,
 )
+from ..texture_levels import selects_level
 from ..texture_types import combined_texture_type
 
 
@@ -684,6 +685,18 @@ class MetalTextureAccessMixin:
         return self.refuse_import(
             f"Metal sampled texture write {method} on {texture}: a texture with "
             "access::sample cannot be written"
+        )
+
+    def refuse_storage_image_level(self, image_expr, method, args):
+        """Refuse an access to a level of a storage image, which holds one level in every other target."""
+        image_type = str(self.expression_mapped_type(image_expr))
+        if "Buffer" in image_type or not selects_level(
+            args, 2 if "Array" in image_type else 1
+        ):
+            return
+        self.refuse_import(
+            f"Metal texture {method} of a level: CrossGL's storage images hold one level of a texture; bind a view "
+            "of the level and leave the argument out"
         )
 
     def storage_image_coordinate_expression(self, image_expr, args):

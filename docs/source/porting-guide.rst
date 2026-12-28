@@ -129,6 +129,21 @@ Use these report fields to decide the next action:
      - Track manual runtime, binding, build-system, and backend integration
        follow-up work separately from translated shader/kernel artifacts.
 
+Binding arrays of uniform blocks on Metal
+-----------------------------------------
+
+A GLSL array of uniform blocks or HLSL ``ConstantBuffer<T> blocks[N]``
+binds a separate buffer for each descriptor. On Metal, bind a Tier 2
+argument buffer at the emitted ``[[buffer(n)]]`` index. Encode one
+``blocks_slot`` structure per descriptor in array order. Each ``elements``
+field points to the start of its read-only block, including any offset
+into a shared allocation. Keep the source block layout and declare the
+pointed-to buffers for read access on the command encoder.
+
+Provide ``N`` slots for a fixed array. For a runtime array, provide enough
+slots for every index the shader can reach. An ordinary array member
+inside a block remains part of that block's storage.
+
 Commands
 --------
 
@@ -203,6 +218,29 @@ builtins, defaulting to compute for generic ``.glsl`` outputs.
 Vulkan smoke checks validate binary ``.spv`` artifacts with ``spirv-val`` and
 assemble textual ``.spvasm`` artifacts with ``spirv-as -o`` pointed at the
 platform null device.
+
+Binding large texture arrays on Metal
+-------------------------------------
+
+Each element of a directly bound Metal array occupies a slot, starting at
+the emitted binding index. If the allocated range extends past the 16
+sampler slots or 128 texture slots, CrossTL uses an argument buffer for
+supported indexed arrays. The same layout applies to runtime-sized texture
+arrays. Check the emitted entry point for the actual ``[[buffer(n)]]``
+index, which can differ from the original texture binding.
+
+For example, a GLSL ``sampler2D entries[225]`` becomes a pointer to an array
+of 225 ``entries_slot`` structures. Encode the texture and its corresponding
+sampler state in the ``texture`` and ``sampler_state`` fields of each slot,
+in the original array order. A separate texture or sampler array has only
+its own field. Set ``MTLSamplerDescriptor.supportArgumentBuffers`` before
+creating the sampler states. Bind the argument buffer to slot ``n`` and
+declare the indirectly accessed textures to the command encoder with
+``useResource`` or the corresponding residency mechanism.
+
+Check the device's Tier 2 argument buffer support, its texture limits and
+``MTLDevice.maxArgumentBufferSamplerCount`` before using this layout.
+Translation cannot guarantee that all the resources fit on a particular GPU.
 
 Bounded Translation Concurrency
 -------------------------------
@@ -510,6 +548,9 @@ configuration contract is intentionally small:
    cooperative_matrix_fragment_mapping = "tile_4x4_row_pair"
    cooperative_matrix_fragment_mapping_provenance = "project_source_contract"
 
+   [project.source_options.metal.source_patterns."shaders/*.metal"]
+   linked_sources = ["shaders/*.metal"]
+
    [project.source_options.metal.target_options.opengl]
    max_template_materialization_work = 65536
 
@@ -623,19 +664,25 @@ values fail as a conflicting contract rather than relying on table precedence.
 
 A declaration without a source initializer is required; one with an initializer
 has a source default. Explicit project or variant values override source
-defaults. Targets with native specialization retain required declarations for
-the host runtime to provide, while targets without it must receive a concrete
-configured value or a materializable source default.
+defaults. A required declaration without a configured value stays in the output
+of every target for the host to provide, and its report record stays
+``required``. Its form depends on the target: ``constant_id`` or ``SpecId``
+(OpenGL, Vulkan, Slang), ``function_constant`` (Metal), ``override`` (WGSL), a
+macro (DirectX), a ``__constant__`` variable (CUDA, HIP), or an entry parameter
+(OpenCL, Rust, Mojo).
 
 OpenGL defers specialization natively as
 ``layout(constant_id = N) const ...`` and does not lower these declarations to
 uniforms or resources. A required declaration without a source default receives
 only an encoding initializer needed for valid GLSL; its report record remains
 ``required`` and the host must provide the value before execution. DirectX
-instead materializes a concrete CrossGL variant before HLSL generation. It uses
-the selected variant override, project value, or source default and fails closed
-without emitting HLSL when a required value is missing, conflicting, or
-incompatible with the source type.
+instead materializes a concrete CrossGL variant before HLSL generation from the
+selected variant override, project value, or source default, and fails closed
+without emitting HLSL when a value is conflicting or incompatible with the
+source type. Direct3D has no specialization step, so a required declaration
+without a value reads the macro ``CROSSGL_SPECIALIZE_<name>``, which the host
+defines when it compiles the HLSL. An ``#error`` names a macro the host left
+out, and the native dispatch API takes the value in ``specialization_values``.
 
 ``project.workgroup_size`` defines one concrete local workgroup size as exactly
 three positive integers in X, Y, Z order. A named variant can override it with
@@ -758,6 +805,14 @@ constant, ``softmax_src1_is_src0`` for ``src1 != src0`` or ``src1 == src0`` of
 ``softmax``, which the host sets to true when it binds the same memory to both.
 It has no default: HLSL output does not compile, and a WebGPU pipeline is not
 created, until the host gives it a value.
+
+CUDA, HIP and Metal kernels can also ask whether a buffer was passed at all, as
+``info == nullptr`` and ``inp ? inp[i] : out[i]`` do in candle. The same languages
+read that from ``fill_info_is_null``. The host binds any buffer there and sets the
+constant to true, or binds the real one and sets it to false. A function that asks
+this of a buffer the kernel hands it gets the answer as an extra parameter. Metal's
+``is_null_texture(prev)`` becomes a constant such as ``scatter_prev_is_null`` in the
+same way, except in HLSL, where an empty register reports a size of 0.
 
 DirectX can package several materialized compute entries in one HLSL artifact.
 Each exported entry receives its own ``numthreads`` declaration and retains its
@@ -927,16 +982,16 @@ whole-source ``source instantiations x template declarations`` Cartesian
 estimate, and repeated scans of progressively expanded source text are not work
 items merely because the text was scanned again.
 
-Metal cooperative-matrix fragment mappings are opt-in. Configure
+A Metal ``simdgroup_matrix`` whose ``thread_elements()`` a program reads needs a
+mapping from lanes to elements. The default for an 8x8 matrix in subgroups of 32
+lanes is the built-in ``tile_4x4_row_pair`` profile, two adjacent row elements
+per lane, which Apple GPUs use. For a target that expands the matrix through the
+``cooperative_matrix_software_lowering`` policy, configure
 ``cooperative_matrix_fragment_mapping`` together with
-``cooperative_matrix_fragment_mapping_provenance`` only for source files whose
-lane-coordinate contract has been established independently. The built-in
-``tile_4x4_row_pair`` profile is exact for an 8x8 matrix distributed over 32
-lanes with two adjacent row elements per lane. The Metal
-``thread_elements()`` identity and matching cardinality do not select that
-profile automatically. Unknown, incomplete, or shape-incompatible profiles
-fail before target emission, and selected profile metadata is retained in
-project diagnostics.
+``cooperative_matrix_fragment_mapping_provenance`` for source files whose
+lane-coordinate contract has been established independently. Unknown, incomplete,
+or shape-incompatible profiles fail before target emission, and selected profile
+metadata is retained in project diagnostics.
 
 Direct ``translate()`` calls from Metal to template-hostile targets use the
 same reachable-specialization preparation as one-unit project translation.
@@ -1280,6 +1335,16 @@ in the shared representation. DirectX and OpenGL receive value inputs, mutable
 references remain ``inout``, and Metal round-trip generation reconstructs a
 ``const`` address-space reference. Stage-entry buffer references continue
 through the resource binding path instead of being rewritten as helper values.
+
+Metal compiles each file of a library on its own, so a file may call a function
+that it only declares and another file defines. ``linked_sources`` names the other
+files, as paths or patterns relative to the project root. Their definitions, with
+the structures, constants and functions they use, are copied into the output for
+targets that need complete programs. A name that means something else in the other
+file gets that file's name as a suffix. A function that no file defines, a function
+that two files define, and a pattern that matches no file are errors. Without a
+project, pass ``source_options={"linked_sources": [...]}`` to
+``crosstl.translate``.
 
 The default materialization work budget is derived from the active template
 specialization limit, so larger finite source-instantiated kernels can complete

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from demos.integrations.mlx import ci_conditions, ci_legs, smoke_canary
+from demos.integrations.mlx import ci_conditions, ci_legs, ci_native, smoke_canary
 from demos.integrations.mlx.ci_plan import (
     PLAN_JOB,
     QUEUE_EVENTS,
@@ -335,7 +335,11 @@ def test_merge_group_reads_the_diff_from_its_base(tmp_path, monkeypatch, path, h
     output = tmp_path.parent / f"{tmp_path.name}-output"
     arguments = ["--event", "merge_group", "--base", base, "--head", head]
     assert main([*arguments, "--output", str(output)]) == 0
-    assert _outputs(output) == _queue_tier(heavy, "true")
+    expected = _queue_tier(heavy, "true")
+    if path.startswith("crosstl/"):
+        # The group runs the translator's native checks without the full tier.
+        expected["legs"] = expected["jobs"] = list(ci_native.NATIVE_JOBS)
+    assert _outputs(output) == expected
 
 
 def test_merge_group_without_its_base_gets_full_validation(tmp_path, monkeypatch):
@@ -607,6 +611,10 @@ def test_every_heavy_job_obeys_the_full_tier():
         if step.get("uses", "").startswith("actions/checkout@")
     )
     assert checkout["with"]["fetch-depth"] == 0
+    assert checkout["with"]["sparse-checkout"].splitlines() == [
+        ".github/workflows",
+        "demos/integrations/mlx",
+    ]
     assert checkout["with"]["persist-credentials"] is False
 
 

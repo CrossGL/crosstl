@@ -3,6 +3,7 @@
 import copy
 import re
 from typing import (
+    Collection,
     Dict,
     List,
     Optional,
@@ -11,6 +12,7 @@ from typing import (
     Tuple,
 )
 
+from ..name_patterns import any_name
 from ..pattern_cache import pattern as _cached_pattern
 from ..qualified_alias_rules import QualifiedAliasRules
 from ..source_analysis_cache import memoized
@@ -39,12 +41,19 @@ class MetalStructScopedAliasMixin:
         get their own shallow copies, so one may rebind a field such as ``span``; the member lists and tables in
         them are shared and must not be mutated.
         """
-        definitions = memoized(
+        return [
+            copy.copy(definition) for definition in self._concrete_struct_snapshot(code)
+        ]
+
+    def _concrete_struct_snapshot(
+        self, code: str
+    ) -> Tuple[_MetalStructDefinition, ...]:
+        """Shared definitions for read-only queries. Never rebind fields on these records."""
+        return memoized(
             self._source_analysis(code).values,
             "concrete_struct_definitions",
             lambda: tuple(self._scan_concrete_struct_definitions(code)),
         )
-        return [copy.copy(definition) for definition in definitions]
 
     def _scan_concrete_struct_definitions(
         self, code: str
@@ -399,8 +408,11 @@ class MetalStructScopedAliasMixin:
     def _canonicalize_qualified_struct_alias_templates(
         self,
         source: str,
-        structs: List[_MetalStructDefinition],
+        structs: Collection[_MetalStructDefinition],
     ) -> str:
+        # Each qualified template use spells both Owner:: and Alias<...>.
+        if "::" not in source or "<" not in source:
+            return source
         rewritten = source
         templated = [struct for struct in structs if struct.type_alias_templates]
         if not templated:
@@ -431,10 +443,7 @@ class MetalStructScopedAliasMixin:
         for struct in structs:
             if not struct.type_aliases:
                 continue
-            aliases = "|".join(
-                re.escape(name)
-                for name in sorted(struct.type_aliases, key=len, reverse=True)
-            )
+            aliases = any_name(sorted(struct.type_aliases, key=len, reverse=True))
             pattern = re.compile(rf"(?<![A-Za-z0-9_:.])(?P<alias>{aliases})(?=\s*::)")
             members = [*struct.methods, *struct.template_methods, *struct.constructors]
             constants = self._resolved_static_data_member_initializers(struct)
@@ -487,7 +496,7 @@ class MetalStructScopedAliasMixin:
     def _canonicalize_qualified_struct_type_aliases(
         self,
         source: str,
-        structs: List[_MetalStructDefinition],
+        structs: Sequence[_MetalStructDefinition],
         rules: Optional[QualifiedAliasRules] = None,
     ) -> str:
         """Rewrite ``Owner::alias`` to the type it names. ``rules`` keeps the rules of ``structs`` between calls."""
@@ -542,7 +551,7 @@ class MetalStructScopedAliasMixin:
         )
         text = self._canonicalize_qualified_struct_alias_templates(
             text,
-            list(known_structs.values()),
+            known_structs.values(),
         )
         all_type_aliases = dict(struct.type_aliases)
         type_aliases = {
@@ -558,9 +567,7 @@ class MetalStructScopedAliasMixin:
         materialized_owner = self._materialized_struct_specializations.get(struct.name)
         if materialized_owner is not None:
             owner_names.add(materialized_owner[0])
-        owner_pattern = "|".join(
-            re.escape(owner) for owner in sorted(owner_names, key=len, reverse=True)
-        )
+        owner_pattern = any_name(sorted(owner_names, key=len, reverse=True))
         for alias in sorted(all_type_aliases, key=len, reverse=True):
             if alias not in text:
                 continue
@@ -614,7 +621,7 @@ class MetalStructScopedAliasMixin:
                 break
         text = self._canonicalize_qualified_struct_alias_templates(
             text,
-            list(known_structs.values()),
+            known_structs.values(),
         )
         return self._normalize_template_argument_text(text)
 
@@ -797,15 +804,6 @@ class MetalStructScopedAliasMixin:
         aliases: Dict[str, List[_MetalTypeAliasBinding]],
         position: int,
     ) -> str:
-        replacements = {
-            alias: resolved
-            for alias in aliases
-            if "::" not in alias
-            and (
-                resolved := self._resolve_struct_type_alias_at(aliases, alias, position)
-            )
-            is not None
-        }
         resolved = self._normalize_template_argument_text(type_text)
         for _ in range(max(len(aliases), 1)):
             qualified_replacements = []
@@ -820,6 +818,16 @@ class MetalStructScopedAliasMixin:
                 resolved,
                 qualified_replacements,
             )
+            # A qualified replacement can expose a plain alias. Resolve only
+            # words in this expansion, keeping the template and member checks
+            # in _replace_identifiers.
+            replacements = {}
+            for alias in dict.fromkeys(re.findall(r"\w+", candidate)):
+                if alias not in aliases:
+                    continue
+                target = self._resolve_struct_type_alias_at(aliases, alias, position)
+                if target is not None:
+                    replacements[alias] = target
             candidate = self._replace_identifiers(
                 candidate,
                 replacements,

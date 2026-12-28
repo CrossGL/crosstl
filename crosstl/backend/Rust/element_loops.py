@@ -23,7 +23,7 @@ from .RustAst import (
     ReferenceNode,
     TupleNode,
 )
-from .value_types import walk_nodes
+from .value_types import STRUCTURED_BUFFER_ELEMENT_RE, walk_nodes
 
 _SOURCES = frozenset({"iter", "iter_mut", "into_iter"})
 _TRANSPARENT = frozenset({"copied", "cloned", "by_ref", "into_iter"})
@@ -219,6 +219,13 @@ class RustElementLoopMixin:
             )
         return _Sequence(count, lambda index: item(f"({index} * {amount})"))
 
+    @staticmethod
+    def length_text(value, type_name):
+        """The number of elements of the array, slice or buffer ``value`` as an ``int``."""
+        if STRUCTURED_BUFFER_ELEMENT_RE.match(str(type_name or "").strip()):
+            return f"int(buffer_dimensions({value}))"
+        return f"{value}.length()"
+
     def _array_sequence(self, node, is_mutable, body, setup, indent, loop_contexts):
         """The elements of the array or slice ``node``; ``body`` is given where the loop owns a copy of them."""
         while isinstance(node, ReferenceNode):
@@ -251,7 +258,7 @@ class RustElementLoopMixin:
             )
             setup.append(code)
         return _Sequence(
-            size or f"{array}.length()",
+            size or self.length_text(array, type_name),
             lambda index: _Item(f"{array}[{index}]", element_type, is_mutable),
         )
 

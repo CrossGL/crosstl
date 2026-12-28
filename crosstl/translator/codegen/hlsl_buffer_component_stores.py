@@ -25,6 +25,7 @@ from .glsl_buffer_layout import (
     byte_offset_add,
     byte_offset_expression,
     glsl_buffer_compound_binary_operator,
+    std430_layout_type_name,
 )
 
 __all__ = [
@@ -44,6 +45,8 @@ _WORD_TYPES = frozenset(
         "int",
         "uint",
         "float16_t",
+        "int8_t",
+        "uint8_t",
         "int16_t",
         "uint16_t",
         "int64_t",
@@ -116,7 +119,8 @@ def _stored_components(codegen, target):
         or access.get("is_array")
         or access.get("components", 1) < 2
         or access.get("component_type") not in _WORD_TYPES
-        or access.get("layout_type") != access.get("type")
+        or access.get("layout_type")
+        not in (access.get("type"), std430_layout_type_name(access.get("type")))
     ):
         return None, None
     return access, offsets

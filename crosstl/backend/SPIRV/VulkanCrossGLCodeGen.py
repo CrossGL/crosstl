@@ -5,7 +5,7 @@ from ..common_ast import InitializerListNode
 from .buffer_memory_qualifiers import storage_buffer_memory_attribute_suffix
 from .depth_layout_import import fragment_depth_layout_attribute
 from .fragment_interlock_import import SPIRV_INTERLOCK_LAYOUTS
-from .import_exact_lookups import SpirvBuiltinUnsupportedError
+from .import_exact_lookups import STORAGE_BUILTINS, SpirvBuiltinUnsupportedError
 from .matrix_order_import import row_major_field_suffix
 from .ray_tracing_import import BUILTIN_VARIABLE_NAMES
 from .statement_import import (
@@ -54,6 +54,7 @@ class VulkanToCrossGLConverter:
         "callabledataext": "callableDataEXT",
         "callabledatainext": "callableDataInEXT",
         "hitattributeext": "hitAttributeEXT",
+        "hitobjectattributeext": "hitObjectAttributeEXT",
         "raypayloadext": "rayPayloadEXT",
         "raypayloadinext": "rayPayloadInEXT",
     }
@@ -1317,7 +1318,7 @@ class VulkanToCrossGLConverter:
         return None
 
     def is_subpass_input_type(self, type_name):
-        return type_name in {"subpassInput", "subpassInputMS"}
+        return str(type_name).lstrip("iu") in {"subpassInput", "subpassInputMS"}
 
     def is_storage_image_type(self, type_name):
         return isinstance(type_name, str) and type_name.startswith(
@@ -1397,10 +1398,6 @@ class VulkanToCrossGLConverter:
         return f" {' '.join(attributes)}"
 
     def crossgl_builtin_attribute(self, builtin_name, storage_class=None):
-        storage_mapped_builtins = {
-            ("SampleMask", "Input"): "gl_SampleMaskIn",
-            ("SampleMask", "Output"): "gl_SampleMask",
-        }
         mapped_builtins = {
             "BaseInstance": "gl_BaseInstance",
             "BaseVertex": "gl_BaseVertex",
@@ -1446,9 +1443,7 @@ class VulkanToCrossGLConverter:
             "WorkgroupSize": "gl_WorkGroupSize",
             **BUILTIN_VARIABLE_NAMES,
         }
-        storage_mapped_name = storage_mapped_builtins.get(
-            (str(builtin_name), storage_class)
-        )
+        storage_mapped_name = STORAGE_BUILTINS.get((str(builtin_name), storage_class))
         if storage_mapped_name:
             return f"@{storage_mapped_name}"
         if (

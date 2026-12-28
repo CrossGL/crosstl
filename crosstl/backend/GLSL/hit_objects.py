@@ -12,19 +12,25 @@ functions name the object as their first argument; HLSL returns it from static f
 ``traceRayEXT``; :mod:`crosstl.translator.semantics.hlsl_ray_interfaces` gives both their HLSL form. GLSL's integer
 queries return ``int`` where HLSL's return ``uint``, and GLSL's instance *id* is HLSL's instance *index*.
 
-A function with no counterpart here (motion blur, shader record addresses, triangle positions, ray queries) keeps its
+GL_NV_shader_invocation_reorder has the same functions with the suffix ``NV``; its ``hitObjectRecordMissNV`` takes no ray
+flags. A function with no counterpart here (motion blur, shader record addresses, triangle positions, ray queries) keeps its
 name, which no generator declares, so it is refused.
 """
 
 from __future__ import annotations
 
-__all__ = ["import_hit_object_call"]
+__all__ = [
+    "HIT_OBJECT",
+    "HIT_OBJECT_QUERIES",
+    "REORDER_THREAD",
+    "import_hit_object_call",
+]
 
 HIT_OBJECT = "dx::HitObject"
-_REORDER = "dx::MaybeReorderThread"
+REORDER_THREAD = "dx::MaybeReorderThread"
 
 # GLSL query -> (HLSL method, the CrossGL type that converts its result to the GLSL one, or None).
-_QUERIES = {
+HIT_OBJECT_QUERIES = {
     "hitObjectIsEmptyEXT": ("IsNop", None),
     "hitObjectIsMissEXT": ("IsMiss", None),
     "hitObjectIsHitEXT": ("IsHit", None),
@@ -56,7 +62,7 @@ def _invoke(target, payload):
 
 
 def _reorder(target, hint):
-    return f"{_REORDER}({', '.join([target, *hint])})"
+    return f"{REORDER_THREAD}({', '.join([target, *hint])})"
 
 
 def _statements(name, target, operands):
@@ -89,10 +95,15 @@ def _statements(name, target, operands):
 
 def import_hit_object_call(codegen, name, args):
     """CrossGL for a GLSL hit object call, or ``None`` when ``name`` is not one that CrossGL has a form for."""
-    if not str(name).startswith("hitObject") or not args:
+    name = str(name)
+    if not name.startswith("hitObject") or not args:
         return None
     target, *operands = (codegen.generate_expression(arg) for arg in args)
-    query = _QUERIES.get(name)
+    if name.endswith("NV"):
+        name = f"{name[:-2]}EXT"
+        if name == "hitObjectRecordMissEXT":
+            operands.insert(0, "0")
+    query = HIT_OBJECT_QUERIES.get(name)
     if query is not None and not operands:
         method, converted = query
         call = f"{target}.{method}()"

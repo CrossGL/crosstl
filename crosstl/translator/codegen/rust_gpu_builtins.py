@@ -250,6 +250,13 @@ def generate_rust_gpu_builtin_call(generator, name, args):
     if any(scalar is None for scalar, _size in shapes):
         return None
     values = [generator.generate_expression(arg) for arg in args]
+    if {("f32", 0), ("f64", 0)} == set(shapes):
+        # A literal is an f32 to the generator, whatever the numbers beside it are.
+        values = [
+            generator.normalize_binary_scalar_operand(arg, value, scalar, "f64")
+            for arg, value, (scalar, _size) in zip(args, values, shapes)
+        ]
+        shapes = [("f64", 0)] * len(shapes)
     if name in COMMON_FUNCTION_NAMES:
         call = generate_common_function_call(name, shapes, values)
         if call is not None:
@@ -289,7 +296,7 @@ def _lanewise_call(generator, name, args):
         if _computed_as(name, scalar) != scalar:
             names = [f"({text} as {_computed_as(name, scalar)})" for text in names]
         operands.append(names)
-    result = scalar = next((kind for kind, _size in shapes if kind != "bool"), "bool")
+    result = scalar = _lane_result_scalar(generator, name, args, shapes)
     computed = _computed_as(name, scalar)
     narrow = f" as {scalar}" if computed != scalar else ""
     if name in _LANE_REDUCTIONS:
@@ -315,6 +322,19 @@ def _lanewise_call(generator, name, args):
         parts = [f"({part}){narrow}" for part in parts]
     value = f"{_rust_type(result, size)}::new({', '.join(parts)})" if size else parts[0]
     return f"{{ {bindings}{value} }}"
+
+
+def _lane_result_scalar(generator, name, args, shapes):
+    """Choose the component type of the intrinsic result after promotion."""
+    first = next((kind for kind, _ in shapes if kind != "bool"), "bool")
+    if first == "f16" and any(kind == "f32" for kind, _ in shapes):
+        # A half and a float both compute as f32. Only a half result rounds back
+        # to f16, and a selector or exponent need not contribute to the result type.
+        value_type = generator.builtin_function_result_type(name, args)
+        component = generator.vector_or_scalar_component_type(value_type)
+        if generator.normalize_scalar_type(component) == "f32":
+            return "f32"
+    return first
 
 
 def _computed_as(name, scalar):
@@ -445,10 +465,10 @@ def _componentwise(scalar, size, method, values):
 
 
 def _derivative_call(generator, name, args):
-    """``Derivative::method(x)`` for an f32 scalar or vector operand, in a program whose only stage is fragment.
+    """``Derivative::method(x)`` for an f32 scalar or vector operand, in a function that only fragment shaders run.
 
-    A helper is emitted once for every stage that calls it, so a derivative in a helper of a program with another
-    stage could reach a stage where SPIR-V has no derivatives; such a call is refused.
+    A helper is emitted once for every stage that calls it. SPIR-V has no derivatives in the other stages, so such a
+    call in a helper that one of them runs is refused.
     """
     if len(args) != 1 or not generator.rust_gpu_derivatives_allowed():
         return None

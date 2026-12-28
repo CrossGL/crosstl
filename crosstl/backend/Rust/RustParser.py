@@ -4,6 +4,9 @@ import re
 
 from crosstl.translator.refusals import RustSyntaxError
 
+from .glam_paths import shorten_glam_paths
+from .import_tables import SPIRV_DEBUG_PRINTF_MACROS
+from .inline_modules import flatten_modules
 from .reserved_items import rename_reserved_items
 from .RustAst import (
     ArrayAccessNode,
@@ -70,6 +73,12 @@ from .unions import mark_unions
 
 class RustParser:
     """Parse Rust tokens into the Rust backend shader AST."""
+
+    MACRO_CLOSING_TOKENS = {
+        "LPAREN": "RPAREN",
+        "LBRACE": "RBRACE",
+        "LBRACKET": "RBRACKET",
+    }
 
     NAME_TOKENS = {
         "IDENTIFIER",
@@ -174,7 +183,9 @@ class RustParser:
     )
 
     def __init__(self, tokens):
-        tokens, self.union_positions = mark_unions(rename_reserved_items(tokens))
+        tokens, self.union_positions = mark_unions(
+            rename_reserved_items(shorten_glam_paths(flatten_modules(tokens)))
+        )
         self.tokens = tokens
         self.current_index = 0
         self.current_token = tokens[0] if tokens else None
@@ -512,11 +523,7 @@ class RustParser:
 
     def skip_balanced_delimiters(self):
         opening_token = self.current_token[0]
-        closing_token = {
-            "LBRACE": "RBRACE",
-            "LPAREN": "RPAREN",
-            "LBRACKET": "RBRACKET",
-        }[opening_token]
+        closing_token = self.MACRO_CLOSING_TOKENS[opening_token]
         depth = 0
         while self.current_token[0] != "EOF":
             token_type = self.current_token[0]
@@ -2618,12 +2625,12 @@ class RustParser:
         previous = self.expression_stops_at_lbrace
         self.expression_stops_at_lbrace = True
         try:
-            left = self.parse_bitwise_or_expression()
+            left = self.parse_comparison_expression()
 
             while self.current_token[0] == "LOGICAL_OR":
                 op = self.current_token[1]
                 self.eat("LOGICAL_OR")
-                right = self.parse_bitwise_or_expression()
+                right = self.parse_comparison_expression()
                 left = BinaryOpNode(left, op, right)
         finally:
             self.expression_stops_at_lbrace = previous
@@ -3120,11 +3127,30 @@ class RustParser:
         return left
 
     def parse_logical_and_expression(self):
-        left = self.parse_bitwise_or_expression()
+        left = self.parse_comparison_expression()
 
         while self.current_token[0] == "LOGICAL_AND":
             op = self.current_token[1]
             self.eat("LOGICAL_AND")
+            right = self.parse_comparison_expression()
+            left = BinaryOpNode(left, op, right)
+
+        return left
+
+    def parse_comparison_expression(self):
+        """``a == b``, ``a < b``: every comparison binds looser than ``&``, ``^`` and ``|``, unlike in C."""
+        left = self.parse_bitwise_or_expression()
+
+        while self.current_token[0] in [
+            "EQUAL",
+            "NOT_EQUAL",
+            "LESS_THAN",
+            "GREATER_THAN",
+            "LESS_EQUAL",
+            "GREATER_EQUAL",
+        ]:
+            op = self.current_token[1]
+            self.eat(self.current_token[0])
             right = self.parse_bitwise_or_expression()
             left = BinaryOpNode(left, op, right)
 
@@ -3153,38 +3179,11 @@ class RustParser:
         return left
 
     def parse_bitwise_and_expression(self):
-        left = self.parse_equality_expression()
+        left = self.parse_shift_expression()
 
         while self.current_token[0] == "AMPERSAND":
             op = self.current_token[1]
             self.eat("AMPERSAND")
-            right = self.parse_equality_expression()
-            left = BinaryOpNode(left, op, right)
-
-        return left
-
-    def parse_equality_expression(self):
-        left = self.parse_relational_expression()
-
-        while self.current_token[0] in ["EQUAL", "NOT_EQUAL"]:
-            op = self.current_token[1]
-            self.eat(self.current_token[0])
-            right = self.parse_relational_expression()
-            left = BinaryOpNode(left, op, right)
-
-        return left
-
-    def parse_relational_expression(self):
-        left = self.parse_shift_expression()
-
-        while self.current_token[0] in [
-            "LESS_THAN",
-            "GREATER_THAN",
-            "LESS_EQUAL",
-            "GREATER_EQUAL",
-        ]:
-            op = self.current_token[1]
-            self.eat(self.current_token[0])
             right = self.parse_shift_expression()
             left = BinaryOpNode(left, op, right)
 
@@ -3488,6 +3487,16 @@ class RustParser:
         return left
 
     def parse_macro_invocation(self, macro_name):
+        delimiter = self.current_token[0]
+        if (
+            isinstance(macro_name, str)
+            and f"{macro_name}!" in SPIRV_DEBUG_PRINTF_MACROS
+            and delimiter in self.MACRO_CLOSING_TOKENS
+        ):
+            args = self.parse_call_arguments(delimiter)
+            node = FunctionCallNode(f"{macro_name}!", args)
+            node.macro_delimiter = delimiter
+            return node
         if self.current_token[0] == "LPAREN":
             body = self.collect_delimited_macro_body()
             query = self.ray_query_declaration(macro_name, body)
@@ -3522,11 +3531,7 @@ class RustParser:
 
     def collect_delimited_macro_body(self):
         opening_token = self.current_token[0]
-        closing_token = {
-            "LBRACE": "RBRACE",
-            "LBRACKET": "RBRACKET",
-            "LPAREN": "RPAREN",
-        }[opening_token]
+        closing_token = self.MACRO_CLOSING_TOKENS[opening_token]
         self.eat(opening_token)
 
         opening_tokens = {"LBRACE", "LBRACKET", "LPAREN"}
@@ -4039,18 +4044,19 @@ class RustParser:
             return FunctionCallNode(path, self.parse_call_arguments())
         return path
 
-    def parse_call_arguments(self):
-        self.eat("LPAREN")
+    def parse_call_arguments(self, opening="LPAREN"):
+        closing = self.MACRO_CLOSING_TOKENS[opening]
+        self.eat(opening)
         args = []
 
-        while self.current_token[0] != "RPAREN":
+        while self.current_token[0] != closing:
             args.append(self.parse_expression())
             if self.current_token[0] == "COMMA":
                 self.eat("COMMA")
             else:
                 break
 
-        self.eat("RPAREN")
+        self.eat(closing)
         return args
 
     def peek_is_statement(self):

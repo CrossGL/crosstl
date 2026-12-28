@@ -43,9 +43,13 @@ from .declared_types import (
     _uninstantiated_templates,
     entry_dropped_function_ids,
 )
+from .mojo_sync import MOJO_SYNC_FUNCTIONS
+from .opencl_intrinsics import OPENCL_FUNCTIONS
+from .slang_traversal import TRAVERSAL_QUERIES
 from .spirv_instructions import is_spirv_operation_name
 
 __all__ = [
+    "AssertionUnsupportedError",
     "UndeclaredFunctionError",
     "declared_function_names",
     "refuse_undeclared_functions",
@@ -70,6 +74,27 @@ class UndeclaredFunctionError(TranslationDiagnostic):
             "structure method, type or callable value of the program",
             target=target,
             code=f"{CODE_PREFIX}undeclared-function",
+        )
+
+
+_ASSERT = "assert"
+# Targets with no assertion: nothing stops an invocation and reports it, and leaving the check out is NDEBUG's choice.
+_NO_ASSERTIONS = frozenset(
+    {"directx", "metal", "opencl", "opengl", "slang", "vulkan", "webgl", "wgsl"}
+)
+
+
+class AssertionUnsupportedError(TranslationDiagnostic):
+    """A call of C's ``assert`` for a target that has none."""
+
+    def __init__(self, target, *, source_location=None):
+        self.source_location = source_location
+        self.missing_capabilities = (f"{target}.assertion",)
+        super().__init__(
+            f"call to 'assert': {target} has no assertion that stops a shader. Translate with NDEBUG defined, or "
+            "without the assertions, to leave the checks out",
+            target=target,
+            code=f"{CODE_PREFIX}{target}-assertion-unsupported",
         )
 
 
@@ -209,12 +234,18 @@ def undeclared_function_calls(program, target=None, entry_point=None):
     entry reaches, which it does not write (:func:`~.declared_types.entry_dropped_function_ids`).
     """
     declared = declared_function_names(program)
+    if target == "slang":
+        # These names belong to Slang's core module only. Other outputs
+        # require a user declaration or a lowering to their own operations.
+        declared |= {"Tuple", "makeTuple", "concat", "getStringHash"}
     calls = []
     skip = entry_dropped_function_ids(program, entry_point)
     if str(target or "").lower() not in GENERIC_WRITING_TARGETS:
         skip |= _never_called_generic_functions(program, skip)
     if str(target or "").lower() in INSTANTIATING_TARGETS:
         skip |= _uninstantiated_templates(program, skip)
+    if target == "mojo":
+        declared |= MOJO_SYNC_FUNCTIONS
     skip |= _unused_static_members(program, skip)
     for node in _nodes(program, skip):
         if not isinstance(node, A.FunctionCallNode):
@@ -222,7 +253,19 @@ def undeclared_function_calls(program, target=None, entry_point=None):
         name = _callee_name(node)
         if name is None or name in declared or is_spirv_operation_name(name):
             continue
+        if target == "slang" and name == "createDynamicObject":
+            continue
+        if name == _ASSERT and str(target or "").lower() in _NO_ASSERTIONS:
+            calls.append((name, node))
+            continue
         if name in BUILTIN_FUNCTION_NAMES or name in BUILTIN_TYPE_NAMES:
+            continue
+        if target == "rust" and name == "demote_to_helper_invocation":
+            # spirv-std exposes demotion separately from fragment termination.
+            continue
+        if target == "slang" and name in TRAVERSAL_QUERIES:
+            continue
+        if target == "opencl" and name in OPENCL_FUNCTIONS:
             continue
         if name.startswith(RESERVED_NAME_PREFIX):
             continue
@@ -231,8 +274,15 @@ def undeclared_function_calls(program, target=None, entry_point=None):
 
 
 def refuse_undeclared_functions(program, target, entry_point=None):
-    """Raise :class:`UndeclaredFunctionError` for the first call to an undeclared function in ``program``."""
+    """Raise :class:`UndeclaredFunctionError` for the first call to an undeclared function in ``program``.
+
+    C's ``assert`` is refused with :class:`AssertionUnsupportedError` for the targets that have no assertion.
+    """
     for name, node in undeclared_function_calls(program, target, entry_point):
+        if name == _ASSERT and str(target or "").lower() in _NO_ASSERTIONS:
+            raise AssertionUnsupportedError(
+                target, source_location=getattr(node, "source_location", None)
+            )
         raise UndeclaredFunctionError(
             target, name, source_location=getattr(node, "source_location", None)
         )

@@ -196,6 +196,10 @@ class Dialect:
         with ``{}`` for the call, or ``None`` when the probe only makes the call."""
         return None
 
+    def call_reading(self, name: str, opaque: str) -> tuple[Type, str] | None:
+        """Read the result of a specific call when two operations return the same opaque type."""
+        return self.reading(opaque)
+
     def making(self, opaque: str) -> tuple[Type, str] | None:
         """How a probe makes an argument of the opaque type ``opaque`` from a value it reads: the value's type and an
         expression with ``{}`` for it, or ``None`` when the probe cannot."""
@@ -304,9 +308,9 @@ class Dialect:
     def first(self, vector: str) -> str:
         return f"{vector}.x"
 
-    def part(self, matrix: str) -> str:
-        """The first column (or, for :attr:`rows_first` languages, row) of a matrix."""
-        return f"{matrix}[0]"
+    def part(self, matrix: str, index: int = 0) -> str:
+        """The selected column (or, for :attr:`rows_first` languages, row) of a matrix."""
+        return f"{matrix}[{index}]"
 
     def store(self, value: str) -> str:
         return f"outp[i] = {value};"

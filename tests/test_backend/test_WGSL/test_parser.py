@@ -131,3 +131,43 @@ def test_for_loop_parts():
 def test_statement_that_is_not_one_is_refused():
     with pytest.raises(WgslSyntaxError, match="expected an assignment"):
         _parse("fn f() { 1 + 2; }")
+
+
+@pytest.mark.parametrize(
+    "attribute",
+    [
+        "group()",
+        "group",
+        "binding(0, 1)",
+        "location()",
+        "id()",
+        "blend_src()",
+        "align()",
+        "size()",
+        "builtin()",
+        "builtin(1)",
+        "interpolate(1)",
+        "interpolate(flat, first, either)",
+        "workgroup_size()",
+        "workgroup_size(1, 2, 3, 4)",
+    ],
+)
+def test_malformed_attribute_arguments_raise_a_syntax_diagnostic(attribute):
+    with pytest.raises(
+        WgslSyntaxError, match=f"line 2: @{attribute.split('(')[0]} expects"
+    ):
+        WgslParser(f"\n@{attribute} var<private> value: i32;").parse()
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "var<~storage, read> value: i32;",
+        "var<storage, 0> value: i32;",
+        "var<storage, read, read_write> value: i32;",
+        "fn f() { var<~function> value: i32; }",
+    ],
+)
+def test_variable_address_and_access_are_enumerants(declaration):
+    with pytest.raises(WgslSyntaxError, match="var expects an address space"):
+        WgslParser(declaration).parse()

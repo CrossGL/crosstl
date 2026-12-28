@@ -1,4 +1,4 @@
-"""``bool`` values of storage buffers and uniforms, which WGSL and SPIR-V cannot share with the host.
+"""``bool`` values of storage buffers and uniforms, which WGSL, SPIR-V, rust-gpu and OpenCL C cannot share with the host.
 
 A ``bool`` is not host-shareable in WGSL (section 6.4.1, "Host-shareable Types"), so ``var<storage> a: array<bool>`` is
 an error. GLSL, SPIR-V and Slang give a ``bool`` in a buffer 32 bits, and so does this pass: each one becomes a
@@ -13,6 +13,10 @@ A structure that a buffer holds is changed everywhere, so its locals keep matchi
 
 SPIR-V's ``OpTypeBool`` has no size either. Its generator declares such a member as ``uint``, but it compared and
 converted the word itself, so a flag the host set to 2 differed from one set to 1.
+
+rust-gpu builds SPIR-V, so its storage buffers follow the same rule. OpenCL C leaves the size of ``bool`` to the
+implementation (section 6.3.1). Both have bytes, so a value is a ``uchar`` there where the source's ``bool`` takes one
+byte and a ``uint`` otherwise. Both generators write the flags of their constant blocks themselves.
 
 HLSL's structured buffers are words before this pass (:mod:`.structured_layouts`). The constant blocks of WGSL output
 take their declared layout in the generator, which converts their members; those of SPIR-V output are converted here.
@@ -39,7 +43,10 @@ from .scoped_walk import ScopedWalker, program_stages
 __all__ = ["BoolStorageError", "legalize_bool_storage"]
 
 _SPIRV = frozenset({"spirv", "vulkan"})
-_TARGETS = frozenset({"wgsl", "webgpu"}) | _SPIRV
+# Targets whose generators convert the ``bool`` values of uniforms themselves.
+_BUFFERS_ONLY = frozenset({"rust", "opencl"})
+_TARGETS = frozenset({"wgsl", "webgpu"}) | _SPIRV | _BUFFERS_ONLY
+_NAMES = {"wgsl": "WGSL", "webgpu": "WGSL", "rust": "rust-gpu", "opencl": "OpenCL C"}
 # Languages whose ``bool`` takes one byte in memory.
 _BYTE_BOOL_SOURCES = frozenset({"metal", "cuda", "hip", "opencl", "mojo"})
 _BUFFERS = frozenset(
@@ -78,9 +85,12 @@ def _innermost(node):
     return node
 
 
-def _is_storage(declaration, declared):
+def _is_storage(declaration, declared, generic_pointers=False):
     if isinstance(declared, A.PointerType):
-        return str(declared.address_space or "") in _STORAGE
+        space = str(declared.address_space or "")
+        return space in _STORAGE or (generic_pointers and not space)
+    if generic_pointers and getattr(declared, "name", None) == "ptr":
+        return True
     if getattr(declared, "name", None) in _BUFFERS:
         return True
     names = {
@@ -95,22 +105,22 @@ def _is_storage(declaration, declared):
     return bool(names & _BUFFER_ATTRIBUTES or qualifiers & _STORAGE)
 
 
-def _words(node):
-    """``node`` with ``uint`` in place of ``bool``."""
+def _words(node, scalar="uint"):
+    """``node`` with ``scalar`` in place of ``bool``."""
     lanes = _bool_lanes(node)
     if lanes:
-        unsigned = A.PrimitiveType("uint")
+        unsigned = A.PrimitiveType(scalar)
         return unsigned if lanes == 1 else A.VectorType(unsigned, lanes)
     changed = copy.copy(node)
     if isinstance(node, A.ArrayType):
-        changed.element_type = _words(node.element_type)
+        changed.element_type = _words(node.element_type, scalar)
     elif isinstance(node, A.PointerType):
-        changed.pointee_type = _words(node.pointee_type)
+        changed.pointee_type = _words(node.pointee_type, scalar)
     elif isinstance(node, A.ReferenceType):
-        changed.referenced_type = _words(node.referenced_type)
+        changed.referenced_type = _words(node.referenced_type, scalar)
     elif getattr(node, "generic_args", None):
         changed.generic_args = [
-            _words(argument) if isinstance(argument, A.TypeNode) else argument
+            _words(argument, scalar) if isinstance(argument, A.TypeNode) else argument
             for argument in node.generic_args
         ]
     return changed
@@ -119,7 +129,7 @@ def _words(node):
 class _Plan:
     """The declarations and structures whose ``bool`` values become words."""
 
-    def __init__(self, program, holds_blocks=False):
+    def __init__(self, program, holds_blocks=False, holds_flags=True):
         # An enumeration is among them and has no members.
         self.structs = {
             struct.name: struct
@@ -128,7 +138,7 @@ class _Plan:
         }
         self.shared = {}
         self.buffers, self.flags, self.members = [], [], []
-        self.holds_blocks = holds_blocks
+        self.holds_blocks, self.holds_flags = holds_blocks, holds_flags
         declarations = [
             *(getattr(program, "global_variables", None) or []),
             *(
@@ -168,7 +178,7 @@ class _Plan:
             isinstance(declared, A.ReferenceType)
             and str(declared.address_space or "") == "constant"
         ):
-            if _bool_lanes(declared.referenced_type):
+            if self.holds_flags and _bool_lanes(declared.referenced_type):
                 self.flags.append(declaration)
             return
         held = constant_buffer_element(_innermost(declared))
@@ -176,7 +186,7 @@ class _Plan:
             if self.holds_blocks:
                 self._reach(_innermost(held))
             return
-        if _is_storage(declaration, declared):
+        if _is_storage(declaration, declared, not self.holds_flags):
             self.buffers.append(declaration)
             self._reach(_innermost(element_type_node(declared) or declared))
 
@@ -205,6 +215,10 @@ class _Plan:
         )
 
 
+def _dereferences(node):
+    return isinstance(node, A.UnaryOpNode) and node.operator == "*"
+
+
 class _Accesses(ScopedWalker):
     """The reads and writes of the planned values, found before their types change."""
 
@@ -227,6 +241,8 @@ class _Accesses(ScopedWalker):
             return getattr(holder, "name", None) in self.plan.shared
         if isinstance(node, A.ArrayAccessNode):
             return self._is_buffer(node.array_expr) or self._stored(node.array_expr)
+        if _dereferences(node):
+            return self._is_buffer(node.operand)
         if isinstance(node, A.FunctionCallNode):
             arguments = node.arguments or []
             return (
@@ -269,6 +285,8 @@ class _Accesses(ScopedWalker):
             return None
         if isinstance(node, A.ArrayAccessNode):
             return element_type_node(self._type(node.array_expr))
+        if _dereferences(node):
+            return element_type_node(self._type(node.operand))
         declared = self.scope.node_type(node)
         if isinstance(declared, A.ReferenceType):
             return declared.referenced_type
@@ -290,6 +308,10 @@ class _Accesses(ScopedWalker):
     def _assign(self, node):
         target = node.target
         chain = target
+        if _dereferences(target) and self._lanes(target):
+            self.targets.add(id(target))
+            self.writes.append((node, "value", None, self._lanes(target)))
+            return
         while isinstance(chain, (A.MemberAccessNode, A.ArrayAccessNode, A.SwizzleNode)):
             self.targets.add(id(chain))
             lanes = self._lanes(chain)
@@ -308,6 +330,8 @@ class _Accesses(ScopedWalker):
     def visit(self, node):
         if isinstance(node, A.FunctionCallNode):
             self._visit_call(node)
+        if isinstance(node, A.UnaryOpNode) and node.operator == "&":
+            return
         for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             if not isinstance(child, A.ASTNode) or id(child) in self.targets:
@@ -327,7 +351,7 @@ class _Accesses(ScopedWalker):
                 and not isinstance(node, A.MemberAccessNode)
             ):
                 raise BoolStorageError(
-                    f"{'SPIR-V' if self.target in _SPIRV else 'WGSL'} cannot share a bool with the host, and this program uses an array of them in a buffer as a "
+                    f"{_NAMES.get(self.target, 'SPIR-V')} cannot share a bool with the host, and this program uses an array of them in a buffer as a "
                     "whole; read or write its elements one by one",
                     target=self.target,
                 )
@@ -348,16 +372,18 @@ class _Accesses(ScopedWalker):
 
 
 def legalize_bool_storage(program, source, target) -> None:
-    """Store the ``bool`` values of ``program``'s buffers and single uniforms as ``uint`` in WGSL and SPIR-V output."""
+    """Store the ``bool`` values of ``program``'s buffers and single uniforms as ``uint``, or as bytes in Rust and OpenCL C."""
     target = str(target or "").lower()
     if target not in _TARGETS or not isinstance(program, A.ShaderNode):
         return
-    plan = _Plan(program, target in _SPIRV)
+    plan = _Plan(program, target in _SPIRV, target not in _BUFFERS_ONLY)
     if not plan.holds_bool():
         return
     accesses = _Accesses(program, plan, target)
     accesses.run_program()
     one_byte = str(source or "").lower() in _BYTE_BOOL_SOURCES
+    in_bytes = one_byte and target in _BUFFERS_ONLY
+    scalar, vector = ("uint8", "u8vec") if in_bytes else ("uint", "uvec")
     for parent, field, key, lanes, flag in accesses.reads:
         value = get_child(parent, field, key)
         if flag and one_byte:
@@ -373,14 +399,14 @@ def legalize_bool_storage(program, source, target) -> None:
         set_child(parent, field, key, value)
     for parent, field, key, lanes in accesses.writes:
         value = get_child(parent, field, key)
-        name = "uint" if lanes == 1 else f"uvec{lanes}"
+        name = scalar if lanes == 1 else f"{vector}{lanes}"
         set_child(parent, field, key, call(name, [value]))
     for item in (*plan.buffers, *plan.flags, *plan.members):
         slot = _slot(item)
-        changed = _words(getattr(item, slot))
+        changed = _words(getattr(item, slot), scalar)
         setattr(item, slot, changed)
         if getattr(item, "vtype", None) is not None:
             item.vtype = changed
     for struct in plan.shared.values():
         for member in struct.members or []:
-            member.member_type = _words(member.member_type)
+            member.member_type = _words(member.member_type, scalar)

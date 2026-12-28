@@ -652,9 +652,10 @@ class MetalStageInterfaceMixin:
         code = f"struct {struct_name} {{\n"
         for parameter in parameters:
             field_decl = format_c_style_array_declaration(
-                parameter["mapped_type"], parameter["name"]
+                parameter.get("field_type", parameter["mapped_type"]),
+                f"{parameter['name']}{parameter['attribute']}",
             )
-            code += f"    {field_decl}{parameter['attribute']};\n"
+            code += f"    {field_decl};\n"
         code += "};\n\n"
         return code
 
@@ -663,7 +664,11 @@ class MetalStageInterfaceMixin:
         for parameter in parameters:
             if parameter.get("return_value"):
                 continue
-            default_value = self.metal_default_value_expression(parameter["raw_type"])
+            default_value = (
+                "{}"
+                if parameter.get("mask_array") or parameter.get("clip_count")
+                else self.metal_default_value_expression(parameter["raw_type"])
+            )
             declaration = format_c_style_array_declaration(
                 parameter["mapped_type"],
                 self.metal_local_identifier_name(parameter["name"]),
@@ -709,6 +714,27 @@ class MetalStageInterfaceMixin:
             if parameter.get("return_value"):
                 continue
             local_name = self.metal_local_identifier_name(parameter["name"])
+            count = parameter.get("clip_count")
+            if count:
+                # Metal stage outputs contain C arrays. Copy at each return
+                # without expanding large source extents into generated text.
+                field = f"{result_name}.{parameter['name']}"
+                if count == 1:
+                    code += f"{indent_str}{field}[0] = {local_name}[0];\n"
+                else:
+                    index = self.unique_metal_generated_name(
+                        "_crossglClip", (result_name, local_name)
+                    )
+                    code += (
+                        f"{indent_str}for (uint {index} = 0; {index} < {count}; ++{index}) {{\n"
+                        f"{indent_str}    {field}[{index}] = {local_name}[{index}];\n"
+                        f"{indent_str}}}\n"
+                    )
+                continue
+            if parameter.get("mask_array"):
+                local_name += "[0]"
+            if parameter.get("unsigned_cast"):
+                local_name = f"uint({local_name})"
             code += f"{indent_str}{result_name}.{parameter['name']} = {local_name};\n"
         code += f"{indent_str}return {result_name};\n"
         return code

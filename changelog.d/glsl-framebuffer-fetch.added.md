@@ -1,1 +1,0 @@
-Metal fragment functions that read colour attachments (programmable blending) now translate to OpenGL and GLSL ES. Output uses `GL_EXT_shader_framebuffer_fetch`; desktop drivers without it read the attachment as a texture the host binds.

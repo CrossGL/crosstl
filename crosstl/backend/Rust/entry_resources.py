@@ -3,12 +3,13 @@
 rust-gpu declares every resource of a shader as a parameter of its entry point. CrossGL declares them as variables
 of the program, as GLSL, HLSL and Metal programs do, and the generators bind declarations; they do not take a
 texture, a uniform block or workgroup memory as a parameter of a stage's ``main``. The importer therefore declares
-these parameters beside the stage and leaves the built-in inputs and storage buffers in the parameter list:
+these parameters beside the stage. Storage buffers normally stay on the entry point. Geometry stages with
+explicit layouts declare them alongside other stage resources so they cannot be mistaken for stream parameters:
 
 - ``#[spirv(workgroup)] tile: &mut [f32; 64]`` is workgroup memory, ``shared float tile[64];`` in the stage;
 - a ``descriptor_set``/``binding`` image, sampler, acceleration structure or subpass input
   (``&Image!(2D, type=f32, sampled)``, ``&Sampler``) is the resource of the same type and bindings
-  (``sampler2D tex @ set(0) @ binding(3);``); a storage image keeps its ``format =`` as CrossGL's format attribute
+  (``texture2D tex @ set(0) @ binding(3);``); a storage image keeps its ``format =`` as CrossGL's format attribute
   (``image2D img @ rgba32f @ ...``);
 - ``#[spirv(uniform, ...)] params: &Params`` is the uniform value ``uniform Params params @ set(0) @ binding(3);``;
 - ``#[spirv(push_constant)] pc: &Constants`` is ``uniform Constants pc @ push_constant;``;
@@ -27,6 +28,7 @@ import re
 
 from .import_tables import BARRIER_SEQUENCES
 from .RustAst import AttributeNode, DereferenceNode, ReferenceNode, VariableNode
+from .type_mapping import NUMERIC_TYPE
 
 __all__ = ["RustEntryResourceMixin"]
 
@@ -54,6 +56,9 @@ def _integer_literal(value):
     else:
         return None
     return number if number <= 0xFFFFFFFF else None
+
+
+_ALIAS_STEPS = 16
 
 
 class RustEntryResourceMixin:
@@ -117,22 +122,37 @@ class RustEntryResourceMixin:
         )
         return rust_type if self.is_sized_storage_value(rust_type) else None
 
-    def declare_entry_resource_parameter(self, param, param_type, name, semantic):
+    def declare_entry_resource_parameter(
+        self, param, param_type, name, semantic, shader_type
+    ):
         """Declare the resource parameter ``param`` of an entry point beside its stage; ``False`` keeps it a parameter.
 
         ``param_type`` is its CrossGL type, ``name`` the CrossGL name the body uses and ``semantic`` the
         ``@ set(..) @ binding(..)`` attributes the importer writes for it.
         """
         args = self.spirv_attribute_args(param)
-        if not args or "storage_buffer" in args:
+        if not args or ("storage_buffer" in args and shader_type != "geometry"):
             return False
         declarator = self.format_typed_declarator(param_type, name)
+        if "storage_buffer" in args:
+            layout = self.storage_buffer_layout(param, param_type)
+            self.entry_stage_declarations.append(f"{declarator}{semantic}{layout};")
+            return True
         if "workgroup" in args:
             self.entry_stage_declarations.append(f"shared {declarator};")
             self.entry_workgroup_names.add(name)
             return True
         if "spec_constant" in args:
             return self.declare_entry_spec_constant(args, param_type, name)
+        if {"push_constant", "uniform"} & set(args) and self.is_bare_value(param_type):
+            # A pushed vector or a uniform array is the one member of a block.
+            block = self.crossgl_identifier(f"{name}_block", self.entry_block_names)
+            self.entry_block_names.add(block)
+            place = " @push_constant" if "push_constant" in args else semantic
+            self.entry_stage_declarations.append(
+                f"cbuffer {block}{place} {{ {declarator}; }}"
+            )
+            return True
         if "push_constant" in args:
             self.entry_stage_declarations.append(
                 f"uniform {declarator} @ push_constant{self.push_constant_layout(param_type)};"
@@ -159,6 +179,11 @@ class RustEntryResourceMixin:
             f"{declarator}{format_attribute}{semantic};"
         )
         return True
+
+    def is_bare_value(self, param_type):
+        """Whether a block of CrossGL type ``param_type`` is an array, a number, a vector or a matrix, not a structure."""
+        mapped = str(self.map_type(self.entry_alias_target(param_type))).strip()
+        return "[" in mapped or NUMERIC_TYPE.fullmatch(mapped) is not None
 
     def declare_entry_spec_constant(self, args, param_type, name):
         type_name = str(self.map_type(param_type)).strip()
@@ -200,7 +225,12 @@ class RustEntryResourceMixin:
     def entry_alias_target(self, type_name):
         """``type_name`` with its ``type Name = ...;`` aliases resolved (``Image2d`` -> ``Image!(2D, ...)``)."""
         seen = set()
-        while isinstance(type_name, str) and type_name not in seen:
+        # A path may resolve to a longer type of the same last name (``type D<'a> = m::D<L<'a>>;``) without end.
+        while (
+            isinstance(type_name, str)
+            and type_name not in seen
+            and len(seen) < _ALIAS_STEPS
+        ):
             seen.add(type_name)
             target = self.resolve_type_alias_target(type_name.strip())
             if not isinstance(target, str):

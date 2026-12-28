@@ -2,7 +2,7 @@
 
 CrossGL's ``(a, b)`` evaluates ``a``, discards its value and yields ``b`` (C11 6.5.17, GLSL 4.60 5.9).
 C-family targets print it with parentheses; SPIR-V evaluates the operands in order; WGSL, which has no
-comma operator, hoists the discarded operands into statements; Rust and Mojo refuse it.
+comma operator, hoists the discarded operands into statements, and so do Rust and Mojo.
 """
 
 import shutil
@@ -13,7 +13,6 @@ import pytest
 
 import crosstl
 from crosstl.translator import ast as A
-from crosstl.translator.codegen.lowering_refusals import LoweringRefused
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 
@@ -270,16 +269,10 @@ def test_wgsl_drops_a_pure_discarded_operand_in_a_ternary_arm(tmp_path):
     assert "var r: f32 = select(4.0, 2.0, (b > 20));" in generated
 
 
-@pytest.mark.parametrize(
-    ("backend", "code"),
-    [("mojo", "mojo-lowering-unsupported")],
-)
-def test_targets_without_a_lowering_refuse_with_a_typed_diagnostic(
-    tmp_path, backend, code
-):
-    with pytest.raises(LoweringRefused, match="comma expression") as raised:
-        translate(tmp_path, backend)
-    assert raised.value.code.endswith(code)
+def test_mojo_writes_the_operands_as_statements(tmp_path):
+    generated = " ".join(translate(tmp_path, "mojo").split())
+    assert "comma expression" not in generated
+    assert "c = 1 __cgl_sequenced_0 = 2.0 else:" in generated
 
 
 @pytest.mark.parametrize("extension", sorted(NATIVE_SOURCES))

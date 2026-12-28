@@ -8,7 +8,8 @@ reaches through ``pointer.bitcast[Atomic[T]]()[]``::
 
 CrossGL's atomic functions take the memory itself, ``atomicAdd(outp[i], 1)``, and return its old value. They name no
 memory order: a CrossGL atomic is relaxed, so an operation that also orders other memory is written with memory
-barriers around it, as strong as Mojo's sequentially consistent default asks.
+barriers around it, as strong as Mojo's sequentially consistent default asks. No other thread can learn of an operation
+whose memory is never read atomically, so a program that only counts, and drops every old value, needs no barriers.
 
 ``compare_exchange`` stores the memory's old value in its ``expected`` argument and returns whether it exchanged, so
 it is a statement of its own: the old value is kept, compared, and assigned.
@@ -16,9 +17,15 @@ it is a statement of its own: the old value is kept, compared, and assigned.
 
 from __future__ import annotations
 
-from .mojo_value_types import scalar_and_width
+from .mojo_value_types import pointer_element, scalar_and_width
 
-__all__ = ["ATOMIC_RULES", "POINTER_RULES", "atomic_statement", "pointed_memory"]
+__all__ = [
+    "ATOMIC_RULES",
+    "POINTER_RULES",
+    "atomic_statement",
+    "atomic_values_are_read",
+    "pointed_memory",
+]
 
 _RETURNING = {"fetch_add": "atomicAdd", "fetch_sub": "atomicSub", "load": "atomicLoad"}
 _VOID = {"max": "atomicMax", "min": "atomicMin", "store": "atomicStore"}
@@ -28,7 +35,7 @@ def pointed_memory(converter, node):
     """``(text, type)`` of the memory the pointer expression ``node`` addresses, ``p[i]`` for ``p + i``."""
     offsets = []
     while type(node).__name__ == "BinaryOpNode" and node.op == "+":
-        if str(converter.expression_type(node.left)).startswith("ptr<"):
+        if pointer_element(converter.expression_type(node.left)) is not None:
             offsets.insert(0, node.right)
             node = node.left
         else:
@@ -36,11 +43,11 @@ def pointed_memory(converter, node):
             node = node.right
     if type(node).__name__ not in {"VariableNode", "MemberAccessNode"}:
         return None
-    kind = converter.expression_type(node)
-    if not isinstance(kind, str) or not kind.startswith("ptr<"):
+    element = pointer_element(converter.expression_type(node))
+    if element is None:
         return None
     index = " + ".join(converter.generate_expression(offset) for offset in offsets)
-    return f"{converter.generate_expression(node)}[{index or '0'}]", kind[4:-1]
+    return f"{converter.generate_expression(node)}[{index or '0'}]", element
 
 
 def _address(converter, call):
@@ -144,8 +151,54 @@ ATOMIC_RULES = {
 }
 
 
+def _called_member(node):
+    """The node that names the method ``node`` calls, or ``None``."""
+    kind = type(node).__name__
+    if kind == "MethodCallNode":
+        return node
+    if kind != "CallNode":
+        return None
+    callee = node.callee
+    return callee.array if type(callee).__name__ == "ArrayAccessNode" else callee
+
+
+def atomic_values_are_read(program):
+    """Whether ``program`` may use what an atomic operation returns.
+
+    Every method with the name of a returning operation counts, whatever it is called on, unless its call is a
+    statement that drops the value.
+    """
+    observing = {*_RETURNING, "compare_exchange", "compare_exchange_weak"}
+    dropped, found, seen, pending = set(), set(), set(), [program]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (list, tuple)):
+            pending.extend(node)
+            continue
+        if not hasattr(node, "__dict__") or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if (
+            getattr(node, "member", None) in observing
+            or getattr(node, "method", None) in observing
+        ):
+            found.add(id(node))
+        for name, value in vars(node).items():
+            pending.append(value)
+            if name.endswith("body") and isinstance(value, list):
+                for statement in value:
+                    if (
+                        type(statement).__name__ == "AssignmentNode"
+                        and statement.operator == "="
+                        and getattr(statement.left, "name", None) == "_"
+                    ):
+                        statement = statement.right
+                    dropped.add(id(_called_member(statement)))
+    return bool(found - dropped)
+
+
 def atomic_statement(converter, statement):
-    """The CrossGL statements of ``statement`` when it is an atomic operation that needs more than one, else ``None``.
+    """The CrossGL statements of an atomic operation needing fences, an explicit type or an exchange, else ``None``.
 
     ``statement`` is a bare call, ``_ = call``, ``x = call`` or ``var x = call``.
     """
@@ -168,24 +221,28 @@ def atomic_statement(converter, statement):
     call = converter.library_call(value)
     if call is None or call.name not in ATOMIC_RULES:
         return None
-    exchange = call.name == "Atomic.compare_exchange"
+    method = call.name.split(".")[1]
+    exchange = method == "compare_exchange"
+    # An unannotated local takes the pointee type, including on a relaxed
+    # load or fetch. The CrossGL call alone can lose that type downstream.
+    infer_result = target and target.startswith("var ") and method in _RETURNING
     orders = (
         {_order(call, "success_ordering"), _order(call, "failure_ordering")}
         if exchange
         else {_order(call)}
     )
-    if not exchange and orders == {"RELAXED"}:
+    if not exchange and orders == {"RELAXED"} and not infer_result:
         return None
     memory = _memory(converter, call)
     if memory is None:
         _refuse_memory(converter, call)
         return []
-    fences = [] if orders <= {"RELAXED"} else ["memoryBarrier()"]
+    ordered = converter.atomic_values_read and not orders <= {"RELAXED"}
+    fences = ["memoryBarrier()"] if ordered else []
     if not exchange:
-        method = call.name.split(".")[1]
         function = {**_RETURNING, **_VOID}[method]
         text = _call_text(converter, call, function, memory)
-        if target and target.startswith("var ") and method in _RETURNING:
+        if infer_result:
             target = f"{memory[1]} {target[4:]}"
         return [*fences, f"{target} = {text}" if target else text, *fences]
     return _exchange_statements(converter, call, memory, target, fences)

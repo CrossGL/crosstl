@@ -14,7 +14,11 @@ vectors:
   ``FP_ILOGB0`` and ``FP_ILOGBNAN`` to the implementation).
 * ``copysign(x, y)`` is the magnitude of ``x`` with the sign bit of ``y``.
 
-GLSL, HLSL, SPIR-V, WGSL, Slang, Rust and Mojo lack some of them. For each target without the function,
+CUDA and HIP also need binary32 ``atan2`` on GLSL and SPIR-V. The native two-argument operations do not
+preserve all the signed-zero quadrants and their error bounds differ. This helper divides normal significands
+and uses a polynomial on the smaller-to-larger magnitude ratio.
+
+GLSL, HLSL, SPIR-V, WGSL, Slang, Rust and Mojo lack some of the C functions. For each target without the function,
 :func:`lower_portable_math` rewrites the call into a call of a CrossGL helper that it adds to the program once, ahead
 of the program's functions; targets that declare the function natively (:func:`register_native_portable_math`) keep
 the call. The binary32 helpers use only operations every target defines exactly or bounds tightly: bit
@@ -36,8 +40,8 @@ comparisons enters the result.
 
 ``half`` operands compute in binary32 and convert back, which is exact for ``fdim``, ``ilogb`` and ``copysign``
 (binary32 has more than twice the precision of binary16 plus two bits) and rounds ``sinpi`` and ``cospi`` once more.
-``double`` operands have a helper for ``fdim`` only. A call the helpers cannot take (``nextafter`` of ``half``, the
-other functions of ``double``, an operand whose type cannot be inferred or is not floating-point) is refused with
+``double`` operands have helpers for all but ``sinpi`` and ``cospi``, on the two words of the number. A call the helpers
+cannot take (``nextafter`` of ``half``, ``sinpi`` of ``double``, an operand whose type cannot be inferred or is not floating-point) is refused with
 :class:`PortableMathError`, as is a program that defines a function with a helper's reserved name. A call of a
 function the program defines itself under one of these names is left alone.
 """
@@ -48,9 +52,12 @@ import functools
 import re
 
 from .. import ast as A
+from ..binary32_atan2 import binary32_atan2
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .builtin_definitions import PRECISE_TARGETS
+from .declaration_scopes import FreshNames
 from .helpers import HELPER_MARK, is_helper
-from .hub_types import HubType, arithmetic_result, call_name, iter_functions
+from .hub_types import FLOAT32, HubType, arithmetic_result, call_name, iter_functions
 from .rewrite import call, clone
 from .scoped_walk import ScopedWalker
 
@@ -94,7 +101,9 @@ _NATIVE: dict[str, dict[str, frozenset | None]] = {
     "cuda": dict(_ALL),
     "hip": dict(_ALL),
     "opencl": dict(_ALL),
-    "slang": {"fdim": ANY, "nextafter": ANY, "copysign": ANY},
+    # Slang's nextafter(double, double) can compare a subnormal equal to zero on devices that
+    # flush subnormal operands. Keep its native overloads for narrower operands.
+    "slang": {"fdim": ANY, "nextafter": frozenset({_F16, _F32}), "copysign": ANY},
     "mojo": {"nextafter": ANY, "copysign": ANY},
     "rust": {"copysign": ANY},
     "opengl": {"copysign": frozenset({_F32})},
@@ -118,6 +127,7 @@ _SIGNED_ZERO: dict[str, frozenset] = {"metal": frozenset({"sinpi", "cospi"})}
 # and computes sin(pi * x) and cos(pi * x) everywhere else, which are not exact at integers and half-integers. Its
 # importer reads Slang's sinpi as CrossGL's, so a helper here would give a Slang program's own sinpi other values
 # than slangc computes for it; the call keeps the refusal of lower_metal_math_spellings until the two are told apart.
+# slangc has no 64-bit form of either, so a ``double`` takes the helper.
 _DEFERRED: dict[str, frozenset] = {"slang": frozenset({"sinpi", "cospi"})}
 
 
@@ -169,8 +179,21 @@ _C0B = "0.0026979446411132812"
 _INT_MIN = "(-2147483647 - 1)"
 _NAN = "asfloat(0x7fc00000u)"
 
+# The 64-bit forms reduce exactly too. :mod:`.libm_binary64` then writes the ``sin`` and ``cos`` they call.
+_PI_DOUBLE = """double {{p}}{name}_double(double x) {{
+    double magnitude = abs(x);
+    if (isinf(x) || isnan(x)) {{ return x - x; }}
+    double rest = magnitude - double(2.0) * floor(magnitude * double(0.5));
+    double nearest = floor(rest * double(2.0) + double(0.5));
+    double t = (rest - nearest * double(0.5)) * packDouble2x32(uvec2(0x54442d18u, 0x400921fbu));
+    int quadrant = int(nearest) & 3;
+    double value = (quadrant & 1) == 0 ? {even}(t) : {odd}(t);
+    if (((quadrant{turn}) & 2) != 0) {{ value = -value; }}
+    return {sign};
+}}"""
 # Scalar binary32 definitions, in dependency order. ``{p}`` is the reserved prefix.
 _DEFINITIONS = {
+    "atan2": binary32_atan2("{p}atan2"),
     "sin_kernel": (
         f"""float {{p}}sin_kernel(float t) {{
     float high = asfloat(asuint(t) & 0xfffff000u);
@@ -267,12 +290,70 @@ _DEFINITIONS = {
     return x > y ? x - y : double(0.0);
 }"""
     ),
+    "sinpi_double": _PI_DOUBLE.format(
+        name="sinpi",
+        even="sin",
+        odd="cos",
+        turn="",
+        sign="x < double(0.0) ? -value : value",
+    ),
+    "cospi_double": _PI_DOUBLE.format(
+        name="cospi", even="cos", odd="sin", turn=" + 1", sign="value"
+    ),
+    "copysign_double": (
+        """double {p}copysign_double(double x, double y) {
+    uvec2 xbits = unpackDouble2x32(x);
+    uvec2 ybits = unpackDouble2x32(y);
+    return packDouble2x32(uvec2(xbits.x, (xbits.y & 0x7fffffffu) | (ybits.y & 0x80000000u)));
+}"""
+    ),
+    # A device can flush subnormal inputs to zero for comparisons while still preserving their bits.
+    # Increase the magnitude only if the signs agree and the destination is farther from zero.
+    "nextafter_double": (
+        """double {p}nextafter_double(double x, double y) {
+    uvec2 xbits = unpackDouble2x32(x);
+    uvec2 ybits = unpackDouble2x32(y);
+    uint low = xbits.x;
+    uint high = xbits.y;
+    uint a = high & 0x7fffffffu;
+    uint b = ybits.y & 0x7fffffffu;
+    if (a > 0x7ff00000u || (a == 0x7ff00000u && low != 0u)) { return x; }
+    if (b > 0x7ff00000u || (b == 0x7ff00000u && ybits.x != 0u)) { return y; }
+    if (high == ybits.y && low == ybits.x) { return y; }
+    if ((a | low) == 0u) {
+        if ((b | ybits.x) == 0u) { return y; }
+        return packDouble2x32(uvec2(1u, ybits.y & 0x80000000u));
+    }
+    if (((high ^ ybits.y) & 0x80000000u) == 0u && (a < b || (a == b && low < ybits.x))) {
+        low = low + 1u;
+        if (low == 0u) { high = high + 1u; }
+    } else {
+        if (low == 0u) { high = high - 1u; }
+        low = low - 1u;
+    }
+    return packDouble2x32(uvec2(low, high));
+}"""
+    ),
+    "ilogb_double": (
+        f"""int {{p}}ilogb_double(double x) {{
+    uvec2 xbits = unpackDouble2x32(x);
+    uint low = xbits.x;
+    uint high = xbits.y & 0x7fffffffu;
+    if ((high | low) == 0u || high > 0x7ff00000u) {{ return {_INT_MIN}; }}
+    if (high == 0x7ff00000u) {{ return low == 0u ? 2147483647 : {_INT_MIN}; }}
+    if (high >= 0x00100000u) {{ return int(high >> 20u) - 1023; }}
+    return high != 0u ? int(findMSB(high)) - 1042 : int(findMSB(low)) - 1074;
+}}"""
+    ),
 }
 # Parameters and locals take the reserved prefix too, so that no helper declaration shadows a program global.
 _LOCALS = (
-    "t x y a r high low z tail square rest bits magnitude sign twice nearest quadrant value xbits ybits from to next"
+    "t x y a b r high low z tail square rest bits magnitude sign twice nearest quadrant value xbits ybits from to next "
+    "yBits xBits yMagnitude xMagnitude negativeX angle invert smaller larger smallExponent largeExponent "
+    "smallSignificand largeSignificand difference fraction fractionBits exponent result shift significand "
+    "remainder halfway reduced squared series"
 ).split()
-_LOCAL_PATTERN = re.compile(r"\b(" + "|".join(_LOCALS) + r")\b")
+_LOCAL_PATTERN = re.compile(r"(?<!\.)\b(" + "|".join(_LOCALS) + r")\b")
 # Functions whose binary16 operands compute in binary32 (nextafter would need binary16 steps).
 _WIDENED = frozenset({"sinpi", "cospi", "fdim", "ilogb", "copysign"})
 
@@ -422,12 +503,15 @@ def helper_program_source(names) -> str:
 
 
 @functools.lru_cache(maxsize=None)
-def _parsed(key):
+def _parsed(key, precise):
     from ..source_registry import SOURCE_REGISTRY, register_default_sources
 
     register_default_sources()
+    definition = _key_source(key)
+    if precise:
+        definition = "@precise\n" + definition
     program = SOURCE_REGISTRY.get("cgl").parse(
-        "shader __cgl_rule_helpers {\n" + _key_source(key) + "\n}\n"
+        "shader __cgl_rule_helpers {\n" + definition + "\n}\n"
     )
     (function,) = program.functions
     return function
@@ -436,12 +520,17 @@ def _parsed(key):
 class _Calls(ScopedWalker):
     """Rewrites the calls in place and records the helpers they need."""
 
-    def __init__(self, program, target, native, user_names):
+    def __init__(self, program, target, native, user_names, source):
         super().__init__(program)
         self.target = target
         self.native = native
         self.scalar_only = _SCALAR_ONLY.get(target, set())
         self.user_names = user_names
+        self.precise_atan2 = source in {"cuda", "hip"} and target in {
+            "opengl",
+            "vulkan",
+        }
+        self.atan2_name = None
         self.needed = []
         self.count = 0
 
@@ -452,11 +541,20 @@ class _Calls(ScopedWalker):
         if not isinstance(node, A.FunctionCallNode):
             return
         name = call_name(node)
+        if name == "atan2" and self.precise_atan2 and name not in self.user_names:
+            arguments = node.arguments or []
+            if len(arguments) == 2:
+                types = [self.scope.infer(argument) for argument in arguments]
+                if types == [FLOAT32, FLOAT32]:
+                    self.rewrite(node, name, arguments, types, FLOAT32, [name])
+            return
         if name not in FUNCTIONS or name in self.user_names:
             return
-        if name in _DEFERRED.get(self.target, ()):
-            return
         arguments = list(node.arguments or [])
+        if name in _DEFERRED.get(self.target, ()):
+            operand = self.scope.infer(arguments[0]) if arguments else None
+            if operand is None or operand.bits != 64:
+                return
         if len(arguments) != FUNCTIONS[name]:
             raise self.error(
                 f"{name} takes {FUNCTIONS[name]} operand{'s' if FUNCTIONS[name] > 1 else ''}, "
@@ -478,7 +576,23 @@ class _Calls(ScopedWalker):
             raise self.error(f"the operand types of {name} cannot be determined")
         scalar = (common.kind, common.bits)
         if name in self.native and (supported is ANY or scalar in supported):
-            if name in _SIGNED_ZERO.get(self.target, ()) and scalar in (_F16, _F32):
+            if (
+                self.target == "metal"
+                and name == "ilogb"
+                and scalar == _F32
+                and common.lanes in (1, 2, 3, 4)
+            ):
+                # Metal can flush binary32 subnormals even with fast math off.
+                # Extract the exponent from the input bits before any arithmetic.
+                self.rewrite(
+                    node,
+                    name,
+                    arguments,
+                    types,
+                    common,
+                    _keys(name, scalar, common.lanes),
+                )
+            elif name in _SIGNED_ZERO.get(self.target, ()) and scalar in (_F16, _F32):
                 keys = [("signed", name, scalar)]
                 if common.lanes > 1:
                     keys.append(("signed", name, scalar, common.lanes))
@@ -518,12 +632,21 @@ class _Calls(ScopedWalker):
             node, name, arguments, types, common, _keys(name, scalar, common.lanes)
         )
 
+    def helper_name(self, key):
+        if key != "atan2":
+            return _key_name(key)
+        # A local with the helper name hides the function in GLSL. Reserve a
+        # fresh spelling only in shaders that actually need this operation.
+        if self.atan2_name is None:
+            self.atan2_name = FreshNames(self.program).fresh(_key_name(key))
+        return self.atan2_name
+
     def rewrite(self, node, name, arguments, types, common, keys):
         """Make ``node`` a call of the helper ``keys`` end with, its operands converted to ``common``."""
         for key in keys:
             if key not in self.needed:
                 self.needed.append(key)
-        node.function = node.name = A.IdentifierNode(_key_name(keys[-1]))
+        node.function = node.name = A.IdentifierNode(self.helper_name(keys[-1]))
         node.arguments = node.args = [
             argument if value == common else call(_type_spelling(common), [argument])
             for argument, value in zip(arguments, types)
@@ -545,7 +668,7 @@ def _order(key):
     return (rank, list(FUNCTIONS).index(key[1]), f"{key[2][0]}{key[2][1]:02d}", lanes)
 
 
-def lower_portable_math(program, target) -> int:
+def lower_portable_math(program, target, *, source=None) -> int:
     """Rewrite calls of the portable math functions ``target`` lacks into CrossGL helpers; returns their count."""
     target = str(target or "").lower()
     native = _NATIVE.get(target, {})
@@ -564,8 +687,7 @@ def lower_portable_math(program, target) -> int:
                 f"the program defines {name}, a name reserved for the portable math helpers",
                 target=target,
             )
-    user_names = {name for name in existing if name in FUNCTIONS}
-    walker = _Calls(program, target, native, user_names)
+    walker = _Calls(program, target, native, existing, source)
     walker.run_program()
     if not walker.count:
         return 0
@@ -577,10 +699,14 @@ def lower_portable_math(program, target) -> int:
         )
     added = []
     for key in sorted(walker.needed, key=_order):
-        name = _key_name(key)
+        name = walker.helper_name(key)
         if name in existing:
             continue
-        function = clone(_parsed(key))
+        # Each high/low product has to round before addition. Leave targets
+        # without a contraction control on their existing path.
+        precise = key in ("sin_kernel", "cos_kernel") and target in PRECISE_TARGETS
+        function = clone(_parsed(key, precise))
+        function.name = name
         function.annotations[HELPER_MARK] = _MARK
         added.append(function)
         existing[name] = function

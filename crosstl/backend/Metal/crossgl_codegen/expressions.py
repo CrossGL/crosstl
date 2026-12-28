@@ -7,6 +7,7 @@ from ....translator.math_namespaces import (
 from ...comma_expressions import crossgl_comma_expression
 from ..aggregate_scalar_conversions import (
     refuse_aggregate_builtin_operation,
+    refuse_structure_operator,
     render_condition,
     render_converted_aggregate_comparison,
     render_converted_operand,
@@ -40,11 +41,13 @@ from ..static_member_calls import (
     refuse_dependent_member_call,
     unresolved_static_member_call_owner,
 )
+from ..value_receiver_calls import subscript_operator_node
 from ..vote_masks import (
     render_ballot_call,
     render_vote_mask_conversion,
     render_vote_mask_method,
 )
+from .source_overloads import names_template_parameter
 from .support import (
     MetalDivisionProfileError,
     MetalStructMethodCallResolutionError,
@@ -140,6 +143,12 @@ class MetalExpressionMixin:
         refuse_aggregate_builtin_operation(
             self, expr, getattr(expr, "source_location", None)
         )
+        refuse_structure_operator(
+            self,
+            expr.op,
+            (expr.left, expr.right),
+            getattr(expr, "source_location", None),
+        )
         left = self.generate_binary_operand(expr.left, expr.op, False, is_main)
         right = self.generate_binary_operand(expr.right, expr.op, True, is_main)
         source_types = [
@@ -206,6 +215,10 @@ class MetalExpressionMixin:
                     self.metal_scalar_arithmetic_type_info(vtype) is not None
                     for vtype in operand_types
                 )
+                and not any(
+                    self.compares_template_parameter(operand)
+                    for operand in (expr.left, expr.right)
+                )
             ):
                 # C++ scalar bool arithmetic promotes to signed int before
                 # the operation, not back to bool after each subexpression.
@@ -214,6 +227,19 @@ class MetalExpressionMixin:
                 if operand_types[1] == "bool":
                     right = f"int({right})"
         return f"{left} {expr.op} {right}"
+
+    def compares_template_parameter(self, expression):
+        """Whether ``expression`` compares values of a type a template leaves open, so that a vector gives a ``bool3``."""
+        if not isinstance(expression, BinaryOpNode):
+            return False
+        if expression.op not in {"==", "!=", "<", "<=", ">", ">="}:
+            return False
+        return any(
+            names_template_parameter(
+                self.expression_metal_type(operand), self.current_function
+            )
+            for operand in (expression.left, expression.right)
+        )
 
     def generate_function_call_expression(self, expr, is_main=False):
         """Render a Metal free function or constructor call as CrossGL syntax."""
@@ -229,7 +255,9 @@ class MetalExpressionMixin:
         filled_matrix = self.generate_metal_make_filled_matrix(expr, is_main)
         if filled_matrix is not None:
             return filled_matrix
-        profiled_constructor = self.generate_metal_half_widening_constructor(
+        profiled_constructor = self.profiled_boolean_constructor(
+            expr.name, expr.args, is_main
+        ) or self.generate_metal_half_widening_constructor(
             expr.name, expr.args, is_main
         )
         if profiled_constructor is not None:
@@ -403,7 +431,10 @@ class MetalExpressionMixin:
         wrapper_arguments |= self.generate_braced_call_arguments(
             materialized_name, expr, is_main
         )
-        if self.binary16_widening_profile is not None:
+        if (
+            self.binary16_widening_profile is not None
+            or "argument" in self.binary32_boolean_conversion_profile
+        ):
             selected = self.selected_metal_callable(expr)
             if selected is None:
                 candidates = self.metal_user_function_overloads(
@@ -580,6 +611,7 @@ class MetalExpressionMixin:
                 return option_call
         if descriptor and descriptor["storage_operation"] == "read":
             if self.is_storage_image_expression(expr.object):
+                self.refuse_storage_image_level(expr.object, method, expr.args)
                 coord = self.storage_image_coordinate_expression(expr.object, expr.args)
                 return f"imageLoad({obj}, {coord})" if coord else f"{obj}.read()"
             sampled_read = self.sampled_texture_read_expression(
@@ -592,6 +624,7 @@ class MetalExpressionMixin:
             )
         if descriptor and descriptor["storage_operation"] == "write":
             if self.is_storage_image_expression(expr.object):
+                self.refuse_storage_image_level(expr.object, method, expr.args[1:])
                 coord = self.storage_image_coordinate_expression(
                     expr.object, expr.args[1:]
                 )
@@ -660,6 +693,12 @@ class MetalExpressionMixin:
 
     def generate_array_access_expression(self, expr, is_main=False):
         """Render a Metal subscript expression as CrossGL syntax."""
+        subscript = subscript_operator_node(self, expr)
+        if subscript is not None:
+            return self.generate_value_receiver_method_call(subscript, is_main)
+        refuse_structure_operator(
+            self, "[]", (expr.array,), getattr(expr, "source_location", None)
+        )
         cooperative_matrix_element = self.metal_cooperative_matrix_element_access(expr)
         if cooperative_matrix_element is not None:
             matrix, element_index = cooperative_matrix_element
@@ -702,11 +741,15 @@ class MetalExpressionMixin:
             return free_operator_call
         converted = None
         if expr.op == "!":
-            converted = render_condition(self, expr.operand, is_main)
+            converted = render_condition(self, expr.operand, is_main, "negation")
         elif expr.op in {"-", "+", "~"}:
             converted = render_converted_operand(self, expr.operand, is_main)
         if converted is not None:
             return f"({expr.op}{converted})"
+        if expr.op in {"-", "+", "~", "!", "++", "--"}:
+            refuse_structure_operator(
+                self, expr.op, (expr.operand,), getattr(expr, "source_location", None)
+            )
         if expr.op in {"++", "--"} and isinstance(expr.operand, ArrayAccessNode):
             component_update = self.generate_small_vector_component_update(
                 expr.operand, expr.op, postfix=False, is_main=is_main
@@ -783,7 +826,7 @@ class MetalExpressionMixin:
                 getattr(expr, "source_location", None),
                 operation="?:",
             )
-        condition = render_condition(self, expr.condition, is_main)
+        condition = render_condition(self, expr.condition, is_main, "conditional")
         if condition is None:
             condition = self.generate_precedence_operand(
                 expr.condition,
@@ -817,7 +860,12 @@ class MetalExpressionMixin:
         compound_literal = self.generate_metal_compound_literal(expr, is_main)
         if compound_literal is not None:
             return compound_literal
-        profiled_constructor = self.generate_metal_half_widening_constructor(
+        profiled_constructor = self.profiled_boolean_constructor(
+            expr.target_type,
+            [expr.expression],
+            is_main,
+            "static_cast" if getattr(expr, "is_static_cast", False) else "cast",
+        ) or self.generate_metal_half_widening_constructor(
             expr.target_type, [expr.expression], is_main
         )
         if profiled_constructor is not None:
@@ -902,7 +950,9 @@ class MetalExpressionMixin:
             )
             if vote_mask is not None:
                 return vote_mask
-        profiled_constructor = self.generate_metal_half_widening_constructor(
+        profiled_constructor = self.profiled_boolean_constructor(
+            expr.type_name, expr.args, is_main
+        ) or self.generate_metal_half_widening_constructor(
             expr.type_name, expr.args, is_main
         )
         if profiled_constructor is not None:

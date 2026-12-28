@@ -4,14 +4,17 @@ import re
 
 from ..ast import (
     ArrayAccessNode,
+    BinaryOpNode,
     BlockNode,
     IdentifierNode,
     LambdaNode,
     LiteralNode,
+    UnaryOpNode,
 )
 from .rust_exact_lookups import RUST_PRIMITIVE_SOURCE_TYPES
 from .rust_gpu_images import rust_gpu_image_parameter_type
 from .rust_gpu_spelling import GLAM_AXES
+from .rust_integer_casts import integer_cast
 from .rust_refusals import RustEnumEmptyBraceError
 
 # A matrix as the generator spells it before glam names it (``Mat2<f64>``), or glam's own name (``DMat2``).
@@ -20,6 +23,56 @@ _RUST_MATRIX_TYPE = re.compile(r"D?Mat[234](?:x[234])?(?:<\w+>)?")
 
 class RustCallableMixin:
     """Callable and call members of ``RustCodeGen``."""
+
+    def generate_vector_map_call(self, member, args, callee):
+        """A numeric glam vector maps a single scalar expression over its components."""
+        if len(args) != 1 or not isinstance(args[0], LambdaNode):
+            return None
+        closure = args[0]
+        if len(closure.parameters) != 1:
+            return None
+        vector = self.vector_type_info(self.expression_result_type(member.object_expr))
+        if vector is None or vector["component_type"] not in {
+            "float",
+            "double",
+            "int",
+            "uint",
+        }:
+            return None
+        scalar = self.normalize_scalar_type(vector["component_type"])
+        param = closure.parameters[0]
+        if (
+            self.normalize_scalar_type(self.function_parameter_type(param)) != scalar
+            or self.rust_identifier(param.name) != param.name
+            or not self.vector_map_arithmetic(closure.body, param.name, scalar)
+        ):
+            return None
+        return f"{callee}({self.generate_lambda_node_expression(closure)})"
+
+    def vector_map_arithmetic(self, expr, name, scalar):
+        """Pure arithmetic on the component and scalar captures of the same type."""
+        if isinstance(expr, IdentifierNode) and expr.name == name:
+            return True
+        if isinstance(expr, (IdentifierNode, LiteralNode)):
+            return (
+                self.normalize_scalar_type(self.expression_result_type(expr)) == scalar
+            )
+        if isinstance(expr, UnaryOpNode):
+            return (
+                self.map_operator(expr.operator) == "-"
+                and scalar != "u32"
+                and self.vector_map_arithmetic(expr.operand, name, scalar)
+            )
+        if isinstance(expr, BinaryOpNode) and self.map_operator(expr.operator) in {
+            "+",
+            "-",
+            "*",
+            "/",
+        }:
+            return self.vector_map_arithmetic(
+                expr.left, name, scalar
+            ) and self.vector_map_arithmetic(expr.right, name, scalar)
+        return False
 
     def generate_lambda_expression(self, args):
         """Render CrossGL's compact pseudo-lambda as a native Rust closure."""
@@ -431,6 +484,9 @@ class RustCallableMixin:
         return f"{self.rust_constructor_path(self.map_type(type_name))}::default()"
 
     def generate_struct_new_call_with_typed_args(self, func_name, args):
+        zero = self.generate_zero_structure(func_name, args)
+        if zero is not None:
+            return zero
         type_name = self.struct_constructor_call_type_name(func_name)
         if type_name is None:
             return None
@@ -756,11 +812,21 @@ class RustCallableMixin:
         param_types = self.user_function_param_types.get(func_name, [])
         return param_types[index] if index < len(param_types) else None
 
-    def normalize_vector_typed_expression(self, expr, target_type):
+    def normalize_vector_typed_expression(self, expr, generated_expr, target_type):
         target_info = self.vector_type_info(target_type)
-        source_info = self.vector_type_info(self.expression_result_type(expr))
-        if target_info is None or source_info is None:
+        if target_info is None:
             return None
+        source_type = self.expression_result_type(expr)
+        source_info = self.vector_type_info(source_type)
+        if source_info is None:
+            if self.normalize_scalar_type(source_type) is None:
+                return None
+            # HLSL assigns one scalar to every component. Convert it once before
+            # the splat, including when the expression updates an inout argument.
+            value = self.normalize_scalar_assignment_value(
+                expr, generated_expr, source_type, target_info["component_type"]
+            )
+            return f"{self.map_type(target_type)}::splat({value})"
         if target_info["size"] != source_info["size"]:
             return None
         if target_info["component_type"] == source_info["component_type"]:
@@ -808,7 +874,8 @@ class RustCallableMixin:
             arg_type = self.expression_result_type(arg)
             if arg_type == "bool":
                 return arg_expr
-            zero_literal = "0.0" if arg_type in {"float", "double", "half"} else "0"
+            number = self.normalize_scalar_type(arg_type)
+            zero_literal = "0.0" if number in {"f16", "f32", "f64"} else "0"
             return f"({arg_expr} != {zero_literal})"
 
         if (
@@ -817,7 +884,11 @@ class RustCallableMixin:
         ):
             # Rust casts bool only to integers (E0606), and true becomes 1.
             return f"(({arg_expr} as u32) as {rust_type})"
-        return f"({arg_expr} as {rust_type})"
+        return integer_cast(
+            arg_expr,
+            self.normalize_scalar_type(self.expression_result_type(arg)),
+            rust_type,
+        )
 
     def generate_vector_constructor_call(self, func_name, vector_info, args):
         rust_type = self.map_type(func_name)

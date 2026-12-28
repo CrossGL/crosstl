@@ -27,6 +27,7 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .binding_constants import _AMBIGUOUS, INTEGER_TYPES, _ConstantTable, _type_name
+from .constant_calls import program_evaluators
 from .integral_types import convert_to_integer_type
 from .storage_blocks import _declared_names, _walk
 
@@ -100,6 +101,8 @@ class _Evaluator:
 
     def __init__(self, program):
         self.table = _ConstantTable(program)
+        # The first evaluator is the one of the functions that every stage may call.
+        self.calls = next(iter(program_evaluators(program)))[1]
         self.values = {}
         self.pending = set()
         # The locals a block-scope condition may name: ``{name: (declaration, the locals its initializer may name)}``.
@@ -183,6 +186,8 @@ class _Evaluator:
             callee = _type_name(getattr(node, "function", None)) or _type_name(
                 getattr(node, "name", None)
             )
+            if self.calls.is_user_call(node):
+                return self._user_call(node)
             return self._conversion(
                 callee, list(getattr(node, "arguments", None) or [])
             )
@@ -195,6 +200,20 @@ class _Evaluator:
         if isinstance(value, int):
             return _checked(value)
         raise _Unresolved(f"the literal {value!r} is not an integer or boolean")
+
+    def _user_call(self, node):
+        """The result of a ``constexpr`` function of the program for the values of its arguments ([expr.const]/2)."""
+        name = node.function.name
+        if len(self.calls.overloads(name)) > 1:
+            raise _Unresolved(f"{name} is overloaded")
+        values = [
+            A.LiteralNode(self.evaluate(argument), A.PrimitiveType("int"))
+            for argument in node.arguments or []
+        ]
+        value = self.calls.value(A.FunctionCallNode(node.function, values))
+        if not isinstance(value, int):
+            raise _Unresolved(f"a call of {name} is not a constant")
+        return _checked(int(value))
 
     def _conversion(self, type_name, arguments):
         type_name = self.table.aliases.resolve(type_name)

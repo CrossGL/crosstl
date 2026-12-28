@@ -20,7 +20,7 @@ Every other initialized buffer variable has no WGSL spelling and is refused:
 
 from ..refusals import WGSLRefusal
 
-__all__ = ["initialized_buffer_variable_declaration"]
+__all__ = ["becomes_constant", "initialized_buffer_variable_declaration"]
 
 
 def _is_uniform_address_space_variable(node) -> bool:
@@ -37,6 +37,13 @@ def _is_uniform_address_space_variable(node) -> bool:
     return qualifiers == ["uniform"]
 
 
+def becomes_constant(node):
+    """Whether the module variable ``node`` is written as a ``const``, which has no binding."""
+    return getattr(
+        node, "initial_value", None
+    ) is not None and _is_uniform_address_space_variable(node)
+
+
 def initialized_buffer_variable_declaration(codegen, node, address_space):
     """The WGSL declaration of an initialized ``uniform`` or ``storage`` variable, or ``None``.
 
@@ -48,7 +55,7 @@ def initialized_buffer_variable_declaration(codegen, node, address_space):
         "storage",
     }:
         return None
-    if address_space == "uniform" and _is_uniform_address_space_variable(node):
+    if address_space == "uniform" and becomes_constant(node):
         value = codegen.generate_module_scope_value(node.initial_value, node.var_type)
         name = codegen.module_identifier_name(node.name)
         type_name = codegen.type_name_string(node.var_type)

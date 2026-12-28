@@ -10735,6 +10735,43 @@ def test_legacy_generic_wrappers_emit_rust_generic_params():
     assert "pub fn identity<T: Copy>(value: T) -> T" in generated_code
 
 
+def test_slang_arithmetic_bound_uses_rust_operator_traits(tmp_path):
+    source = tmp_path / "twice.slang"
+    source.write_text(
+        """
+        T twice<T : IArithmetic>(T x) { return x + x; }
+        float scalar(float f) { return twice(f); }
+        int integer(int i) { return twice(i); }
+        float2 vector(float2 v) { return twice(v); }
+        """,
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(source), backend="rust", format_output=False)
+
+    assert "IArithmetic" not in code
+    assert "pub fn twice<T: Copy + core::ops::Add<Output = T>>" in code
+    assert "twice(v)" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+def test_explicit_arithmetic_trait_takes_precedence_over_slang_builtin(tmp_path):
+    source = """
+    shader CustomArithmetic {
+        trait IArithmetic {
+            fn value(self) -> int;
+        }
+        generic<T: IArithmetic> fn read(x: T) -> int {
+            return x.value();
+        }
+    }
+    """
+    code = generate_code(parse_code(tokenize_code(source)))
+
+    assert "pub trait IArithmetic" in code
+    assert "pub fn read<T: IArithmetic" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
 def test_traits_and_generic_constraints_emit_rust_and_smoke_compile(tmp_path):
     code = """
     shader GenericBounds {
@@ -11164,7 +11201,7 @@ def test_default_composite_statics_use_lazy_lock(tmp_path):
     assert "pub tint: Vec3," in generated_code
     assert "pub model: Mat4," in generated_code
     assert "fn DIRECTION() -> Vec3 {" in generated_code
-    assert "fn TRANSFORM() -> Mat4 {" in generated_code
+    assert "const TRANSFORM: Mat4 = Mat4::ZERO;" in generated_code
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
@@ -17636,9 +17673,11 @@ def test_rust_cbuffer_basic_uniform_buffer(tmp_path):
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
     assert (
-        "#[repr(C)]\n#[derive(Debug, Clone, Copy, Default)]\npub struct SceneData {"
+        "#[repr(C)]\n#[derive(Debug, Clone, Copy)]\npub struct SceneData {"
         in generated_code
     )
+    # A glam matrix is the identity by default, and a structure without an initializer is zero.
+    assert "viewProjection: Mat4::ZERO" in generated_code
     assert "pub viewProjection: Mat4," in generated_code
     assert "pub cameraPosition: Vec3," in generated_code
     assert "pub time: f32," in generated_code
@@ -18131,9 +18170,11 @@ def test_rust_cbuffer_repr_c_and_derive(tmp_path):
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
     assert (
-        "#[repr(C)]\n#[derive(Debug, Clone, Copy, Default)]\npub struct CameraData {"
+        "#[repr(C)]\n#[derive(Debug, Clone, Copy)]\npub struct CameraData {"
         in generated_code
     )
+    # A glam matrix is the identity by default, and a structure without an initializer is zero.
+    assert "view: Mat4::ZERO" in generated_code
     assert "pub eyePosition: Vec3," in generated_code
     assert "pub nearPlane: f32," in generated_code
     assert "pub farPlane: f32," in generated_code
@@ -20298,6 +20339,52 @@ def test_rust_generic_operator_function_emits_copy_bound_and_compiles(tmp_path):
     )
     assert "return (x + x);" in generated_code
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
+
+
+def test_mojo_generic_result_uses_each_callers_argument_type(tmp_path):
+    source = tmp_path / "twice.mojo"
+    source.write_text(
+        """
+from max.gpu import global_idx
+
+def twice(x: SIMD) -> type_of(x):
+    return x + x
+
+def probe(values: UnsafePointer[Float32, MutAnyOrigin]):
+    var i: Int = global_idx.x
+    var f = values[i]
+    var v = SIMD[DType.float32, 2](f, 1.0)
+    var vector = twice(v)
+    var scalar = twice(f)
+    values[i] = vector[1] + scalar
+""",
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(source), backend="rust", format_output=False)
+    assert "let mut vector: Vec2 = twice(v);" in code
+    assert "let mut scalar: f32 = twice(f);" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+def test_rust_generic_call_substitutes_nested_result_in_caller_scope(tmp_path):
+    source = """
+    shader Wrapper {
+        struct Boxed<T> {
+            value: T;
+        }
+        generic<A, B> fn wrap(a: A, b: B) -> Boxed<B> {
+            return Boxed { value: b };
+        }
+        generic<U> fn inner(x: U) -> U {
+            var item = wrap(1, x);
+            return item.value;
+        }
+    }
+    """
+    code = generate_code(parse_code(tokenize_code(source)))
+
+    assert "let mut item: Boxed<U> = wrap(1, x);" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
 
 
 def test_rust_generic_uninitialized_local_array_emits_default_bound_and_compiles(

@@ -38,8 +38,8 @@ from ..MetalAst import (
     WhileNode,
 )
 from ..ordered_atomics import fenced_atomic_statement
-from ..pointer_return_handles import returns_whole_buffer_parameters
 from ..sparse_color import import_sparse_color_assignment
+from ..threadgroup_initializers import without_threadgroup_zero
 from ..vote_masks import vote_mask_default_initializer
 
 # Attributes of a kernel, mesh or object function whose argument is an integral constant expression.
@@ -159,10 +159,9 @@ class MetalFunctionMixin:
             const = "const " if "const" in qualifier_names else ""
             space = "threadgroup" if "threadgroup" in qualifier_names else "thread"
             return f"{const}{space} {self.map_type(element_type)}*"
-        if function is not None and not returns_whole_buffer_parameters(
-            function, self.iter_ast_children
-        ):
-            # A buffer handle carries no offset: a function returning an interior pointer keeps its pointer type.
+        if function is not None:
+            # A buffer handle carries no offset, and even a function that returns its parameter returns the offset that
+            # its caller passed with it.
             const = "const " if "const" in qualifier_names else ""
             space = "constant" if "constant" in qualifier_names else "device"
             return f"{const}{space} {self.map_type(element_type)}*"
@@ -293,7 +292,19 @@ class MetalFunctionMixin:
         text = QUALIFIED_NAME.sub(
             lambda name: str(unscoped.get(name.group(1), name.group(0))), text
         )
-        value = self.evaluate_concrete_array_extent(INTEGER_CAST.sub("(", text))
+        text = INTEGER_CAST.sub("(", text)
+        value = self.evaluate_concrete_array_extent(text)
+        if value is None and "(" in text:
+            # A helper loses constexpr on the way through CrossGL. Bind the constants the helper and
+            # its arguments can see, with the helper's own parameters taking precedence.
+            constants = self.visible_global_integral_constant_bindings()
+            self.template_value_bindings.append(
+                {name: str(number) for name, number in constants.items()}
+            )
+            try:
+                value = self.fold_constexpr_helper_calls_in_constant_text(text)
+            finally:
+                self.template_value_bindings.pop()
         if isinstance(value, bool) or not isinstance(value, int):
             return attr
         return AttributeNode(attr.name, [str(value)])
@@ -505,7 +516,7 @@ class MetalFunctionMixin:
 
     def generate_function_body(self, body, indent=0, is_main=False):
         code = ""
-        for stmt in body:
+        for stmt in map(without_threadgroup_zero, body):
             code += "    " * indent
             fenced_atomic = fenced_atomic_statement(self, stmt, indent, is_main)
             if fenced_atomic is not None:
@@ -647,11 +658,13 @@ class MetalFunctionMixin:
                                 is not None
                                 or isinstance(stmt.value, ArrayAccessNode)
                                 or self.binary16_widening_profile is not None
+                                or "return" in self.binary32_boolean_conversion_profile
                             ):
                                 value = self.generate_initializer_value(
                                     stmt.value,
                                     is_main,
                                     self.current_function_return_type,
+                                    boolean_form="return",
                                 )
                             else:
                                 value = self.generate_expression(stmt.value, is_main)

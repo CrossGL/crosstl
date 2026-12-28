@@ -40,6 +40,7 @@ __all__ = [
     "BUILTIN_ALIASES",
     "extension_any_stage_builtin_info",
     "extension_builtin_info",
+    "extension_builtin_requirement",
     "require_extension_builtin_capability",
     "unmapped_builtin_reason",
 ]
@@ -152,6 +153,11 @@ def extension_any_stage_builtin_info(name):
 def extension_builtin_info(name):
     """``stage_builtin_info`` entry for a stage-specific extension built-in, or ``None``."""
     return _STAGE_BUILTINS.get(str(name))
+
+
+def extension_builtin_requirement(builtin_name):
+    """The capability and the extension that an extension's SPIR-V built-in needs, each ``None`` without one."""
+    return _REQUIREMENTS.get(str(builtin_name)) or (None, None)
 
 
 def require_extension_builtin_capability(codegen, builtin_name):

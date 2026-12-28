@@ -4,6 +4,7 @@ import re
 from copy import deepcopy
 
 from ...glsl_builtins import GLSL_BUILTIN_INT_LIMITS
+from ..argument_block_layouts import take_argument_marks
 from ..ast import (
     ASTNode,
     AttributeNode,
@@ -18,6 +19,7 @@ from ..ast import (
 )
 from ..refusals import OpenGLRefusal
 from ..resource_identity import RESOURCE_IDENTITY_ATTRIBUTE
+from ..semantics.switched_off_constants import switched_off_reason
 from ..validation import expression_debug_name
 from .array_utils import (
     evaluate_literal_int_expression,
@@ -25,7 +27,11 @@ from .array_utils import (
 )
 from .enum_utils import sanitize_type_name
 from .glsl_specialization_dependents import runtime_specialization_dependents
-from .glsl_specialization_macros import glsl_specialization_macro_name
+from .glsl_specialization_macros import (
+    glsl_specialization_macro_name,
+    switched_off_constant_declaration,
+)
+from .glsl_stage_entries import GLSL_STAGE_ENTRY_TYPES
 from .opengl_values import (
     GLSL_SPIRV_GUARD,
     OpenGLSpecializationConstantError,
@@ -783,6 +789,11 @@ class OpenGLSpecializationConstantMixin:
                 "required_override=true; "
                 f"encoding_default={value_code}; source_macro={macro} */\n"
             )
+            off_reason = switched_off_reason(node)
+            if off_reason:
+                return switched_off_constant_declaration(
+                    name, macro, metadata, off_reason
+                )
             # A driver compiling the source has no specialization, so the host supplies the value the way OpenGL
             # programs select variants: as a macro defined after #version, like MTLFunctionConstantValues for MSL.
             fallback = (
@@ -1100,24 +1111,7 @@ class OpenGLSpecializationConstantMixin:
         return value_code
 
     def combined_stage_entry_types(self):
-        return {
-            "vertex",
-            "fragment",
-            "compute",
-            "geometry",
-            "tessellation_control",
-            "tessellation_evaluation",
-            "mesh",
-            "task",
-            "amplification",
-            "object",
-            "ray_generation",
-            "ray_intersection",
-            "ray_closest_hit",
-            "ray_any_hit",
-            "ray_miss",
-            "ray_callable",
-        }
+        return GLSL_STAGE_ENTRY_TYPES
 
     def combined_stage_entry_names(self, ast, target_stage=None):
         """Return distinct helper names for monolithic multi-stage output."""
@@ -1266,10 +1260,11 @@ class OpenGLSpecializationConstantMixin:
                     )[parameter_name] = member_name
                 member = StructMemberNode(member_name, member_type)
                 member.add_annotation("opengl.source_name", parameter_name)
+                layout = take_argument_marks([parameter], [member])
                 cbuffer = StructNode(
                     block_name,
                     [member],
-                    attributes=attributes,
+                    attributes=attributes + layout,
                 )
                 cbuffer.is_cbuffer = True
                 cbuffer.is_stage_entry_constant_value_cbuffer = True

@@ -21,6 +21,7 @@ An operand that is neither an address, a pointer nor an assignable value, a ``bo
 from __future__ import annotations
 
 from ..ast import ArrayAccessNode, IdentifierNode, MemberAccessNode, UnaryOpNode
+from .pointer_device_memory import pointer_device_memory_call
 
 __all__ = [
     "POINTER_OPERAND_FUNCTIONS",
@@ -119,10 +120,11 @@ def hip_pointer_operand_call(codegen, func_name, raw_args, args, refusal):
 def pointer_address(codegen, func_name, raw_args, args):
     """``u64(p)`` of a pointer ``p``: its address, which C++ reads with ``reinterpret_cast`` (C++17 [expr.reinterpret.cast]).
 
-    Returns ``None`` for any other call.
+    A read or write of device memory at an address (:mod:`..semantics.device_addresses`) is the way back. Returns
+    ``None`` for any other call.
     """
     if func_name not in _ADDRESS_TYPES or len(raw_args) != 1:
-        return None
+        return pointer_device_memory_call(codegen, func_name, raw_args)
     operand = _type_text(codegen, raw_args[0])
     if not (operand.endswith(("*", "[]")) or operand.startswith("ptr<")):
         return None

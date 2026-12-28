@@ -209,6 +209,8 @@ class HipLookaheadMixin:
             )
             if structured_binding_end is not None:
                 return True
+            if self.is_array_pointer_declarator_at_pos(index):
+                return True
 
             declarator_name_end = self.skip_variable_declarator_name_at_pos(index)
             if declarator_name_end is not None:
@@ -229,6 +231,28 @@ class HipLookaheadMixin:
                     return True
 
         return False
+
+    def is_array_pointer_declarator_at_pos(self, index):
+        """Whether ``(*name)[N] =`` stands here: a pointer or reference to an array, and no call."""
+        types = [token.type for token in self.tokens[index : index + 4]]
+        if (
+            types[:1] != ["LPAREN"]
+            or types[3:] != ["RPAREN"]
+            or types[1] not in {"ASTERISK", "STAR", "AMPERSAND"}
+            or not self.is_declarator_name_token_at(index + 2)
+        ):
+            return False
+        end = self.skip_array_suffix_at_pos(index + 4)
+        return (
+            end is not None
+            and index + 4 < end < len(self.tokens)
+            and self.tokens[end].type in {"ASSIGN", "SEMICOLON"}
+            and (
+                self.tokens[index - 1].type != "IDENTIFIER"
+                or self.tokens[index - 1].value in self.type_aliases
+                or self.tokens[index + 1].type == "AMPERSAND"
+            )
+        )
 
     def skip_variable_declarator_name_at_pos(self, index):
         if not self.is_declarator_name_token_at(index):
@@ -312,6 +336,11 @@ class HipLookaheadMixin:
         ):
             if self.tokens[index].type in {"SIGNED", "UNSIGNED"}:
                 saw_integral_sign = True
+            index += 1
+        while (
+            index < len(self.tokens)
+            and self.tokens[index].type in self.TYPE_PREFIX_TOKENS
+        ):
             index += 1
 
         index = self.skip_newlines_at_pos(index)
@@ -596,11 +625,30 @@ class HipLookaheadMixin:
 
         return index
 
+    def closing_parenthesis_at_pos(self, index):
+        """The index after the ``)`` that closes the ``(`` at ``index``, or ``None``."""
+        depth = 0
+        while index < len(self.tokens):
+            token_type = self.tokens[index].type
+            depth += (token_type == "LPAREN") - (token_type == "RPAREN")
+            index += 1
+            if depth == 0:
+                return index
+            if token_type in {"SEMICOLON", "EOF"}:
+                break
+        return None
+
     def skip_template_at_pos(self, index):
         depth = 0
 
         while index < len(self.tokens):
             token_type = self.tokens[index].type
+            if token_type == "LPAREN" and depth:
+                # A ``>`` in parentheses compares and closes nothing ([temp.names]p3).
+                index = self.closing_parenthesis_at_pos(index)
+                if index is None:
+                    return None
+                continue
             if token_type == "LT" and (
                 depth == 0 or self.is_nested_template_lt_at_pos(index)
             ):

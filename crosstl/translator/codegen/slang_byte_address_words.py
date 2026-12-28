@@ -40,6 +40,8 @@ _VECTOR_STORES = {"buffer_store2": 2, "buffer_store3": 3, "buffer_store4": 4}
 # Storage scalar -> byte size of one component.
 _COMPONENT_SIZES = {
     "uint": 4,
+    "int8_t": 1,
+    "uint8_t": 1,
     "int16_t": 2,
     "uint16_t": 2,
     "int64_t": 8,

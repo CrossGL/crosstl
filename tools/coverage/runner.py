@@ -14,9 +14,13 @@ from pathlib import Path
 
 from . import (
     decorations,
+    entries,
     execution,
+    gles_extensions,
     linking,
     metal_reflection,
+    opencl_atomics,
+    optix,
     placeholders,
     probes,
     rustgpu,
@@ -25,7 +29,7 @@ from . import (
     validators,
 )
 from .features.spirv import is_core
-from .model import PAIR, ROUND_TRIPS, Feature, Result, kept_folder
+from .model import PAIR, Feature, Result, kept_folder
 from .semantic import identify, instructions, lower
 
 OUTPUT_BACKENDS = {
@@ -37,6 +41,7 @@ OUTPUT_BACKENDS = {
     "hlsl": "directx",
     "metal": "metal",
     "mojo": "mojo",
+    "opencl": "opencl",
     "rust": "rust",
     "slang": "slang",
     "spirv": "vulkan",
@@ -151,6 +156,9 @@ def _checker(language: str, target: str) -> str:
     code = [
         Path(module.__file__).read_bytes() for module in (validators, rustgpu, tint)
     ]
+    if target == "optix":
+        versions.append(optix.fingerprint())
+        code.append(Path(optix.__file__).read_bytes())
     code.append(tint.SCRIPT.read_bytes())
     return "\n".join(versions + [hashlib.sha256(b"\0".join(code)).hexdigest()])
 
@@ -170,9 +178,17 @@ def _verdict(
         accepted, _, log = path.read_text().partition("\n")
     except FileNotFoundError:
         pass
+    except PermissionError:
+        # Windows can deny an open while another worker publishes this
+        # source. Check it independently and leave the other worker's file alone.
+        return validators.validate(language, source, stage, entry, target)
     else:
-        # A verdict this run used survives _forget_unused.
-        os.utime(path)
+        # A verdict this run used survives _forget_unused. If the timestamp
+        # is locked, losing the entry later only costs a fresh validation.
+        try:
+            os.utime(path)
+        except PermissionError:
+            pass
         return validators.Verdict(accepted == "1", log)
     verdict = validators.validate(language, source, stage, entry, target)
     if verdict.timed_out:
@@ -180,7 +196,12 @@ def _verdict(
     # Written aside and renamed, so a worker validating the same source at the same time never reads half a file.
     partial = path.with_suffix(f".{os.getpid()}")
     partial.write_text(("1" if verdict.accepted else "0") + "\n" + verdict.log)
-    partial.replace(path)
+    try:
+        partial.rename(path)
+    except FileExistsError:
+        # Windows rename leaves an existing verdict intact. Another worker
+        # finished the same check while we were compiling.
+        partial.unlink()
     return verdict
 
 
@@ -229,6 +250,19 @@ def _native_verdict(
     Otherwise the verdict for the usual target stands.
     """
     verdict = _validated(language, source, feature.stage, entry, feature.target)
+    # naga 30 lacks subgroupElect. Only the original WGSL reference can use Tint on its own, and only
+    # for that diagnostic. Generated WGSL must still pass both compilers, even on this round trip.
+    if (
+        language == "wgsl"
+        and feature.name == "subgroupElect"
+        and not verdict.accepted
+        and verdict.log
+        == "error: no definition in scope for identifier: `subgroupElect`"
+        and tint.command()
+    ):
+        with tempfile.TemporaryDirectory(prefix="crosstl-tint-") as scratch:
+            Path(scratch, "probe.wgsl").write_text(source, encoding="utf-8")
+            return feature, validators.run([*tint.command(), "probe.wgsl"], scratch)
     fallback = FALLBACK_TARGETS.get(language, "")
     if (
         verdict.accepted
@@ -266,12 +300,21 @@ def _runs(feature: Feature, language: str) -> bool:
     )
 
 
+def _missing_validator(language: str, target: str) -> str:
+    tool = validators.missing(language, target) or validators.TOOLS[language]
+    if tool == optix.INCLUDE:
+        return f"needs the OptiX SDK headers in {optix.INCLUDE}"
+    return f"{tool} is not installed"
+
+
 def run_output(feature: Feature, language: str) -> Result:
+    driver, translated = None, ""
     semantic, _ = lower(feature)
 
     def result(outcome: str, detail: str = "") -> Result:
         tool = validators.TOOLS[language] if outcome in ("supported", "wrong") else ""
-        return Result(feature, "output", outcome, detail, tool, semantic)
+        verdict = Result(feature, "output", outcome, detail, tool, semantic)
+        return driver.judge(verdict, translated) if driver else verdict
 
     probe, refusal = None, ""
     try:
@@ -286,7 +329,9 @@ def run_output(feature: Feature, language: str) -> Result:
     # has no spelling for it: the target lacks the feature, so a refusal would not be a gap of CrossTL's.
     probed, rejected = _native_rejection(feature, language)
     if rejected:
-        return result("untested", f"the probe itself is rejected: {rejected}")
+        driver = gles_extensions.retry(feature, language, rejected)
+        if not driver:
+            return result("untested", f"the probe itself is rejected: {rejected}")
     if probe is None:
         return result("refused", refusal)
     # The semantic id stays the one :func:`.semantic.lower` found for the usual target.
@@ -308,24 +353,26 @@ def run_output(feature: Feature, language: str) -> Result:
         translated,
     )
     if not validators.available(language, feature.target):
-        tool = (
-            validators.missing(language, feature.target) or validators.TOOLS[language]
-        )
-        return result("untested", f"{tool} is not installed")
+        return result("untested", _missing_validator(language, feature.target))
+    if feature.target == "optix" and optix.query(translated) != feature.name:
+        return result("wrong", f"translation lost the {feature.name} traversal query")
     verdict = _validated(language, translated, feature.stage, "", feature.target)
-    if not verdict.accepted:
+    if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
         return result("wrong", verdict.log)
     comment = placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment))
-    lost = decorations.lost(feature, language, translated)
+    lost = entries.missing(language, feature.stage, translated) or decorations.lost(
+        feature, language, translated
+    )
     if lost:
         return result("wrong", lost)
-    ignored = (
-        spirv_input.ignores_nan(feature, translated) if language == "spirv" else ""
-    )
-    if ignored:
-        return result("wrong", ignored)
+    if language == "spirv":
+        missing = spirv_input.missing_struct_result(
+            feature, translated
+        ) or spirv_input.ignores_nan(feature, translated)
+        if missing:
+            return result("wrong", missing)
     # A graphics probe never runs; its Metal must keep the native probe's interface (tools/coverage/metal_reflection.py).
     moved = (
         metal_reflection.output_difference(feature, translated)
@@ -334,7 +381,7 @@ def run_output(feature: Feature, language: str) -> Result:
     )
     if moved:
         return result("wrong", moved)
-    if _runs(feature, language):
+    if not driver and _runs(feature, language):
         try:
             native = (
                 spirv_input.build(feature)
@@ -348,6 +395,10 @@ def run_output(feature: Feature, language: str) -> Result:
         if (
             not feature.counterpart
             or native.reads == probe.reads
+            or (
+                language == "opencl"
+                and opencl_atomics.same_storage(feature, native.reads, probe.reads)
+            )
             or linking.links(feature, language)
         ):
             return replace(result("supported"), sources=(native.source, translated))
@@ -401,9 +452,12 @@ def _encodes_otherwise(feature: Feature) -> bool:
 
 
 def run_input(feature: Feature, language: str) -> Result:
+    driver, translated = None, ""
+
     def result(outcome: str, detail: str = "") -> Result:
         tool = validators.TOOLS[language] if outcome in ("supported", "wrong") else ""
-        return Result(feature, "input", outcome, detail, tool)
+        verdict = Result(feature, "input", outcome, detail, tool)
+        return driver.judge(verdict, translated) if driver else verdict
 
     try:
         if language == "spirv":
@@ -414,27 +468,23 @@ def run_input(feature: Feature, language: str) -> Result:
         return result("untested", str(error))
     _keep(feature, "input", language, "probe" + probe.suffix, probe.source)
     if not validators.available(language, feature.target):
-        tool = (
-            validators.missing(language, feature.target) or validators.TOOLS[language]
-        )
-        return result("untested", f"{tool} is not installed")
+        return result("untested", _missing_validator(language, feature.target))
     feature, native = _native_verdict(feature, language, probe.source, probe.entry)
     if not native.accepted:
-        return result("untested", f"the probe itself is rejected: {native.log}")
+        driver = gles_extensions.retry(feature, language, native.log)
+        if not driver:
+            return result("untested", f"the probe itself is rejected: {native.log}")
     backend = INPUT_BACKENDS[language]
-    emitted = ROUND_TRIPS.get(language, language)
-    crossgl = ""
     try:
-        # A language CrossTL cannot generate goes through CrossTL's own pipeline to the emitted language, which
-        # imports the probe to CrossGL and, for OpenCL C, lowers its kernel parameters for the target in one call.
-        if emitted == language:
-            crossgl = translate(probe.source, probe.suffix, "cgl", backend)
-            _keep(feature, "input", language, "crossgl.cgl", crossgl)
-            translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS[language], "cgl")
-        else:
-            translated = translate(
-                probe.source, probe.suffix, OUTPUT_BACKENDS[emitted], backend
-            )
+        crossgl = translate(probe.source, probe.suffix, "cgl", backend)
+        _keep(feature, "input", language, "crossgl.cgl", crossgl)
+        if entries.empty_import(crossgl):
+            if comment := placeholders.placeholder(crossgl):
+                return result(
+                    "wrong", placeholders.detail(comment, "after the round trip: ")
+                )
+            return result("wrong", entries.EMPTY_IMPORT)
+        translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS[language], "cgl")
     except Refused as error:
         return result("refused", str(error))
     except Broken as error:
@@ -443,32 +493,37 @@ def run_input(feature: Feature, language: str) -> Result:
         feature,
         "input",
         language,
-        "translated" + validators.suffix(emitted, feature.stage),
+        "translated" + validators.suffix(language, feature.stage),
         translated,
     )
-    verdict = _validated(emitted, translated, feature.stage, "", feature.target)
-    if not verdict.accepted:
+    if feature.target == "optix" and optix.query(translated) != feature.name:
+        return result("wrong", f"translation lost the {feature.name} traversal query")
+    verdict = _validated(language, translated, feature.stage, "", feature.target)
+    if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
         return result("wrong", f"after the round trip: {verdict.log}")
     # A placeholder in the CrossGL import is gone from the translation back, which writes only its neutral value.
     comment = placeholders.placeholder(crossgl) or placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment, "after the round trip: "))
+    lost = entries.missing(language, feature.stage, translated)
+    if lost:
+        return result("wrong", f"after the round trip: {lost}")
     lost = spirv_input.dropped(feature, translated) if language == "spirv" else ""
     if lost and not _encodes_otherwise(feature):
         return result("wrong", lost)
-    lost = decorations.lost(feature, emitted, translated, imported=language)
+    lost = decorations.lost(feature, language, translated, imported=language)
     if lost:
         return result("wrong", f"after the round trip: {lost}")
     # A graphics probe never runs, so a Metal round trip that moves a binding, a vertex attribute or a stage value
     # still validates; its entry points must keep the interface of the probe's (tools/coverage/metal_reflection.py).
     moved = (
         metal_reflection.round_trip_difference(probe.source, translated)
-        if language == emitted == "metal"
+        if language == "metal"
         else ""
     )
     if moved:
         return result("wrong", f"after the round trip: {moved}")
-    if emitted == language and _runs(feature, language):
+    if not driver and _runs(feature, language):
         return replace(result("supported"), sources=(probe.source, translated))
     return result("supported")
 

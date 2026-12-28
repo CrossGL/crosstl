@@ -685,6 +685,7 @@ class SpirvMeshOutputMixin:
         vertex_type = self.register_struct_type(
             "_CrossGLMeshVertexOutputEXT", [(vec4_type, "position")]
         )
+        self.decorations.append(f"OpDecorate %{vertex_type.id} Block")
         self.decorations.append(
             f"OpMemberDecorate %{vertex_type.id} 0 BuiltIn Position"
         )

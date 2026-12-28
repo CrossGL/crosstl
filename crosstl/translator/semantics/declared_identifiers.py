@@ -41,6 +41,8 @@ from .builtin_type_names import BUILTIN_TYPE_NAMES
 from .declared_types import declared_type_names, entry_dropped_function_ids
 from .descriptor_heaps import DESCRIPTOR_HEAPS
 from .gl_identifiers import is_gl_identifier
+from .host_threadgroup_memory import EXTENT_MACROS
+from .opencl_intrinsics import ENQUEUE_CONSTANTS, FENCE_FLAGS, MEMORY_SCOPES
 from .predefined_constants import predefined_integer
 from .rewrite import child_slots, get_child
 from .work_graph_nodes import BARRIER_FLAGS
@@ -495,14 +497,18 @@ def _checked_functions(program):
 def undeclared_identifier_uses(program, target=None, entry_point=None):
     """``(name, node, function_name)`` for each plain name a function body uses without a declaration in scope.
 
-    ``target`` is accepted for symmetry with the other refusal passes; the rule does not depend on it. A
+    Only the OpenCL C target admits its native memory scopes and fence flags. A
     translation that selects ``entry_point`` skips the functions no stage entry reaches, which it does not write
     (:func:`~.declared_types.entry_dropped_function_ids`).
     """
-    del target
     dropped = entry_dropped_function_ids(program, entry_point)
     structs = _struct_members(program)
     module = _module_names(program, structs)
+    if target == "opencl":
+        module.update(
+            FENCE_FLAGS, MEMORY_SCOPES, ENQUEUE_CONSTANTS, {"CLK_NULL_RESERVE_ID"}
+        )
+    module |= set((getattr(program, "annotations", None) or {}).get(EXTENT_MACROS, ()))
     every_stage = set()
     stage_names = {}
     for stage in _stages(program):

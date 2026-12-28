@@ -13,7 +13,8 @@ extensions). The quad votes are the exception: CrossGL spells them ``QuadAll`` a
 - ``OpGroupNonUniformQuadSwap`` names its direction with a constant: 0 is horizontal, 1 vertical and 2 diagonal
   (SPIR-V 1.6 section 3.52.24).
 - ``OpGroupNonUniformRotateKHR`` with a cluster size is ``subgroupClusteredRotate``.
-- ``OpSubgroupAllKHR``, ``OpSubgroupAnyKHR`` and ``OpSubgroupAllEqualKHR`` (SPV_KHR_subgroup_vote),
+- ``OpSubgroupBallotKHR``, ``OpSubgroupFirstInvocationKHR`` and ``OpSubgroupReadInvocationKHR``
+  (SPV_KHR_shader_ballot), ``OpSubgroupAllKHR``, ``OpSubgroupAnyKHR`` and ``OpSubgroupAllEqualKHR`` (SPV_KHR_subgroup_vote),
   ``OpGroupNonUniformQuadAllKHR`` and ``OpGroupNonUniformQuadAnyKHR`` (SPV_KHR_quad_control) and
   ``OpGroupNonUniformPartitionNV`` (SPV_NV_shader_subgroup_partitioned) have no execution scope operand.
 
@@ -46,6 +47,9 @@ _DIRECT = {
     "OpGroupNonUniformShuffleUp": ("subgroupShuffleUp", True, 2),
     "OpGroupNonUniformShuffleDown": ("subgroupShuffleDown", True, 2),
     "OpGroupNonUniformQuadBroadcast": ("subgroupQuadBroadcast", True, 2),
+    "OpSubgroupBallotKHR": ("subgroupBallot", False, 1),
+    "OpSubgroupFirstInvocationKHR": ("subgroupBroadcastFirst", False, 1),
+    "OpSubgroupReadInvocationKHR": ("WaveReadLaneAt", False, 2),
     "OpSubgroupAllKHR": ("subgroupAll", False, 1),
     "OpSubgroupAnyKHR": ("subgroupAny", False, 1),
     "OpSubgroupAllEqualKHR": ("subgroupAllEqual", False, 1),

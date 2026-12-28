@@ -6314,7 +6314,7 @@ def test_preprocessor_leaves_unknown_struct_member_calls_unchanged():
                 thread int& element() { return value; }
                 const thread int& element() const { return value; }
             };
-            int inspect(thread const State& state) { return state.element(); }
+            const thread int& inspect(thread const State& state) { return state.element(); }
             """,
             "State",
             "element",
@@ -11757,7 +11757,7 @@ def test_preprocessor_template_method_full_pipeline_to_hlsl():
     assert "op.simd_reduce(" not in hlsl
     assert " simd_reduce(" not in hlsl
     assert "WaveActiveSum" in hlsl
-    assert "Sum_float__simd_reduce__float(op, in_.Load(i))" in hlsl
+    assert "Sum_float__simd_reduce__float(op, in_[i])" in hlsl
 
 
 def test_preprocessor_instantiates_template_method_from_local_array_subscript():

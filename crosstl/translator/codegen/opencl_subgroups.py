@@ -108,7 +108,8 @@ def lower_wave_operation(gen, operation, arguments):
         return "((uint)(get_sub_group_local_id()))", UINT
     if operation == "WaveGetLaneCount":
         arity(0)
-        return "((uint)(get_sub_group_size()))", UINT
+        # The width: the last subgroup of a workgroup may have fewer lanes.
+        return "((uint)(get_max_sub_group_size()))", UINT
     if operation == "WaveIsFirstLane":
         arity(0)
         return "(sub_group_elect() != 0)", BOOL

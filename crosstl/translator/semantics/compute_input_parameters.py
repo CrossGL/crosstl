@@ -63,6 +63,8 @@ _NARROWED_INPUTS = {
     ),
     "slang": _SYSTEM_VALUES,
 }
+# Targets whose kernel parameters are arguments the host passes (or that refuse the parameter); their generators read these built-ins elsewhere only.
+_KERNEL_ARGUMENT_TARGETS = frozenset({"cuda", "hip", "rust"})
 _TARGETS = (
     _GLSL_TARGETS
     | _HLSL_TARGETS
@@ -120,6 +122,8 @@ def _places_value(target, builtin, declared):
     shape = _shape(declared)
     signed = shape is not None and shape[0]
     if target == "slang" and _narrow_shape(declared) is not None:
+        return False
+    if target in _KERNEL_ARGUMENT_TARGETS and builtin not in _COMPUTE_INPUTS:
         return False
     if target in _NARROWED_INPUTS:
         return _has_own_type(builtin, declared) or (

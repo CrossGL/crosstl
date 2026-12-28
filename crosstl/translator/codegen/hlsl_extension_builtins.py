@@ -58,6 +58,7 @@ __all__ = [
     "HLSL_NOPERSPECTIVE_BARYCENTRICS",
     "HLSL_SAMPLE_MASK_INPUT_TYPES",
     "hlsl_builtin_input_parameter",
+    "hlsl_builtin_parameter",
     "hlsl_stage_builtin_read",
     "refuse_unmapped_hlsl_builtin",
 ]
@@ -187,6 +188,7 @@ _UNSIGNED_FRAGMENT_INPUTS = {
 def _bridge_parameter(codegen, parameter, suffix, semantic, emitted_param_names):
     """Declare a ``uint`` entry parameter for ``semantic`` and return ``(declaration, its name)``."""
     used_names = set(emitted_param_names)
+    used_names.update(codegen.current_identifier_reserved_names)
     used_names.update(codegen.local_variable_types)
     used_names.update(codegen.global_variable_types)
     used_names.update(codegen.current_identifier_aliases.values())
@@ -262,6 +264,43 @@ def _sample_mask_input(codegen, parameter, param_type, name, emitted_param_names
     if array_suffix:
         return declaration, f"{base_type} {local_name}{array_suffix} = {{{word}}};"
     return declaration, f"{base_type} {local_name} = {word};"
+
+
+def hlsl_builtin_parameter(
+    codegen, parameter, param_type, semantic, stage, emitted_param_names
+):
+    """The entry declaration, local setup and optional writeback for a bridged built-in."""
+    output = _stencil_output_parameter(
+        codegen, parameter, param_type, stage, emitted_param_names
+    )
+    if output is not None:
+        return output
+    incoming = hlsl_builtin_input_parameter(
+        codegen, parameter, param_type, semantic, stage, emitted_param_names
+    )
+    if incoming is None:
+        return None
+    declaration, prologue = incoming
+    return declaration, prologue, None
+
+
+def _stencil_output_parameter(
+    codegen, parameter, param_type, stage, emitted_param_names
+):
+    """Keep signed arithmetic in the body and export a uint stencil reference on each exit."""
+    if param_type != "int" or normalize_stage_name(stage) != "fragment":
+        return None
+    qualifiers = {str(q).lower() for q in getattr(parameter, "qualifiers", None) or []}
+    if "out" not in qualifiers or not codegen.hlsl_parameter_has_semantic(
+        parameter, "SV_StencilRef"
+    ):
+        return None
+    declaration, bridge = _bridge_parameter(
+        codegen, parameter, "unsigned", "SV_StencilRef", emitted_param_names
+    )
+    local_name = codegen.hlsl_declaration_identifier_name(parameter.name)
+    codegen.local_variable_types[local_name] = "int"
+    return f"out {declaration}", f"int {local_name};", f"{bridge} = uint({local_name});"
 
 
 def hlsl_builtin_input_parameter(

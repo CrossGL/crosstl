@@ -19,6 +19,7 @@ import pytest
 import crosstl
 from crosstl.translator.semantics.declared_functions import UndeclaredFunctionError
 from crosstl.translator.semantics.warp import CudaWarpIntrinsicUnsupportedError
+from tests.kernel_value_helpers import kernel_values
 
 TARGETS = ("metal", "directx", "opengl", "vulkan")
 SUFFIX = {"cuda": "cu", "hip": "hip"}
@@ -202,18 +203,18 @@ def test_whole_file_translation_drops_the_expanded_helper(tmp_path):
     assert not re.search(r"\bwarp_reduce_sum\s*\(", code)
 
 
-def test_multi_warp_workgroup_needs_a_uniform_call(tmp_path):
+def test_multi_warp_workgroup_needs_an_even_number_of_calls(tmp_path):
     divergent = WARP_REDUCE + r"""
 extern "C" __global__ void k(float *data) {
     float v = data[threadIdx.x];
-    if (threadIdx.x < 16) {
+    while (v < 16) {
         v = warp_reduce_sum(v);
     }
     data[threadIdx.x] = v;
 }
 """
     assert _refusal(tmp_path, divergent, size=64) == "non-uniform-control-flow"
-    uniform = divergent.replace("if (threadIdx.x < 16) {", "if (blockIdx.x < 16) {")
+    uniform = divergent.replace("while (v < 16) {", "if (blockIdx.x < 16) {")
     assert "__shfl" not in _translate(tmp_path, uniform, "metal", size=64)
 
 
@@ -221,8 +222,8 @@ extern "C" __global__ void k(float *data) {
     "helper, call, reason",
     [
         (
-            "__device__ float f(float x) { if (x > 0.0f) { return x; } "
-            "return __shfl_xor_sync(0xffffffff, x, 1, 32); }",
+            "__device__ float f(float x) { for (int i = 1; i < 4; i++) { "
+            "x = __shfl_xor_sync(0xffffffff, x, i, 32); if (i > 2) return x; } return 0; }",
             "v = f(v);",
             "helper-early-return",
         ),
@@ -236,11 +237,6 @@ extern "C" __global__ void k(float *data) {
             "__device__ float f(float x) { return __shfl_xor_sync(0xffffffff, x, 1, 32); }",
             "v = v > 0.0f ? f(v) : v;",
             "helper-conditional-evaluation",
-        ),
-        (
-            "__device__ float f(const float *p) { return __shfl_xor_sync(0xffffffff, p[0], 1, 32); }",
-            "v = f(data + 1);",
-            "helper-pointer-argument",
         ),
     ],
 )
@@ -260,7 +256,7 @@ def test_selected_kernel_ignores_helpers_of_other_kernels(tmp_path):
     code = ROW_SUM + r"""
 extern "C" __global__ void other(float *data) {
     float v = data[threadIdx.x];
-    if (threadIdx.x < 3) {
+    while (v < 3) {
         v = warp_reduce_sum(v);
     }
     data[threadIdx.x] = v;
@@ -319,7 +315,7 @@ def test_translate_entries_refuses_an_undeclared_call_in_any_entry_it_writes(tmp
 
 def test_an_early_return_is_refused_only_where_a_translated_entry_reaches_it(tmp_path):
     source = """
-__device__ float f(float x) { if (x > 0.0f) { return x; } return __shfl_xor_sync(0xffffffff, x, 1, 32); }
+__device__ float f(float x) { for (;;) { x = __shfl_xor_sync(0xffffffff, x, 1, 32); return x; } }
 __device__ float g(float x) { return f(x) + 1.0f; }
 extern "C" __global__ void a(float *data) { data[threadIdx.x] = g(data[threadIdx.x]); }
 extern "C" __global__ void b(float *data) {
@@ -330,3 +326,119 @@ extern "C" __global__ void b(float *data) {
     assert "threadgroup_barrier" in _translate(
         tmp_path, source, "metal", entry_point="b"
     )
+
+
+EARLY_RETURNS = """
+template <typename T> static __device__ T total(T x, int n) {
+    if (n > 100) return x;
+    if (n > 50) { x += 1; } else if (n > 40) { return x * 2; }
+    for (int m = 16; m > 0; m >>= 1) x += __shfl_xor_sync(0xffffffff, x, m, 32);
+    return x;
+}
+static __device__ void row(float *o, int r, int rows, float v) {
+    if (r >= rows) { return; }
+    const int t = threadIdx.x;
+    for (int m = 16; m > 0; m >>= 1) v += __shfl_xor_sync(0xffffffff, v, m, 32);
+    if (t == 0) { o[r] = v; }
+}
+__global__ void k(float *o) {
+    float v = threadIdx.x + 1;
+    row(o, blockIdx.x, 2, v);
+    row(o, 7, 2, v);
+    float a = total(v, 60);
+    float b = total(v, 45);
+    float c = total(v, 101);
+    if (threadIdx.x == 3) { o[2] = a; o[3] = b; o[4] = c; }
+}
+"""
+
+
+@pytest.mark.parametrize("target", ("opengl", "directx", "vulkan", "wgsl"))
+def test_a_helper_that_returns_early_has_the_values_of_cuda(tmp_path, target):
+    # The lanes hold 1 to 32: their sum, the sum of one more each, and what lane 3 has when it returns early.
+    written = kernel_values(
+        tmp_path,
+        EARLY_RETURNS,
+        target,
+        [("f", [0.0] * 5)],
+        1,
+        suffix=".cu",
+        source_options={"threadgroup_size": [32, 1, 1]},
+    )
+    assert list(written[0]) == [528.0, 0.0, 560.0, 8.0, 4.0]
+
+
+def test_warp_names_skip_reserved_suffixes_without_rescanning_the_earlier_ones():
+    from crosstl.translator import parse
+    from crosstl.translator.semantics.warp_helpers import HelperInliner
+
+    class Names(set):
+        probes = 0
+
+        def __contains__(self, item):
+            self.probes += 1
+            return super().__contains__(item)
+
+    names = Names({"lane_0", "lane_2"})
+    shader = parse("shader Empty { compute { void main() {} } }")
+    inliner = HelperInliner(shader, None, None, names)
+    assert inliner.fresh("lane") == "lane_1"
+    assert inliner.fresh("other") == "other_0"
+    # An intervening declaration takes a name beyond the first gap.
+    names.add("lane_4")
+    assert inliner.fresh("lane") == "lane_3"
+    for index in range(5, 205):
+        assert inliner.fresh("lane") == f"lane_{index}"
+    assert names.probes <= len(names) * 2
+
+
+def test_final_barrier_check_does_not_collect_variable_names(monkeypatch):
+    from crosstl.translator import parse
+    from crosstl.translator.semantics.warp_barrier_checks import check_warp_barriers
+
+    program = parse("shader Empty { compute { void main() {} } }")
+    walks = []
+    walk = program.walk
+
+    def counted():
+        walks.append(None)
+        return walk()
+
+    monkeypatch.setattr(program, "walk", counted)
+    check_warp_barriers(program, "opengl")
+    assert len(walks) == 1  # One check for a marked barrier.
+
+
+RESERVED = WARP_REDUCE + """
+extern "C" __global__ void reduce_pair(const float *src, float *dst) {
+    float x_0 = src[threadIdx.x];
+    float x_2 = src[threadIdx.x + 32];
+    float cgl_warp_value_0 = warp_reduce_sum(x_0);
+    float cgl_warp_value_2 = warp_reduce_sum(x_2);
+    dst[threadIdx.x] = cgl_warp_value_0 + cgl_warp_value_2;
+}
+"""
+
+
+def test_multiple_expansions_preserve_user_names_and_use_the_first_free_suffix(
+    tmp_path,
+):
+    code = _translate(tmp_path, RESERVED, "opengl")
+    for index, source in [(1, 0), (3, 2)]:
+        assert f"float x_{index} = x_{source};" in code
+        assert f"float cgl_warp_value_{index} = x_{index};" in code
+
+
+@pytest.mark.parametrize("target", ("opengl", "directx", "vulkan", "wgsl"))
+def test_each_warp_expansion_reads_its_own_input(tmp_path, target):
+    source = [float(n) for n in range(64)]
+    _, written = kernel_values(
+        tmp_path,
+        RESERVED,
+        target,
+        [("f", source), ("f", [0.0] * 32)],
+        1,
+        suffix=".cu",
+        source_options={"threadgroup_size": [32, 1, 1]},
+    )
+    assert list(written) == [sum(source)] * 32

@@ -27,6 +27,7 @@ Resource and Descriptor Type Correspondence"), and DXC emits that layout for thi
 from __future__ import annotations
 
 from ..refusals import VulkanRefusal
+from ..semantics.aliased_buffers import aliased_memory, is_aliased_buffer
 from ..semantics.descriptor_heaps import HEAP_ATTRIBUTE
 from .glsl_hlsl_resources import HlslRegisterOverlapError
 from .spirv_argument_tables import argument_table_index, place_argument_table_slots
@@ -160,6 +161,14 @@ def reserve_exact_binding(codegen, key, node, name):
     shared = codegen.shared_binding_nodes
     half = _combined_sampler_half(node)
     scope = spirv_entry_scope(node)
+    if is_aliased_buffer(node):
+        # Buffers that share one memory (semantics/aliased_buffers.py) all take its slot.
+        shared.add(id(node))
+        codegen.aliased_buffer_names.add(name)
+        memory = aliased_memory(node)
+        if codegen.aliased_slots.get(memory) == key:
+            return
+        codegen.aliased_slots[memory] = key
     if key in codegen.reserved_resource_bindings:
         claim = occupants.get(key)
         rivals = (
@@ -271,7 +280,7 @@ def reserve_hlsl_descriptor_slots(
             slots[id(node)] = exact
         elif register is not None:
             deferred.append((register, order, node, name))
-    claimed = {}
+    claimed, aliased = {}, {}
     for register, _order, node, name in sorted(
         deferred,
         key=lambda entry: (
@@ -281,11 +290,19 @@ def reserve_hlsl_descriptor_slots(
             entry[1],
         ),
     ):
+        if is_aliased_buffer(node):
+            # Buffers that share one memory (semantics/aliased_buffers.py) all take the slot of the first.
+            codegen.aliased_buffer_names.add(name)
+            if register in aliased:
+                slots[id(node)] = aliased[register]
+                continue
         _claim_registers(claimed, register, _register_count(codegen, node), name)
         descriptor_set = register[2]
         binding = _next_free_binding(codegen, descriptor_set, register[1])
         codegen.reserved_resource_bindings.add((descriptor_set, binding))
         slots[id(node)] = (descriptor_set, binding)
+        if is_aliased_buffer(node):
+            aliased[register] = slots[id(node)]
     slots.update(
         place_argument_table_slots(
             codegen,

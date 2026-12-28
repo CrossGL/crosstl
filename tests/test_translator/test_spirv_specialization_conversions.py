@@ -156,3 +156,34 @@ def test_function_scope_conversion_still_converts_at_run_time(tmp_path):
     )
     assert "OpConvertSToF %float %SPEC_I" in code
     _validate(tmp_path, code)
+
+
+@pytest.mark.parametrize(
+    "prelude, read, select",
+    [
+        (
+            "const int n = SPEC_B ? 1 : 2;",
+            "float(n)",
+            "%int Select %SPEC_B %int_1 %int_2",
+        ),
+        (
+            "const float f = SPEC_B ? SPEC_F : 2.0;",
+            "f",
+            "%float Select %SPEC_B %SPEC_F %float_2",
+        ),
+    ],
+)
+def test_a_selection_by_a_specialization_constant(tmp_path, prelude, read, select):
+    code = _spirv(tmp_path, prelude, read)
+    assert f"OpSpecConstantOp {select}" in code
+    _validate(tmp_path, code)
+
+
+def test_a_selection_inside_a_vector_takes_the_element_type(tmp_path):
+    code = _spirv(
+        tmp_path,
+        "const uvec3 v = uvec3(SPEC_I > 2 ? 1 : 0, SPEC_U, 4u);",
+        "float(v.x + v.y)",
+    )
+    assert "OpSpecConstantOp %uint Select" in code
+    _validate(tmp_path, code)

@@ -140,19 +140,11 @@ def test_buffer_object_kernels_compile_with_mojo(tmp_path, source):
     [
         (
             """
-            AppendStructuredBuffer<uint> items : register(u0);
+            ConsumeStructuredBuffer<uint> items : register(u0);
             [numthreads(1, 1, 1)]
-            void main() { items.Append(1); }
+            void main() { uint item = items.Consume(); }
             """,
-            "no append or consume buffer",
-        ),
-        (
-            """
-            RWStructuredBuffer<uint> items : register(u0);
-            [numthreads(1, 1, 1)]
-            void main() { items[0] = items.IncrementCounter(); }
-            """,
-            "structured-buffer counters are not available",
+            "Unsupported ConsumeStructuredBuffer",
         ),
         (
             """
@@ -176,6 +168,20 @@ def test_buffer_object_kernels_compile_with_mojo(tmp_path, source):
 def test_buffer_objects_mojo_cannot_hold_are_refused(tmp_path, source, message):
     with pytest.raises(MojoRefusal, match=message):
         _translate(tmp_path, source)
+
+
+def test_append_preserves_the_hlsl_float3_stride(tmp_path):
+    # Structured layout lowering packs a 12-byte HLSL float3 into three words before
+    # the Mojo generator sees it. Indexing a native SIMD vector would advance 16 bytes.
+    source = """
+    AppendStructuredBuffer<float3> items : register(u0);
+    [numthreads(1, 1, 1)]
+    void main() { items.Append(float3(1.0, 2.0, 3.0)); }
+    """
+    code = _translate(tmp_path, source)
+    assert "items: UnsafePointer[__cgl_words3, MutAnyOrigin]" in code
+    assert "items, items_length, itemsCounter," in code
+    assert "__cgl_pack_hlsl_vec3(" in code
 
 
 def test_hlsl_typed_buffer_is_a_texel_buffer_argument(tmp_path):
@@ -266,3 +272,106 @@ def test_metal_buffers_of_three_component_vectors_keep_their_layout(tmp_path):
         "def run(forces: UnsafePointer[SIMD[DType.float32, 4], MutAnyOrigin], "
         "bodies: UnsafePointer[Body, MutAnyOrigin]) -> None:"
     ) in code
+
+
+COUNTED = """
+RWStructuredBuffer<uint> ups : register(u0);
+RWStructuredBuffer<uint> downs : register(u1);
+AppendStructuredBuffer<uint> events : register(u2);
+
+uint reserve_slot() { return ups.IncrementCounter(); }
+void append_slot() { events.Append(reserve_slot()); }
+
+[numthreads(1, 1, 1)]
+void main() {
+    append_slot();
+    downs[0] = downs.DecrementCounter();
+}
+"""
+
+
+def test_mojo_threads_the_counter_and_capacity_through_helpers(tmp_path):
+    code = _translate(tmp_path, COUNTED)
+    assert (
+        "# CrossGL buffer counter: name=upsCounter buffer=ups counts=elements" in code
+    )
+    assert (
+        "# CrossGL buffer counter: name=eventsCounter buffer=events counts=elements"
+        in code
+    )
+    assert (
+        "# CrossGL buffer length: name=events_length buffer=events counts=elements"
+        in code
+    )
+    assert "ups_length" not in code and "downs_length" not in code
+    assert "Atomic[UInt32].fetch_add(upsCounter, UInt32(1))" in code
+    assert (
+        "Atomic[UInt32].fetch_add(downsCounter, UInt32(4294967295)) - UInt32(1)" in code
+    )
+    assert "reserve_slot(ups, upsCounter)" in code
+    assert "events, events_length, eventsCounter" in code
+    assert "if slot < capacity:" in code
+
+
+def test_mojo_preserves_user_names_and_leaves_uncounted_arguments_alone(tmp_path):
+    source = """
+    AppendStructuredBuffer<uint> logData : register(u0);
+    RWStructuredBuffer<uint> logDataCounter : register(u1);
+    [numthreads(1, 1, 1)]
+    void main() {
+        uint logData_length = 1u;
+        uint crosstl_buffer_append_0 = logDataCounter[0];
+        logData.Append(logData_length + crosstl_buffer_append_0);
+    }
+    """
+    code = _translate(tmp_path, source)
+    assert "name=logDataCounter_ buffer=logData" in code
+    assert "name=logData_length_ buffer=logData" in code
+    assert "crosstl_buffer_append_0_(logData, logData_length_, logDataCounter_," in code
+    assert "logDataCounterCounter" not in code
+
+
+def test_mojo_counter_updates_on_the_host(tmp_path):
+    # No GPU index in COUNTED. Call the translated entry on host memory and check the guard
+    # word immediately after the logical end of the append buffer.
+    mojo = find_mojo_compiler()
+    code = _translate(tmp_path, COUNTED)
+    path = tmp_path / "counters.mojo"
+    path.write_text(
+        code + """
+def check(first: UInt32, last: UInt32, used: UInt32, capacity: UInt32):
+    var ups = [UInt32(91)]
+    var downs = [UInt32(92)]
+    var events = [UInt32(93), UInt32(94)]
+    var up_count = [first]
+    var down_count = [last]
+    var event_count = [used]
+    compute_main(
+        ups.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
+        up_count.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
+        downs.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
+        down_count.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
+        events.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
+        capacity,
+        event_count.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
+    )
+    print(ups[0], up_count[0], downs[0], down_count[0], events[0], events[1], event_count[0])
+
+def main():
+    check(5, 2, 0, 1)
+    check(5, 0, 1, 1)
+    check(4294967295, 1, 0, 0)
+    check(7, 2, 4294967295, 1)
+""",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [mojo, "run", str(path)], capture_output=True, text=True, timeout=300
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "91 6 1 1 5 94 1",
+        "91 6 4294967295 4294967295 93 94 2",
+        "91 0 0 0 93 94 1",
+        "91 8 1 1 93 94 0",
+    ]

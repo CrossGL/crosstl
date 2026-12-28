@@ -41,6 +41,7 @@ from .spirv_entry_interfaces import complete_entry_point_interfaces
 from .spirv_entry_resources import scope_spirv_entry_resources
 from .spirv_entry_workgroup_sizes import emit_entry_local_size_id
 from .spirv_fragment_interlock import fragment_interlock_execution_mode
+from .spirv_function_order import order_function_bodies
 from .spirv_geometry_streams import (
     geometry_output_streams,
     stream_decorations,
@@ -267,6 +268,11 @@ class SpirvModuleAssemblyMixin:
             )
 
         annotations.extend(self.decorations)
+        annotations.extend(
+            f"OpDecorate %{self.global_variables[name].id} Aliased"
+            for name in sorted(self.aliased_buffer_names)
+            if name in self.global_variables
+        )
         if "VulkanMemoryModel" not in self.required_capabilities:
             # The Vulkan memory model replaces the decoration with a memory operand on each load.
             annotations.extend(
@@ -335,63 +341,8 @@ class SpirvModuleAssemblyMixin:
         return f"{entry_point} {' '.join(workgroup_ids)}"
 
     def ordered_function_body_lines(self, lines: List[str]) -> List[str]:
-        """Move function-scope variables into each function's first block."""
-        ordered = []
-        in_function = False
-        first_block_insert_at = None
-        pending_variables = []
-
-        def is_function_variable(line: str) -> bool:
-            return re.match(r"%\d+ = OpVariable %\d+ Function\b", line) is not None
-
-        def is_function_start(line: str) -> bool:
-            return re.match(r"%\d+ = OpFunction\b", line) is not None
-
-        def is_label(line: str) -> bool:
-            return re.match(r"%\d+ = OpLabel\b", line) is not None
-
-        for line in lines:
-            if is_function_start(line):
-                in_function = True
-                first_block_insert_at = None
-                pending_variables = []
-                ordered.append(line)
-                continue
-
-            if in_function and line == "OpFunctionEnd":
-                if pending_variables:
-                    if first_block_insert_at is None:
-                        ordered.extend(pending_variables)
-                    else:
-                        ordered[first_block_insert_at:first_block_insert_at] = (
-                            pending_variables
-                        )
-                ordered.append(line)
-                in_function = False
-                first_block_insert_at = None
-                pending_variables = []
-                continue
-
-            if in_function and is_function_variable(line):
-                if first_block_insert_at is None:
-                    pending_variables.append(line)
-                else:
-                    ordered.insert(first_block_insert_at, line)
-                    first_block_insert_at += 1
-                continue
-
-            ordered.append(line)
-
-            if in_function and first_block_insert_at is None and is_label(line):
-                first_block_insert_at = len(ordered)
-                if pending_variables:
-                    ordered[first_block_insert_at:first_block_insert_at] = (
-                        pending_variables
-                    )
-                    first_block_insert_at += len(pending_variables)
-                    pending_variables = []
-
-        return ordered
+        """Move function-scope variables into each function's first block, and copies of values to the values."""
+        return order_function_bodies(lines, self.value_copies)
 
     def reject_unsupported_generic_functions(self, ast_node):
         """Reject generic functions that have no concrete SPIR-V specialization."""

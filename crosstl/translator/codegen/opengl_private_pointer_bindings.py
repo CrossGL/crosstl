@@ -681,10 +681,10 @@ class OpenGLPrivatePointerBindingMixin:
         return candidates[0] if len(candidates) == 1 else None
 
     def glsl_private_pointer_offset_sum(self, base, delta):
+        if delta in {None, "", "0", "0u", "int(0)", "int(0u)"}:
+            return base or "0"
         if base in {None, "", "0", "0u"}:
             return delta
-        if delta in {None, "", "0", "0u", "int(0)", "int(0u)"}:
-            return base
         return f"({base} + {delta})"
 
     def glsl_private_pointer_member_view_binding(self, operand):

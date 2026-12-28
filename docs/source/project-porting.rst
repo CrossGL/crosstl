@@ -1892,6 +1892,44 @@ not a universal Metal policy. Remainder and conversion subnormal behavior remain
 separate contracts; selecting a comparison profile does not establish full
 project numerical parity.
 
+Metal binary32 Boolean conversions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Measure each conversion spelling using the source compiler, flags and device
+that produced the reference. In the original Metal kernel in
+`#2112 <https://github.com/CrossGL/crosstl/issues/2112>`_, ``bool(x)`` treated
+a subnormal ``float`` as zero. Select just that conversion with
+
+.. code-block:: toml
+
+   [project.source_options.metal.binary32_boolean_conversion_profile]
+   constructor = "flush-subnormals"
+
+Choose ``preserve-subnormals`` when a conversion treats a subnormal as true.
+Both choices treat either signed zero as false and normal values, infinities
+and NaNs as true. Each conversion reads the operand once and tests its bits.
+The input words, arithmetic and relational comparisons remain unchanged.
+
+Each entry is optional. Unspecified conversions keep the default target behavior.
+The table accepts the following entries.
+
+* ``constructor``, ``cast`` and ``static_cast`` select ``bool(x)``, ``(bool)x``
+  and ``static_cast<bool>(x)`` respectively.
+* ``vector_constructor`` selects single-argument Boolean vector constructors
+  and ``vector_components`` selects multi-argument constructors. ``vector_cast``
+  and ``vector_static_cast`` select the corresponding explicit vector casts.
+* ``initializer``, ``assignment``, ``argument`` and ``return`` select implicit
+  conversions to a Boolean destination.
+* ``condition`` selects branch and loop tests, ``conditional`` the test in
+  ``?:``, ``negation`` the operand of ``!`` and ``logical`` operands of
+  ``&&`` and ``||``.
+
+The policy covers resolved binary32 scalars and two- to four-lane vectors in
+functions. Unresolved operands, incompatible widths and global conversions
+produce ``project.translate.metal-boolean-conversion-profile-unsupported``.
+Project reports and runtime manifests record the selected entries as
+``binary32BooleanConversionProfile``. The generated CrossGL retains the tests.
+
 Precise two-argument arctangent
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -2177,8 +2215,7 @@ factors, can select the portable implementation for those calls too:
 The profile covers binary32 scalars and vectors in every namespace. ``half`` and
 ``bfloat`` calls, and functions the source defines, are unchanged. A global
 initializer that needs the helper produces
-``project.translate.metal-precise-math-unsupported``, and WGSL output refuses the
-profile as it refuses the precise functions. Reports, runtime manifests and
+``project.translate.metal-precise-math-unsupported``. Reports, runtime manifests and
 packages retain ``binary32TrigonometricAccuracyProfile`` and validate it against
 the resolved target and path options. The default remains target-native.
 
@@ -2293,6 +2330,29 @@ compound assignments produce
 ``project.translate.metal-multiplication-profile-unsupported``. Source-defined
 operators retain their ownership. Integer, half-only and binary64 arithmetic,
 stored operand words and the other arithmetic profiles are unchanged.
+
+HLSL sources can select the same policy for explicit runtime products.
+For example, a project matching the Direct3D 11 signed flush-to-zero rule
+for multiplication can use the following setting.
+
+.. code-block:: toml
+
+   [project.source_options.directx]
+   binary32_multiplication_profile = "rne-flush"
+
+The default leaves native multiplication in place, consistent with DXC's
+default ``-denorm any``. For single-file translation pass
+``source_options={"binary32_multiplication_profile": "rne-flush"}`` to
+``translate``. Use ``"rne-gradual"`` to retain subnormals instead. Both
+explicit modes add integer code and prevent contraction at the product.
+
+For HLSL the policy covers binary32 scalar and matching vector ``*``,
+including scalar splats, and ``*=`` on simple float variables with a
+side-effect-free right operand. Unknown operand types, mismatched vector
+widths and unproven compound updates produce
+``project.translate.hlsl-multiplication-profile-unsupported``.
+Matrix operations, overloaded operators, constant expressions, other
+arithmetic and intrinsic expansions keep their existing lowering.
 
 Reports, manifests and runtime packages retain ``binary32MultiplicationProfile``
 and validate it against resolved source, target and path-specific options.
@@ -2768,9 +2828,34 @@ loads, stores, products and elementwise operations become loops over them. The
 lanes share the work: of a matrix that is only stored, a lane computes one
 element of every ``lanes``. Sums of products are computed in ``float`` and
 rounded once to the element type of the result. A transposed load or store at a
-matrix origin other than zero is refused. ``thread_elements()`` reads the
-elements that one lane holds, so it depends on the lane mapping, and those
-programs use the policies below.
+matrix origin other than zero is refused.
+
+``thread_elements()`` reads the two elements that one lane holds. Metal does not
+document which elements these are; the ``tile_4x4_row_pair`` mapping, which Apple
+GPUs use, is the default for matrices of 8 by 8 elements in subgroups of 32
+lanes. Such a matrix becomes the vector of the lane's two elements, and a product
+reads the elements of the other lanes. The kernel requires subgroups of exactly
+32 lanes: the host has to ask for that width where the target can state it, and
+the shader does nothing on a device that runs it with another one.
+
+For native SPIR-V, select the target ``vulkan-khr-cooperative-matrix``.
+The project writes its assembly under ``vulkan/`` and records the requested
+profile in ``provenance.targetProfile``. Use separate invocations and output
+directories for different Vulkan profiles. Changing the profile invalidates a
+translation checkpoint.
+
+All invocations in a subgroup must reach each dynamic cooperative matrix
+instruction together. CrossTL checks enclosing branches, loop exits and the
+arguments at each call to a helper. A loop with a specialization constant
+bound and an induction variable can satisfy this rule. A break depending on
+``gl_LocalInvocationIndex`` can leave some lanes behind on the next iteration.
+
+When participation cannot be proved, translation stops with
+``project.translate.spirv-cooperative-matrix-unverified``. The diagnostic
+records the operation, ``uniformity`` and ``controllingExpression`` under
+``details.cooperativeMatrix``. Structural validation alone cannot detect this
+condition. A successful translation still requires the host to check that the
+device supports the requested matrix shapes, types and subgroup scope.
 
 Two optional target policies are available through project source options:
 

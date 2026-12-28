@@ -38,6 +38,7 @@ from .conversions import CONVERSION_RE
 __all__ = [
     "OpenCLVectorComponentMixin",
     "OpenCLVectorComponentUnsupportedError",
+    "selected_components",
 ]
 
 _LETTERS = "xyzw"
@@ -77,6 +78,24 @@ def _half_indices(member, lanes):
     else:
         selected = indices[1::2]
     return [index if index < lanes else None for index in selected]
+
+
+def selected_components(member, lanes):
+    """The component numbers that ``.member`` selects of ``lanes``, None for an undefined one; None if it is no selection."""
+    numbered = _NUMBERED.fullmatch(member)
+    if numbered is not None:
+        indices = [int(digit, 16) for digit in numbered.group("digits")]
+    elif member in _HALVES:
+        return _half_indices(member, lanes)
+    elif member and all(letter in _LETTER_INDEX for letter in member):
+        indices = [_LETTER_INDEX[letter] for letter in member]
+    else:
+        return None
+    if max(indices) >= lanes:
+        raise OpenCLVectorComponentUnsupportedError(
+            f"component selection '.{member}' reads past the {lanes} components of the vector it selects from"
+        )
+    return indices
 
 
 class OpenCLVectorComponentMixin:

@@ -8,9 +8,10 @@ The coverage branch splits the report further, so that no published file reaches
 :func:`site` leaves each backend's score and counts in ``coverage.json`` and moves its rows to the file named by its
 ``file`` field, ``features/<language>-<direction>.json``. :func:`load` reads either layout.
 
-A feature that ran on a runtime names it in its ``runtime`` field, and a row counts its probes per runtime in
+A feature that ran on a runtime names it in its ``runtime`` field. Rows and matrix cells count probes per runtime in
 ``executions``. A supported compute probe that a runtime did not run, or ran without a verdict, lists the reasons in
-``unrun``, each starting with ``on <runtime>``. A report written with ``--execution-only`` (``"execution_only": true``) measures rows that another
+``unrun``, each starting with ``on <runtime>``. A timeout or runtime error executing a translation whose native
+probe ran successfully also records that runtime and status in ``runtime_failures``. A report written with ``--execution-only`` (``"execution_only": true``) measures rows that another
 report measures in full, only to run their probes on another runtime, as the Windows job runs the HLSL probes on
 Direct3D 12 WARP. :func:`merge` keeps the full report's verdicts and adds the execution verdicts of such a report to
 them (:func:`_with_executions`).
@@ -23,6 +24,7 @@ import json
 import re
 import subprocess
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 from . import execution, ir, linking, lowering, upstream, validators
@@ -39,9 +41,7 @@ FEATURE_FILE = re.compile(r"features/[a-z0-9]+-[a-z]+\.json")
 CELL_FILE = re.compile(r"features/pairs/[a-z0-9]+-to-[a-z0-9]+\.json")
 # Directions without a score, and why; the report lists them so a reader can tell "not measured" from 0 %. Their rows
 # have ``offered`` false, the name coverage.json has always used for a row without features.
-NOT_MEASURED = {
-    ("opencl", "output"): "the OpenCL C generator has no output probes yet",
-}
+NOT_MEASURED: dict[tuple[str, str], str] = {}
 
 
 def _commit() -> str:
@@ -115,6 +115,31 @@ def _score(group: list[Result]) -> dict:
     }
 
 
+def _verdict(result: Result) -> dict:
+    """Evidence for this feature, kept separately from the row or cell totals."""
+    language = result.into or result.feature.language
+    return {
+        "name": result.feature.name,
+        "category": result.feature.category,
+        "outcome": result.outcome,
+        **({"rust_profile": result.rust_profile} if result.rust_profile else {}),
+        **(
+            {"validator": result.validator}
+            if result.validator and result.validator != validators.TOOLS.get(language)
+            else {}
+        ),
+        **({"linked": result.linked} if result.linked else {}),
+        **({"detail": result.detail} if result.detail else {}),
+        **({"runtime": result.runtime} if result.runtime else {}),
+        **({"unrun": [result.unrun]} if result.unrun else {}),
+        **(
+            {"runtime_failures": result.runtime_failures}
+            if result.runtime_failures
+            else {}
+        ),
+    }
+
+
 def _pairs(
     results: list[Result], cells: list[tuple[str, str]], execute: bool
 ) -> list[dict]:
@@ -129,6 +154,16 @@ def _pairs(
     measured = []
     for (source, target), group in sorted(grouped.items()):
         group.sort(key=lambda r: r.feature.key)
+        verdicts = []
+        # Keep up to two small probes per cell. A broken compiler must not
+        # copy an entire backend's source corpus into the published matrix.
+        remaining = 2
+        for result in group:
+            verdict = _verdict(result)
+            if remaining and result.rejected and result.outcome == "wrong":
+                verdict["rejected"] = result.rejected
+                remaining -= 1
+            verdicts.append(verdict)
         measured.append(
             {
                 "source": source,
@@ -141,15 +176,7 @@ def _pairs(
                     execute,
                 ),
                 **_score(group),
-                "features": [
-                    {
-                        "name": r.feature.name,
-                        "category": r.feature.category,
-                        "outcome": r.outcome,
-                        **({"detail": r.detail} if r.detail else {}),
-                    }
-                    for r in group
-                ],
+                "features": verdicts,
             }
         )
     return measured
@@ -208,14 +235,8 @@ def build(
                     **_score(group),
                     "features": [
                         {
-                            "name": r.feature.name,
-                            "category": r.feature.category,
+                            **_verdict(r),
                             "group": r.feature.group,
-                            "outcome": r.outcome,
-                            **({"detail": r.detail} if r.detail else {}),
-                            **({"runtime": r.runtime} if r.runtime else {}),
-                            **({"linked": r.linked} if r.linked else {}),
-                            **({"unrun": [r.unrun]} if r.unrun else {}),
                             **({"semantic": r.semantic} if r.semantic else {}),
                             **({"expressed": r.expressed} if r.expressed else {}),
                             **(
@@ -269,6 +290,99 @@ def _runtimes(feature: dict) -> set[str]:
     return {name.strip() for name in feature.get("runtime", "").split(",")} - {""}
 
 
+def execution_verdicts(row: dict) -> Iterator[tuple[dict, str]]:
+    """Runtime comparisons with a verdict, including mismatches, consistent with the per-device totals."""
+    total = row.get("executed")
+    counts = row.get("executions")
+    if (
+        row.get("executes") is not True
+        or type(total) is not int
+        or total <= 0
+        or not isinstance(counts, dict)
+    ):
+        return
+    measured = []
+    named = Counter()
+    for feature in row.get("features", []):
+        names = feature.get("runtime", "")
+        if not isinstance(names, str):
+            return
+        devices = {s.strip() for s in names.split(",")} - {""}
+        if devices:
+            measured.append((feature, devices))
+            named.update(devices)
+    # Older matrix reports contain a total but no per-feature evidence.
+    if len(measured) != total:
+        return
+    declared = row.get("runtime", "")
+    if not isinstance(declared, str):
+        return
+    devices_in_summary = {name.strip() for name in declared.split(",")}
+    for feature, devices in measured:
+        errors = feature.get("runtime_failures", {})
+        unrun = feature.get("unrun", [])
+        if (
+            feature.get("outcome") not in ("supported", "wrong")
+            or not isinstance(errors, dict)
+            or not isinstance(unrun, list)
+            or not all(isinstance(reason, str) for reason in unrun)
+        ):
+            continue
+        for device in devices - errors.keys():
+            if (
+                re.fullmatch("[a-z][a-z0-9-]*", device)
+                and ("runtime" not in row or device in devices_in_summary)
+                and type(counts.get(device)) is int
+                and counts[device] == named[device]
+                and not any(reason.startswith(f"on {device},") for reason in unrun)
+            ):
+                yield feature, device
+
+
+def successful_executions(row: dict) -> Iterator[tuple[dict, str]]:
+    """Features with a successful verdict on a runtime."""
+    for feature, device in execution_verdicts(row):
+        if feature["outcome"] == "supported":
+            yield feature, device
+
+
+def link_verdicts(row: dict) -> Iterator[tuple[dict, str]]:
+    """Driver checks with a verdict, including rejected translations, consistent with the linked total."""
+    total, contexts = row.get("linked"), row.get("linker")
+    if type(total) is not int or total <= 0 or not isinstance(contexts, str):
+        return
+    measured = [f for f in row.get("features", []) if f.get("linked")]
+    if len(measured) != total:
+        return
+    declared = {name.strip() for name in contexts.split(",")}
+    for feature in measured:
+        context = feature["linked"]
+        unrun = feature.get("unrun", [])
+        if (
+            feature.get("outcome") in ("supported", "wrong")
+            and isinstance(context, str)
+            and context in declared
+            # The driver can link a compute probe whose subsequent execution has no verdict.
+            and isinstance(unrun, list)
+            and all(
+                isinstance(reason, str)
+                and not (
+                    reason.startswith(f"on {context},")
+                    and linking.missing_verdict(reason)
+                )
+                for reason in unrun
+            )
+        ):
+            yield feature, context
+
+
+def successful_links(row: dict) -> Iterator[tuple[dict, str]]:
+    """Supported probes whose native and translated shaders both linked on the recorded context."""
+    for feature, context in link_verdicts(row):
+        if feature["outcome"] == "supported":
+            yield feature, context
+
+
 def _with_executions(row: dict, extra: dict) -> dict:
     """``row`` with the execution verdicts of ``extra``, an execution-only report's measurement of the same row.
 
@@ -290,6 +404,11 @@ def _with_executions(row: dict, extra: dict) -> dict:
                 feature.update(outcome="wrong", detail=other["detail"])
         elif other.get("unrun") and feature["outcome"] == "supported":
             feature = {**feature, "unrun": [*feature.get("unrun", []), *other["unrun"]]}
+            if other.get("runtime_failures") and other["outcome"] == "supported":
+                feature["runtime_failures"] = {
+                    **feature.get("runtime_failures", {}),
+                    **other["runtime_failures"],
+                }
         features.append(feature)
     score = Score()
     for feature in features:

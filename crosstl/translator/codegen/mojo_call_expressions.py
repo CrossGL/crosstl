@@ -3,11 +3,16 @@
 import re
 
 from ..ast import (
+    BinaryOpNode,
+    IdentifierNode,
+    LiteralNode,
     MemberAccessNode,
+    PrimitiveType,
 )
 from ..refusals import (
     MojoRefusal,
 )
+from ..semantics.mojo_sync import MOJO_SYNC_FUNCTIONS
 from ..semantics.sampler_states import is_sampler_constructor
 from .generic_function_utils import (
     generate_numeric_trait_method_call,
@@ -26,6 +31,7 @@ from .mojo_min_max import generate_mojo_min_max
 from .mojo_numeric_functions import (
     generate_mojo_numeric_function_call,
 )
+from .mojo_sync_calls import generate_mojo_sync_call
 from .mojo_tables import (
     MOJO_GENERIC_TEXTURE_BUILTINS,
     MOJO_IMAGE_ATOMIC_BUILTINS,
@@ -133,6 +139,18 @@ class MojoCallExpressionMixin:
             )
             return f"{call_name}({args})"
 
+        if func_name in MOJO_SYNC_FUNCTIONS:
+            return generate_mojo_sync_call(self, func_name, expr.args)
+
+        expr = self.mojo_common_type_call(func_name, expr)
+        if func_name == "assert" and len(expr.args) == 1:
+            condition = expr.args[0]
+            if self.expression_result_type(condition) != "bool":
+                condition = BinaryOpNode(
+                    condition, "!=", LiteralNode(0, PrimitiveType("int"))
+                )
+            return f'debug_assert[assert_mode="safe"]({self.generate_expression(condition)})'
+
         reduction = self.generate_boolean_vector_reduction(func_name, expr.args)
         if reduction is not None:
             return reduction
@@ -149,12 +167,10 @@ class MojoCallExpressionMixin:
 
         if func_name in {"fract", "frac"}:
             return self.generate_fract_call(expr.args)
-        if (
-            func_name == "roundEven"
-            and len(expr.args) == 1
-            and not self.is_user_defined_function(func_name)
-        ):
+        if func_name == "roundEven" and len(expr.args) == 1:
             return self.generate_round_even_call(expr.args[0])
+        if func_name == "fmod" and len(expr.args) == 2:
+            return self.generate_mojo_fmod(*expr.args)
         if func_name == "mod":
             return self.generate_mod_call(expr.args)
         if func_name == "saturate":
@@ -171,8 +187,8 @@ class MojoCallExpressionMixin:
             min_max_call = generate_mojo_min_max(self, func_name, expr.args)
             if min_max_call is not None:
                 return min_max_call
-        if func_name == "smoothstep":
-            smoothstep_call = self.generate_smoothstep_call(expr.args, target_type)
+        if func_name in ("smoothstep", "step"):
+            smoothstep_call = self.generate_step_call(func_name, expr.args, target_type)
             if smoothstep_call is not None:
                 return smoothstep_call
         if func_name == "atan" and len(expr.args) == 2:
@@ -310,6 +326,20 @@ class MojoCallExpressionMixin:
         if func_name in self.struct_types:
             return self.generate_struct_function_constructor_call(
                 expr, func_name, target_context, target_type
+            )
+
+        if (
+            func_name == "sign"
+            and len(expr.args) == 1
+            and isinstance(expr.args[0], IdentifierNode)
+            and not self.is_user_defined_function(func_name)
+        ):
+            # The helper that rounds halfway cases away from zero, added after the other built-ins were defined.
+            value = self.generate_expression(expr.args[0])
+            one = self.map_type(self.expression_result_type(expr.args[0]) or "float")
+            return (
+                f"({one}(1.0) if {value} > 0.0 else "
+                f"({one}(-1.0) if {value} < 0.0 else {one}(0.0)))"
             )
 
         args = ", ".join(self.generate_expression(arg) for arg in expr.args)

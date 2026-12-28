@@ -124,7 +124,6 @@ def test_typed_accesses_import_as_word_accesses(tmp_path, statement, expected):
     [
         ("half v = src.Load<half>(0);", "Load<half>"),
         ("float4x4 v = src.Load<float4x4>(0);", "Load<float4x4>"),
-        ("double v = 1.0; dst.Store(0, v);", "Store of a double"),
     ],
 )
 def test_other_byte_address_types_are_refused(tmp_path, statement, message):

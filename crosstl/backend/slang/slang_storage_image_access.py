@@ -19,6 +19,8 @@ image operations the HLSL importer writes:
   ``InterlockedCompareStoreFloatBitwise(dest, compare, value)`` on a ``float``
   location stay calls of those names, the CrossGL form the HLSL importer writes
   and the shared atomic canonicalization rewrites to a bitwise ``atomicCompSwap``.
+  Slang also declares the store for integer operands, where it is an ordinary
+  integer compare-exchange.
 
 Every other texel write (one inside an expression, an atomic on float texels)
 and every ``Interlocked*`` operation CrossGL has no atomic for is refused
@@ -34,6 +36,7 @@ from ..common_ast import (
     AssignmentNode,
     BinaryOpNode,
     CallNode,
+    CastNode,
     FunctionCallNode,
     MemberAccessNode,
     MethodCallNode,
@@ -43,6 +46,7 @@ from ..common_ast import (
 )
 from ..import_refusals import SlangImportRefused
 from ..storage_image_texels import storage_image_element_type
+from .slang_pointers import pointee
 
 __all__ = ["SlangStorageImageAccessMixin", "texel_element_shape"]
 
@@ -69,6 +73,10 @@ _INTERLOCKED = {
         (3,),
     ),
 }
+
+# These SPIR-V intrinsics take a device address, a value and an out argument. The scalar form
+# selects a lane of an atomic half2 add by address. A scalar atomicAdd would change its semantics.
+_HALF_ADDS = {"InterlockedAddF16Emulated": "half", "InterlockedAddF16x2": "half2"}
 
 # Shader model 6.6 float compare-exchanges -> argument count. They compare the operands' bits.
 _FLOAT_BITWISE = {
@@ -411,6 +419,17 @@ class SlangStorageImageAccessMixin:
         if expr.name in self.user_function_names:
             return None
         args = list(expr.args or [])
+        if function_name in _HALF_ADDS:
+            return self.half_interlocked_add(function_name, args, is_main)
+        if function_name == "InterlockedCompareStoreFloatBitwise" and len(args) == 3:
+            # Slang's hlsl.meta.slang declares the store over T: IAtomicable. On integer operands it
+            # calls the same __atomic_compare_exchange as InterlockedCompareStore. The similarly
+            # named InterlockedCompareExchangeFloatBitwise overloads are float-only.
+            shape = self.storage_image_value_shape(args[0])
+            if shape in (("int", 1), ("uint", 1)) and all(
+                self.storage_image_value_shape(arg) == shape for arg in args[1:]
+            ):
+                function_name = "InterlockedCompareStore"
         if function_name in _FLOAT_BITWISE:
             return self.float_bitwise_interlocked_call(function_name, args, is_main)
         location_atomic, image_atomic, value_count = self.interlocked_operation(
@@ -441,6 +460,43 @@ class SlangStorageImageAccessMixin:
         return self.atomic_call_text(
             call_name, operands, args[1:], value_count, family, is_main
         )
+
+    def half_interlocked_add(self, name, args, is_main):
+        """Keep the native operation, including the previous value and the original pointer expression."""
+        if len(args) != 3:
+            raise SlangImportRefused(
+                [f"Slang {name} takes 3 arguments, not {len(args)}"]
+            )
+        dest, _, output = args
+        needed = _HALF_ADDS[name]
+        typed = self.matrix_value_type(dest)
+        element = (
+            pointee(self.resolve_type_alias(typed[0]))
+            if typed and not typed[1]
+            else None
+        )
+        if not element or self.map_type(self.resolve_type_alias(element)) not in (
+            needed,
+            "float16_t" if needed == "half" else "f16vec2",
+        ):
+            raise SlangImportRefused([f"Slang {name} needs a {needed}* device pointer"])
+        self.refuse_storage_image_texel_write(output)
+        if not isinstance(
+            output, (VariableNode, ArrayAccessNode, MemberAccessNode)
+        ) and not (isinstance(output, UnaryOpNode) and output.op == "*"):
+            raise SlangImportRefused([f"Slang {name} needs a writable previous value"])
+        if isinstance(dest, CastNode):
+            # Keep a physical address as an address through CrossGL. Storage-backed pointer
+            # reinterpretation applies to a buffer view, not to this integer.
+            address = self.matrix_value_type(dest.expression)
+            if (
+                address
+                and not address[1]
+                and self.resolve_type_alias(address[0]) == "uint64_t"
+            ):
+                args[0] = dest.expression
+        rendered = [self.generate_expression(arg, is_main) for arg in args]
+        return f"{name}({', '.join(rendered)})"
 
     def float_bitwise_interlocked_call(self, function_name, args, is_main):
         """``InterlockedCompare*FloatBitwise(...)`` on a ``float`` location, kept as the HLSL importer keeps it."""

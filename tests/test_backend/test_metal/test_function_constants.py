@@ -140,3 +140,35 @@ def test_a_default_is_kept_for_every_spelling_of_the_index(tmp_path, index):
     code = crosstl.translate(source, backend="opengl", format_output=False)
 
     assert "layout(constant_id = 65) const int scale = 3;" in code
+
+
+@pytest.mark.parametrize(
+    "target, stride",
+    [
+        ("wgsl", "@group(0) @binding(2)"),
+        ("opengl", "binding = 2) uniform"),
+        ("slang", "[[vk::binding(2, 0)]] ConstantBuffer<int> stride"),
+        ("directx", "register(b2)"),
+        ("rust", "descriptor_set = 0, binding = 2)] stride: &i32"),
+    ],
+)
+def test_an_argument_bound_under_a_function_constant_has_the_next_index(
+    tmp_path, target, stride
+):
+    """Such an argument without a buffer index had no binding: WGSL and GLSL used a name that nothing declared."""
+    path = tmp_path / "k.metal"
+    path.write_text("""#include <metal_stdlib>
+using namespace metal;
+constant bool masked [[function_constant(20)]];
+kernel void k(device float* o, const device float* mask [[function_constant(masked)]],
+              const constant int& stride [[function_constant(masked)]], const constant int& other,
+              uint i [[thread_position_in_grid]]) {
+  o[i] = other;
+  if (masked) o[i] = mask[i * stride];
+}
+""")
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    assert stride in code
+    crossgl = crosstl.translate(str(path), backend="cgl", format_output=False)
+    assert "mask @function_constant(masked) @buffer(1)" in crossgl
+    assert "other @buffer(3)" in crossgl

@@ -18,7 +18,7 @@ from ..pending_receiver_structs import (
     functor_member_keeps_members,
     receiver_keeps_members,
 )
-from ..reference_binding import argument_binds_parameter
+from ..reference_binding import argument_binds_parameter, resolve_qualified_aliases
 from ..source_analysis_cache import memoized
 from .member_typedef_receivers import member_typedef_target, names_library_template
 from .qualified_receivers import qualified_struct_receiver
@@ -510,6 +510,13 @@ class MetalReceiverMethodMixin:
                         )
                         or inferred_type
                     )
+            if "::" in inferred_type:
+                # ``Frag::frag_type`` names what the parameter's plain ``frag_type`` does.
+                resolved = resolve_qualified_aliases(
+                    self, inferred_type, structs_by_name
+                )
+                if resolved is not None:
+                    inferred_type = self._normalize_inferred_type(resolved)
             inferred_types.append(inferred_type)
         # A reference parameter binds an argument of its referenced type
         # (reference_binding.py), although the two spellings differ.

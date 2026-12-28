@@ -33,11 +33,7 @@ class MetalSelectionHeaderMixin:
         self.eat("LPAREN")
         leading = []
         if self.selection_header_token("SEMICOLON") is not None:
-            if self.current_token[0] != "SEMICOLON":
-                leading.append(self.parse_for_init())
-                if self.current_token[0] == "COMMA":
-                    leading = self.parse_for_tail_items(leading[0], "SEMICOLON")
-            self.eat("SEMICOLON")
+            leading = self.parse_init_statement()
         declarations, condition = self.parse_condition()
         self.eat("RPAREN")
         return leading + declarations, condition
@@ -46,7 +42,7 @@ class MetalSelectionHeaderMixin:
         """``(declarations, condition)`` of ``T x = f()`` or of an expression."""
         leading = []
         if self.is_condition_declaration():
-            declaration = self.parse_for_init()
+            declaration = self.parse_init_declarator(*self.parse_type_specifier())
             leading.append(declaration)
             variable = (
                 declaration.left

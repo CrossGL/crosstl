@@ -111,11 +111,36 @@ def _call(name: str):
     return FunctionCallNode(name, [])
 
 
+def function_execution_models(instructions, entry_points):
+    """``{function: execution models}`` of the entry points that reach each function.
+
+    A function no entry point reaches gets the models of the whole module.
+    """
+    calls, function = {}, None
+    for result, opcode, operands, _line in instructions:
+        if opcode == "OpFunction":
+            function = result
+            calls[function] = set()
+        elif opcode == "OpFunctionCall" and len(operands) > 1:
+            calls[function].add(operands[1])
+    models = {name: set() for name in calls}
+    for entry in entry_points:
+        waiting, seen = [entry["id"]], set()
+        while waiting:
+            name = waiting.pop()
+            if name in calls and name not in seen:
+                seen.add(name)
+                models[name].add(entry["execution_model"])
+                waiting.extend(calls[name])
+    module = {entry["execution_model"] for entry in entry_points}
+    return {name: sorted(found or module) for name, found in models.items()}
+
+
 def spirv_barrier_statements(opcode: str, operand_values, execution_models):
     """CrossGL statements for one ``OpControlBarrier`` or ``OpMemoryBarrier``.
 
     ``operand_values`` are the instruction's constant operand values in SPIR-V order and ``execution_models`` the
-    module's entry point execution models.
+    execution models of the entry points that reach the barrier.
     """
     if opcode == "OpMemoryBarrier":
         scope = _constant_value(operand_values[0], opcode, "Memory scope")

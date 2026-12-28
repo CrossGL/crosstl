@@ -126,9 +126,9 @@ def test_a_bounded_index_still_sizes_the_array(tmp_path):
             "declare the array with a size (",
         ),
         (
-            "StructuredBuffer<vec4> tex[] @binding(0);",
-            "tex[i][0]",
-            "declare the array with a size (",
+            "StructuredBuffer<vec4> tex[] @binding(0); StructuredBuffer<vec4> base @binding(1);",
+            "tex[i][0] + base[0]",
+            "higher binding than base",
         ),
     ],
     ids=["texture-above", "two-arrays", "buffers"],
@@ -187,7 +187,8 @@ void main() { color = texture(nonuniformEXT(sampler2D(tex[i], s)), uv); }
     code = _translate(tmp_path, source, "frag", target)
 
     if target == "opengl":
-        assert "texture(tex[nonuniformEXT(i)], uv)" in code
+        assert "cgl_nonuniform_tex(int(i), uv)" in code
+        assert "texture(tex[nonuniformEXT(element)], a2)" in code
         _check(tmp_path, code)
     elif target == "hlsl":
         assert "tex[NonUniformResourceIndex(input.i)].Sample(s, input.uv)" in code

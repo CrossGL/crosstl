@@ -63,8 +63,9 @@ class ASTNode:
             yield node
 
             children = _child_node_list(node)
-            children.reverse()
-            stack.extend(children)
+            if children:
+                children.reverse()
+                stack.extend(children)
 
     def bind_parent_links(self, parent=None):
         """Set parent links for this structural subtree and return ``self``."""
@@ -110,6 +111,21 @@ FIELD_KINDS = {
 }
 
 
+class NodeFacts(dict):
+    """What an analysis found out about a node, such as the range of each variable there, kept in one of its fields.
+
+    It holds names and numbers and no nodes, so the walks over a program pass it by.
+    """
+
+    __slots__ = ()
+
+    def __deepcopy__(self, memo):
+        return NodeFacts(self)
+
+
+FIELD_KINDS[NodeFacts] = FIELD_LEAF
+
+
 def field_kind(value):
     """The structural kind (``FIELD_*``) of a field value, cached per type in :data:`FIELD_KINDS`.
 
@@ -137,31 +153,55 @@ def field_kind(value):
     return kind
 
 
+# The fields a node with a given attribute layout (its attribute names, in order) may hold children in. The nodes of
+# a program have a few dozen layouts, so one lookup of the layout replaces a test of every attribute's name.
+_CHILD_FIELDS = {}
+
+
 def _child_node_list(node):
     """A new list of ``node``'s direct structural children, in :meth:`ASTNode.child_nodes` order."""
     children = []
-    append = children.append
-    yielded = set()
+    attributes = node.__dict__
+    fields = _CHILD_FIELDS.get(tuple(attributes))
+    if fields is None:
+        layout = tuple(attributes)
+        fields = _CHILD_FIELDS[layout] = tuple(
+            name for name in layout if name not in AST_CHILD_FIELD_EXCLUSIONS
+        )
+    # Unary and binary nodes account for most walks. Retain their fields
+    # by identity, and record ids only for additional distinct fields.
+    first = second = None
+    yielded = ()
     kinds = FIELD_KINDS
-    exclusions = AST_CHILD_FIELD_EXCLUSIONS
-    for field_name, value in vars(node).items():
-        if field_name in exclusions:
+    for field_name in fields:
+        value = attributes[field_name]
+        if not value:
+            # Most attributes are unset, or are empty lists, and a node is always true.
             continue
         kind = kinds.get(type(value))
         if kind is None:
             kind = field_kind(value)
         if kind == FIELD_LEAF:
             continue
-        value_id = id(value)
-        if value_id in yielded:
+        if first is None:
+            first = value
+        elif value is first:
             continue
-        yielded.add(value_id)
+        elif second is None:
+            second = value
+        elif value is second:
+            continue
+        else:
+            value_id = id(value)
+            if value_id in yielded:
+                continue
+            yielded += (value_id,)
         if kind == FIELD_NODE:
-            append(value)
+            children.append(value)
         elif kind == FIELD_LIST or kind == FIELD_TUPLE:
             for item in value:
                 if isinstance(item, ASTNode):
-                    append(item)
+                    children.append(item)
                 elif isinstance(item, _AST_CHILD_CONTAINERS):
                     _append_ast_child_nodes(item, children)
         else:
@@ -683,6 +723,11 @@ class StageMap(dict):
 
     def copy(self):
         return StageMap(self)
+
+    def __reduce__(self):
+        # Initialize the stage lists before a worker restores any dictionary
+        # items. The instance state then restores the full duplicate lists.
+        return type(self), (), vars(self), None, iter(dict.items(self))
 
     def __deepcopy__(self, memo):
         result = StageMap()
@@ -1835,7 +1880,12 @@ class CooperativeMatrixOpNode(ExpressionNode):
             "elementwise_add",
             "elementwise_subtract",
             "elementwise_multiply",
+            "elementwise_divide",
             "negate",
+            "scale",
+            "convert",
+            "lane_element",
+            "lane_length",
         }
     )
 

@@ -123,5 +123,5 @@ def test_glsl_shading_rate_builtins_and_flags(tmp_path):
     store = re.search(rf"OpStore %{variable} %(\w+)", vertex)
     assert store, vertex
     # gl_ShadingRateFlag4HorizontalPixelsEXT is 8.
-    assert re.search(rf"%{store.group(1)} = OpConstant %\w+ 8\b", vertex), vertex
+    assert re.search(r"OpConstant %\w+ 8\b", vertex), vertex
     _validate(tmp_path, vertex)

@@ -37,6 +37,8 @@ from .ast_walk import walk_ast_values
 
 __all__ = [
     "SLANG_EXTENDED_WAVE_OPERATIONS",
+    "WAVE_INTEGER_TYPE",
+    "WAVE_VALUE_TYPE",
     "generate_slang_extended_wave_operation",
     "mark_whole_value_votes",
 ]
@@ -87,11 +89,11 @@ _BITWISE = frozenset(
 )
 _QUAD_VOTES = frozenset({"QuadAll", "QuadAny"})
 _PREDICATES = _QUAD_VOTES | {"WaveActiveCountBits", "WavePrefixCountBits"}
-_NUMERIC = re.compile(
+WAVE_VALUE_TYPE = re.compile(
     r"(?:bool|int|uint|float|double|half|int8_t|uint8_t|int16_t|uint16_t|int64_t|uint64_t)[234]?"
     r"|vector<\s*\w+\s*,\s*[234]\s*>"
 )
-_INTEGER = re.compile(
+WAVE_INTEGER_TYPE = re.compile(
     r"(?:int|uint|int8_t|uint8_t|int16_t|uint16_t|int64_t|uint64_t)[234]?"
     r"|vector<\s*u?int(?:8|16|64)_t\s*,\s*[234]\s*>"
 )
@@ -113,7 +115,7 @@ def _bitwise_operand(codegen, operation, value_type, rendered):
     if boolean:
         width = boolean.group(1)
         return f"uint{width}({rendered})", f"({{call}} != uint{width}(0))", None
-    if not _INTEGER.fullmatch(value_type):
+    if not WAVE_INTEGER_TYPE.fullmatch(value_type):
         return (
             None,
             None,
@@ -257,7 +259,7 @@ def generate_slang_extended_wave_operation(codegen, node):
             return _refuse(
                 codegen, operation, f"predicate must be scalar bool, got {value_type}"
             )
-    elif not _NUMERIC.fullmatch(value_type):
+    elif not WAVE_VALUE_TYPE.fullmatch(value_type):
         return _refuse(
             codegen, operation, f"value must be a scalar or vector, got {value_type}"
         )

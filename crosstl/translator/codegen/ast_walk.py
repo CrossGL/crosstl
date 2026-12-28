@@ -6,7 +6,7 @@ the node count times the nesting depth, and a deep expression could exceed the
 recursion limit. This walk keeps an explicit stack of iterators instead and
 yields exactly the same objects in exactly the same order:
 
-- ``None``, ``str``, ``int``, ``float`` and ``bool`` values are skipped;
+- ``None``, ``str``, ``int``, ``float``, ``bool`` and ``NodeFacts`` values are skipped;
 - ``dict`` values, and the items of a ``list``, ``tuple`` or ``set``, are
   visited in iteration order, and the containers themselves are not yielded;
 - any other object is yielded once (by identity), then its ``vars()`` values are
@@ -19,6 +19,8 @@ just received.
 
 from typing import Any, Iterator
 
+from ..ast import FunctionNode, NodeFacts
+
 _SCALARS = (str, int, float, bool)
 _SEQUENCES = (list, tuple, set)
 
@@ -30,7 +32,7 @@ _MAPPING = 1
 _SEQUENCE = 2
 _OBJECT = 3
 _OPAQUE = 4
-_KINDS = {type(None): _SKIP}
+_KINDS = {type(None): _SKIP, NodeFacts: _SKIP}
 
 
 def _value_kind(value: Any) -> int:
@@ -84,3 +86,44 @@ def walk_ast_values(root: Any) -> Iterator[Any]:
                 break
         else:
             stack.pop()
+
+
+class WalkedProgram:
+    """A program that no longer changes, walked once for all of its readers.
+
+    A generator asks some forty questions of a whole program before it writes the first line (which extensions,
+    which resources, which called functions), and each of them walks every node.
+    """
+
+    def __init__(self, root: Any):
+        # Only keep full walks of the program and its lowered functions.
+        # Saving every subtree would use quadratic space in a nested expression.
+        self.root = root
+        self._program = list(walk_ast_values(root))
+        self._bodies = {
+            id(node.body): node.body
+            for node in self._program
+            if isinstance(node, FunctionNode) and node.body is not None
+        }
+        self._walks = {}
+        # Shared subtrees and parent links can make every body reach most of
+        # the program. Retain at most one more program's worth of references.
+        self._remaining = len(self._program)
+
+    def walk(self, root: Any) -> Iterator[Any]:
+        """Give each reader an independent iterator over the same node order."""
+        if root is self.root:
+            return iter(self._program)
+        key = id(root)
+        if key not in self._bodies:
+            # A specialized function or a replacement body can still change.
+            return walk_ast_values(root)
+        if key not in self._walks:
+            if self._remaining <= 0:
+                return walk_ast_values(root)
+            nodes = list(walk_ast_values(root))
+            self._remaining -= len(nodes)
+            if self._remaining < 0:
+                return iter(nodes)
+            self._walks[key] = nodes
+        return iter(self._walks[key])

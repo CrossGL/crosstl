@@ -138,6 +138,12 @@ def test_the_flags_of_the_type_of_a_query_are_part_of_its_trace(tmp_path):
     assert "rayQueryGetCommittedIntersection(&q).kind == 1u" in code
 
 
+def test_transposed_transforms(tmp_path):
+    body = "outp[0] = mul(float4(1, 2, 3, 1), q.CommittedObjectToWorld4x3()).x;"
+    code = _wgsl(tmp_path, HLSL.format(helper="", body=body), ".hlsl")
+    assert "transpose(rayQueryGetCommittedIntersection(&q).object_to_world)" in code
+
+
 def test_an_entry_point_may_take_the_acceleration_structure(tmp_path):
     code = _wgsl(tmp_path, METAL, ".metal")
     assert "var scene: acceleration_structure;" in code

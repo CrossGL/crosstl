@@ -12,13 +12,17 @@ from .wgsl_entry_resources import (
     METAL_BINDING_CLASSES,
     is_entry_opaque_resource_parameter,
 )
+from .wgsl_helper_samplers import textures_without_sampler
 from .wgsl_stage_io import is_system_semantic_key
+from .wgsl_variable_initializers import becomes_constant
 
 
 class WGSLBindingMixin:
     """Binding members of ``WGSLCodeGen``."""
 
     def stage_return_attributes(self, stage_name, function):
+        if stage_name == "task":
+            return ("@builtin(mesh_task_size)",)
         attributes = getattr(function, "attributes", []) or []
         if not attributes and stage_name == "fragment":
             return_type = getattr(function, "return_type", None)
@@ -76,6 +80,7 @@ class WGSLBindingMixin:
             "invariant",
             "interpolate",
             "location",
+            "per_primitive",
         }:
             return None
 
@@ -327,6 +332,8 @@ class WGSLBindingMixin:
         for node in cbuffers:
             yield node
         for node in global_variables:
+            if becomes_constant(node):
+                continue
             yield node
             for info in self.resource_paths_for_type(self.declared_resource_type(node)):
                 yield info["member"]
@@ -477,6 +484,16 @@ class WGSLBindingMixin:
             if getattr(stage_node, "entry_point", None) is not None
         )
         texture_parameters = {}
+        self._bare_texture_parameters = textures_without_sampler(
+            functions,
+            lambda declared: self.sampled_texture_type(declared) is not None,
+            self.is_sampler_type,
+            {
+                node.name
+                for node in getattr(ast, "global_variables", None) or []
+                if self.is_sampler_type(getattr(node, "var_type", None))
+            },
+        )
         for function in functions:
             indices = [
                 index
@@ -484,6 +501,7 @@ class WGSLBindingMixin:
                     getattr(function, "parameters", []) or []
                 )
                 if self.sampled_texture_type(parameter.param_type) is not None
+                and id(parameter) not in self._bare_texture_parameters
             ]
             if indices:
                 for key in self.function_metadata_keys(function):

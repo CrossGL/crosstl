@@ -15,10 +15,11 @@ from pathlib import Path
 from crosstl.translator.codegen.host_workgroup_size_ids import (
     HOST_WORKGROUP_SIZE_MACROS,
 )
+from tools.coverage.validators import webgl_checked_source
 
 from ..process import run
 from ..toolchains import tool
-from ..validators import dxil_is_signed, hlsl_arguments
+from ..validators import dxil_is_signed, hlsl_arguments, spirv_layout_flags
 from .manifest import GLSLANG_STAGE, RAY_TRACING
 
 TIMEOUT = 120
@@ -145,6 +146,7 @@ def hlsl_entries(text, stages):
 # the intrinsic is therefore checked as SPIR-V; one that declares its own printf function is still checked as DXIL.
 HLSL_SPIRV_ARGUMENTS = ("-spirv", "-fspv-target-env=vulkan1.1")
 HIT_OBJECT = re.compile(r"\bdx\s*::\s*(?:HitObject|MaybeReorderThread)\b")
+TRIANGLE_CORNERS = re.compile(r"\b(?:Candidate|Committed)?TriangleObjectPositions\b")
 PRINTF_CALL = re.compile(r"\bprintf\s*\(")
 PRINTF_DECLARATION = re.compile(r"\b(?!return\b|else\b|case\b)\w+[\s*&]+printf\s*\(")
 
@@ -156,17 +158,22 @@ def calls_printf_intrinsic(text):
 
 
 def hlsl_shader_model(text):
-    """The Shader Model that checks HLSL source: 6.6, or 6.9 where the source uses hit objects."""
-    return "6_9" if HIT_OBJECT.search(COMMENTS.sub(" ", text)) else "6_6"
+    """The Shader Model that checks HLSL source: 6.6, 6.9 for hit objects, or 6.10 for the corners of a hit triangle."""
+    text = COMMENTS.sub(" ", text)
+    if TRIANGLE_CORNERS.search(text):
+        return "6_10"
+    return "6_9" if HIT_OBJECT.search(text) else "6_6"
 
 
 def check_hlsl(path, scratch, stages):
-    missing = _missing("dxc")
-    if missing:
-        return missing
     text = Path(path).read_text(errors="replace")
     spirv = calls_printf_intrinsic(text)
     model = hlsl_shader_model(text)
+    # Only DXC's preview knows Shader Model 6.10.
+    compiler = "dxc-preview" if model == "6_10" else "dxc"
+    missing = _missing(compiler)
+    if missing:
+        return missing
     # Native 16-bit scalars, vectors (float16_t3) and matrices need -enable-16bit-types.
     extra = hlsl_arguments(path)
     entries = hlsl_entries(text, stages)
@@ -183,7 +190,7 @@ def check_hlsl(path, scratch, stages):
         output = Path(scratch) / f"entry{index}.{'spv' if spirv else 'dxil'}"
         result = run(
             [
-                *tool("dxc").command,
+                *tool(compiler).command,
                 *(HLSL_SPIRV_ARGUMENTS if spirv else ()),
                 path,
                 "-T",
@@ -215,8 +222,12 @@ def check_hlsl(path, scratch, stages):
 
 
 # Stages the GLSL generator writes with an extension defined only for SPIR-V generation.
-VULKAN_ONLY_STAGES = RAY_TRACING | {"mesh", "task"}
+# "object" is the name of the task stage in Metal, which translated artifacts keep.
+VULKAN_ONLY_STAGES = RAY_TRACING | {"mesh", "task", "object"}
 
+
+# An input of a fragment stage that a mesh stage writes for each primitive.
+PER_PRIMITIVE = re.compile(r"\bperprimitiveEXT\b")
 
 # A buffer reference block, whose pointers GLSL output writes as addresses of device memory.
 BUFFER_REFERENCE = re.compile(r"\blayout\s*\(\s*buffer_reference\b")
@@ -234,7 +245,11 @@ def glsl_environment(stages, text=""):
     is checked with the same rules. Every other artifact is checked with the OpenGL or OpenGL ES rules its
     ``#version`` selects.
     """
-    if BUFFER_REFERENCE.search(text) or (stages and set(stages) <= VULKAN_ONLY_STAGES):
+    if (
+        BUFFER_REFERENCE.search(text)
+        or PER_PRIMITIVE.search(text)
+        or (stages and set(stages) <= VULKAN_ONLY_STAGES)
+    ):
         return ["--target-env", "vulkan1.2"]
     return []
 
@@ -323,9 +338,10 @@ def spirv_environment(text):
 LOCAL_SIZE_ID = re.compile(r"^\s*OpExecutionModeId\s+%\S+\s+LocalSizeId\b", re.M)
 
 
-def spirv_features(text):
+def spirv_features(path, text):
     """spirv-val options for the device features the module requires."""
-    return ["--allow-localsizeid"] if LOCAL_SIZE_ID.search(text) else []
+    sizes = ["--allow-localsizeid"] if LOCAL_SIZE_ID.search(text) else []
+    return [*sizes, *spirv_layout_flags(path)]
 
 
 def check_spirv(path, scratch):
@@ -355,7 +371,7 @@ def check_spirv(path, scratch):
                     *tool("spirv-val").command,
                     "--target-env",
                     environment,
-                    *spirv_features(text),
+                    *spirv_features(path, text),
                     binary,
                 ],
                 timeout=TIMEOUT,
@@ -370,13 +386,20 @@ ESSL_VERSION = re.compile(r"\A#[ \t]*version[ \t]+300[ \t]+es\b")
 
 def check_essl(path, stages):
     """WebGL 2 compiles GLSL ES 3.00 only; glslang would judge a desktop ``#version`` by desktop rules instead."""
-    if not ESSL_VERSION.match(Path(path).read_text(errors="replace")):
+    text = Path(path).read_text(errors="replace")
+    if not ESSL_VERSION.match(text):
         return {
             "verdict": "rejected",
             "commands": [],
             "log": "the WebGL 2 artifact does not begin with #version 300 es",
         }
-    return check_glsl(path, stages)
+    checked = webgl_checked_source(text)
+    if checked == text:
+        return check_glsl(path, stages)
+    with tempfile.TemporaryDirectory(prefix="crosstl-webgl-") as scratch:
+        copy = Path(scratch) / Path(path).name
+        copy.write_text(checked)
+        return check_glsl(copy, stages)
 
 
 def check(path, target, stages):

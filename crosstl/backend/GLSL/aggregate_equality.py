@@ -71,6 +71,14 @@ _SWIZZLE = re.compile(r"^(?:[xyzw]{1,4}|[rgba]{1,4}|[stpq]{1,4})$")
 _SCALAR_TYPES = frozenset({"bool", "int", "uint", "float", "double"})
 # GL_EXT_shader_explicit_arithmetic_types spellings, which builtin_result_types does not model.
 _EXPLICIT_VECTOR = re.compile(r"(?:i|u)(?:8|16|32|64)vec[234]|f(?:16|32|64)vec[234]")
+_EXPLICIT_SCALARS = {
+    **{
+        f"{letter}{bits}": f"{name}{bits}_t"
+        for letter, name in (("i", "int"), ("u", "uint"))
+        for bits in (8, 16, 32, 64)
+    },
+    **{f"f{bits}": f"float{bits}_t" for bits in (16, 32, 64)},
+}
 _EXPLICIT_MATRIX = re.compile(r"f(?:16|32|64)mat(?P<columns>[234])(?:x[234])?")
 _EXPLICIT_SCALAR = re.compile(r"u?int(?:8|16|32|64)_t|float(?:16|32|64)_t")
 _FLOAT_LITERAL = re.compile(
@@ -239,6 +247,10 @@ class GlslExpressionTypes:
             if isinstance(member, str) and _SWIZZLE.match(member):
                 return format_type(shape.scalar, len(member), GLSL_FAMILY)
             return None
+        if _EXPLICIT_VECTOR.fullmatch(base):
+            if isinstance(member, str) and _SWIZZLE.match(member):
+                return _explicit_vector(base, len(member))
+            return None
         struct = self.importer.structs_by_name.get(base)
         if struct is None:
             return None
@@ -256,6 +268,8 @@ class GlslExpressionTypes:
         array = _ARRAY_SUFFIX.match(base)
         if array:
             return array.group("element").strip()
+        if _EXPLICIT_VECTOR.fullmatch(base):
+            return _explicit_vector(base, 1)
         shape = type_shape(base)
         if shape is None or shape.is_scalar:
             return None
@@ -271,7 +285,11 @@ class GlslExpressionTypes:
             return "int" if name.member == "length" else None
         if not isinstance(name, str):
             return None
-        if _is_type_name(name) or name in self.importer.structs_by_name:
+        if (
+            _is_type_name(name)
+            or _EXPLICIT_VECTOR.fullmatch(name)
+            or name in self.importer.structs_by_name
+        ):
             return name
         returns = self.importer.glsl_function_return_types.get(name)
         if returns is not None:
@@ -319,7 +337,7 @@ def lower_aggregate_equality(importer, node, left, right):
         return f"{reduction}({left} {operator} {right})"
     if "matrix" in kinds:
         columns = next(count for kind, count in shapes if kind == "matrix")
-        if not (_is_pure(node.left) and _is_pure(node.right)):
+        if not (is_pure(node.left) and is_pure(node.right)):
             raise GlslMatrixEqualityOperandError(
                 f"GLSL matrix '{operator}' compares every column, so its operands are repeated; they must be free of "
                 "side effects",
@@ -345,6 +363,12 @@ def _normalized(type_name):
         return None
     words = str(type_name).split()
     return words[-1] if words else None
+
+
+def _explicit_vector(vector, width):
+    """The type of ``width`` components of the explicitly sized ``vector``, ``i8vec2`` of an ``i8vec4``."""
+    letter = vector[: vector.index("vec")]
+    return _EXPLICIT_SCALARS[letter] if width == 1 else f"{letter}vec{width}"
 
 
 def _operand_kind(type_name, struct_names=()):
@@ -441,31 +465,31 @@ def _matrix_type(scalar, columns, rows):
     )
 
 
-def _is_pure(expr):
+def is_pure(expr):
     """Whether evaluating ``expr`` more than once is equivalent to evaluating it once."""
     if expr is None or isinstance(expr, (bool, int, float, str, NumberNode)):
         return True
     if isinstance(expr, VariableNode):
         return True
     if isinstance(expr, MemberAccessNode):
-        return _is_pure(expr.object)
+        return is_pure(expr.object)
     if isinstance(expr, ArrayAccessNode):
-        return _is_pure(expr.array) and _is_pure(expr.index)
+        return is_pure(expr.array) and is_pure(expr.index)
     if isinstance(expr, VectorConstructorNode):
-        return all(_is_pure(argument) for argument in expr.args or [])
+        return all(is_pure(argument) for argument in expr.args or [])
     if isinstance(expr, FunctionCallNode):
         name = expr.name.name if isinstance(expr.name, VariableNode) else expr.name
         return (
             isinstance(name, str)
             and _is_type_name(name)
-            and all(_is_pure(argument) for argument in expr.args or [])
+            and all(is_pure(argument) for argument in expr.args or [])
         )
     if isinstance(expr, BinaryOpNode):
-        return _is_pure(expr.left) and _is_pure(expr.right)
+        return is_pure(expr.left) and is_pure(expr.right)
     if isinstance(expr, UnaryOpNode):
-        return expr.op not in ("++", "--") and _is_pure(expr.operand)
+        return expr.op not in ("++", "--") and is_pure(expr.operand)
     if isinstance(expr, TernaryOpNode):
         return all(
-            _is_pure(part) for part in (expr.condition, expr.true_expr, expr.false_expr)
+            is_pure(part) for part in (expr.condition, expr.true_expr, expr.false_expr)
         )
     return False

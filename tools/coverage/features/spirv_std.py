@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import re
 
+from .. import rustgpu
 from ..model import STRING, VOID, Feature, Param, Signature, Type
 from ..spellings import SUBSCRIPT
 from .common import prototype
@@ -402,35 +403,32 @@ def _feature(
         group="image",
         crossgl=spelled,
         stage="fragment" if fragment else "compute",
+        # spirv-std loads the coordinate from a pointer. Inline the genuine method
+        # to obtain the constant zero VUID-StandaloneSpirv-SubpassData-04660 requires.
+        target=rustgpu.OPTIMIZED if name == "Image::read_subpass" else "",
         note="" if image else "no probe image has the type the method is defined for",
         spelling=f"{'unsafe ' if unsafe else ''}.{bare}",
         counterpart=counterpart,
     )
 
 
-# ByteAddressableBuffer views a storage buffer of u32 words, as HLSL's byte-address buffers are: a probe makes one from
-# the storage buffer an entry point takes (:data:`..objects.UNIFORMS`), and loads or stores a u32 at a byte index
-# that is four times a word index read from the input, since the index must be a multiple of 4. CrossGL declares
-# the byte-address buffer itself and calls HLSL's Load and Store on it, which take the same byte index.
+# A byte-address buffer is a view of a storage buffer of u32 words. CrossGL declares the view as a resource.
+# Exercise a constructor through its first access and the shared reborrow through a read after a write.
 BYTE_BUFFER = "ByteAddressableBuffer<&[u32]>"
 MUTABLE_BYTE_BUFFER = "ByteAddressableBuffer<&mut [u32]>"
-# The opaque argument :class:`..kernels.Rust` makes for a byte index from a word index.
 BYTE_INDEX = "ByteIndex"
 _BYTE_BUFFERS = {"&'a [u32]": BYTE_BUFFER, "&'a mut [u32]": MUTABLE_BYTE_BUFFER}
+_BYTE_READ = "uint buffer_load(ByteAddressBuffer, uint)"
+_BYTE_WRITE = "void buffer_store(RWByteAddressBuffer, uint, uint)"
 _BYTE_METHODS = {
-    "load": (
-        "{}.Load({} * 4u)",
-        "uint Load(ByteAddressBuffer, uint)",
-    ),
-    "store": (
-        "{}.Store({} * 4u, {})",
-        "void Store(RWByteAddressBuffer, uint, uint)",
-    ),
+    "from_slice": _BYTE_READ,
+    "from_mut_slice": _BYTE_WRITE,
+    "as_ref": "uint buffer_load(RWByteAddressBuffer, uint)",
+    "load": _BYTE_READ,
+    "load_unchecked": _BYTE_READ,
+    "store": _BYTE_WRITE,
+    "store_unchecked": _BYTE_WRITE,
 }
-# load_unchecked and store_unchecked skip the bounds check, which HLSL's Load and Store never make.
-_BYTE_METHODS["load_unchecked"] = _BYTE_METHODS["load"]
-_BYTE_METHODS["store_unchecked"] = _BYTE_METHODS["store"]
-_BYTE_UNSPELLED = "CrossGL declares a byte-address buffer as a resource, and makes none from a storage buffer or from another"
 
 
 def byte_buffers(text: str) -> list[Feature]:
@@ -454,21 +452,26 @@ def _byte_feature(name: str, unsafe: bool, receiver: str) -> Feature:
     word = Type("uint")
     params = [Param(Type.other(receiver)), Param(Type.other(BYTE_INDEX))]
     spelling = f"{'unsafe ' if unsafe else ''}.{bare}"
-    if bare.startswith("load"):
+    if bare in ("load", "load_unchecked"):
         found = Signature(word, tuple(params))
-    elif bare.startswith("store"):
+    elif bare in ("store", "store_unchecked"):
         found = Signature(VOID, (*params, Param(word)))
     elif bare == "as_ref":
         found = Signature(Type.other(BYTE_BUFFER), (Param(Type.other(receiver)),))
-    else:
-        # from_slice and from_mut_slice take the storage buffer of words itself.
+    elif bare in ("from_slice", "from_mut_slice"):
         words = "&[u32]" if receiver == BYTE_BUFFER else "&mut [u32]"
         found = Signature(Type.other(receiver), (Param(Type.other(words)),))
         spelling = f"spirv_std::{name}"
-    spelled, counterpart = "", None
-    if bare in _BYTE_METHODS:
-        spelled, text = _BYTE_METHODS[bare]
-        counterpart = prototype(text)[1]
+    else:
+        return Feature(
+            "rust",
+            "function",
+            name,
+            None,
+            group="byte_addressable_buffer",
+            note=f"no byte-address buffer probe for {name}",
+        )
+    spelled, counterpart = prototype(_BYTE_METHODS[bare])
     return Feature(
         "rust",
         "function",
@@ -476,7 +479,6 @@ def _byte_feature(name: str, unsafe: bool, receiver: str) -> Feature:
         found,
         group="byte_addressable_buffer",
         crossgl=spelled,
-        note="" if spelled else _BYTE_UNSPELLED,
         spelling=spelling,
         counterpart=counterpart,
     )

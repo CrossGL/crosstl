@@ -141,7 +141,6 @@ def test_webgl_refuses_a_vertex_layer_output(tmp_path):
 @pytest.mark.parametrize(
     "builtin, value_type",
     [
-        ("gl_PrimitiveShadingRateEXT", "int"),
         ("gl_ViewportMaskNV", "int"),
         ("gl_SecondaryPositionNV", "vec4"),
         ("gl_SecondaryViewportMaskNV", "int"),
@@ -202,12 +201,19 @@ def test_vertex_layer_and_viewport_parameters_write_the_builtins(
 
 
 def test_vertex_output_parameters_glsl_cannot_express_are_refused(tmp_path):
-    source = VERTEX_OUTPUT_PARAMETERS % (
-        "int rate @gl_PrimitiveShadingRateEXT",
-        "rate = 1;",
-    )
-    with pytest.raises(Exception, match="no vertex output built-in for @gl_Primitive"):
+    source = VERTEX_OUTPUT_PARAMETERS % ("int mask @gl_ViewportMaskNV", "mask = 1;")
+    with pytest.raises(Exception, match="no vertex output built-in for @gl_Viewport"):
         translate(tmp_path, source)
+
+
+def test_a_vertex_shader_writes_the_shading_rate_of_its_primitive(tmp_path):
+    source = VERTEX_OUTPUT_PARAMETERS % (
+        "uint rate @gl_PrimitiveShadingRateEXT",
+        "rate = 1u;",
+    )
+    glsl = translate(tmp_path, source)
+    assert "#extension GL_EXT_fragment_shading_rate : require" in glsl
+    assert "gl_PrimitiveShadingRateEXT = int(1u);" in glsl
 
 
 @pytest.mark.parametrize(

@@ -134,6 +134,9 @@ class MetalFunctionParsingMixin:
                 default_value = self.parse_expression()
             param_attributes = self.parse_attributes()
             attributes.extend(param_attributes)
+            qualifiers = self.pointer_reference_qualifiers(
+                param_type, qualifiers, qualifier_contract["pointee"]
+            )
 
             var_node = VariableNode(
                 param_type, name, qualifiers=qualifiers, attributes=attributes
@@ -155,6 +158,18 @@ class MetalFunctionParsingMixin:
                     f"Expected comma or closing parenthesis, got {self.current_token[0]}"
                 )
         return params
+
+    @staticmethod
+    def pointer_reference_qualifiers(param_type, qualifiers, pointee):
+        """The qualifiers of ``device const T* thread& p`` without the reference's own ``thread``.
+
+        The address space of a pointer parameter is its pointee's. A reference without one is to thread memory,
+        so the reference's own says nothing more.
+        """
+        spaces = {"device", "constant", "threadgroup"}
+        if param_type.replace(" ", "").endswith("*&") and spaces & set(pointee):
+            return [q for q in qualifiers if q != "thread" or q in pointee]
+        return qualifiers
 
     @staticmethod
     def decay_unsized_array_parameters(params):

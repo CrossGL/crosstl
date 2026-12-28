@@ -1,4 +1,4 @@
-"""Mixed-precision cooperative-matrix multiply-accumulate, and targets that refuse cooperative matrices.
+"""Mixed-precision cooperative-matrix multiply-accumulate, and targets without cooperative matrices.
 
 MSL ``simdgroup_multiply_accumulate(d, a, b, c)`` and SPIR-V ``OpCooperativeMatrixMulAddKHR`` take the component
 types of A, B, the accumulator and the result independently: half inputs with a float accumulator is the common
@@ -6,16 +6,16 @@ form. CrossGL used to demand one component type for all four, so such kernels co
 from Metal back to Metal.
 """
 
+import re
+
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.cooperative_matrix_refusals import (
-    CooperativeMatrixLoweringUnsupportedError,
-)
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import CrossGLFunctionBodyParseError, Parser
 from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tests.test_translator.test_metal_builtin_ownership import _compile
+from tools.coverage import validators
 
 
 def _result_type(parameters, expression):
@@ -139,11 +139,9 @@ TARGETS_WITHOUT_COOPERATIVE_MATRICES = ("cuda", "hip", "slang", "rust", "mojo", 
 
 
 @pytest.mark.parametrize("backend", TARGETS_WITHOUT_COOPERATIVE_MATRICES)
-def test_the_elements_of_one_lane_are_refused_without_cooperative_matrices(
+def test_the_elements_of_one_lane_are_a_vector_without_cooperative_matrices(
     tmp_path, backend
 ):
-    # These emitters used to write the CrossGL type, or a Python representation of
-    # the type or of the operation node, into the program.
     path = tmp_path / "element.cgl"
     path.write_text(
         """
@@ -161,11 +159,13 @@ def test_the_elements_of_one_lane_are_refused_without_cooperative_matrices(
         """,
         encoding="utf-8",
     )
-    with pytest.raises(CooperativeMatrixLoweringUnsupportedError) as caught:
-        crosstl.translate(str(path), backend=backend, format_output=False)
-    assert "operation element" in caught.value.constructs
-    assert "type CooperativeMatrix<float, 8, 8, subgroup>" in caught.value.constructs
-    assert caught.value.target == backend
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    assert re.search(r"result\[0\] = m(\.y|\[1\])", code)
+    # These emitters used to write the CrossGL type, or the Python representation of a node.
+    assert "CooperativeMatrix" not in code and "Node(" not in code
+    if validators.available(backend):
+        verdict = validators.validate(backend, code)
+        assert verdict.accepted, verdict.log
 
 
 @pytest.mark.parametrize("backend", TARGETS_WITHOUT_COOPERATIVE_MATRICES)

@@ -6,11 +6,14 @@ from crosstl.translator.diagnostics import SourceSpan
 from crosstl.translator.loop_controls import hinted_loop, pragma_loop_attribute
 from crosstl.translator.refusals import HipSyntaxError
 
+from ..CUDA.comparison_tokens import mark_comparisons
 from ..CUDA.namespace_qualifiers import (
     refuse_namespace_member_collisions,
     step_declarations,
     strip_namespace_qualifiers,
 )
+from ..CUDA.nested_records import place_records
+from ..CUDA.pragma_pack import PragmaPack
 from .HipAst import ASTNode, BreakNode, ContinueNode
 from .HipLexer import HipLexer, Token
 from .parsing.aliases import HipAliasMixin
@@ -461,6 +464,19 @@ class HipParser(
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
             tokens, kind=lambda token: token.type, value=lambda token: token.value
         )
+        tokens = place_records(
+            tokens,
+            lambda token: token.value,
+            lambda token, text: Token(token.type, text, token.line, token.column),
+            lambda text: HipLexer(text).tokenize(),
+            # The importer reads an inner structure without member functions itself.
+            chosen=lambda body: ("{" in body and "(" in body) or ":" in body,
+        )
+        tokens = mark_comparisons(
+            tokens,
+            lambda token: token.value,
+            lambda token: Token("LE", token.value, token.line, token.column),
+        )
         self.namespace_declarations = []
         self.tokens = tokens
         self.pos = 0
@@ -469,8 +485,7 @@ class HipParser(
         self.namespace_depth = 0
         self.type_aliases = set()
         self.namespace_aliases = {}
-        self.pragma_pack_alignment = None
-        self.pragma_pack_stack = []
+        self.pragma_pack = PragmaPack()
         self.user_function_names = self.collect_user_function_names()
         # Namespace-scope variables and constants parsed so far: ``const dim3 B(N, N);`` constructs B from N.
         self.namespace_value_names = set()

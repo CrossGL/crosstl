@@ -59,6 +59,7 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .mesh_output_helpers import inline_mesh_output_helpers
 from .rewrite import set_child
 from .stage_varyings import (
     INTERPOLATION,
@@ -74,10 +75,13 @@ from .stage_varyings import stages as _stages
 __all__ = ["GlslMeshStageUnsupportedError", "raise_glsl_mesh_stages"]
 
 _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
-# Slang declares mesh and task stages as HLSL does (out vertices/indices/primitives, DispatchMesh).
-_TARGETS = _HLSL_TARGETS | {"metal", "slang"}
+# Slang declares mesh and task stages as HLSL does (out vertices/indices/primitives, DispatchMesh), and WGSL output is
+# written from that form (:mod:`.wgsl_mesh_stages`).
+_TARGETS = _HLSL_TARGETS | {"metal", "slang", "wgsl", "webgpu"}
 # rust-gpu output writes a mesh stage from the same form; it declares a task payload as SPIR-V does.
 _MESH_TARGETS = _TARGETS | {"rust"}
+# SPIR-V output has the GLSL form, but writes the built-in arrays in the entry point only.
+_SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 _TASK_STAGES = frozenset({"task", "amplification", "object"})
 _MESH_ROLES = frozenset({"vertices", "indices", "primitives"})
 _TASK_PAYLOAD = frozenset({"taskpayloadsharedext", "taskpayloadsharednv"})
@@ -135,10 +139,17 @@ class GlslMeshStageUnsupportedError(TranslationDiagnostic):
 def raise_glsl_mesh_stages(program, target) -> int:
     """Rewrite the GLSL-style mesh and task stages of ``program`` for HLSL or Metal; returns how many changed."""
     target = str(target or "").lower()
-    if not isinstance(program, A.ShaderNode) or target not in _MESH_TARGETS:
+    if not isinstance(program, A.ShaderNode) or target not in (
+        _MESH_TARGETS | _SPIRV_TARGETS
+    ):
         return 0
-    payload_users = _payload_users(program)
     changed = 0
+    for stage in _stages(program):
+        if _stage_name(stage) in {"mesh", *_TASK_STAGES}:
+            changed += _inline_output_helpers(program, stage, target)
+    if target in _SPIRV_TARGETS:
+        return changed
+    payload_users = _payload_users(program)
     for stage in _stages(program):
         entry = getattr(stage, "entry_point", None)
         if entry is None or not isinstance(getattr(entry, "body", None), A.BlockNode):
@@ -160,6 +171,32 @@ def raise_glsl_mesh_stages(program, target) -> int:
     return changed
 
 
+def _inline_output_helpers(program, stage, target):
+    """Write out the helpers of a mesh or task stage that use its outputs or its payload."""
+    entry = getattr(stage, "entry_point", None)
+    if entry is None or not isinstance(getattr(entry, "body", None), A.BlockNode):
+        return False
+    outputs = set()
+    if target not in _SPIRV_TARGETS:
+        outputs.update(v.name for v in _payload_variables(program, stage))
+        if _stage_name(stage) == "mesh":
+            outputs.update(
+                variable.name
+                for variable in [
+                    *(getattr(program, "global_variables", None) or []),
+                    *(getattr(stage, "local_variables", None) or []),
+                ]
+                if _names(variable) & _OUTPUT
+            )
+    return inline_mesh_output_helpers(
+        program,
+        stage,
+        outputs,
+        lambda detail: _refuse(target, detail, "helper"),
+        entry_calls=target not in _SPIRV_TARGETS,
+    )
+
+
 def _pass_compute_builtins(program, stage, target):
     """Pass the compute built-in inputs a mesh or task entry reads by name as parameters carrying them."""
     entry = stage.entry_point
@@ -172,6 +209,10 @@ def _pass_compute_builtins(program, stage, target):
     used = (_identifier_names(body) - declared) & (
         set(_COMPUTE_BUILTINS) | {_WORKGROUP_SIZE}
     )
+    if target == "slang" or (target == "directx" and _stage_name(stage) != "mesh"):
+        # WorkgroupCount() in Slang and a constant that the host sets in HLSL. A mesh stage's count may come from a
+        # task shader instead of the host.
+        used.discard("gl_NumWorkGroups")
     if not used:
         return 0
     names = {_WORKGROUP_SIZE} | set(_COMPUTE_BUILTINS)
@@ -184,7 +225,7 @@ def _pass_compute_builtins(program, stage, target):
                 "a parameter",
                 "helper-builtin",
             )
-    if "gl_NumWorkGroups" in used and target != "metal":
+    if "gl_NumWorkGroups" in used and target not in {"metal", "wgsl"}:
         _refuse(
             target,
             f"the {_stage_name(stage)} stage reads gl_NumWorkGroups, for which {_label(target)} has no "
@@ -213,7 +254,7 @@ def _pass_compute_builtins(program, stage, target):
                 )
             ]
         replacements[builtin] = existing
-    sizes = _attribute_arguments(entry, "numthreads") or _layout_sizes(stage, target)
+    sizes = workgroup_sizes(stage, target)
     for parent, field, key, node in list(slots(body)):
         if not isinstance(node, A.IdentifierNode) or node.name not in used:
             continue
@@ -229,6 +270,12 @@ def _pass_compute_builtins(program, stage, target):
         else:
             set_child(parent, field, key, A.IdentifierNode(replacements[node.name]))
     return 1
+
+
+def workgroup_sizes(stage, target):
+    """The workgroup size of a mesh or task stage as three expressions."""
+    declared = _attribute_arguments(stage.entry_point, "numthreads")
+    return declared or _layout_sizes(stage, target)
 
 
 def _layout_sizes(stage, target):

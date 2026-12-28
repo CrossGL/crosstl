@@ -225,5 +225,5 @@ def test_vector_to_scalar_conversion_keeps_the_first_component(tmp_path):
 """
     wgsl = translate(tmp_path, shader, ".cgl")
 
-    assert "outp[0] = v.x;" in wgsl
+    assert "outp[0] = f32(v.x);" in wgsl
     assert "outp[1] = f32(n.x);" in wgsl

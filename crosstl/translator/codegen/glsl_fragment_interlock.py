@@ -10,8 +10,8 @@ statement of the fragment stage's ``main()`` and ``endInvocationInterlockARB()``
 Pixel ordering orders every pair of accesses that sample ordering orders, so it is correct whatever the sample rate.
 
 The extension allows each call once, directly in ``main()``, outside any control flow and before any ``return``
-(glslang: "cannot be placed after a return from main()"). A fragment ``main()`` that returns early cannot hold the
-section, so it is refused. A program that calls the two functions itself keeps its own critical section, and an
+(glslang: "cannot be placed after a return from main()"). The body of a fragment ``main()`` that returns early becomes
+the function ``__crossgl_ordered_main()``, which ``main()`` calls between the two. A program that calls the two functions itself keeps its own critical section, and an
 interlock mode the stage declares (one of :data:`INTERLOCK_LAYOUTS`) is written as it stands. glslang accepts the
 interlock layouts only from GLSL 4.50, and GLSL ES has no ARB interlock extension
 (:data:`.glsl_version_requirements.BUILTIN_FUNCTION_REQUIREMENTS` records both).
@@ -57,6 +57,7 @@ RASTERIZER_ORDERED = "rasterizer_ordered"
 
 _BEGIN = "    beginInvocationInterlockARB();\n"
 _END = "    endInvocationInterlockARB();\n"
+_ORDERED_MAIN = "__crossgl_ordered_main"
 _FINAL_RETURN = "    return;\n"
 _RETURN = re.compile(r"^\s*return\b", re.MULTILINE)
 
@@ -189,9 +190,9 @@ def wrap_fragment_interlock(codegen, shader_type, entry_name, code, body_start):
     if closes_with_return:
         body = body[: -len(_FINAL_RETURN)]
     if _RETURN.search(body):
-        codegen.refuse_lowering(
-            f"rasterizer-ordered access to {resources}: the fragment entry point returns early, and "
-            "GL_ARB_fragment_shader_interlock ends its critical section only in main() before any return"
+        declaration = head.rindex("void main()")
+        return (
+            f"{head[:declaration]}void {_ORDERED_MAIN}() {{\n{body}}}\n\n"
+            f"void main() {{\n{_BEGIN}    {_ORDERED_MAIN}();\n{_END}"
         )
-        return code
     return head + _BEGIN + body + _END + (_FINAL_RETURN if closes_with_return else "")

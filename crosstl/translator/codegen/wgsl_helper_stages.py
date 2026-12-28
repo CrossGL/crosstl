@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from .call_graph import CallGraph
 from .stage_utils import normalize_stage_name
+from .wgsl_stage_kinds import WORKGROUP_STAGES
 
 __all__ = ["helper_stage_names"]
 
@@ -29,7 +30,7 @@ def helper_stage_names(program, stage_nodes):
     reached: dict[int, set[str]] = {}
     stage_nodes = list(stage_nodes)
     if stage_nodes and all(
-        normalize_stage_name(getattr(node, "stage", None)) == "compute"
+        normalize_stage_name(getattr(node, "stage", None)) in WORKGROUP_STAGES
         for node in stage_nodes
     ):
         reached = {index: {"compute"} for index in range(len(graph.functions))}
@@ -49,7 +50,9 @@ def helper_stage_names(program, stage_nodes):
                     seen.add(callee)
                     pending.append(callee)
     return {
-        id(graph.functions[index]): next(iter(stages))
+        id(graph.functions[index]): (
+            next(iter(stages)) if len(stages) == 1 else "compute"
+        )
         for index, stages in reached.items()
-        if len(stages) == 1
+        if len(stages) == 1 or stages <= WORKGROUP_STAGES
     }

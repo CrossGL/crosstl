@@ -10,7 +10,7 @@ layout(std140, binding = 2) uniform reduce_Args {
 };
 int op(int lhs, int rhs);
 
-int read_local(int shared_[1024], uint count, int zero, uint i);
+int read_local(int shared_1[1024], uint count, int zero, uint i);
 
 uint zmin(uint a, uint b);
 
@@ -18,8 +18,8 @@ int op(int lhs, int rhs) {
     return min(lhs, rhs);
 }
 
-int read_local(int shared_[1024], uint count, int zero, uint i) {
-    return ((i < count) ? shared_[i] : zero);
+int read_local(int shared_1[1024], uint count, int zero, uint i) {
+    return ((i < count) ? shared_1[i] : zero);
 }
 
 uint zmin(uint a, uint b) {

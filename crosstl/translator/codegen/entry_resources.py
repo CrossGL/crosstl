@@ -23,13 +23,14 @@ from copy import deepcopy
 
 from .ast_walk import walk_ast_values
 from .hlsl_entry_arguments import (
+    GRAPHICS_ARGUMENT_ANNOTATION,
     entry_argument_owner,
     entry_argument_owners,
     rename_module_references,
     rename_references,
     separate_entry_argument_names,
 )
-from .stage_utils import declaration_signature
+from .stage_utils import declaration_signature, structural_signature
 
 __all__ = [
     "EntryResources",
@@ -92,6 +93,8 @@ class EntryResources:
                 if node.name in names:
                     continue
                 names.add(node.name)
+            elif _annotation(node, GRAPHICS_ARGUMENT_ANNOTATION):
+                self.pipelines.setdefault(node.name, set()).add(_GRAPHICS)
             kept.append(node)
         if len(kept) != len(variables):
             self.ast.global_variables = kept
@@ -99,6 +102,8 @@ class EntryResources:
             owners = entry_argument_owners(block)
             if owners:
                 self.pipelines.setdefault(block.name, set()).update(owners)
+            elif _annotation(block, GRAPHICS_ARGUMENT_ANNOTATION):
+                self.pipelines.setdefault(block.name, set()).add(_GRAPHICS)
 
     def bind(self, pipeline, node) -> None:
         """Record that an entry point of ``pipeline`` binds ``node``."""
@@ -131,6 +136,14 @@ def entry_pipelines(entries):
         yield entry, pipeline
 
 
+def _resource_signature(node):
+    # Memory qualifiers can live on the parameter itself, outside its type and binding
+    # attributes. Two kernels can use the same slot and name with different access rules.
+    return declaration_signature(node), structural_signature(
+        getattr(node, "resource_qualifiers", None) or ()
+    )
+
+
 def _module_signatures(ast) -> dict:
     """The signature of each module variable by name, and ``None`` for the other names of the module."""
     names = {}
@@ -141,7 +154,7 @@ def _module_signatures(ast) -> dict:
         for node in getattr(ast, field, None) or []:
             names[getattr(node, "name", None)] = None
     for variable in getattr(ast, "global_variables", None) or []:
-        names[getattr(variable, "name", None)] = declaration_signature(variable)
+        names[getattr(variable, "name", None)] = _resource_signature(variable)
     return names
 
 
@@ -169,12 +182,31 @@ def _bound_resources(ast, entries, is_resource) -> list:
     ]
 
 
+def _stage_blocks(ast, entries) -> list:
+    """``(pipeline, block)`` for each constant block that only one stage declares."""
+    shared = {
+        getattr(block, "name", None) for block in getattr(ast, "cbuffers", None) or []
+    }
+    stages = [
+        (stage_name, stage)
+        for stage_name, stage in entries(ast)
+        if stage.entry_point is not None
+    ]
+    pipelines = entry_pipelines((name, stage.entry_point) for name, stage in stages)
+    return [
+        (pipeline, block)
+        for (_stage_name, stage), (_entry, pipeline) in zip(stages, pipelines)
+        for block in getattr(stage, "local_cbuffers", None) or []
+        if getattr(block, "name", None) not in shared
+    ]
+
+
 def _clashes(ast, bound):
     """The ``bound`` resources that share a name with a different declaration."""
     declared = _module_signatures(ast) if bound else {}
     for resource in bound:
         node = resource[-1]
-        signature = declaration_signature(node)
+        signature = _resource_signature(node)
         if declared.setdefault(node.name, signature) != signature:
             yield resource
 
@@ -198,8 +230,12 @@ def separate_entry_resources(ast, entries=None, is_resource=None):
         resources.bind(pipeline, node)
         entry_points.setdefault(node.name, set()).add(id(entry))
 
+    stage_blocks = _stage_blocks(ast, entries) if entries else []
+    for pipeline, block in stage_blocks:
+        resources.bind(pipeline, block)
     blocks = list(getattr(ast, "cbuffers", None) or [])
     resources.add_marked(blocks)
+    blocks += [block for _pipeline, block in stage_blocks]
     for node in (*(getattr(ast, "global_variables", None) or []), *blocks):
         resources.annotate(node)
     for _pipeline, _entry, _helpers, node in bound:

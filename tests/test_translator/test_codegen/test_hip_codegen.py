@@ -11169,7 +11169,7 @@ class TestHipCodeGen:
         assert (
             "uint2 vectorOld = /* unsupported HIP structured buffer atomic: "
             "atomicAdd on RWStructuredBuffer<uint2> requires supported scalar "
-            "int/uint/u64/float target */ make_uint2(0u, 0u);" in hip_code
+            "int/uint/i64/u64/float/double target */ make_uint2(0u, 0u);" in hip_code
         )
         assert (
             "unsigned int badAdd = /* unsupported HIP structured buffer atomic: "
@@ -11295,7 +11295,7 @@ class TestHipCodeGen:
         assert "float f = atomicAdd_system(&floatOut[i], 1.0f);" in hip_code
         assert (
             "float badAnd = /* unsupported HIP atomic: atomicAnd_system on float "
-            "requires supported scalar int/uint/u64 target */ 0.0f;" in hip_code
+            "requires supported scalar int/uint/i64/u64 target */ 0.0f;" in hip_code
         )
         assert (
             "unsigned int missing = /* unsupported HIP atomic: atomicSub_system "
@@ -11303,7 +11303,7 @@ class TestHipCodeGen:
         )
         assert (
             "uint2 badVector = /* unsupported HIP atomic: atomicAdd_system on "
-            "uint2 requires supported scalar int/uint/u64/float target */ "
+            "uint2 requires supported scalar int/uint/i64/u64/float/double target */ "
             "make_uint2(0u, 0u);" in hip_code
         )
         assert "_system(outp[" not in hip_code
@@ -11324,6 +11324,7 @@ class TestHipCodeGen:
                 float oldAdd = atomicAdd(values[index], value);
                 float oldExchange = atomicExchange(values[index], value);
                 float oldMin = atomicMin(values[index], value);
+                float oldAnd = atomicAnd(values[index], value);
             }
 
             compute {
@@ -11342,8 +11343,8 @@ class TestHipCodeGen:
         assert "float oldAdd = atomicAdd(&values[index], value);" in hip_code
         assert "float oldExchange = atomicExch(&values[index], value);" in hip_code
         assert (
-            "float oldMin = /* unsupported HIP structured buffer atomic: "
-            "atomicMin on RWStructuredBuffer<float> requires supported scalar "
+            "float oldAnd = /* unsupported HIP structured buffer atomic: "
+            "atomicAnd on RWStructuredBuffer<float> requires supported scalar "
             "int/uint/i64/u64 target */ 0.0f;" in hip_code
         )
         assert "float oldAdd = /* unsupported HIP structured buffer atomic" not in (

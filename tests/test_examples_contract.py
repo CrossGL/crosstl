@@ -42,8 +42,6 @@ WEBGL_COMPUTE_EXAMPLE_DIAGNOSTIC_CASES = set(WEBGL_COMPUTE_EXAMPLE_DIAGNOSTICS)
 # workgroup barrier that emulates a warp shuffle outside uniform control flow (WGSL section 15.2), and its subgroups
 # have an implementation-chosen size, so the shuffle is refused with a typed diagnostic.
 CUDA_WARP_EXAMPLE_DIAGNOSTICS = (("gpu_computing/MatrixMultiplication.cgl", "wgsl"),)
-# Mojo has no lowering of warp shuffles, so the same kernel is refused rather than given a one-lane stand-in.
-MOJO_WARP_EXAMPLE_REFUSALS = (("gpu_computing/MatrixMultiplication.cgl", "mojo"),)
 
 # CUDA and HIP declare only __global__ kernels, and OpenCL C only __kernel functions, so every example with a vertex
 # or fragment entry is refused there.
@@ -76,9 +74,8 @@ MOJO_PLACEHOLDER_MARKERS = (
 MOJO_MODULE_VARIABLE_EXAMPLE_REFUSALS = (
     ("compute/ParticleSimulation.cgl", "mojo", "particle_buffer: ParticleBuffer"),
 )
-# Rust output writes rust-gpu kernels and refuses, by construct, what rust-gpu cannot express yet: uniform structs
-# whose std140 offsets differ from the #[repr(C)] glam layout, storage blocks declared outside an entry point, buffer
-# pointers passed to helpers and warp shuffles.
+# Rust output writes rust-gpu kernels and refuses, by construct, what rust-gpu cannot express yet: storage blocks
+# declared outside an entry point and buffer pointers passed to helpers.
 RUST_EXAMPLE_REFUSALS = (
     (
         "compute/ParticleSimulation.cgl",
@@ -88,21 +85,16 @@ RUST_EXAMPLE_REFUSALS = (
     (
         "gpu_computing/MatrixMultiplication.cgl",
         "rust",
-        "'__shfl_down_sync' has no rust-gpu lowering",
+        "points into a storage buffer",
     ),
 )
 # OpenCL C output refuses, by construct, what it has no faithful spelling for yet: a buffer of one structure whose last
-# member is a runtime array, and warp shuffles.
+# member is a runtime array.
 OPENCL_EXAMPLE_REFUSALS = (
     (
         "compute/ParticleSimulation.cgl",
         "opencl",
         "the buffer 'particle_buffer' is not a runtime-sized array",
-    ),
-    (
-        "gpu_computing/MatrixMultiplication.cgl",
-        "opencl",
-        "'__shfl_down_sync' is neither a program function nor an OpenCL C built-in",
     ),
 )
 FULL_BACKEND_EXAMPLE_CASES = tuple(
@@ -111,7 +103,6 @@ FULL_BACKEND_EXAMPLE_CASES = tuple(
     for backend in codegen.backend_names()
     if (relative_path, backend) not in WEBGL_COMPUTE_EXAMPLE_DIAGNOSTIC_CASES
     and (relative_path, backend) not in CUDA_WARP_EXAMPLE_DIAGNOSTICS
-    and (relative_path, backend) not in MOJO_WARP_EXAMPLE_REFUSALS
     and (relative_path, backend)
     not in {(path, name) for path, name, _ in MOJO_MODULE_VARIABLE_EXAMPLE_REFUSALS}
     and (relative_path, backend)
@@ -254,16 +245,6 @@ def test_graphics_examples_are_refused_on_kernel_only_targets(relative_path, bac
         )
     assert raised.value.code == f"project.translate.{backend}-stage-unsupported"
     assert raised.value.stages == ("fragment", "vertex")
-
-
-@pytest.mark.parametrize("relative_path,backend", MOJO_WARP_EXAMPLE_REFUSALS)
-def test_mojo_warp_examples_report_typed_refusals(relative_path, backend):
-    with pytest.raises(TranslationDiagnostic) as raised:
-        crosstl.translate(
-            str(_example_path(relative_path)), backend=backend, format_output=False
-        )
-    assert raised.value.code == "project.translate.mojo-refused"
-    assert "warp" in str(raised.value)
 
 
 @pytest.mark.parametrize(

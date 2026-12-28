@@ -1,2 +1,0 @@
-- HLSL output accepts 16-bit texel coordinates, as in Metal's `texture.read(ushort2(p))`, instead of refusing them.
-- SPIR-V output accepts a vertex output structure with `[[point_size]]` (or `gl_PointSize`) that the fragment stage takes too, when only the vertex stage writes the member.

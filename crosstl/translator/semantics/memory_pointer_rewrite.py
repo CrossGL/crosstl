@@ -23,6 +23,7 @@ from .memory_places import (
 )
 from .memory_pointer_views import ViewWriter, _PointerFormError, slots_in
 from .memory_views import spelling
+from .pointer_addresses import AddressWriter
 from .rewrite import SKIPPED_FIELDS, is_pure
 
 __all__ = ["InstanceWriter", "_PointerFormError"]
@@ -50,28 +51,30 @@ def _reads_value(node, field):
     )
 
 
-class InstanceWriter(ViewWriter):
+class InstanceWriter(AddressWriter, ViewWriter):
     """Writes one function instance; ``names`` are the names the program uses."""
 
     def __init__(self, lowering, instance, names):
         self.lowering, self.instance, self.info = lowering, instance, instance.info
         self.names = names
         self.slot_names, self.renames, self.pinned = {}, {}, {}
-        used = {*names, *self.info.declared}
+        # Keep the module's names separate. A shader can have one instance
+        # per binding, all reserving the same set of module declarations.
+        used = set(self.info.declared)
         used.update(
             node.name for node in self.info.nodes if isinstance(node, A.IdentifierNode)
         )
         roots = instance.roots
         for name in sorted(roots & set(self.info.storage)):
             if name not in instance.places:
-                self.renames[name] = self._unique(f"{name}_value", used)
+                self.renames[name] = self._unique(f"{name}_value", used, names)
         for name, place in instance.places.items():
             self._name_slots(name, place, roots, used)
 
     @staticmethod
-    def _unique(base, used):
+    def _unique(base, used, reserved=()):
         name, suffix = base, 1
-        while name in used:
+        while name in used or name in reserved:
             name, suffix = f"{base}_{suffix}", suffix + 1
         used.add(name)
         return name
@@ -89,14 +92,14 @@ class InstanceWriter(ViewWriter):
                 part = "byte" if place.viewed else f"index{slot.position}"
                 if place.members and slot is slots[0]:
                     part = "memory"
-                self.slot_names[slot] = self._unique(f"{name}_{part}", used)
+                self.slot_names[slot] = self._unique(f"{name}_{part}", used, self.names)
             elif (
                 keeps_name
                 or name in roots
                 or name in self.lowering.globals
                 or name not in self.info.pointers
             ):
-                self.slot_names[slot] = self._unique(f"{name}_offset", used)
+                self.slot_names[slot] = self._unique(f"{name}_offset", used, self.names)
             else:
                 self.slot_names[slot] = name
 
@@ -130,10 +133,12 @@ class InstanceWriter(ViewWriter):
         name = parameter.name
         binding = self.instance.bindings.get(name)
         if binding is None:
+            # Every instance has parameters of its own: a later pass renames them one function at a time.
+            own = copy.copy(parameter)
             if name in self.renames:
-                parameter = copy.copy(parameter)
-                parameter.name = self.renames[name]
-            return [parameter]
+                own.name = self.renames[name]
+            own.annotations = dict(parameter.annotations or {})
+            return [own]
         declared = []
         value_type = self.instance.types[name]
         if binding.kind in ("buffer", "view"):
@@ -142,6 +147,8 @@ class InstanceWriter(ViewWriter):
             declared.append(A.ParameterNode(name, buffer, attributes=layout))
         elif binding.kind not in ("global", NULL) and binding.root in ("", name):
             qualifiers = [] if binding.constant else ["inout"]
+            if binding.kind == "shared" and self.instance.places[name].viewed:
+                value_type = self._memory(self.instance.places[name])
             declared.append(A.ParameterNode(name, value_type, qualifiers=qualifiers))
         qualifiers = ["inout"] if binding.moved else []
         for terms in [] if binding.indices else self.instance.places[name].indices:
@@ -456,6 +463,9 @@ class InstanceWriter(ViewWriter):
         return isinstance(parent, A.BinaryOpNode) and operator in ("&&", "||")
 
     def _write_VariableNode(self, node):
+        address = self.address_variable(node)
+        if address is not None:
+            return address
         if node.name not in self.renames:
             return None
         written = self._copied(node)
@@ -546,6 +556,8 @@ class InstanceWriter(ViewWriter):
         return None
 
     def _write_BinaryOpNode(self, node):
+        if node.operator in ("&", "%"):
+            return self.low_bits(node)
         if node.operator not in _COMPARISONS and node.operator != "-":
             return None
         if is_null_pointer(node.left) or is_null_pointer(node.right):
@@ -561,6 +573,8 @@ class InstanceWriter(ViewWriter):
         ]
         if None in sides:
             return None
+        if self.lowering.null_choice and node.operator != "-":
+            raise _PointerFormError("a comparison of pointers that may be null")
         self._refuse_buffer_comparison(node, *sides)
         if not any(side.derived for side in sides):
             return None
@@ -618,9 +632,28 @@ class InstanceWriter(ViewWriter):
                 passed.append(self.integer(terms))
         return passed
 
+    def _buffer_length(self, node):
+        """``buffer_dimensions(b)`` of a whole buffer, whose name stays the buffer and not its first element."""
+        buffer = node.arguments[0]
+        if (
+            not isinstance(buffer, A.IdentifierNode)
+            or buffer.name in self.info.pointers
+        ):
+            return None
+        kept = A.IdentifierNode(buffer.name)
+        if buffer.name in self.renames:
+            kept.name = self.renames[buffer.name]
+        binding = self.instance.bindings.get(buffer.name)
+        if binding is not None and binding.root not in ("", buffer.name):
+            # A parameter that stands for the buffer each call passes.
+            kept.name = binding.root
+        return A.FunctionCallNode(A.IdentifierNode("buffer_dimensions"), [kept])
+
     def _builtin_call(self, node):
         """A call of a built-in that writes through the pointers it is given: it takes the variables they point at."""
         name = str(call_name(node) or "")
+        if name == "buffer_dimensions" and len(node.arguments) == 1:
+            return self._buffer_length(node)
         if not (name.lower().startswith("atomic") or name in _WRITING_BUILTINS):
             return None
         places = [self.lowering.pointer(self.instance, a) for a in node.arguments]

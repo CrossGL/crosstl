@@ -13,7 +13,7 @@ from ..semantics.hub_types import call_name
 __all__ = ["invocation_id_copies", "is_invocation_id"]
 
 _NAME = "gl_InvocationID"
-_INTEGERS = frozenset({"int", "uint", "i32", "u32"})
+_INTEGERS = frozenset({"int", "asint", "asuint", "uint", "i32", "u32"})
 _WRITING = frozenset({"out", "inout"})
 # The built-in functions with an integer ``out`` parameter (GLSL 4.60 sections 8.3 and 8.8).
 _WRITING_BUILTINS = frozenset(

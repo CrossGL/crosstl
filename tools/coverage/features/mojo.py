@@ -65,22 +65,6 @@ _SPELLED = {scalar: name for name, scalar in _NAMED.items()}
 _CONVENTIONS = frozenset({"mut", "read", "var", "ref", "owned"})
 # Compile-time parameter kinds a probe can fill in with a constant, and the constant it uses.
 _LITERALS = {"Int": "1", "Int32": "1", "SIMDLength": "1", "Bool": "True"}
-# Operations CrossGL has no spelling for, with the reason.
-UNSPELLED = {
-    "divmod": "no CrossGL function returns a quotient and a remainder together",
-    "warp.match_all": (
-        "CrossGL's lane match over the whole warp is CUDA's __match_all_sync, which also returns whether the lanes "
-        "agree through a pointer"
-    ),
-    "warp.reduce": "no CrossGL warp reduction applies a function the kernel passes",
-    "warp.lane_group_reduce": (
-        "no CrossGL warp reduction applies a function the kernel passes"
-    ),
-    "Atomic.compare_exchange": (
-        "CrossGL's compare-and-swap returns the value it found, and compare_exchange returns whether it stored and "
-        "writes the value it found to its expected argument"
-    ),
-}
 # MAX's GPU modules, as a probe imports them (:meth:`..kernels.Mojo.enable`). A warp or block function is called
 # through its module, as ``warp.sum``, because their sum, max and min have the names of built-in and std.math
 # functions; a synchronization or index function is imported by name, and an Atomic method through its type.
@@ -319,6 +303,49 @@ def signature(
     return Signature(result_type, tuple(params)), spelling, ""
 
 
+def _counted_sync(name: str, definition: Definition | None, spelling: str) -> str:
+    """Supply the omitted operands only while the upstream defaults agree."""
+    if definition is None:
+        return ""
+    parameters, arguments, result, _ = definition
+    if result:
+        return ""
+    if name == "cp_async_bulk_wait_group":
+        if (
+            spelling == f"{name}[n=1]"
+            and not arguments.strip()
+            and compile_parameters(parameters)
+            == [("n", "Int32", True, ""), ("read", "Bool", False, "True")]
+        ):
+            return f"{name}(1, true)"
+    elif (
+        spelling == f"{name}[num_threads={THREADS}]"
+        and compile_parameters(parameters) == [("num_threads", "Int32", True, "")]
+        and re.fullmatch(r"\s*id\s*:\s*Int32\s*=\s*0\s*,?\s*", arguments)
+    ):
+        return f"{name}({THREADS}, 0)"
+    return ""
+
+
+def _default_waitcnt_barrier(definition: Definition | None) -> bool:
+    # MAX 26.7.0, max/mojo/max/gpu/sync/sync.mojo:331-344, 405-431.
+    # _WaitCountArg sets VM, EXP and LGKM to their maxima (63, 7, 15).
+    # S_WAITCNT 0xCF7F therefore waits for no outstanding count to drop
+    # (CDNA3 ISA, section 12.5). The following S_BARRIER still synchronizes
+    # the workgroup. Check the defaults themselves: a changed default also
+    # changes a call that passes no arguments.
+    if definition is None:
+        return False
+    parameters, arguments, result, _ = definition
+    if arguments.strip() or result:
+        return False
+    return compile_parameters(parameters) == [
+        ("vmcnt", "UInt32", False, "_WaitCountArg.MAX_VM_CNT"),
+        ("expcnt", "UInt32", False, "_WaitCountArg.MAX_EXP_CNT"),
+        ("lgkmcnt", "UInt32", False, "_WaitCountArg.MAX_LGKM_CNT"),
+    ]
+
+
 def parse(
     math_init: str,
     math: str,
@@ -374,7 +401,8 @@ def parse(
             "sync",
             definitions(sync),
             exports(sync_init, ".sync"),
-            "float",
+            # NVIDIA mbarriers occupy a naturally aligned 64-bit shared word.
+            "uint64",
             _imported(SYNC, _SYNC_LITERALS),
         ),
         (
@@ -416,8 +444,29 @@ def parse(
                 # An expression spelling takes the counterpart's arguments in place of Mojo's.
                 if not spellings.is_expression(crossgl):
                     crossgl = called
-            if name in UNSPELLED:
-                crossgl, note = "", UNSPELLED[name]
+            if group == "sync" and name in {
+                "named_barrier",
+                "named_barrier_arrive",
+                "cp_async_bulk_wait_group",
+            }:
+                crossgl = _counted_sync(name, defined.get(exported), spelling)
+                if not crossgl:
+                    note = note or "unrecognized MAX barrier parameters or defaults"
+            elif group == "sync" and name == "s_waitcnt_barrier":
+                if not spelling and _default_waitcnt_barrier(defined.get(exported)):
+                    crossgl = "workgroupExecutionBarrier"
+                else:
+                    crossgl = ""
+                    note = note or "CrossGL cannot express these AMD wait counts"
+            elif name == "warp.match_all" and (
+                spelling != "warp.match_all[mask_type=DType.uint32]"
+                or found != Signature(Type("uint"), (Param(Type("float")),))
+            ):
+                crossgl = ""
+                note = (
+                    note
+                    or "the lane match probe requires a Float32 key and an explicit UInt32 mask"
+                )
             elif crossgl == name and "." in name:
                 # A module-qualified name is no CrossGL spelling.
                 crossgl = ""

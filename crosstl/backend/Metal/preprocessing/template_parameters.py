@@ -264,6 +264,11 @@ class MetalTemplateParameterMixin:
                     return None
                 i = end + 2
                 continue
+            if ch == "(":
+                # `enable_if_t<(sizeof(T) > 2)>`: in parentheses `>` compares ([temp.names]/3).
+                close = self._find_matching_delimiter(code, i, "(", ")")
+                i = (i if close is None else close) + 1
+                continue
             if ch == "<":
                 if code[i + 1 : i + 2] == "=":
                     # `<=` comparison — never an angle; skip both chars.
@@ -378,6 +383,13 @@ class MetalTemplateParameterMixin:
                     break
                 current += text[i : end + 2]
                 i = end + 2
+                continue
+            close = (
+                self._find_matching_delimiter(text, i, "(", ")") if ch == "(" else None
+            )
+            if close is not None:
+                current += text[i : close + 1]
+                i = close + 1
                 continue
             if ch == "(":
                 paren_depth += 1

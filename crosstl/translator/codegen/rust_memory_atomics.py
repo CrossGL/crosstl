@@ -66,6 +66,7 @@ RUST_MEMORY_ATOMICS = {
     "atomicXor": ("xor", 2),
     "atomicExchange": ("exchange", 2),
     "atomicCompSwap": ("compare_exchange", 3),
+    "atomicCompareExchange": ("compare_exchange", 3),
     "atomicLoad": ("load", 1),
     "atomic_load": ("load", 1),
     "atomicStore": ("store", 2),

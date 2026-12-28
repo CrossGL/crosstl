@@ -5,8 +5,10 @@ instead. That gives ``strides[i]`` the element type of ``params.strides`` before
 from it, and leaves targets without local references nothing to express.
 
 Only ``auto&`` and ``metal::array<T, N>&`` declarations bound to a path of names joined by ``.`` are replaced: a
-pointer or an index in the initializer could change after the reference is bound. A vector swizzle is a value, not an
-object, and a name declared again inside the reference's scope would make the path mean something else.
+pointer or an index in the initializer could change after the reference is bound. The elements a lane holds of a matrix,
+``results[i * N + j].thread_elements()``, are replaced as well where nothing in the scope writes the index. A vector
+swizzle is a value, not an object, and a name declared again inside the reference's scope would make the path mean
+something else.
 """
 
 from __future__ import annotations
@@ -21,8 +23,11 @@ __all__ = ["replace_reference_locals"]
 _DECLARATION_RE = re.compile(
     r"(?<=[;{}])\s*(?P<declaration>(?:(?:const|constant|device|thread|threadgroup)\s+)*"
     r"(?:auto\s*&|(?:::\s*)?(?:metal\s*::\s*)?array\s*<[^;{}()&=]*>\s*&)"
-    r"\s*(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<path>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*;)"
+    r"\s*(?P<name>[A-Za-z_]\w*)\s*=\s*(?:(?P<path>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)"
+    r"|(?P<lane>[A-Za-z_]\w*(?:\s*\[[\w\s+*-]*\])?(?:\s*\.\s*[A-Za-z_]\w*)*\s*\.\s*thread_elements\s*\(\s*\)))\s*;)"
 )
+_WRITTEN_AFTER_RE = re.compile(r"\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))")
+_WRITTEN_BEFORE_RE = re.compile(r"(?:\+\+|--|(?<!&)&)\s*\Z")
 _SWIZZLE_RE = re.compile(r"[xyzw]{1,4}|[rgba]{1,4}")
 _MEMBER_ACCESS_RE = re.compile(r"(?:\.|->|::)\s*\Z")
 # What precedes a declared name: a statement or `for` header that begins with a type, or an earlier declarator.
@@ -67,9 +72,14 @@ def replace_reference_locals(preprocessor: Any, code: str) -> str:
 
 def _uses(preprocessor: Any, code: str, masked: str, match: re.Match):
     """The replacements of the reference's uses, or ``None`` when the declaration has to stay."""
-    names = [part.strip() for part in match.group("path").split(".")]
+    lane = match.group("lane")
+    names = [part.strip() for part in (match.group("path") or lane).split(".")]
     name, root = match.group("name"), names[0]
-    if name == root or any(_SWIZZLE_RE.fullmatch(member) for member in names[1:]):
+    parts = {root}
+    if lane:
+        parts = set(re.findall(r"[A-Za-z_]\w*", names[0]))
+        root = re.match(r"\w+", names[0]).group()
+    if name in parts or any(_SWIZZLE_RE.fullmatch(member) for member in names[1:]):
         return None
     scopes = preprocessor._find_lexical_brace_scopes(code)
     declared_at = match.start("name")
@@ -79,11 +89,17 @@ def _uses(preprocessor: Any, code: str, masked: str, match: re.Match):
     if scope_end >= len(code):
         return None
     path = ".".join(names)
+    indices = parts - {root}
     replacements = []
-    for use in named_identifiers(masked[:scope_end], {name, root}, match.end()):
+    for use in named_identifiers(masked[:scope_end], {name, *parts}, match.end()):
         if _MEMBER_ACCESS_RE.search(masked, max(0, use.start() - 40), use.start()):
             continue
         if _declares(masked, *use.span()):
+            return None
+        if use.group() in indices and (
+            _WRITTEN_AFTER_RE.match(masked, use.end())
+            or _WRITTEN_BEFORE_RE.search(masked, 0, use.start())
+        ):
             return None
         if use.group() == name:
             replacements.append((*use.span(), path))

@@ -17,6 +17,7 @@ from .generic_struct_utils import (
 )
 from .hlsl_buffer_block_reference_arguments import hlsl_buffer_block_reference_access
 from .hlsl_matrix_column_writes import slang_column_increment
+from .slang_constant_references import slang_constant_index, slang_constant_value
 from .slang_cull_distance import (
     slang_cull_distance_argument,
     slang_is_scalar_cull_distance_member,
@@ -41,6 +42,7 @@ class SlangExpressionNodeMixin:
         hull_output_alias = self.slang_hull_output_array_alias(node)
         if hull_output_alias is not None:
             return hull_output_alias
+        node = slang_constant_index(self, node)
         block_load = self.generate_glsl_buffer_block_array_load(node)
         if block_load is not None:
             return block_load
@@ -219,4 +221,6 @@ class SlangExpressionNodeMixin:
         else:
             true_expr = self.generate_expression(node.true_expr)
             false_expr = self.generate_expression(node.false_expr)
+        true_expr = slang_constant_value(self, node.true_expr, true_expr)
+        false_expr = slang_constant_value(self, node.false_expr, false_expr)
         return f"({condition} ? {true_expr} : {false_expr})"

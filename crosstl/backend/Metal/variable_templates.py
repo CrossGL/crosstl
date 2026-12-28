@@ -19,6 +19,7 @@ from typing import Dict, List, Tuple
 from crosstl.translator.refusals import TranslationRefusal
 
 from .constraint_variables import ConstraintVariables, variable_template_condition
+from .name_patterns import any_name
 
 _DEFINITION = re.compile(
     r"\s*(?:static\s+)?constexpr\s+(?:static\s+)?(?:constant\s+)?(?:const\s+)?"
@@ -194,7 +195,7 @@ def fold_boolean_variable_templates(preprocessor, code: str) -> str:
     template_spans = preprocessor._find_template_declaration_spans(code)
     pattern = re.compile(
         r"(?<![\w.:])(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*(?:"
-        + "|".join(re.escape(name) for name in sorted(names))
+        + any_name(sorted(names))
         + r")\s*(?=<)"
     )
     replacements = []
@@ -224,7 +225,7 @@ def materialize_value_variable_templates(preprocessor, code: str) -> str:
     template_spans = preprocessor._find_template_declaration_spans(code)
     pattern = re.compile(
         r"(?<![\w.])(?:(?:[A-Za-z_]\w*)?\s*::\s*)*\b(?P<name>"
-        + "|".join(re.escape(name) for name in sorted(templates))
+        + any_name(sorted(templates))
         + r")\s*<"
     )
     replacements = []

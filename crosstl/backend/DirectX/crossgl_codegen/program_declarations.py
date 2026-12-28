@@ -4,6 +4,7 @@ import re
 
 from crosstl.translator.codegen.hlsl_buffer_layout import (
     BUFFER_LAYOUT_ATTRIBUTE,
+    HLSL_CBUFFER_LAYOUT,
     HLSL_STRUCTURED_LAYOUT,
 )
 
@@ -417,6 +418,11 @@ class ProgramDeclarationMixin:
         precise_prefix = self.format_precise_qualifier_prefix(node)
         array_suffix = self.format_array_suffixes(node)
         variable_type = self.map_variable_type(node)
+        if variable_type.startswith(
+            "ConstantBuffer<"
+        ) and not self.is_vk_push_constant_global(node):
+            # A block with HLSL's register packing, as a cbuffer is, even without a register annotation.
+            code += f"    @ {BUFFER_LAYOUT_ATTRIBUTE}({HLSL_CBUFFER_LAYOUT})\n"
         if id(node) in self.hlsl_program_constant_global_ids:
             spread = self.spread_constant_declaration(node, self.global_variable_types)
             if spread is not None:

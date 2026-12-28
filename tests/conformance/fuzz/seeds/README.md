@@ -1,4 +1,9 @@
-Seed inputs for the importer fuzz campaign (`tests/conformance/fuzz/targets.py`), which mutates every file under
-`tests/` and `examples/` with an importer's extension. The Mojo and Rust importers have no program printer, so these
-files are their only inputs, and Slang has no other fixture. They are CrossTL's Mojo, Rust and Slang output for
-`examples/` programs at the time they were added; they are fixed inputs and are never regenerated.
+The importer fuzz campaign in `tests/conformance/fuzz/targets.py` mutates inputs
+from `tests/` and `examples/`. It also exercises unchanged fixtures for CrossGL
+and languages without a program printer, so those inputs can reach lowering
+and code generation.
+
+The Mojo, Rust and Slang files are fixed CrossTL outputs for examples from
+the time they were added. The WGSL storage and texture shaders and the WebGL 2
+vertex and fragment shaders are handwritten. Their suffixes preserve the
+shader stage when the worker replays a failure.

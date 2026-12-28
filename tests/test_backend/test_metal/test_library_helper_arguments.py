@@ -178,6 +178,23 @@ kernel void k(device int* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
     )
 
 
+@pytest.mark.parametrize("backend", ["directx", "opengl"])
+def test_a_reference_to_the_elements_of_a_matrix_reaches_the_matrix(tmp_path, backend):
+    output = translate(
+        tmp_path,
+        """
+kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  simdgroup_float8x8 m = simdgroup_float8x8(2.0f);
+  thread auto& e = m.thread_elements();
+  e[1] *= 3.0f;
+  o[i] = m.thread_elements()[1];
+}
+""",
+        backend,
+    )
+    assert re.search(r"m\[1\] \*= 3\.0", output), output
+
+
 def test_braced_arguments_and_static_members_of_late_instantiations(tmp_path):
     output = translate(
         tmp_path,

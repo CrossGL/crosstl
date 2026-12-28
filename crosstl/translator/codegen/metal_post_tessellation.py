@@ -20,7 +20,8 @@ domain location (``SV_DomainLocation`` or ``gl_TessCoord``) and the patch index 
 The generator's vertex path writes an entry that has a plan
 (:meth:`MetalPostTessellationMixin.metal_post_tessellation_interface`):
 
-* ``[[patch(triangle, N)]]`` or ``[[patch(quad, N)]]`` before ``vertex``, N being the ``OutputPatch`` size, or no N
+* ``[[patch(triangle, N)]]`` or ``[[patch(quad, N)]]`` before ``vertex``, N being the ``OutputPatch`` size or, for an
+  entry that reads no control points, that of its ``@patch_size(N)``, or no N
   when the draw sets it (a GLSL-form entry without a control stage). Metal has no isoline patches, so an
   ``@domain(isoline)`` entry is refused;
 * a ``<entry>_PatchPoint`` structure that holds the control-point members as ``[[attribute(n)]]`` and a
@@ -350,6 +351,13 @@ class _EntryLowering:
                     "its tessellation factors to the post-tessellation function"
                 )
 
+    def unread_patch_size(self):
+        """The patch size that an entry without an ``OutputPatch`` states, or ``None``."""
+        for attribute in self.func.attributes or []:
+            if attribute.name == "patch_size" and attribute.arguments:
+                return _literal_int(attribute.arguments[0])
+        return None
+
     def plan(self):
         patch_type = self.patch_type()
         points, constants, location, patch_id = self.classify()
@@ -369,6 +377,8 @@ class _EntryLowering:
             point_members, _ = self.members(
                 getattr(point_type, "name", None), drop_factors=False
             )
+        else:
+            count = self.unread_patch_size()
         constant_members = ()
         if constants is not None:
             constant_members, factors = self.members(

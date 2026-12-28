@@ -134,8 +134,11 @@ def resource_kinds(node):
         kinds.add("buffer")
     if constant_buffer(getattr(node, "var_type", None)) is not None:
         kinds.add("uniform")
-    if not kinds and image_kind(getattr(node, "var_type", None)):
-        kinds.add("image")
+    # A uniform texture or sampler is still an opaque image argument, never a by-value uniform.
+    if (not kinds or kinds == {"uniform"}) and image_kind(
+        getattr(node, "var_type", None)
+    ):
+        return ["image"]
     return sorted(kinds)
 
 
@@ -156,7 +159,9 @@ def entry_resource(parameter):
         for q in getattr(parameter, "qualifiers", None) or []
         if q in ADDRESS_SPACES
     }
-    if structured_buffer(t) is None and not image_kind(t):
+    if "uniform" in qualifiers and isinstance(t, A.PrimitiveType):
+        pass  # A kernel argument passed by value.
+    elif structured_buffer(t) is None and not image_kind(t):
         if isinstance(t, A.ReferenceType) and spaces == {"__constant"}:
             t = t.referenced_type
         elif not isinstance(t, A.PointerType) or len(spaces) != 1:

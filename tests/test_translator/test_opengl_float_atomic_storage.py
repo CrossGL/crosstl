@@ -376,3 +376,23 @@ def test_mixed_struct_transfer_and_neighbor_updates(tmp_path):
     _compile(generated, "opengl", tmp_path)
     if os.environ.get(REQUIRE_ENV) == "1":
         _execute(request, expected, tmp_path)
+
+
+def test_float_members_of_a_storage_block(tmp_path):
+    source = """#version 450
+#extension GL_EXT_shader_atomic_float : require
+layout(local_size_x=4) in;
+struct E { float a; uint b; };
+layout(std430, binding=0) buffer S { float total; float pad; E e[2]; } st;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    atomicAdd(st.total, float(i));
+    atomicAdd(st.e[i & 1].a, 2.0);
+    atomicAdd(st.e[i & 1].b, i);
+}
+"""
+    from tests.test_translator.test_memory_views import _results
+
+    (words,) = _results(tmp_path, "opengl", source, ".comp", [[0] * 6])
+
+    assert words == [0x40C00000, 0, 0x40800000, 2, 0x40800000, 4]

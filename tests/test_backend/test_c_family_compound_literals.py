@@ -356,12 +356,12 @@ def test_opencl_vector_list_needs_one_value_per_component(tmp_path):
 
 
 @pytest.mark.parametrize("extension", ["cu", "hip"])
-def test_omitted_member_with_a_default_initializer_is_refused(tmp_path, extension):
+def test_an_omitted_member_takes_its_default_initializer(tmp_path, extension):
     path = tmp_path / f"kernel.{extension}"
     path.write_text(
         "struct D {\n    float a;\n    int b = 4;\n};\n"
         f"{SIGNATURES[extension]} {{\n    D d = (D){{1.0f}};\n    outp[0] = (float)d.b;\n}}\n",
         encoding="utf-8",
     )
-    with pytest.raises(ImportRefused, match="default member initializer"):
-        crosstl.translate(str(path), backend="cgl", format_output=False)
+    code = crosstl.translate(str(path), backend="cgl", format_output=False)
+    assert "var d: D = {1.0f, 4};" in code

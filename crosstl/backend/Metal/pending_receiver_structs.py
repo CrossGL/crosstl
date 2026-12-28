@@ -28,6 +28,8 @@ from contextlib import contextmanager
 from typing import Any, Iterator, Sequence
 
 from .method_struct_carriers import method_struct_template_uses
+from .name_patterns import any_name
+from .value_receiver_calls import deduces_receiver_type
 
 _DEFERRAL_ATTRIBUTE = "_defer_pending_receiver_structs"
 _DEFERRED_ATTRIBUTE = "_deferred_receiver_structs"
@@ -263,9 +265,7 @@ def pending_receiver_struct_names(
         for struct in method_structs
         if struct.name in specializations
     }.union(concrete_names)
-    concrete_re = re.compile(
-        r"(?<![\w:])(" + "|".join(re.escape(name) for name in concrete_names) + r")\b"
-    )
+    concrete_re = re.compile(r"(?<![\w:])(" + any_name(concrete_names) + r")\b")
     uses: dict[str, set[str]] = {}
     for template in templates:
         named = {
@@ -298,7 +298,7 @@ def pending_receiver_struct_names(
 
     call_re = re.compile(
         r"(?<![\w.:])(?<!->)("
-        + "|".join(re.escape(name) for name in sorted({t.name for t in templates}))
+        + any_name(sorted({t.name for t in templates}))
         + r")\s*[<(]"
     )
     # A member function of a concrete struct, a member template included, is lowered and instantiated in this pass,
@@ -432,10 +432,16 @@ def keeps_members_for_a_later_pass(preprocessor: Any, struct_name: str) -> bool:
 
 
 def receiver_keeps_members(preprocessor: Any, declaration: Any) -> bool:
-    """Whether ``declaration`` declares an object of a struct whose members a later pass lowers."""
+    """Whether a later pass lowers the member calls on the object that ``declaration`` declares.
 
-    return declaration is not None and keeps_members_for_a_later_pass(
-        preprocessor, declaration.raw_type_text.strip().rsplit(maxsplit=1)[-1]
+    Its structure is kept whole, or its type is ``auto`` (value_receiver_calls.py).
+    """
+
+    return declaration is not None and (
+        deduces_receiver_type(declaration)
+        or keeps_members_for_a_later_pass(
+            preprocessor, declaration.raw_type_text.strip().rsplit(maxsplit=1)[-1]
+        )
     )
 
 

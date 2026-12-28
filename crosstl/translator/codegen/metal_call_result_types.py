@@ -17,12 +17,14 @@ from .image_access_contracts import (
     is_texel_fetch_operation,
     is_texture_sampling_operation,
 )
+from .metal_bit_scans import BIT_SCAN_FUNCTIONS, metal_bit_scan_types
 from .metal_constructor_names import (
     METAL_CONSTRUCTOR_RESULT_TYPE_NAMES,
 )
 from .metal_hlsl_matrix import (
     hlsl_emulated_matrix_shape,
 )
+from .metal_narrow_builtin_arguments import metal_fixed_width_types
 
 
 class MetalCallResultTypeMixin:
@@ -79,6 +81,9 @@ class MetalCallResultTypeMixin:
                 component_prefix, columns, rows = dimensions
                 return f"{component_prefix}{rows}x{columns}"
             return arg_type
+        fixed = metal_fixed_width_types(self, func_name, args)
+        if fixed:
+            return fixed[1]
         if func_name == "dot" and args:
             unified_type = self.metal_unified_builtin_result_type(func_name, args)
             if unified_type is not None:
@@ -158,6 +163,13 @@ class MetalCallResultTypeMixin:
         bitcast_result_type = self.metal_bitcast_result_type(func_name, args)
         if bitcast_result_type is not None:
             return bitcast_result_type
+        if (
+            func_name in BIT_SCAN_FUNCTIONS
+            and func_name not in self.user_function_names
+            and len(args or ()) == 1
+        ):
+            _, result = metal_bit_scan_types(self, self.expression_result_type(args[0]))
+            return result
         integer_bit_result_type = self.metal_integer_bit_result_type(func_name, args)
         if integer_bit_result_type is not None:
             return integer_bit_result_type

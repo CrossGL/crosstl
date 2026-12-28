@@ -34,6 +34,8 @@ class VulkanAssemblyModuleMixin:
             "acceleration_structure",
             "array",
             "cooperative_matrix",
+            "cooperative_vector",
+            "hit_object",
             "image",
             "named_barrier",
             "pointer",

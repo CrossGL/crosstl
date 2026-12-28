@@ -1,0 +1,363 @@
+"""Compare GLSL ES compute probes in the link worker's OpenGL ES 3.2 context."""
+
+from __future__ import annotations
+
+import re
+import struct
+from dataclasses import replace
+from pathlib import Path
+
+from . import gles_atomics, gles_images, gles_samplers
+from .model import Result
+
+RUNTIME = "opengles-llvmpipe"
+
+# The coverage templates bind scalar inputs, then a single output array. Only known probes
+# receive a std140 block or textures. Exclude other resources, synchronization and larger groups.
+# In particular, a barrier followed by a constant write cannot test ordering with a single lane.
+_EXTRA = re.compile(
+    r"\b(uniform|shared|atomic\w*|subgroup\w*|sampler\w*|image\w*"
+    r"|barrier|groupMemoryBarrier|memoryBarrier\w*)\b"
+)
+_SIZE = re.compile(r"\blocal_size_([xyz])\s*=\s*([\w]+)")
+_BLOCK = re.compile(r"\blayout\s*\(([^)]*)\)\s*(?:\w+\s+)*buffer\b")
+_OUTPUT = re.compile(r"\b(\w+)\s+outp\s*\[\s*\]")
+_FLOAT = re.compile(r"float|vec[234]|mat[234](?:x[234])?")
+_UNIFORM = re.compile(r"\blayout\(std140, binding = (\d+)\) uniform \w+ \{")
+_VECTOR = re.compile(r"[iu]?vec([234])")
+_MATRIX = re.compile(r"mat([234])(?:x([234]))?")
+
+
+def _shape(source: str, kind: str) -> tuple[int, int]:
+    """Number and width of the std430 vectors in one output element."""
+    if kind in ("float", "int", "uint"):
+        return 1, 1
+    if vector := _VECTOR.fullmatch(kind):
+        return 1, int(vector[1])
+    if matrix := _MATRIX.fullmatch(kind):
+        columns, rows = int(matrix[1]), int(matrix[2] or matrix[1])
+        # The output is the final storage block. A member can override the block's layout.
+        block = list(_BLOCK.finditer(source))[-1]
+        layout = source[block.start() : _OUTPUT.search(source).start()]
+        order = re.findall(r"\b(row_major|column_major)\b", layout)
+        if order and order[-1] == "row_major":
+            return rows, columns
+        return columns, rows
+    return 0, 0
+
+
+def _extra_resources(source, feature, *, native=False):
+    if feature in gles_atomics.OPERATIONS:
+        source = gles_atomics.checked_header(source, feature, native=native)
+        if source is None:
+            return True
+    if feature in gles_images.PROBES:
+        source = gles_images.remaining(source, feature, native=native)
+        if source is None:
+            return True
+    if feature in gles_samplers.PROBES:
+        source = gles_samplers.remaining(source, feature)
+    if feature.startswith("uniform-"):
+        # The uniform probes place one std140 block after the storage buffers.
+        blocks = _UNIFORM.findall(source)
+        if (native and blocks != ["3"]) or len(blocks) > 1:
+            return True
+        source = _UNIFORM.sub("", source)
+    return bool(_EXTRA.search(source))
+
+
+def _constants(feature):
+    from . import execution
+
+    if not feature.startswith("uniform-"):
+        return (None,)
+    data = execution.CONSTANTS
+    if feature == "uniform-bool":
+        # The first and third std140 words are Booleans. Cover their truth table.
+        return tuple(
+            struct.pack("<IfIf", a, -1.75 + b, b, 0.5 + b)
+            for a in (0, 1)
+            for b in (0, 1)
+        )
+    if feature == "uniform-bool-vector":
+        # Distinguish all seven lanes and exercise all four combinations of f.w and g.y.
+        masks = (0, 0b1001101, 0b1100110, 0b1111000)
+        return tuple(
+            struct.pack("<7If", *((mask >> i) & 1 for i in range(7)), scale)
+            for mask, scale in zip(masks, (0.75, 2.0, -1.0, 3.25))
+        )
+    # Rotate the four distinct rows so a constant-folded reference is detectable.
+    return data, data[16:] + data[:16]
+
+
+def accepts(result: Result) -> bool:
+    """Only native one-invocation kernels with a known storage layout have a reference."""
+    from . import execution
+
+    source = result.sources[0]
+    inputs = execution.input_buffers(source)
+    return bool(
+        result.feature.target != "vulkan"
+        and inputs
+        and _OUTPUT.search(source)
+        and not _extra_resources(source, result.feature.name, native=True)
+        and _interface(source, len(inputs))
+    )
+
+
+def run(items: list[tuple[int, Result]], root: Path, workers: int):
+    """Link and run the eligible GLSL ES probes on the same OpenGL ES context."""
+    from . import linking
+
+    yield from linking.readbacks(items, root, workers)
+
+
+def _interface(source: str, count: int) -> bool:
+    dimensions = _SIZE.findall(source)
+    if ("x", "1") not in dimensions or any(size != "1" for _, size in dimensions):
+        return False
+    blocks = _BLOCK.findall(source)
+    return len(blocks) == count + 1 and all(
+        re.search(rf"\bbinding\s*=\s*{index}\b", block)
+        for index, block in enumerate(blocks)
+    )
+
+
+def _dispatch(context, shader, inputs, initial, constants, *, groups=None):
+    """Run one invocation per group. Keep fresh storage for every dispatch, including the reference."""
+    from . import execution
+
+    buffers = []
+    uniform = None
+    try:
+        for slot, data in enumerate((*inputs, initial)):
+            buffer = context.buffer(data)
+            buffers.append(buffer)
+            buffer.bind_to_storage_buffer(slot)
+        if constants is not None:
+            uniform = context.buffer(constants)
+            uniform.bind_to_uniform_block(3)
+        shader.run(group_x=execution.THREADS if groups is None else groups)
+        context.memory_barrier()
+        context.finish()
+        output = buffers[-1].read()
+        changed = any(buffer.read() != data for buffer, data in zip(buffers, inputs))
+        error = context.error
+        if error != "GL_NO_ERROR":
+            raise RuntimeError(error)
+        if uniform is not None and uniform.read() != constants:
+            changed = True
+        return output, changed
+    finally:
+        for buffer in buffers:
+            buffer.release()
+        if uniform is not None:
+            uniform.release()
+
+
+class _UniformMismatch(ValueError):
+    pass
+
+
+def _readbacks(
+    context,
+    source,
+    inputs,
+    initial,
+    constants,
+    expected_size=None,
+    *,
+    sampled=None,
+    output=False,
+):
+    import moderngl
+
+    shader = context.compute_shader(source)
+    try:
+        size = None
+        if sampled:
+            slots = gles_samplers.units(shader, sampled, output)
+            if slots is None:
+                raise _UniformMismatch(
+                    "unexpected sampler type, array length or texture unit"
+                )
+            return (
+                gles_samplers.readbacks(
+                    context,
+                    sampled,
+                    slots,
+                    lambda: _dispatch(context, shader, inputs, initial, None),
+                ),
+                size,
+            )
+        if constants[0] is not None:
+            blocks = [
+                shader[key]
+                for key in shader
+                if isinstance(shader[key], moderngl.UniformBlock)
+            ]
+            if len(blocks) != 1 or blocks[0].binding != 3:
+                raise _UniformMismatch("expected one uniform block at binding 3")
+            size = blocks[0].size
+            if not 0 < size <= len(constants[0]) or (
+                expected_size is not None and size != expected_size
+            ):
+                raise _UniformMismatch(f"unexpected uniform block size of {size} bytes")
+        return [
+            _dispatch(context, shader, inputs, initial, values) for values in constants
+        ], size
+    finally:
+        shader.release()
+
+
+def compare(
+    sources: list[str], names: list[str], feature: str, *, output=False, driver=None
+) -> dict:
+    """Compare the linked sources. A missing or invalid reference never establishes a wrong translation."""
+    from . import execution
+
+    try:
+        import moderngl
+        import numpy as np
+    except ImportError as error:
+        return {"unrun": str(error)}
+    native, translated = sources
+    if not _interface(translated, len(names)) or _extra_resources(translated, feature):
+        return {"unrun": "the translation needs a different dispatch or resources"}
+    image = feature in gles_images.PROBES
+    if image and (driver is None or tuple(names) != gles_images.input_names(feature)):
+        return {"unrun": "missing ES image context or input buffers"}
+    # Attach to the GLES context the worker already made current. A standalone context would
+    # silently run the shader as desktop OpenGL instead.
+    role = "its native probe"
+    try:
+        context = moderngl.get_context()
+        if image:
+            if detail := gles_images.difference(context, driver, native, feature):
+                return {"unrun": f"native image probe failed the host check: {detail}"}
+            role = "the translation"
+            detail = gles_images.difference(
+                context, driver, translated, feature, output=output
+            )
+            return {"wrong": detail} if detail else {"matched": True}
+        atomic = feature in gles_atomics.OPERATIONS
+        sampled = feature if feature in gles_samplers.PROBES else None
+        if sampled:
+            inputs = [gles_samplers.inputs(sampled, names).tobytes()]
+        elif atomic:
+            if tuple(names) != ("uin",):
+                return {"unrun": "expected one unsigned input for an atomic update"}
+            inputs = [execution.inputs("uin", atomic=True).tobytes()]
+        else:
+            inputs = [
+                execution.direct_inputs(feature, name).tobytes() for name in names
+            ]
+        kind = _OUTPUT.search(native)[1]
+        vectors, width = _shape(native, kind)
+        # Each three-component vector, including a matrix column, occupies four words.
+        stride = 4 if width == 3 else width
+        count = execution.THREADS * (vectors * stride or execution.WORDS)
+        initial = np.full(
+            count + execution.WORDS, execution._UNWRITTEN, dtype=np.uint32
+        )
+        data = initial.tobytes()
+        end = count * 4
+        constants = _constants(feature)
+        references, size = _readbacks(
+            context, native, inputs, data, constants, sampled=sampled
+        )
+        for reference, touched in references:
+            if touched or reference[end:] != data[end:]:
+                return {"unrun": "its native probe did not produce a valid readback"}
+            words = np.frombuffer(reference, dtype=np.uint32, count=count)
+            if feature == "short-circuit-logic":
+                if not execution.short_circuit_writes(kind, words):
+                    return {
+                        "unrun": (
+                            "native conditional writes differ from the expected pattern"
+                        )
+                    }
+            elif atomic:
+                # A conditional update may legitimately leave a slot unchanged. Check
+                # every word and require some updates to have taken effect.
+                old = initial[:count]
+                values = np.frombuffer(inputs[0], dtype=np.uint32)
+                expected = gles_atomics.expected(feature, values, old)
+                if np.array_equal(words, old) or not np.array_equal(words, expected):
+                    return {
+                        "unrun": "native atomic update differs from the expected words"
+                    }
+            else:
+                # Require every declared component, excluding padding. For structs with
+                # unknown layout, retain the aggregate check.
+                written = words != initial[:count]
+                complete = (
+                    written.reshape(-1, stride)[:, :width].all()
+                    if stride
+                    else written.sum() >= execution.THREADS
+                )
+                if not complete:
+                    return {"unrun": "its native probe leaves output lanes unwritten"}
+        if sampled and not gles_samplers.valid_reference(
+            sampled, inputs[0], references, count
+        ):
+            return {
+                "unrun": (
+                    "native probe did not reflect the supplied texture data or dimensions"
+                )
+            }
+        if len(constants) > 1 and len({value for value, _ in references}) == 1:
+            return {"unrun": "native probe did not respond to the uniform inputs"}
+        role = "the translation"
+        actuals, _ = _readbacks(
+            context,
+            translated,
+            inputs,
+            data,
+            constants,
+            size,
+            sampled=sampled,
+            output=output,
+        )
+    except _UniformMismatch as error:
+        if role == "its native probe":
+            return {"unrun": f"{role} has an invalid layout: {error}"}
+        return {"wrong": f"{execution.REBOUND}\n{error}"}
+    except (RuntimeError, ValueError, moderngl.Error) as error:
+        return {"unrun": f"{role} did not run (harness-error)\n{str(error)[:400]}"}
+    for (reference, _), (actual, touched) in zip(references, actuals):
+        if touched or actual[end:] != data[end:]:
+            return {"wrong": execution._BROKEN["memory-corruption"]}
+        if reference == actual:
+            continue
+        expected = np.frombuffer(reference, dtype=np.uint32)
+        observed = np.frombuffer(actual, dtype=np.uint32)
+        if _FLOAT.fullmatch(kind):
+            # Only a floating-point output can contain equivalent NaNs with different payloads.
+            detail = execution.difference(expected, observed)
+            if detail:
+                return {"wrong": detail}
+            continue
+        first = int(np.argmax(expected != observed))
+        return {
+            "wrong": (
+                f"{execution.DIVERGED}\nOutput word {first} is {int(observed[first])}, "
+                f"expected {int(expected[first])}."
+            )
+        }
+    return {"matched": True}
+
+
+def judge(linked: Result, comparison: dict) -> Result:
+    """Retain link evidence independently of whether either shader produced an output."""
+    if comparison.get("matched") is True:
+        return replace(linked, runtime=linked.linked)
+    if detail := comparison.get("wrong"):
+        return replace(
+            linked,
+            outcome="wrong",
+            runtime=linked.linked,
+            detail=f"on {linked.linked}, the translation {detail}",
+        )
+    reason = comparison.get("unrun") or "the harness recorded no readback"
+    return replace(linked, unrun=f"on {linked.linked}, {reason}")

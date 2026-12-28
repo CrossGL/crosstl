@@ -9,6 +9,7 @@ from ....translator.host_workgroup_size import (
 from ..MetalParser import (
     MetalSourceRefusal,
 )
+from ..node_table import NodeTable
 from ..preprocessor import (
     DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT,
 )
@@ -302,8 +303,8 @@ class MetalConverterSetupMixin:
         self.struct_member_types = {}
         self.struct_member_name_maps = {}
         self.anonymous_member_paths = {}
-        self.resolved_struct_member_types = {}
-        self.resolved_struct_member_qualifiers = {}
+        self.resolved_struct_member_types = NodeTable()
+        self.resolved_struct_member_qualifiers = NodeTable()
         self.struct_declarations = {}
         self.struct_name_map = {}
         self.ambiguous_struct_names = set()
@@ -365,6 +366,8 @@ class MetalConverterSetupMixin:
         """Start empty tables of enum, vector, precise-math, arithmetic-profile and cooperative-matrix helpers, and of identifier scopes."""
         self.metal_enum_arithmetic_types = {}
         self.metal_enum_member_types = {}
+        # The number each enumeration is stored as, scoped or not.
+        self.metal_enum_storage_types = {}
         self.small_vector_index_types = {}
         self.small_vector_index_operations = set()
         self.wide_vector_types = {}

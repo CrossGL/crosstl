@@ -15,8 +15,13 @@ A block with a location gives its members consecutive ones, and a member's own s
 members become ``Data_uv`` and ``Data_id``, whether or not the block has an instance name. A structure variable with a
 location is split like a block.
 
-What cannot be written so is refused: an array of blocks, an array of structures in a block, and an expression that takes a
-whole structure.
+GLSL ES 3.20 has the blocks, but no version has a stage input or output of a structure that contains an array (sections
+4.3.4 and 4.3.6). :func:`split_es_structure_varyings` splits those for the other GLSL ES versions and leaves the blocks.
+
+In an array of blocks or structures each member becomes an array: ``o[i].uv`` is ``Data_uv[i]``. The members of all
+elements take the locations that the elements take, one member after the other, in both stages.
+
+What cannot be written so is refused, as an expression that takes a whole structure is.
 """
 
 from __future__ import annotations
@@ -34,7 +39,12 @@ from .stage_varyings import (
     stages,
 )
 
-__all__ = ["WebGLInterfaceBlockError", "split_webgl_interface_blocks"]
+__all__ = [
+    "ESStructureVaryingError",
+    "WebGLInterfaceBlockError",
+    "split_es_structure_varyings",
+    "split_webgl_interface_blocks",
+]
 
 _BLOCK = "glsl_interface_block"
 _INTERPOLATION = frozenset({"flat", "smooth", "noperspective", "centroid", "sample"})
@@ -47,20 +57,18 @@ class WebGLInterfaceBlockError(TranslationDiagnostic):
     missing_capabilities = ("stage.interface-blocks",)
 
 
+class ESStructureVaryingError(TranslationDiagnostic):
+    """A stage input or output of a structure whose members cannot be declared one by one."""
+
+    code = f"{CODE_PREFIX}gles-structure-varying-unsupported"
+    missing_capabilities = ("stage.structure-varyings",)
+
+
 def split_webgl_interface_blocks(program, target) -> None:
     """Replace the input and output blocks of ``program`` by one stage variable for each member, for WebGL."""
     if str(target or "").lower() != "webgl" or not isinstance(program, A.ShaderNode):
         return
-    holders = [program.structs]
-    holders += [
-        getattr(stage, "local_structs", None) or [] for stage in stages(program)
-    ]
-    structs = {
-        struct.name: struct
-        for holder in holders
-        for struct in holder
-        if isinstance(struct, A.StructNode)
-    }
+    holders, structs = _declared_structs(program)
     blocks = {
         name: struct
         for name, struct in structs.items()
@@ -79,6 +87,33 @@ def split_webgl_interface_blocks(program, target) -> None:
         holder[:] = [struct for struct in holder if struct.name not in blocks]
 
 
+def split_es_structure_varyings(program) -> None:
+    """Replace each located input or output of ``program`` that is a structure with an array in it by its members."""
+    holders, structs = _declared_structs(program)
+    split = _StructureSplit(program, structs, {})
+    for holder in holders:
+        for struct in holder:
+            if isinstance(struct, A.StructNode):
+                split.members_of(struct)
+    if split.places:
+        split.rewrite()
+
+
+def _declared_structs(program):
+    """The lists of ``program`` that hold structures, and the structures by name."""
+    holders = [program.structs]
+    holders += [
+        getattr(stage, "local_structs", None) or [] for stage in stages(program)
+    ]
+    structs = {
+        struct.name: struct
+        for holder in holders
+        for struct in holder
+        if isinstance(struct, A.StructNode)
+    }
+    return holders, structs
+
+
 def _attribute(node, name):
     for attribute in getattr(node, "attributes", None) or []:
         if str(attribute.name).lower() == name:
@@ -93,14 +128,6 @@ def _block_name(struct):
         return struct.name
     argument = named.arguments[0]
     return str(getattr(argument, "name", None) or getattr(argument, "value", argument))
-
-
-def _refuse(place, reason):
-    raise WebGLInterfaceBlockError(
-        f"'{'.'.join(place)}' {reason}; GLSL ES 3.00 has no interface blocks between the stages, and its members "
-        "cannot be declared one by one",
-        target="webgl",
-    )
 
 
 class _Split:
@@ -126,6 +153,13 @@ class _Split:
             for member in struct.members
             if explicit_location(member) is None
         }
+
+    def refuse(self, place, reason):
+        raise WebGLInterfaceBlockError(
+            f"'{'.'.join(place)}' {reason}; GLSL ES 3.00 has no interface blocks between the stages, and its members "
+            "cannot be declared one by one",
+            target="webgl",
+        )
 
     def members_of(self, struct):
         """Give ``struct`` the members of the blocks it holds, where it is a stage's input or output structure."""
@@ -155,7 +189,7 @@ class _Split:
             if names.count(name) > 1 or (
                 name in self.declared and not located and name in places.values()
             ):
-                _refuse((name,), "would be the name of two variables")
+                self.refuse((name,), "would be the name of two variables")
         struct.members = members
         self.places[struct.name] = places
 
@@ -185,7 +219,7 @@ class _Split:
     def leaves(self, member, places):
         """The members that replace ``member`` of a stage's structure, noted in ``places`` under their old paths."""
         location = explicit_location(member)
-        block = self.structs.get(getattr(member.member_type, "name", None))
+        block = self.structs.get(getattr(_element(member.member_type), "name", None))
         prefix = _block_name(block) if block is not None else member.name
         modifiers = [
             attribute
@@ -199,22 +233,27 @@ class _Split:
         ]
         found = []
 
-        def visit(place, node):
+        def visit(place, node, outer):
             nonlocal location
-            kind, is_array = node.member_type, False
+            kind, sizes = node.member_type, list(outer)
             while isinstance(kind, A.ArrayType):
-                kind, is_array = kind.element_type, True
+                sizes.append(kind.size)
+                kind = kind.element_type
             struct = self.structs.get(getattr(kind, "name", None))
             own = explicit_location(node)
             if own is not None:
                 location = own
             if struct is not None:
-                if is_array:
-                    _refuse(place, "is an array of structures")
                 for inner in struct.members:
-                    visit((*place, inner.name), inner)
+                    if sizes and explicit_location(inner) is not None:
+                        self.refuse(place, "is an array whose members have locations")
+                    visit((*place, inner.name), inner, sizes)
                 return
             leaf = clone(node)
+            if outer:
+                for size in reversed(sizes):
+                    kind = A.ArrayType(kind, clone(size))
+                leaf.member_type = kind
             leaf.name = "_".join((prefix, *place[1:]))
             if location is not None:
                 # The generator names it after its location; until then its name has to be different from the others.
@@ -235,11 +274,11 @@ class _Split:
                 leaf.attributes.append(
                     A.AttributeNode("location", [int_literal(location)])
                 )
-                location += location_span(node.member_type)
+                location += location_span(leaf.member_type)
             places[place] = leaf.name
             found.append(leaf)
 
-        visit((member.name,), member)
+        visit((member.name,), member, [])
         return found
 
     # Uses -------------------------------------------------------------------------------------------------------
@@ -266,38 +305,90 @@ class _Split:
         while stack:
             node = stack.pop()
             for field, key in list(child_slots(node)):
-                child = get_child(node, field, key)
-                place, base = [], child
-                while isinstance(base, A.MemberAccessNode):
-                    place.insert(0, (base.member, base))
-                    base = base.object_expr
-                places = isinstance(base, A.IdentifierNode) and variables.get(base.name)
-                if places and place:
-                    path = tuple(name for name, _node in place)
-                    self.access(node, field, key, place, path, base, places)
-                else:
-                    stack.append(child)
+                self.expression(node, field, key, variables, stack)
+
+    def expression(self, node, field, key, variables, stack):
+        """Rewrite the child of ``node`` when it is a place in an interface, or add it to the ``stack`` of others."""
+        child = get_child(node, field, key)
+        place, base, indices = [], child, []
+        while isinstance(base, (A.MemberAccessNode, A.ArrayAccessNode)):
+            if isinstance(base, A.ArrayAccessNode):
+                indices.insert(0, base)
+                base = base.array_expr
+                continue
+            place.insert(0, (base.member, base, indices))
+            indices = []
+            base = base.object_expr
+        places = isinstance(base, A.IdentifierNode) and variables.get(base.name)
+        if not places or not place:
+            stack.append(child)
+            return
+        for _name, _node, held in place:
+            for access in held:
+                # An index can read the inputs as well.
+                self.expression(access, "index_expr", None, variables, stack)
+        path = tuple(name for name, _node, _indices in place)
+        self.access(node, field, key, place, path, base, places)
 
     def access(self, node, field, key, place, path, base, places):
-        """Replace the member access ``path`` of ``base`` that is in ``node``."""
+        """Replace the member access ``path`` of ``base``, with the indices between its members, that is in ``node``."""
         for count in range(len(path), 0, -1):
             name = places.get(path[:count])
             if name is None:
                 continue
             replacement = A.MemberAccessNode(base, name)
-            if count == len(path):
-                set_child(node, field, key, replacement)
-            else:
-                outer = place[count][1]
-                slot = next(
-                    slot
-                    for slot in child_slots(outer)
-                    if get_child(outer, *slot) is place[count - 1][1]
-                )
-                set_child(outer, *slot, replacement)
+            for _name, _node, indices in place[: count - 1]:
+                for access in indices:
+                    replacement = A.ArrayAccessNode(replacement, access.index_expr)
+            replaced = place[count - 1][1]
+            holder = (node, field, key)
+            if place[count - 1][2]:
+                holder = (place[count - 1][2][0], "array_expr", None)
+            elif count < len(path):
+                holder = (place[count][1], "object_expr", None)
+            assert get_child(*holder) is replaced
+            set_child(*holder, replacement)
             return
         if any(known[: len(path)] == path for known in places):
-            _refuse(path, "is used as a whole")
+            self.refuse(path, "is used as a whole")
+
+
+class _StructureSplit(_Split):
+    """Splits structures with arrays alone, for the GLSL ES versions that have interface blocks."""
+
+    def refuse(self, place, reason):
+        raise ESStructureVaryingError(
+            f"'{'.'.join(place)}' {reason}; GLSL ES has no stage input or output of a structure that contains an array, "
+            "and its members cannot be declared one by one",
+            target="gles",
+        )
+
+    def is_split(self, member):
+        kind = getattr(member, "member_type", None)
+        struct = self.structs.get(getattr(_element(kind), "name", None))
+        return (
+            struct is not None
+            and _attribute(struct, _BLOCK) is None
+            and explicit_location(member) is not None
+            and (isinstance(kind, A.ArrayType) or self.has_array(struct))
+        )
+
+    def has_array(self, struct):
+        kinds = [getattr(member, "member_type", None) for member in struct.members]
+        return any(
+            isinstance(kind, A.ArrayType)
+            or (
+                getattr(kind, "name", None) in self.structs
+                and self.has_array(self.structs[kind.name])
+            )
+            for kind in kinds
+        )
+
+
+def _element(kind):
+    while isinstance(kind, A.ArrayType):
+        kind = kind.element_type
+    return kind
 
 
 def _walk(root):

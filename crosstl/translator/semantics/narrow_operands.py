@@ -6,10 +6,15 @@ values with C's rules for scalars and refuses vectors of two types, because Meta
 :func:`convert_narrow_operands` therefore writes ``float2(h) + f`` for ``h + f``, and ``h = half2(float2(h) * f)`` for
 ``h *= f``.
 
+CUDA's and HIP's ``half`` is a class with a conversion to ``float`` and one from it, so ``half * float`` is ambiguous.
+For these targets a ``half`` beside a wider scalar is converted as well, from any source.
+
 Two 16-bit integer types, literals, and operands whose type cannot be inferred stay as they are.
 """
 
 from __future__ import annotations
+
+import functools
 
 from .. import ast as A
 from .hub_types import (
@@ -25,6 +30,7 @@ from .scoped_walk import ScopedWalker
 __all__ = ["convert_narrow_operands"]
 
 _SOURCES = frozenset({"directx", "hlsl", "slang", "opengl", "glsl"})
+_HALF_CLASSES = frozenset({"cuda", "hip"})
 _NARROW = {
     ("f", 16): ("f16vec", "float16"),
     ("i", 16): ("i16vec", "int16_t"),
@@ -112,10 +118,66 @@ class _Operands(ScopedWalker):
         node.value = node.right = _converted(operation, target)
 
 
+class _Halves(_Operands):
+    """Converts a scalar ``half`` beside a wider value; the generators convert the operands of vectors."""
+
+    def _common(self, operands):
+        types = [self.scope.infer(operand) for operand in operands]
+        if None in types or any(value.lanes > 1 for value in types):
+            return None
+        names = {(value.kind, value.bits) for value in types}
+        if ("f", 16) not in names or len(names) == 1 or names - set(_NAMES):
+            return None
+        return functools.reduce(arithmetic_result, types)
+
+    def _convert(self, operand, common):
+        value = self.scope.infer(operand)
+        if value.scalar == common.scalar or (
+            isinstance(operand, A.LiteralNode) and common.bits > 16
+        ):
+            return operand
+        return _converted(operand, common)
+
+    def _visit_operator(self, node):
+        common = self._common((node.left, node.right))
+        if common is not None:
+            set_child(node, "left", None, self._convert(node.left, common))
+            set_child(node, "right", None, self._convert(node.right, common))
+
+    def visit(self, node):
+        if isinstance(node, A.TernaryOpNode):
+            common = self._common((node.true_expr, node.false_expr))
+            if common is not None:
+                for name in ("true_expr", "false_expr"):
+                    value = self._convert(getattr(node, name), common)
+                    set_child(node, name, None, value)
+        super().visit(node)
+
+    def _visit_assignment(self, node):
+        common = self._common((node.target, node.value))
+        if common is None:
+            return
+        target = self.scope.infer(node.target)
+        if target == common:
+            value = self._convert(node.value, common)
+        elif is_pure(node.target):
+            operation = A.BinaryOpNode(
+                clone(node.target), node.operator[:-1], node.value
+            )
+            self._visit_operator(operation)
+            value, node.operator = _converted(operation, target), "="
+        else:
+            return
+        node.value = node.right = value
+
+
 def convert_narrow_operands(program, source, target) -> None:
-    """Write out the conversions of 16-bit operands of ``program`` for HLSL output."""
-    if target != "directx" or str(source or "").lower() not in _SOURCES:
+    """Write out the conversions of 16-bit operands of ``program`` for HLSL, CUDA and HIP output."""
+    if target in _HALF_CLASSES:
+        walker = _Halves(program)
+    elif target == "directx" and str(source or "").lower() in _SOURCES:
+        walker = _Operands(program)
+    else:
         return
-    walker = _Operands(program)
     walker.functions = {function.name for function in iter_functions(program)}
     walker.run_program()

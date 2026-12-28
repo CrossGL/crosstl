@@ -18,8 +18,8 @@ as an argument buffer, a pointer to structures that each hold a texture.
 WGSL arrays hold plain types only, which textures are not (``binding_array`` is a wgpu extension). CUDA and HIP take
 texture objects as kernel parameters, which cannot be arrays, and OpenCL C declares no arrays of images. GLSL ES 3.00
 has no storage images and indexes an array of samplers with constant expressions only, so it has no array of unknown
-length either. rust-gpu cannot mark an index non-uniform: spirv-std has no function for it, and a ``NonUniform``
-decoration written in inline SPIR-V does not reach the module. Mojo's kernels take no textures.
+length either. rust-gpu keeps spirv-std's ``NonUniform`` sampled image decorations when the module declares
+``ShaderNonUniform`` and the descriptor indexing capability. Mojo's kernels take no textures.
 """
 
 from __future__ import annotations
@@ -269,15 +269,11 @@ def _cuda(texture: str, surface: str) -> dict:
 CUDA = _cuda("cudaTextureObject_t", "cudaSurfaceObject_t")
 HIP = _cuda("hipTextureObject_t", "hipSurfaceObject_t")
 
-_OPENCL_SAMPLER = (
-    "__constant sampler_t smp = CLK_NORMALIZED_COORDS_TRUE | CLK_ADDRESS_CLAMP_TO_EDGE | "
-    "CLK_FILTER_LINEAR;"
-)
 _OPENCL_HELPER = Template(
-    "outp[i] = lookup(tex, fin[i]) * 2.0f;",
-    f"{_OPENCL_SAMPLER}\n\nfloat lookup(__read_only image2d_t t, float x) {{\n"
-    "    return read_imagef(t, smp, (float2)(x, 0.5f)).x;\n}",
-    params="__read_only image2d_t tex",
+    "outp[i] = lookup(tex, smp, fin[i]) * 2.0f;",
+    "float lookup(__read_only image2d_t t, sampler_t s, float x) {\n"
+    "    return read_imagef(t, s, (float2)(x, 0.5f)).x;\n}",
+    params="__read_only image2d_t tex\nsampler_t smp",
 )
 OPENCL = {
     "texture-in-helper": _OPENCL_HELPER,
@@ -326,7 +322,15 @@ RUST = {
         prelude=_RUST_PRELUDE,
         params=_RUST_PARAMS.format(f"[{_RUST_SAMPLED}; 2]"),
     ),
-    "array-of-textures-nonuniform-index": ABSENT,
+    "array-of-textures-nonuniform-index": Template(
+        'unsafe { core::arch::asm!(r#"OpExtension "SPV_EXT_descriptor_indexing""#, '
+        '"OpCapability ShaderNonUniform", "OpCapability SampledImageArrayNonUniformIndexing"); }\n'
+        "let k = (fin[i] as i32 & 1) as usize;\n"
+        + _RUST_SAMPLE.format("color", "tex[k]")
+        + "\noutp[i] = color.x;",
+        prelude="#![feature(asm_experimental_arch)]\n" + _RUST_PRELUDE,
+        params=_RUST_PARAMS.format(f"[{_RUST_SAMPLED}; 2]"),
+    ),
     "unsized-array-of-textures": Template(
         "let k = (fin[0] as u32 & 1) as usize;\n"
         "let color: Vec4 = unsafe { tex.index(k) }"

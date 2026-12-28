@@ -212,7 +212,9 @@ class HipRecordMixin:
         enums = []
         records = []
         constants = []
-        for base in getattr(node, "base_classes", []) or []:
+        # A flattened base gave its fields to the structure, and still names its types and constants.
+        flattened = getattr(node, "flattened_bases", None) or []
+        for base in [*(getattr(node, "base_classes", []) or []), *flattened]:
             if isinstance(base, dict):
                 base_name = base.get("type", "")
                 is_virtual = bool(base.get("is_virtual"))
@@ -223,7 +225,11 @@ class HipRecordMixin:
                 raise HipSourceRefusal(
                     f"HIP virtual record inheritance is unsupported: {base_name}"
                 )
-            base_node = self.resolve_record_base_definition(node, base_name)
+            base_node = (
+                base
+                if isinstance(base, StructNode)
+                else self.resolve_record_base_definition(node, base_name)
+            )
             if base_node is None:
                 raise HipSourceRefusal(
                     f"HIP record '{getattr(node, 'name', '')}' has unresolved "
@@ -276,7 +282,8 @@ class HipRecordMixin:
                             )
                         )
                         break
-                    members.append(inherited_member)
+                    if base_node is not base:
+                        members.append(inherited_member)
         return aliases, members, enums, records, constants
 
     def resolve_record_base_definition(self, node, base_name):

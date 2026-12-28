@@ -6,13 +6,14 @@ from ..block_arrays import (
 )
 from ..block_layout_import import spirv_block_layout
 from ..buffer_memory_qualifiers import storage_block_memory_qualifiers
+from ..cooperative_matrix_import import cooperative_matrix_type_name
 from ..image_formats import crossgl_image_format
 from ..import_exact_lookups import (
     builtin_variable_name,
     constant_or_literal,
 )
 from ..matrix_order_import import member_is_row_major
-from ..storage_layout_import import storage_block_member_offsets
+from ..storage_layout_import import storage_block_placement
 from ..type_declaration_names import declarable_struct_name
 from ..VulkanAst import LayoutNode
 
@@ -174,7 +175,7 @@ class VulkanLayoutMixin:
                         for index in struct_field_indices
                     )
         elif layout_type == "BUFFER":
-            member_offsets = storage_block_member_offsets(
+            node.buffer_layout, member_offsets = storage_block_placement(
                 block_name,
                 struct_type_id,
                 types,
@@ -538,9 +539,19 @@ class VulkanLayoutMixin:
             if base_type is None:
                 return None, ""
             length_id = type_info.get("length_id")
-            length = self.spirv_constant_expression_text(
-                constants.get(length_id, str(length_id).lstrip("%"))
-            )
+            # A directly specialized extent must refer to its pipeline constant
+            # rather than the default. Keep derived expressions expanded: a
+            # struct can precede the declaration of a named OpSpecConstantOp.
+            extent = constants.get(length_id, str(length_id).lstrip("%"))
+            if (
+                names
+                and length_id in names
+                and length_id in self.spirv_module_spec_constants
+            ):
+                decorations = self.spirv_module_decorations.get(length_id, ())
+                if self.spirv_spec_constant_id(decorations) is not None:
+                    extent = names[length_id]
+            length = self.spirv_constant_expression_text(extent)
             return base_type, f"[{length}]{suffix}"
 
         if type_info.get("kind") == "runtime_array":
@@ -597,19 +608,19 @@ class VulkanLayoutMixin:
     def spirv_image_type_name(
         self, sampled_type, dim, depth, arrayed, multisampled, sampled, combined=False
     ):
+        sampled_family = self.spirv_image_sampled_type_family(sampled_type)
+        prefix = {"int": "i", "uint": "u"}.get(sampled_family, "")
         if dim == "SubpassData":
-            return "subpassInputMS" if multisampled == "1" else "subpassInput"
+            samples = "MS" if multisampled == "1" else ""
+            return f"{prefix}subpassInput{samples}"
 
         base_name = self.spirv_image_base_type_name(dim, arrayed, multisampled)
         if base_name is None:
             return None
 
-        sampled_family = self.spirv_image_sampled_type_family(sampled_type)
         if sampled == "2":
-            prefix = {"int": "i", "uint": "u"}.get(sampled_family, "")
             return f"{prefix}image{base_name}"
 
-        prefix = {"int": "i", "uint": "u"}.get(sampled_family, "")
         if sampled == "1" and not combined:
             # An OpTypeImage read through a separate sampler is Vulkan GLSL's texture2D: only an OpTypeSampledImage
             # is a combined sampler2D. The depth flag belongs to the sampler type the shader samples it as.
@@ -655,34 +666,18 @@ class VulkanLayoutMixin:
         return f"{prefix}{column_count}x{row_count}"
 
     def spirv_cooperative_matrix_type_name(self, opcode, operands, types, constants):
-        component_type = self.spirv_type_name(operands[0], types) or operands[0]
-        variant = "khr" if opcode.endswith("KHR") else "nv"
-        parts = [
-            "spirvCoopMat",
-            variant,
-            component_type,
-            "scope",
-            self.spirv_cooperative_matrix_dimension_name(operands[1], constants),
-            "rows",
-            self.spirv_cooperative_matrix_dimension_name(operands[2], constants),
-            "cols",
-            self.spirv_cooperative_matrix_dimension_name(operands[3], constants),
-        ]
-        if len(operands) >= 5:
-            parts.extend(
-                [
-                    "use",
-                    self.spirv_cooperative_matrix_dimension_name(
-                        operands[4], constants
-                    ),
-                ]
-            )
-        return "_".join(self.spirv_fallback_identifier(part, "part") for part in parts)
+        return cooperative_matrix_type_name(
+            opcode,
+            operands,
+            self.spirv_type_name(operands[0], types),
+            lambda operand: self.spirv_cooperative_size(operand, constants),
+        )
 
-    def spirv_cooperative_matrix_dimension_name(self, operand, constants):
-        value = constant_or_literal(constants, operand)
-        text = self.spirv_constant_expression_text(value)
-        return self.spirv_fallback_identifier(text, "value")
+    def spirv_cooperative_size(self, operand, constants):
+        """The number that sizes a cooperative type, or ``None`` where a specialization constant gives it."""
+        if operand in self.spirv_module_spec_constants:
+            return None
+        return self.spirv_cooperative_matrix_static_dimension(operand, constants)
 
     def spirv_cooperative_matrix_length(self, type_id, types, constants):
         type_info = types.get(type_id, {})

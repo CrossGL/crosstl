@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import struct
 import subprocess
 
 import pytest
@@ -134,3 +135,63 @@ def test_an_array_in_a_function_names_its_specialization_constant(tmp_path):
     code = crosstl.translate(str(path), "directx", format_output=False)
     assert "static const int N = 16;" in code
     assert "groupshared float main_s[(N / 4)];" in code
+
+
+VIEWED = """#include <metal_stdlib>
+using namespace metal;
+struct Args { int offset; };
+void add(constant Args& args, device const char* mask, device char* dst, threadgroup half* scratch, uint lane) {
+    threadgroup float* sums = (threadgroup float*) (scratch + args.offset);
+    threadgroup float4* rows = (threadgroup float4*) (scratch + args.offset);
+    threadgroup half2* pairs = (threadgroup half2*) (scratch + args.offset + 32);
+    device const half* read = (device const half*) (mask + 4);
+    rows[lane] = float4(read[lane], 1, 2, 3);
+    pairs[lane] = half2(read[lane], lane);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    device float* out = (device float*) dst + lane;
+    *out = sums[4 * (3 - lane)] * 10 + sums[4 * lane + 2] + pairs[3 - lane].y * 100;
+}
+kernel void run(constant Args& args [[buffer(0)]], device const char* mask [[buffer(1)]], device char* dst [[buffer(2)]],
+                threadgroup half* scratch [[threadgroup(0)]], uint lane [[thread_index_in_threadgroup]]) {
+    add(args, mask, dst, scratch, lane);
+}
+"""
+
+
+def test_glsl_reads_the_memory_as_other_types(tmp_path):
+    """The kernel reads its argument of halves as vectors, floats and pairs, which a GLSL array cannot be."""
+    path = tmp_path / "kernel.metal"
+    path.write_text(VIEWED, encoding="utf-8")
+    code = crosstl.translate(str(path), "opengl", format_output=False)
+    macro = "CROSSGL_THREADGROUP_RUN_SCRATCH_EXTENT"
+    # The macro counts halves, as it does for a kernel that reads halves alone.
+    assert f"shared uint scratch[((({macro} * 2) + 3) / 4)];" in code
+    assert code.index(f"#ifndef {macro}\n#error") < code.index("shared uint scratch")
+    version, rest = code.split("\n", 1)
+    code = f"{version}\n#define {macro} 64\n{rest}"
+    code = code.replace("local_size_x = 1,", "local_size_x = 4,")
+    if not shutil.which("spirv-as") or not lowering.can_lower("glsl"):
+        pytest.skip("glslang or spirv-as is not installed")
+    env = _vulkan_runtime()
+    if env is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    halves = struct.pack("<4x4e", 5, 6, 7, 8)
+    _args, _mask, out = _run(
+        tmp_path, env, _assembly("glsl", code), [bytes(16), halves, bytes(16)]
+    )
+    # Ten times the row of the opposite lane, the third component of the lane's own, and the opposite pair.
+    assert struct.unpack("<4f", out) == (382.0, 272.0, 162.0, 52.0)
+
+
+def test_each_glsl_kernel_asks_for_its_own_memory(tmp_path):
+    """The program of one kernel does not make the host size the memory of the others."""
+    path = tmp_path / "kernels.metal"
+    head, kernel = VIEWED.split("kernel void run(", 1)
+    kernels = [f"kernel void {name}({kernel}" for name in ("first", "second")]
+    path.write_text(head + "\n".join(kernels), encoding="utf-8")
+    programs = crosstl.translate_artifacts(str(path), "opengl", format_output=False)
+    asked = [re.findall(r"#ifndef (CROSSGL_THREADGROUP_\w+)", p.code) for p in programs]
+    assert sorted(asked) == [
+        ["CROSSGL_THREADGROUP_FIRST_SCRATCH_EXTENT"],
+        ["CROSSGL_THREADGROUP_SECOND_SCRATCH_EXTENT"],
+    ]

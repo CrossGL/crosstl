@@ -171,6 +171,10 @@ class OpenCLParser(HipParser):
         "image2d_array_t",
         "image2d_depth_t",
         "image2d_array_depth_t",
+        "image2d_msaa_t",
+        "image2d_array_msaa_t",
+        "image2d_msaa_depth_t",
+        "image2d_array_msaa_depth_t",
         "image3d_t",
     }
     OPENCL_VECTOR_CONSTRUCTOR_QUALIFIERS = {
@@ -775,6 +779,16 @@ class OpenCLParser(HipParser):
         )
 
     def is_variable_declaration(self) -> bool:
+        # A leading to_private(&x)[0] is a writable call expression. The shared
+        # C++ parser would otherwise read (&x) as an array reference declarator.
+        if (
+            self.match("IDENTIFIER")
+            and self.current_token.value in {"to_private", "to_local", "to_global"}
+            and self.peek()
+            and self.peek().type == "LPAREN"
+            and not self.is_identifier_type_name(self.current_token.value)
+        ):
+            return False
         if super().is_variable_declaration():
             return True
 
@@ -1188,6 +1202,13 @@ class OpenCLParser(HipParser):
         if not self.match("LBRACE"):
             self.error("Expected block literal body")
 
+        if not params:
+            start = self.pos
+            statements = self.parse_block()
+            body = self.format_opencl_block_body(
+                [token.value for token in self.tokens[start : self.pos]]
+            )
+            return OpenCLBlockLiteralNode(params, body, statements)
         body = self.format_opencl_block_body(
             self.consume_balanced_token_values("LBRACE", "RBRACE")
         )

@@ -8,7 +8,10 @@ the old value to ``expected`` and returns whether it stored. SPIR-V, Slang, Open
 helper function that compares the old value with ``expected`` and replaces it. The exchange is the first argument, so
 it reads ``expected`` before the helper writes it.
 
-Slang writes an atomic of a buffer as a statement before the one that uses its value, so a loop condition cannot hold
+GLSL and HLSL output have functions of their own for this exchange on structured buffers and workgroup memory. There
+only the members of storage blocks (``@glsl_buffer_block``) take the helper.
+
+Slang and HLSL output write an atomic of a buffer as a statement before the one that uses its value, so a loop condition cannot hold
 one. The loop tests the condition at the start of its body there; a ``do`` loop skips the test the first time.
 """
 
@@ -26,6 +29,9 @@ __all__ = ["lower_weak_compare_exchange"]
 
 _WEAK = "atomicCompareExchangeWeak"
 _TARGETS = frozenset({"vulkan", "spirv", "slang", "opencl", "mojo", "rust"})
+# The targets whose own function takes any memory but a storage block.
+_BLOCK_TARGETS = frozenset({"opengl", "glsl", "directx", "hlsl"})
+_BLOCK = "glsl_buffer_block"
 _SPELLINGS = {
     ("i", 32): "int",
     ("u", 32): "uint",
@@ -37,8 +43,9 @@ _SPELLINGS = {
 class _WeakExchanges(ScopedWalker):
     infers_locals = True
 
-    def __init__(self, program):
+    def __init__(self, program, blocks=None):
         super().__init__(program)
+        self.blocks = blocks  # The only memory to change, or ``None`` for any.
         self.functions = {}
         self.taken = {
             getattr(node, "name", None)
@@ -57,6 +64,10 @@ class _WeakExchanges(ScopedWalker):
             if not isinstance(child, A.FunctionCallNode) or call_name(child) != _WEAK:
                 continue
             arguments = list(child.arguments or [])
+            if self.blocks is not None and not (
+                arguments and _root(arguments[0]) in self.blocks
+            ):
+                continue
             expected = self.scope.infer(arguments[1]) if len(arguments) == 3 else None
             if expected is None or expected.lanes != 1:
                 continue
@@ -83,6 +94,25 @@ class _WeakExchanges(ScopedWalker):
                 "    return stored;\n}\n"
             )
         return self.functions[spelling].name
+
+
+def _root(node):
+    """The name of the variable that the member or element ``node`` is part of."""
+    while isinstance(node, (A.MemberAccessNode, A.ArrayAccessNode)):
+        member = isinstance(node, A.MemberAccessNode)
+        node = node.object_expr if member else node.array_expr
+    return getattr(node, "name", None)
+
+
+def _storage_blocks(program):
+    return {
+        variable.name
+        for variable in program.global_variables or []
+        if any(
+            attribute.name == _BLOCK
+            for attribute in getattr(variable, "attributes", None) or []
+        )
+    }
 
 
 def _calls_weak(node):
@@ -150,7 +180,7 @@ def _test_in_loop_bodies(program, taken):
 def lower_weak_compare_exchange(program, target) -> int:
     """Rewrite these calls of ``program`` in place for ``target``; returns how many helpers it added."""
     target = str(target or "").lower()
-    if target not in _TARGETS or not isinstance(program, A.ShaderNode):
+    if target not in _TARGETS | _BLOCK_TARGETS or not isinstance(program, A.ShaderNode):
         return 0
     if any(isinstance(n, A.FunctionNode) and n.name == _WEAK for n in program.walk()):
         return 0
@@ -159,8 +189,11 @@ def lower_weak_compare_exchange(program, target) -> int:
         for node in program.walk()
     ):
         return 0
-    lowering = _WeakExchanges(program)
-    if target == "slang":
+    blocks = _storage_blocks(program) if target in _BLOCK_TARGETS else None
+    if blocks is not None and not blocks:
+        return 0
+    lowering = _WeakExchanges(program, blocks)
+    if target in ("slang", "directx", "hlsl"):
         _test_in_loop_bodies(program, lowering.taken)
     lowering.run_program()
     program.functions = [*lowering.functions.values(), *(program.functions or [])]

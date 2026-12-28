@@ -112,6 +112,20 @@ def _repeatable(term):
     )
 
 
+def _is_plain(term):
+    """Whether the index ``term`` reads no memory and has no side effects, so that it may be written twice."""
+    if isinstance(term, Scaled):
+        return all(_is_plain(part) for _sign, part in term.terms)
+    if not isinstance(term, A.ASTNode):
+        return isinstance(term, Slot)
+    return is_pure(term) and not any(
+        isinstance(node, A.ArrayAccessNode)
+        or call_name(node) == "buffer_load"
+        or (isinstance(node, A.UnaryOpNode) and node.operator == "*")
+        for node in (term, *term.walk())
+    )
+
+
 def _statement(node):
     return node if isinstance(node, A.BlockNode) else A.ExpressionStatementNode(node)
 
@@ -169,6 +183,8 @@ class ViewWriter:
         name = place.root
         if place.space != "global":
             name = renamed(self.renames, name)
+        else:
+            self.lowering.in_words.add(name)
         memory = A.IdentifierNode(name)
         terms = tuple((f, t) for f, t in leaf.terms if not self.lowering.is_zero(t))
         leaf = leaf._replace(terms=terms)
@@ -205,6 +221,20 @@ class ViewWriter:
         """The declared type of the memory ``place`` is in."""
         if place.space == "global":
             return self.lowering.globals[place.root]
+        binding = self.instance.bindings.get(place.root)
+        if binding is not None and binding.kind == "shared" and place.viewed:
+            # Several pointer arguments into one local array share a single inout parameter. Its
+            # declaration and every access must use the same storage as the caller.
+            declared = self.instance.types[place.root]
+            if not self.lowering.types.is_array(declared):
+                # Keep addresses into vectors for targets that can take them directly.
+                raise _PointerFormError(place.root)
+            if word_kind(declared) is not None:
+                return declared
+            return self._words(place.root, declared)
+        if place.root not in self.info.storage:
+            # A parameter that takes an array of the caller, which keeps the caller's type.
+            raise _PointerFormError(place.root)
         declared = self.info.storage[place.root][1]
         if place.space != "local" or word_kind(declared) is not None:
             return declared
@@ -220,6 +250,12 @@ class ViewWriter:
         if place.space == "local":
             return word_kind(memory)
         return self.lowering.word_kind(place.root, memory)
+
+    @staticmethod
+    def _need_words(place, leaf, kind):
+        """Ask for words where the 32-bit scalar ``leaf`` is in a buffer that keeps its own smaller elements."""
+        if ViewWords.is_word(leaf) and not isinstance(kind, str):
+            raise _WordsNeeded(place.root)
 
     def _words(self, name, declared):
         """The array of 32-bit words that holds the local variable ``name`` of type ``declared``."""
@@ -298,6 +334,8 @@ class ViewWriter:
 
     def points_somewhere(self, place):
         """Whether the pointer ``place`` is not null."""
+        if self.lowering.null_choice and not place.members:
+            raise _PointerFormError(place.root)
         if None not in place.members:
             return A.LiteralNode(place.space != NULL, A.PrimitiveType("bool"))
         return A.BinaryOpNode(self._which(place), "!=", _int(0))
@@ -316,6 +354,10 @@ class ViewWriter:
     def _array(self, place):
         """The variable ``place`` as a whole, which a function takes a copy of."""
         declared = self._memory(place) if place.space != "entry" else None
+        if place.viewed and place.space != "local" and not place.members:
+            leaf = self._leaf(place)
+            if leaf.shape.form == "array" and leaf.shape.count:
+                return self._loaded(place, leaf, self._kind(place))
         if place.members or not self.lowering.types.same(declared, place.type):
             raise _PointerFormError(f"a copy of the array '{place.root}'")
         name = place.root
@@ -324,7 +366,12 @@ class ViewWriter:
         )
 
     def _loaded(self, place, leaf, kind):
-        if ViewWords.is_word(leaf):
+        self._need_words(place, leaf, kind)
+        # A word of a constant block takes its index twice, for the register and for the component.
+        block = place.space == "global" and place.root in self.lowering.views.blocks
+        if ViewWords.is_word(leaf) and not (
+            block and not all(_is_plain(term) for _factor, term in leaf.terms)
+        ):
             return converted(leaf.shape.kind, kind, self._word(place, leaf))
         if place.space == "local" and not leaf.swizzle:
             return self._part(place, leaf, kind)
@@ -438,9 +485,10 @@ class ViewWriter:
         if place is None:
             return None
         leaf = None if place.members else self._leaf(place)
-        if leaf is None or not (
-            ViewWords.is_word(leaf) and leaf.shape.kind == self._kind(place)
-        ):
+        kind = None if leaf is None else self._kind(place)
+        if leaf is not None:
+            self._need_words(place, leaf, kind)
+        if leaf is None or not ViewWords.is_word(leaf) or leaf.shape.kind != kind:
             raise _PointerFormError(f"the value of a write of {place.root}")
         word = self._word(place, leaf)
         if isinstance(node, A.UnaryOpNode):
@@ -568,6 +616,7 @@ class ViewWriter:
         return [local], leaf._replace(terms=((1, address),), offset=0)
 
     def _store(self, place, leaf, kind, value):
+        self._need_words(place, leaf, kind)
         shape = leaf.shape
         if ViewWords.is_word(leaf):
             if shape.kind != kind:
@@ -660,15 +709,15 @@ class ViewWriter:
             return None
         if place.members:
             raise _PointerFormError("length")
-        declared = self._memory(place)
-        self._kind(place)
+        declared, kind = self._memory(place), self._kind(place)
         if not isinstance(declared, Buffer):
             raise _PointerFormError("length")
+        element = 4 if isinstance(kind, str) else self.lowering.views.stride(kind)
         leaf = self._leaf(place)
         words = A.FunctionCallNode(
             A.MemberAccessNode(A.IdentifierNode(place.root), "length"), []
         )
-        size = A.BinaryOpNode(call("uint", [words]), "*", _uint(4))
+        size = A.BinaryOpNode(call("uint", [words]), "*", _uint(element))
         if leaf.offset or any(not self.lowering.is_zero(t) for _f, t in leaf.terms):
             size = A.BinaryOpNode(size, "-", self._address(leaf))
         stride = self.lowering.views.stride(leaf.shape)
@@ -689,7 +738,8 @@ class ViewWriter:
             raise _PointerFormError(name)
         leaf, kind = self._leaf(place), self._kind(place)
         if not ViewWords.is_word(leaf):
-            raise _PointerFormError(name)
+            return self._wide_atomic(node, name, place, leaf)
+        self._need_words(place, leaf, kind)
         mine, arguments = leaf.shape.kind, [self.node(a) for a in node.arguments[1:]]
         word = self._word(place, leaf)
         if mine == kind and not (mine == "f" and self.lowering.float_words):
@@ -704,6 +754,26 @@ class ViewWriter:
         arguments = [call(names[kind], [call(names[mine], [a])]) for a in arguments]
         result = call(name, [word, *arguments])
         return result if name == "atomicStore" else call(names[mine], [result])
+
+    def _wide_atomic(self, node, name, place, leaf):
+        """The atomic built-in ``name`` on a 64-bit integer that the program declares with the other sign.
+
+        ``atomic<ulong>*`` over a buffer of ``long`` compares as unsigned, so the buffer takes the type of the atomic.
+        That needs every other access to it to be such an atomic: words of 32 bits cannot carry one of 64.
+        """
+        element = self.lowering.types.element(self._memory(place))
+        declared = type_from_node(element) if element is not None else None
+        value = type_from_node(place.type)
+        if place.space != "global" or any(
+            t is None or (t.bits, t.lanes) != (64, 1) or t.kind not in ("i", "u")
+            for t in (declared, value)
+        ):
+            raise _PointerFormError(name)
+        if self.lowering.wide.setdefault(place.root, value.kind) != value.kind:
+            raise _PointerFormError(name)
+        index = A.BinaryOpNode(self._address(leaf), ">>", _uint(3))
+        target = A.ArrayAccessNode(A.IdentifierNode(place.root), index)
+        return call(name, [target, *(self.node(a) for a in node.arguments[1:])])
 
     def _need_float_words(self, node):
         """Ask for ``uint`` words where the atomic built-in ``node`` changes a ``float`` of a buffer, if need be."""

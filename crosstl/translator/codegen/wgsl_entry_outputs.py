@@ -37,6 +37,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import TranslationRefusal
+from .wgsl_stage_kinds import WORKGROUP_STAGES
 
 __all__ = [
     "EntryOutputLoweringError",
@@ -82,7 +83,7 @@ def entry_output_parameters(entry_point, stage_name):
         for parameter in getattr(entry_point, "parameters", None) or []
         if _output_qualifier(parameter) is not None
     ]
-    if parameters and stage_name == "compute":
+    if parameters and stage_name in WORKGROUP_STAGES:
         raise EntryOutputLoweringError(
             f"WGSL target cannot express the {_output_qualifier(parameters[0])} "
             f"parameter {parameters[0].name} of compute entry point "
@@ -131,10 +132,25 @@ class _Context:
     def io_attributes(self, attributes):
         """The attributes that bind a stage input or output slot."""
         bound = []
+        invariant = None
         for attribute in attributes or []:
             probe = StructMemberNode("_probe", None, attributes=[attribute])
             if self.codegen.member_stage_binding(probe)[0] is not None:
                 bound.append(attribute)
+            elif (
+                self.codegen.semantic_key(str(getattr(attribute, "name", attribute)))
+                == "invariant"
+            ):
+                invariant = attribute
+        # @invariant qualifies the position even when written before its
+        # semantic. It cannot bind an otherwise unbound output parameter.
+        if invariant is not None and bound:
+            if (
+                self.stage_name != "vertex"
+                or self.codegen.wgsl_attributes(bound) != "@builtin(position)"
+            ):
+                self.fail("@invariant applies only to the vertex position output")
+            bound.append(invariant)
         return bound
 
     def struct_of(self, type_node):

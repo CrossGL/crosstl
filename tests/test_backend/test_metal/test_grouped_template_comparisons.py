@@ -84,10 +84,10 @@ def test_comparison_with_parenthesized_greater_than_is_not_a_template(tmp_path):
 
 def test_parenthesized_template_argument_with_greater_than_is_a_template(tmp_path):
     code = _translate(tmp_path, SPECIALIZATIONS, "metal")
-    assert "inline int pick_N_2(int x) {\n    return N > 2 ? x : 0;" in code
-    assert "inline int pick_N_2_2(int x) {\n    return N < 2 ? x : 0;" in code
-    assert "dst[0] = pick_N_2(v);" in code
-    assert "dst[1] = pick_N_2_2(v);" in code
+    assert "inline int pick_true(int x) {\n    return true ? x : 0;" in code
+    assert "inline int pick_false(int x) {\n    return false ? x : 0;" in code
+    assert "dst[0] = pick_true(v);" in code
+    assert "dst[1] = pick_false(v);" in code
 
 
 def test_specialization_does_not_take_an_ordinary_function_name(tmp_path):

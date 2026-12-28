@@ -72,3 +72,81 @@ def test_programs_without_hidden_resources_keep_their_names(tmp_path):
 
 def test_crossgl_output_keeps_the_names(tmp_path):
     assert "_1" not in translate(tmp_path, "shader.hlsl", HLSL, "cgl")
+
+
+ADDED = """
+Texture2D<float4> t : register(t0);
+SamplerState s : register(s0);
+StructuredBuffer<float4> b : register(t1);
+float4 main(float2 uv : TEXCOORD0, nointerpolation int k : TEXCOORD1) : SV_Target {
+    uint64_t wide = (uint64_t)k * 3ULL;
+    return t.Gather(s, uv) + b[k] + (float)(wide >> 3);
+}
+"""
+
+
+def test_functions_that_the_translation_adds_hide_no_resource(tmp_path):
+    """The multiplication of 64-bit integers that WebGL gets has a parameter ``b``."""
+    generated = translate(tmp_path, "shader.hlsl", ADDED, "webgl")
+    assert re.search(r"uvec2 cgl_wide_mul\(uvec2 \w+, uvec2 b_1\)", generated)
+    if validators.available("webgl"):
+        verdict = validators.validate("webgl", generated, "fragment")
+        assert verdict.accepted, verdict.log
+
+
+KERNELS = """
+#include <metal_stdlib>
+using namespace metal;
+static int pick(int k, device const uchar* q) { return q[k] + k; }
+struct Block { uchar d[12]; float s; };
+kernel void first(device const void* a [[buffer(0)]], device int* dst [[buffer(1)]],
+                  uint i [[thread_position_in_grid]]) {
+    device const Block* b = (device const Block*)a + i;
+    dst[i] = pick(1, b->d);
+}
+kernel void second(device const void* c [[buffer(0)]], device int* dst [[buffer(1)]],
+                   uint i [[thread_position_in_grid]]) {
+    device const Block* b = (device const Block*)c + i;
+    dst[i] = pick(2, b->d);
+}
+kernel void third(device const char* q [[buffer(0)]], device const char* k [[buffer(1)]],
+                  device float* dst [[buffer(2)]], constant uint& n [[buffer(3)]],
+                  uint i [[thread_position_in_grid]]) {
+    dst[i] = ((device const float*)(k + i * n))[i] + ((device const float*)q)[i];
+}
+"""
+
+
+@pytest.mark.parametrize("backend", ["directx", "slang", "vulkan"])
+def test_every_copy_of_a_helper_reads_its_own_parameter(tmp_path, backend):
+    """``pick`` is written once per buffer, and its ``k`` hides the buffer ``k`` of the third kernel."""
+    generated = translate(tmp_path, "kernels.metal", KERNELS, backend)
+    if backend != "vulkan":
+        copies = re.findall(
+            r"^\w+ pick_\w+\(int (\w+), int \w+\)\s*\{(.*?)^\}", generated, re.M | re.S
+        )
+        assert len(copies) == 2
+        for parameter, body in copies:
+            assert parameter != "k"
+            assert not re.search(r"\bk\b", body)
+            assert len(re.findall(rf"\b{parameter}\b", body)) == 2
+    language = LANGUAGES[backend]
+    if validators.available(language):
+        verdict = validators.validate(language, generated, "compute")
+        assert verdict.accepted, verdict.log
+
+
+@pytest.mark.parametrize("backend", ["opengl", "gles"])
+def test_kernels_translated_together_keep_their_own_buffers(tmp_path, backend):
+    path = tmp_path / "kernels.metal"
+    path.write_text(KERNELS)
+    entries = ["first", "second", "third"]
+    shaders = crosstl.translate_entries(
+        str(path), backend, entries, format_output=False
+    )
+    for name in entries:
+        buffers = re.findall(r"readonly buffer (\w+)", shaders[name])
+        assert ("kBuffer" in buffers) == (name == "third")
+        if validators.available(LANGUAGES[backend]):
+            verdict = validators.validate(LANGUAGES[backend], shaders[name], "compute")
+            assert verdict.accepted, verdict.log

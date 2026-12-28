@@ -2,6 +2,10 @@
 
 from typing import Dict, List, Optional, Tuple
 
+from crosstl.backend.CUDA.assertions import (
+    disable_assertions,
+    include_assertions,
+)
 from crosstl.backend.DirectX.macro_expansion import CPP_MACROS
 from crosstl.backend.DirectX.preprocessor import HLSLPreprocessor, LogicalLines
 
@@ -73,6 +77,7 @@ class HipPreprocessor(HLSLPreprocessor):
             strict=strict,
             max_expansion_depth=max_expansion_depth,
         )
+        disable_assertions(self.macros)
 
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
         processed = super().preprocess(code, file_path=file_path)
@@ -122,6 +127,7 @@ class HipPreprocessor(HLSLPreprocessor):
         return "".join(result)
 
     def _handle_include(self, rest: str, file_path: Optional[str]):
+        include_assertions(self.macros, rest)
         included = super()._handle_include(rest, file_path)
         if isinstance(included, tuple):
             included_text, included_path = included

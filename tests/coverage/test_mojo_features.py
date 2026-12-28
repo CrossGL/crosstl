@@ -59,6 +59,20 @@ def test_mojo_reads_the_functions_the_packages_export():
     )
 
 
+def test_divmod_counterpart_reads_the_quotient_of_the_same_inputs():
+    definition = """
+def divmod[T: DivModable](numerator: T, denominator: T) -> Tuple[T, T]:
+    return numerator.__divmod__(denominator)
+"""
+    features = mojo.parse("from .math import divmod\n", definition, "", "", "")
+    feature = by_name(features)["divmod"]
+    native = probes.build(feature, "mojo")
+    crossgl = probes.build(feature, "crossgl")
+    assert native.reads and native.reads == crossgl.reads
+    assert "divmod(a0, a1)[0]" in native.source
+    assert "divmodQuotient(a0, a1)" in crossgl.source
+
+
 def test_mojo_names_the_parameters_no_argument_fixes():
     features = by_name(
         mojo.parse(MOJO_MATH_INIT, MOJO_MATH, MOJO_NUMERICS, MOJO_BIT_INIT, MOJO_BIT)

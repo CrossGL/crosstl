@@ -1,1 +1,0 @@
-Metal input translates a function template that deduces the pointer of an atomic operation, such as `template <typename C> void append(C counter)` called with `device` and `threadgroup` counters. Each call gets a function over the pointer it passes; Metal output refused the operation before.

@@ -200,6 +200,71 @@ QUEUED_EVENTS = (
 )
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or not shutil.which("bash"), reason="Bash required"
+)
+@pytest.mark.parametrize(
+    "summary,code,success",
+    [
+        ("91 passed in 1.00s", 0, True),
+        ("90 passed, 1 skipped in 1.00s", 0, False),
+        ("1 failed, 90 passed in 1.00s", 1, False),
+    ],
+)
+def test_linux_coverage_requires_every_opencl_check(tmp_path, summary, code, success):
+    steps = _workflows()["coverage.yml"]["jobs"]["linux"]["steps"]
+    check = next(
+        step
+        for step in steps
+        if step.get("env", {}).get("CROSSTL_COVERAGE_CHECK_OPENCL") == "1"
+    )
+    assert check["env"]["CROSSTL_COVERAGE_CLANG"] == "clang-18"
+    assert "CROSSTL_COVERAGE_CACHE" in check["env"]
+    # Exercise the workflow's glob, including a new device check without a workflow edit.
+    tests = tmp_path / "tests" / "coverage"
+    tests.mkdir(parents=True)
+    expected = [
+        "test_opencl.py",
+        "test_opencl_hlsl.py",
+        "test_opencl_readback.py",
+        "test_opencl_next_device.py",
+    ]
+    for name in [*expected, "test_other.py"]:
+        (tests / name).touch()
+    script = f"""import sys
+from pathlib import Path
+assert sorted(Path(arg).name for arg in sys.argv[1:] if arg.endswith(".py")) == {sorted(expected)!r}
+print({summary!r})
+sys.exit({code})
+"""
+    write_python_command(tmp_path / "python", script)
+    result = subprocess.run(
+        ["bash", "-c", check["run"]],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]},
+        text=True,
+        capture_output=True,
+    )
+    assert (result.returncode == 0) is success, result.stdout + result.stderr
+
+
+def test_linux_coverage_executes_slang_device_addresses_on_the_host():
+    steps = _workflows()["coverage.yml"]["jobs"]["linux"]["steps"]
+    check = next(
+        step
+        for step in steps
+        if "tests/coverage/test_slang_device_addresses.py" in step.get("run", "")
+    )
+    assert check["env"]["CROSSTL_COVERAGE_CHECK_SLANG_ADDRESSES"] == "1"
+    assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    measure = next(step for step in steps if step.get("name") == "Measure coverage")
+    assert steps.index(check) > steps.index(measure)
+    assert (
+        check["env"]["CROSSTL_COVERAGE_CACHE"]
+        == measure["env"]["CROSSTL_COVERAGE_CACHE"]
+    )
+
+
 def test_coverage_merges_its_reports_in_the_result_job_outside_pushes():
     # Every job after the legs waits for a runner of its own, so pull requests and the merge queue, whose result
     # check gates a merge, merge the leg reports in the result job instead of a report job before it.

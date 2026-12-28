@@ -1,4 +1,4 @@
-"""Shader Model 6.9 hit objects: kept for Direct3D, refused with a typed diagnostic for every other target."""
+"""Shader Model 6.9 hit objects: refused with a typed diagnostic for the targets that have none."""
 
 import pytest
 
@@ -27,7 +27,7 @@ shader HitObjects {
 }
 """
 
-TARGETS = ["metal", "opengl", "vulkan", "slang", "wgsl", "cuda", "hip", "rust", "mojo"]
+TARGETS = ["metal", "wgsl", "cuda", "hip", "rust", "mojo"]
 
 
 def _write(tmp_path, name, source):
@@ -46,6 +46,14 @@ def test_hit_objects_are_refused_for_targets_without_them(
 ):
     path = _write(tmp_path, name, source)
     with pytest.raises(HitObjectUnsupportedError, match="dx::HitObject") as raised:
+        crosstl.translate(path, backend=target)
+    assert raised.value.code == f"project.translate.{target}-hit-object-unsupported"
+
+
+@pytest.mark.parametrize("target", ["opengl", "vulkan"])
+def test_a_hit_object_without_a_variable_is_refused(tmp_path, target):
+    path = _write(tmp_path, "make_nop.cgl", CROSSGL_MAKE_NOP)
+    with pytest.raises(HitObjectUnsupportedError, match="MakeNop") as raised:
         crosstl.translate(path, backend=target)
     assert raised.value.code == f"project.translate.{target}-hit-object-unsupported"
 

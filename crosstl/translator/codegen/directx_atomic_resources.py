@@ -1,5 +1,8 @@
 """Atomic resources and typed buffers in the HLSL generator: texture attributes, registers, image semantics, descriptors and bindings, ternary returns and byte address queries."""
 
+from functools import cache
+from types import MappingProxyType
+
 from ..ast import (
     ArrayLiteralNode,
     ArrayNode,
@@ -45,6 +48,28 @@ from .image_access_contracts import (
 )
 from .memory_qualifier_names import memory_qualifier_name
 from .resource_arrays import is_private_pointer_parameter
+
+
+@cache
+def _scalar_image_format_components():
+    return MappingProxyType(
+        {
+            image_format: image_format_component_type(image_format)
+            for image_format in supported_image_formats()
+            if image_format_channel_count(image_format) == 1
+        }
+    )
+
+
+@cache
+def _vector_image_format_components():
+    return MappingProxyType(
+        {
+            image_format: image_format_vector_type(image_format)
+            for image_format in supported_image_formats()
+            if image_format_channel_count(image_format) in {2, 3, 4}
+        }
+    )
 
 
 class DirectXAtomicResourceMixin:
@@ -857,18 +882,10 @@ class DirectXAtomicResourceMixin:
         return supported_image_formats()
 
     def scalar_image_format_components(self):
-        return {
-            image_format: image_format_component_type(image_format)
-            for image_format in supported_image_formats()
-            if image_format_channel_count(image_format) == 1
-        }
+        return _scalar_image_format_components()
 
     def vector_image_format_components(self):
-        return {
-            image_format: image_format_vector_type(image_format)
-            for image_format in supported_image_formats()
-            if image_format_channel_count(image_format) in {2, 3, 4}
-        }
+        return _vector_image_format_components()
 
     def attribute_value_to_string(self, value):
         if value is None:

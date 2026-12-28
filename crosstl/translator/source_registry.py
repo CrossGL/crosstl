@@ -12,6 +12,7 @@ from .keyword_type_names import rename_keyword_types
 from .lexer import Lexer as CglLexer
 from .parser import Parser as CglParser
 from .refusals import RegistryRefusal, TranslatorArgumentError
+from .thread_builtin_names import rename_thread_builtin_variables
 
 
 def _normalize_source_name(name: str) -> str:
@@ -119,6 +120,7 @@ class SourceSpec:
         tokens = _extract_tokens(lexer)
         if self.name not in {"cgl", "wgsl"}:
             tokens = rename_keyword_types(tokens)
+            tokens = rename_thread_builtin_variables(tokens, self.name)
         parser_kwargs = {}
         if _accepts_keyword(parser_cls, "source"):
             # The lexer's text is the preprocessed text the token lines refer to.
@@ -139,6 +141,17 @@ class SourceSpec:
                     parser_kwargs[name] = value
         parser = parser_cls(tokens, **parser_kwargs)
         return parser.parse()
+
+    def frontend_source_options(
+        self, source_options: Mapping[str, Any] | None
+    ) -> dict[str, Any]:
+        """The options that this language's lexer, parser or importer takes."""
+        takers = [*self.load_lexer_parser(), self.reverse_codegen_factory]
+        return {
+            name: value
+            for name, value in (source_options or {}).items()
+            if any(taker and _accepts_keyword(taker, name) for taker in takers)
+        }
 
     def supports_lexer_keyword(self, keyword: str) -> bool:
         """Return whether this source frontend accepts a lexer keyword option."""
@@ -352,8 +365,13 @@ class SourceRegistry:
 SOURCE_REGISTRY = SourceRegistry()
 
 BINARY_SPIRV_UNSUPPORTED_MESSAGE = (
-    "Binary SPIR-V input files (.spv) are not supported; provide SPIR-V "
-    "assembly (.spvasm) or disassemble the binary with spirv-dis first."
+    "Binary SPIR-V input files (.spv, .spirv) of a project are taken for compiled "
+    "output, not for sources; translate one by itself with crosstl.translate, or "
+    "provide SPIR-V assembly (.spvasm)."
+)
+SPIRV_JSON_UNSUPPORTED_MESSAGE = (
+    "SPIR-V JSON files (.spv.json, .spirv.json) are not supported; provide the "
+    "binary module (.spv) or SPIR-V assembly (.spvasm)."
 )
 METAL_BINARY_UNSUPPORTED_MESSAGE = (
     "Compiled Metal artifacts (.air, .metallib) are not supported; provide "
@@ -382,8 +400,8 @@ WEBGL_SOURCE_UNSUPPORTED_MESSAGE = (
 )
 
 _COMPOUND_UNSUPPORTED_EXTENSION_MESSAGES = {
-    ".spv.json": BINARY_SPIRV_UNSUPPORTED_MESSAGE,
-    ".spirv.json": BINARY_SPIRV_UNSUPPORTED_MESSAGE,
+    ".spv.json": SPIRV_JSON_UNSUPPORTED_MESSAGE,
+    ".spirv.json": SPIRV_JSON_UNSUPPORTED_MESSAGE,
     ".air.json": METAL_BINARY_UNSUPPORTED_MESSAGE,
     ".metallib.json": METAL_BINARY_UNSUPPORTED_MESSAGE,
     ".cso.json": DIRECTX_BINARY_UNSUPPORTED_MESSAGE,
@@ -531,6 +549,7 @@ def _reverse_directx(
     zero_base_vertex=False,
     domain_partitioning=None,
     domain_output_topology=None,
+    binary32_multiplication_profile=None,
 ):
     from crosstl.backend.DirectX.DirectxCrossGLCodeGen import HLSLToCrossGLConverter
 
@@ -542,6 +561,7 @@ def _reverse_directx(
         zero_base_vertex=zero_base_vertex,
         domain_partitioning=domain_partitioning,
         domain_output_topology=domain_output_topology,
+        binary32_multiplication_profile=binary32_multiplication_profile,
     )
 
 
@@ -557,6 +577,7 @@ def _reverse_metal(
     binary16_remainder_profile=None,
     binary16_widening_profile=None,
     binary32_comparison_profile=None,
+    binary32_boolean_conversion_profile=None,
     binary32_remainder_profile=None,
     binary32_additive_profile=None,
     binary32_multiplication_profile=None,
@@ -590,6 +611,7 @@ def _reverse_metal(
         binary16_remainder_profile=binary16_remainder_profile,
         binary16_widening_profile=binary16_widening_profile,
         binary32_comparison_profile=binary32_comparison_profile,
+        binary32_boolean_conversion_profile=binary32_boolean_conversion_profile,
         binary32_remainder_profile=binary32_remainder_profile,
         binary32_additive_profile=binary32_additive_profile,
         binary32_multiplication_profile=binary32_multiplication_profile,

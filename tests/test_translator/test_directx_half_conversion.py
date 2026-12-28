@@ -42,7 +42,7 @@ def test_public_metal_half_conversion(tmp_path, expression):
         SOURCE.replace("BODY", f"output[i] = float({expression});"), encoding="utf-8"
     )
     generated = translate(str(source), backend="directx", format_output=False)
-    assert "__crossgl_round_half1(float(input.Load(i)))" in generated
+    assert "__crossgl_round_half1(float(input[i]))" in generated
     assert "return asfloat16(uint16_t(sign | result));" in generated
     _compile_half(generated, tmp_path)
 

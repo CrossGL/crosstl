@@ -50,6 +50,8 @@ SLANG_DECLARATION_METADATA_ATTRIBUTES = frozenset(
         "mediump",
         "lowp",
         "buffer_layout",
+        "vk_ext_extension",
+        "vk_ext_capability",
         "hlsl_program_constant",
         "source_resource",
         "rasterizer_ordered",

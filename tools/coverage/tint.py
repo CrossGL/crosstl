@@ -7,7 +7,8 @@ with every dependency's integrity hash in its lockfile::
     npm ci --prefix <dir> --ignore-scripts    # after copying package.json and package-lock.json to <dir>
     export CROSSTL_COVERAGE_WEBGPU=<dir>/node_modules/webgpu
 
-``webgpu/tint.mjs`` creates the device and prints Tint's errors for the files it is given.
+``webgpu/tint.mjs`` reports Tint's errors for the files it is given. ``webgpu/compare.mjs`` runs selected WGSL
+probes and their translations directly on a Vulkan adapter.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("webgpu") / "tint.mjs"
@@ -48,3 +50,62 @@ def version() -> str:
     except (OSError, ValueError, KeyError):
         return ""
     return f"tint (npm webgpu {release})"
+
+
+def compare(
+    sources: tuple[str, str], words: list[int] | None = None
+) -> tuple[bool | None, str]:
+    """Compare WGSL on WebGPU with one input word per invocation, or None for subgroup election.
+
+    A missing device or unusable native result gives no verdict. Only a rejected or different
+    translation counts as wrong.
+    """
+    from .validators import host_workgroup_constants
+
+    checked, error = _run((*sources, words, host_workgroup_constants(sources[1])))
+    if checked is None:
+        return None, error
+    if checked.returncode == 0:
+        return True, ""
+    return (False if checked.returncode == 3 else None), error
+
+
+def readback(source: str, words: list[int], count: int) -> tuple[list[int] | None, str]:
+    """Run the WGSL reference alone and return every output word, including the guards."""
+    checked, error = _run((source, None, words, {}, count))
+    if checked is None or checked.returncode:
+        return None, error
+    try:
+        data = json.loads(checked.stdout)
+    except ValueError:
+        data = None
+    if (
+        not isinstance(data, list)
+        or len(data) != count
+        or any(type(word) is not int or not 0 <= word <= 0xFFFFFFFF for word in data)
+    ):
+        return None, "invalid WebGPU readback"
+    return data, ""
+
+
+def _run(payload):
+    args = command()
+    if not args:
+        return None, "Dawn is unavailable"
+    node, _, package_dir = args
+    try:
+        checked = subprocess.run(
+            [node, str(SCRIPT.with_name("compare.mjs")), package_dir],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return None, str(error)
+    if checked.returncode == 0:
+        return checked, ""
+    diagnostic = checked.stderr.strip().splitlines()
+    return checked, (
+        diagnostic[-1] if diagnostic else f"Dawn exited with {checked.returncode}"
+    )

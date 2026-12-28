@@ -1,17 +1,20 @@
 """Scheduled workflows that keep failing on main.
 
-Nobody is told when a nightly run fails, and a check that is always red checks nothing. A job that failed in each of
-the last :data:`STREAK` scheduled runs of its workflow is a finding; one failure can be a flaky runner.
+A single failure can be a flaky runner. Report repeated failures, allowing a single cancelled job between
+two observed failures of the same step. Recovery requires every step known to have failed to pass.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
 
+from tools.coverage.github import GitHubError
+
 from .. import text
-from ..model import LABEL, MARKER, Finding, Scan, make_key
+from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 
 MILESTONE = "Production ready"
 STREAK = 2
@@ -45,31 +48,234 @@ def failures(jobs: list[dict]) -> dict[str, str]:
                 for step in job.get("steps") or ()
                 if step.get("conclusion") in _FAILED
             ]
-            found[job["name"]] = steps[0] if steps else ""
+            # Two instances can share a display name. Only attribute a step when both agree.
+            name = job["name"]
+            first = steps[0] if steps else ""
+            found[name] = first if found.get(name, first) == first else ""
     return found
 
 
-def _finding(path: Path, job: str, step: str, repository: str) -> Finding:
+def _key(path: Path, job: str) -> str:
+    return make_key("run", path.stem, text.digest(job))
+
+
+def _examples(run: dict, jobs: list[dict], repository: str) -> dict[str, str]:
+    """Point to one observed failure without fetching logs or trusting URLs in job data."""
+    number, sha = run["id"], run.get("head_sha")
+    if (
+        type(number) is not int
+        or number < 1
+        or not isinstance(sha, str)
+        or not re.fullmatch("[0-9a-f]{40}", sha)
+        or not re.fullmatch(r"[\w.-]+/[\w.-]+", repository)
+    ):
+        return {}
+    base = f"https://github.com/{repository}/actions/runs/{number}"
+    names = Counter(job["name"] for job in jobs)
+    examples = {}
+    for job in jobs:
+        name, identifier = job["name"], job.get("id")
+        if (
+            names[name] != 1
+            or job["conclusion"] not in _FAILED
+            or type(identifier) is not int
+            or identifier < 1
+            or job.get("run_id") != number
+            or job.get("head_sha", sha) != sha
+        ):
+            continue
+        step = next(
+            (
+                s.get("number")
+                for s in job.get("steps") or ()
+                if s.get("conclusion") in _FAILED
+            ),
+            None,
+        )
+        anchor = f"#step:{step}:1" if type(step) is int and step > 0 else ""
+        examples[name] = (
+            f"- [Example failure]({base}/job/{identifier}{anchor}) and "
+            f"[run artifacts]({base}#artifacts) for {text.code(sha)}."
+        )
+    return examples
+
+
+_EXAMPLE = re.compile(
+    r"(?<=### Where to look\n\n)^- \[Example failure\]\("
+    r"(?P<run>https://github\.com/(?P<repo>[\w.-]+/[\w.-]+)/actions/runs/[1-9][0-9]*)"
+    r"/job/[1-9][0-9]*(?:#step:[1-9][0-9]*:1)?\) and \[run artifacts\]\((?P=run)#artifacts\) for `[0-9a-f]{40}`\.\n",
+    re.MULTILINE,
+)
+
+
+def same_failure(existing: str, proposed: str) -> bool:
+    """Keep the example that led to the issue if only the run, job or commit changed."""
+    example = _EXAMPLE.search(existing)
+    if (
+        not example
+        or f"https://github.com/{example['repo']}/actions/workflows/" not in proposed
+    ):
+        return False
+    return _EXAMPLE.sub("", existing, count=1) == _EXAMPLE.sub("", proposed, count=1)
+
+
+def previous_steps(key: str, body: str) -> frozenset[str] | None:
+    """Older individual job reports named their failed steps only in the opening paragraph."""
+    paragraph = body.replace("\r\n", "\n").partition("\n\n")[0]
+    job = re.search(
+        r"^The job `([^`\n]+)` of .* scheduled runs on `main`(?:, in the step `([^`\n]+)`)?\.$",
+        paragraph,
+        re.MULTILINE,
+    )
+    # A grouped report without its item marker, or an edited job name, cannot establish recovery.
+    if not job or key.rpartition("/")[2] != text.digest(job[1]):
+        return None
+    steps = [job[2]] if job[2] else []
+    if mixed := paragraph.partition("\nThe runs first failed in different steps, ")[2]:
+        steps.extend(re.findall(r"`([^`\n]+)`", mixed))
+    return frozenset(text.digest(job[1], step) for step in steps)
+
+
+_Shards = dict[tuple[str, str], tuple[str, str]]
+
+
+def _target_shards(
+    identifier: str, name: str, groups: list, targets: list, steps: list
+) -> _Shards:
+    """A group-prefix condition identifies a shared step, never every failure of its jobs."""
+    shards = {}
+    names = [step.get("name") for step in steps]
+    for step in steps:
+        check = step.get("name")
+        condition = re.fullmatch(
+            r"startsWith\(matrix\.group, '([\w-]+)'\)", str(step.get("if"))
+        )
+        if not condition or not check or names.count(check) != 1:
+            continue
+        family = condition[1]
+        # Require an explicit base group and its named variants in this matrix.
+        members = [g for g in groups if g == family or str(g).startswith(f"{family}-")]
+        if family not in members or len(members) < 2:
+            continue
+        for target in targets:
+            for group in members:
+                job = f"{name} ({target}, {group})"
+                shards[job, check] = (identifier, f"{family} ({target})")
+    return shards
+
+
+def _shards(path: Path) -> _Shards:
+    """Map declared matrix jobs and shared steps to their reporting families."""
+    suffix = " (${{ matrix.os }}, ${{ matrix.group }})"
+    target_suffix = " (${{ matrix.target }}, ${{ matrix.group }})"
+    source = path.read_text(encoding="utf-8")
+    if suffix not in source and target_suffix not in source:
+        return {}
+    # Only the planning action installs PyYAML. Triage and claim commands use the standard library.
+    import yaml
+
+    shards = {}
+    for identifier, spec in yaml.safe_load(source)["jobs"].items():
+        name = spec.get("name", "")
+        matrix = spec.get("strategy", {}).get("matrix", {})
+        if not isinstance(matrix, dict) or not isinstance(matrix.get("group"), list):
+            continue
+        groups = matrix["group"]
+        if name.endswith(target_suffix) and isinstance(matrix.get("target"), list):
+            shards.update(
+                _target_shards(
+                    identifier,
+                    name.removesuffix(target_suffix),
+                    groups,
+                    matrix["target"],
+                    spec.get("steps", []),
+                )
+            )
+        platforms = matrix.get("os")
+        if not name.endswith(suffix) or not isinstance(platforms, list):
+            continue
+        families = defaultdict(list)
+        for group in groups:
+            family, _, number = str(group).rpartition("-")
+            if family and number.isdecimal():
+                families[family].append(group)
+        for family, members in families.items():
+            if len(members) < 2 or set(members) != {
+                f"{family}-{i}" for i in range(len(members))
+            }:
+                continue
+            for os in platforms:
+                for group in members:
+                    job = f"{name.removesuffix(suffix)} ({os}, {group})"
+                    shards[job, ""] = (identifier, family)
+    return shards
+
+
+def _finding(
+    path: Path,
+    job: str,
+    step: str,
+    repository: str,
+    *,
+    matrix: str = "",
+    members: tuple[str, ...] = (),
+    different_steps: tuple[str, ...] = (),
+    interrupted: bool = False,
+    example: str = "",
+    legacy: bool = False,
+    previous: tuple[Finding, ...] = (),
+) -> Finding:
     workflow = _title(path)
-    key = make_key("run", path.stem, text.digest(job))
     history = (
         f"https://github.com/{repository}/actions/workflows/{path.name}"
         "?query=event%3Aschedule+branch%3Amain"
     )
+    attempts = "scheduled attempts with a result" if interrupted else "scheduled runs"
+    if matrix:
+        key = make_key("run", path.stem, "matrix", text.digest(matrix, job, step))
+        title = f"{workflow} {job} shards fail in {step}"
+        markers = [
+            MARKER.format(key),
+            items_marker(text.digest(name, step) for name in members),
+        ]
+        description = [
+            f"The following jobs in the {text.code(matrix)} matrix of [{workflow}]({history}) failed in "
+            f"{text.code(step)} in each of the last {STREAK} {attempts} on `main`.",
+            "",
+            *text.bullets((text.code(name) for name in members), 30),
+        ]
+        done = "Every affected job runs the step successfully on a scheduled run."
+    else:
+        key = _key(path, job)
+        title = f"{workflow}: the scheduled job {job} keeps failing on main"
+        markers = [MARKER.format(key)]
+        steps = (step,) if step else different_steps
+        if steps and not legacy:
+            markers.append(items_marker(text.digest(job, name) for name in steps))
+        description = [
+            f"The job {text.code(job)} of the [{workflow}]({history}) workflow failed in each of its last"
+            f" {STREAK} {attempts} on `main`"
+            + (f", in the step {text.code(step)}." if step else "."),
+        ]
+        if different_steps:
+            names = text.names(text.code(s) for s in different_steps)
+            description.append(f"The runs first failed in different steps, {names}.")
+        done = "The next scheduled run passes this job. Fix what it found; do not skip the check."
+    if interrupted:
+        description.append(
+            "A cancelled attempt between the failures did not count as a result."
+        )
     return Finding(
         key,
-        text.short(f"{workflow}: the scheduled job {job} keeps failing on main"),
+        text.short(title),
         text.body(
-            [MARKER.format(key)],
+            markers,
             [
-                [
-                    f"The job {text.code(job)} of the [{workflow}]({history}) workflow failed in each of its last"
-                    f" {STREAK} scheduled runs on `main`"
-                    + (f", in the step {text.code(step)}." if step else "."),
-                ],
+                description,
                 [
                     "### Where to look",
                     "",
+                    *([example] if example else []),
                     f"- The [scheduled runs]({history}): open the newest and the job's log",
                     f"- The workflow: `.github/workflows/{path.name}`, whose first comment says what it checks",
                     "- `.github/TESTING.md` describes every workflow and how to run its checks locally",
@@ -77,11 +283,11 @@ def _finding(path: Path, job: str, step: str, repository: str) -> Finding:
                 [
                     "### Done when",
                     "",
-                    "The next scheduled run passes this job. Fix what it found; do not skip the check.",
+                    done,
                 ],
             ],
             repository,
-            "a scheduled run passes the job",
+            "each affected job passes" if matrix else "a scheduled run passes the job",
         ),
         (
             LABEL,
@@ -95,7 +301,158 @@ def _finding(path: Path, job: str, step: str, repository: str) -> Finding:
         parent="epic/quality",
         milestone=MILESTONE,
         weight=10,
+        previous=previous,
     )
+
+
+def _passed(entries: list[dict]) -> set[str]:
+    """Require explicit success for every job or step sharing the same display name."""
+    names = {entry["name"] for entry in entries}
+    return names - {
+        entry["name"] for entry in entries if entry.get("conclusion") != "success"
+    }
+
+
+def _passed_steps(jobs: list[dict], passed: set[str]) -> set[str]:
+    """A skipped step or a duplicate job missing the step cannot prove recovery."""
+    by_job: dict[str, set[str]] = {}
+    for job in jobs:
+        name = job["name"]
+        if name in passed:
+            steps = _passed(job.get("steps") or [])
+            by_job[name] = by_job.get(name, steps) & steps
+    return {text.digest(job, step) for job, steps in by_job.items() for step in steps}
+
+
+def _steps(run: dict, jobs: list[dict], conclusions: set[str]) -> set[tuple[str, str]]:
+    """Only uniquely named jobs and steps from the measured attempt can bridge an interruption."""
+    counts = Counter(job["name"] for job in jobs)
+    result = set()
+    for job in jobs:
+        name = job["name"]
+        if (
+            counts[name] != 1
+            or _SUMMARY.search(name)
+            or job["conclusion"] not in conclusions
+            or job.get("run_id") != run["id"]
+            or job.get("run_attempt") != 1
+            or job.get("head_branch") != "main"
+            or job.get("head_sha") != run["head_sha"]
+            or job.get("status") != "completed"
+        ):
+            continue
+        steps = job.get("steps") or []
+        stopped = [s for s in steps if s.get("conclusion") in _FAILED | {"cancelled"}]
+        if len(stopped) != 1:
+            continue
+        step = stopped[0]
+        if (
+            step.get("name")
+            and step.get("status") == "completed"
+            and step["conclusion"] in conclusions
+            and sum(s.get("name") == step["name"] for s in steps) == 1
+        ):
+            result.add((name, step["name"]))
+    return result
+
+
+def _interrupted(
+    path: Path,
+    history: list[dict],
+    batches: list[list[dict]],
+    jobs: Callable[[int], list[dict]],
+) -> set[str]:
+    """One cancelled leg in a failed workflow is neither a pass nor a failure."""
+    if len(batches) != 2 or len(history) < 3:
+        return set()
+    recent = history[:3]
+    workflow = recent[0].get("workflow_id")
+    if (
+        not workflow
+        or len({run.get("id") for run in recent}) != 3
+        or any(
+            not run.get("id")
+            or run.get("workflow_id") != workflow
+            or run.get("path") != f".github/workflows/{path.name}"
+            or run.get("event") != "schedule"
+            or run.get("head_branch") != "main"
+            or not run.get("head_sha")
+            or run.get("run_attempt") != 1
+            or run.get("status") != "completed"
+            or run.get("conclusion") not in _FAILED
+            for run in recent
+        )
+    ):
+        return set()
+    current, middle, earlier = recent
+    matches = _steps(middle, batches[1], {"cancelled"})
+    if not matches:
+        return set()
+    matches &= _steps(current, batches[0], _FAILED)
+    if not matches:
+        return set()
+    try:
+        previous = jobs(earlier["id"])
+    except GitHubError as error:
+        print(f"::warning::Could not check interrupted jobs in {path.name}: {error}")
+        return set()
+    return {name for name, _ in matches & _steps(earlier, previous, _FAILED)}
+
+
+def _repeated(
+    path: Path,
+    failed: list[dict[str, str]],
+    shards: _Shards,
+    repository: str,
+    examples: dict[str, str],
+    interrupted: set[str],
+) -> list[Finding]:
+    findings = []
+    groups = defaultdict(list)
+    repeated = set.intersection(*(set(batch) for batch in failed))
+    for name in sorted(repeated | interrupted):
+        steps = {batch[name] for batch in failed if name in batch}
+        step = failed[0][name] if len(steps) == 1 else ""
+        shard = shards.get((name, "")) or shards.get((name, step))
+        if not shard:
+            different = tuple(sorted(steps)) if not step and "" not in steps else ()
+            findings.append(
+                _finding(
+                    path,
+                    name,
+                    step,
+                    repository,
+                    different_steps=different,
+                    interrupted=name in interrupted,
+                    example=examples.get(name, ""),
+                )
+            )
+        elif step:
+            matrix, family = shard
+            groups[matrix, family, step].append(name)
+    for (matrix, family, step), members in sorted(groups.items()):
+        previous = []
+        for name in members:
+            previous.append(_finding(path, name, step, repository, legacy=True))
+            if (name, step) in shards:
+                # Target groups may have individual reports from after step markers were introduced.
+                previous.append(_finding(path, name, step, repository))
+        findings.append(
+            _finding(
+                path,
+                family,
+                step,
+                repository,
+                matrix=matrix,
+                members=tuple(members),
+                interrupted=not interrupted.isdisjoint(members),
+                example=next(
+                    (examples[name] for name in members if name in examples), ""
+                ),
+                previous=tuple(previous),
+            )
+        )
+    return findings
 
 
 def scan(
@@ -105,26 +462,44 @@ def scan(
     repository: str,
 ) -> list[Scan]:
     """``runs`` and ``jobs`` are the client's calls that list a workflow's scheduled runs and a run's jobs."""
-    findings = []
-    measured = []
+    scans = []
     for path in workflows:
-        finished = [r for r in runs(path.name, 10) if r["conclusion"] != "cancelled"]
+        history = runs(path.name, 10)
+        finished = [r for r in history if r["conclusion"] != "cancelled"]
         latest = finished[:STREAK]
-        failing = [run["conclusion"] in _FAILED for run in latest]
-        passed = bool(failing) and not failing[0]
-        if not passed and (len(latest) < STREAK or not all(failing)):
-            continue  # Too early to say either way.
-        measured.append(f"{make_key('run', path.stem)}/")
-        if passed:
-            continue
-        failed = [failures(jobs(run["id"])) for run in latest]
-        for job in sorted(set.intersection(*(set(found) for found in failed))):
-            findings.append(_finding(path, job, failed[0][job], repository))
-    return [
-        Scan(
-            "scheduled runs",
-            findings,
-            tuple(measured),
-            "The job passed in a scheduled run again, so the issue is closed.",
+        findings = []
+        measured = set()
+        observed = set()
+        if latest and latest[0]["conclusion"] in _FAILED | {"success"}:
+            current = jobs(latest[0]["id"])
+            # A green workflow can skip the affected job. A red one can pass it.
+            passed = _passed(current)
+            measured.update(_key(path, name) for name in passed)
+            observed = _passed_steps(current, passed)
+            shards = _shards(path)
+            if shards:
+                measured.add(f"{make_key('run', path.stem, 'matrix')}/")
+            if len(latest) == STREAK and all(
+                run["conclusion"] in _FAILED for run in latest
+            ):
+                batches = [current] + [jobs(run["id"]) for run in latest[1:]]
+                findings = _repeated(
+                    path,
+                    [failures(batch) for batch in batches],
+                    shards,
+                    repository,
+                    _examples(latest[0], current, repository),
+                    _interrupted(path, history, batches, jobs),
+                )
+                measured.update(finding.key for finding in findings)
+        scans.append(
+            Scan(
+                "scheduled runs",
+                findings,
+                tuple(sorted(measured)),
+                "The job passed in a scheduled run again, so the issue is closed.",
+                commit=latest[0].get("head_sha", "") if latest else "",
+                observed=frozenset(observed),
+            )
         )
-    ]
+    return scans

@@ -12,23 +12,41 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import constructs, execution, lanes, uniform_probes
+from . import (
+    constructs,
+    execution,
+    glam_arrays,
+    lanes,
+    optix,
+    ray_addresses,
+    uniform_probes,
+)
 from .dialect import Buffer, Dialect, NoSpelling, ProbeError
+from .features.spirv import STRUCT_FORMS
 from .languages import DIALECTS
 from .model import (
     ATOMIC_OPERANDS,
     POINTER_SIZED,
     RAYTRACING_STAGES,
+    SCHEDULE_MASK,
+    STRING,
     VOID,
     Feature,
     Param,
     Signature,
     Type,
     tuple_element,
+    tuple_of,
 )
 from .objects import Receiver, Uniforms, local_object
+from .rust_rotations import EXPRESSIONS as ROTATIONS
+from .rust_rotations import kernel as rotation_kernel
+from .rustgpu import SLICE_COPY
 
 __all__ = ["DIALECTS", "NoSpelling", "Probe", "ProbeError", "build", "spell"]
+_AMD_SCHEDULE_GROUP = Signature(
+    VOID, (Param(Type.other(SCHEDULE_MASK)), Param(Type("int")), Param(Type("int")))
+)
 _BUFFERS = {"float": "fin", "int": "iin", "uint": "uin"}
 # Fragment-shader functions whose first argument must be a shader input itself, not a value computed from one.
 _INTERPOLANTS = frozenset(
@@ -120,10 +138,12 @@ class _Builder:
         payload: bool = False,
         tracing: bool = False,
         half_grid: bool = False,
+        struct_result: bool = False,
     ):
         self.dialect = dialect
         # Whether a 16-bit float argument is converted from a float input on :data:`_HALF_GRID`.
         self.half_grid = half_grid
+        self.struct_result = struct_result
         self.receiver = receiver
         self.interpolant = interpolant
         # Whether the probe declares a payload (:data:`_PAYLOAD_STAGES`).
@@ -141,6 +161,7 @@ class _Builder:
         self.shared: list[str] = []
         # Uniforms that hold pointers to device memory, for a parameter that takes one.
         self.pointers: list[str] = []
+        self.word_references: list[str] = []
         # Variables in constant memory, for a parameter that takes the address of one.
         self.constants: list[str] = []
         # What the arguments the dialect makes itself declare before the entry point (Dialect.handle).
@@ -240,14 +261,25 @@ class _Builder:
             f"{name}.TMax = 1.0;",
         ]
 
-    def _arguments(self, signature: Signature) -> tuple[list[str], Type | None]:
+    def _arguments(
+        self, signature: Signature, *, array_result: bool = False
+    ) -> tuple[list[str], Type | None]:
         dialect, arguments, output = self.dialect, [], None
         receiver = self.receiver
         result = signature.result
-        read = bool(
+        read = array_result or bool(
             result.opaque
             and (dialect.reading(result.opaque) or dialect.holding(result.opaque))
         )
+        # LLVM's AMD scheduling group takes three immediates. The mask for all
+        # ALU instructions is 1, followed by a single instruction in group 0.
+        if signature == _AMD_SCHEDULE_GROUP:
+            if dialect.language == "crossgl":
+                return ["1", "1", "0"], None
+            if dialect.language == "mojo":
+                mask = dialect.handle(Type.other(SCHEDULE_MASK), "a0")
+                self.handles += mask.declarations
+                return [mask.argument, "1", "0"], None
         params = [p.type for p in signature.params if not self._attributes(p)]
         for kind in ([] if read else [result]) + params:
             if not self._resource(kind):
@@ -313,6 +345,19 @@ class _Builder:
                 self.offsets.setdefault(storage, 0)
                 self.reads.append(f"{storage}[]")
                 arguments.append(dialect.buffer_argument(_BUFFERS[storage]))
+            elif param.direction == "slice output":
+                if output is not None or dialect.language not in ("rust", "crossgl"):
+                    raise ProbeError("expected a single Rust or CrossGL output slice")
+                # A slice write always starts at index zero. Only the first invocation can write it,
+                # and the probe must keep those stores instead of overwriting them with a dummy value.
+                guard = (
+                    "if i != 0 { return; }"
+                    if dialect.language == "rust"
+                    else "if (i != 0u) { return; }"
+                )
+                self.lines.insert(0, guard)
+                arguments.append("outp")
+                output = param.type.element
             elif param.direction == "out":
                 self.lines.append(dialect.declare(param.type, local))
                 arguments.append(dialect.out_argument(local))
@@ -321,6 +366,12 @@ class _Builder:
                 arguments.append(local)
             elif param.direction == "const":
                 arguments.append(dialect.constant(param.type))
+            elif param.direction == "cluster":
+                arguments.append("4u")
+            elif param.direction == "first lane":
+                arguments.append("0u")
+            elif param.direction == "delta":
+                arguments.append("1")
             elif param.direction == "condition":
                 arguments.append(dialect.true)
             elif param.direction == "address":
@@ -352,6 +403,9 @@ class _Builder:
             elif param.direction == "constant address":
                 self.constants.append(dialect.constant_memory(param.type, local))
                 arguments.append(dialect.address(local))
+            elif param.direction == "word reference":
+                self.word_references.append(local)
+                arguments.append(local)
             elif param.direction == "pointer":
                 self.pointers.append(dialect.pointer(param.type, local))
                 arguments.append(local)
@@ -371,35 +425,143 @@ class _Builder:
                     self.conditions.append((kind, local))
         return arguments, output
 
+    def _vector_memory(self, name, signature, arguments):
+        """Bound the vector offset in the local array and expose every stored lane."""
+        element = signature.params[-1].type
+        store = signature.result == VOID
+        vector = signature.params[0].type if store else signature.result
+        lanes = vector.shape[0] if vector.shape else 1
+        aligned = name.startswith(("vloada_", "vstorea_"))
+        stride = 4 if aligned and lanes == 3 else lanes
+        offset, array = arguments[-2:]
+        self.lines.append(f"{offset} = {offset} % {element.count // stride}u;")
+        start = f"{offset} * {stride}u"
+        items = [f"{array}[{start}]"]
+        items += [f"{array}[{start} + {i}u]" for i in range(1, lanes)]
+        if store:
+            kind = Type(element.scalar, vector.shape)
+            result = self.dialect.construct(kind, items) if vector.shape else items[0]
+            self.mutated = (kind, result)
+        else:
+            # The array initializer holds the first input. Copy it to the selected offset.
+            self.lines.append(f"{items[0]} = {array}[0];")
+            for item in items[1:]:
+                self.lines.append(f"{item} = {self.value(element.element)};")
+
     def body(
-        self, name: str, signature: Signature, baseline: bool = False
+        self,
+        name: str,
+        signature: Signature,
+        baseline: bool = False,
+        *,
+        address_query: bool = False,
+        array_shape: tuple[int, ...] = (),
     ) -> tuple[list[str], Type]:
         """Statements that call ``name`` once, and the element type of the output buffer."""
         dialect = self.dialect
-        arguments, output = self._arguments(signature)
-        atomic = output is not None
+        arguments, output = self._arguments(signature, array_result=bool(array_shape))
+        if (
+            name.startswith(("vload", "vstore"))
+            and len(signature.params) >= 2
+            and signature.params[-1].direction == "elements"
+        ):
+            self._vector_memory(name, signature, arguments)
+        atomic = output is not None and signature.atomic
+        dimensions = self.receiver is not None and name == "GetDimensions"
+        exchange = (
+            self.receiver is not None
+            and self.receiver.owner == "RWByteAddressBuffer"
+            and name in ("InterlockedExchange", "InterlockedCompareExchange")
+        )
         if self.receiver:
             name = self.receiver.call(name)
         result = signature.result
+        if name == "getStringHash" and signature.params == (Param(STRING, "const"),):
+            # Slang folds the hash at compile time. The empty literal hashes
+            # to zero, which would also pass for a dropped call.
+            arguments = ['"CrossGL"']
         assigned = dialect.assignment(name, result, arguments)
-        if assigned:
+        # A CrossGL assignment computes the operation itself. Keep it out of the
+        # baseline, unlike native setup such as an OpenCL pipe reservation.
+        if assigned and (not baseline or dialect.language != "crossgl"):
             self.lines += assigned[0]
         call = assigned[1] if assigned else dialect.call(name, arguments)
-        reading = dialect.reading(result.opaque) if result.opaque else None
+        if (
+            name == "concat"
+            and result == tuple_of("int", 2)
+            and signature.params == (Param(tuple_of("int", 1)),) * 2
+        ):
+            # Read both members. The baseline reads the same two input
+            # elements so its index addition is not credited to concat.
+            if baseline:
+                pair = [f"{arg}._0" for arg in arguments]
+            else:
+                self.lines.append(dialect.declare(result, "joined", call))
+                pair = ["joined._0", "joined._1"]
+            vector = Type("int", (2,))
+            output, stores = self._stored(vector, dialect.construct(vector, pair))
+            return self.lines + stores, output
+        reading = dialect.call_reading(name, result.opaque) if result.opaque else None
         held = dialect.holding(result.opaque) if result.opaque else ""
-        if output is None and reading:
+        if address_query:
+            setup, consume = ray_addresses.query(dialect.language, call)
+            output, stores = self._kept(Type("bool"), consume)
+            stores = setup + stores
+        elif array_shape:
+            output, stores = glam_arrays.stores(dialect.language, array_shape, call)
+        elif name == ".col_mut" and result.opaque == "&mut Vec4":
+            # Verify that changing the returned reference updates the original matrix.
+            output, kept = self._updated(signature.params[0].type, arguments[0])
+            stores = [f"let column = {call};", "*column = -*column;", *kept]
+        elif output is None and reading:
             kind, read = reading
             output, stores = self._stored(kind, read.format(call))
+        elif self.struct_result:
+            # GLSL.std.450 FrexpStruct and ModfStruct. The two vec2s occupy disjoint
+            # lanes, so dropping either the return value or the out argument is observable.
+            output = Type("float", (4,))
+            second = dialect.cast(result, arguments[1])
+            stores = [
+                dialect.declare(result, "r", call),
+                dialect.store(dialect.construct(output, ["r", second])),
+            ]
         elif output is None and held:
             output = Type("uint")
             stores = [f"{held} r = {call};", dialect.store(dialect.literal(output))]
         elif output is None and result == VOID and self.mutated:
             # A method that changes its receiver in place returns nothing, so the probe stores the receiver.
             kind, local = self.mutated
-            output, kept = self._kept(kind, local)
+            output, kept = self._updated(kind, local)
             stores = [dialect.statement(call), *kept]
+        elif (
+            dimensions
+            and result == VOID
+            and 1 <= len(arguments) <= 4
+            and all(param == Param(Type("uint"), "out") for param in signature.params)
+        ):
+            # GetDimensions returns its dimensions (and, for structured buffers, stride) through
+            # out parameters. A constant store lets DXC drop the query and the resource it reads.
+            width = len(arguments)
+            output = Type("uint", (width,)) if width > 1 else Type("uint")
+            value = dialect.construct(output, arguments) if width > 1 else arguments[0]
+            stores = [dialect.statement(call), dialect.store(value)]
+        elif (
+            exchange
+            and result == VOID
+            and signature.params
+            and signature.params[-1] == Param(Type("uint"), "out")
+        ):
+            # The original word is observable independently of the write. A failed
+            # compare-exchange must return it even when the buffer is unchanged.
+            output = Type("uint")
+            stores = [dialect.statement(call), dialect.store(arguments[-1])]
+        elif name in {"InterlockedAddF16Emulated", "InterlockedAddF16x2"}:
+            # The pointer update is a side effect. Observe the previous value separately,
+            # including both lanes of the vector add.
+            output, previous = self._stored(signature.params[-1].type, arguments[-1])
+            stores = [dialect.statement(call), *previous]
         elif output is not None or result.opaque:
-            # An atomic call updates the output buffer itself; the value it returns is dropped.
+            # Atomic calls and slice stores update the output buffer directly. Drop any return value.
             dropped = output is not None and result != VOID
             stores = [dialect.discard(call) if dropped else dialect.statement(call)]
             if output is None:
@@ -415,6 +577,24 @@ class _Builder:
                     stores += dialect.retain(kind, local, keep)
                 stores.append(keep)
         return self.lines + stores, output
+
+    def _updated(self, kind: Type, local: str) -> tuple[Type, list[str]]:
+        """Observe every component of a changed receiver, including those the method should preserve."""
+        dialect = self.dialect
+        if kind.scalar == "bool" and len(kind.shape) == 1:
+            output = Type("int")
+            values = [
+                dialect.to_int(f"{local}.{axis}") for axis in "xyzw"[: kind.shape[0]]
+            ]
+        elif kind == Type("float", (4, 4)):
+            output = Type("float", (4,))
+            values = [dialect.part(local, i) for i in range(4)]
+        else:
+            return self._kept(kind, local)
+        return output, [
+            f"outp[i * {len(values)} + {i}] = {value};"
+            for i, value in enumerate(values)
+        ]
 
     def _kept(self, kind: Type, value: str) -> tuple[Type, list[str]]:
         """Statements that store ``value``, of type ``kind``, and the output buffer's element type: a boolean as an
@@ -492,6 +672,12 @@ def build(
             raise ProbeError("language-level features have no baseline probe")
         source, entry, suffix = constructs.build(feature, dialect)
         return Probe(language, source, entry, suffix)
+    if feature.language == "slang" and feature.target == "optix":
+        if baseline:
+            raise ProbeError("OptiX traversal needs an active ray")
+        return Probe(
+            language, optix.probe(feature, dialect), dialect.entry, dialect.suffix
+        )
     # A counterpart stands in for a signature the probes cannot spell, but only in the CrossGL probe.
     if feature.signature is None and not (crossgl and feature.counterpart):
         raise ProbeError(feature.note or "the feature list gives no signature")
@@ -505,21 +691,72 @@ def build(
     absent = dialect.absent(feature.stage)
     if absent:
         raise NoSpelling(absent)
+    if feature.language == "rust" and feature.name in ROTATIONS:
+        if crossgl and not feature.crossgl:
+            raise NoSpelling("no CrossGL rotation expression")
+        source, reads = rotation_kernel(feature, dialect, baseline)
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
+    # A probe variant can override the native spelling after feature discovery.
+    # The execution-only counterpart is valid only for MAX's default call.
+    if (
+        crossgl
+        and feature.language == "mojo"
+        and feature.name == "s_waitcnt_barrier"
+        and (feature.spelling or feature.signature != Signature(VOID, ()))
+    ):
+        raise NoSpelling("CrossGL cannot express explicit AMD wait counts")
     name = feature.crossgl if crossgl else feature.spelling or feature.name
+    if feature.language == "opencl" and name == feature.name:
+        from .opencl import special_kernel
+
+        special = special_kernel(dialect, feature, baseline)
+        if special is not None:
+            source, reads = special
+            return Probe(language, source, dialect.entry, dialect.suffix, reads)
     if not name:
         raise NoSpelling(
             "CrossGL has no spelling for this operation"
             + (f": {feature.note}" if feature.note else "")
         )
+    if feature.language == "slang" and feature.name == "createDynamicObject":
+        from . import slang_dynamic
+
+        if (
+            language not in ("crossgl", "slang")
+            or name != slang_dynamic.CALL
+            or feature.signature != slang_dynamic.SIGNATURE
+        ):
+            raise ProbeError("expected the Slang dynamic interface and typed payload")
+        source = slang_dynamic.kernel(dialect, baseline)
+        reads = ("int", f"-> {Type('int')!r}")
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
+    if feature.language == "rust" and feature.group == "byte_addressable_buffer":
+        from . import rust_byte_buffers
+
+        source = rust_byte_buffers.kernel(feature, dialect, baseline)
+        reads = ("uint[]", f"-> {Type('uint')!r}")
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     # A method is called on an object of its type, which the feature's group names.
     receiver = (
         Receiver(feature.group, dialect, feature.spelling)
         if feature.category == "method"
         else None
     )
+    if feature.language == "rust" and feature.stage == "compute" and receiver is None:
+        from . import rust_scalars
+
+        scalar = rust_scalars.kernel(feature, dialect, name, baseline)
+        if scalar is not None:
+            source, reads = scalar
+            return Probe(language, source, dialect.entry, dialect.suffix, reads)
     interpolant = feature.name in _INTERPOLANTS and (
         "flat" if feature.name in _FLAT else "smooth"
     )
+    if lanes.rust_group_barrier(feature) and dialect.language in {"rust", "crossgl"}:
+        from . import rust_sync
+
+        source, reads = rust_sync.kernel(feature.name, dialect, name, baseline)
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     builder = _Builder(
         dialect,
         receiver,
@@ -527,11 +764,36 @@ def build(
         feature.stage in _PAYLOAD_STAGES,
         feature.stage == _TRACING_STAGE,
         feature.language in _TOWARD_ZERO,
+        struct_result=feature.group == "glsl-std-450" and feature.name in STRUCT_FORMS,
     )
+    if (
+        feature.language == "rust"
+        and feature.stage == "compute"
+        and feature.group == "image"
+    ):
+        from . import rust_images
+
+        query = rust_images.kernel(feature, dialect, name, baseline)
+        if query is not None:
+            source, reads = query
+            return Probe(language, source, dialect.entry, dialect.suffix, reads)
     signature = feature.signature
     if crossgl and feature.counterpart:
         signature = feature.counterpart
-    body, output = builder.body(name, signature, baseline)
+    body, output = builder.body(
+        name,
+        signature,
+        baseline,
+        array_shape=(
+            glam_arrays.dimensions(signature.result, execution.WORDS)
+            if feature.language == "rust" and dialect.language in {"rust", "crossgl"}
+            else ()
+        ),
+        address_query=(
+            dialect.language in {"rust", "crossgl"}
+            and ray_addresses.synthetic_address(feature)
+        ),
+    )
     buffers = [
         (dialect.type(Type(scalar)), _BUFFERS[scalar])
         for scalar in ("float", "int", "uint")
@@ -539,12 +801,39 @@ def build(
     ]
     # The conformance harness binds an input buffer at slot 0 and the output at slot 1, so a compute probe whose
     # call reads no argument still declares an input, unread, for :mod:`.execution` to run it.
-    if not buffers and feature.stage == "compute" and execution.runs(feature.language):
+    if (
+        not buffers
+        and feature.stage == "compute"
+        and execution.reserves_input_slot(feature.language)
+    ):
         buffers.append((dialect.type(Type("float")), _BUFFERS["float"]))
     atomic = signature.atomic
     buffers.append((dialect.buffer_element(output, atomic), "outp"))
     declarations = builder.declarations
     extra = {"prelude": dialect.enable(feature.extension)} if feature.extension else {}
+    if (
+        language == "slang"
+        and feature.stage == "compute"
+        and not builder.offsets
+        and not declarations
+    ):
+        # slangc assigns implicit slots before removing unused buffers. A translation
+        # that drops the unread input earlier must still put the output at slot 1.
+        extra["vk_bindings"] = True
+    if dialect.language == "rust" and feature.target == SLICE_COPY:
+        # The fixed storage extent lets rust-gpu retain the destination array type.
+        count = next(
+            (p.type.count for p in signature.params if p.direction == "slice output"), 0
+        )
+        if not count:
+            raise ProbeError(
+                "the Rust slice copy profile requires a fixed output extent"
+            )
+        extra["output_count"] = count
+    if builder.word_references:
+        extra["word_references"] = builder.word_references
+    if crossgl and builder.pointers and feature.language == "slang":
+        extra["device_pointers"] = True
     if crossgl and feature.language in _STRUCTURED and output.shape == (3,):
         extra["layouts"] = {"outp": _STRUCTURED[feature.language]}
     if feature.stage == "fragment":
@@ -573,7 +862,13 @@ def build(
             traced=builder.traced,
         )
         return Probe(language, source, dialect.entry, dialect.suffix)
-    if lanes.cooperative(feature):
+    if feature.language == "mojo" and feature.name in {
+        "named_barrier",
+        "named_barrier_arrive",
+    }:
+        # All participants must reach this barrier, even for a void probe.
+        extra["lanes"] = execution.THREADS
+    elif lanes.cooperative(feature):
         extra["lanes"] = execution.THREADS
         if lanes.divergent(feature):
             body = dialect.active(body, lanes.SKIPPED)

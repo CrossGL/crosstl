@@ -6,6 +6,7 @@ import re
 
 from .dialect import Buffer, Dialect, Handle, ProbeError
 from .model import STRING, Type
+from .rust_vector_options import READINGS
 
 # A 4x4 matrix's columns as arrays, from the 16 floats an array holds in column order, as glam's from_cols_array_2d
 # reads them and from_cols_array reads the flat array.
@@ -56,7 +57,14 @@ class Rust(Dialect):
     # Results no buffer element holds, read as a type one does: a float's category as its discriminant, and glam's
     # 16-byte aligned 3-vector as its plain one.
     _CONVERTED = {
+        **READINGS,
         "FpCategory": (Type("uint"), "({}) as u32"),
+        # Keep both mantissa words. Widen the original two's-complement bit patterns
+        # without sign extension so negative fields cannot compare as NaN payloads.
+        "(u64, i16, i8)": (
+            Type("uint", (4,)),
+            "{{ let (m, e, s) = {}; UVec4::new(m as u32, (m >> 32u32) as u32, e as u16 as u32, s as u8 as u32) }}",
+        ),
         "Vec3A": (Type("float", (3,)), "Vec3::from({})"),
         "Mat3A": (Type("float", (3, 3)), "Mat3::from({})"),
         "Quat": (Type("float", (4,)), "Vec4::from({})"),
@@ -71,9 +79,7 @@ class Rust(Dialect):
         "&mut u32": (Type("uint"), "*({})"),
         "Matrix4x3": (Type("float", (3,)), "({}).w_axis"),
         "[Vec3; 3]": (Type("float", (3,)), "({})[0]"),
-        # A matrix's column arrays as its first column, which is what a probe stores of a matrix, and a reference to a
-        # column as the column.
-        "[[f32; 4]; 4]": (Type("float", (4,)), "Vec4::from(({})[0])"),
+        # A reference to a column as the column.
         "&mut Vec4": (Type("float", (4,)), "*({})"),
     }
     # Arguments of glam's types that no buffer holds, made from the values glam converts them from. A projective depth
@@ -143,6 +149,16 @@ class Rust(Dialect):
 
     def making(self, opaque: str) -> tuple[Type, str] | None:
         return self._MADE.get(opaque)
+
+    def call_reading(self, name: str, opaque: str) -> tuple[Type, str] | None:
+        if name == ".normalize_and_length" and opaque == "(Vec3, f32)":
+            return Type("float", (4,)), "{{ let (axis, size) = {}; axis.extend(size) }}"
+        if name == ".try_normalize" and opaque == "Option<Vec3>":
+            return Type("float", (4,)), (
+                "{{ let normalized = {}; normalized.unwrap_or_default().extend("
+                "if normalized.is_some() {{ 1.0 }} else {{ 0.0 }}) }}"
+            )
+        return self.reading(opaque)
 
     def reading(self, opaque: str) -> tuple[Type, str] | None:
         if opaque in self._CONVERTED:
@@ -270,6 +286,10 @@ class Rust(Dialect):
     def declare_mutable(self, kind: Type, name: str, value: str) -> str:
         return f"let mut {name}: {self.type(kind)} = {value};"
 
+    def shared_pointer(self, kind: Type, name: str, value: str) -> Handle:
+        declaration = f"#[spirv(workgroup)] {name}: &mut {self.type(kind)}"
+        return Handle(name, (f"*{name} = {value};",), (declaration,))
+
     def retain(self, kind: Type, name: str, statement: str) -> list[str]:
         # rust-gpu removes values nothing uses. A baseline that only declared a boolean argument would lose the
         # comparison that makes it, and the comparison would then join the id of every call that takes one, as
@@ -301,8 +321,8 @@ class Rust(Dialect):
     def to_int(self, condition: str) -> str:
         return f"if {condition} {{ 1 }} else {{ 0 }}"
 
-    def part(self, matrix: str) -> str:
-        return f"{matrix}.x_axis"
+    def part(self, matrix: str, index: int = 0) -> str:
+        return f"{matrix}.{'xyzw'[index]}_axis"
 
     def buffer_element(self, kind: Type, atomic: bool) -> str:
         # A storage buffer of 3-vectors needs a 16-byte stride, which glam's 12-byte vectors lack.
@@ -398,6 +418,8 @@ class Rust(Dialect):
         attribute, *params = entry
         for binding, (kind, name) in enumerate(buffers):
             access = "&mut " if name == "outp" else "&"
+            if name == "outp" and "output_count" in parts:
+                kind = f"{kind}; {parts['output_count']}"
             params.append(
                 f"#[spirv(storage_buffer, descriptor_set = 0, binding = {binding})] {name}: {access}[{kind}]"
             )

@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .hub_types import _struct_name, element_type_node, type_from_name
+from .hub_types import _struct_name, call_name, element_type_node, type_from_name
 from .memory_pointers import WORD_VIEWS
 from .rewrite import child_slots, clone, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker
@@ -57,6 +57,7 @@ _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 # The generators that carry a union as canonical 32-bit words.
 _TARGETS = (
     frozenset({"opengl", "glsl", "webgl", "gles", "essl", "vulkan", "spirv"})
+    | {"slang", "wgsl"}
     | _HLSL_TARGETS
 )
 
@@ -75,6 +76,7 @@ _NARROW_VECTOR = re.compile(r"([iu])(8|16)vec([234])")
 _SWIZZLES = ("xyzw", "rgba", "stpq")
 _SWIZZLE = re.compile(r"[xyzw]{1,4}|[rgba]{1,4}|[stpq]{1,4}")
 _UPDATES = frozenset({"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="})
+_INDEXED_WRITE = re.compile(r"CrossGLMetalVectorIndex_\w+_set")
 _BUFFER_READS = frozenset({"buffer_load"})
 
 
@@ -189,7 +191,7 @@ def _vector_layout(width, lanes, packed, abi):
 class _Unions:
     """The decomposition plans of the program's ``@union_layout`` structures."""
 
-    def __init__(self, program):
+    def __init__(self, program, plans=True):
         self.aliases = resolve_program_alias_types(program)
         self.structs = {
             node.name: node
@@ -202,7 +204,7 @@ class _Unions:
                 if getattr(member, "name", None):
                     self.owners.setdefault(member.name, set()).add(struct.name)
         self.plans = {}
-        for struct in self.structs.values():
+        for struct in self.structs.values() if plans else ():
             self._plan_union(struct)
 
     def _plan_union(self, struct):
@@ -692,10 +694,25 @@ class _Rewriter(ScopedWalker):
         assignment.value = A.FunctionCallNode(A.IdentifierNode(spelling), [updated])
         assignment.operator = "="
 
+    def _write_indexed_component(self, statement):
+        """Write the importer's ``CrossGLMetalVectorIndex_f16vec2_set(u.h, i, x)`` as ``u.h[i] = x``."""
+        called = statement.expression
+        if (
+            isinstance(called, A.FunctionCallNode)
+            and _INDEXED_WRITE.fullmatch(call_name(called) or "")
+            and len(called.arguments or []) == 3
+        ):
+            vector, index, value = called.arguments
+            found = self._resolve(vector)
+            if found is not None and found[0].shape == "vector":
+                target = A.ArrayAccessNode(vector, index)
+                statement.expression = A.AssignmentNode(target, value, "=")
+
     def _whole_write(self, statement):
         """One write per element for ``object.member = value;``, in a block; ``None`` for other statements."""
         assignment = statement
         if isinstance(statement, A.ExpressionStatementNode):
+            self._write_indexed_component(statement)
             assignment = statement.expression
         if not isinstance(assignment, A.AssignmentNode):
             return None

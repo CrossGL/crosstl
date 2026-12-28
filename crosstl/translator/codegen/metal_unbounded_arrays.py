@@ -1,4 +1,4 @@
-"""Argument buffers for the sampler and buffer arrays of unknown length that a Metal program indexes without a bound.
+"""Argument buffers for unbounded sampler and buffer arrays and samplers that exceed the Metal argument table.
 
 A Metal entry point binds a fixed number of samplers and buffers. The generator therefore gives an unsized
 ``SamplerState s[]`` or ``StructuredBuffer<T> b[]`` the length that its indices need, and
@@ -42,6 +42,10 @@ from ..ast import (
     StructNode,
     VariableNode,
 )
+from ..semantics.constant_buffers import (
+    is_constant_buffer_array,
+    lower_constant_buffer_resources,
+)
 from ..semantics.rewrite import child_slots, get_child, set_child
 from .metal_runtime_texture_arrays import (
     SAMPLER_MEMBER,
@@ -55,7 +59,7 @@ from .metal_runtime_texture_arrays import (
     walk_nodes,
 )
 
-__all__ = ["lower_unbounded_resource_arrays"]
+__all__ = ["lower_metal_constant_buffers", "lower_unbounded_resource_arrays"]
 
 BUFFER_MEMBER = "elements"
 
@@ -98,15 +102,17 @@ def _attributes(variable):
 
 
 def _array(variable, structs):
-    """The :class:`_Array` of an unsized array declaration, or ``None`` for one that stays refused."""
+    """The :class:`_Array` of an array declaration, or ``None`` for one that stays refused."""
     var_type = getattr(variable, "var_type", None)
-    if not isinstance(var_type, ArrayType) or var_type.size is not None:
+    if not isinstance(var_type, ArrayType):
         return None
     element = var_type.element_type
     if isinstance(element, ArrayType):
         return None
     if is_sampler_type(element):
         return _Array("sampler")
+    if var_type.size is not None:
+        return None
     qualifiers = {
         str(value).lower() for value in getattr(variable, "qualifiers", None) or []
     }
@@ -153,7 +159,12 @@ def _declared(program, names):
             if name not in names or not isinstance(variable, VariableNode):
                 continue
             counts[name] = counts.get(name, 0) + 1
-            found[name] = _array(variable, structs)
+            if is_constant_buffer_array(variable):
+                element = variable.var_type.element_type
+                if getattr(element, "name", None) in structs:
+                    found[name] = _Array("block", element)
+            else:
+                found[name] = _array(variable, structs)
     return {
         name: array
         for name, array in found.items()
@@ -242,17 +253,27 @@ def _declaration(variable, array, slot):
     # A store through a member of a read-only structure is one to a read-only resource for the generator.
     kind = _READ_ONLY if array.read_only else "RWStructuredBuffer"
     buffer = NamedType(kind, [NamedType(slot)])
-    return VariableNode(variable.name, buffer, attributes=attributes)
+    result = VariableNode(variable.name, buffer, attributes=attributes)
+    if is_constant_buffer_array(variable):
+        # The source layout describes the block behind the pointer, not the argument buffer slot.
+        result.add_annotation(
+            "metal.constant_buffer_element", deepcopy(array.member_type)
+        )
+    return result
 
 
 def lower_unbounded_resource_arrays(ast, names):
     """``ast``, or a copy in which each sampler and buffer array in ``names`` is an argument buffer."""
     if not names or not hasattr(ast, "global_variables"):
         return ast
+    # The texture pass may already have handled every name.
+    arrays = _declared(ast, names)
+    if not arrays:
+        return ast
     ast = deepcopy(ast)
     functions = program_functions(ast)
     shadowed = function_declared_names(functions)
-    arrays = {**_declared(ast, set(names) - shadowed)}
+    arrays = {name: array for name, array in arrays.items() if name not in shadowed}
     _, rejected = _uses(functions, arrays)
     arrays = {name: arrays[name] for name in sorted(arrays) if name not in rejected}
     if not arrays:
@@ -275,4 +296,40 @@ def lower_unbounded_resource_arrays(ast, names):
                 variables[index] = _declaration(
                     variable, arrays[variable.name], slots[variable.name]
                 )
+    return ast
+
+
+def _constant_array_names(ast):
+    return {
+        node.name
+        for holder, field in _holders(ast)
+        for node in getattr(holder, field, None) or []
+        if is_constant_buffer_array(node)
+    }
+
+
+def lower_metal_constant_buffers(ast, refuse):
+    """Bind each array of constant buffers through one argument buffer of read-only block pointers.
+
+    Each indexed block can reside in its own allocation, even for a fixed-size array. The host encodes the
+    pointer to each block at the corresponding slot. An ordinary uniform array still occupies a single buffer.
+    """
+    lowered = lower_constant_buffer_resources(
+        ast,
+        lambda name: refuse(
+            f"array of constant buffers '{name}': use a one-dimensional descriptor array for Metal"
+        ),
+        block_arrays=True,
+    )
+    if lowered is ast:
+        return ast
+    names = _constant_array_names(lowered)
+    if not names:
+        return lowered
+    ast = lower_unbounded_resource_arrays(lowered, names)
+    for name in sorted(_constant_array_names(ast)):
+        refuse(
+            f"array of constant buffers '{name}': use a distinct name and read struct members through "
+            "an indexed block to bind a Metal argument buffer"
+        )
     return ast

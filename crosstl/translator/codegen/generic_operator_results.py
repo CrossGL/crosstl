@@ -6,6 +6,7 @@ import re
 
 from ..semantics.hub_types import arithmetic_result, promote, type_from_name
 from ..semantics.lane_reads import type_spelling
+from .generic_vector_deduction import vector_element_and_size
 
 __all__ = [
     "joined_type_name",
@@ -24,6 +25,7 @@ _FIRST = frozenset("""
     pow sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh fmod mod saturate normalize fma mad reflect
     refract cross reversebits bitfieldReverse
     """.split())
+_BFLOAT = frozenset({"bfloat", "bfloat16", "bfloat16_t"})
 _MATRIX = re.compile(r"d?mat([234])(?:x([234]))?")
 
 
@@ -37,7 +39,9 @@ def operator_result_type_name(operator, left_name, right_name):
     if operator in _LOGICAL:
         return "bool"
     if left is None or right is None:
-        return _matrix_result(left_name, left, right_name, right)
+        return _bfloat_result(left_name, right_name) or _matrix_result(
+            left_name, left, right_name, right
+        )
     if operator in _COMPARISONS:
         lanes = max(left.lanes, right.lanes)
         return "bool" if lanes == 1 else f"bvec{lanes}"
@@ -55,6 +59,27 @@ def operator_result_type_name(operator, left_name, right_name):
     if result == right:
         return right_name
     return type_spelling(result)
+
+
+def _bfloat_result(left_name, right_name):
+    """The type of ``bfloat`` with another number: ``float`` beside a ``float``, itself beside an integer."""
+    names = [str(left_name), str(right_name)]
+    shapes = [vector_element_and_size(name) or (name, 1) for name in names]
+    narrow = [element in _BFLOAT for element, _lanes in shapes]
+    if narrow.count(True) != 1:
+        return None
+    other_element, _lanes = shapes[narrow.index(False)]
+    other = type_from_name(other_element)
+    lanes = max(size for _element, size in shapes)
+    if other is None or other.kind == "f" and other.bits < 32:
+        return None  # C++ orders neither of ``bfloat`` and ``half`` before the other.
+    if other.kind == "f":
+        return type_spelling(other.with_lanes(lanes))
+    name, (_element, own_lanes) = (
+        names[narrow.index(True)],
+        shapes[narrow.index(True)],
+    )
+    return name if own_lanes == lanes else None
 
 
 def _matrix_result(left_name, left, right_name, right):

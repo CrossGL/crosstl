@@ -7,6 +7,7 @@ extension, because importers infer the stage from it) or a ``preprocess`` of a u
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -22,14 +23,16 @@ SCRATCH_ROOT = "/fuzz"
 def _translate(job, scratch):
     from crosstl import translate
 
-    path = os.path.join(scratch, "input" + job["extension"])
+    coverage = job["kind"] == "coverage"
+    path = os.path.join(scratch, ("probe" if coverage else "input") + job["extension"])
     with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.write(job["source"])
-    translate(
+    return translate(
         path,
         backend=job["backend"],
         source_backend=job["importer"],
         format_output=False,
+        **({"source_options": job["source_options"]} if coverage else {}),
     )
 
 
@@ -58,7 +61,7 @@ def run_job(job, scratch):
         if job["kind"] == "preprocess":
             _preprocess(job)
         else:
-            _translate(job, scratch)
+            translated = _translate(job, scratch)
     except (KeyboardInterrupt, GeneratorExit):
         raise
     except (
@@ -67,6 +70,8 @@ def run_job(job, scratch):
         error = caught
     status = classify(error)
     outcome = {"status": status, "seconds": round(time.perf_counter() - started, 4)}
+    if job["kind"] == "coverage" and status == "accepted":
+        outcome["sha256"] = hashlib.sha256(translated.encode()).hexdigest()
     if error is not None:
         outcome.update(
             exception=type(error).__name__,

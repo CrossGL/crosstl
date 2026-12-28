@@ -66,7 +66,8 @@ def _onward(tmp_path, crossgl, backend):
         ("mulwide(a, a)", "(int64_t(a) * int64_t(a))"),
         ("recip(x)", "(1.0 / x)"),
         ("ceildiv(x, 2.0)", "ceil(x / 2.0)"),
-        ("divmod(x, 2.0)[0]", "floor(x / 2.0)"),
+        ("divmod(x, 2.0)[0]", "divmodQuotient(x, float(2.0))"),
+        ("divmod(x, 2.0)[1]", "divmodRemainder(x, float(2.0))"),
         ("divmod(u, 7)[1]", "(u % 7)"),
         ("align_down(u, 16)", "((u / 16) * 16)"),
         ("inf[dtype=DType.float32]()", "uintBitsToFloat(0x7F800000u)"),
@@ -79,6 +80,73 @@ def _onward(tmp_path, crossgl, backend):
 def test_bit_and_math_functions(tmp_path, source, crossgl):
     imported = _import(tmp_path, f"var r = {source}\noutp[i] = Int32(1)")
     assert crossgl in imported
+
+
+def test_scalb_preserves_vector_and_named_operands(tmp_path):
+    imported = _import(
+        tmp_path,
+        "var p = SIMD[DType.float32, 2](x, 1.5)\n"
+        "var q = scalb(p, p)\n"
+        "var r = scalb(arg1=2.0, arg0=x)\n"
+        "outp[i] = Int32(q[0] + r)",
+    )
+    assert "scalb(p, p)" in imported
+    assert "scalb(x, float(2.0))" in imported
+    mojo = _onward(tmp_path, imported, "mojo")
+    assert "scalb(p, p)" in mojo
+    assert "scalb(x, Float32(2.0))" in mojo
+
+
+def test_float_divmod_projects_once_and_keeps_vector_and_named_operands(tmp_path):
+    imported = _import(
+        tmp_path,
+        "var p = SIMD[DType.float32, 2](x, 1.5)\n"
+        "var q = divmod(p, p)[0]\n"
+        "var r = divmod(denominator=2.0, numerator=read_value(x))[1]\n"
+        "outp[i] = Int32(q[0] + r)",
+        "def read_value(v: Float32) -> Float32:\n    return v\n\n",
+    )
+    assert "divmodQuotient(p, p)" in imported
+    assert "divmodRemainder(read_value(x), float(2.0))" in imported
+    assert imported.count("read_value(x)") == 1
+    mojo = _onward(tmp_path, imported, "mojo")
+    assert "divmod(p, p)[0]" in mojo
+    assert "divmod(read_value(x), Float32(2.0))[1]" in mojo
+
+
+def test_two_divmod_calls_cannot_be_reordered(tmp_path):
+    with pytest.raises(MojoImportRefused, match="evaluation order"):
+        _import(
+            tmp_path,
+            "var q = divmod(next_value(x), next_value(x))[0]\noutp[i] = Int32(q)",
+            "def next_value(v: Float32) -> Float32:\n    return v\n\n",
+        )
+
+
+@pytest.mark.parametrize(
+    "operands",
+    [
+        "x, advance(x)",
+        "advance(x), x",
+        "denominator=x, numerator=advance(x)",
+    ],
+)
+def test_divmod_cannot_move_a_read_across_a_call_that_mutates_it(tmp_path, operands):
+    with pytest.raises(MojoImportRefused, match="evaluation order"):
+        _import(
+            tmp_path,
+            f"var r = divmod({operands})[1]\noutp[i] = Int32(r)",
+            "def advance(mut v: Float32) -> Float32:\n    v += 1.0\n    return v\n\n",
+        )
+
+
+def test_a_program_function_cannot_capture_a_divmod_projection(tmp_path):
+    with pytest.raises(MojoImportRefused, match="hides a divmod projection"):
+        _import(
+            tmp_path,
+            "outp[i] = Int32(divmod(x, x)[0])",
+            "def divmodQuotient(v: Float32) -> Float32:\n    return v\n\n",
+        )
 
 
 def test_signed_floor_division_corrects_the_truncated_quotient(tmp_path):
@@ -148,6 +216,79 @@ def test_warp_functions(tmp_path, source, crossgl):
     imported = _import(tmp_path, f"var r = {source}\noutp[i] = Int32(1)", prelude)
     assert crossgl in imported
     assert "largest" not in imported
+
+
+@pytest.mark.parametrize("name", ["sm_id", "processor"])
+def test_sm_id_reads_the_nvidia_multiprocessor_index(tmp_path, name):
+    alias = "" if name == "sm_id" else f" as {name}"
+    imported = _import(
+        tmp_path,
+        f"var current: Int = {name}()\noutp[i] = Int32(current - 1)",
+        f"from max.gpu import sm_id{alias}\n\n",
+    )
+    assert "int current = int(gl_SMIDNV);" in imported
+    assert "sm_id()" in _onward(tmp_path, imported, "mojo")
+
+
+def test_a_local_sm_id_is_not_a_register_read(tmp_path):
+    imported = _import(
+        tmp_path,
+        "outp[i] = sm_id()",
+        "def sm_id() -> Int32:\n    return 7\n\n",
+    )
+    assert "outp[i] = sm_id();" in imported
+    assert "gl_SMIDNV" not in imported
+
+
+def test_warp_match_all_compares_ballots_at_the_requested_mask_width(tmp_path):
+    prelude = (
+        "def mojo_match_all(u: UInt32) -> UInt32:\n    return u\n\n"
+        "def advance(mut x: Float32) -> Float32:\n    x += 1.0\n    return x\n\n"
+    )
+    body = (
+        "var r = warp.match_all[mask_type=DType.uint32](advance(x))\n"
+        "var s = warp.match_all[mask_type=DType.uint32](a)\n"
+        "outp[i] = Int32(r | s | mojo_match_all(u))"
+    )
+    imported = _import(tmp_path, body, prelude)
+    assert imported.count("advance(x)") == 1
+    assert "mojo_match_all_(uint(floatBitsToUint(advance(x))))" in imported
+    assert "mojo_match_all_(uint(a))" in imported
+    assert "mojo_match_all(u)" in imported
+    # For a wave64 with only bit 47 disagreeing, both low words are all ones.
+    # A whole-wave equality check would incorrectly return zero.
+    assert imported.count("uint mojo_match_all_(uint bits)") == 1
+    assert "WaveReadLaneFirst(bits)" in imported
+    assert "WaveActiveBallot(bits == first).x" in imported
+    assert "WaveActiveBallot(true).x" in imported
+    assert "matched == active ? active : 0u" in imported
+    assert "WaveActiveAllEqual" not in imported
+
+
+@pytest.mark.parametrize("parameters", ["", "[mask_type=DType.uint64]"])
+def test_warp_match_all_does_not_narrow_an_unknown_or_wide_mask(tmp_path, parameters):
+    with pytest.raises(MojoImportRefused, match="mask_type is not DType.uint32"):
+        _import(tmp_path, f"outp[i] = Int32(warp.match_all{parameters}(x))")
+
+
+def test_a_local_cannot_capture_the_warp_match_helper(tmp_path):
+    imported = _import(
+        tmp_path,
+        "var mojo_match_all = a\n"
+        "var r = warp.match_all[mask_type=DType.uint32](u)\n"
+        "outp[i] = Int32(r) + mojo_match_all",
+    )
+    assert "uint mojo_match_all_(uint bits)" in imported
+    assert "mojo_match_all_(uint(u))" in imported
+
+
+def test_a_user_function_cannot_capture_a_warp_match_ballot(tmp_path):
+    with pytest.raises(MojoImportRefused, match="hides a lane operation"):
+        _import(
+            tmp_path,
+            "outp[i] = Int32(warp.match_all[mask_type=DType.uint32](x))",
+            "def WaveActiveBallot(x: Bool) -> UInt32:\n    return UInt32(x)\n\n",
+        )
 
 
 @pytest.mark.parametrize(
@@ -246,8 +387,8 @@ def test_helpers_take_pointers_and_generic_values(tmp_path):
 @pytest.mark.parametrize(
     ("source", "reason"),
     [
-        ("scalb(x, x)", "integer exponent only"),
-        ("sm_id()", "which processor"),
+        ("scalb(Float64(x), Float64(x))", "Float32 values only"),
+        ("sm_id(1)", "takes no arguments"),
         ("block.sum[block_size=n](x)", "no literal number"),
         ("pop_count(a.cast[DType.int64]())", "take 32-bit integers"),
         ("ceildiv(unknown(), unknown())", "not known"),

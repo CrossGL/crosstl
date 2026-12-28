@@ -12,8 +12,8 @@ renames the entry's references. :class:`WGSLWorkgroupLocalError` refuses what th
 
 - a workgroup local of a helper function, which one module-scope variable would share between calls;
 - one with an initializer, which a workgroup variable cannot have (WGSL section 7.3);
-- one whose name the entry declares more than once, or the program declares at module scope, whose references
-  the move could not tell apart;
+- one whose name the entry declares more than once, or uses for a module-scope variable as well, whose references the
+  move could not tell apart;
 - one whose type names a value the entry declares, which module scope cannot see. A ``const`` local with an integer
   literal is written as the literal.
 """
@@ -24,9 +24,14 @@ from collections import Counter
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..semantics.hub_types import call_name
 from ..semantics.structured_layouts import _substitute
 
-__all__ = ["WGSLWorkgroupLocalError", "hoist_workgroup_locals"]
+__all__ = [
+    "WGSLWorkgroupLocalError",
+    "hoist_workgroup_locals",
+    "workgroup_array_storage",
+]
 
 WORKGROUP_QUALIFIERS = frozenset({"threadgroup", "workgroup", "shared", "groupshared"})
 _DECLARATIONS = (
@@ -125,7 +130,9 @@ def _check_hoistable(local, function, entry_names, module_names) -> None:
             "initializer",
             "a workgroup variable has no initializer",
         )
-    if entry_names[name] > 1 or name in module_names:
+    if entry_names[name] > 1 or (
+        name in module_names and not _hides_the_module(local, function)
+    ):
         raise WGSLWorkgroupLocalError(
             name,
             function.name,
@@ -147,6 +154,19 @@ def _check_hoistable(local, function, entry_names, module_names) -> None:
             + ", ".join(local_names)
             + ", which the entry point declares",
         )
+
+
+def _hides_the_module(local, function) -> bool:
+    """Whether every use of the name of ``local`` in ``function`` means ``local``, not a variable of the module."""
+    for statement in getattr(function.body, "statements", None) or []:
+        if statement is local:
+            return True
+        if any(
+            isinstance(found, A.IdentifierNode) and found.name == local.name
+            for found in _walk(statement)
+        ):
+            return False
+    return False
 
 
 def _constant_locals(function) -> dict:
@@ -219,3 +239,121 @@ def hoist_workgroup_locals(program, entry_stage) -> int:
             program.global_variables.append(local)
             count += 1
     return count
+
+
+def _literal_integer(expr, value):
+    number = expr.value if isinstance(expr, A.LiteralNode) else expr
+    return (type(number) is int and number == value) or number == str(value)
+
+
+def _single_invocation(program, generator):
+    """Only one compute entry, with no way to specialize the size at dispatch."""
+    stages = _stages(program)
+    if len(stages) != 1 or stages[0].stage != A.ShaderStage.COMPUTE:
+        return False
+    stage = stages[0]
+    return (
+        stage.entry_point is not None
+        and not generator.workgroup_size_constants()
+        and generator.stage_workgroup_size_values(stage) == ("1", "1", "1")
+        and all(
+            not entry or function is stage.entry_point
+            for function, entry in _functions(program, generator._function_stage_name)
+        )
+    )
+
+
+def _small_fixed_array(value):
+    """Avoid moving large tiles into per-invocation storage."""
+    count = 1
+    while isinstance(value, A.ArrayType):
+        size = value.size
+        if isinstance(size, A.LiteralNode):
+            size = size.value
+        if type(size) is not int or not 1 <= size <= 16:
+            return False
+        count *= size
+        value = value.element_type
+    return 1 < count <= 16
+
+
+def _requires_workgroup_address(node, generator):
+    if isinstance(node, A.UnaryOpNode):
+        return node.operator == "&"
+    if isinstance(node, A.FunctionCallNode):
+        return generator.semantic_key(call_name(node)) == "workgroupuniformload"
+    if isinstance(node, A.ParameterNode):
+        return isinstance(node.param_type, A.PointerType) or any(
+            str(q).lower() in {"out", "inout", "ref"} for q in node.qualifiers
+        )
+    return False
+
+
+def workgroup_array_storage(program, generator, variables):
+    """Pick scalar and private representations for small shared arrays.
+
+    A shared scalar preserves the element's address and sharing when every
+    access selects element zero. In a fixed one-invocation workgroup a
+    private array has the same lifetime and zero initialization, including
+    across calls to helpers. Both avoid invalid ArrayStride decorations on
+    Workgroup arrays in Naga's SPIR-V output.
+    """
+    candidates = {
+        var.name: var
+        for var in variables
+        if _is_workgroup_local(var)
+        and all(str(q).lower() in WORKGROUP_QUALIFIERS for q in var.qualifiers)
+        and not var.resource_qualifiers
+        and isinstance(var.var_type, A.ArrayType)
+        and var.initial_value is None
+        and not var.attributes
+    }
+    if not candidates:
+        return set(), set()
+    scalar = {
+        name
+        for name, var in candidates.items()
+        if _literal_integer(var.var_type.size, 1)
+        and isinstance(var.var_type.element_type, A.PrimitiveType)
+        and var.var_type.element_type.name in {
+            "float",
+            "int",
+            "uint",
+            "f32",
+            "i32",
+            "u32",
+        }
+    }
+    private = {
+        name
+        for name, var in candidates.items()
+        if _small_fixed_array(var.var_type)
+        and not generator.declares_atomic_memory(None, name, var.var_type)
+    }
+    if private and not _single_invocation(program, generator):
+        private.clear()
+    if not scalar and not private:
+        return set(), set()
+
+    indexed = set()
+    for parent in _walk(program):
+        if isinstance(parent, A.IdentifierNode):
+            continue
+        if private and _requires_workgroup_address(parent, generator):
+            private.clear()
+        name = getattr(parent, "name", None)
+        if isinstance(name, str) and candidates.get(name) is not parent:
+            candidates.pop(name, None)
+        for child in parent.child_nodes():
+            if not isinstance(child, A.IdentifierNode) or child.name not in candidates:
+                continue
+            if isinstance(parent, A.ArrayAccessNode) and parent.array_expr is child:
+                indexed.add(child.name)
+                if not _literal_integer(parent.index_expr, 0):
+                    scalar.discard(child.name)
+            else:
+                del candidates[child.name]
+        if not candidates or not (scalar or private):
+            break
+    indexed.intersection_update(candidates)
+    return scalar & indexed, private & indexed

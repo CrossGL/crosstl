@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -18,8 +19,9 @@ from crosstl.project import (
     build_runtime_package,
     translate_project,
 )
+from crosstl.project.directx_toolchain import dxc_specialization_arguments
+from tests.test_translator import test_loop_updates as loop_updates
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
-from tests.test_translator.test_loop_updates import _execute
 from tests.test_translator.test_metal_builtin_ownership import _compile
 
 REQUIRE_ENV = "CROSTL_REQUIRE_CONDITIONAL_RESOURCES"
@@ -173,12 +175,27 @@ def test_conditional_resources_saved_intermediate_round_trip(tmp_path):
     _compile(generated, "metal", tmp_path)
 
 
-def test_conditional_resources_directx_requires_concrete_values(tmp_path):
-    report = _project(tmp_path, "directx")
-    assert report["summary"]["failedCount"] == 1
-    assert {item["code"] for item in report["diagnostics"]} == {
-        "project.translate.specialization-value-required"
-    }
+@pytest.mark.parametrize("values", CONDITIONS)
+def test_conditional_resources_directx_leaves_values_to_the_host(tmp_path, values):
+    request, _expected, descriptor = _request(tmp_path, "directx", values, True)
+    assert {
+        item["id"]: item["status"] for item in descriptor["specializationConstants"]
+    } == {2: "required", 6: "required"}
+    code = request.artifact_path.read_text()
+    # Run the native gate's validation compile even on hosts without a DirectX runtime.
+    with patch.object(loop_updates, "_compile", wraps=_compile) as compile_variant:
+        loop_updates._compile_request(request, tmp_path)
+    assert compile_variant.call_args.kwargs["directx_compile_flags"] == (
+        "-D",
+        f"CROSSGL_SPECIALIZE_use_left={int(values[0])}",
+        "-D",
+        f"CROSSGL_SPECIALIZE_use_right={int(values[1])}",
+    )
+    # A value the host leaves out keeps the #error that names it.
+    assert dxc_specialization_arguments(code, {6: False}) == (
+        "-D",
+        "CROSSGL_SPECIALIZE_use_right=0",
+    )
 
 
 @pytest.mark.parametrize(
@@ -230,16 +247,8 @@ def test_conditional_resources_execute(tmp_path, values, deferred):
     if os.environ.get(REQUIRE_ENV) != "1":
         pytest.skip(f"set {REQUIRE_ENV}=1 for required conditional resource execution")
     target = {"darwin": "metal", "win32": "directx", "linux": "opengl"}[sys.platform]
-    if deferred and target == "directx":
-        report = _project(tmp_path, target)
-        assert report["summary"]["failedCount"] == 1
-        assert all(
-            item["code"] == "project.translate.specialization-value-required"
-            for item in report["diagnostics"]
-        )
-        return
     request, expected, _ = _request(tmp_path, target, values, deferred)
-    _execute(
+    loop_updates._execute(
         request,
         expected,
         tmp_path,
@@ -264,3 +273,13 @@ def test_conditional_resource_execution_is_required():
     assert "pytest -q -n auto" in step
     assert "--basetemp=" in step and "--junitxml=" in step
     assert "--timeout-seconds 600" in step
+
+
+def test_a_constant_that_only_a_condition_names_is_declared(tmp_path):
+    # The host specializes every function constant of the kernel by its number.
+    path = tmp_path / "conditional.metal"
+    path.write_text(SOURCE.replace("if (use_left) { value += left[i]; }", ""))
+    code = translate(
+        str(path), "opengl", format_output=False, entry_point="conditional_resources"
+    )
+    assert "layout(constant_id = 2) const bool use_left" in code

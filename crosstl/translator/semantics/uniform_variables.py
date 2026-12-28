@@ -27,6 +27,10 @@ becomes such a block too. Its layout is std140 unless it carries another, as in 
 structure as a block itself, but a default-block ``uniform vec4 x`` has no binding (GLSL 4.60 section 4.4.6), so the
 other types become such a block for the GLSL targets.
 
+Metal output computes with 8- and 16-bit numbers in 32 bits and widened the arrays of a block with their elements, so
+``__constant__ unsigned char table[64]`` was read as 64 words. A structure's members keep their own types there, so
+such an array becomes the only member of one.
+
 CUDA and HIP declare the variable natively, as ``__constant__`` memory, and CrossGL and WGSL output keep it as
 written.
 """
@@ -35,6 +39,9 @@ from __future__ import annotations
 
 from .. import ast as A
 from .compute_entry_values import _global_names, _unique
+from .device_private_globals import _make_names_unique
+from .hub_types import iter_functions, type_from_node
+from .rewrite import child_slot_list, get_child, set_child
 from .storage_blocks import _literal_int
 from .structured_layouts import HLSL_TARGETS
 from .written_globals import is_plain_value
@@ -93,9 +100,118 @@ def literal_counts(type_node):
     return type_node
 
 
+def _is_storage_table(variable, structs) -> bool:
+    """Whether a WGSL storage buffer of ``variable``'s own type has the offsets of its C declaration.
+
+    That holds for arrays of 32-bit numbers and vectors of two or four of them, and of structures of these. The WGSL
+    generator declares such a table as read-only storage where a uniform buffer would space its elements apart.
+    """
+    element = variable.var_type
+    if not isinstance(element, A.ArrayType) or "packed" in _attribute_names(variable):
+        return False
+    while isinstance(element, A.ArrayType):
+        element = element.element_type
+    struct = structs.get(getattr(element, "name", None))
+    if isinstance(struct, A.EnumNode):
+        members = [struct.underlying_type or A.PrimitiveType("int")]
+    elif struct is None:
+        members = [element]
+    else:
+        members = [member.member_type for member in struct.members or []]
+    return bool(members) and all(
+        (value := type_from_node(member)) is not None
+        and value.kind != "b"
+        and value.bits == 32
+        and value.lanes != 3
+        for member in members
+    )
+
+
+def _is_narrow_table(variable, structs) -> bool:
+    """Whether ``variable`` is an array of integers of 8 or 16 bits that has the source's own layout."""
+    element = variable.var_type
+    if not isinstance(element, A.ArrayType) or (
+        "buffer_layout" not in _attribute_names(variable)
+    ):
+        return False
+    while isinstance(element, A.ArrayType):
+        element = element.element_type
+    enum = structs.get(getattr(element, "name", None))
+    if isinstance(enum, A.EnumNode) and enum.underlying_type is not None:
+        element = enum.underlying_type
+    value = type_from_node(element)
+    return value is not None and value.kind in "iu" and value.bits < 32
+
+
+def _points_to_rows(node, name, rows) -> bool:
+    """Whether an expression below ``node`` takes fewer than ``rows`` subscripts of the array ``name``.
+
+    Its value is a pointer to rows then, which Metal output writes as a structure only for buffers.
+    """
+    taken = 0
+    while isinstance(node, A.ArrayAccessNode):
+        if _points_to_rows(node.index_expr, name, rows):
+            return True
+        node, taken = node.array_expr, taken + 1
+    if isinstance(node, A.IdentifierNode):
+        return node.name == name and taken < rows
+    return any(
+        _points_to_rows(get_child(node, field, key), name, rows)
+        for field, key in child_slot_list(node)
+    )
+
+
+def _has_row_pointers(program, table) -> bool:
+    """Whether ``program`` makes a pointer to rows of the array of arrays ``table``."""
+    rows, element = 0, table.var_type.element_type
+    while isinstance(element, A.ArrayType):
+        rows, element = rows + 1, element.element_type
+    return any(
+        _points_to_rows(function.body, table.name, rows)
+        for function in iter_functions(program)
+        if rows and isinstance(getattr(function, "body", None), A.ASTNode)
+    )
+
+
+def _read_member(node, name, member):
+    """Write each use of the variable ``name`` below ``node`` as its ``member``."""
+    for field, key in child_slot_list(node):
+        child = get_child(node, field, key)
+        if isinstance(child, A.IdentifierNode) and child.name == name:
+            set_child(node, field, key, A.MemberAccessNode(child, member))
+        else:
+            _read_member(child, name, member)
+
+
+def _wrap_tables(program, tables, used):
+    """Declare each array of ``tables`` as the only member of a structure of its own."""
+    functions = list(iter_functions(program))
+    _make_names_unique(program, functions, tables)
+    for table in tables:
+        literal_counts(table.var_type)
+        # ``@packed`` says how the elements are stored.
+        attributes = table.attributes or []
+        packed = [a for a in attributes if str(a.name).lower() == "packed"]
+        table.attributes = [a for a in attributes if a not in packed]
+        struct = A.StructNode(
+            _unique(f"{table.name}_table", used),
+            [A.StructMemberNode("elements", table.var_type, attributes=packed)],
+        )
+        program.structs = [*(program.structs or []), struct]
+        table.var_type = A.NamedType(struct.name)
+        for function in functions:
+            if isinstance(getattr(function, "body", None), A.ASTNode):
+                _read_member(function.body, table.name, "elements")
+
+
 def lower_uniform_variables(program, target) -> None:
     """Declare ``program``'s module-scope ``var<uniform>`` variables as constant blocks for ``target``."""
-    if str(target or "") in KEEPING_TARGETS or not isinstance(program, A.ShaderNode):
+    target = str(target or "")
+    # WGSL's ``var<uniform>`` has the layout of a uniform buffer only; another one is written as a block of words.
+    laid_out_only = target == "wgsl"
+    if not isinstance(program, A.ShaderNode) or (
+        target in KEEPING_TARGETS and not laid_out_only
+    ):
         return
     structs = {struct.name: struct for struct in program.structs or []}
     in_glsl = str(target).lower() in _GLSL_TARGETS
@@ -104,6 +220,11 @@ def lower_uniform_variables(program, target) -> None:
         v
         for v in getattr(program, "global_variables", None) or []
         if _is_uniform_variable(v)
+        and (
+            not laid_out_only
+            or "buffer_layout" in _attribute_names(v)
+            and not _is_storage_table(v, structs)
+        )
         or bound
         and _is_bound_uniform(v, structs)
         and not (in_glsl and getattr(v.var_type, "name", None) in structs)
@@ -115,6 +236,15 @@ def lower_uniform_variables(program, target) -> None:
     if getattr(program, "constants", None) is None:
         program.constants = []
     used = _global_names(program)
+    if target == "metal":
+        tables = [
+            v
+            for v in variables
+            if getattr(v, "initial_value", None) is None
+            and _is_narrow_table(v, structs)
+            and not _has_row_pointers(program, v)
+        ]
+        _wrap_tables(program, tables, used)
     for variable in variables:
         literal_counts(variable.var_type)
         program.global_variables.remove(variable)
@@ -132,10 +262,12 @@ def lower_uniform_variables(program, target) -> None:
             attributes.append(
                 A.AttributeNode("buffer_layout", [A.IdentifierNode("std140")])
             )
+        # ``@packed`` says how the block stores its member.
+        packed = [a for a in attributes if str(a.name).lower() == "packed"]
         block = A.StructNode(
             _unique(f"{variable.name}_block", used),
-            [A.StructMemberNode(variable.name, variable.var_type)],
-            attributes=attributes,
+            [A.StructMemberNode(variable.name, variable.var_type, attributes=packed)],
+            attributes=[a for a in attributes if a not in packed],
         )
         block.is_cbuffer = True
         block.annotations.update(variable.annotations)

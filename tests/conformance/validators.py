@@ -46,9 +46,9 @@ NATIVE_16_BIT = re.compile(r"\b(?:float16_t|int16_t|uint16_t)(?:[1-4](?:x[1-4])?
 HOST_WORKGROUP_SIZE_DEFAULT = "1"
 # A specialization constant without a default reads its value from a macro the host defines
 # (crosstl/translator/codegen/hlsl_specialization_macros.py) and casts it to the constant's scalar type. The check
-# defines each macro as 0, the zero of that type, which is the value the GLSL check encodes (corpus/checks.py) and the
-# default a SPIR-V module is validated under.
-HLSL_SPECIALIZATION_DEFAULT = "0"
+# defines a flag as 0 and a number as 1: with a step or a count of 0, DXC finds loops that do not end.
+HLSL_SPECIALIZATION_FLAG = "0"
+HLSL_SPECIALIZATION_NUMBER = "1"
 
 
 def hlsl_arguments(path):
@@ -61,11 +61,14 @@ def hlsl_arguments(path):
     if any(f"defined({macro})" in text for macro in HOST_WORKGROUP_SIZE_MACROS):
         for macro in HOST_WORKGROUP_SIZE_MACROS:
             arguments += ["-D", f"{macro}={HOST_WORKGROUP_SIZE_DEFAULT}"]
-    specialization_macros = sorted(
-        {match["macro"] for match in HLSL_SPECIALIZATION_MACRO_RE.finditer(text)}
-    )
-    for macro in specialization_macros:
-        arguments += ["-D", f"{macro}={HLSL_SPECIALIZATION_DEFAULT}"]
+    types = {
+        match["macro"]: match["type"]
+        for match in HLSL_SPECIALIZATION_MACRO_RE.finditer(text)
+    }
+    for macro, declared in sorted(types.items()):
+        flag = declared == "bool"
+        value = HLSL_SPECIALIZATION_FLAG if flag else HLSL_SPECIALIZATION_NUMBER
+        arguments += ["-D", f"{macro}={value}"]
     return arguments
 
 

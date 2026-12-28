@@ -6,6 +6,10 @@ import struct
 
 import pytest
 
+import crosstl
+from crosstl.backend.Rust.RustCrossGLCodeGen import RustToCrossGLConverter
+from crosstl.backend.Rust.RustLexer import RustLexer
+from crosstl.backend.Rust.RustParser import RustParser
 from tests.test_backend.test_rust.test_rust_input_exact_semantics import float_kernel
 from tests.test_backend.test_rust.test_rust_input_round_trip import translate
 from tests.test_backend.test_rust.vulkan_values import computed_words
@@ -107,3 +111,47 @@ impl core::ops::Mul<f32> for Meters { type Output = Meters; fn mul(self, r: f32)
     )
     assert "(fin[i] * 2.0)" in crossgl
     assert "Meters_mul(" in crossgl
+
+
+MATRIX_IMPLS = """
+#[derive(Clone, Copy)]
+pub struct Rows { pub x: Vec3, pub y: Vec3 }
+impl core::ops::Mul<Vec2> for Rows {
+    type Output = Vec3;
+    fn mul(self, v: Vec2) -> Vec3 { self.x * v.x + self.y * v.y }
+}
+impl core::ops::Mul<f32> for Rows {
+    type Output = Rows;
+    fn mul(self, s: f32) -> Rows { Rows { x: self.x * s, y: self.y * s } }
+}
+impl core::ops::Mul<Mat2> for Rows {
+    type Output = Rows;
+    fn mul(self, o: Mat2) -> Rows { Rows { x: self * o.x_axis, y: self * o.y_axis } }
+}
+"""
+
+
+@pytest.mark.parametrize("target", ("metal", "vulkan", "wgsl", "slang"))
+def test_an_implementation_that_calls_another_one_is_no_recursion(tmp_path, target):
+    path = tmp_path / "rows.rs"
+    path.write_text(
+        "use spirv_std::glam::*;\nuse spirv_std::spirv;\n" + MATRIX_IMPLS + """
+#[spirv(compute(threads(1)))]
+pub fn main_cs(#[spirv(storage_buffer, descriptor_set = 0, binding = 0)] o: &mut [f32]) {
+    let m = Rows { x: Vec3::new(1.0, 2.0, 3.0), y: Vec3::new(4.0, 5.0, 6.0) };
+    let r = m * Mat2::from_cols(Vec2::new(1.0, 2.0), Vec2::new(3.0, 4.0)) * 2.0;
+    o[0] = r.x.x;
+}
+"""
+    )
+    assert crosstl.translate(str(path), target, format_output=False)
+
+
+def test_types_of_nested_operators_are_inferred_once():
+    terms = "a.x_axis.x"
+    for index in range(40):
+        terms = f"({terms} + (a.y_axis.y * {index}.0))"
+    source = MATRIX_IMPLS + f"pub fn total(a: Mat2) -> f32 {{ {terms} }}"
+    ast = RustParser(RustLexer(source).tokenize()).parse()
+    # Asking for each operand's type twice would take 2**40 steps.
+    assert "39.0" in RustToCrossGLConverter().generate(ast)

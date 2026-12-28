@@ -120,8 +120,10 @@ def _by_key(key: str, roadmap: Roadmap) -> tuple[tuple[str, ...], str] | None:
     kind, _, rest = key.partition("/")
     parts = rest.split("/")
     epic = roadmap.epic_of(parts[0])
-    if kind == "tracking":
+    if kind in ("probe", "tracking"):
         return (epic,), coverage.ROWS
+    if kind == "pair-check":
+        return ("epic/quality",), coverage.MATRIX
     if kind in ("wrong", "refusal") and len(parts) > 2:
         return (f"tracking/{parts[0]}/{parts[1]}", epic), coverage.ROWS
     if kind == "pair" and len(parts) == 2:
@@ -133,6 +135,8 @@ def _by_key(key: str, roadmap: Roadmap) -> tuple[tuple[str, ...], str] | None:
         )
     if kind == "construct":
         return (epic,), coverage.RESULTS
+    if kind == "demo":
+        return ("epic/projects",), runs.MILESTONE
     if kind == "corpus" and epic != ROOT:
         return (epic,), corpus.MILESTONE
     if key == "conformance":

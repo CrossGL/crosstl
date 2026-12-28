@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 
+from .name_patterns import any_name
+
 __all__ = ["named_identifiers"]
 
 _IDENTIFIER = re.compile(r"[^\W\d]\w*")
@@ -22,7 +24,7 @@ _SHORT_TEXT = 2000
 
 @lru_cache(maxsize=256)
 def _name_pattern(names):
-    alternatives = "|".join(re.escape(name) for name in sorted(names))
+    alternatives = any_name(sorted(names))
     return re.compile(rf"{_SKIPPED}|(?<!\w)(?P<name>{alternatives})(?!\w)", re.DOTALL)
 
 

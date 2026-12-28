@@ -26,6 +26,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterator
 
+from .name_patterns import any_name
+
 __all__ = ["expand_parameter_packs"]
 
 _PACK_PARAMETER_RE = re.compile(
@@ -100,7 +102,7 @@ def expand_parameter_packs(preprocessor: Any, code: str) -> tuple[str, frozenset
     spans = sorted(template.span for template in templates)
 
     pending: list[tuple[str, int]] = []
-    names = "|".join(re.escape(name) for name in sorted(by_name))
+    names = any_name(sorted(by_name))
     call_re = re.compile(rf"\b(?P<name>{names})\b")
 
     def request(text: str) -> None:
@@ -218,7 +220,7 @@ def _declared_counts(
 ) -> dict[str, set[int]]:
     """How many parameters the other functions with the name of a pack template take."""
 
-    names = "|".join(sorted({re.escape(template.name) for template in templates}))
+    names = any_name(sorted({template.name for template in templates}))
     spans = [template.span for template in templates]
     counts: dict[str, set[int]] = {}
     for match in re.finditer(rf"[\w>&*]\s+[&*]?(?P<name>{names})\s*\(", masked):

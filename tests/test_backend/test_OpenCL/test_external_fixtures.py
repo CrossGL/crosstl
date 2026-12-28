@@ -763,7 +763,7 @@ def test_external_opencv_morph3x3_vector_scalar_cast_codegen_reparse():
 
     ternary = ast.statements[0].body[0].right
     assert ternary.true_expr.target_type == "uchar16"
-    assert "array<u8, 16>(0)" in crossgl
+    assert "cgl_make16_uchar(0)" in crossgl
 
 
 def test_external_pocl_noinline_function_specifier_codegen_reparse():
@@ -1513,9 +1513,12 @@ def test_external_llvm_clang_pipe_typedefs_codegen_reparse():
         "read_only pipe int",
         "write_only pipe float4",
     ]
-    assert "// OpenCL pipe typedef: pipe_i32 pipetype" in crossgl
-    assert "// OpenCL pipe typedef: pipe_vec4_f32 pipetype3" in crossgl
-    assert "void takes_pipe(pipe_i32 p, pipe_i32 q, pipe_vec4_f32 r)" in crossgl
+    assert "// OpenCL pipe typedef: opencl_read_pipe<i32> pipetype" in crossgl
+    assert "// OpenCL pipe typedef: opencl_write_pipe<vec4<f32>> pipetype3" in crossgl
+    assert (
+        "void takes_pipe(opencl_read_pipe<i32> p, opencl_read_pipe<i32> q, opencl_write_pipe<vec4<f32>> r)"
+        in crossgl
+    )
 
 
 def test_external_llvm_clang_pipe_builtin_parameters_codegen_reparse():
@@ -1543,8 +1546,14 @@ def test_external_llvm_clang_pipe_builtin_parameters_codegen_reparse():
 
     assert ast.statements[0].params[0]["type"] == "read_only pipe int"
     assert ast.statements[1].params[0]["type"] == "write_only pipe int"
-    assert "void test_read_pipe_parameter(pipe_i32 p, ptr<i32> ptr)" in crossgl
-    assert "void test_write_pipe_parameter(pipe_i32 p, ptr<i32> ptr)" in crossgl
+    assert (
+        "void test_read_pipe_parameter(opencl_read_pipe<i32> p, ptr<i32> ptr)"
+        in crossgl
+    )
+    assert (
+        "void test_write_pipe_parameter(opencl_write_pipe<i32> p, ptr<i32> ptr)"
+        in crossgl
+    )
 
 
 def test_external_llvm_libclc_function_specifier_macros_codegen_reparse():

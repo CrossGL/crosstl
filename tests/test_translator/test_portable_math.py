@@ -101,16 +101,39 @@ def test_slang_lowers_ilogb_and_the_pi_functions_it_defines_differently(tmp_path
     )
 
 
-def test_metal_keeps_the_calls(tmp_path):
+def test_metal_keeps_native_calls_except_binary32_ilogb(tmp_path):
     code = _translate(tmp_path, ALL_CALLS, "metal")
     for name in P.FUNCTIONS:
-        # Metal declares every function; no CrossGL implementation is added.
-        assert re.search(rf"\b{name}\(", code), name
-        assert P.helper_name(name, ("f", 32)) + "(" not in code, name
+        native = name != "ilogb"
+        assert bool(re.search(rf"\b{name}\(", code)) == native, name
+        assert (P.helper_name(name, ("f", 32)) + "(" in code) != native, name
+    assert f"{P.PREFIX}ilogb_v3" in code
     # Metal's sinpi and cospi only get their zeros signed as C does (sinpi(-1) = -0, cospi(0.5) = +0).
     assert P.signed_zero_name("sinpi", ("f", 32)) in code
     assert P.signed_zero_name("cospi", ("f", 32)) in code
     assert "copysign(float(0.0), " in code
+
+
+def test_metal_binary32_ilogb_reads_bits_once_and_keeps_half_native(tmp_path):
+    code = _translate(
+        tmp_path,
+        "uint j = i; iout[i] = ilogb(fin[j++]); iout[i + 1u] = ilogb(half(y));",
+        "metal",
+    )
+    assert "as_type<uint>(" in code
+    assert code.count("j++") == 1
+    assert re.search(rf"{P.PREFIX}ilogb\(fin\[j\+\+\]\)", code)
+    assert "ilogb(half(y))" in code
+
+
+def test_metal_keeps_a_user_defined_ilogb(tmp_path):
+    source = PROBE.replace(
+        "compute {", "int ilogb(float value) { return 37; } compute {"
+    )
+    path = tmp_path / "user.cgl"
+    path.write_text(source.replace("BODY", "iout[i] = ilogb(x);"))
+    code = crosstl.translate(str(path), backend="metal")
+    assert "return 37;" in code and P.PREFIX + "ilogb" not in code
 
 
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
@@ -122,6 +145,28 @@ def test_cuda_and_hip_keep_their_library_calls(tmp_path, backend):
         assert P.native_lift_name(name, ("f", 32), 3) not in code, name
         assert f"cgl_float3_{name}(" in code, name
     assert f"{P.PREFIX}fdim(" not in code
+
+
+def test_pi_polynomials_keep_their_rounding_steps(tmp_path):
+    body = "outp[i] = cospi(x);"
+    glsl = _translate(tmp_path, body, "opengl")
+    for name in ("sin_kernel", "cos_kernel"):
+        definition = glsl.rsplit(P.PREFIX + name + "(float ", 1)[1].split("}", 1)[0]
+        assert "precise float " + P.PREFIX + "v_tail" in definition
+
+    assembly = _translate(tmp_path, body, "vulkan")
+    protected = set(re.findall(r"OpDecorate (%\w+) NoContraction", assembly))
+    # Both polynomials are straight-line functions. The reduction and
+    # entry point call them and need no blanket restriction of their own.
+    polynomials = [
+        fn
+        for fn in re.findall(r"OpFunction .*?OpFunctionEnd", assembly, re.S)
+        if "OpFMul" in fn and "OpFunctionCall" not in fn
+    ]
+    assert len(polynomials) == 2
+    for fn in polynomials:
+        operations = set(re.findall(r"(%\w+) = OpF(?:Add|Sub|Mul) ", fn))
+        assert operations and operations <= protected
 
 
 def test_glsl_helpers_compile(tmp_path):
@@ -166,11 +211,11 @@ def test_half_operands_compute_in_float(tmp_path):
     assert f"{P.PREFIX}fdim_half_v2" in code
 
 
-def test_double_fdim_has_a_helper(tmp_path):
-    code = _translate(
-        tmp_path, "outp[i] = float(fdim(double(x), double(y)));", "directx"
-    )
-    assert f"{P.PREFIX}fdim_double" in code
+@pytest.mark.parametrize("name", ["fdim", "copysign", "nextafter"])
+def test_functions_of_doubles_have_a_helper(tmp_path, name):
+    body = f"outp[i] = float({name}(double(x), double(y)));"
+    code = _translate(tmp_path, body, "directx")
+    assert f"{P.PREFIX}{name}_double" in code
 
 
 def test_source_environment_constants_are_binary32_operands(tmp_path):
@@ -191,23 +236,10 @@ def test_a_native_function_of_any_operand_needs_no_operand_types():
         P.lower_portable_math(program, "opengl")
 
 
-def test_types_the_generator_owns_keep_its_refusal(tmp_path):
-    # The HLSL generator writes binary32 copysign and refuses the double one with its own diagnostic.
-    with pytest.raises(Exception) as raised:
-        _translate(
-            tmp_path,
-            "outp[i] = float(copysign(double(x), double(y)));",
-            "directx",
-        )
-    assert not isinstance(raised.value, P.PortableMathError)
-    assert "copysign" in str(raised.value)
-
-
 @pytest.mark.parametrize(
     "body, message",
     [
         ("outp[i] = float(nextafter(half(x), half(y)));", "nextafter of 16-bit"),
-        ("iout[i] = ilogb(double(x));", "ilogb of 64-bit"),
         ("outp[i] = sinpi(i);", "floating-point operands"),
     ],
 )

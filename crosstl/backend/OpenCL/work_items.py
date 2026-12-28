@@ -13,7 +13,7 @@ uniform work-groups with a zero global offset.
 - ``get_global_offset(d)`` is 0 and ``get_global_linear_id()`` is ``gid.x + gid.y * gsize.x + gid.z * gsize.x *
   gsize.y``: the importer already reads ``get_global_id`` as ``gl_GlobalInvocationID``, which assumes a zero global
   offset.
-- ``get_work_dim()`` is chosen by the host at enqueue time and no target exposes it, so it is refused with
+- ``get_work_dim()`` is chosen by the host at enqueue time. Outside the OpenCL dialect it is refused with
   :class:`OpenCLWorkItemUnsupportedError`.
 
 A dimension written as a suffixed or cast literal 0, 1 or 2 (``1u``, ``(uint)1``) keeps the importer's current
@@ -25,6 +25,14 @@ from __future__ import annotations
 import re
 
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from crosstl.translator.semantics.opencl_intrinsics import (
+    ENQUEUE_BLOCKS,
+    ND_RANGE_FUNCTIONS,
+)
+
+_NATIVE_GRID = (
+    ENQUEUE_BLOCKS | ND_RANGE_FUNCTIONS | {"get_work_dim", "get_global_offset"}
+)
 
 
 class OpenCLWorkItemUnsupportedError(TranslationDiagnostic):
@@ -76,14 +84,29 @@ _INTEGER_CASTS = {
 }
 
 
+def uses_native_grid(converter, program):
+    """Keep host-dependent queries together on a native round trip.
+
+    The portable import assumes uniform work-groups and zero offsets. When an
+    explicit CrossGL export asks the host for the dimension or offset, keep all
+    its grid queries in the OpenCL dialect, including those in earlier helpers.
+    """
+    if getattr(converter, "target", None) == "opencl":
+        return True
+    return converter.normalize_target_safe_cgl and any(
+        call.name in _NATIVE_GRID and not converter.is_user_defined_function(call.name)
+        for call in converter.iter_opencl_function_calls(program)
+    )
+
+
 def format_work_item_query(converter, name, args):
     """The CrossGL text of the work-item call ``name(args)``, or ``None`` to leave the call to the importer."""
     if name in getattr(converter, "user_function_names", ()):
         return None
     if name == "get_work_dim" and not args:
         raise OpenCLWorkItemUnsupportedError(
-            "OpenCL C get_work_dim() returns the number of dimensions the host passes to clEnqueueNDRangeKernel, which no "
-            "CrossGL target exposes to a kernel"
+            "OpenCL C get_work_dim() returns the number of dimensions the host passes to clEnqueueNDRangeKernel, which the "
+            "portable CrossGL dispatch model does not expose to a kernel"
         )
     if name == "get_global_linear_id" and not args:
         return _GLOBAL_LINEAR_ID

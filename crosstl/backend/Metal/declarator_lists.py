@@ -21,6 +21,8 @@ import re
 from bisect import bisect_right
 from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
+from .name_patterns import any_name
+
 _SPECIFIER = (
     r"(?:const|volatile|thread|threadgroup|threadgroup_imageblock|device|"
     r"constant|static|constexpr)"
@@ -40,6 +42,7 @@ _LIST_HEAD = re.compile(
 )
 _OPENERS = {"(": ")", "[": "]", "{": "}"}
 _CLOSERS = {")", "]", "}"}
+_DELIMITER = re.compile(r"[()\[\]{};]")
 
 
 def _previous_significant_character(
@@ -69,15 +72,15 @@ def _previous_significant_character(
 def _statement_end(code: str, start: int) -> Optional[int]:
     """Return the offset of the top-level ``;`` that ends the statement."""
     stack: List[str] = []
-    for index in range(start, len(code)):
-        character = code[index]
+    for match in _DELIMITER.finditer(code, start):
+        character = match.group()
         if character in _OPENERS:
             stack.append(_OPENERS[character])
         elif character in _CLOSERS:
             if not stack or stack.pop() != character:
                 return None
         elif character == ";" and not stack:
-            return index
+            return match.start()
     return None
 
 
@@ -160,8 +163,7 @@ def split_struct_declarator_lists(
     if not names or "," not in code:
         return code
     pattern = re.compile(
-        rf"(?<![\w:.>])(?:{_SPECIFIER}\s+)*"
-        rf"(?P<type>{'|'.join(re.escape(name) for name in names)})\b"
+        rf"(?<![\w:.>])(?:{_SPECIFIER}\s+)*" rf"(?P<type>{any_name(names)})\b"
     )
     spans = sorted(ignored_spans)
     starts = [start for start, _end in spans]

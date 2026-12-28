@@ -465,10 +465,8 @@ def test_the_default_widens(tmp_path):
 def test_the_setting_is_checked(tmp_path):
     with pytest.raises(NarrowBufferLayoutError, match="must be 'widened' or 'source'"):
         _translate(tmp_path, MIXED["metal"], "metal", layout="packed")
-    for backend in ("cgl", "vulkan"):
-        with pytest.raises(
-            NarrowBufferLayoutError, match="only by the OpenGL and DirectX"
-        ):
+    for backend in ("cgl", "metal"):
+        with pytest.raises(NarrowBufferLayoutError, match="targets that widen"):
             _translate(tmp_path, MIXED["metal"], "metal", backend=backend)
 
 

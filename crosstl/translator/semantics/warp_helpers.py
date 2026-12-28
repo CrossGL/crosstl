@@ -15,15 +15,18 @@ A call becomes, in the caller's statement list and in CUDA's evaluation order:
   pointer or array of one;
 * for a function that returns a value, a fresh local initialized with the returned value, which replaces the call.
 
-A pointer or array parameter names its argument's storage, so the argument must be a plain name (a buffer, a
-workgroup array or an array local) that the body does not assign. An ``inout`` or ``out`` parameter is copied in (for
+A pointer or array parameter names its argument's storage where the argument is a plain name (a buffer, a workgroup
+array or an array local) that the body does not assign. Another pointer initializes a pointer
+variable; another array is refused. An ``inout`` or ``out`` parameter is copied in (for
 ``inout``) and copied back to its argument, which must be a side-effect-free place. A function is inlined when it calls
 a warp intrinsic or a function that is inlined; the others stay calls. Once every entry is expanded, the inlined
 functions nothing else calls are removed, so a whole-file translation does not write their intrinsics verbatim.
 
-The forms this cannot express keep a refusal: a function that returns before its last statement, a recursive call,
+A function that returns early is first written with one ``return`` at its end (:mod:`.single_exit`).
+
+The forms this cannot express keep a refusal: a ``return`` inside a loop or a ``switch``, a recursive call,
 a call in an operand that is evaluated conditionally or repeatedly (the right side of ``&&`` or ``||``, a branch of
-``?:``, an else-if, loop or update condition), a call whose statement has other side effects, a pointer argument that
+``?:``, an else-if, loop or update condition), a call whose statement has other side effects, an array argument that
 is not a plain name, a call no overload or several overloads accept, and a generic parameter neither the call nor its
 arguments bind.
 """
@@ -34,11 +37,15 @@ import copy
 
 from .. import ast as A
 from ..host_workgroup_size import is_compute_function_entry
+from . import rewrite
 from .hub_types import TypeScope, call_name, type_from_node
 from .rewrite import child_slots, clone, get_child, is_pure, set_child
+from .single_exit import can_write_single_exit, single_exit_body
 
 __all__ = [
     "HelperInliner",
+    "drop_uncalled_functions",
+    "fresh_warp_name",
     "inline_warp_helpers",
     "refuse_returning_warp_helpers",
 ]
@@ -118,6 +125,12 @@ def _element_type(node):
     return None
 
 
+def _is_pointer(kind):
+    return isinstance(kind, A.PointerType) or (
+        isinstance(kind, A.NamedType) and kind.name == "ptr"
+    )
+
+
 def _is_reference(parameter):
     """True for a parameter that names its argument's storage: a pointer or an array."""
     kind = getattr(parameter, "param_type", None)
@@ -176,9 +189,12 @@ def _statements_of(body):
 
 
 def _walk(node):
-    yield node
-    for field, key in child_slots(node):
-        yield from _walk(get_child(node, field, key))
+    pending = [node]
+    while pending:
+        item = pending.pop()
+        yield item
+        for field, key in reversed(rewrite.child_slot_list(item)):
+            pending.append(get_child(item, field, key))
 
 
 def _assigned_names(body):
@@ -195,6 +211,20 @@ def _assigned_names(body):
     return names
 
 
+def fresh_warp_name(stem, taken, next_index):
+    """Take the first unused numeric suffix for ``stem`` in a growing set of names.
+
+    Earlier suffixes stay taken, including those occupied by source declarations. Another pass may
+    reserve more names in the same set, so the next suffix is a starting point only.
+    """
+    index = next_index.get(stem, 0)
+    while (name := f"{stem}_{index}") in taken:
+        index += 1
+    taken.add(name)
+    next_index[stem] = index + 1
+    return name
+
+
 class HelperInliner:
     """Writes the calls of selected functions out where they stand (module docstring).
 
@@ -206,6 +236,7 @@ class HelperInliner:
         self.is_intrinsic = is_intrinsic
         self.refuse = refuse
         self.names = names
+        self.next_index = {}
         self.scope = TypeScope(program)
         self.local_functions = []
 
@@ -224,29 +255,24 @@ class HelperInliner:
 
     def warp_functions(self, helpers):
         """Ids of the helpers that call a warp intrinsic, directly or through other such helpers."""
-        calls = {
-            id(function): _called_names(function)
-            for group in helpers.values()
-            for function in group
-        }
-        warp = {
-            id(function)
-            for group in helpers.values()
-            for function in group
-            if any(self.is_intrinsic(node) for node in _walk(function))
-        }
-        names = {
-            name for name, group in helpers.items() if any(id(f) in warp for f in group)
-        }
-        changed = True
-        while changed:
-            changed = False
-            for name, group in helpers.items():
-                for function in group:
-                    if id(function) not in warp and calls[id(function)] & names:
-                        warp.add(id(function))
-                        names.add(name)
-                        changed = True
+        calls, warp, names = [], set(), set()
+        for group in helpers.values():
+            for function in group:
+                # The call graph includes names in types and attributes. Only an
+                # intrinsic in a rewritable child selects a helper directly.
+                direct, called = False, set()
+                for node in function.walk():
+                    direct = direct or self.is_intrinsic(node)
+                    if isinstance(node, A.FunctionCallNode):
+                        called.add(_split_generic_call(call_name(node))[0])
+                if direct and any(self.is_intrinsic(node) for node in _walk(function)):
+                    warp.add(id(function))
+                    names.add(function.name)
+                else:
+                    calls.append((function, called))
+        names = _calling_names(names, ((f.name, called) for f, called in calls))
+        # A caller can reach any overload. An unrelated overload itself stays a call.
+        warp.update(id(function) for function, called in calls if called & names)
         return warp, names
 
     # Entries ---------------------------------------------------------------------------------------------------
@@ -334,7 +360,12 @@ class HelperInliner:
         if isinstance(node, (A.ForNode, A.WhileNode, A.DoWhileNode)):
             prelude = []
             self.scope.push()
-            if isinstance(node, A.ForNode) and node.init is not None:
+            if isinstance(node, A.ForNode) and isinstance(node.init, list):
+                for part in node.init:
+                    self.forbid(part, "one of several loop variables")
+                    if isinstance(part, A.VariableNode):
+                        self.scope.declare(part.name, part.var_type)
+            elif isinstance(node, A.ForNode) and node.init is not None:
                 init = self.statement(node.init, stack)
                 prelude, node.init = init[:-1], init[-1]
             for field in ("condition", "update"):
@@ -410,7 +441,7 @@ class HelperInliner:
             lazy = {"right"}
         elif isinstance(node, A.TernaryOpNode):
             lazy = {"true_expr", "false_expr"}
-        for field, key in list(child_slots(node)):
+        for field, key in rewrite.child_slot_list(node):
             child = get_child(node, field, key)
             replacement = self.expression(
                 child, prelude, results, stack, conditional or field in lazy
@@ -439,12 +470,7 @@ class HelperInliner:
         return is_pure(node)
 
     def fresh(self, stem):
-        index = 0
-        while f"{stem}_{index}" in self.names:
-            index += 1
-        name = f"{stem}_{index}"
-        self.names.add(name)
-        return name
+        return fresh_warp_name(stem, self.names, self.next_index)
 
     def resolve(self, node, base, arguments):
         candidates = [
@@ -540,8 +566,12 @@ class HelperInliner:
             node.arguments[:] = arguments
             return [], node
         bound = self.bindings(node, function, explicit, arguments)
-        body = [clone(statement) for statement in _statements_of(function.body)]
-        if _returns_early(function):
+        body = single_exit_body(
+            function,
+            _statements_of(function.body),
+            self.fresh,
+        )
+        if body is None:
             _refuse_early_return(self.refuse, function)
         final = body[-1] if body and isinstance(body[-1], A.ReturnNode) else None
         return_type = self.substituted(clone(function.return_type), bound)
@@ -551,15 +581,21 @@ class HelperInliner:
                 f"the value of {base}, which returns void", "helper-void-value", node
             )
         renames, statements, copies_back = {}, [], []
-        assigned = _assigned_names(body)
+        assigned = None
         for parameter, argument in zip(function.parameters or [], arguments):
             kind = self.substituted(clone(parameter.param_type), bound)
             qualifiers = set(getattr(parameter, "qualifiers", None) or [])
             if self.names_storage(parameter):
-                if (
-                    not isinstance(argument, A.IdentifierNode)
-                    or parameter.name in assigned
-                ):
+                named = isinstance(argument, A.IdentifierNode)
+                if named and assigned is None:
+                    assigned = _assigned_names(body)
+                if not named or parameter.name in assigned:
+                    if _is_pointer(kind):
+                        # The parameter is a pointer variable of the function.
+                        local = self.fresh(parameter.name)
+                        renames[parameter.name] = local
+                        statements.append(A.VariableNode(local, kind, argument))
+                        continue
                     self.refuse(
                         f"pointer argument {parameter.name} of {base}, a device function that uses CUDA warp "
                         "intrinsics, which is not a plain name the function leaves unassigned",
@@ -641,7 +677,7 @@ class HelperInliner:
                 ]
                 node.function = A.IdentifierNode(f"{base}<{', '.join(spelled)}>")
                 node.name = node.function
-        for field, key in list(child_slots(node)):
+        for field, key in rewrite.child_slot_list(node):
             child = get_child(node, field, key)
             replacement = self.substituted(child, bound)
             if replacement is not child:
@@ -674,7 +710,7 @@ class HelperInliner:
             if isinstance(node, A.VariableNode):
                 if node.initial_value is not None:
                     visit(node.initial_value)
-                for field, key in list(child_slots(node)):
+                for field, key in rewrite.child_slot_list(node):
                     child = get_child(node, field, key)
                     if child is not node.initial_value:
                         visit(child)
@@ -682,7 +718,7 @@ class HelperInliner:
                 scopes[-1][node.name] = local
                 node.name = local
                 return
-            for field, key in list(child_slots(node)):
+            for field, key in rewrite.child_slot_list(node):
                 child = get_child(node, field, key)
                 if (
                     isinstance(node, A.FunctionCallNode)
@@ -699,6 +735,23 @@ class HelperInliner:
         return body
 
 
+def _calling_names(names, calls):
+    """The function names that lead to one of ``names``, following each call edge backwards once."""
+    if not names:
+        return set()
+    callers = {}
+    for caller, called in calls:
+        for name in called:
+            callers.setdefault(name, set()).add(caller)
+    reached, pending = set(names), list(names)
+    while pending:
+        for caller in callers.get(pending.pop(), ()):
+            if caller not in reached:
+                reached.add(caller)
+                pending.append(caller)
+    return reached
+
+
 def _references(program, skipped):
     """The names called or read anywhere in ``program`` outside the functions in ``skipped``."""
     names = set()
@@ -710,7 +763,7 @@ def _references(program, skipped):
             names.add(_split_generic_call(call_name(node))[0])
         elif isinstance(node, A.IdentifierNode):
             names.add(node.name)
-        for field, key in child_slots(node):
+        for field, key in rewrite.child_slot_list(node):
             visit(get_child(node, field, key))
 
     visit(program)
@@ -719,34 +772,26 @@ def _references(program, skipped):
 
 def _called_functions(program, helpers, warp):
     """Ids of the ``warp`` functions some code outside them calls, directly or through other ``warp`` functions."""
-    functions = [
-        function
-        for group in helpers.values()
-        for function in group
-        if id(function) in warp
-    ]
-    used = _references(program, set(warp))
-    called = set()
-    changed = True
-    while changed:
-        changed = False
-        for function in functions:
-            if id(function) not in called and function.name in used:
-                called.add(id(function))
-                used |= _references(function, set())
-                changed = True
+    # Scan the roots once, then only the bodies reached from those roots. A
+    # reference to an overloaded name keeps each of its candidate definitions.
+    skipped = set(warp)
+    if not skipped:
+        return set()
+    pending = list(_references(program, skipped))
+    remaining, called = dict(helpers), set()
+    while pending:
+        for function in remaining.pop(pending.pop(), ()):
+            key = id(function)
+            if key in skipped:
+                skipped.remove(key)
+                called.add(key)
+                pending.extend(_references(function, skipped))
     return called
 
 
 def _returns_early(function):
-    """Whether ``function`` has a ``return`` that is not its last statement."""
-    body = _statements_of(function.body)
-    final = body[-1] if body else None
-    return any(
-        isinstance(item, A.ReturnNode) and item is not final
-        for statement in body
-        for item in _walk(statement)
-    )
+    """Whether ``function`` has a ``return`` that cannot be written as its last statement."""
+    return not can_write_single_exit(_statements_of(function.body))
 
 
 def _function_lists(program):
@@ -771,18 +816,17 @@ def refuse_returning_warp_helpers(program, is_intrinsic, refuse, selected) -> No
         if not isinstance(function, A.FunctionNode) or function.body is None:
             continue
         if is_compute_function_entry(function):
-            entries.append(function)
+            entries.append((function, function))
             continue
         helpers.setdefault(function.name, []).append(function)
         calls.setdefault(function.name, set()).update(_called_names(function))
     entries += [
-        entry for stage in stages if (entry := _compute_entry(stage)) is not None
+        (stage, entry)
+        for stage in stages
+        if (entry := _compute_entry(stage)) is not None
     ]
     warp = {name for name, called in calls.items() if any(map(is_intrinsic, called))}
-    pending = warp
-    while pending:
-        pending = {name for name in calls.keys() - warp if calls[name] & warp}
-        warp |= pending
+    warp = _calling_names(warp, calls.items())
     returning = {
         name: helpers[name][0]
         for name in warp
@@ -790,7 +834,9 @@ def refuse_returning_warp_helpers(program, is_intrinsic, refuse, selected) -> No
     }
     if not returning:
         return
-    for entry in filter(selected, entries):
+    for _stage, entry in entries:
+        if not selected(entry):
+            continue
         reached, pending = set(), _called_names(entry)
         while pending:
             reached |= pending
@@ -801,7 +847,8 @@ def refuse_returning_warp_helpers(program, is_intrinsic, refuse, selected) -> No
 
 def _refuse_early_return(refuse, function):
     refuse(
-        f"{function.name}, a device function that uses CUDA warp intrinsics, returns before its last statement",
+        f"{function.name}, a device function that uses CUDA warp intrinsics, returns from "
+        "inside a loop or a switch",
         "helper-early-return",
         function,
     )
@@ -851,20 +898,17 @@ def inline_warp_helpers(program, is_intrinsic, refuse, names, selected=None) -> 
         entry = _compute_entry(stage)
         if entry is not None and selected(entry):
             inliner.entry(entry, helpers, warp, warp_names)
-    # A function some code still calls stays, and so does every function it calls; the warp emulation then refuses
-    # the intrinsics left outside compute entries. A function nothing called before the expansion was not inlined,
-    # so it stays too, and is refused rather than dropped.
+    # The warp emulation refuses the intrinsics left outside compute entries. A function nothing called before the
+    # expansion was not inlined, so it stays, and is refused rather than dropped.
+    drop_uncalled_functions(program, lists, helpers, called)
+
+
+def drop_uncalled_functions(program, lists, helpers, called):
+    """Remove the functions with the ids ``called`` that nothing calls any more.
+
+    A function some code still calls stays, and so does every function it calls.
+    """
     skipped = set(called)
-    while True:
-        used = _references(program, skipped)
-        kept = {
-            id(function)
-            for group in helpers.values()
-            for function in group
-            if id(function) in skipped and function.name in used
-        }
-        if not kept:
-            break
-        skipped -= kept
+    skipped -= _called_functions(program, helpers, skipped)
     for group in lists:
         group[:] = [function for function in group if id(function) not in skipped]

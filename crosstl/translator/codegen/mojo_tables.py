@@ -268,6 +268,8 @@ MOJO_DTYPE_SUFFIX = {
     "DType.bool": "bool",
 }
 MOJO_SCALAR_DTYPES = {
+    "float16": "DType.float16",
+    "float16_t": "DType.float16",
     "f16": "DType.float16",
     "f32": "DType.float32",
     "f64": "DType.float64",
@@ -306,6 +308,8 @@ MOJO_SCALAR_DTYPES = {
     "uint64_t": "DType.uint64",
     "ulong": "DType.uint64",
     "bool": "DType.bool",
+    "uchar": "DType.uint8",
+    "char": "DType.int8",
 }
 MOJO_RESOURCE_TYPE_MAPPING = {
     "sampler1D": "Texture1D",
@@ -687,6 +691,8 @@ MOJO_SCALAR_ATOMIC_OPS = {
     "InterlockedExchange": "exchange",
     "InterlockedCompareExchange": "compare_exchange",
 }
+# Floats have every operation but the bitwise ones; a compare-and-exchange compares their bits.
+MOJO_FLOAT_ATOMIC_TYPES = frozenset({"float", "f32", "double", "f64"})
 MOJO_SCALAR_ATOMIC_TYPES = {
     "int",
     "uint",
@@ -950,6 +956,7 @@ MOJO_SUPPORTED_STAGE_TYPES = (
 MOJO_SYNC_BUILTINS = {
     "barrier": "barrier",
     "workgroupBarrier": "barrier",
+    "workgroupExecutionBarrier": "barrier",
     "memoryBarrier": "threadfence",
     "memoryBarrierShared": "threadfence",
     "memoryBarrierBuffer": "threadfence",
@@ -1133,7 +1140,6 @@ MOJO_VECTOR_ARITHMETIC_OPS = {
 MOJO_MATH_HELPERS = {
     "cross_product",
     "dot_product",
-    "fmod",
     "lerp",
     "magnitude",
     "normalize",

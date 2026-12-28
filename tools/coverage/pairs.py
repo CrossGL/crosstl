@@ -3,14 +3,14 @@
 A cell ``A -> B`` holds the features of A's input row that B can express too: those whose semantic feature, the key
 the CrossGL IR row groups output features by (:func:`.ir.groups`), is also the key of a feature of B's output row. A
 feature of A without such a partner is outside the cell, as an :data:`.templates.ABSENT` construct is outside a row,
-and so is one whose probe runs in a stage B lacks (:func:`outside`). The cells ``A -> A`` and OpenCL C to HLSL are
-the input rows themselves (:data:`.model.ROUND_TRIPS`), so the matrix measures only the other cells.
+and so is one whose probe runs in a stage B lacks (:func:`outside`). The cells ``A -> A`` are the input rows
+themselves, so the matrix measures only the other cells.
 
 A cell's feature is measured as a user translates a file: CrossTL translates A's native probe to B in one call,
 ``crosstl.translate(probe, backend=B)``, which imports it to CrossGL and generates B. The translation is judged by
 the rules of B's output row (:func:`.runner.run_output`): a typed diagnostic is a refusal; B's validator rejecting
-it, a placeholder comment, a lost anchor or a crash is wrong. Only B's tool is needed, because A's probe is text;
-whether A's own compiler accepts the probe is recorded in A's input row, so a feature that row leaves untested is
+it, a placeholder comment, a lost anchor or a crash is wrong. A uniform-shaped probe also needs A's compiler because
+it differs from A's input probe. Normally A's input row records this check, so a feature that row leaves untested is
 untested in A's cells too (:func:`plan`). Where both ends lower to SPIR-V, :mod:`.execution` runs the native probe and
 the translation on the same runtime, and a translation that computes something else is wrong. Where only B does, as in
 Metal to HLSL, the translation of a language construct runs beside B's own probe of it (:func:`stand_in`).
@@ -26,14 +26,18 @@ manual run (:func:`due`).
 from __future__ import annotations
 
 import datetime
+import hashlib
 import re
-from collections.abc import Callable, Iterable
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
 from . import (
     constructs,
     decorations,
+    entries,
     execution,
+    gles_extensions,
     ir,
     placeholders,
     probes,
@@ -41,10 +45,14 @@ from . import (
     spirv_input,
     validators,
 )
-from .model import MATRIX_AGE_HOURS, PAIR, ROUND_TRIPS, Feature, Result, Score, Type
+from .model import MATRIX_AGE_HOURS, PAIR, Feature, Result, Score, Type
 
 DIRECTION = PAIR
+MAX_REPLAY_BYTES = 8192
 MAX_AGE = datetime.timedelta(hours=MATRIX_AGE_HOURS)
+# Most matrix cells run with their target. Only the Metal host has both xcrun
+# for the uniform-shaped source and glslang for its WebGL translation.
+COMPILER_HOSTS = {("metal", "webgl"): "metal"}
 # The stages a target cannot hold a program of, and why. Every WebGL probe is a fragment shader because GLSL ES 3.00
 # has no compute stage (:class:`.languages.WebGL`), so another language's compute probe has no translation to it.
 _MISSING_STAGES = {"webgl": {"compute": "GLSL ES 3.00 has no compute stage"}}
@@ -104,14 +112,14 @@ def _offered(backends: list[dict], direction: str) -> list[dict]:
 
 def is_row(source: str, target: str) -> bool:
     """Whether the cell ``source -> target`` is ``source``'s input row rather than a cell of its own."""
-    return target == ROUND_TRIPS.get(source, source)
+    return target == source
 
 
 def keys(backends: list[dict]) -> dict[tuple[str, str, str], str]:
     """The semantic key of each feature of the offered rows, by ``(language, category, name)``.
 
     An output row's features take the keys :func:`.ir.groups` gives them, and the language's input row lists the
-    same features. A language with only an input row, as OpenCL C, has no semantic ids: its constructs take the
+    same features. A language with only an input row in an older report has no semantic ids: its constructs take the
     construct's own id (:func:`.constructs.semantic_id`), and a function takes the key of the output functions that
     CrossGL spells the same way when they are one semantic feature. Its other features are keys of their own.
     """
@@ -270,6 +278,8 @@ def plan(
     targets: Iterable[str],
     catalog: Callable[[str], list[Feature]],
     names: Iterable[str] = (),
+    *,
+    hosts: Mapping[tuple[str, str], str] | None = None,
 ) -> Plan:
     """How to measure every cell of the rows ``backends`` whose target is one of ``targets``.
 
@@ -279,9 +289,11 @@ def plan(
     lacks (:func:`outside`). A feature its source's input row leaves untested is untested in each of its cells too:
     the source's compiler rejects the probe, or the row could not check it, so translating the probe would show
     nothing about CrossTL. So is one whose translation to the target would show nothing for another reason
-    (:func:`unmeasurable`).
+    (:func:`unmeasurable`). When splitting a run by compiler, ``hosts`` moves entire cells
+    to the named job so a merge still has exactly one measurement per cell.
     """
     wanted, only = set(targets), set(names)
+    hosts = hosts or {}
     listed: dict[str, dict[tuple[str, str], Feature]] = {}
 
     def lookup(language: str, entry: tuple[str, str]) -> Feature | None:
@@ -295,7 +307,7 @@ def plan(
     }
     measured = Plan()
     for (source, target), members in cells(backends).items():
-        if target not in wanted:
+        if hosts.get((source, target), target) not in wanted:
             continue
         measured.cells.append((source, target))
         for member in members:
@@ -330,7 +342,8 @@ def plan(
     return measured
 
 
-def _scored(features: list[dict]) -> dict:
+def scored(features: list[dict]) -> dict:
+    """Recount a measured cell after omitting features without usable evidence."""
     score = Score()
     for feature in features:
         score.add(feature["outcome"])
@@ -338,6 +351,28 @@ def _scored(features: list[dict]) -> dict:
         "score": None if score.percent is None else round(score.percent, 1),
         "counts": score.counts,
     }
+
+
+def _recount(cell: dict, features: list[dict]) -> dict:
+    """Keep only executions for probes that survived reconciliation.
+
+    Older matrices counted executions without recording which probes ran. Their totals are still useful until
+    the cell changes. Once a probe leaves the cell we can no longer tell how many of the others actually ran.
+    """
+    if not cell.get("executed") or features == cell["features"]:
+        return cell
+    kept = {
+        k: v for k, v in cell.items() if k not in ("runtime", "executions", "executed")
+    }
+    if sum(bool(f.get("runtime")) for f in cell["features"]) != cell["executed"]:
+        return kept
+    # A pair has at most one runtime. Both sides run on the same device.
+    runs = Counter(f["runtime"] for f in features if f.get("runtime"))
+    if runs:
+        kept.update(
+            runtime=", ".join(sorted(runs)), executions=dict(sorted(runs.items()))
+        )
+    return {**kept, "executed": sum(runs.values())}
 
 
 def reconcile(report: dict, previous: dict | None = None) -> dict:
@@ -382,12 +417,18 @@ def reconcile(report: dict, previous: dict | None = None) -> dict:
             reason = untested.get((source, *entry))
             if reason is not None and feature["outcome"] != "untested":
                 feature = {
-                    **feature,
+                    **{
+                        k: v
+                        for k, v in feature.items()
+                        if k not in ("runtime", "unrun", "runtime_failures")
+                    },
                     "outcome": "untested",
                     "detail": _untested_in_row(source, reason),
                 }
             features.append(feature)
-        kept.append({**cell, **_scored(features), "features": features})
+        kept.append(
+            {**_recount(cell, features), **scored(features), "features": features}
+        )
     return {**report, "pairs": kept, "matrix": stamp}
 
 
@@ -465,12 +506,31 @@ def _fallback_target(feature: Feature, target: str, partner: Feature) -> str:
     return fallback if verdict.accepted and probed.target == fallback else ""
 
 
+def _width_probe(target: str, width: int) -> str:
+    """Compute a source-specific numeric subgroup width on the target runtime.
+
+    PTX WARP_SZ is 32 on every CUDA compute capability (CUDA C++ Programming
+    Guide, Technical Specifications per Compute Capability). A Vulkan device
+    can report another subgroup size, even for a one-thread workgroup.
+
+    OpenCL C get_sub_group_size() counts the work-items in the current
+    subgroup (OpenCL C, Sub-Group Functions). With one work-item in the
+    entire workgroup this is necessarily one on every OpenCL device.
+    """
+    dialect = probes.DIALECTS["glsl" if target == "spirv" else target]
+    scalar = dialect.type(Type("float"))
+    source = dialect.kernel(
+        [(scalar, "fin"), (scalar, "outp")], [f"outp[i] = fin[i] + {width}.0;"]
+    )
+    return execution.as_spirv("glsl", source) if target == "spirv" else source
+
+
 def stand_in(feature: Feature, source: str, target: str, partner: Feature) -> str:
     """``target``'s own probe of the construct ``feature``, which stands in for ``source``'s native one where no runtime
     runs that (:func:`.execution.stands_in`); empty when there is none.
 
-    A construct's probes compute the same results in every language, apart from those in :data:`_OWN_LAYOUT`, so the
-    translation of ``source``'s probe must compute what this one does.
+    Skip constructs with a source-specific storage layout. For CUDA and OpenCL C the numeric width probe uses
+    the source's width, while grouping, lane and collective operations keep their usual probes.
     """
     if (
         not execution.stands_in(source, target)
@@ -480,11 +540,44 @@ def stand_in(feature: Feature, source: str, target: str, partner: Feature) -> st
     ):
         return ""
     try:
+        if execution.reads_subgroup_size(feature):
+            if source == "cuda":
+                return _width_probe(target, 32)
+            if source == "opencl":
+                # Never assume the device's grouping for larger or unspecified shapes.
+                if (
+                    "reqd_work_group_size(1, 1, 1)" not in probes.build(
+                        feature, source
+                    ).source
+                ):
+                    return ""
+                return _width_probe(target, 1)
         if target == "spirv":
             return spirv_input.build(partner).source
         return probes.build(partner, target).source
     except probes.ProbeError:
         return ""
+
+
+def _storage_offset(language: str, source: str) -> int:
+    """The kernel importers reserve one binding per program-scope constant before the parameters.
+
+    The probe templates declare one global per line. Count those declarations in the original
+    kernel, independently of the emitted shader. A literal OpenCL sampler has no buffer slot.
+    """
+    if language in ("cuda", "hip"):
+        globals_text = source.partition("__global__")[0]
+        return sum(
+            line.startswith("__constant__ ") for line in globals_text.splitlines()
+        )
+    if language == "opencl":
+        globals_text = source.partition("__kernel")[0]
+        return sum(
+            line.startswith("__constant ")
+            and not line.startswith("__constant sampler_t ")
+            for line in globals_text.splitlines()
+        )
+    return 0
 
 
 def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Result:
@@ -499,9 +592,20 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
     it, as the source's input row checks the native one.
     """
 
+    driver, translated = None, ""
+
     def result(outcome: str, detail: str = "") -> Result:
         tool = validators.TOOLS[target] if outcome in ("supported", "wrong") else ""
-        return Result(feature, DIRECTION, outcome, detail, tool, into=target)
+        verdict = Result(
+            feature,
+            DIRECTION,
+            outcome,
+            detail,
+            tool,
+            into=target,
+            partner_target=partner.target,
+        )
+        return driver.judge(verdict, translated, partner=partner) if driver else verdict
 
     uniforms = uniform_shaped(feature, source, target)
     try:
@@ -524,8 +628,12 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
         if rejected:
             return result("untested", rejected)
     partner, rejected = _partner_rejection(feature, source, target, partner)
+    stage = _PROBE_STAGES.get(source, {}).get(feature.stage, feature.stage)
     if rejected:
-        return result("untested", f"the target's own probe is rejected: {rejected}")
+        if stage == partner.stage:
+            driver = gles_extensions.retry(partner, target, rejected)
+        if not driver:
+            return result("untested", f"the target's own probe is rejected: {rejected}")
     try:
         translated = runner.translate(
             probe.source,
@@ -537,7 +645,6 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
         return result("refused", str(error))
     except runner.Broken as error:
         return result("wrong", str(error))
-    stage = _PROBE_STAGES.get(source, {}).get(feature.stage, feature.stage)
     runner._keep(
         feature,
         folder,
@@ -554,12 +661,24 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
         if fallback:
             partner = replace(partner, target=fallback)
             verdict = runner._validated(target, translated, stage, "", fallback)
-    if not verdict.accepted:
-        return result("wrong", verdict.log)
+    if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
+        failed = result("wrong", verdict.log)
+        if len(probe.source.encode()) > MAX_REPLAY_BYTES:
+            return failed
+        return replace(
+            failed,
+            rejected={
+                "source": probe.source,
+                "suffix": probe.suffix,
+                "sha256": hashlib.sha256(translated.encode()).hexdigest(),
+            },
+        )
     comment = placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment))
-    lost = decorations.lost(partner, target, translated, imported=source)
+    lost = entries.missing(target, stage, translated) or decorations.lost(
+        partner, target, translated, imported=source
+    )
     if lost:
         return result("wrong", lost)
     if target == "spirv":
@@ -573,6 +692,9 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
     native = stand_in(feature, source, target, partner)
     if native:
         return replace(
-            result("supported"), sources=(native, translated), reference=target
+            result("supported"),
+            sources=(native, translated),
+            reference=target,
+            storage_offset=_storage_offset(source, probe.source),
         )
     return result("supported")

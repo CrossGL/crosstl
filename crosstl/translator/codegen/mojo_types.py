@@ -8,9 +8,14 @@ from ..ast import (
     MatchNode,
     MemberAccessNode,
 )
+from ..refusals import MojoRefusal
 from .array_utils import evaluate_literal_int_expression
 from .mojo_integer_promotion import promoted_type
-from .mojo_shared_memory import pointee_type_text, split_pointee_address_space
+from .mojo_shared_memory import (
+    accessed_pointer,
+    pointee_type_text,
+    split_pointee_address_space,
+)
 from .mojo_tables import (
     MOJO_ATOMIC_OP_ALIASES,
     MOJO_BUFFER_OP_ALIASES,
@@ -228,7 +233,7 @@ class MojoTypeMixin:
     def zero_value_for_type(self, type_name):
         type_name = self.type_name(type_name)
         if self.is_pointer_type_name(type_name):
-            return f"{self.map_type(type_name)}()"
+            return f"{self.map_type(type_name)}.unsafe_dangling()"
         buffer_info = self.buffer_resource_info(type_name)
         if buffer_info is not None:
             return f"{self.mapped_buffer_type(*buffer_info)}()"
@@ -304,7 +309,13 @@ class MojoTypeMixin:
         vector_info = self.vector_type_info(array_type)
         array_element_type = self.array_element_type(array_type)
         pointer_element_type = self.pointer_element_type(array_type)
-        array = self.generate_expression(expr.array)
+        if pointer_element_type is not None:
+            info = self.mojo_buffer_object_info(expr.array)
+            if info is not None and info[0] == "AppendStructuredBuffer":
+                raise MojoRefusal(
+                    "Mojo cannot index an append-only AppendStructuredBuffer"
+                )
+        array = accessed_pointer(self.generate_expression(expr.array))
         index = self.generate_array_index_expression(
             expr.index,
             cast_integer_index=matrix_info is not None

@@ -239,6 +239,44 @@ class InterfaceValues:
             if not is_static(member)
         )
 
+    def dynamic_object(self, node):
+        """Pack a known conformer's typed payload into the existing interface value.
+
+        The host assigns type numbers at link time. The only unambiguous local
+        case is a single concrete implementation at zero with its own payload.
+        Multiple implementations and arbitrary bytes need the host's mapping.
+        """
+        _, arguments = split_generic(str(node.name))
+        if (
+            not arguments
+            or len(arguments) > 2
+            or len(node.args) != 2
+            or not isinstance(node.args[0], str)
+            or node.args[0] not in {"0", "0u", "0U"}
+        ):
+            raise ObjectProblem(
+                "a dynamic object without a known type ID and a typed payload"
+            )
+        interface = self.lower_type(arguments[0])
+        target = self.struct_of(interface)
+        if (
+            target is None
+            or not hasattr(target, "held_types")
+            or len(target.held_types) != 1
+        ):
+            raise ObjectProblem(
+                f"a dynamic object without one implementation of '{interface}'"
+            )
+        value = self.expression(node.args[1])
+        kind = self.resolved(self.type_of(value))
+        if kind != target.held_types[0] or (
+            len(arguments) == 2 and self.lower_type(arguments[1]) != kind
+        ):
+            raise ObjectProblem(
+                f"a dynamic object with a different payload for '{interface}'"
+            )
+        return self.interface_value(value, interface)
+
     def interface_value(self, node, expected):
         """``node`` as a value of the interface ``expected``."""
         kind = self.resolved(self.type_of(node))

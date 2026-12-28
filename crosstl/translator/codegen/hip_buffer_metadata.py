@@ -2,11 +2,11 @@
 
 from ..ast import (
     ArrayAccessNode,
-    FunctionCallNode,
     IdentifierNode,
     MemberAccessNode,
 )
 from .c_reference_parameters import (
+    is_pointer_parameter,
     mismatched_output_arguments,
     multi_component_swizzle_arguments,
     overlapping_output_arguments,
@@ -19,105 +19,6 @@ from .resource_arrays import format_array_declarator
 
 class HipBufferMetadataMixin:
     """Buffer metadata members of ``HipCodeGen``."""
-
-    def collect_structured_buffer_length_requirements(self, root):
-        """Collect buffers that need explicit length sidecar parameters."""
-        functions = self.query_collect_functions(root)
-        functions_by_name = {getattr(func, "name", None): func for func in functions}
-        functions_by_name = {
-            name: func for name, func in functions_by_name.items() if name
-        }
-        param_names = {
-            func_name: {
-                getattr(param, "name", None)
-                for param in getattr(func, "parameters", getattr(func, "params", []))
-            }
-            for func_name, func in functions_by_name.items()
-        }
-        param_names = {
-            func_name: {name for name in names if name}
-            for func_name, names in param_names.items()
-        }
-
-        global_length_names = set()
-        function_param_length_names = {
-            func_name: set() for func_name in functions_by_name
-        }
-
-        def mark_resource_name(func_name, resource_name):
-            if not resource_name:
-                return False
-            if resource_name in param_names.get(func_name, set()):
-                before = len(function_param_length_names[func_name])
-                function_param_length_names[func_name].add(resource_name)
-                return len(function_param_length_names[func_name]) != before
-            before = len(global_length_names)
-            global_length_names.add(resource_name)
-            return len(global_length_names) != before
-
-        for func_name, func in functions_by_name.items():
-            for call in self.query_walk_nodes(getattr(func, "body", [])):
-                if not isinstance(call, FunctionCallNode):
-                    continue
-                buffer_expr = self.structured_buffer_dimensions_target(call)
-                if buffer_expr is None:
-                    continue
-                mark_resource_name(func_name, self.get_expression_name(buffer_expr))
-
-        changed = True
-        while changed:
-            changed = False
-            for caller_name, caller in functions_by_name.items():
-                caller_params = param_names.get(caller_name, set())
-                for call in self.query_walk_nodes(getattr(caller, "body", [])):
-                    if not isinstance(call, FunctionCallNode):
-                        continue
-                    callee_name = self.raw_function_call_name(call)
-                    callee = functions_by_name.get(callee_name)
-                    if callee is None:
-                        continue
-
-                    callee_required = function_param_length_names.get(
-                        callee_name, set()
-                    )
-                    if not callee_required:
-                        continue
-
-                    callee_params = getattr(
-                        callee, "parameters", getattr(callee, "params", [])
-                    )
-                    raw_args = getattr(call, "arguments", getattr(call, "args", []))
-                    for index, param in enumerate(callee_params):
-                        if index >= len(raw_args):
-                            continue
-                        param_name = getattr(param, "name", None)
-                        if param_name not in callee_required:
-                            continue
-
-                        arg_name = self.get_expression_name(raw_args[index])
-                        if not arg_name:
-                            continue
-                        if arg_name in caller_params:
-                            before = len(function_param_length_names[caller_name])
-                            function_param_length_names[caller_name].add(arg_name)
-                            changed = (
-                                changed
-                                or len(function_param_length_names[caller_name])
-                                != before
-                            )
-                        else:
-                            before = len(global_length_names)
-                            global_length_names.add(arg_name)
-                            changed = changed or len(global_length_names) != before
-
-        return (
-            global_length_names,
-            {
-                func_name: names
-                for func_name, names in function_param_length_names.items()
-                if names
-            },
-        )
 
     def structured_buffer_dimensions_target(self, call):
         """Return the buffer expression queried by a dimensions call."""
@@ -337,6 +238,8 @@ class HipBufferMetadataMixin:
 
     def hip_output_parameter_type(self, parameter):
         type_node = getattr(parameter, "param_type", getattr(parameter, "vtype", None))
+        if is_pointer_parameter(parameter):
+            type_node = self.resource_type_with_access(type_node, parameter)
         return self.map_type(type_node) if type_node is not None else None
 
     def hip_output_argument_type(self, argument):

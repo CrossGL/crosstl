@@ -12,7 +12,10 @@ from typing import (
 
 from ..address_space_overloads import as_void_pointer
 from ..deduction_arguments import deduction_argument_type
-from ..integral_constant_arithmetic import fold_integral_constant_parameter_arithmetic
+from ..integral_constant_arithmetic import (
+    fold_integral_constant_parameter_arithmetic,
+    integral_constants_as_numbers,
+)
 from ..library_alias_templates import without_library_template_qualifier
 from ..method_arity import with_every_parameter_named
 from ..overload_deduction import deduction_pattern_mismatch
@@ -105,7 +108,8 @@ class MetalTemporaryFunctorMixin:
         temporary: _MetalTemporaryFunctorCall,
     ) -> bool:
         identifier, _consumed = self._read_identifier(code, identifier_start)
-        if identifier in self._KEYWORDS_BEFORE_EXPRESSIONS:
+        # The declarator ``operator()()`` names no type.
+        if identifier in self._KEYWORDS_BEFORE_EXPRESSIONS or identifier == "operator":
             return False
         constructor_text = code[
             temporary.constructor_open + 1 : temporary.constructor_close
@@ -1122,9 +1126,19 @@ class MetalTemporaryFunctorMixin:
                 elif canonical_scalar_type_spelling(
                     existing
                 ) != canonical_scalar_type_spelling(value):
-                    # `uint` and `uint32_t` are one type (MSL 2.1, table 2.1), so
-                    # `T min(T, T)` deduces T from both; the first spelling stays.
-                    return None
+                    # A materialized Box<Alias> still records Alias when
+                    # the scalar argument already has its underlying type.
+                    # Compare in the argument scope, keeping the first
+                    # spelling so the helper uses the same specialization.
+                    left = canonicalize_argument_aliases(existing)
+                    right = canonicalize_argument_aliases(value)
+                    if (
+                        left is None
+                        or right is None
+                        or canonical_scalar_type_spelling(left)
+                        != canonical_scalar_type_spelling(right)
+                    ):
+                        return None
         # Apply declared defaults only after explicit and inferred bindings so a
         # dependent default can reference an earlier template parameter.
         for name in method.template_parameters:
@@ -1254,6 +1268,7 @@ class MetalTemporaryFunctorMixin:
         instantiated_body = fold_integral_constant_parameter_arithmetic(
             self, instantiated_parameters, instantiated_body
         )
+        instantiated_body = integral_constants_as_numbers(self, instantiated_body)
         concrete_parameters = self._strip_function_parameter_defaults(
             instantiated_parameters
         )

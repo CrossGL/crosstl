@@ -12,9 +12,11 @@ from ..ast import (
 from ..refusals import MojoRefusal
 from .lowering_refusals import refuse_unsupported
 from .mojo_exact_lookups import MOJO_RAY_TRACING_INTRINSICS
+from .mojo_remainders import FLOORED_REMAINDER_HELPER
 from .mojo_tables import (
     MOJO_ATOMIC_OP_ALIASES,
     MOJO_DTYPE_INFO,
+    MOJO_FLOAT_ATOMIC_TYPES,
     MOJO_FLOAT_DTYPES,
     MOJO_GATHER_METHODS,
     MOJO_GENERIC_TEXTURE_BUILTINS,
@@ -27,6 +29,9 @@ from .mojo_tables import (
     MOJO_TYPED_BUFFER_LOAD_RESOURCE_TYPES,
     ROUND_EVEN_FLOAT_DTYPES,
 )
+
+# A constant operand as it is written.
+_NUMBER = re.compile(r"\(?-?\(?[0-9][0-9a-fA-FxX.+-]*\)?\)?")
 
 
 class MojoBuiltinCallMixin:
@@ -227,7 +232,10 @@ class MojoBuiltinCallMixin:
             return None
         if self.is_texture_resource_type(mapped_target_type):
             return None
-        if target_type not in MOJO_SCALAR_ATOMIC_TYPES:
+        floating = target_type in MOJO_FLOAT_ATOMIC_TYPES
+        if target_type not in MOJO_SCALAR_ATOMIC_TYPES and not (
+            floating and operation not in {"and", "or", "xor"}
+        ):
             raise MojoRefusal(
                 f"Unsupported {func_name} for Mojo codegen; "
                 f"scalar integer target required: {target_type}"
@@ -283,7 +291,9 @@ class MojoBuiltinCallMixin:
         if operation in {"add", "sub"}:
             if operation == "sub":
                 # Mojo's static fetch_sub takes no pointer; integers wrap, so adding the negation subtracts.
-                value_expr = f"{mojo_type}(0) - {value_expr}"
+                value_expr = (
+                    f"-({value_expr})" if floating else f"{mojo_type}(0) - {value_expr}"
+                )
             lines.append(
                 f"{indent_str}var {temp_name}: {mojo_type} = {atomic}.fetch_add({pointer}, {value_expr})\n"
             )
@@ -296,6 +306,13 @@ class MojoBuiltinCallMixin:
             "or": "({old} | {value})",
             "xor": "({old} ^ {value})",
         }.get(operation)
+        if floating and operation in {"min", "max"}:
+            # A NaN gives way to the other operand, as in C's fmin and fmax.
+            order = "<" if operation == "min" else ">"
+            update = (
+                f"({{value}} if {{value}} {order} {{old}} or {{old}} != {{old}} "
+                "else {old})"
+            )
         if update is None:
             raise MojoRefusal(f"Unsupported Mojo scalar atomic operation {func_name}")
         # Mojo's Atomic has no fetch_and, fetch_or, fetch_xor or exchange, and its min and max return nothing, so
@@ -695,8 +712,8 @@ class MojoBuiltinCallMixin:
     def generate_mod_call(self, args):
         generated_args = [self.generate_expression(arg) for arg in args]
         if len(generated_args) != 2:
-            self.required_math_helpers.add("fmod")
-            return f"fmod({', '.join(generated_args)})"
+            self.required_math_helpers.add(FLOORED_REMAINDER_HELPER)
+            return f"{FLOORED_REMAINDER_HELPER}({', '.join(generated_args)})"
 
         left_type = self.expression_result_type(args[0])
         right_type = self.expression_result_type(args[1])
@@ -722,8 +739,8 @@ class MojoBuiltinCallMixin:
             helper_name = self.mod_helper_name(dtype, "ss", 1, 1)
             return f"{helper_name}({generated_args[0]}, {generated_args[1]})"
 
-        self.required_math_helpers.add("fmod")
-        return f"fmod({generated_args[0]}, {generated_args[1]})"
+        self.required_math_helpers.add(FLOORED_REMAINDER_HELPER)
+        return f"{FLOORED_REMAINDER_HELPER}({generated_args[0]}, {generated_args[1]})"
 
     def generate_vector_mod_call(self, generated_args, left_info, right_info):
         if left_info is not None and right_info is not None:
@@ -831,6 +848,24 @@ class MojoBuiltinCallMixin:
         true_value = self.generate_expression(args[1])
         false_value = self.generate_expression(args[0])
         return f"({true_value} if {condition} else {false_value})"
+
+    def generate_step_call(self, name, args, target_type=None):
+        """``step`` or ``smoothstep`` with its constants as ``Float32``, or ``None`` for the plain call.
+
+        Mojo converts a literal to a vector as readily as to ``Float32``, so ``step(0.5, v)`` fits two overloads.
+        """
+        if name == "smoothstep":
+            return self.generate_smoothstep_call(args, target_type)
+        rendered = [self.generate_expression(arg) for arg in args]
+        constants = [_NUMBER.fullmatch(text) is not None for text in rendered]
+        if len(args) != 2 or not any(constants):
+            return None
+        self.required_math_helpers.add(name)
+        operands = [
+            f"Float32({text})" if constant else text
+            for text, constant in zip(rendered, constants)
+        ]
+        return f"{name}({', '.join(operands)})"
 
     def generate_smoothstep_call(self, args, target_type=None):
         if len(args) != 3:

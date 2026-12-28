@@ -1149,7 +1149,10 @@ class TestCudaParser:
         ]
         assert block.members[2].vtype == "unsigned char[4]"
         assert block.members[3].vtype == "unsigned int"
-        assert ast.structs[1].name == "Segmentation"
+        assert [struct.name for struct in ast.structs[1:]] == [
+            "Segmentation_Level",
+            "Segmentation",
+        ]
 
     def test_public_cuda_samples_friend_function_definition_skips_complete_body(self):
         code = """
@@ -3209,15 +3212,16 @@ class TestCudaParser:
         parser = CudaParser(tokens)
         ast = parser.parse()
 
-        packet = ast.structs[0]
+        payload, packet = ast.structs[:2]
         assert packet.name == "Packet"
         assert [(member.vtype, member.name) for member in packet.members] == [
             ("int", "header"),
-            ("struct", "payload"),
+            ("Packet_payload_type", "payload"),
             ("int", "i"),
             ("float", "f"),
         ]
-        assert packet.members[1].attributes == ["__align__(16)"]
+        assert payload.name == "Packet_payload_type"
+        assert payload.attributes == ["__align__(16)"]
 
     def test_cuda_struct_conversion_operator_methods_are_skipped(self):
         code = """

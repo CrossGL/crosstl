@@ -57,6 +57,38 @@ def test_point_size_import_survives_cross_target_translation(
     assert "sv_pointsize" not in output
 
 
+@pytest.mark.parametrize("semantic", ["SV_PointCoord", "sv_pointcoord"])
+@pytest.mark.parametrize(
+    "backend,builtin",
+    [
+        ("cgl", "vec2 point @ gl_PointCoord"),
+        ("opengl", "vec4(gl_PointCoord,"),
+        ("gles", "vec4(gl_PointCoord,"),
+        ("webgl", "vec4(gl_PointCoord,"),
+        ("metal", "[[point_coord]]"),
+        ("rust", "#[spirv(point_coord)]"),
+        ("vulkan", "BuiltIn PointCoord"),
+        ("slang", "float2 point : SV_PointCoord"),
+    ],
+)
+def test_fragment_point_coordinates_use_the_target_builtin(
+    tmp_path, semantic, backend, builtin
+):
+    source = tmp_path / "point_coord.slang"
+    source.write_text(
+        f"""[shader("fragment")]
+        float4 main(float2 uv : TEXCOORD0, float2 point : {semantic}) : SV_Target {{
+            return float4(point, uv.x, 1.0);
+        }}
+        """,
+        encoding="utf-8",
+    )
+    output = translate(str(source), backend=backend, format_output=False)
+    assert output.count(builtin) == 1
+    if backend != "slang":
+        assert "sv_pointcoord" not in output.lower()
+
+
 def tokenize_code(code: str) -> List:
     lexer = SlangLexer(code)
     return lexer.tokenize()
@@ -3728,7 +3760,7 @@ def test_generic_vector_type_and_dimension_parameters_not_refused():
     generated_code = generate_code(ast)
 
     assert "vector<T, N>" in generated_code
-    assert "vector<T, 2>" in generated_code
+    assert "vec2<T> pairOf" in generated_code
 
 
 def test_else_codegen():

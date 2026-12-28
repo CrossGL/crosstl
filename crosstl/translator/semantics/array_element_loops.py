@@ -152,11 +152,13 @@ class _Loops(ScopedWalker):
         before = []
         array = self.once(loop.iterable, array_type, pattern, before)
         roots = read_names(array)
+        size = array_type.size
+        extents = () if isinstance(size, int) else read_names(size)
         body = loop.body
         if not isinstance(body, A.BlockNode):
             body = A.BlockNode([body])
         # A local of the body must not hide the array, and one named like the binding hides it from there on.
-        self.names.hide(body, *roots, pattern)
+        self.names.hide(body, *roots, *extents, pattern)
 
         index = self.names.fresh(f"{pattern}_index")
         self.indices.add(index)
@@ -182,11 +184,10 @@ class _Loops(ScopedWalker):
                 replace_identifier(body, pattern, A.IdentifierNode(name))
             body.statements.insert(0, A.VariableNode(name, value_type, element))
 
-        size = array_type.size
         if isinstance(size, int):
             extent = A.LiteralNode(size, _INT)
         else:
-            extent = A.FunctionCallNode(A.MemberAccessNode(clone(array), "length"), [])
+            extent = clone(size)
         counted = A.ForNode(
             A.VariableNode(index, _INT, A.LiteralNode(0, _INT)),
             A.BinaryOpNode(A.IdentifierNode(index), "<", extent),

@@ -39,6 +39,7 @@ _PREFIX_STORAGE_QUALIFIERS = frozenset(
         "rayPayloadEXT",
         "rayPayloadInEXT",
         "hitAttributeEXT",
+        "hitObjectAttributeEXT",
         "callableDataEXT",
         "callableDataInEXT",
     }

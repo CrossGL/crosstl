@@ -67,6 +67,38 @@ def _strip_comments(text):
     return re.sub(r"//[^\n]*|/\*.*?\*/", " ", text, flags=re.S)
 
 
+def _native_push_constants(text, target):
+    """Read the native arm of the generator's dual push-constant declaration.
+
+    GLSL here is compiled for OpenGL and HLSL for DXIL. The Vulkan paths
+    discover bindings from SPIR-V instead. Match only plain generated guards
+    with the push declaration in the first arm. Leave other conditionals and
+    potentially redefined macros to the normal, conservative interface checks.
+    The compiler still receives the original, complete artifact.
+    """
+    if "push_constant" not in text:
+        return text
+    if target == "glsl":
+        guard = "VULKAN"
+        declaration = r"\blayout\s*\([^)]*\bpush_constant\b[^)]*\)\s*uniform\b"
+    elif target == "hlsl":
+        guard = "__spirv__"
+        declaration = r"\[\[vk::push_constant\]\]\s*ConstantBuffer\s*<"
+    else:
+        return text
+    if "\\\n" in text or re.search(
+        rf"^[ \t]*#[ \t]*(?:include\b|(?:define|undef)\s+{guard}\b)", text, re.M
+    ):
+        return text
+    pattern = rf"^#ifdef {guard}[ \t]*\n([^#]*)" r"^#else[ \t]*\n([^#]*)^#endif[ \t]*$"
+    return re.sub(
+        pattern,
+        lambda m: m[2] if re.search(declaration, m[1]) else m[0],
+        text,
+        flags=re.M,
+    )
+
+
 def _parameter_list(text, start):
     depth, index = 1, start
     while depth and index < len(text):
@@ -475,7 +507,14 @@ DISCOVER = {"metal": _metal, "hlsl": _hlsl, "glsl": _glsl, "spirv": _spirv}
 
 
 def interface(
-    path, target, source_group, constants=False, *, input_count=1, slots=None
+    path,
+    target,
+    source_group,
+    constants=False,
+    *,
+    input_count=1,
+    slots=None,
+    omitted_input=False,
 ):
     """Entry point, one-dimensional workgroup size, ordered storage slots and constants block of an artifact.
 
@@ -483,12 +522,16 @@ def interface(
     registers of those numbers. ``slots``, when given, are instead the ``input_count + 1`` distinct slots of the
     inputs, in order, and of the output, and the result's ``bindings`` keep that order.
 
+    ``omitted_input`` is for SPIR-V coverage probes that never read the harness's single input.
+    The shader must bind only the output at slot 1 and leave slot 0 vacant. The host still
+    supplies both buffers, keeping the same input and output guards as for ordinary probes.
+
     ``constants`` says whether the case gives the host a constants block; the result's ``constants`` is then the
     block's ``slot`` (``None`` for push constants) and ``kind`` (``uniform`` or ``push``), and ``None`` otherwise.
     """
     slots = _ordered_slots(input_count, slots)
     source = Path(path).read_text()
-    text = _strip_comments(source)
+    text = _native_push_constants(_strip_comments(source), target)
     options = {}
     if target == "metal":
         # Imported here, because a worker process imports this module for every job it runs and never reads Metal text.
@@ -496,7 +539,17 @@ def interface(
 
         # The host fills the buffers this record names with the sizes of the buffers it binds.
         options["size_records"] = parse_buffer_size_header(source)
-    found = DISCOVER[target](text, (source_group, 1, 1), constants, slots, **options)
+    if omitted_input:
+        if target != "spirv" or slots != (0, 1):
+            raise InterfaceChanged(
+                "Only a single SPIR-V input at binding 0 can be omitted"
+            )
+        if re.search(r"\bOpDecorate\s+%\S+\s+Binding\s+0\b", text):
+            raise InterfaceChanged("The omitted SPIR-V input binding 0 must be vacant")
+    expected = slots[1:] if omitted_input else slots
+    found = DISCOVER[target](text, (source_group, 1, 1), constants, expected, **options)
+    if omitted_input:
+        found["bindings"] = slots
     block = found["constants"]
     if (
         target == "spirv"

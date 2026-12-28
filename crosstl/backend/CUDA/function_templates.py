@@ -79,13 +79,16 @@ class TemplateParameter:
 
 def _split_top_level(text, separator=","):
     """Split ``text`` at each ``separator`` outside ``<>``, ``()``, ``[]`` and ``{}``."""
-    parts, depth, current = [], 0, []
+    parts, depth, nested, current = [], 0, 0, []
     for character in text:
-        if character in "<([{":
-            depth += 1
-        elif character in ">)]}":
-            depth -= 1
-        if character == separator and depth == 0:
+        if character in "([{":
+            nested += 1
+        elif character in ")]}":
+            nested -= 1
+        elif nested == 0:
+            # A ``>`` in parentheses compares and closes nothing.
+            depth += (character == "<") - (character == ">")
+        if character == separator and depth == 0 and nested == 0:
             parts.append("".join(current).strip())
             current = []
             continue

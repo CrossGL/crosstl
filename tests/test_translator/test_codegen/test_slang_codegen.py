@@ -454,6 +454,31 @@ def test_fragment_output_assignments_rewrite_to_slang_return_semantics():
     assert "gl_FragColor =" not in generated_code
 
 
+@pytest.mark.parametrize("tail", ["", "return;"])
+def test_fragment_out_parameters_keep_early_void_returns(tmp_path, tail):
+    code = """
+    shader Early {
+        fragment {
+            void main(vec2 uv @ TEXCOORD0, out vec4 color @ SV_Target0,
+                      out vec4 other @ SV_Target1) {
+                color = vec4(uv, 1.0, 1.0);
+                other = vec4(uv, 2.0, 1.0);
+                if (uv.x > 0.5) { return; }
+                other = color;
+                TAIL
+            }
+        }
+    }
+    """.replace("TAIL", tail)
+    generated = generate_code(parse_code(tokenize_code(code)))
+    assert "void main(" in generated
+    assert "out float4 color : SV_Target0" in generated
+    assert "out float4 other : SV_Target1" in generated
+    assert generated.index("return;") < generated.index("other = color;")
+    assert generated.count("return;") == 1 + bool(tail)
+    compile_generated_slang(generated, tmp_path, "fragment")
+
+
 def test_fragment_depth_assignment_rewrites_to_slang_return_semantic():
     code = """
     shader main {
@@ -6022,11 +6047,11 @@ def test_struct_semantics_validate_builtin_types_and_stage_context_for_slang():
     invalid_type = """
     shader BadStructSemanticType {
         struct FSOutput {
-            vec3 color @ gl_FragColor;
+            mat4 color @ gl_FragColor;
         };
     }
     """
-    with pytest.raises(ValueError, match="gl_FragColor.*vec4-compatible"):
+    with pytest.raises(ValueError, match="gl_FragColor.*scalar or vector"):
         generate_code(parse_code(tokenize_code(invalid_type)))
 
     invalid_stage = """
@@ -13316,8 +13341,8 @@ def test_byte_address_interlocked_member_calls_reject_value_contexts():
     [
         (
             """
-            sampler2d textures[2] @binding(0);
-            sampler2d overlap @binding(1);
+            sampler2d textures[2] @register(t0);
+            sampler2d overlap @register(t1);
             """,
             "t1 overlaps 'textures' t0-t1",
         ),
@@ -13334,13 +13359,6 @@ def test_byte_address_interlocked_member_calls_reject_value_contexts():
             sampler2d second @binding(0);
             """,
             "t0 overlaps 'first' t0",
-        ),
-        (
-            """
-            sampler2d textures[] @binding(0);
-            StructuredBuffer<float4> values @binding(1);
-            """,
-            "t1 overlaps 'textures' t0+",
         ),
     ],
 )

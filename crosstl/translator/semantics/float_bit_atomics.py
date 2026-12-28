@@ -6,7 +6,7 @@
 * The byte-address buffer methods ``InterlockedExchangeFloat``, ``InterlockedCompareExchangeFloatBitwise`` and
   ``InterlockedCompareStoreFloatBitwise`` become ``atomicExchange`` and ``atomicCompareExchange`` on the word.
 * A structured buffer of ``float`` that one of these functions updates becomes a buffer of ``uint``, and every other
-  read and write of an element converts it. SPIR-V and WGSL need this.
+  read and write of an element converts it. SPIR-V and WGSL need this, and Rust does for the compared ones.
 
 A structured buffer that is used in another way, for example passed to a function, stays as it is and the target
 refuses the atomic.
@@ -39,7 +39,7 @@ _FUNCTIONS = {
     "InterlockedCompareExchangeFloatBitwise": 2,
     "InterlockedCompareStoreFloatBitwise": 2,
 }
-_WORD_BUFFER_TARGETS = frozenset({"vulkan", "spirv", "wgsl"})
+_WORD_BUFFER_TARGETS = frozenset({"rust", "vulkan", "spirv", "wgsl"})
 
 
 def _bits(value):
@@ -203,6 +203,12 @@ def lower_float_bit_atomics(program, target) -> None:
         for node in program.walk()
         if _is_atomic(node, buffers)
     }
+    if target == "rust" and not any(
+        _is_atomic(node, buffers) and call_name(node) != "atomicExchange"
+        for node in program.walk()
+    ):
+        # rust-gpu exchanges a float itself (``OpAtomicExchange``).
+        return
     if not updated:
         return
     uses = _WordBuffers(set(updated))

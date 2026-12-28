@@ -9,10 +9,14 @@ from ..CudaAst import (
     MemberAccessNode,
     VariableNode,
 )
+from ..keyword_renames import spells_built_in_type
 
 
 class CudaImportStatementMixin:
     """Statement members of ``CudaToCrossGLConverter``."""
+
+    # Aliases that name what CrossGL calls so anyway, ``typedef unsigned long ulong;``, and their types.
+    built_in_aliases = {}
 
     def format_vector_constructor(self, vector_name, args, element_type="f32"):
         if vector_name == "vec1":
@@ -142,6 +146,12 @@ class CudaImportStatementMixin:
                 and not getattr(node, "declarator_type_suffix", "")
             ):
                 layouts.alias(alias_name, alias_type)
+            if spells_built_in_type(alias_name, alias_type):
+                self.built_in_aliases = {
+                    **self.built_in_aliases,
+                    node.name: alias_type,
+                }
+                return
         self.emit(f"typedef {alias_type} {alias_name};")
 
     def format_atomic_argument(self, arg, index):

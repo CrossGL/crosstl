@@ -23,6 +23,8 @@ from .enum_utils import (
     sanitize_type_name,
 )
 from .hlsl_constant_matrices import hlsl_constant_matrix_member_type
+from .hlsl_entry_arguments import rename_references
+from .hlsl_texel_buffers import texel_buffer_base_type
 from .image_access_contracts import (
     TEXTURE_COMPARE_INTRINSIC_NAMES,
     TEXTURE_GATHER_COMPARE_INTRINSIC_NAMES,
@@ -646,6 +648,7 @@ class DirectXResourceGlobalMixin:
         return (
             bool(qualifiers & {"uniform", "buffer"})
             or self.is_resource_parameter_type(vtype)
+            or texel_buffer_base_type(vtype) is not None
             or self.is_hlsl_readonly_buffer_type(vtype)
             or self.is_hlsl_uav_buffer_type(vtype)
             or self.is_hlsl_constant_buffer_type(vtype)
@@ -693,9 +696,11 @@ class DirectXResourceGlobalMixin:
                         emitted_name = self.hlsl_scoped_entry_resource_name(
                             func,
                             original_name,
-                            used_names,
+                            used_names
+                            | self.collect_hlsl_program_identifier_names(func),
                         )
-                        proxy.name = emitted_name
+                        proxy.name = parameter.name = emitted_name
+                        rename_references(func, {original_name: emitted_name})
                     if emitted_name:
                         self.hlsl_promoted_entry_resource_parameter_names[
                             id(parameter)
@@ -1438,7 +1443,12 @@ class DirectXResourceGlobalMixin:
 
     def texture_argument_analysis_type(self, texture_arg, global_resource_types=None):
         texture_name = self.expression_name(texture_arg)
-        if texture_name and global_resource_types:
+        # A parameter or local of the function hides the resource of its name.
+        if (
+            texture_name
+            and global_resource_types
+            and texture_name not in self.local_variable_types
+        ):
             texture_type = global_resource_types.get(texture_name)
             if texture_type is not None:
                 return texture_type

@@ -69,6 +69,7 @@ from .partitioned_waves import PartitionedWaveUnsupportedError
 from .passes import GROUPS
 from .portable_math import PortableMathError
 from .powi_helpers import PowiUnsupportedError
+from .program_words import ProgramWords, program_words
 from .relative_vertex_ids import RelativeVertexIdUnsupportedError
 from .returned_pointers import WrittenCallError
 from .row_major_members import RowMajorMemberError
@@ -229,6 +230,7 @@ __all__ = [
     "VoidCastError",
     "VoidValueError",
     "apply_rule_carrying",
+    "check_crossgl_program",
     "generate_refusing_undeclared_identifiers",
     "check_texture_operands",
     "register_texture_operand_target",
@@ -246,9 +248,18 @@ class RuleReport:
     unresolved: int = 0
     configurations: set = field(default_factory=set)
     declared_families: frozenset = frozenset()
+    words: ProgramWords = None
 
     def count(self, family):
         self.annotated[family] = self.annotated.get(family, 0) + 1
+
+    def may_use(self, names) -> bool:
+        """Whether the program held one of ``names`` before the first pass; true when its words were not read."""
+        return self.words is None or self.words.any_of(names)
+
+    def may_use_part(self, *parts) -> bool:
+        """Whether a word of the program contained one of the lower-case ``parts``, as :meth:`may_use`."""
+        return self.words is None or self.words.any_containing(*parts)
 
     def to_json(self) -> dict:
         return {
@@ -261,6 +272,25 @@ class RuleReport:
         }
 
 
+def _report(program, source, target):
+    report = RuleReport(source=str(source or ""), target=str(target or ""))
+    report.declared_families = take_declared_families(program, report.target)
+    report.words = program_words(program)
+    return report
+
+
+def check_crossgl_program(program) -> None:
+    """Run the same declaration and value checks as translation, without a generator."""
+    from .declared_identifiers import refuse_recorded_undeclared_identifier
+    from .passes import names
+    from .value_checks import check_values
+
+    report = _report(program, "cgl", "cgl")
+    names.run(program, report)
+    refuse_recorded_undeclared_identifier(program)
+    check_values(program, report)
+
+
 def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport:
     """Annotate ``program`` (a CrossGL ``ShaderNode``) with ``source``'s rules and lower them for ``target``.
 
@@ -271,8 +301,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     ``entry_point`` names the entry a translation selects, or the sequence of entries it writes one artifact each
     for: the undeclared-name checks then skip the functions no such entry reaches (:mod:`.declared_types`).
     """
-    report = RuleReport(source=str(source or ""), target=str(target or ""))
-    report.declared_families = take_declared_families(program, report.target)
+    report = _report(program, source, target)
     for group in GROUPS:
         group.run(program, report, entry_point)
     annotations = getattr(program, "annotations", None)

@@ -2,7 +2,7 @@
 
 import pytest
 
-from tests.conformance import interface
+from tests.conformance import interface, vulkan_resources
 from tools.coverage import execution, lowering, validators
 
 FLOAT3 = """RWStructuredBuffer<float> fin : register(u0);
@@ -66,13 +66,18 @@ void main(uint3 id : SV_DispatchThreadID) {
 
 
 @pytest.mark.skipif(not lowering.can_lower("hlsl"), reason="DXC is not installed")
-def test_a_sampler_and_a_buffer_at_register_0_get_bindings_of_their_own(tmp_path):
-    # DXC alone gives s0 and u0 the same Vulkan binding, which no host can bind.
+@pytest.mark.parametrize("texture", [0, 3])
+def test_images_samplers_and_buffers_get_separate_bindings(tmp_path, texture):
+    # DXC gives s0, u0 and t0 the same Vulkan binding. Also check a nonzero texture register keeps its offset.
+    source = SAMPLED.replace("register(t3)", f"register(t{texture})")
     path = tmp_path / "probe.spvasm"
-    path.write_text(lowering.lower("hlsl", SAMPLED, keep_bindings=True)[0])
+    path.write_text(lowering.lower("hlsl", source, keep_bindings=True)[0])
     with pytest.raises(interface.InterfaceChanged, match="shares a binding"):
         interface.interface(path, "spirv", 1)
-    path.write_text(execution.as_spirv("hlsl", SAMPLED))
+    path.write_text(execution.as_spirv("hlsl", source))
     found = interface.interface(path, "spirv", 1)
     assert found["bindings"] == (0, 1)
-    assert [record["binding"] for record in found["resources"]] == [3, 1000]
+    assert [(r["type"], r["binding"]) for r in found["resources"]] == [
+        (vulkan_resources.SAMPLER, 1000),
+        (vulkan_resources.SAMPLED, 2000 + texture),
+    ]

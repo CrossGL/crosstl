@@ -70,6 +70,10 @@ class SlangFunctionPartsMixin:
                     parameter,
                     parameter_semantic,
                 ):
+                    # A value-returning signature would invalidate the original bare
+                    # returns. Slang can carry fragment outputs on out parameters.
+                    if self.contains_return_statement(body_statements):
+                        break
                     ret_type_name = self.slang_parameter_type_name(parameter)
                     ret_type = self.convert_type(ret_type_name)
                     semantic = parameter_semantic
@@ -154,6 +158,11 @@ class SlangFunctionPartsMixin:
                         param_type_name = "float"
                         param_type = "float"
                     semantic = self.semantic_from_node(param)
+                    if shader_type is None and str(
+                        self.map_semantic(semantic) or ""
+                    ).startswith("gl_"):
+                        # Metal ignores the attribute on a parameter of a helper, which gets its value from the call.
+                        semantic = None
                     dispatch_thread_id_bridge = (
                         self.slang_compute_global_invocation_id_parameter_bridge(
                             param,
@@ -367,6 +376,7 @@ class SlangFunctionPartsMixin:
                     hull_output_rewrite,
                     fragment_output_rewrite,
                     local_alias_declarations,
+                    not shader_type and ret_type != "void",
                 )
             finally:
                 self.leave_slang_precise_function(previous_precise_state)

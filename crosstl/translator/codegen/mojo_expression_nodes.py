@@ -3,11 +3,26 @@
 from ..ast import LiteralNode, UnaryOpNode
 from ..float_limit_constants import float_limit_constant
 from ..refusals import MojoRefusal
+from .integer_folding import folded_integer
+from .mojo_arithmetic_conversions import (
+    common_scalar_dtype,
+    is_untyped,
+    mojo_scalar_kind,
+)
 from .mojo_builtin_reads import refuse_mojo_unmapped_builtin
 from .mojo_integer_promotion import (
     C_PROMOTING_BINARY_OPERATORS,
     promoted_operand,
 )
+
+_COMPARISONS = frozenset({"<", "<=", ">", ">=", "==", "!="})
+
+
+def _literal_integer(node):
+    """The value of ``node``, which computes with integer literals, else ``None``."""
+    if isinstance(node, LiteralNode):
+        return node.value if isinstance(node.value, int) else None
+    return folded_integer(node, _literal_integer)
 
 
 class MojoExpressionNodeMixin:
@@ -97,13 +112,25 @@ class MojoExpressionNodeMixin:
         )
         if numeric_vector_binary is not None:
             return numeric_vector_binary
+        op = self.map_operator(expr.op)
+        sequenced = self.generate_mojo_short_circuit(expr, op)
+        if sequenced is not None:
+            return sequenced
+        if op in ("/", "%") and is_untyped(expr):
+            # Mojo divides literals as Float64 numbers and rounds their remainder down.
+            folded = _literal_integer(expr)
+            if folded is not None:
+                return str(folded) if folded >= 0 else f"({folded})"
         left = self.generate_expression(expr.left)
         right = self.generate_expression(expr.right)
-        op = self.map_operator(expr.op)
+        if op in ("<<", ">>") and is_untyped(expr.left) and not is_untyped(expr.right):
+            left = self.mojo_untyped_value(expr.left, left)
         if op in C_PROMOTING_BINARY_OPERATORS:
             left = promoted_operand(self, expr.left, left)
             right = promoted_operand(self, expr.right, right)
             left, right = self.mojo_converted_binary_operands(expr, op, left, right)
+        if op in _COMPARISONS and is_untyped(expr.left) and not is_untyped(expr.right):
+            left = self.mojo_compared_literal(expr, left)
         return f"({left} {op} {right})"
 
     def generate_mojo_member_access_expression(
@@ -121,7 +148,8 @@ class MojoExpressionNodeMixin:
         obj_type = self.expression_result_type(expr.object)
         obj_struct_type, obj_fields = self.struct_type_name_and_fields(obj_type)
         if obj_struct_type is not None and expr.member in obj_fields:
-            return f"{obj}.{self.mojo_identifier(expr.member)}"
+            member = f"{obj}.{self.mojo_identifier(expr.member)}"
+            return self.mojo_member_pointer_read(member, obj_fields[expr.member])
         swizzle_indices = self.get_swizzle_indices(expr.member)
         if swizzle_indices is not None:
             if obj_type is None and any(
@@ -153,6 +181,11 @@ class MojoExpressionNodeMixin:
         branch_context = target_context or "ternary expression"
         condition = self.generate_expression(expr.condition)
         self.validate_condition_scalar(expr.condition, "ternary condition")
+        sequenced = self.generate_mojo_conditional_statement(
+            expr, condition, target_type
+        )
+        if sequenced is not None:
+            return sequenced
         scalars = self.mojo_converted_conditional_branches(expr, target_type)
         if scalars is not None:
             return f"({scalars[0]} if {condition} else {scalars[1]})"
@@ -162,16 +195,46 @@ class MojoExpressionNodeMixin:
         false_expr = self.generate_expression(
             expr.false_expr, target_type, f"{branch_context} false branch"
         )
-        true_expr = self.mojo_typed_literal_branch(expr.true_expr, true_expr)
-        false_expr = self.mojo_typed_literal_branch(expr.false_expr, false_expr)
+        true_expr = self.mojo_typed_literal_branch(
+            expr.true_expr, true_expr, target_type
+        )
+        false_expr = self.mojo_typed_literal_branch(
+            expr.false_expr, false_expr, target_type
+        )
         return f"({true_expr} if {condition} else {false_expr})"
 
-    def mojo_typed_literal_branch(self, branch, text):
+    def mojo_untyped_value(self, node, text):
+        """``text``, which computes with literals, as a value of the type CrossGL gives ``node``."""
+        dtype = mojo_scalar_kind(self, self.expression_result_type(node))
+        return (
+            text if dtype is None else f"{self.mojo_dtype_constructor(dtype)}({text})"
+        )
+
+    def mojo_compared_literal(self, expr, text):
+        """The left side of ``3 < n`` or ``2 + 3 == n``, which Mojo compares with other literals only, as a value."""
+        kinds = [
+            mojo_scalar_kind(self, self.expression_result_type(side))
+            for side in (expr.left, expr.right)
+        ]
+        if None in kinds:
+            return self.mojo_typed_literal_branch(expr.left, text)
+        common = common_scalar_dtype(*kinds)
+        if common.startswith("DType.uint") and "-" in text:
+            # An unsigned constructor takes no negative literal.
+            text = f"{self.mojo_dtype_constructor(kinds[0])}({text})"
+        return f"{self.mojo_dtype_constructor(common)}({text})"
+
+    def mojo_typed_literal_branch(self, branch, text, target_type=None):
         """Give a numeric literal branch of a conditional expression its CrossGL type.
 
         Mojo materializes ``1.0 if c else 0.0`` as ``Float64`` and ``1 if c else 0`` as ``Int``, so a literal
-        branch is written as a constructor call of the scalar type CrossGL gives it.
+        branch is written as a constructor call of the scalar type CrossGL gives it. The constant of an
+        enumerator is such a literal, of the enumeration's type or the number type it initializes.
         """
+        enum_type = self.enum_constant_types.get(text)
+        if enum_type is not None:
+            target = mojo_scalar_kind(self, target_type)
+            return f"{self.mojo_dtype_constructor(target) if target else enum_type}({text})"
         if isinstance(branch, UnaryOpNode) and branch.op == "-":
             branch = branch.operand
         if not isinstance(branch, LiteralNode) or isinstance(branch.value, (bool, str)):

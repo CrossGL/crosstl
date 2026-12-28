@@ -32,7 +32,7 @@ from .hub_types import call_name
 from .rewrite import child_slot_list, clone, get_child, set_child
 from .scoped_walk import ScopedWalker
 
-__all__ = ["lower_es_level_queries"]
+__all__ = ["cube_texel_derivatives", "lower_es_level_queries"]
 
 _MARK = "glsl_es_level_queries"
 _NAME = "cgl_query_level"
@@ -53,23 +53,34 @@ def _plain_source(name, lanes):
     )
 
 
-def _cube_source(name):
+def cube_texel_derivatives(right, below):
+    """Statements that carry the derivatives of the direction ``place`` to the face it points at.
+
+    They declare ``across`` and ``down``, in texels of a face ``size`` texels wide.
+    """
+
     # On the face of the largest coordinate m, the others are divided by m and span two units for size texels.
     def carried(derivative):
         return f"({derivative}.xy * axis.z - axis.xy * {derivative}.z) * (0.5 * size / (axis.z * axis.z))"
 
     return (
-        f"float {name}(vec3 place, float size) {{\n"
         "vec3 axis = place;\n"
-        "vec3 right = dFdx(place);\n"
-        "vec3 below = dFdy(place);\n"
+        f"vec3 rightward = {right};\n"
+        f"vec3 downward = {below};\n"
         "vec3 extent = abs(place);\n"
         "if (extent.x >= extent.y && extent.x >= extent.z) {\n"
-        "axis = axis.yzx;\nright = right.yzx;\nbelow = below.yzx;\n"
+        "axis = axis.yzx;\nrightward = rightward.yzx;\ndownward = downward.yzx;\n"
         "} else if (extent.y >= extent.z) {\n"
-        "axis = axis.xzy;\nright = right.xzy;\nbelow = below.xzy;\n}\n"
-        f"vec2 across = {carried('right')};\n"
-        f"vec2 down = {carried('below')};\n{_LEVEL}"
+        "axis = axis.xzy;\nrightward = rightward.xzy;\ndownward = downward.xzy;\n}\n"
+        f"vec2 across = {carried('rightward')};\n"
+        f"vec2 down = {carried('downward')};\n"
+    )
+
+
+def _cube_source(name):
+    return (
+        f"float {name}(vec3 place, float size) {{\n"
+        f"{cube_texel_derivatives('dFdx(place)', 'dFdy(place)')}{_LEVEL}"
     )
 
 

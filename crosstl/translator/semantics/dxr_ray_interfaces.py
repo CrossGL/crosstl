@@ -41,6 +41,7 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .glsl_hit_objects import is_dxr_hit_object_call, lower_hit_object_operands
 from .hlsl_ray_interfaces import (
     _CONSTANTS,
     _RAY_STAGES,
@@ -52,6 +53,8 @@ from .hlsl_ray_interfaces import (
     _transform,
     _walk,
 )
+from .hub_types import call_name
+from .rewrite import is_pure
 from .stage_varyings import GLSL_TARGETS, SPIRV_TARGETS
 
 __all__ = [
@@ -62,6 +65,11 @@ __all__ = [
 ]
 
 S = A.ShaderStage
+_OUTGOING_NAMES = {
+    "rayPayloadEXT": "crossgl_ray_payload",
+    "callableDataEXT": "crossgl_callable_data",
+    "hitObjectAttributeEXT": "crossgl_hit_object_attributes",
+}
 # Entry parameter attribute -> (GLSL storage qualifier of its variable, whether it has a location).
 _ENTRY_STORAGE = {
     "payload": ("rayPayloadInEXT", True),
@@ -96,12 +104,13 @@ _TRANSFORMS = {
 }
 # Every zero-argument DXR call above; a function the program defines under one of these names is its own.
 DXR_SYSTEM_VALUE_CALLS = frozenset(_INTRINSICS) | frozenset(_TRANSFORMS)
-TARGETS = GLSL_TARGETS | SPIRV_TARGETS
+TARGETS = GLSL_TARGETS | SPIRV_TARGETS | {"wgsl", "webgpu"}
 _TARGET_LABELS = {
     "opengl": "OpenGL",
     "glsl": "OpenGL",
     "vulkan": "Vulkan",
     "spirv": "Vulkan",
+    "wgsl": "WGSL",
 }
 _DXR_CONSTANTS = {dxr: glsl for glsl, dxr in _CONSTANTS.items()}
 _RAY_DESC_MEMBERS = (
@@ -125,7 +134,11 @@ class DxrRayInterfaceUnsupportedError(TranslationDiagnostic):
     """A DXR ray tracing construct CrossTL does not lower to GL_EXT_ray_tracing or SPV_KHR_ray_tracing yet."""
 
     def __init__(self, stage, capability, detail, target="opengl"):
-        target = "vulkan" if str(target).lower() in SPIRV_TARGETS else "opengl"
+        target = str(target).lower()
+        if target in SPIRV_TARGETS:
+            target = "vulkan"
+        else:
+            target = "wgsl" if target in ("wgsl", "webgpu") else "opengl"
         self.stage = stage
         self.missing_capabilities = (f"{target}.{capability}",)
         super().__init__(
@@ -180,6 +193,8 @@ def _is_dxr_call(node, defined=frozenset()):
             )
         )
     if isinstance(node, A.FunctionCallNode):
+        if is_dxr_hit_object_call(node):
+            return True
         function = getattr(node, "function", None)
         name = getattr(function, "name", function)
         return (name in _INTRINSICS or name in _TRANSFORMS) and name not in defined
@@ -205,6 +220,8 @@ def _dxr_stages(program):
         if getattr(stage, "stage", None) in _RAY_STAGES
         and getattr(stage, "entry_point", None) is not None
     ]
+    if not ray_stages:
+        return []
     defined = defined_function_names(program)
     for function in _functions(program):
         if any(_is_dxr_call(node, defined) for node in _walk(function)):
@@ -219,7 +236,10 @@ class _Lowering:
         self.stage = stage
         self.label = _stage_label(stage)
         self.taken = {struct.name for struct in program.structs or []}
-        self.taken.update(function.name for function in _functions(program))
+        self.signatures = {
+            (fn.name, len(fn.parameters or [])) for fn in _functions(program)
+        }
+        self.taken.update(name for name, _ in self.signatures)
         self.defined = defined_function_names(program)
         self.types = {}
         for function in _functions(program):
@@ -236,7 +256,11 @@ class _Lowering:
         ]:
             self.taken.add(getattr(variable, "name", None))
         self.outgoing = {}  # (storage, struct name) -> module variable name
-        self.locations = {"rayPayloadEXT": 0, "callableDataEXT": 0}
+        self.locations = {
+            "rayPayloadEXT": 0,
+            "callableDataEXT": 0,
+            "hitObjectAttributeEXT": 0,
+        }
         self.hit_attributes = None
         # Calls already in the GLSL or SPIR-V form; a SPIR-V CallShader still has two operands afterwards.
         self.lowered_calls = set()
@@ -320,11 +344,7 @@ class _Lowering:
         if key not in self.outgoing:
             location = self.locations[storage]
             self.locations[storage] += 1
-            base = (
-                "crossgl_ray_payload"
-                if storage == "rayPayloadEXT"
-                else "crossgl_callable_data"
-            )
+            base = _OUTGOING_NAMES[storage]
             variable = self.declare(
                 self.unused(base), A.NamedType(struct), storage, location
             )
@@ -350,23 +370,30 @@ class _Lowering:
             ]
         )
 
-    def trace_ray(self, call):
-        arguments = call.arguments
-        ray, payload, prefix = arguments[6], arguments[7], []
+    def ray_operands(self, ray):
+        """The origin, minimum, direction and maximum of a ``RayDesc``, and the statements they need before them."""
+        prefix = []
         if not isinstance(ray, A.IdentifierNode):
             temporary = self.unused("crossgl_ray")
             prefix.append(
                 A.VariableNode(temporary, A.NamedType("RayDesc"), initial_value=ray)
             )
             ray = A.IdentifierNode(temporary)
+        members = [
+            A.MemberAccessNode(copy.deepcopy(ray), member)
+            for member, _ in _RAY_DESC_MEMBERS
+        ]
+        return members, prefix
+
+    def trace_ray(self, call):
+        arguments = call.arguments
+        payload = arguments[7]
+        ray, prefix = self.ray_operands(arguments[6])
         struct = self.argument_type(payload, "payload", "TraceRay")
         name, location = self.outgoing_variable("rayPayloadEXT", struct)
         call.arguments = call.args = [
             *arguments[:6],
-            *(
-                A.MemberAccessNode(copy.deepcopy(ray), member)
-                for member, _ in _RAY_DESC_MEMBERS
-            ),
+            *ray,
             self.payload_operand(name, location),
         ]
         return self.copied_call(call, payload, "rayPayloadEXT", "payload", prefix)
@@ -382,8 +409,53 @@ class _Lowering:
         self.lowered_calls.add(id(call))
         return self.copied_call(call, data, "callableDataEXT", "callable data")
 
+    def can_store_before(self, expression, report):
+        """A single unconditional report may copy its attributes at the start of the statement.
+
+        A second report would overwrite the same hitAttributeEXT variable. Other effects, even in the
+        distance or kind, may change the attributes before the report. Never speculate a guarded operand.
+        """
+
+        def pure(operand):
+            # A user overload sharing a built-in's name can still mutate an inout argument.
+            return is_pure(operand, DXR_SYSTEM_VALUE_CALLS) and not any(
+                isinstance(item, A.FunctionCallNode)
+                and (call_name(item), len(item.arguments or [])) in self.signatures
+                for item in _walk(operand)
+            )
+
+        while expression is not report:
+            if isinstance(expression, A.AssignmentNode) and pure(expression.target):
+                expression = expression.value
+            elif isinstance(expression, A.TernaryOpNode):
+                if not (pure(expression.true_expr) and pure(expression.false_expr)):
+                    return False
+                expression = expression.condition
+            elif isinstance(expression, A.BinaryOpNode):
+                if pure(expression.right):
+                    expression = expression.left
+                elif expression.operator not in ("&&", "||") and pure(expression.left):
+                    expression = expression.right
+                else:
+                    return False
+            elif isinstance(expression, A.UnaryOpNode) and expression.operator not in (
+                "++",
+                "--",
+            ):
+                expression = expression.operand
+            elif isinstance(expression, A.CastNode):
+                expression = expression.expression
+            elif isinstance(expression, A.FunctionCallNode) and call_name(expression):
+                effects = [arg for arg in expression.arguments if not pure(arg)]
+                if len(effects) != 1:
+                    return False
+                expression = effects[0]
+            else:
+                return False
+        return all(pure(arg) for arg in report.arguments[:2])
+
     def report_hits(self, statement):
-        """Store the attributes of every ``ReportHit`` in ``statement``'s own expressions; returns the stores."""
+        """Store the attributes of an unconditional ``ReportHit`` immediately before its statement."""
         stores = []
         for field in ("expression", "condition", "initial_value", "value"):
             expression = getattr(statement, field, None)
@@ -396,6 +468,15 @@ class _Lowering:
                     and len(node.arguments) == 3
                 ):
                     continue
+                owner = (
+                    statement if isinstance(statement, A.AssignmentNode) else expression
+                )
+                if stores or not self.can_store_before(owner, node):
+                    self.refuse(
+                        "ray-call-position",
+                        "ReportHit requires an unconditional operand with no other side effects; "
+                        "put each ReportHit in a separate statement",
+                    )
                 attributes = node.arguments.pop()
                 node.args = node.arguments
                 struct = self.argument_type(attributes, "attributes", "ReportHit")
@@ -420,6 +501,9 @@ class _Lowering:
     def rewrite_statement(self, node):
         if isinstance(node, (A.WhileNode, A.DoWhileNode, A.ForNode)):
             return None
+        hit_object = lower_hit_object_operands(self, node)
+        if hit_object is not None:
+            return hit_object
         if isinstance(node, A.ExpressionStatementNode) and isinstance(
             node.expression, A.RayTracingOpNode
         ):
@@ -428,7 +512,20 @@ class _Lowering:
                 return self.trace_ray(call)
             if call.operation == "CallShader" and _is_dxr_call(call):
                 return self.call_shader(call)
-        if isinstance(node, (A.StatementNode, A.VariableNode)):
+        if isinstance(node, (A.BlockNode, A.CaseNode)):
+            # A new block around a declaration would hide its result from later uses. Insert
+            # the attribute stores alongside declarations and standalone assignments instead.
+            statements = []
+            for statement in node.statements:
+                if isinstance(statement, (A.VariableNode, A.AssignmentNode)):
+                    statements.extend(self.report_hits(statement))
+                statements.append(statement)
+            node.statements[:] = statements
+        elif isinstance(node, A.StatementNode) and not isinstance(
+            node, A.AssignmentNode
+        ):
+            # An assignment inside an expression statement cannot itself become a block.
+            # The enclosing statement carries its stores.
             stores = self.report_hits(node)
             if stores:
                 return A.BlockNode([*stores, node])

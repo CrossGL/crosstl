@@ -121,9 +121,7 @@ class OpenCLVectorMemoryMixin:
         if match is None or len(args) != 2 or self.is_user_defined_function(name):
             return None
         access = _Access(match)
-        pointer = args[1]
-        while isinstance(pointer, CastNode):
-            pointer = pointer.expression
+        pointer = self.opencl_uncast_pointer(args[1])
         element = (
             "float"
             if access.half
@@ -135,11 +133,14 @@ class OpenCLVectorMemoryMixin:
 
     def opencl_pointed_scalar(self, pointer):
         """The CrossGL scalar ``pointer`` addresses, or ``None`` when it is not one the importer knows."""
-        pointee = self.opencl_pointee_type(pointer)
+        if isinstance(pointer, CastNode):
+            pointee = str(pointer.target_type).replace("*", " ")
+        else:
+            pointee = self.opencl_pointee_type(pointer)
         if not pointee:
             return None
         crossgl_type = self.convert_hip_type_to_crossgl(
-            self.strip_type_qualifiers(pointee)
+            " ".join(self.strip_type_qualifiers(pointee).split())
         )
         return crossgl_type if crossgl_type in _SCALAR_NAMES else None
 
@@ -215,7 +216,7 @@ class OpenCLVectorMemoryMixin:
                     f"{func_name}: its offset or pointer has side effects, which writing it element by element "
                     "would repeat"
                 )
-        pointer = self.opencl_uncast_pointer(func_name, pointer)
+        pointer = self.opencl_uncast_pointer(pointer)
         scalar = self.opencl_pointed_scalar(pointer)
         if scalar is None:
             raise OpenCLVectorMemoryUnsupportedError(
@@ -263,8 +264,8 @@ class OpenCLVectorMemoryMixin:
         self.opencl_stored_vector_count += 1
         return name
 
-    def opencl_uncast_pointer(self, func_name, pointer):
-        """``pointer`` without a cast that keeps its element type, refusing one that changes it."""
+    def opencl_uncast_pointer(self, pointer):
+        """``pointer`` without a cast that keeps its element type."""
         while isinstance(pointer, CastNode):
             target = str(pointer.target_type).replace("*", " ")
             operand = pointer.expression
@@ -276,10 +277,7 @@ class OpenCLVectorMemoryMixin:
                 for name in (target, pointee or "")
             ]
             if pointee is None or names[0] != names[1]:
-                raise OpenCLVectorMemoryUnsupportedError(
-                    f"{func_name} accesses {' '.join(target.split())} elements through a pointer cast from "
-                    f"{pointee or 'another type'}, and CrossGL buffers keep their declared element type"
-                )
+                return pointer
             pointer = operand
         return pointer
 

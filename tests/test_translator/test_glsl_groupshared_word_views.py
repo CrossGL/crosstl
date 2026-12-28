@@ -245,7 +245,7 @@ ESCAPES = {
     ),
     "element address taken": (
         "",
-        "threadgroup float16* one = &tile[lane]; buffer_store(output, lane, float(one[0]));",
+        "threadgroup float16* one = &tile[lane]; buffer_store(output, lane, float(one[0]) + view[lane & 7u]);",
     ),
 }
 

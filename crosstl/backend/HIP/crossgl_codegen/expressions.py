@@ -2,6 +2,7 @@
 
 import re
 
+from ...CUDA.keyword_renames import spells_built_in_type
 from ...pointer_elements import pointed_element
 from ..HipAst import (
     HipDevicePropertyNode,
@@ -159,6 +160,8 @@ class HipExpressionMixin:
                 return
         if self.indent_level == 0:
             alias_type = self.normalize_top_level_type_alias(alias_type)
+        if spells_built_in_type(node.name, alias_type):
+            return
         # An alias named ``let`` is declared as ``let_``, the name its uses get.
         self.emit(f"typedef {alias_type} {self.sanitize_identifier_name(node.name)};")
 

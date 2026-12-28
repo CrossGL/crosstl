@@ -66,6 +66,19 @@ kernel void probe(device float* o [[buffer(0)]], uint i [[thread_position_in_gri
 """,
         "probe.metal",
     )
+    # The enumeration's type is unsigned, and so is each enumerator.
+    assert "float apply(float x, uint m)" in code
+    assert "__constant uint Mode_Scale = 4u;" in code
+    assert "m == Mode_Scale" in code
+    assert "apply(o[i], Mode_Add)" in code
+    code = translate(
+        tmp_path,
+        METAL + """enum Mode { Add = 1, Scale = 4 };
+float apply(float x, Mode m) { return m == Scale ? x * 2.0f : x; }
+kernel void probe(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) { o[i] = apply(o[i], Add); }
+""",
+        "probe.metal",
+    )
     assert "m == 4" in code
     assert "apply(o[i], 1)" in code
 
@@ -138,11 +151,17 @@ def test_a_program_constant_matrix_calls_no_function(tmp_path):
 @pytest.mark.parametrize(
     ("call", "text"),
     [
-        ("InterlockedAdd(n[0], 3, old)", "old = atomic_add(&n[0], 3)"),
-        ("InterlockedMax(n[0], 3)", "atomic_max(&n[0], 3)"),
+        (
+            "InterlockedAdd(n[0], 3, old)",
+            "old = atomic_fetch_add_explicit((volatile __global atomic_int*)&n[0], 3,",
+        ),
+        (
+            "InterlockedMax(n[0], 3)",
+            "atomic_fetch_max_explicit((volatile __global atomic_int*)&n[0], 3,",
+        ),
         (
             "InterlockedCompareExchange(n[1], 1, 2, old)",
-            "old = atomic_cmpxchg(&n[1], 1, 2)",
+            "old = cgl_compare_swap_global_int((volatile __global atomic_int*)&n[1], 1, 2)",
         ),
     ],
 )
@@ -158,7 +177,12 @@ def test_an_opencl_compare_exchange_returns_the_old_value(tmp_path, expected):
         f"    int want = 3;\n    o[0] = atomic_cmpxchg(cell, {expected}, 20) + want;\n}}\n",
         "probe.cl",
     )
-    assert f"atomic_cmpxchg(&cell[0], {expected}, 20)" in code
+    assert (
+        f"cgl_compare_swap_global_int((volatile __global atomic_int*)&cell[0], {expected}, 20)"
+        in code
+    )
+    assert "atomic_compare_exchange_strong_explicit(" in code
+    assert "return expected;" in code
 
 
 def test_a_metal_compare_exchange_updates_the_expected_value(tmp_path):
@@ -176,7 +200,10 @@ def test_a_metal_compare_exchange_updates_the_expected_value(tmp_path):
     assert (
         "bool stored = (old == (*expected)); (*expected) = old; return stored;" in code
     )
-    assert "atomic_cmpxchg(&cell[0], want, 20), &want)" in code
+    assert (
+        "cgl_compare_swap_global_int((volatile __global atomic_int*)&cell[0], want, 20), &want)"
+        in code
+    )
 
 
 def test_workgroup_memory_the_host_sizes_is_a_kernel_argument(tmp_path):
@@ -211,3 +238,25 @@ def test_a_bool_reaches_the_kernel_as_an_integer(tmp_path):
     )
     assert "uint flag)" in code
     assert "(flag) != 0" in code
+
+
+def test_a_compare_swap_helper_does_not_hide_a_source_function(tmp_path):
+    code = translate(
+        tmp_path,
+        """shader Collision {
+    int cgl_compare_swap_global_int(int x) { return x + 1; }
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer int* cell;
+        void main() {
+            int old = atomicCompSwap(cell[0], 1, 2);
+            cell[1] = cgl_compare_swap_global_int(old);
+        }
+    }
+}
+""",
+        "probe.cgl",
+    )
+    assert "int cgl_compare_swap_global_int_(volatile __global atomic_int*" in code
+    assert "cgl_compare_swap_global_int_((" in code
+    assert "cgl_compare_swap_global_int(old)" in code

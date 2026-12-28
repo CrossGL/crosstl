@@ -1758,8 +1758,9 @@ def test_parse_class_helper_with_access_labels_from_public_metal_shader():
     assert [(member.vtype, member.name) for member in class_node.members] == [
         ("uint32_t", "inner")
     ]
-    assert ast.functions[0].params[0].vtype == "uint32_t*"
-    assert ast.functions[0].body[0].vtype == "FpMersenne31"
+    kernel = next(item for item in ast.functions if item.name == "use_field")
+    assert kernel.params[0].vtype == "uint32_t*"
+    assert kernel.body[0].vtype == "FpMersenne31"
 
 
 def test_parse_virtual_methods_and_destructor_from_current_mlx_allocator_header():

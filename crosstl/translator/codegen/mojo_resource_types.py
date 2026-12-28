@@ -558,10 +558,22 @@ class MojoResourceTypeMixin:
 
     def resource_binding_range_conflicts(self, key, binding, count):
         end = binding + count - 1
-        for used_start, used_end, _ in self.mojo_used_resource_bindings.get(key, []):
+        for used_start, used_end, name in self.mojo_used_resource_bindings.get(key, []):
             if binding <= used_end and used_start <= end:
-                return True
+                if self.may_share_an_entry(name):
+                    return True
         return False
+
+    def may_share_an_entry(self, name):
+        """Whether the resource declared now and the earlier one ``name`` may be bound for one entry point.
+
+        The arguments of two kernels are bound for one kernel at a time, so both may have the binding 0.
+        """
+        owners = self.mojo_resource_owners
+        owner = owners[name] if name in owners else None
+        return None in (owner, self.mojo_resource_owner) or (
+            owner == self.mojo_resource_owner
+        )
 
     def resource_binding_family_conflicts(
         self, base_namespace, set_index, binding, count
@@ -588,7 +600,11 @@ class MojoResourceTypeMixin:
             for used_start, used_end, used_name in self.mojo_used_resource_bindings.get(
                 check_key, []
             ):
-                if binding <= used_end and used_start <= end:
+                if (
+                    binding <= used_end
+                    and used_start <= end
+                    and self.may_share_an_entry(used_name)
+                ):
                     raise MojoRefusal(
                         "Conflicting Mojo resource binding for "
                         f"'{name}': {base_namespace} set {set_index} binding "

@@ -1,1 +1,0 @@
-- Slang values of a generic interface (`IValue<float> v = a;`), and generic structures held by an interface value, are translated.

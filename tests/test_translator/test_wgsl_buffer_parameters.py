@@ -3,7 +3,7 @@
 WGSL output used to write such a parameter as ``ptr<storage, array<T>, read_write>``. Core WGSL allows pointer
 parameters only in the ``function`` and ``private`` address spaces (WGSL section 11.3.1), so naga rejected the
 helper. The helper is now written once per buffer it is called with and names that buffer directly, as the GLSL
-generator does. A buffer argument that is not a whole module-scope buffer, a copy whose names would hide the buffer,
+generator does. A buffer argument that is not a whole module-scope buffer,
 and an overloaded or generic helper are refused (#5252).
 """
 
@@ -113,11 +113,6 @@ def test_prototype_is_replaced_by_the_copies(tmp_path):
             "another element type",
         ),
         (
-            "float first(buffer float* values, int x) { return values[x]; }",
-            "o[0] = first(x, 1);",
-            "declares 'x', which would hide the buffer",
-        ),
-        (
             "float first(buffer float* values) { return values[0]; }\n"
             "        float first(buffer float* values, int i) { return values[i]; }",
             "o[0] = first(x);",
@@ -130,3 +125,25 @@ def test_argument_that_is_not_a_matching_buffer_is_refused(
 ):
     with pytest.raises(TranslationDiagnostic, match=f"'values' of 'first'.*{reason}"):
         _translate(tmp_path, helper, body)
+
+
+def test_a_local_with_the_name_of_the_buffer_is_renamed(tmp_path):
+    output = _translate(
+        tmp_path,
+        "float first(buffer float* values, int x) { return values[x]; }",
+        "o[0] = first(x, 1);",
+    )
+    assert "fn first_x(x_local: i32) -> f32 {" in output
+    assert "return x[x_local];" in output
+    _validate(tmp_path, output)
+
+
+def test_exchanged_buffers_keep_their_places(tmp_path):
+    """The copy for ``(x, o)`` of a helper with parameters ``(o, x)`` renames both at once."""
+    output = _translate(
+        tmp_path,
+        "void store(buffer float* o, buffer float* x) { o[0] = x[1]; }",
+        "store(x, o);",
+    )
+    assert "x[0] = o[1];" in output
+    _validate(tmp_path, output)

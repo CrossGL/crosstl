@@ -271,7 +271,7 @@ class MetalLocalAggregateMixin:
         # initializer is an integer; floating initializers do not fold below.
         if (
             not name
-            or "constexpr" not in qualifiers
+            or not qualifiers & {"const", "constexpr"}
             or not (
                 str(declared_type or "").strip() == "auto"
                 or self.is_integral_constexpr_type(declared_type)
@@ -562,6 +562,7 @@ class MetalLocalAggregateMixin:
         concrete_struct_alias = (
             mapped_alias_type in self.struct_name_map.values()
             or mapped_alias_type in local_aggregate_type_names
+            or self.metal_cooperative_matrix_type_parts(alias_type) is not None
         )
         if (
             set(alias_qualifiers) - {"const", "volatile"}
@@ -612,10 +613,14 @@ class MetalLocalAggregateMixin:
         return f"{generic_base}<{', '.join(resolved_args)}>{suffix}"
 
     def register_metal_enum_arithmetic_contract(self, enum):
-        if getattr(enum, "is_scoped", False):
-            return
         arithmetic_type = getattr(enum, "underlying_type", None) or "int"
         enum_name = getattr(enum, "name", None)
+        if enum_name:
+            self.metal_enum_storage_types[self.normalized_metal_type(enum_name)] = (
+                arithmetic_type
+            )
+        if getattr(enum, "is_scoped", False):
+            return
         if enum_name:
             self.metal_enum_arithmetic_types[self.normalized_metal_type(enum_name)] = (
                 arithmetic_type
@@ -623,10 +628,24 @@ class MetalLocalAggregateMixin:
         for member_name, _member_value in getattr(enum, "members", []) or []:
             self.metal_enum_member_types[str(member_name)] = arithmetic_type
 
+    def metal_enum_storage_type(self, metal_type):
+        """The number type an enumeration is stored as (C++17 [dcl.enum]/5), or ``None`` for another type."""
+        name = re.sub(r"^enum\s+(?:class\s+)?", "", str(metal_type or "").strip())
+        storage = self.metal_enum_storage_types.get(self.normalized_metal_type(name))
+        return None if storage is None else self.resolve_type_alias(storage)
+
+    def enum_storage_suffix(self, enum):
+        """`` : type`` for an enumeration that is stored as another type than ``int``, which CrossGL assumes."""
+        storage = getattr(enum, "underlying_type", None)
+        if not storage:
+            return ""
+        storage = self.map_type(storage)
+        return "" if storage in ("int", "i32", "int32") else f" : {storage}"
+
     def generate_local_enum(self, enum, indent, is_main):
         enum_name = enum.name or "MetalAnonymousEnum"
         self.register_metal_enum_arithmetic_contract(enum)
-        code = f"enum {enum_name} {{\n"
+        code = f"enum {enum_name}{self.enum_storage_suffix(enum)} {{\n"
         for member_name, member_value in enum.members:
             code += "    " * (indent + 1) + member_name
             if member_value is not None:

@@ -62,7 +62,10 @@ from .parsing.templates import MetalTemplateParsingMixin
 from .parsing.top_level import MetalTopLevelParsingMixin
 from .parsing.types import MetalTypeParsingMixin
 from .preprocessor import DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
-from .signed_type_spellings import fold_signed_type_spellings  # noqa: F401
+from .signed_type_spellings import (  # noqa: F401
+    fold_signed_type_spellings,
+    without_spelled_out_int,
+)
 from .simd_aliases import SIMD_TYPE_ALIASES
 from .string_literals import concatenate_string_literals  # noqa: F401
 
@@ -131,7 +134,7 @@ class MetalParser(
         max_template_specializations=None,
         template_specialization_limit_source=None,
     ):
-        self.tokens = tokens
+        self.tokens = without_spelled_out_int(tokens)
         self.pos = 0
         self.file_path = file_path
         self.explicit_entry_instantiations = []
@@ -524,6 +527,11 @@ class MetalParser(
             elif self.current_token[0] == "CONSTANT":
                 if self.is_constant_buffer():
                     constants.append(self.parse_constant_buffer())
+                elif self.is_constant_pointer_function():
+                    # ``constant float* row(...)`` returns a pointer into constant memory.
+                    function = self.parse_function()
+                    if function is not None:
+                        functions.append(function)
                 else:
                     self.add_global_declaration(
                         global_variables, self.parse_global_variable()

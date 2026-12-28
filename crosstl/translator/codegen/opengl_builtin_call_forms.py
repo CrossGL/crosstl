@@ -19,6 +19,7 @@ from .generic_function_utils import (
 )
 from .glsl_device_memory import glsl_device_memory_call
 from .glsl_double_literals import binary64_constructor_argument
+from .glsl_host_workgroup_size import widen_workgroup_size
 from .glsl_invocation_reorder import generate_invocation_reorder_call
 from .glsl_tessellation_input_arrays import (
     tessellation_input_length,
@@ -387,6 +388,10 @@ class OpenGLBuiltinCallFormMixin:
                 )
                 for index, arg in enumerate(expr.args)
             )
+            if len(expr.args) == 1 and constructor in ("uint64_t", "int64_t"):
+                widened = widen_workgroup_size(self, expr.args[0], args, constructor)
+                if widened is not None:
+                    return widened
             generated_constructor = f"{constructor}({args})"
             narrowed = self.glsl_apply_narrow_integer_contract(
                 generated_constructor,

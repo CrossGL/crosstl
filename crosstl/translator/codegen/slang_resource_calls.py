@@ -692,7 +692,8 @@ class SlangResourceCallsMixin:
             or self.is_vector_value_type(expected_type)
         ):
             return None
-        if expected_type == result_type:
+        # Metal stores the float of a depth comparison in a half; Slang converts it.
+        if expected_type in {result_type, result_type.replace("float", "half")}:
             return None
         if self.resource_query_result_cast_type(result_type) is not None:
             return None
@@ -706,7 +707,7 @@ class SlangResourceCallsMixin:
             return None
         if result_info["component_type"] != "int":
             return None
-        if expected_info["component_type"] not in {"half", "float", "double"}:
+        if expected_info["component_type"] not in {"uint", "half", "float", "double"}:
             return None
         if result_info["size"] != expected_info["size"]:
             return None

@@ -534,6 +534,7 @@ def glsl_texture_lod_clamp_call(codegen, operation, args, call_node=None):
             f"GL_ARB_sparse_texture_clamp compares {texture_type} without a level-of-detail bias",
             source_location=getattr(call_node, "source_location", None),
         )
+    codegen.glsl_level_clamp_calls.add((call.form.name, texture_type, call.has_bias))
     return _clamped(
         codegen,
         call_node,

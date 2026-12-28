@@ -15,7 +15,6 @@ import crosstl
 from crosstl.backend.Metal.MetalAst import FunctionCallNode
 from crosstl.backend.Metal.MetalLexer import MetalLexer
 from crosstl.backend.Metal.MetalParser import MetalParser
-from crosstl.backend.Metal.static_member_calls import MetalDependentMemberCallRefusal
 
 PRELUDE = "#include <metal_stdlib>\nusing namespace metal;\n"
 
@@ -93,16 +92,16 @@ def _statements(function):
 
 
 def test_qualified_template_id_call_statement_is_an_expression():
-    (statement,) = _statements(_function(NESTED_ALIAS, "tile_add"))
+    uncalled = NESTED_ALIAS.replace("  tile_add(P, Q);\n", "")
+    (statement,) = _statements(_function(uncalled, "tile_add"))
     assert isinstance(statement, FunctionCallNode)
     assert statement.name == "Tile<T>::Frag_type::add"
 
 
-@pytest.mark.parametrize("backend", ["metal", "cgl"])
-def test_dependent_member_call_in_generic_function_is_refused(tmp_path, backend):
-    call = re.escape("'Tile<T>::Frag_type::add'")
-    with pytest.raises(MetalDependentMemberCallRefusal, match=call):
-        _translate(tmp_path, NESTED_ALIAS, backend)
+@pytest.mark.parametrize("backend", ["metal", "cgl", "opengl", "directx"])
+def test_a_member_called_through_an_alias_of_a_template_structure(tmp_path, backend):
+    code = _translate(tmp_path, NESTED_ALIAS, backend)
+    assert re.search(r"Frag_float_+add\(D\.v\[0\], A\.v\[0\]\)", code), code
 
 
 @pytest.mark.parametrize("backend", ["metal", "cgl", "opengl", "directx"])

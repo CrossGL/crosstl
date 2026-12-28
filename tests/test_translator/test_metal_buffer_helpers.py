@@ -19,6 +19,7 @@ import crosstl
 from crosstl.translator.semantics.structured_layouts import (
     StructuredLayoutUnsupportedError,
 )
+from tests.kernel_value_helpers import kernel_values
 from tests.spirv_friendly_names import friendly_spirv
 
 PRELUDE = "#include <metal_stdlib>\nusing namespace metal;\n"
@@ -184,7 +185,9 @@ def test_global_buffers_passed_to_helpers_are_lowered(tmp_path, backend):
     if backend == "directx":
         assert "StructuredBuffer<T_layout> s" in code
         assert "float get(StructuredBuffer<T_layout> b, uint i)" in code
-        assert "put(t, id, (get(s, id) + get(t, id)));" in code
+        # HLSL has no conversion from a writable buffer to a read-only one: a copy of the helper takes it.
+        assert "float get_writable(RWStructuredBuffer<T_layout> b, uint i)" in code
+        assert "put(t, id, (get(s, id) + get_writable(t, id)));" in code
     else:
         # GLSL cannot pass buffers, so each call site gets a copy of the helper bound to its buffer.
         assert re.search(r"readonly buffer \w+ { uint s\[\]; }", code)
@@ -193,18 +196,25 @@ def test_global_buffers_passed_to_helpers_are_lowered(tmp_path, backend):
     assert "buffer_layout" not in code
 
 
+@pytest.mark.parametrize("target", ("vulkan", "directx", "opengl", "wgsl", "rust"))
+def test_a_parameter_without_a_layout_reads_the_one_of_its_buffer(tmp_path, target):
+    source = GLOBALS.replace(
+        "float get(@buffer_layout(metal) StructuredBuffer<T> b",
+        "float get(StructuredBuffer<T> b",
+    )
+    assert source != GLOBALS
+    values = [float(value) for value in range(8)]
+    _, written = kernel_values(
+        tmp_path, source, target, [("f", values), ("f", values)], 1, suffix=".cgl"
+    )
+    # ``b`` is the fifth of the eight words that Metal gives a ``T``.
+    assert list(written) == [0.0, 1.0, 2.0, 3.0, 8.0, 5.0, 6.0, 7.0]
+
+
 @pytest.mark.parametrize("backend", ("directx", "opengl", "vulkan"))
 @pytest.mark.parametrize(
     ("source", "reason"),
     (
-        # The parameter has no layout, so the helper would read the words as whole elements.
-        (
-            GLOBALS.replace(
-                "float get(@buffer_layout(metal) StructuredBuffer<T> b",
-                "float get(StructuredBuffer<T> b",
-            ),
-            "the structured buffer s is passed to get, whose parameter does not take its layout",
-        ),
         # Overloads whose parameters differ cannot share the caller's words.
         (
             GLOBALS.replace(
@@ -218,7 +228,7 @@ def test_global_buffers_passed_to_helpers_are_lowered(tmp_path, backend):
             "the read-only structured buffer s is passed to a writable parameter of put",
         ),
     ),
-    ids=("unmarked", "overloaded", "read-only"),
+    ids=("overloaded", "read-only"),
 )
 def test_refuses_buffers_passed_to_parameters_without_their_words(
     tmp_path, backend, source, reason

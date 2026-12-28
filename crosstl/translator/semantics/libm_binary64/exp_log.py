@@ -1,4 +1,4 @@
-"""Binary64 ``exp`` and ``log`` in binary64 arithmetic: fdlibm's e_exp.c and e_log.c.
+"""Binary64 ``exp``, ``log`` and ``log10`` in binary64 arithmetic: fdlibm's e_exp.c, e_log.c and e_log10.c.
 
 The algorithms and coefficients are those of fdlibm 5.3 (``__ieee754_exp``, ``__ieee754_log``; the notice is in
 :mod:`crosstl.translator.source_licenses`), written with unsigned word arithmetic where fdlibm tests signed words, and
@@ -11,18 +11,21 @@ with C99 Annex F special values:
 * ``log``: ``log(+-0) = -inf``, ``log(x < 0) = NaN``, ``log(+inf) = +inf``, NaN gives NaN, ``log(1) = +0``.
   ``x = 2^k (1 + f)`` with ``sqrt(2)/2 < 1 + f < sqrt(2)``, subnormal operands scaled by 2^54 first, and
   ``log(1 + f)`` from ``s = f / (2 + f)`` and a degree-14 polynomial in ``s``.
+* ``log10``: ``k log10(2)`` in two parts, plus ``log(m) / ln 10`` for the significand ``m`` between 0.5 and 2, so
+  ``log10(10^n)`` is ``n``. The special values are those of ``log``.
 
-fdlibm documents both within one ulp; ``tests/conformance/libm64_accuracy.py`` measures the CrossGL text below.
+fdlibm documents ``exp`` and ``log`` within one ulp; ``tests/conformance/libm64_accuracy.py`` measures the CrossGL text below.
 """
 
 from __future__ import annotations
 
 from .bits import HIGH, LOW, PREFIX, SCALE, WITH_HIGH, render
 
-__all__ = ["EXP", "LOG", "sources"]
+__all__ = ["EXP", "LOG", "LOG10", "sources"]
 
 EXP = PREFIX + "exp"
 LOG = PREFIX + "log"
+LOG10 = PREFIX + "log10"
 
 _EXP_CONSTANTS = {
     "O_THRESHOLD": (0x40862E42, 0xFEFA39EF),
@@ -173,9 +176,40 @@ double {LOG}(double x) {{
 }}"""
 
 
+_LOG10_CONSTANTS = {
+    "LOG10_2HI": (0x3FD34413, 0x509F6000),
+    "LOG10_2LO": (0x3D59FEF3, 0x11F12B36),
+    "INV_LN10": (0x3FDBCB7B, 0x1526E50E),
+    "TWO54": (0x43500000, 0),
+}
+
+_LOG10 = f"""@source_license(fdlibm)
+@precise
+double {LOG10}(double x) {{
+    uint hx = {HIGH}(x);
+    if (hx >= 0x7FF00000u || (hx | {LOW}(x)) == 0u) {{
+        return {LOG}(x);
+    }}
+    double v = x;
+    int k = 0;
+    if (hx < 0x00100000u) {{
+        k = -54;
+        v = x * $TWO54;
+        hx = {HIGH}(v);
+    }}
+    k += int(hx >> 20u) - 1023;
+    uint i = k < 0 ? 1u : 0u;
+    v = {WITH_HIGH}(v, (hx & 0x000FFFFFu) | ((1023u - i) << 20u));
+    double y = double(k + int(i));
+    double z = y * $LOG10_2LO + $INV_LN10 * {LOG}(v);
+    return z + y * $LOG10_2HI;
+}}"""
+
+
 def sources() -> list[tuple[str, str]]:
-    """``(name, CrossGL definition)`` of ``exp`` and ``log``."""
+    """``(name, CrossGL definition)`` of ``exp``, ``log`` and ``log10``."""
     return [
         (EXP, render(_EXP, _EXP_CONSTANTS)),
         (LOG, render(_LOG, _LOG_CONSTANTS)),
+        (LOG10, render(_LOG10, _LOG10_CONSTANTS)),
     ]

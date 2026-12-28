@@ -8774,24 +8774,11 @@ def test_translate_project_reports_ambiguous_opengl_mapped_overload(tmp_path):
     assert payload["summary"]["translatedCount"] == 0
     assert payload["summary"]["failedCount"] == 1
     assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.opengl-mapped-overload-ambiguous": 1
+        "project.translate.overloaded-call-ambiguous": 1
     }
     diagnostic = payload["diagnostics"][0]
     assert diagnostic["target"] == "opengl"
-    assert diagnostic["missingCapabilities"] == ["opengl.mapped-overload-resolution"]
-    assert diagnostic["details"] == {
-        "mappedOverload": {
-            "argumentTypes": ["int"],
-            "candidates": [
-                "select(float) -> float",
-                "select(bfloat16_t) -> bfloat16_t",
-            ],
-            "function": "select",
-            "reason": "call-binding-ambiguous",
-        },
-        "sourcePath": "shaders/mapped_overload.cgl",
-        "targetArtifact": "translated/opengl/shaders/mapped_overload.glsl",
-    }
+    assert "select(float), select(bfloat16_t)" in diagnostic["message"]
 
 
 def test_translate_project_reports_unrepresentable_boolean_min_shapes(tmp_path):
@@ -8928,12 +8915,25 @@ def test_translate_project_reports_excess_opengl_aggregate_elements(tmp_path):
     )
 
 
-def test_translate_project_reports_unsupported_opengl_scalar_conversion(tmp_path):
+@pytest.mark.parametrize(
+    "pragma,code,capability",
+    [
+        ("", "crossgl-invalid-conversion", "batch.translation"),
+        (
+            "#pragma cgl_rules(wrap)\n",
+            "opengl-scalar-conversion-unsupported",
+            "opengl.scalar-conversion-lowering",
+        ),
+    ],
+)
+def test_translate_project_reports_invalid_crossgl_conversion(
+    tmp_path, pragma, code, capability
+):
     repo = tmp_path / "repo"
     shader_dir = repo / "shaders"
     shader_dir.mkdir(parents=True)
     (shader_dir / "conversion.cgl").write_text(
-        textwrap.dedent("""
+        pragma + textwrap.dedent("""
             shader InvalidScalarConversion {
                 float invalid(vec2 value) {
                     return value;
@@ -8957,13 +8957,11 @@ def test_translate_project_reports_unsupported_opengl_scalar_conversion(tmp_path
 
     assert payload["summary"]["translatedCount"] == 0
     assert payload["summary"]["failedCount"] == 1
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.opengl-scalar-conversion-unsupported": 1
-    }
+    assert payload["summary"]["diagnosticsByCode"] == {f"project.translate.{code}": 1}
     diagnostic = payload["diagnostics"][0]
     assert diagnostic["target"] == "opengl"
     assert diagnostic["location"]["file"] == "shaders/conversion.cgl"
-    assert diagnostic["missingCapabilities"] == ["opengl.scalar-conversion-lowering"]
+    assert diagnostic["missingCapabilities"] == [capability]
     assert diagnostic["details"] == {
         "scalarConversion": {
             "reason": "vector-to-scalar",
@@ -9650,9 +9648,9 @@ def test_translate_project_reports_directx_dynamic_workgroup_pointer_backing(tmp
                     layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
 
                     void main(uint lid @ gl_LocalInvocationIndex) {
-                        threadgroup atomic_uint left[8];
+                        threadgroup atomic_uint left;
                         threadgroup atomic_uint right[8];
-                        threadgroup atomic_uint* selected = (lid == 0u) ? left : right;
+                        threadgroup atomic_uint* selected = (lid == 0u) ? &left : right;
                         atomicAdd(selected[0], 1u);
                     }
                 }
@@ -21180,7 +21178,7 @@ def test_translate_project_rust_option_helpers_lower_to_opengl_compute(tmp_path)
     assert "struct Option_uint" in opengl_output
     assert "Option_uint collatz(uint n)" in opengl_output
     assert "uint value = item.value;" in opengl_output
-    assert "&& item.is_some)" in opengl_output
+    assert "if (item.is_some)" in opengl_output
     assert "Option<" not in opengl_output
     assert "Option::" not in opengl_output
     assert re.search(r"\bSome\s*\(", opengl_output) is None
@@ -21389,7 +21387,7 @@ def test_translate_project_rust_option_helpers_lower_to_directx_compute(tmp_path
     assert ".is_some = true;" in directx_output
     assert ".value = n;" in directx_output
     assert "uint value = item.value;" in directx_output
-    assert "&& item.is_some)" in directx_output
+    assert "if (item.is_some)" in directx_output
     assert "Option<" not in directx_output
     assert "Option::" not in directx_output
     assert re.search(r"\bSome\s*\(", directx_output) is None
@@ -21454,7 +21452,7 @@ def test_translate_project_rust_option_helpers_lower_to_wgsl_compute(tmp_path):
     assert "return Option_uint(false, 0u);" in wgsl_output
     assert "return Option_uint(true, n);" in wgsl_output
     assert "var value: u32 = item.value;" in wgsl_output
-    assert "&& item.is_some)" in wgsl_output
+    assert "if (item.is_some)" in wgsl_output
     assert "return 0u;" in wgsl_output
     assert "Option<" not in wgsl_output
     assert "Option::" not in wgsl_output
@@ -22668,6 +22666,7 @@ def test_translate_project_emits_closed_portability_report_schema(tmp_path):
     assert set(artifact["provenance"]) == (
         project_pipeline.REPORT_ARTIFACT_PROVENANCE_FIELDS
         - {
+            "targetProfile",
             "dispatchRegion",
             "dispatchRegionProgram",
             "softwareSubgroupPolicy",
@@ -22676,6 +22675,7 @@ def test_translate_project_emits_closed_portability_report_schema(tmp_path):
             "binary16RemainderProfile",
             "binary16WideningProfile",
             "narrowBufferLayout",
+            "binary32BooleanConversionProfile",
             "binary32ComparisonProfile",
             "binary32RemainderProfile",
             "binary32AdditiveProfile",
@@ -41489,27 +41489,33 @@ def test_metal_entry_scope_omits_unreachable_required_function_constant(
     assert runtime_artifact["hostInterface"]["specializationConstants"] == []
 
 
-def test_metal_directx_entry_scope_requires_reachable_function_constant(tmp_path):
-    _repo, missing_payload = _translate_entry_scoped_metal_specialization(
+def test_metal_directx_entry_scope_reads_reachable_function_constant(tmp_path):
+    repo, missing_payload = _translate_entry_scoped_metal_specialization(
         tmp_path,
         target="directx",
         entry_point="biased_float",
     )
 
-    assert missing_payload["summary"]["translatedCount"] == 0
-    assert missing_payload["summary"]["failedCount"] == 1
+    assert missing_payload["summary"]["translatedCount"] == 1
+    assert missing_payload["summary"]["failedCount"] == 0
     missing_artifact = missing_payload["artifacts"][0]
-    assert missing_artifact["status"] == "failed"
-    diagnostic = next(
-        diagnostic
-        for diagnostic in missing_payload["diagnostics"]
-        if diagnostic["code"] == "project.translate.specialization-value-required"
-    )
-    assert diagnostic["details"] == {
-        "name": "use_bias",
-        "id": 20,
-        "sourceType": "bool",
+    assert missing_artifact["specializationMaterialization"] == {
+        "status": "deferred",
+        "mode": "deferred",
+        "targetSupportsDeferredSpecialization": True,
+        "constantCount": 1,
+        "requiredCount": 1,
+        "overriddenCount": 0,
+        "concreteCount": 0,
+        "source": "shared-crossgl-specialization",
     }
+    constant = missing_artifact["specializationConstants"][0]
+    assert (constant["name"], constant["id"]) == ("use_bias", 20)
+    assert constant["status"] == "required"
+    generated = (repo / missing_artifact["path"]).read_text(encoding="utf-8")
+    assert "static const bool use_bias = (bool)(CROSSGL_SPECIALIZE_use_bias);" in (
+        generated
+    )
 
     repo, configured_payload = _translate_entry_scoped_metal_specialization(
         tmp_path,
@@ -42250,16 +42256,6 @@ def test_project_function_constant_deferred_metadata_distinguishes_required(
             {"mode": "not-an-int"},
             "directx",
             "project.translate.specialization-value-type-incompatible",
-            2,
-        ),
-        (
-            """shader MissingRequired {
-                bool enabled @function_constant(20);
-                fragment { vec4 main() @ gl_FragColor { return vec4(1.0); } }
-            }""",
-            {},
-            "directx",
-            "project.translate.specialization-value-required",
             2,
         ),
     ],
@@ -49106,8 +49102,8 @@ def test_translate_project_metal_matmul_buffers_lower_to_directx_resources(
     assert "RWStructuredBuffer<float> X : register(u3);" in output
     assert "void CSMain(uint3 id_dispatchThreadID : SV_DispatchThreadID)" in output
     assert "uint2 id = id_dispatchThreadID.xy;" in output
-    assert "A.Load(index_A)" in output
-    assert "B.Load(index_B)" in output
+    assert "A[index_A]" in output
+    assert "B[index_B]" in output
     assert "X[index] = sum;" in output
     assert "X.Store(" not in output
     assert "float* A" not in output
@@ -49171,11 +49167,11 @@ def test_translate_project_metal_matmul_device_buffers_do_not_emit_directx_param
     assert "uint2 id = id_dispatchThreadID.xy;" in output
     assert (
         "X[((row * col_dim_x) + col)] = "
-        "(A.Load(((row * inner_dim) + col)) + B.Load(col));" in output
+        "(A[((row * inner_dim) + col)] + B[col]);" in output
     )
     assert "X.Store(" not in output
-    assert "A.Load(((row * inner_dim) + col))" in output
-    assert "B.Load(col)" in output
+    assert "A[((row * inner_dim) + col)]" in output
+    assert "B[col]" in output
     assert "float* A" not in output
     assert "float* B" not in output
     assert "float* X" not in output
@@ -49253,8 +49249,8 @@ def test_translate_project_metal_matmul_unbound_device_buffers_lower_to_directx_
     assert "ConstantBuffer<MatMulParams> params : register(b3);" in output
     assert "void CSMain(uint3 id_dispatchThreadID : SV_DispatchThreadID)" in output
     assert "uint2 id = id_dispatchThreadID.xy;" in output
-    assert "A.Load(index_A)" in output
-    assert "B.Load(index_B)" in output
+    assert "A[index_A]" in output
+    assert "B[index_B]" in output
     assert "X[index] = sum;" in output
     assert "X.Store(" not in output
     assert "float* A" not in output
@@ -53178,14 +53174,9 @@ def test_translate_project_parses_generic_metal_pointer_reinterpretation(tmp_pat
     assert "project.translate.crossgl-function-body-parse-failed" not in (
         diagnostic_codes
     )
-    assert payload["summary"]["translatedCount"] == 1
-    assert payload["summary"]["failedCount"] == 1
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.pointer-reinterpret-unsupported": 1
-    }
-    assert payload["summary"]["missingCapabilityCounts"] == {
-        "pointer.reinterpretation": 1
-    }
+    assert payload["summary"]["translatedCount"] == 2
+    assert payload["summary"]["failedCount"] == 0
+    assert payload["summary"]["diagnosticsByCode"] == {}
 
     artifacts = {artifact["target"]: artifact for artifact in payload["artifacts"]}
     assert set(artifacts) == {"directx", "opengl"}
@@ -53199,46 +53190,12 @@ def test_translate_project_parses_generic_metal_pointer_reinterpretation(tmp_pat
     assert "floatBitsToUint(base" not in opengl
     assert_compute_glsl_validates_if_available(opengl, tmp_path)
 
-    # DirectX has no bfloat16 vector arithmetic, so a view that is not
-    # immediately converted to a float vector stays rejected.
-    message = (
-        "DirectX bfloat16 vector storage views must be converted to a float "
-        "vector immediately"
-    )
-    assert artifacts["directx"]["status"] == "failed"
-    assert artifacts["directx"]["error"] == message
-    assert not (repo / artifacts["directx"]["path"]).exists()
-
-    (diagnostic,) = payload["diagnostics"]
-    assert diagnostic["target"] == "directx"
-    assert diagnostic["code"] == "project.translate.pointer-reinterpret-unsupported"
-    assert diagnostic["severity"] == "error"
-    assert diagnostic["sourceBackend"] == "metal"
-    assert diagnostic["missingCapabilities"] == ["pointer.reinterpretation"]
-    assert diagnostic["message"] == message
-    assert diagnostic["location"] == {
-        "file": "generic_vector_pointer.metal",
-        "line": 1,
-        "column": 1,
-        "offset": 0,
-        "length": 0,
-        "endLine": 1,
-        "endColumn": 1,
-        "endOffset": 0,
-    }
-    assert diagnostic["details"] == {
-        "pointerReinterpretation": {
-            "access": "read",
-            "addressSpace": "storage",
-            "alignment": 2,
-            "reason": "bfloat16-vector-view-requires-float-conversion",
-            "sourceType": "bfloat16",
-            "targetBackend": "directx",
-            "targetType": "vec<bfloat16, 4>",
-        },
-        "sourcePath": "generic_vector_pointer.metal",
-        "targetArtifact": "out/directx/generic_vector_pointer.hlsl",
-    }
+    # DirectX reads the lanes as the 16-bit words that they are, and converts the chosen one.
+    assert artifacts["directx"]["status"] == "translated"
+    directx = (repo / artifacts["directx"]["path"]).read_text(encoding="utf-8")
+    assert "StructuredBuffer<uint16_t> base" in directx
+    assert directx.count("base[((at + ") == 3
+    assert "asfloat((value & 0xffffu) << 16u)" in directx
 
 
 def test_translate_project_writes_reinterpreted_pointers_by_word(tmp_path):
@@ -53360,11 +53317,14 @@ def test_translate_project_rejects_pointer_reinterpretation_without_target_lower
     )
     assert diagnostic["target"] == target
     assert diagnostic["missingCapabilities"] == ["pointer.reinterpretation"]
-    assert diagnostic["details"]["pointerReinterpretation"] == {
+    details = {
         "reason": "target-lowering-unavailable",
         "targetBackend": target,
         "targetType": "uint8",
     }
+    if target == "mojo":  # Its generator knows the type of the cast's operand.
+        details["sourceType"] = "uint16[4]"
+    assert diagnostic["details"]["pointerReinterpretation"] == details
 
 
 def test_translate_project_metal_reduction_source_instantiation_records_nontype_sources(
@@ -55973,7 +55933,7 @@ def test_translate_project_khronos_opencl_reduce_lowers_all_target_artifacts(
     assert "return min(lhs, rhs);" in opengl_source
     assert "shared int shared_[1024];" in opengl_source
     assert (
-        "int read_local(int shared_[1024], uint count, int zero, uint i)"
+        "int read_local(int shared_1[1024], uint count, int zero, uint i)"
         in opengl_source
     )
     assert "async_work_group_copy" not in opengl_source
@@ -56099,7 +56059,7 @@ def test_translate_project_khronos_opencl_reduce_lowers_supported_target_artifac
     opengl_source = (repo / artifacts["opengl"]["path"]).read_text(encoding="utf-8")
     assert "shared int shared_[1024];" in opengl_source
     assert (
-        "int read_local(int shared_[1024], uint count, int zero, uint i)"
+        "int read_local(int shared_1[1024], uint count, int zero, uint i)"
         in opengl_source
     )
     assert "shared_[cgl_k] = front[((wid * wg_stride) + cgl_k)];" in opengl_source
@@ -58991,13 +58951,13 @@ def test_translate_project_reports_non_bitcast_compile_time_global_contract(
     assert "resultType" not in diagnostic["details"]["compileTimeGlobal"]
 
 
-def test_translate_project_reports_unrepresentable_copysign_types(tmp_path):
+def test_translate_project_writes_copysign_of_doubles(tmp_path):
     repo = tmp_path / "repo"
     shader_dir = repo / "shaders"
     shader_dir.mkdir(parents=True)
     (shader_dir / "copysign.cgl").write_text(
         textwrap.dedent("""
-            shader UnsupportedCopySign {
+            shader WideCopySign {
                 compute {
                     double apply(double magnitude, double sign_source) {
                         return copysign(magnitude, sign_source);
@@ -59020,42 +58980,15 @@ def test_translate_project_reports_unrepresentable_copysign_types(tmp_path):
     report = translate_project(load_project_config(repo))
     payload = report.to_json()
 
-    assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 2
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.directx-copysign-unrepresentable": 1,
-        "project.translate.opengl-copysign-unrepresentable": 1,
-    }
-    diagnostics = {
-        diagnostic["target"]: diagnostic for diagnostic in payload["diagnostics"]
-    }
-    for target, target_profile in (
-        ("directx", "default"),
-        ("opengl", "glsl-460"),
+    assert payload["summary"]["translatedCount"] == 2
+    assert payload["summary"]["diagnosticsByCode"] == {}
+    for path in (
+        "translated/directx/shaders/copysign.hlsl",
+        "translated/opengl/shaders/copysign.glsl",
     ):
-        diagnostic = diagnostics[target]
-        assert diagnostic["location"]["file"] == "shaders/copysign.cgl"
-        assert diagnostic["missingCapabilities"] == [f"{target}.copysign-lowering"]
-        assert diagnostic["details"] == {
-            "mathIntrinsic": {
-                "operandTypes": ["double", "double"],
-                "operation": "copysign",
-                "reason": "unsupported-operand-type",
-                "targetProfile": target_profile,
-            },
-            "sourcePath": "shaders/copysign.cgl",
-            "targetArtifact": (
-                f"translated/{target}/shaders/copysign."
-                f"{'hlsl' if target == 'directx' else 'glsl'}"
-            ),
-        }
-
-    report_path = repo / "translated" / "report.json"
-    report.write_json(report_path)
-    validation = validate_project_report(report_path)
-    assert {diagnostic["code"] for diagnostic in validation["diagnostics"]}.isdisjoint(
-        {"project.validate.invalid-report"}
-    )
+        # Neither language has the function: the sign moves with the upper word.
+        code = (repo / path).read_text(encoding="utf-8")
+        assert re.search(r"0x7fffffffu|2147483647u", code, re.IGNORECASE), code
 
 
 @pytest.mark.parametrize(
@@ -59102,7 +59035,7 @@ def test_translate_project_reports_unrepresentable_inverse_hyperbolic_type(tmp_p
         textwrap.dedent("""
             shader UnsupportedInverseHyperbolic {
                 compute {
-                    int apply(int value) {
+                    int64_t apply(int64_t value) {
                         return acosh(value);
                     }
                 }
@@ -59133,10 +59066,10 @@ def test_translate_project_reports_unrepresentable_inverse_hyperbolic_type(tmp_p
     assert diagnostic["missingCapabilities"] == ["directx.inverse-hyperbolic-lowering"]
     assert diagnostic["details"] == {
         "mathIntrinsic": {
-            "operandType": "int",
+            "operandType": "int64_t",
             "operation": "acosh",
             "reason": "unsupported-operand-type",
-            "resultType": "int",
+            "resultType": "int64_t",
             "targetProfile": "default",
         },
         "sourcePath": "shaders/inverse_hyperbolic.cgl",

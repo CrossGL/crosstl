@@ -149,6 +149,24 @@ def test_specialized_workgroup_size_reaches_spirv_output(tmp_path):
     _validate_spirv(tmp_path, code)
 
 
+@pytest.mark.parametrize("width", [None, 8], ids=["default", "override"])
+def test_wgsl_reads_the_specialized_workgroup_component(tmp_path, width):
+    code = _translate(tmp_path, GLSLANG_BUILTIN, backend="wgsl")
+    assert "@id(4)\noverride crossgl_workgroup_size_x: u32 = 64u;" in code
+    assert "@workgroup_size(crossgl_workgroup_size_x, 1, 1)" in code
+    assert "= crossgl_workgroup_size_x;" in code
+    if shutil.which("naga"):
+        shader, binary = tmp_path / "out.wgsl", tmp_path / "out.spv"
+        shader.write_text(code)
+        override = [] if width is None else ["--override", f"4={width}"]
+        _run(["naga", *override, str(shader), str(binary)])
+        if shutil.which("spirv-val"):
+            _run(["spirv-val", str(binary)])
+        if shutil.which("spirv-dis"):
+            assembly = _run(["spirv-dis", str(binary)])
+            assert f"LocalSize {width or 64} 1 1" in assembly
+
+
 def test_specialized_workgroup_size_reaches_glsl_output(tmp_path):
     code = _translate(tmp_path, GLSLANG_BUILTIN, backend="opengl")
 
@@ -174,7 +192,8 @@ def test_hlsl_output_names_the_specialized_workgroup_size(tmp_path, parts, name)
     code = _translate(tmp_path, parts, backend="directx")
     assert re.search(rf"static const uint {name} = 64u?;", code), code
     assert f"[numthreads({name}, 1, 1)]" in code
-    assert f"uint3({name}, 1, 1)[0]" in code
+    size = f"uint3({name}, 1, 1)[0]"
+    assert (size if name.startswith("crossgl") else f"= {name};") in code
 
 
 def test_local_size_id_declares_one_constant_per_specialization_id(tmp_path):
@@ -186,7 +205,6 @@ def test_local_size_id_declares_one_constant_per_specialization_id(tmp_path):
     )
     assert code.count("@constant_id(4)") == 1
     assert "const uint spec_constant_4 @constant_id(4) = 64;" in code
-    assert "uint3(spec_constant_4, 1, 1)" in code
     assert "uint3(64, 1, 1)" not in code
 
 

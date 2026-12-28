@@ -181,9 +181,14 @@ class CudaLookaheadMixin:
         return (
             saved_index + 3 < len(self.tokens)
             and self.tokens[saved_index][0] == "LPAREN"
-            and self.tokens[saved_index + 1][0] == "MULTIPLY"
             and self.tokens[saved_index + 2][0] in self.NAME_COMPONENT_TOKENS
-            and self.tokens[saved_index + 3][0] in {"RPAREN", "LPAREN"}
+            and (
+                self.tokens[saved_index + 1][0] == "MULTIPLY"
+                and self.tokens[saved_index + 3][0] in {"RPAREN", "LPAREN"}
+                or self.tokens[saved_index + 1][0] in self.TYPE_REFERENCE_TOKENS
+                and [token[0] for token in self.tokens[saved_index + 3 :][:2]]
+                == ["RPAREN", "LBRACKET"]
+            )
         )
 
     def peek_variable(self):
@@ -515,7 +520,7 @@ class CudaLookaheadMixin:
             return False
 
         token_type = self.tokens[index][0]
-        if token_type == "RPAREN":
+        if token_type in {"RPAREN", "COLON"}:
             return True
 
         if token_type in {"MULTIPLY", *self.TYPE_REFERENCE_TOKENS}:
@@ -526,6 +531,7 @@ class CudaLookaheadMixin:
 
         next_type = self.tokens[index + 1][0] if index + 1 < len(self.tokens) else "EOF"
         return next_type in {
+            "COLON",
             "SEMICOLON",
             "ASSIGN",
             "LBRACKET",
@@ -625,6 +631,12 @@ class CudaLookaheadMixin:
 
         while index < len(self.tokens):
             token_type = self.tokens[index][0]
+            if token_type == "LPAREN" and depth:
+                # A ``>`` in parentheses compares and closes nothing ([temp.names]p3).
+                index = self.skip_balanced_tokens_at_index(index, "LPAREN", "RPAREN")
+                if index is None:
+                    return None
+                continue
             if token_type == "LESS_THAN":
                 depth += 1
             elif token_type == "GREATER_THAN":

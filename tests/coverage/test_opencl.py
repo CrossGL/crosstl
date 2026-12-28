@@ -1,6 +1,6 @@
 import pytest
 
-from tools.coverage import issues, probes, report, runner, validators
+from tools.coverage import features, issues, probes, report, runner, validators
 from tools.coverage.features import opencl
 from tools.coverage.model import VOID, Feature, Param, Result, Signature, Type
 
@@ -33,6 +33,9 @@ float2 __ovld __purefn vload2(size_t, const float *);
 float4 __ovld __purefn vload4(size_t, const float *);
 void __ovld vstore4(float4 data, size_t offset, float *p);
 
+// OpenCL v1.1 s6.11.6 - Relational Functions
+int __ovld __cnfn all(int2);
+
 // OpenCL v1.1 s6.11.8, v1.2 s6.12.8, v2.0 s6.13.8 - Synchronization Functions
 void __ovld __conv barrier(cl_mem_fence_flags);
 
@@ -54,6 +57,7 @@ float4 __ovld __purefn read_imagef(read_only image2d_t, sampler_t, int2);
 float4 __ovld __purefn read_imagef(read_only image2d_t, sampler_t, float2);
 void __ovld write_imagef(write_only image2d_t, int2, float4);
 int __ovld __cnfn get_image_depth(read_only image3d_t);
+int __ovld __cnfn get_image_channel_order(read_only image2d_t);
 
 // OpenCL v1.1 s6.11.10, v1.2 s6.12.10, v2.0 s6.13.10 - Async Copies from Global to Local Memory, Local to Global Memory, and Prefetch
 event_t __ovld async_work_group_copy(__local char *, const __global char *, size_t, event_t);
@@ -242,16 +246,26 @@ def test_opencl_passes_2d_images_as_kernel_arguments():
 
 def test_opencl_makes_events_and_queues_with_the_built_ins_that_return_them():
     source = _probe("enqueue_marker")
-    assert "queue_t a0 = get_default_queue();" in source
-    assert "clk_event_t a2 = create_user_event();" in source
-    assert "int r = enqueue_marker(a0, a1, &a2, &a3);" in source
+    assert "queue_t q = get_default_queue();" in source
+    assert "clk_event_t prior = create_user_event();" in source
+    assert "result = enqueue_marker(q, 1u, &prior, &done);" in source
+    assert "if (result == CLK_SUCCESS) { release_event(done); }" in source
     ranged = _probe("ndrange_2D")
-    assert "size_t a0[2] = {1, 1};" in ranged
-    assert "ndrange_t r = ndrange_2D(a0);" in ranged
-    assert "event_t a1 = 0;" in _probe("wait_group_events")
-    profiled = _probe("capture_event_profiling_info")
+    assert "size_t sizes[2] = {1, 1};" in ranged
+    assert "ndrange_t region = ndrange_2D(sizes);" in ranged
+    assert "get_kernel_sub_group_count_for_ndrange(region," in ranged
+    wait = _probe("wait_group_events")
+    assert "event_t first = async_work_group_copy(tile, &fin[i], 2u, 0);" in wait
     assert (
-        "capture_event_profiling_info(a0, CLK_PROFILING_COMMAND_EXEC_TIME, (__global void*)outp);"
+        "event_t done = async_work_group_copy(&tile[2], &fin[i + 2u], 1u, first);"
+        in wait
+    )
+    assert "wait_group_events(1, &done);" in wait
+    profiled = _probe("capture_event_profiling_info")
+    assert "__global ulong* ticks" in profiled
+    assert "enqueue_kernel(" in profiled and "create_user_event(" not in profiled
+    assert (
+        "capture_event_profiling_info(done, CLK_PROFILING_COMMAND_EXEC_TIME, &ticks[2u * i]);"
         in profiled
     )
 
@@ -262,12 +276,12 @@ def test_opencl_passes_local_and_global_pointers_by_their_address_space():
     assert feature.signature.params[0] == Param(Type.other("__local float *"))
     source = _probe("async_work_group_copy")
     kernel = source.index(KERNEL)
-    assert source.index("__local float a0[1];") > kernel
-    assert (
-        "event_t r = async_work_group_copy(a0, (const __global float *)outp, a2, a3);"
-        in source
+    assert source.index("__local float tile[3];") > kernel
+    assert "event_t done = async_work_group_copy(tile, &fin[i], 3u, 0);" in source
+    assert source.index("wait_group_events(1, &done);") < source.index(
+        "outp[i] = tile[0]"
     )
-    assert "uint r = (uint)get_fence(outp);" in _probe("get_fence")
+    assert "outp[i] = get_fence(&iin[i]);" in _probe("get_fence")
     constant = Feature(
         "opencl",
         "function",
@@ -296,9 +310,7 @@ def test_opencl_declares_workgroup_variables_inside_the_kernel():
     assert source.index("__local float a0;") > kernel
 
 
-@pytest.mark.skipif(
-    not validators.available("opencl"), reason="clang or DXC is missing"
-)
+@pytest.mark.skipif(not validators.available("opencl"), reason="clang is missing")
 def test_opencl_probes_are_valid_opencl_c():
     for name in (
         "sincos",
@@ -333,13 +345,14 @@ def test_opencl_probe_fixes_the_work_group_size_the_hlsl_check_needs():
     assert "GroupMemoryBarrierWithGroupSync();" in hlsl
 
 
-def test_opencl_input_is_emitted_as_hlsl_and_checked_by_dxc(monkeypatch):
+def test_opencl_input_is_checked_by_clang_after_a_crossgl_round_trip(monkeypatch):
     feature = by_name(opencl.parse(HEADER))["sin"]
     calls = []
+    kernel = "__kernel void probe(void) {}"
 
     def translate(source, suffix, backend, source_backend):
         calls.append((suffix, backend, source_backend))
-        return "hlsl text"
+        return kernel if backend == "opencl" else "shader Probe {}"
 
     def validated(language, source, stage, entry="", target=""):
         calls.append((language, source))
@@ -350,20 +363,128 @@ def test_opencl_input_is_emitted_as_hlsl_and_checked_by_dxc(monkeypatch):
     monkeypatch.setattr(runner, "_validated", validated)
     result = runner.run_input(feature, "opencl")
     assert result.outcome == "supported"
-    # The native probe, then one translation from OpenCL C to HLSL, then DXC.
-    assert calls[1] == (".cl", "directx", "opencl")
-    assert calls[2] == ("hlsl", "hlsl text")
+    assert calls == [
+        ("opencl", _probe("sin")),
+        (".cl", "cgl", "opencl"),
+        (".cgl", "opencl", "cgl"),
+        ("opencl", kernel),
+    ]
+    assert validators.toolchain("opencl") == ("clang",)
 
 
-def test_opencl_has_no_output_row_and_its_issues_name_the_hlsl_check():
+def test_the_opencl_catalog_supplies_crossgl_spellings_for_output(monkeypatch):
+    sources = {
+        "opencl": HEADER,
+        "opencl-base": "",
+        "opencl-builtins": "",
+        "opencl-keywords": "",
+    }
+    monkeypatch.setattr(features, "fetch", lambda name, **kwargs: sources[name])
+    monkeypatch.setattr(features, "_glsl_names", lambda offline: {"sin", "atomicAdd"})
+    catalog = by_name(features.PARSERS["opencl"](False))
+    assert "sin(a0)" in probes.build(catalog["sin"], "crossgl").source
+    assert (
+        "gl_GlobalInvocationID[1u]" in probes.build(
+            catalog["get_global_id"], "crossgl"
+        ).source
+    )
+    assert "atomicAdd(outp[i]" in probes.build(catalog["atomic_add"], "crossgl").source
+    assert "barrier();" in probes.build(catalog["barrier"], "crossgl").source
+    assert "CLK_LOCAL_MEM_FENCE" in probes.build(catalog["barrier"], "opencl").source
+
+
+def test_opencl_probes_are_measured_in_both_directions():
     feature = by_name(opencl.parse(HEADER))["sin"]
     data = report.build(
-        [Result(feature, "input", "wrong", "error: x", "clang")],
+        [
+            Result(feature, "input", "wrong", "error: x", "clang"),
+            Result(feature, "output", "supported", validator="clang"),
+            Result(
+                Feature("opencl", "function", "missing", None),
+                "output",
+                "untested",
+                "no overload",
+            ),
+        ],
         ["opencl"],
         ["output", "input"],
     )
     rows = {row["direction"]: row for row in data["backends"]}
-    assert rows["output"]["offered"] is False
-    assert "opencl" not in runner.OUTPUT_BACKENDS
+    assert rows["input"]["score"] == 0
+    assert rows["output"]["score"] == 100
+    assert rows["output"]["counts"]["untested"] == 1
+    assert (
+        runner.INPUT_BACKENDS["opencl"] == runner.OUTPUT_BACKENDS["opencl"] == "opencl"
+    )
     body = issues.tracking_body(rows["input"], "CrossGL/crosstl", {})
-    assert "translates it to HLSL that DXC accepts" in body
+    assert "translates it back to code that clang accepts" in body
+
+
+@pytest.mark.skipif(not validators.available("opencl"), reason="clang is missing")
+@pytest.mark.parametrize("name", ["sin", "get_global_id", "atomic_add", "barrier"])
+def test_clang_checks_the_crossgl_probe_and_the_native_round_trip(name, tmp_path):
+    feature = opencl.counterpart(
+        by_name(opencl.parse(HEADER))[name], {"sin", "atomicAdd"}
+    )
+    results = runner.run(
+        [(feature, direction, "opencl") for direction in ("output", "input")],
+        1,
+        keep=tmp_path,
+    )
+    assert [(r.outcome, r.validator) for r in results] == [
+        ("supported", "clang")
+    ] * 2, results
+    output = tmp_path / "opencl-output" / name
+    native = tmp_path / "opencl-input" / name
+    assert (output / "native.cl").read_text() == (native / "probe.cl").read_text()
+    assert "shader Probe" in (output / "probe.cgl").read_text()
+    assert "void compute_main(" in (output / "translated.cl").read_text()
+    assert "void probe(" in (native / "translated.cl").read_text()
+
+
+@pytest.mark.skipif(not validators.available("opencl"), reason="clang is missing")
+def test_opencl_output_distinguishes_refusal_missing_probe_and_invalid_code(
+    monkeypatch,
+):
+    catalog = by_name(opencl.parse(HEADER))
+
+    def output(name):
+        return runner.run_output(opencl.counterpart(catalog[name], {"sin"}), "opencl")
+
+    from crosstl.translator.codegen.opencl_refusals import refuse
+
+    # Integer sign masks now have a native OpenCL C lowering. Exercise the
+    # classifier without depending on any particular built-in staying unsupported.
+    assert output("all").outcome == "supported"
+
+    def reject(*args, **kwargs):
+        refuse("function: unavailable on this device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("crosstl.translate", reject)
+        refused = output("all")
+    assert refused.outcome == "refused"
+    assert "project.translate.opencl-lowering-unsupported" in refused.detail
+    assert output("get_image_channel_order").outcome == "supported"
+    # Keep a deliberately unknown argument so coverage gains cannot remove this control.
+    catalog["new_operation"] = Feature(
+        "opencl",
+        "function",
+        "new_operation",
+        Signature(Type("int"), (Param(Type.other("unprobed_t")),)),
+    )
+    missing = output("new_operation")
+    assert missing.outcome == "untested"
+    assert "no probe" in missing.detail
+    monkeypatch.setattr(runner, "translate", lambda *args: "__kernel void bad(")
+    wrong = output("sin")
+    assert wrong.outcome == "wrong"
+    assert wrong.validator == "clang"
+
+
+@pytest.mark.parametrize(
+    "name", ["abs_diff", "add_sat", "sub_sat", "mul_hi", "mad_hi", "mad_sat"]
+)
+def test_opencl_fixed_width_probes_call_the_crossgl_integer_function(name):
+    feature = Feature("opencl", "function", name, None)
+    assert opencl.counterpart(feature, set()).crossgl == name.replace("_", "")

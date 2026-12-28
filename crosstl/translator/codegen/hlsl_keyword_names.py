@@ -449,7 +449,9 @@ class _Declarations:
     function bodies are walked a second time only when such a name occurs.
     """
 
-    def __init__(self, ast):
+    def __init__(self, ast, words=None):
+        # ``words``: the keywords of another target, reserved in every position.
+        self.words = words
         self.values = set()
         self.functions = set()
         self.members = set()
@@ -517,6 +519,8 @@ class _Declarations:
         return True
 
     def keyword_values(self):
+        if self.words is not None:
+            return (self.values | self.members) & self.words
         names = (self.values | self.members) & HLSL_KEYWORD_NAMES
         return {
             name
@@ -525,7 +529,8 @@ class _Declarations:
         } | (self.functions & DXR_SYSTEM_VALUE_CALLS)
 
     def keyword_types(self):
-        return self.types & HLSL_TYPE_KEYWORD_NAMES
+        words = HLSL_TYPE_KEYWORD_NAMES if self.words is None else self.words
+        return self.types & words
 
 
 def hlsl_keyword_declarations(ast):
@@ -548,11 +553,12 @@ def _program_names(ast):
     return names
 
 
-def _rename_map(declared, used):
+def _rename_map(declared, used, words=None):
+    words = HLSL_TYPE_KEYWORD_NAMES if words is None else words
     renames = {}
     for name in sorted(declared):
         candidate = f"{name}_"
-        while candidate in used or candidate in HLSL_TYPE_KEYWORD_NAMES:
+        while candidate in used or candidate in words:
             candidate = f"{candidate}_"
         used.add(candidate)
         renames[name] = candidate
@@ -572,8 +578,10 @@ def _copied_ids(nodes, memo):
 
 class _Renamer:
     def __init__(self, declarations, used, callee_ids):
-        self.values = _rename_map(declarations.keyword_values(), used)
-        self.types = _rename_map(declarations.keyword_types(), used)
+        self.values = _rename_map(
+            declarations.keyword_values(), used, declarations.words
+        )
+        self.types = _rename_map(declarations.keyword_types(), used, declarations.words)
         self.members = {
             name: self.values[name]
             for name in declarations.members
@@ -625,7 +633,12 @@ def legalize_hlsl_keyword_names(ast):
     The declarations and the names in use are read from ``ast`` itself; the
     copy has the same names, so only the rename walks the copy.
     """
-    declarations = _Declarations(ast)
+    return rename_keyword_names(ast)
+
+
+def rename_keyword_names(ast, words=None):
+    """The same for the keywords ``words`` of another target; ``None`` stands for HLSL's."""
+    declarations = _Declarations(ast, words)
     if not (declarations.keyword_values() or declarations.keyword_types()):
         return ast
     used = _program_names(ast)

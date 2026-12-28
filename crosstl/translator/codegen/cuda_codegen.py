@@ -14,11 +14,13 @@ from ..ast import (
     WaveOpNode,
 )
 from ..refusals import CudaRefusal
+from ..semantics.constant_table_arguments import constant_array_parameters
 from ..semantics.declared_types import declared_type_names
 from ..semantics.double_literals import type_double_literals
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
+from ..semantics.unsized_arrays import is_launch_sized
 from ..unhandled import UNHANDLED
 from .barrier_peephole import merge_adjacent_cuda_barriers
 from .c_narrow_integer_vectors import generic_narrow_vector_spelling
@@ -29,6 +31,7 @@ from .comma_expressions import (
     is_comma_expression,
 )
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
+from .cpp_keyword_names import rename_cpp_keyword_names
 from .cuda_bindings import CudaBindingMixin
 from .cuda_buffer_calls import CudaBufferCallMixin
 from .cuda_componentwise_math import componentwise_math_result_type
@@ -45,7 +48,7 @@ from .cuda_gather import CudaGatherMixin
 from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_hip_array_returns import array_call_declaration, returned_array_type
-from .cuda_library_functions import rename_cuda_library_functions
+from .cuda_library_functions import calls_assert, rename_cuda_library_functions
 from .cuda_math_calls import CudaMathCallMixin
 from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
 from .cuda_matrix_types import matrix_expression_type
@@ -114,6 +117,7 @@ from .value_array_parameters import (
 from .vector_arithmetic import VectorArithmeticMixin
 from .written_function_names import (
     CUDA_CALLABLE_FUNCTION_NAMES,
+    CUDA_TEMPLATED_CALLABLE_FUNCTION_NAMES,
     refuse_written_foreign_calls,
 )
 from .written_type_names import (
@@ -250,6 +254,7 @@ class CudaCodeGen(
         self.function_return_types = {}
         self.function_parameters_by_name = {}
         self.value_array_struct_names = frozenset()
+        self.constant_array_parameters = frozenset()
         self.helper_functions = {}
         self.volatile_memory_names = set()
         self.query_resource_names = set()
@@ -273,6 +278,7 @@ class CudaCodeGen(
         self.subscript_index_depth = 0
         self.stage_builtin_aliases = {}
         self.stage_builtin_alias_types = {}
+        self.stage_sm_id_inputs = ()
         self.current_function_is_kernel_entry = False
         self.builtin_map = {
             "gl_LocalInvocationID": "make_uint3(threadIdx.x, threadIdx.y, threadIdx.z)",
@@ -365,7 +371,12 @@ class CudaCodeGen(
             refuse_written_foreign_types(
                 output, self.written_foreign_type_names, "CUDA"
             )
-            refuse_written_foreign_calls(output, CUDA_CALLABLE_FUNCTION_NAMES, "CUDA")
+            refuse_written_foreign_calls(
+                output,
+                CUDA_CALLABLE_FUNCTION_NAMES,
+                "CUDA",
+                templated_callable_names=CUDA_TEMPLATED_CALLABLE_FUNCTION_NAMES,
+            )
         finally:
             self.written_foreign_type_names = None
         return output
@@ -377,7 +388,7 @@ class CudaCodeGen(
         # A user function named like a device library function would redefine it or make its calls ambiguous.
         ast_node = rename_cuda_library_functions(ast_node)
         # A program-scope value is declared in the global namespace, where C++ reserves names that start with ``_``.
-        ast_node = rename_reserved_program_names(ast_node)
+        ast_node = rename_reserved_program_names(rename_cpp_keyword_names(ast_node))
         # GLSL's lessThan, equal, not and the other relational built-ins are the componentwise operators.
         lower_relational_builtins(ast_node)
         # An unsuffixed literal takes the type its context requires, and C++ needs no ``f`` where that is ``double``.
@@ -412,6 +423,7 @@ class CudaCodeGen(
             ast_node, self.type_name_string
         )
         self.value_array_struct_names = collect_struct_names(ast_node)
+        self.constant_array_parameters = constant_array_parameters(ast_node)
         self.generic_function_definitions = {}
         self.generic_function_definition_ordinals = {}
         self.generic_function_specializations = {}
@@ -437,11 +449,14 @@ class CudaCodeGen(
         # Workgroup variables declared at file scope because a stage function uses them (cuda_shared_memory).
         self.file_scope_shared_variable_ids = set()
         self.query_metadata_aliases = {}
-        self.query_return_sources = self.collect_simple_query_return_sources(ast_node)
+        queries = self.query_index(ast_node)
+        self.query_return_sources = self.collect_simple_query_return_sources(
+            ast_node, queries.functions
+        )
         self.query_local_resource_names_by_function = {}
         self.query_metadata_snapshot_locals_by_function = {}
-        self.struct_query_metadata_members = self.collect_struct_query_metadata_members(
-            ast_node
+        self.struct_query_metadata_members = (
+            self.collect_struct_query_metadata_members() if queries.has_queries else {}
         )
         self.resource_query_info_required = False
         self.assignment_lhs_depth = 0
@@ -452,28 +467,8 @@ class CudaCodeGen(
         self.current_function_is_kernel_entry = False
         self.current_stage_name = None
         self.cuda_function_capture_params = {}
-        (
-            self.query_resource_names,
-            self.query_metadata_function_params,
-        ) = self.collect_resource_query_requirements(ast_node)
-        (
-            self.structured_buffer_length_names,
-            self.structured_buffer_length_function_params,
-        ) = self.collect_structured_buffer_length_requirements(ast_node)
-        self.query_functions_by_name = {
-            getattr(func, "name", None): func
-            for func in self.query_collect_functions(ast_node)
-        }
-        self.query_functions_by_name = {
-            name: func for name, func in self.query_functions_by_name.items() if name
-        }
-        function_names = [
-            getattr(func, "name", None)
-            for func in self.query_collect_functions(ast_node)
-        ]
-        self.overloaded_function_names = {
-            name for name in function_names if name and function_names.count(name) > 1
-        }
+        self.prepare_resource_query_metadata(ast_node, index=queries)
+        del queries
         self.reserve_explicit_cuda_resource_bindings(ast_node)
         self.visit(ast_node)
         self.insert_helper_functions()
@@ -540,6 +535,8 @@ class CudaCodeGen(
         # CrossGL's fixed-width integers lower to uint8_t, int64_t and friends, which none of the
         # CUDA headers above declares.
         self.emit("#include <cstdint>")
+        if calls_assert(node):
+            self.emit("#include <cassert>")
         self.emit("")
         self.emit(MATRIX_HELPERS_MARKER)
         self.emit("")
@@ -569,6 +566,7 @@ class CudaCodeGen(
             self.visit(var)
             self.emit("")
 
+        sm_id_inputs = {}
         emitted_stage_local_variables = {
             getattr(var, "name", None): self.type_name_string(
                 self.get_variable_node_type(var)
@@ -592,9 +590,13 @@ class CudaCodeGen(
                     and id(var) not in self.file_scope_shared_variable_ids
                 ):
                     continue
-                if self.cuda_stage_local_builtin_role(
-                    stage_name, var
-                ) is not None or is_subgroup_builtin_input(var):
+                role = self.cuda_stage_local_builtin_role(stage_name, var)
+                if role == "streaming_multiprocessor_id":
+                    self.validate_cuda_stage_parameter_semantic_type(
+                        var, "gl_SMIDNV", "uint"
+                    )
+                    sm_id_inputs.setdefault(id(stage), set()).add(var.name)
+                if role is not None or is_subgroup_builtin_input(var):
                     # A stage-local input that names a compute or subgroup
                     # built-in is the built-in itself, not a variable to declare.
                     continue
@@ -658,6 +660,8 @@ class CudaCodeGen(
                         self, "current_stage_local_variables", []
                     )
                     try:
+                        # A stage input may be read both in the entry and in a local helper.
+                        self.stage_sm_id_inputs = sm_id_inputs.get(id(stage), ())
                         self.current_stage_name = saved_stage_name
                         self.emit_late_function_prototypes(
                             func
@@ -691,6 +695,7 @@ class CudaCodeGen(
                         )
                         self.visit(stage.entry_point)
                     finally:
+                        self.stage_sm_id_inputs = ()
                         self.current_stage_entry_function_name = saved_override
                         self.current_stage_name = saved_stage_name
                         self.current_stage_local_variables = saved_stage_local_variables
@@ -716,6 +721,7 @@ class CudaCodeGen(
         """Render a CrossGL function or compute entry point as CUDA code."""
         saved_variable_types = self.variable_types.copy()
         saved_image_resource_accesses = self.image_resource_accesses.copy()
+        saved_surface_texels = self.surface_texels.copy()
         saved_buffer_resource_accesses = self.buffer_resource_accesses.copy()
         saved_glsl_buffer_block_accesses = self.glsl_buffer_block_accesses.copy()
         saved_glsl_buffer_block_layouts = self.glsl_buffer_block_layouts.copy()
@@ -815,6 +821,7 @@ class CudaCodeGen(
             self.emit(f"{signature_prefix} {return_type} {function_name}({param_str});")
             self.variable_types = saved_variable_types
             self.image_resource_accesses = saved_image_resource_accesses
+            self.surface_texels = saved_surface_texels
             self.buffer_resource_accesses = saved_buffer_resource_accesses
             self.glsl_buffer_block_accesses = saved_glsl_buffer_block_accesses
             self.glsl_buffer_block_layouts = saved_glsl_buffer_block_layouts
@@ -845,6 +852,7 @@ class CudaCodeGen(
         )
         self.variable_types = saved_variable_types
         self.image_resource_accesses = saved_image_resource_accesses
+        self.surface_texels = saved_surface_texels
         self.buffer_resource_accesses = saved_buffer_resource_accesses
         self.glsl_buffer_block_accesses = saved_glsl_buffer_block_accesses
         self.glsl_buffer_block_layouts = saved_glsl_buffer_block_layouts
@@ -919,6 +927,8 @@ class CudaCodeGen(
                     elif qualifier == "static":
                         qualifiers.append("static")
                     elif "workgroup" in qualifier or "shared" in qualifier:
+                        if is_launch_sized(node):
+                            qualifiers.append("extern")
                         qualifiers.append("__shared__")
                     elif "uniform" in qualifier:
                         qualifiers.append("__constant__")
@@ -932,8 +942,16 @@ class CudaCodeGen(
 
             declaration_type = self.glsl_buffer_block_declaration_type(var_type, node)
             declarator = self.apply_volatile_qualifier_to_declarator(
-                self.format_typed_declarator(declaration_type, node.name), node
+                self.format_typed_declarator(
+                    declaration_type,
+                    node.name,
+                    dynamic_array_as_pointer=not is_launch_sized(node),
+                ),
+                node,
             )
+            if "const" in qualifiers:
+                # The type of a pointer to constant memory already says so.
+                declarator = declarator.removeprefix("const ")
             declaration = f"{qualifier_str}{declarator}"
             declaration = self.apply_restrict_qualifier_to_declaration(
                 declaration, node.name, node

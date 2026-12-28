@@ -16,6 +16,7 @@ from crosstl.translator.semantics import (
     VoidValueError,
     apply_rule_carrying,
 )
+from tests.kernel_value_helpers import run_code
 
 TARGETS = ["metal", "directx", "opengl", "vulkan", "wgsl"]
 
@@ -65,10 +66,30 @@ def test_a_void_call_used_as_a_value_is_refused(body, target):
     assert "'bump' returns void" in str(raised.value)
 
 
-def test_a_void_call_returned_from_a_valued_function_is_refused():
+@pytest.mark.parametrize("target", ["opengl", "vulkan"])
+def test_a_void_call_returned_from_a_valued_function_is_refused(target):
     source = _compute("int wrap() { return bump(); }", "x = wrap();")
     with pytest.raises(VoidValueError, match="'bump' returns void"):
-        apply_rule_carrying(parse(source), "cgl", "opengl")
+        apply_rule_carrying(parse(source), "cgl", target)
+
+
+RELAY = _compute("void relay() { return bump(); }", "counter = 5; relay();")
+
+
+def test_spirv_keeps_the_void_call_and_returns_without_a_value(tmp_path):
+    code = crosstl.translate(
+        _write(tmp_path, RELAY), backend="vulkan", format_output=False
+    )
+    assert code.count("OpFunctionCall") == 2
+    assert "OpReturnValue" not in code
+
+
+def test_returned_void_call_runs_once(tmp_path):
+    code = crosstl.translate(
+        _write(tmp_path, RELAY), backend="vulkan", format_output=False
+    )
+    (values,) = run_code(tmp_path, None, code, [("i", [0, 11])], 1)
+    assert values == [17, 11]
 
 
 @pytest.mark.parametrize(
@@ -167,9 +188,10 @@ def test_lowered_casts_validate_as_glsl(tmp_path):
     assert result.returncode == 0, result.stdout
 
 
-def test_lowered_casts_validate_as_spirv(tmp_path):
+@pytest.mark.parametrize("source", [CASTS, RELAY], ids=["casts", "return"])
+def test_void_expressions_validate_as_spirv(tmp_path, source):
     assembler, validator = _tool("spirv-as"), _tool("spirv-val")
-    output = crosstl.translate(_write(tmp_path, CASTS), backend="vulkan")
+    output = crosstl.translate(_write(tmp_path, source), backend="vulkan")
     assembly, binary = tmp_path / "casts.spvasm", tmp_path / "casts.spv"
     assembly.write_text(output)
     subprocess.run(

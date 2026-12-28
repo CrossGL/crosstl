@@ -16,11 +16,16 @@ from .wgsl_integer_textures import (
     WGSLIntegerTextureSampleUnsupportedError,
     is_integer_sampler_type_name,
 )
+from .wgsl_stage_kinds import EXPLICIT_LEVEL_STAGES, WORKGROUP_STAGES
 from .wgsl_texture_bias import (
     WGSLTextureBiasUnsupportedError,
     has_texture_sample_bias,
 )
 from .wgsl_texture_grad_1d import wgsl_texture_1d_grad_call
+
+_COLOUR_LOOKUP = re.compile(
+    r"texture(?:Lod|Grad|Proj)*(?:Offset)?|texelFetch(?:Offset)?|textureGather(?:Offsets?)?"
+)
 
 
 class WGSLTextureCallMixin:
@@ -300,7 +305,7 @@ class WGSLTextureCallMixin:
                 )
             sample_function = (
                 "textureSampleLevel"
-                if self._current_stage_name == "compute"
+                if self._current_stage_name in EXPLICIT_LEVEL_STAGES
                 else "textureSample"
             )
             level_argument = ", 0.0" if sample_function == "textureSampleLevel" else ""
@@ -320,7 +325,7 @@ class WGSLTextureCallMixin:
                     return comparison_call
                 sample_function = (
                     "textureSampleLevel"
-                    if self._current_stage_name == "compute"
+                    if self._current_stage_name in EXPLICIT_LEVEL_STAGES
                     else "textureSample"
                 )
                 self.refuse_comparison_sampler(
@@ -376,7 +381,7 @@ class WGSLTextureCallMixin:
         declaration provides is used (the three-argument form of issue
         #2462).
         """
-        if self._current_stage_name == "compute":
+        if self._current_stage_name in EXPLICIT_LEVEL_STAGES:
             raise ImplicitLodStageUnsupportedError(
                 "wgsl",
                 function_name,
@@ -621,7 +626,7 @@ class WGSLTextureCallMixin:
         if offset is not None:
             arguments.append(offset)
         level_only = lod is not None or self._current_stage_name in {
-            "compute",
+            *EXPLICIT_LEVEL_STAGES,
             "vertex",
         }
         builtin = "textureSampleCompareLevel" if level_only else "textureSampleCompare"
@@ -709,24 +714,54 @@ class WGSLTextureCallMixin:
         else:
             size = 2
 
-        if expected_shape is not None:
-            element_type = expected_shape[0]
-        else:
-            try:
-                element_type = (
-                    self.type_name_string(expected_type)
-                    if expected_type is not None
-                    else None
-                )
-            except ValueError:
-                element_type = None
-        if element_type not in {"i32", "u32", "f32"}:
-            element_type = "i32"
-        if element_type == "u32":
-            return dimensions
+        # The conversion to another type belongs to the use, which knows this call's type (texture_size_call_type).
         if size == 1:
-            return f"{element_type}({dimensions})"
-        return f"vec{size}<{element_type}>({dimensions})"
+            return f"i32({dimensions})"
+        return f"vec{size}<i32>({dimensions})"
+
+    def texture_size_call_type(self, function_name, args):
+        """The type of ``textureSize`` or ``imageSize``: ``int`` or a vector of ``int``, as in GLSL."""
+        if (
+            function_name not in {"textureSize", "imageSize"}
+            or not args
+            or self.is_user_function_name(function_name)
+        ):
+            return None
+        declared = self.expression_type(args[0])
+        if function_name == "textureSize":
+            name = self.sampled_texture_type(
+                declared
+            ) or self.multisampled_texture_type(declared)
+        else:
+            name = self.storage_texture_dimension_for_expression(args[0]) and (
+                self.resource_type_name(declared) or ""
+            )
+        if not name:
+            return None
+        name = re.sub(r"<[^>]*>$", "", name).lower()
+        if name.endswith("1d"):
+            return "int"
+        size = 3 if name.endswith(("array", "3d")) else 2
+        return f"vec{size}<i32>"
+
+    def texture_lookup_call_type(self, function_name, args):
+        """The four-component vector that a lookup in a colour texture gives, or ``None`` for another call."""
+        if (
+            not function_name
+            or not function_name.startswith(("texture", "texelFetch"))
+            or not args
+            or self.is_user_function_name(function_name)
+        ):
+            return None
+        declared = self.expression_type(args[0])
+        if self.is_depth_texture_type(declared):
+            return None
+        name = self.sampled_texture_type(declared) or self.multisampled_texture_type(
+            declared
+        )
+        component = re.search(r"<([^>]*)>$", name or "")
+        is_lookup = _COLOUR_LOOKUP.fullmatch(function_name)
+        return f"vec4<{component[1]}>" if component and is_lookup else None
 
     def generate_image_dimensions_call(self, args):
         if len(args) != 1:
@@ -1035,7 +1070,7 @@ class WGSLTextureCallMixin:
             raise WGSLRefusal(
                 f"WGSL target does not support arguments for barrier function {function_name}"
             )
-        if self._current_stage_name != "compute":
+        if self._current_stage_name not in WORKGROUP_STAGES:
             raise WGSLRefusal(
                 "WGSL target only supports barrier() inside compute stages"
             )

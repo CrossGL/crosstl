@@ -32,6 +32,7 @@ import re
 from typing import Any, Sequence
 
 from .dependent_static_members import has_dependent_qualified_call
+from .name_patterns import any_name
 
 __all__ = ["struct_instance_parameter_template_names", "template_parameter_list"]
 
@@ -67,9 +68,7 @@ def struct_instance_parameter_template_names(
         return set()
     masked = preprocessor._mask_comments_and_literals(code)
     use_re = re.compile(
-        r"(?<![\w.])(?<!(?<!:)metal::)("
-        + "|".join(re.escape(name) for name in struct_names)
-        + r")\s*<"
+        r"(?<![\w.])(?<!(?<!:)metal::)(" + any_name(struct_names) + r")\s*<"
     )
     names: set[str] = set()
     for template in templates:

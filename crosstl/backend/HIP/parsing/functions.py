@@ -64,6 +64,7 @@ class HipFunctionMixin:
         self.skip_newlines()
         return_type = self.parse_trailing_return_type(return_type)
         self.skip_post_function_qualifiers(attributes)
+        is_const = self.post_function_const
         return_type = self.parse_trailing_return_type(return_type)
 
         body = None
@@ -77,6 +78,7 @@ class HipFunctionMixin:
         if any(item in self.KERNEL_FUNCTION_SPECIFIER_VALUES for item in qualifiers):
             return KernelNode(return_type, name, params, body, attributes)
 
+        function.struct_method_is_const = is_const
         return function
 
     def parse_launch_bounds_attribute(self):
@@ -139,6 +141,7 @@ class HipFunctionMixin:
         self.skip_newlines()
         return_type = self.parse_trailing_return_type(return_type)
         self.skip_post_function_qualifiers(attributes)
+        is_const = self.post_function_const
         return_type = self.parse_trailing_return_type(return_type)
 
         body = None
@@ -147,7 +150,9 @@ class HipFunctionMixin:
         elif self.match("SEMICOLON"):
             self.advance()
 
-        return FunctionNode(return_type, name, params, body, qualifiers, attributes)
+        function = FunctionNode(return_type, name, params, body, qualifiers, attributes)
+        function.struct_method_is_const = is_const
+        return function
 
     def is_qualified_constructor_definition(self):
         index = self.skip_newlines_at_pos(self.pos)
@@ -209,6 +214,7 @@ class HipFunctionMixin:
 
     def skip_post_function_qualifiers(self, attributes=None):
         attributes = attributes if attributes is not None else []
+        self.post_function_const = False
         while True:
             self.skip_newlines()
             parsed_attributes = self.parse_type_attribute_prefixes()
@@ -216,6 +222,7 @@ class HipFunctionMixin:
                 attributes.extend(parsed_attributes)
                 continue
             if self.match("CONST", "VOLATILE"):
+                self.post_function_const |= self.match("CONST")
                 self.advance()
                 continue
             if self.match("IDENTIFIER") and self.current_token.value in {
@@ -264,6 +271,35 @@ class HipFunctionMixin:
                     self.advance()
                     return
             self.advance()
+
+    def parse_member_initializers(self):
+        """``: a(x), b{y}`` as ``[("a", [x]), ("b", [y])]``, or ``None`` when it cannot be read."""
+        self.skip_newlines()
+        start = self.pos
+        initializers = []
+        try:
+            while self.match("COLON" if not initializers else "COMMA"):
+                self.advance()
+                self.skip_newlines()
+                name = self.consume("IDENTIFIER").value
+                self.skip_newlines()
+                if self.match("LBRACE"):
+                    values = self.parse_initializer_list()
+                    arguments = (
+                        values.elements if len(values.elements) < 2 else [values]
+                    )
+                else:
+                    self.consume("LPAREN")
+                    arguments = self.parse_argument_list()
+                    self.consume("RPAREN")
+                initializers.append((name, arguments))
+                self.skip_newlines()
+        except SyntaxError:
+            self.pos = start
+            self.current_token = self.tokens[start]
+            self.skip_constructor_initializer_list()
+            return None
+        return initializers
 
     def skip_constructor_initializer_list(self):
         self.skip_newlines()

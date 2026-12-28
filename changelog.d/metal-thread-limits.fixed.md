@@ -1,3 +1,0 @@
-- Metal output keeps `[[max_total_threads_per_threadgroup(N)]]` of a kernel, which it dropped. A limit written with named constants, enumerators or template arguments becomes its number.
-- Metal input reads an attribute between a function's name and its parameters: `kernel void k [[max_total_threads_per_threadgroup(64)]] (...)`.
-- Metal input reads `struct alignas(16) S { ... };` and `union alignas(16) U { ... };` declared in a function, and `sizeof` and `alignof` of such structures.

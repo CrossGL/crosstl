@@ -388,9 +388,6 @@ class HipVectorTypeMixin:
         vector_type = f"cgl_half{component_count}"
         components = ("x", "y", "z", "w")[:component_count]
         fields = "\n".join(f"    half {component};" for component in components)
-        zero_initializers = ", ".join(
-            f"{component}(__float2half(0.0f))" for component in components
-        )
         parameters = ", ".join(f"half {component}_value" for component in components)
         value_initializers = ", ".join(
             f"{component}({component}_value)" for component in components
@@ -410,10 +407,7 @@ class HipVectorTypeMixin:
             "{\n"
             f"{fields}\n"
             "\n"
-            f"    __host__ __device__ {vector_type}()\n"
-            f"        : {zero_initializers}\n"
-            "    {\n"
-            "    }\n"
+            f"    __host__ __device__ {vector_type}() = default;\n"
             "\n"
             f"    __host__ __device__ {vector_type}({parameters})\n"
             f"        : {value_initializers}\n"

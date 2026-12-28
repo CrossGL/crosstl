@@ -16,7 +16,7 @@ from ..ast import (
 )
 from .ast_walk import walk_ast_values
 
-__all__ = ["store_written_value_parameters", "written_names"]
+__all__ = ["output_arguments", "store_written_value_parameters", "written_names"]
 
 _WRITING_UNARY_OPERATORS = frozenset({"++", "--", "&"})
 # Built-in functions that store a result in the argument at these positions.
@@ -46,7 +46,7 @@ def _root_name(expression):
             return expression if isinstance(expression, str) else None
 
 
-def _output_arguments(codegen, call):
+def output_arguments(codegen, call):
     """The arguments of ``call`` that the callee may write."""
     arguments = list(getattr(call, "arguments", None) or [])
     callee = getattr(call, "function", None)
@@ -80,7 +80,7 @@ def written_names(codegen, body):
                 written.add(_root_name(node.operand))
         elif isinstance(node, FunctionCallNode):
             written.update(
-                _root_name(argument) for argument in _output_arguments(codegen, node)
+                _root_name(argument) for argument in output_arguments(codegen, node)
             )
     written.discard(None)
     return written
@@ -92,4 +92,6 @@ def store_written_value_parameters(codegen, function_node, names):
     for name in names:
         value = codegen.local_variables.get(name)
         if name in written and value is not None and not value.type.storage_class:
-            codegen.ensure_assignable_pointer_for_name(name)
+            variable = codegen.ensure_assignable_pointer_for_name(name)
+            # The store stays here, where the call starts: a call in a loop gives the parameter its value every time.
+            codegen.value_copies.pop(variable.id, None)

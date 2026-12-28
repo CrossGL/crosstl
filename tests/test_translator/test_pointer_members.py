@@ -37,6 +37,13 @@ _METAL_CURSOR = "struct Cursor { const device float* src; int n; };"
 
 # Name -> (language, declarations, body, the first three values the kernel writes).
 KERNELS = {
+    "two returns": (
+        "cu",
+        _CURSOR + "__device__ Cursor pick(const float* p, int n) {"
+        " if (n > 1) return Cursor{p + 1, n}; return Cursor{p, 5}; }",
+        "Cursor c = pick(in, i); out[i] = c.src[0] * (float)(c.n);",
+        [5.0, 5.0, 4.0],
+    ),
     "initializer list": (
         "cu",
         _CURSOR,
@@ -182,18 +189,10 @@ def _translate(tmp_path, language, declarations, body, target):
     return crosstl.translate(str(path), backend=target, format_output=False)
 
 
-# Rust output cannot borrow a structure that another argument reads.
-_REFUSED_IN_RUST = {"nested structures"}
-
-
 @pytest.mark.parametrize("target", ["slang", "wgsl", "rust", "directx", "opengl"])
 @pytest.mark.parametrize("name", KERNELS)
 def test_a_structure_keeps_no_pointer(tmp_path, name, target):
     language, declarations, body, _expected = KERNELS[name]
-    if target == "rust" and name in _REFUSED_IN_RUST:
-        with pytest.raises(ValueError):
-            _translate(tmp_path, language, declarations, body, target)
-        return
     code = _translate(tmp_path, language, declarations, body, target)
     assert "ptr<f32>" not in code and "float*" not in code and "nullptr" not in code
 
@@ -238,10 +237,11 @@ def test_the_pointers_reach_the_memory_they_reach_in_the_source(tmp_path, name):
 @pytest.mark.parametrize(
     "declarations, body",
     [
-        # Two returns: the function cannot be written out where it is called.
+        # A return inside a loop: the function cannot be written out where it is called.
         (
             _CURSOR + "__device__ Cursor pick(const float* p, int n) {"
-            " if (n > 1) return Cursor{p + 1, n}; return Cursor{p, 0}; }",
+            " for (int k = 0; k < n; k++) if (p[k] > 3.0f) return Cursor{p + k, n};"
+            " return Cursor{p, 0}; }",
             "Cursor c = pick(in, i); out[i] = c.src[0];",
         ),
         # Another thread could change the pointer.
@@ -250,7 +250,7 @@ def test_the_pointers_reach_the_memory_they_reach_in_the_source(tmp_path, name):
             "__shared__ Cursor c[2]; c[i & 1].src = in; __syncthreads(); out[i] = c[0].src[0];",
         ),
     ],
-    ids=["two returns", "workgroup memory"],
+    ids=["return in a loop", "workgroup memory"],
 )
 def test_other_uses_are_refused(tmp_path, declarations, body, target):
     with pytest.raises(ValueError):

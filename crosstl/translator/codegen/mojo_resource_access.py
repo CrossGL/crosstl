@@ -15,6 +15,7 @@ from ..ast import (
 from ..refusals import MojoRefusal
 from ..semantics.block_tails import block_of_tail
 from .enum_utils import generic_enum_specialized_fields
+from .hlsl_entry_arguments import ENTRY_ARGUMENT_ANNOTATION
 from .mojo_tables import (
     MOJO_BYTE_ADDRESS_BUFFER_TYPES,
     MOJO_DTYPE_INFO,
@@ -36,6 +37,8 @@ class MojoResourceAccessMixin:
         if not name or resource_kind is None:
             return ""
 
+        self.mojo_resource_owner = node.get_annotation(ENTRY_ARGUMENT_ANNOTATION)
+        self.mojo_resource_owners[name] = self.mojo_resource_owner
         self.register_resource_access_metadata(node, type_name)
         _, count = self.resource_base_type_and_count(type_name)
         namespace = self.mojo_resource_binding_namespace_with_class(resource_kind, node)

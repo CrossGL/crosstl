@@ -205,6 +205,22 @@ def test_child_nodes_match_generator_reference():
         ]
 
 
+def test_child_snapshot_survives_layout_reuse_and_field_replacement():
+    root = ASTNode()
+    first, second = IdentifierNode("a"), IdentifierNode("b")
+    root.head = first
+    root.tail = [second]
+    root.alias = root.tail
+    snapshot = root.child_nodes()
+
+    root.head = "label"
+    root.tail[:] = [first]
+    assert list(snapshot) == [first, second]
+    assert list(root.child_nodes()) == [first]
+    root.last = second
+    assert list(root.walk()) == [root, first, second]
+
+
 def test_walk_reads_children_after_resuming():
     def pruned(walk):
         root = Node("root")
@@ -275,3 +291,67 @@ def test_next_binding_matches_rescanning_reference(seed):
                 assert generator.next_available_resource_binding_from(
                     used, namespace, binding, count
                 ) == reference_next_binding(used, namespace, binding, count)
+
+
+@pytest.mark.parametrize("codegen", [GLSLCodeGen, HLSLCodeGen])
+def test_lowered_program_scans_each_body_once_and_leaves_other_roots_live(
+    monkeypatch, codegen
+):
+    from crosstl.translator.ast import FunctionNode
+    from crosstl.translator.codegen import ast_walk
+
+    shader = Parser(Lexer(SHADER).get_tokens()).parse()
+    function = next(
+        item
+        for item in reference_walk(shader)
+        if isinstance(item, FunctionNode) and item.body is not None
+    )
+    body = function.body
+    visited = []
+
+    def count(root):
+        visited.append(id(root))
+        return walk_ast_values(root)
+
+    monkeypatch.setattr(ast_walk, "walk_ast_values", count)
+    generator = codegen()
+    if codegen is HLSLCodeGen:
+        generator.keep_program_functions(shader)
+    else:
+        generator.glsl_lowered_program = ast_walk.WalkedProgram(shader)
+    for _ in range(2):
+        assert list(generator.walk_ast(shader)) == list(reference_walk(shader))
+    assert visited.count(id(shader)) == 1
+    first = generator.walk_ast(body)
+    second = generator.walk_ast(body)
+    expected = [id(item) for item in reference_walk(body)]
+    assert [id(node) for node in second] == expected
+    assert [id(node) for node in first] == expected
+    assert visited.count(id(body)) == 1
+    function.body = [IdentifierNode("replacement")]
+    assert [node.name for node in generator.walk_ast(function.body)] == ["replacement"]
+    function.body.append(IdentifierNode("appended"))
+    assert [node.name for node in generator.walk_ast(function.body)] == [
+        "replacement",
+        "appended",
+    ]
+
+
+def test_shared_body_descendants_cannot_multiply_the_program_walk():
+    from crosstl.translator.ast import FunctionNode
+    from crosstl.translator.codegen.ast_walk import WalkedProgram
+
+    shared = [IdentifierNode(str(index)) for index in range(100)]
+    functions = [
+        FunctionNode(f"f{i}", "void", [], [*shared, IdentifierNode("local")])
+        for i in range(10)
+    ]
+    lowered = WalkedProgram(functions)
+    for function in functions:
+        for _ in range(2):
+            assert list(lowered.walk(function.body)) == list(
+                reference_walk(function.body)
+            )
+    assert sum(map(len, lowered._walks.values())) <= len(
+        list(reference_walk(functions))
+    )

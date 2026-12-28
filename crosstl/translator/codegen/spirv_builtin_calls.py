@@ -534,6 +534,17 @@ class SpirvBuiltinCallMixin:
                 f"{function_name} requires 32-bit floating-point "
                 "scalar or vector operand"
             )
+        if function_name in (
+            "sqrt",
+            "inversesqrt",
+            "floor",
+            "ceil",
+            "fract",
+            "trunc",
+            "round",
+            "roundEven",
+        ) and not self.metric_operand_is_valid(args[0]):
+            return f"{function_name} requires floating-point scalar or vector operand"
 
         if function_name == "length" and not self.metric_operand_is_valid(args[0]):
             return "length requires floating-point scalar or vector operand"
@@ -594,14 +605,6 @@ class SpirvBuiltinCallMixin:
             "log",
             "exp2",
             "log2",
-            "sqrt",
-            "inversesqrt",
-            "floor",
-            "ceil",
-            "fract",
-            "trunc",
-            "round",
-            "roundEven",
             "degrees",
             "radians",
         }
@@ -1235,6 +1238,11 @@ class SpirvBuiltinCallMixin:
 
     def create_return_value(self, value: SpirvId):
         """Create a return value instruction."""
+        if value.type.base_type == "void":
+            # OpFunctionCall has a result id even when there is no value to return.
+            self.create_return()
+            return
+
         if self.store_entry_point_return_value(value):
             return
 

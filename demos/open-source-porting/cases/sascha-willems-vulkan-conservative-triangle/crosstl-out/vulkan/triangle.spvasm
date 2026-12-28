@@ -19,7 +19,7 @@ OpMemberName %13 0 "projection"
 OpMemberName %13 1 "model"
 OpName %15 "UBO"
 OpName %20 "CrossGL_vertex_output_main_outColor"
-OpName %22 "CrossGL_vertex_output_main_gl_Position"
+OpName %22 "gl_Position"
 OpName %24 "CrossGL_vertex_input_input_inPos"
 OpName %26 "CrossGL_vertex_input_input_inColor"
 OpName %30 "input"
@@ -34,7 +34,7 @@ OpMemberDecorate %13 1 MatrixStride 16
 OpDecorate %15 DescriptorSet 0
 OpDecorate %15 Binding 0
 OpDecorate %20 Location 0
-OpDecorate %22 Location 1
+OpDecorate %22 BuiltIn Position
 OpDecorate %24 Location 0
 OpDecorate %26 Location 1
 %2 = OpTypeVoid

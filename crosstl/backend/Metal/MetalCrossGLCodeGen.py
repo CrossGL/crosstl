@@ -12,6 +12,12 @@ from .aggregate_scalar_conversions import (
 )
 from .alignment_specifiers import MetalAlignmentSpecifiers
 from .array_pointers import lower_array_pointers
+from .array_prefix_arguments import pass_longer_arrays
+from .boolean_conversions import (
+    MetalBooleanConversionMixin,
+    MetalBooleanConversionProfileError,
+    boolean_conversion_profile,
+)
 from .buffer_layout_import import MetalBufferLayoutImport
 from .builtin_operator_operands import operands_have_no_class_type
 from .color_attachments import (
@@ -109,8 +115,10 @@ from .crossgl_codegen.value_templates import MetalValueTemplateMixin
 from .crossgl_codegen.vector_types import MetalVectorTypeMixin
 from .explicit_specialization_annotations import explicit_specialization_annotation
 from .external_functions import declare_external_functions
+from .free_operator_names import OPERATOR_HELPER_PREFIX
 from .function_arguments import bind_function_arguments
 from .function_constants import import_function_constant_defaults
+from .helper_bindings import drop_helper_buffer_indices
 from .intersection_import import MetalIntersectionImport
 from .library_structs import declare_referenced_library_structs
 from .mesh_import import MetalMeshImport
@@ -123,6 +131,7 @@ from .simd_aliases import SIMD_TYPE_ALIASES
 from .sparse_color import (
     refuse_sparse_color_reference,
 )
+from .texture_levels import reads_texture_levels
 from .unreachable_recursion import drop_unused_recursive_functions
 
 __all__ = [
@@ -136,6 +145,7 @@ __all__ = [
     "MetalAtomicFetchSubLoweringError",
     "MetalAtomicLoadLoweringError",
     "MetalAutoTypeInferenceError",
+    "MetalBooleanConversionProfileError",
     "MetalBuiltinOverloadResolutionError",
     "MetalBuiltinResultTypeResolutionError",
     "MetalCallableAliasLoweringError",
@@ -178,6 +188,7 @@ def parse_metal_structs(source):
 
 
 class MetalToCrossGLConverter(
+    MetalBooleanConversionMixin,
     MetalBuiltinTableMixin,
     MetalIdentifierMixin,
     MetalTextureAccessMixin,
@@ -226,25 +237,7 @@ class MetalToCrossGLConverter(
         r"^(?:0[xX][0-9a-fA-F]+u?|0[bB][01]+u?|"
         r"(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?[fF]?|\d+u?)$"
     )
-    metal_free_operator_helper_labels = {
-        "+": "add",
-        "-": "subtract",
-        "*": "multiply",
-        "/": "divide",
-        "%": "modulo",
-        "==": "equal",
-        "!=": "not_equal",
-        "<": "less",
-        ">": "greater",
-        "<=": "less_equal",
-        ">=": "greater_equal",
-        "+=": "add_assign",
-        "-=": "subtract_assign",
-        "*=": "multiply_assign",
-        "/=": "divide_assign",
-        "%=": "modulo_assign",
-    }
-    metal_free_operator_helper_prefix = "crosstl_metal_operator_"
+    metal_free_operator_helper_prefix = OPERATOR_HELPER_PREFIX
     binary_precedence = {
         "||": 1,
         "&&": 2,
@@ -298,6 +291,7 @@ class MetalToCrossGLConverter(
         threadgroup_size=None,
         domain_partitioning=None,
         domain_output_topology=None,
+        binary32_boolean_conversion_profile=None,
     ):
         self.configure_dispatch_and_profile_options(
             binary32_fma_profile,
@@ -314,6 +308,11 @@ class MetalToCrossGLConverter(
             preserve_resource_origins,
             keep_target_constant_layouts,
             threadgroup_size,
+        )
+        self.binary32_boolean_conversion_profile = (
+            {}
+            if binary32_boolean_conversion_profile is None
+            else boolean_conversion_profile(binary32_boolean_conversion_profile)
         )
         self.configure_domain_modes(domain_partitioning, domain_output_topology)
         self.configure_log2_root_and_arithmetic_profiles(
@@ -505,9 +504,12 @@ class MetalToCrossGLConverter(
         share_switch_declarations(ast)
         declare_external_functions(ast)
         declare_referenced_library_structs(ast, parse_metal_structs)
+        pass_longer_arrays(ast)
         lower_array_pointers(ast)
+        drop_helper_buffer_indices(ast)
         mark_const_cast_written_buffers(ast)
         import_function_constant_defaults(ast)
+        self.read_textures_are_sampled = reads_texture_levels(ast)
         return self.refusals.run(self.render_program, ast)
 
     def render_program(self, ast):

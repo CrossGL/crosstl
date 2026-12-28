@@ -211,6 +211,16 @@ def get_array_size_from_node(node) -> Optional[int]:
         return None
 
 
+def _evaluate_unsigned_operation(operator, left: int, right: int) -> Optional[int]:
+    """``left`` operator ``right`` of ``uint`` operands, such as ``uint(1024) / 32``, or ``None`` where one wraps."""
+    if left < 0 or right < 0 or operator not in {"+", "-", "*", "/", "%"}:
+        return None
+    value = evaluate_literal_int_expression(f"{left} {operator} {right}")
+    if value is None or not 0 <= value <= 0xFFFFFFFF:
+        return None
+    return _UnsignedLiteralInt(value)
+
+
 def evaluate_literal_int_expression(
     expr, constants: Optional[Dict[str, int]] = None
 ) -> Optional[int]:
@@ -312,7 +322,7 @@ def evaluate_literal_int_expression(
         if isinstance(left, _UnsignedLiteralInt) or isinstance(
             right, _UnsignedLiteralInt
         ):
-            return None
+            return _evaluate_unsigned_operation(operator, int(left), int(right))
         if operator == "+":
             return left + right
         if operator == "-":
@@ -583,8 +593,8 @@ def _coerce_literal_int(type_name, value) -> Optional[int]:
     if _is_signed_integer_scalar_type(type_name):
         return None if isinstance(value, _UnsignedLiteralInt) else value
     if _is_unsigned_integer_scalar_type(type_name):
-        # Preserve unsigned provenance for direct fixed extents. Arithmetic and
-        # comparisons reject this marker until the evaluator carries bit width.
+        # Preserve unsigned provenance for direct fixed extents. Arithmetic
+        # has a value only where no unsigned type wraps.
         return _UnsignedLiteralInt(value) if value >= 0 else None
     return None
 

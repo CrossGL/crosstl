@@ -1,1 +1,0 @@
-- An assignment through a buffer reference can be used as a value, and memory behind one can be passed to `out` and `inout` parameters, in SPIR-V and Slang output.

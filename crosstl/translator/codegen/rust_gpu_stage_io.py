@@ -196,7 +196,18 @@ class RustGpuStageIoMixin:
         """Whether the function being emitted runs in fragment shaders only."""
         if self.current_shader_type is not None:
             return self.current_shader_type == "fragment"
-        return getattr(self, "rust_gpu_program_stages", frozenset()) == {"fragment"}
+        stages = getattr(self, "rust_gpu_program_stages", frozenset())
+        if stages == {"fragment"}:
+            return True
+        if "fragment" not in stages:
+            return False
+        if self.rust_other_stage_functions is None:
+            from .rust_gpu_subset import functions_outside_fragment_stages
+
+            self.rust_other_stage_functions = functions_outside_fragment_stages(
+                self.rust_stage_program
+            )
+        return self.current_function_name not in self.rust_other_stage_functions
 
     def collect_rust_gpu_struct_nodes(self, ast):
         structs = {}
@@ -213,6 +224,8 @@ class RustGpuStageIoMixin:
         ) | frozenset(structs)
         from .rust_gpu_subset import program_stage_names
 
+        self.rust_stage_program = ast
+        self.rust_other_stage_functions = None
         self.rust_gpu_program_stages = frozenset(program_stage_names(ast))
 
     def rust_gpu_stage_attribute(self, shader_type, interface):

@@ -9,6 +9,7 @@ from crosstl.backend.Metal.crossgl_codegen.support import (
 from crosstl.backend.Metal.parenthesized_receivers import (
     unwrap_parenthesized_receivers,
 )
+from crosstl.backend.Metal.preprocessor import MetalPreprocessor
 
 CELL = """
 struct Cell {
@@ -51,6 +52,34 @@ def translate(statement, tmp_path, target="metal"):
     }}
     """)
     return crosstl.translate(str(path), target, format_output=False)
+
+
+def test_plain_operands_skip_receiver_lookup_but_commented_subscripts_still_lower(
+    monkeypatch,
+):
+    preprocessor = MetalPreprocessor()
+    resolve = preprocessor._receiver_struct_type_at
+    receivers = []
+
+    def track(code, receiver, *args, **kwargs):
+        receivers.append(receiver)
+        return resolve(code, receiver, *args, **kwargs)
+
+    monkeypatch.setattr(preprocessor, "_receiver_struct_type_at", track)
+    generated = preprocessor.preprocess("""
+struct Scale {
+    float weight;
+    float apply(float x) const device { return weight * x; }
+};
+kernel void run(device Scale* factors [[buffer(0)]], device float* out [[buffer(1)]],
+                uint i [[thread_position_in_grid]]) {
+    float scalar = 2.0f;
+    out[i] = factors /* current */ [i].apply(scalar) + factors // next
+        [i + 1].apply(scalar) + scalar;
+}
+""")
+    assert "scalar" not in receivers
+    assert generated.count("Scale__apply(factors") == 2
 
 
 @pytest.mark.parametrize(

@@ -1,4 +1,4 @@
-"""Portable binary32 fused rounding using pairs of 32-bit integer words."""
+"""Portable binary32 products and fused rounding using pairs of 32-bit integer words."""
 
 # Adapted from Berkeley SoftFloat Release 3e, s_mulAddF32.c and s_roundPackToF32.c.
 # Upstream revision: a0c6494cdc11865811dec815d5c0049fba9d82a8.
@@ -13,7 +13,33 @@ FMA_HELPER_KEYS = (
     "bits",
 )
 
-_FMA_SUPPORT = """
+# Shared by fused evaluation and the product-only path. The multiplier
+# hands the rounder a normalized significand with seven extra bits.
+_PRODUCT_WORDS = """\
+    uint significand_a = fraction_a | 8388608u;
+    uint significand_b = fraction_b | 8388608u;
+    // Form the exact 48-bit product using bounded 16-bit partial products.
+    uint low_product = (significand_a & 65535u) * (significand_b & 65535u);
+    uint middle = (significand_a >> 16u) * (significand_b & 65535u)
+                + (significand_b >> 16u) * (significand_a & 65535u);
+    uint low = low_product + (middle << 16u);
+    uint high = (significand_a >> 16u) * (significand_b >> 16u)
+                + (middle >> 16u) + uint(low < low_product);
+"""
+
+_ROUND_NORMALIZED = """\
+    if (exponent > 253 || (exponent == 253 && significand >= 2147483584u)) {
+        return sign | 2139095040u;
+    }
+    uint rounding = significand & 127u;
+    significand = (significand + 64u) >> 7u;
+    if (rounding == 64u) { significand &= 4294967294u; }
+    if (significand == 0u) { return sign; }
+    uint result = sign + (uint(exponent) << 23u) + significand;
+"""
+
+_FMA_SUPPORT = (
+    """
 @source_license(softfloat)
 @metal_static
 uvec2 $add(uvec2 a, uvec2 b) {
@@ -65,15 +91,9 @@ uint $round_pack(uint sign, int exponent, uint significand, bool flush_denormals
         significand = $shift_jam(uvec2(significand, 0u), -exponent).x;
         exponent = 0;
     }
-    if (exponent > 253 || (exponent == 253 && significand >= 2147483584u)) {
-        return sign | 2139095040u;
-    }
-    uint rounding = significand & 127u;
-    significand = (significand + 64u) >> 7u;
-    if (rounding == 64u) { significand &= 4294967294u; }
-    if (significand == 0u) { return sign; }
-    uint result = sign + (uint(exponent) << 23u) + significand;
-    if (flush_denormals && (result & 2139095040u) == 0u) { return sign; }
+"""
+    + _ROUND_NORMALIZED
+    + """    if (flush_denormals && (result & 2139095040u) == 0u) { return sign; }
     return result;
 }
 @metal_static
@@ -114,16 +134,9 @@ uint $bits(uint a, uint b, uint c, bool flush_denormals) {
         fraction_b <<= uint(distance);
         exponent_b = 1 - distance;
     }
-    uint significand_a = fraction_a | 8388608u;
-    uint significand_b = fraction_b | 8388608u;
-    // Form the exact 48-bit product using bounded 16-bit partial products.
-    uint low_product = (significand_a & 65535u) * (significand_b & 65535u);
-    uint middle = (significand_a >> 16u) * (significand_b & 65535u)
-                + (significand_b >> 16u) * (significand_a & 65535u);
-    uint low = low_product + (middle << 16u);
-    uint high = (significand_a >> 16u) * (significand_b >> 16u)
-                + (middle >> 16u) + uint(low < low_product);
-    uvec2 product = $shift_left(uvec2(low, high), 14);
+"""
+    + _PRODUCT_WORDS
+    + """    uvec2 product = $shift_left(uvec2(low, high), 14);
     // Align product and addend with sticky bits before the single final rounding.
     int exponent_product = exponent_a + exponent_b - 126;
     if (product.y < 536870912u) { product = $shift_left(product, 1); exponent_product -= 1; }
@@ -177,6 +190,7 @@ uint $bits(uint a, uint b, uint c, bool flush_denormals) {
     return $round_pack(sign, exponent, significand, flush_denormals);
 }
 """
+)
 
 
 def binary32_fma_support(names):
@@ -190,3 +204,69 @@ def binary32_fma_support(names):
     for key in FMA_HELPER_KEYS:
         code = code.replace("$" + key, names[key])
     return code
+
+
+def binary32_product_support(name, *, flush):
+    """Render one binary32 RNE multiplication, avoiding the addend alignment of FMA.
+
+    Represent the 48-bit product by its top 31 bits, with all discarded
+    bits ORed into the least significant bit. The leading bit is at 46
+    or 47 before the shift. The exponent passed to the shared rounder
+    is one less than the biased exponent because the leading one is
+    added to it when packing the word.
+    """
+    if flush:
+        zero_a, zero_b = "exponent_a == 0", "exponent_b == 0"
+        normalize = ""
+        underflow = "    if (exponent < 0) { return sign; }\n"
+    else:
+        zero_a, zero_b = "magnitude_a == 0u", "magnitude_b == 0u"
+        normalize = """
+    if (exponent_a == 0) {
+        int distance = 23 - int(findMSB(fraction_a));
+        fraction_a <<= uint(distance);
+        exponent_a = 1 - distance;
+    }
+    if (exponent_b == 0) {
+        int distance = 23 - int(findMSB(fraction_b));
+        fraction_b <<= uint(distance);
+        exponent_b = 1 - distance;
+    }
+"""
+        underflow = """
+    if (exponent < 0) {
+        if (exponent < -24) { return sign; }
+        uint distance = uint(-exponent);
+        significand = (significand >> distance)
+            | uint((significand << (32u - distance)) != 0u);
+        exponent = 0;
+    }
+"""
+    return f"""
+@source_license(softfloat)
+@metal_static
+uint {name}(uint a, uint b) {{
+    uint sign = (a ^ b) & 2147483648u;
+    uint magnitude_a = a & 2147483647u;
+    uint magnitude_b = b & 2147483647u;
+    int exponent_a = int(magnitude_a >> 23u);
+    int exponent_b = int(magnitude_b >> 23u);
+    bool zero_a = {zero_a};
+    bool zero_b = {zero_b};
+    if (magnitude_a > 2139095040u || magnitude_b > 2139095040u
+        || (exponent_a == 255 && zero_b) || (exponent_b == 255 && zero_a)) {{
+        return 2143289344u;
+    }}
+    if (exponent_a == 255 || exponent_b == 255) {{ return sign | 2139095040u; }}
+    if (zero_a || zero_b) {{ return sign; }}
+    uint fraction_a = a & 8388607u;
+    uint fraction_b = b & 8388607u;
+{normalize}{_PRODUCT_WORDS}
+    int exponent = exponent_a + exponent_b - (high < 32768u ? 128 : 127);
+    uint shift = high < 32768u ? 16u : 17u;
+    uint significand = (high << (32u - shift)) | (low >> shift)
+        | uint((low << (32u - shift)) != 0u);
+{underflow}{_ROUND_NORMALIZED}
+    return result;
+}}
+"""

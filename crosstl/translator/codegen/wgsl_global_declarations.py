@@ -155,7 +155,12 @@ class WGSLGlobalDeclarationMixin:
                 self.explicit_binding_attributes(node) or self.next_binding_attributes()
             )
         elif qualifier_names & WORKGROUP_QUALIFIERS:
-            address_space = "workgroup"
+            if node.name not in self._private_workgroup_arrays:
+                address_space = "workgroup"
+        elif "task_payload" in qualifier_names:
+            address_space = "task_payload"
+        elif qualifier_names & {"ray_payload", "incoming_ray_payload"}:
+            address_space = next(iter(qualifier_names))
         self.require_atomic_address_space(
             None, node.name, node.var_type, address_space, access
         )
@@ -166,8 +171,11 @@ class WGSLGlobalDeclarationMixin:
             initializer = f" = {value}"
         prefix = f"{attributes}\n" if attributes else ""
         variable_name = self.module_identifier_name(node.name)
+        declared = node.var_type
+        if address_space == "workgroup" and node.name in self._scalar_workgroup_arrays:
+            declared = declared.element_type
         type_name = self.type_name_string(
-            self.atomic_declaration_type(None, node.name, node.var_type),
+            self.atomic_declaration_type(None, node.name, declared),
             allow_storage_resources=True,
         )
         resource_declarations = self.generate_resource_member_global_variables(

@@ -25,7 +25,12 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .fragment_colour_outputs import _is_output, _stage_name, _stages, _type_name
 from .hub_types import iter_structs
 
-__all__ = ["BLEND_SOURCE", "BlendSourceUnsupportedError", "place_blend_sources"]
+__all__ = [
+    "BLEND_SOURCE",
+    "BlendSourceUnsupportedError",
+    "colour_attachment",
+    "place_blend_sources",
+]
 
 BLEND_SOURCE = "blend_source"
 
@@ -69,7 +74,8 @@ def _colour_attachment(attribute):
     return index if index is not None else int(match.group(1) or 0)
 
 
-def _attachment(node):
+def colour_attachment(node):
+    """The colour attachment that the fragment output ``node`` names, or ``None``."""
     location = _attribute(node, "location")
     if location is not None:
         return _literal(location)
@@ -126,7 +132,7 @@ def place_blend_sources(program, target):
         sources = []
         for node in outputs:
             source = _literal(_attribute(node, "index"))
-            attachment = _attachment(node)
+            attachment = colour_attachment(node)
             if source is not None and attachment is not None:
                 sources.append((node, attachment, source))
         for node, attachment, source in sources:
@@ -147,7 +153,7 @@ def _number_render_targets(outputs, sources, target):
                 node.name, "Direct3D reads only for render target 0", target
             )
         for other in outputs:
-            if id(other) not in placed and _attachment(other) == 1:
+            if id(other) not in placed and colour_attachment(other) == 1:
                 raise BlendSourceUnsupportedError(
                     node.name,
                     f"Direct3D reads from render target 1, where '{other.name}' is",

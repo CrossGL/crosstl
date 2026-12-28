@@ -5,7 +5,16 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from tools.coverage import execution, lowering, pairs, publish, report, validators
+from tools.coverage import (
+    execution,
+    lowering,
+    pairs,
+    probes,
+    publish,
+    report,
+    runner,
+    validators,
+)
 from tools.coverage.model import PAIR, Feature, Param, Result, Signature, Type
 
 from .construct_grammar import construct_feature
@@ -47,6 +56,18 @@ def test_only_a_source_without_a_runtime_beside_the_target_has_a_stand_in():
     assert not execution.stands_in("glsl", "hlsl")
 
 
+@pytest.mark.parametrize("language", ["cuda", "hip", "metal", "mojo", "opencl"])
+@pytest.mark.parametrize("name", ["local-invocation-index", "num-subgroups-in-helper"])
+def test_a_compute_builtin_reads_the_same_input_as_its_stand_in(language, name):
+    feature = construct_feature(language, name)
+    native = pairs.stand_in(feature, language, "glsl", construct_feature("glsl", name))
+    source = probes.build(feature, language).source
+    assert (
+        execution.input_buffers(source) == execution.input_buffers(native) == ("fin",)
+    )
+    assert "fin[i] +" in source and "fin[i] +" in native
+
+
 def test_a_construct_is_compared_with_the_target_s_own_probe_of_it():
     metal, hlsl = (
         construct_feature(language, STRUCT) for language in ("metal", "hlsl")
@@ -62,6 +83,33 @@ def test_a_construct_is_compared_with_the_target_s_own_probe_of_it():
     plain = construct_feature("opencl", "struct-buffer")
     partner = construct_feature("hlsl", "struct-buffer")
     assert pairs.stand_in(plain, "opencl", "hlsl", partner)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "sampled-texture",
+        "texture-1d",
+        "texture-1d-array",
+        "texture-2d-array",
+        "texture-3d",
+        "texture-argument",
+        "texture-in-helper",
+    ],
+)
+def test_opencl_texture_probes_use_the_same_sampler_as_the_rust_stand_in(name):
+    feature = construct_feature("opencl", name)
+    probe = probes.build(feature, "opencl")
+    native = pairs.stand_in(feature, "opencl", "rust", construct_feature("rust", name))
+    translated = runner.translate(probe.source, probe.suffix, "rust", "opencl")
+    # The Vulkan harness binds nearest filtering and repeat addressing. A fixed OpenCL sampler
+    # would apply its own state instead, through explicit texel fetches in Rust output.
+    for source in (native, translated):
+        assert ": &Sampler" in source
+        if name == "texture-1d-array":
+            assert "OpSampledImage" in source
+        else:
+            assert ".sample_by_lod(" in source
 
 
 def test_a_function_has_no_stand_in():
@@ -101,19 +149,47 @@ def test_a_binding_the_source_does_not_state_is_not_wrong():
     assert execution.REBOUND in metal.detail and execution.STAND_IN in metal.detail
 
 
-def test_both_ends_run_under_direct3d_s_layout(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "language,name,offset",
+    [
+        ("cuda", "uniform-buffer", 1),
+        ("cuda", "global-constant", 0),
+        ("hip", "reserved-global-name", 2),
+        ("opencl", "constant-expression", 4),
+        ("opencl", "shared-sampler", 0),
+        ("metal", "constant-array", 0),
+    ],
+)
+def test_storage_parameters_follow_only_program_scope_constant_bindings(
+    language, name, offset
+):
+    original = probes.build(construct_feature(language, name), language).source
+    assert pairs._storage_offset(language, original) == offset
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_both_ends_run_under_direct3d_s_layout(monkeypatch, tmp_path, compiled):
     lowered = []
 
-    def as_spirv(language, source, dx_layout=False):
+    def lower(language, source, entry, *, dx_layout, **options):
         lowered.append((language, dx_layout))
-        return ""
+        if compiled and len(lowered) == 1:
+            return "; SPIR-V", ""
+        return "", "fatal error: generated SPIR-V is invalid\n" + "line\n" * 10
 
-    monkeypatch.setattr(execution, "as_spirv", as_spirv)
+    monkeypatch.setattr(lowering, "lower", lower)
     _, skipped = execution._execute(
         "metal", [(0, stood_in("metal", "hlsl"))], {}, tmp_path, True
     )
     assert lowered == [("hlsl", True), ("hlsl", True)]
-    assert skipped == {0: "dxc writes no SPIR-V for it"}
+    if compiled:
+        lines = skipped[0].splitlines()
+        assert lines[0] == "dxc writes no SPIR-V for the translation"
+        assert lines[1] == "fatal error: generated SPIR-V is invalid"
+        assert len(lines) == execution._QUOTED_LINES + 2
+        assert lines[-1] == f"{execution.STAND_IN}."
+    else:
+        assert skipped == {0: "dxc writes no SPIR-V for it"}
 
 
 def test_a_stand_in_cell_runs_as_spirv_apart_from_the_target_s_row(monkeypatch):
@@ -150,6 +226,10 @@ def test_the_report_and_the_cell_s_page_say_what_ran():
     page = publish.cell_markdown(cell, data)
     assert "The compute probes of its language constructs also ran on a runtime" in page
     assert "compared with GLSL's own" in page
+    assert "1 on vulkan-lavapipe" in page
+    assert cell["features"][0]["runtime"] == "vulkan-lavapipe"
+    pending = {**cell, "executed": 0}
+    assert "also ran" not in publish.cell_markdown(pending, data)
     [other] = report.build([], ["metal"], [], cells=[("cuda", "metal")])["pairs"]
     assert not other["executes"]
 
@@ -169,20 +249,173 @@ def _spirv_runtime():
     reason="glslang or spirv-dis is not installed",
 )
 @pytest.mark.skipif(not _spirv_runtime(), reason="no Vulkan runtime")
-def test_a_metal_struct_translated_to_glsl_writes_what_glsl_s_own_probe_writes():
-    metal, glsl = (
-        construct_feature(language, STRUCT) for language in ("metal", "glsl")
+@pytest.mark.parametrize(
+    "language,name,offset",
+    [
+        ("cuda", "uniform-buffer", 1),
+        ("hip", "reserved-global-name", 2),
+        ("opencl", "constant-expression", 4),
+    ],
+)
+def test_kernel_constants_do_not_change_the_stand_in_or_mask_a_bad_binding(
+    language, name, offset
+):
+    result = pairs.run_pair(
+        construct_feature(language, name),
+        language,
+        "glsl",
+        construct_feature("glsl", name),
     )
-    result = pairs.run_pair(metal, "metal", "glsl", glsl)
+    assert result.outcome == "supported" and result.storage_offset == offset
+    reference, translated = result.sources
+    binding = f"binding = {offset + len(execution.input_buffers(reference))})"
+    assert translated.count(binding) == translated.count("outp[i] = ") == 1
+    moved = translated.replace(binding, "binding = 9)")
+    changed = translated.replace("outp[i] = ", "outp[i] = 1.0 + ")
+    cases = [
+        replace(result, sources=(reference, text))
+        for text in (translated, moved, changed)
+    ]
+    (same, rebound, diverged), _ = execution.run(cases, workers=1)
+    assert same.outcome == "supported" and same.runtime, same.unrun
+    assert rebound.outcome == "supported" and not rebound.runtime
+    assert execution.REBOUND in rebound.unrun
+    assert diverged.outcome == "wrong" and diverged.runtime
+    assert (
+        execution.DIVERGED in diverged.detail and execution.STAND_IN in diverged.detail
+    )
+
+
+@pytest.mark.skipif(
+    not (validators.available("glsl") and lowering.can_lower("glsl")),
+    reason="glslang or spirv-dis is not installed",
+)
+@pytest.mark.skipif(not _spirv_runtime(), reason="no Vulkan runtime")
+@pytest.mark.parametrize(
+    ("language", "name", "before", "after"),
+    [
+        ("metal", STRUCT, "  float b;", "  float pad;\n  float b;"),
+        ("mojo", "local-invocation-index", "outp[i] = ", "outp[i] = 1.0 + "),
+    ],
+)
+def test_a_translation_to_glsl_writes_what_glsl_s_own_probe_writes(
+    language, name, before, after
+):
+    source = construct_feature(language, name)
+    glsl = construct_feature("glsl", name)
+    result = pairs.run_pair(source, language, "glsl", glsl)
     assert (result.outcome, result.reference) == ("supported", "glsl"), result.detail
     native, translated = result.sources
-    # A member at another offset compiles, and only the run shows it.
-    assert translated.count("  float b;") == 1
-    moved = translated.replace("  float b;", "  float pad;\n  float b;")
-    other = replace(result, sources=(native, moved))
+    # Both a different member offset and an off-by-one index compile.
+    assert translated.count(before) == 1
+    other = replace(result, sources=(native, translated.replace(before, after)))
     (same, diverged), _ = execution.run([result, other], workers=1)
     assert same.outcome == "supported" and same.runtime, same.unrun
     assert diverged.outcome == "wrong"
     assert (
         execution.DIVERGED in diverged.detail and execution.STAND_IN in diverged.detail
     )
+
+
+@pytest.mark.parametrize("name", ["subgroup-size", "subgroup-size-in-helper"])
+def test_cuda_numeric_warp_size_uses_a_fixed_width(name):
+    cuda = construct_feature("cuda", name)
+    source = probes.build(cuda, "cuda").source
+    assert source.count("warpSize") == 1
+    if name.endswith("-in-helper"):
+        assert "return float(warpSize);" in source
+        assert "outp[i] = fin[i] + builtin_value();" in source
+    else:
+        assert "outp[i] = fin[i] + float(warpSize);" in source
+    glsl = construct_feature("glsl", name)
+    reference = pairs.stand_in(cuda, "cuda", "glsl", glsl)
+    assert "outp[i] = fin[i] + 32.0;" in reference
+    hip = construct_feature("hip", name)
+    assert "gl_SubgroupSize" in pairs.stand_in(hip, "hip", "glsl", glsl)
+
+
+@pytest.mark.parametrize(
+    "name", ["subgroup-id", "subgroup-invocation-id", "num-subgroups"]
+)
+@pytest.mark.parametrize("language", ["cuda", "opencl"])
+def test_grouping_probes_keep_their_target_builtins(name, language):
+    for probe in (name, f"{name}-in-helper"):
+        feature = construct_feature(language, probe)
+        glsl = construct_feature("glsl", probe)
+        assert (
+            pairs.stand_in(feature, language, "glsl", glsl)
+            == probes.build(glsl, "glsl").source
+        )
+
+
+@pytest.mark.skipif(not _spirv_runtime(), reason="no Vulkan runtime")
+@pytest.mark.parametrize("target", ["glsl", "hlsl"])
+@pytest.mark.parametrize("name", ["subgroup-size", "subgroup-size-in-helper"])
+def test_cuda_warp_size_checks_the_width_and_input_on_vulkan(target, name):
+    if not (validators.available(target) and lowering.can_lower(target)):
+        pytest.skip(f"{target} SPIR-V compiler or spirv-dis is not installed")
+    cuda = construct_feature("cuda", name)
+    partner = construct_feature(target, name)
+    result = pairs.run_pair(cuda, "cuda", target, partner)
+    assert (result.outcome, result.reference) == ("supported", target), result.detail
+    native, translated = result.sources
+
+    def changed(before, after):
+        assert translated.count(before) == 1
+        return replace(result, sources=(native, translated.replace(before, after)))
+
+    checks = [result, changed("float(32)", "float(31)"), changed("fin[i]", "0.0")]
+    (same, width, load), _ = execution.run(checks, workers=1)
+    assert same.outcome == "supported" and same.runtime, same.unrun
+    for broken in (width, load):
+        assert broken.outcome == "wrong", broken.unrun
+        assert execution.DIVERGED in broken.detail
+
+
+@pytest.mark.parametrize("name", ["subgroup-size", "subgroup-size-in-helper"])
+def test_opencl_size_counts_the_work_items_in_the_required_group(name, monkeypatch):
+    opencl = construct_feature("opencl", name)
+    glsl = construct_feature("glsl", name)
+    probe = probes.build(opencl, "opencl")
+    assert probe.source.count("get_sub_group_size()") == 1
+    assert "reqd_work_group_size(1, 1, 1)" in probe.source
+    if name.endswith("-in-helper"):
+        assert "return (float)get_sub_group_size();" in probe.source
+        assert "outp[i] = fin[i] + builtin_value();" in probe.source
+    else:
+        assert "outp[i] = fin[i] + (float)get_sub_group_size();" in probe.source
+    reference = pairs.stand_in(opencl, "opencl", "glsl", glsl)
+    assert "outp[i] = fin[i] + 1.0;" in reference
+    assert "gl_SubgroupSize" not in reference
+    assert "one work-item" in judged(stood_in("opencl", name=name)).detail
+
+    # A larger workgroup can span several subgroups of device-dependent width.
+    larger = replace(
+        probe, source=probe.source.replace("size(1, 1, 1)", "size(8, 1, 1)")
+    )
+    monkeypatch.setattr(probes, "build", lambda *args: larger)
+    assert not pairs.stand_in(opencl, "opencl", "glsl", glsl)
+
+
+@pytest.mark.skipif(not _spirv_runtime(), reason="no Vulkan runtime")
+@pytest.mark.parametrize("target", ["glsl", "hlsl"])
+@pytest.mark.parametrize("name", ["subgroup-size", "subgroup-size-in-helper"])
+def test_opencl_subgroup_size_checks_the_width_and_load_on_vulkan(target, name):
+    if not (validators.available(target) and lowering.can_lower(target)):
+        pytest.skip(f"{target} SPIR-V compiler or spirv-dis is not installed")
+    opencl = construct_feature("opencl", name)
+    result = pairs.run_pair(opencl, "opencl", target, construct_feature(target, name))
+    assert (result.outcome, result.reference) == ("supported", target), result.detail
+    native, translated = result.sources
+
+    def changed(before, after):
+        assert translated.count(before) == 1
+        return replace(result, sources=(native, translated.replace(before, after)))
+
+    checks = [result, changed("min(", "1u + min("), changed("fin[i]", "0.0")]
+    (same, width, load), _ = execution.run(checks, workers=1)
+    assert same.outcome == "supported" and same.runtime, same.unrun
+    for broken in (width, load):
+        assert broken.outcome == "wrong", broken.unrun
+        assert execution.DIVERGED in broken.detail
+        assert "one work-item" in broken.detail

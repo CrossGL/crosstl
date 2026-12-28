@@ -1,0 +1,317 @@
+"""Instances of generic functions for the types whose arithmetic passes before the generators write out.
+
+Generators instantiate a generic function for each call when they write it, after every pass has run. A pass that
+rewrites the operations of a type cannot see such a body: in ``T scaled<T>(T x) { return exp(x) * T(0.1); }`` nothing
+says that ``x`` is a ``half``, whose results SPIR-V and WGSL output round with :mod:`.half`, or a ``double``, whose
+``exp`` HLSL has no function for (:mod:`.double_definitions`), so the instance computed in 32 bits.
+
+:func:`instantiate_typed_calls` therefore gives every call whose type arguments include such a type its instance as a
+function of its own, and does the same for the calls in that function. The type arguments are the ones the call names
+or its arguments deduce (C++ [temp.deduct.call]); an explicit specialization for them is called where the program has
+one. The overloads that a target's passes tell apart (:func:`.overloaded_functions.rename_small_overloads`) need every
+generic function instantiated that calls them. Of several generic functions that accept a call, the one with the most specific parameters is taken. Calls whose
+type arguments are not known here are left to the generators. A literal argument without a suffix is a ``double`` in
+the C family's sources, and says nothing about a type argument in others.
+
+A function that is not generic is preferred to an instance when its parameters fit the arguments exactly
+([over.match.best]/2). The generators look among the generic functions first, so such a call names a copy of the
+function that shares its name with none, for every target.
+"""
+
+from __future__ import annotations
+
+from itertools import chain
+
+from .. import ast as A
+from ..codegen.generic_value_arguments import substitute_value_parameters
+from ..refusals import TargetRefusal
+from .double_constants import DOUBLE_LITERAL_SOURCES, literal_value
+from .hub_types import HubType, type_from_node
+from .narrow_generic_calls import (
+    NarrowGenericCalls,
+    _Binding,
+    _is_narrow,
+    explicit_call_parts,
+)
+from .overloaded_functions import (
+    _EXACT,
+    _argument_type,
+    _rank,
+    _signature,
+    widens_overloads,
+)
+from .rewrite import call, clone, set_child
+from .scoped_walk import ScopedWalker, program_stages
+
+__all__ = ["instantiate_typed_calls"]
+
+_HALF, _DOUBLE = ("f", 16), ("f", 64)
+# What the passes of each target write out for a type they must see.
+_TYPES = {
+    "vulkan": frozenset({_HALF, _DOUBLE}),
+    "wgsl": frozenset({_HALF}),
+    "directx": frozenset({_DOUBLE}),
+    "opengl": frozenset({_DOUBLE}),
+    "slang": frozenset({_DOUBLE}),
+    # These write a literal beside a ``double`` as one, and a ``float`` with its suffix.
+    "cuda": frozenset({_DOUBLE}),
+    "hip": frozenset({_DOUBLE}),
+    "opencl": frozenset({_DOUBLE}),
+}
+
+
+def instantiate_typed_calls(program, source, target, uses_types=True) -> int:
+    """Give calls of generic functions for a type that a pass for ``target`` rewrites instances of their own.
+
+    ``uses_types`` is whether the program may name such a type at all. A generic function that no other call names is dropped then. Returns how many functions were added.
+    """
+    if not isinstance(program, A.ShaderNode):
+        return 0
+    types = _TYPES.get(target, frozenset()) if uses_types else frozenset()
+    generic, plain = set(), set()
+    for functions, _ in _function_lists(program):
+        for function in functions:
+            if isinstance(function, A.FunctionNode):
+                (generic if function.generic_params else plain).add(function.name)
+    if not generic:
+        return 0
+    if any(
+        widens_overloads(functions, target) for functions, _ in _function_lists(program)
+    ):
+        types = None
+    elif not (types or generic & plain):
+        return 0
+    calls = _TypedCalls(program, source, target, types)
+    calls.run_program()
+    calls.finish()
+    return calls.added
+
+
+def _function_lists(program):
+    yield program.functions, None
+    for stage in program_stages(program):
+        yield stage.local_functions, stage
+
+
+class _Unresolved(Exception):
+    """The type arguments of a call contradict each other or are not known."""
+
+
+class _TypedCalls(ScopedWalker):
+    """Names the instance in each call; :class:`.NarrowGenericCalls` deduces and clones."""
+
+    infers_locals = True
+
+    def __init__(self, program, source, target, types):
+        super().__init__(program)
+        self.literals_are_doubles = source in DOUBLE_LITERAL_SOURCES
+        self.target = target
+        self.functions = {}
+        self.added = 0
+        for functions, _ in _function_lists(program):
+            for function in functions:
+                if isinstance(function, A.FunctionNode) and not function.generic_params:
+                    self.functions.setdefault(function.name, []).append(function)
+        self.calls = _Instances(self, list(_function_lists(program)), types)
+
+    def finish(self):
+        """Resolve the calls in the instances, which may add more."""
+        while self.calls.pending:
+            function, stage = self.calls.pending.pop(0)
+            self.added += 1
+            self.run(function, stage)
+        self._drop_replaced()
+
+    def _drop_replaced(self):
+        """Remove the functions whose every call names an instance or a copy now."""
+        replaced = {id(function): function for function in self.calls.replaced}
+        lists = [functions for functions, _ in _function_lists(self.program)]
+        entries = [
+            stage.entry_point
+            for stage in program_stages(self.program)
+            if isinstance(stage.entry_point, A.FunctionNode)
+        ]
+        pending = [f for f in chain(*lists, entries) if id(f) not in replaced]
+        named = set()
+        while pending:
+            for node in pending.pop().walk():
+                if isinstance(node, A.FunctionCallNode):
+                    named.add(explicit_call_parts(node)[0])
+            for key, function in list(replaced.items()):
+                if function.name in named:
+                    pending.append(replaced.pop(key))
+        for functions in lists if replaced else ():
+            functions[:] = [f for f in functions if id(f) not in replaced]
+
+    def visit(self, node):
+        if isinstance(node, A.FunctionCallNode):
+            self.calls.resolve(node)
+
+    # What NarrowGenericCalls asks of the pass it serves.
+    def narrow_value(self, argument):
+        """The narrow type of a conversion or a call; arithmetic promotes."""
+        if isinstance(argument, (A.FunctionCallNode, A.CastNode, A.ConstructorNode)):
+            value = self.scope.infer(argument)
+            return value if _is_narrow(value) else None
+        return None
+
+    def refuse(self, what, _reason, _node):
+        raise _Unresolved(what)
+
+
+class _Instances(NarrowGenericCalls):
+    """The deduction and the instances of :class:`.NarrowGenericCalls` for other types than narrow integers."""
+
+    def __init__(self, walker, lists, types):
+        super().__init__(walker, lists, _narrow_integer)
+        self.types = types
+        self.lists = lists
+        self.replaced = []
+        self.copies = {}
+
+    def resolve(self, node):
+        """Name the instance that ``node`` calls when a type argument is one of the wanted types."""
+        name, explicit = explicit_call_parts(node)
+        if name not in self.generics or not isinstance(
+            getattr(node, "function", None), A.IdentifierNode
+        ):
+            return None
+        if self.legalizer.literals_are_doubles:
+            self._type_literals(name, node)
+        found = []
+        for primary in self._candidates(name, len(node.arguments or [])):
+            try:
+                deduced = self._bindings(primary, node, explicit)
+            except _Unresolved:
+                continue
+            if deduced is not None and set(deduced[0]) <= set(deduced[1]):
+                found.append((primary, *deduced))
+        plain = None if explicit or not found else self._exact_function(name, node)
+        if plain is not None:
+            set_child(node, "function", None, A.IdentifierNode(self._copy(plain)))
+            return None
+        if not any(self._wanted(entry[2]) for entry in found):
+            return None
+        primary, parameters, bindings = self._most_specific(name, found, node)
+        if not self._wanted(bindings):
+            return None
+        arguments = tuple(bindings[parameter] for parameter in parameters)
+        callee = self._specialization(name, arguments)
+        if callee is None:
+            known = len(self.pending)
+            callee = self._instance(primary, arguments, bindings, node)
+            self.replaced.append(primary)
+            for function, _stage in self.pending[known:]:
+                spellings = {key: bound.spelling for key, bound in bindings.items()}
+                substitute_value_parameters(function, spellings, name)
+                self.legalizer.scope.functions[callee] = function.return_type
+        set_child(node, "function", None, A.IdentifierNode(callee))
+        node.generic_args = []
+        node.generic_suffix_present = False
+        return callee
+
+    def _type_literals(self, name, node):
+        """Write ``double(0.5)`` for the literal ``0.5`` where a function of this name takes a ``double`` or a ``T``."""
+        for index, argument in enumerate(node.arguments or []):
+            if not isinstance(literal_value(argument), float):
+                continue
+            for function in chain(
+                self.generics[name], self.legalizer.functions.get(name, ())
+            ):
+                parameters = function.parameters or []
+                if index >= len(parameters):
+                    continue
+                doubles = {"double", "f64"}
+                doubles |= {str(getattr(p, "name", p)) for p in function.generic_params}
+                if getattr(parameters[index].param_type, "name", None) in doubles:
+                    set_child(node, "arguments", index, call("double", [argument]))
+                    break
+
+    def _argument_binding(self, argument):
+        if isinstance(literal_value(argument), float):
+            return None
+        return super()._argument_binding(argument)
+
+    def _bindings(self, primary, node, explicit):
+        """Also binds a value parameter to the number a call names for it, as in ``power<T, 2>(x)``."""
+        values = {
+            index: _Binding(None, argument, str(argument.value))
+            for index, argument in enumerate(explicit)
+            if isinstance(argument, A.LiteralNode)
+        }
+        if not values:
+            return super()._bindings(primary, node, explicit)
+        named = [
+            A.NamedType(values[index].spelling) if index in values else argument
+            for index, argument in enumerate(explicit)
+        ]
+        return super()._bindings(primary, node, named)
+
+    def _wanted(self, bindings):
+        return self.types is None or any(
+            isinstance(bound.value, HubType)
+            and (bound.value.kind, bound.value.bits) in self.types
+            for bound in bindings.values()
+        )
+
+    def _exact_function(self, name, node):
+        """The function that is not generic whose parameters have the types of the arguments."""
+        scope = self.legalizer.scope
+        arguments = [_argument_type(item, scope) for item in node.arguments or []]
+        exact = [
+            function
+            for function in self.legalizer.functions.get(name, ())
+            if len(function.parameters or []) == len(arguments)
+            and all(
+                _rank(argument, parameter) == _EXACT
+                for argument, parameter in zip(arguments, _signature(function))
+            )
+        ]
+        # The definition rather than its prototype.
+        return next((f for f in exact if f.body is not None), None)
+
+    def _copy(self, function):
+        """The name of a copy of ``function`` that no generic function shares."""
+        if id(function) in self.copies:
+            return self.copies[id(function)]
+        name, ordinal = f"{function.name}_plain", 1
+        while name in self.taken:
+            name, ordinal = f"{function.name}_plain_{ordinal}", ordinal + 1
+        self.taken.add(name)
+        self.copies[id(function)] = name
+        copy = clone(function)
+        copy.name = name
+        for functions, stage in self.lists:
+            place = next((i for i, f in enumerate(functions) if f is function), None)
+            if place is not None:
+                functions.insert(place + 1, copy)
+                self.pending.append((copy, stage))
+        self.legalizer.scope.functions[name] = function.return_type
+        same = _signature(function)
+        self.replaced += [
+            other
+            for other in self.legalizer.functions[function.name]
+            if _signature(other) == same
+        ]
+        return name
+
+    def _most_specific(self, name, found, node):
+        def bare(entry):
+            primary, parameters, _ = entry
+            return sum(
+                getattr(parameter.param_type, "name", None) in parameters
+                for parameter in primary.parameters or []
+            )
+
+        found = sorted(found, key=bare)
+        if len(found) > 1 and bare(found[0]) == bare(found[1]):
+            raise TargetRefusal(
+                f"the call of '{name}' fits several generic functions equally well, and {self.legalizer.target} "
+                "output needs to know which one it names"
+            )
+        return found[0]
+
+
+def _narrow_integer(type_or_spelling):
+    value = type_from_node(type_or_spelling)
+    return value if _is_narrow(value) else None

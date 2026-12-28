@@ -704,6 +704,9 @@ class MetalConstexprMixin:
             text = self.substitute_template_value_text(
                 text, bindings=active_bindings, honor_shadowing=False
             ).strip()
+        if not is_default:
+            # The calling body's constants; a default is written where the template is declared.
+            text = self.substitute_local_integral_constant_text(text)
         normalized = re.sub(r"\s+", " ", text)
         if normalized in {"true", "false"}:
             return normalized

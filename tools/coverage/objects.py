@@ -111,16 +111,18 @@ OBJECTS: dict[str, Object] = {
         "FeedbackTexture2DArray<SAMPLER_FEEDBACK_MIN_MIP>", None, "u"
     ),
 }
+# A probe can bind three input buffers (float, int and uint) and an output at u0 through u3. In Rust and SPIR-V,
+# t registers take their slots before u registers, so a texture at t0 would displace the host's buffers.
+_REGISTERS = {"t": "t4", "u": "u8"}
+
 # The samplers a method takes, and the texture a feedback texture's methods sample, by the opaque type a feature
 # list gives them: the declared type, its name and its register.
 SAMPLERS = {
     "sampler": ("SamplerState", "smp", "s0"),
     "sampler_cmp": ("SamplerComparisonState", "cmp", "s1"),
-    "Texture2D": ("Texture2D<float4>", "tex", "t0"),
-    "Texture2DArray": ("Texture2DArray<float4>", "tex", "t0"),
+    "Texture2D": ("Texture2D<float4>", "tex", _REGISTERS["t"]),
+    "Texture2DArray": ("Texture2DArray<float4>", "tex", _REGISTERS["t"]),
 }
-# The probe's buffers take the first registers of their class; resources bind after them.
-_REGISTERS = {"t": "t0", "u": "u8"}
 
 
 @dataclass(frozen=True)
@@ -185,6 +187,15 @@ UNIFORMS: dict[str, dict[str, Uniform]] = {
     "crossgl": {
         **_GLSL_UNIFORMS,
         **_same("sampler2DArray"),
+        # OpenCL C images have separate samplers. Queries do not bind one.
+        **_same(
+            "texture1DArray",
+            "texture2D",
+            "texture2DMS",
+            "texture3D",
+            "itexture2D",
+            "utexture2D",
+        ),
         **_acceleration_structure("accelerationStructureEXT"),
         **_same("ByteAddressBuffer", "RWByteAddressBuffer", DESCRIPTOR_HANDLE),
         # rust-gpu's runtime arrays of words, which CrossGL declares as unsized buffers.
@@ -316,6 +327,7 @@ class Receiver:
         kind = OBJECTS.get(owner)
         if kind is None:
             raise ProbeError(f"no probe for {owner} objects yet")
+        self.owner = owner
         self.dialect = dialect
         held = element(owner, method)
         spelling = kind.spelling.format(element=dialect.type(held) if held else "")

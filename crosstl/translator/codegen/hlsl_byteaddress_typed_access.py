@@ -13,7 +13,7 @@ which is how ``hlsl_half_storage`` keeps binary16 structured-buffer elements too
 
 HLSL has no 8-bit load or store, and a byte written through a 32-bit word would race with the writes other
 invocations make to its neighbours, so 8-bit members stay refused. Slang's ``ByteAddressBuffer`` has the same
-templated methods, so the Slang generator uses these helpers too.
+templated methods, so the Slang generator uses these helpers too. slangc loads and stores 8-bit types with them.
 """
 
 from __future__ import annotations
@@ -33,6 +33,8 @@ __all__ = [
 
 # CrossGL component type -> the HLSL scalar its bytes move as.
 _STORAGE_SCALARS = {
+    "int8_t": "int8_t",
+    "uint8_t": "uint8_t",
     "int16_t": "int16_t",
     "uint16_t": "uint16_t",
     "float16_t": "uint16_t",
@@ -41,6 +43,7 @@ _STORAGE_SCALARS = {
     "double": "double",
 }
 _VALUE_PATH = re.compile(r"[A-Za-z_]\w*(?:\.\w+|\[\d+\])*")
+_EIGHT_BIT = frozenset({"int8_t", "uint8_t"})
 _SIXTEEN_BIT = frozenset({"int16_t", "uint16_t", "float16_t"})
 
 
@@ -60,7 +63,10 @@ def hlsl_byteaddress_component_refusal(codegen, member_info):
         component_type = leaf.get("component_type")
         if size == 4:
             continue
-        if component_type not in _STORAGE_SCALARS:
+        if component_type not in _STORAGE_SCALARS or (
+            component_type in _EIGHT_BIT
+            and not getattr(codegen, "byte_address_8_bit_access", False)
+        ):
             return (
                 f"{size * 8}-bit {component_type} components have no ByteAddressBuffer "
                 "load or store (it has no 8-bit memory access)"

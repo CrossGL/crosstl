@@ -211,3 +211,33 @@ def test_references_to_values_are_buffers(tmp_path, target, tool, count):
         pytest.skip(f"{tool[0]} is not installed")
     (tmp_path / f"out.{target}").write_text(code, encoding="utf-8")
     _run([tool[0], f"out.{target}", *tool[1:]], tmp_path)
+
+
+TWICE = """
+#include <metal_stdlib>
+using namespace metal;
+struct Camera { float4x4 view; float4 planes[2]; };
+struct Frame { Camera main; Camera shadows[3]; uint count; };
+struct V { float4 position [[position]]; };
+fragment float4 heat(V in [[stage_in]], device Frame& frame [[buffer(1)]], const device Frame& last [[buffer(2)]]) {
+    frame.count += 1;
+    return in.position + frame.shadows[1].planes[0] + last.main.planes[1];
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "target, expected",
+    [
+        ("directx", r"RWStructuredBuffer<\w+> frame"),
+        ("opengl", r"buffer frameBuffer"),
+        ("wgsl", r"var<storage, read_write> frame"),
+        ("slang", r"RWStructuredBuffer<.*> frame"),
+    ],
+)
+def test_a_structure_that_holds_another_twice_is_a_buffer(tmp_path, target, expected):
+    path = tmp_path / "twice.metal"
+    path.write_text(TWICE)
+    code = crosstl.translate(str(path), target, format_output=False)
+    assert re.search(expected, code), code
+    assert not re.search(r"\binout\s+Frame\b|\bin\s+Frame\b", code)

@@ -77,22 +77,22 @@ def _outcomes(tmp_path, source):
 @pytest.mark.parametrize(
     "source, expected",
     [
-        # Metal and Slang declare a block without a declared layout with no offsets.
+        # Metal declares a block without a declared layout with no offsets, and Slang writes packoffset.
         (
             _cbuffer("", "float s; vec3 v @offset(32);", "s + v.y"),
-            {"metal": "placement", "slang": "placement"},
+            {"metal": "placement"},
         ),
-        # HLSL packing puts v at byte 4, so Slang's Direct3D layout would not agree with the offset.
+        # HLSL packing puts v at byte 4, so Slang names its register for Direct3D.
         (
             _cbuffer("", "float s; vec3 v @offset(16);", "s + v.y"),
-            {"slang": "placement"},
+            {},
         ),
         # Metal plans a block with a declared layout and places its offsets.
         (
             _cbuffer(
                 " @buffer_layout(std140)", "float s; vec3 v @offset(32);", "s + v.y"
             ),
-            {"slang": "placement"},
+            {},
         ),
         # slangc moves a push-constant [[vk::offset]] to the member's std430 alignment; GLSL cannot write it.
         # Metal plans a push-constant block with its push-constant layout.
@@ -379,3 +379,10 @@ def test_metal_places_push_constant_blocks_and_the_structs_planned_blocks_hold(
     """
     metal = _translate(tmp_path, source, "metal")
     _metal_offsets_hold(tmp_path, metal, offsets)
+
+
+def test_slang_names_the_registers_where_hlsl_packing_would_move_a_member(tmp_path):
+    source = _cbuffer("", "float s; vec3 v @offset(16);", "s + v.y")
+    code = _translate(tmp_path, source, "slang")
+    assert "float s : packoffset(c0);" in code
+    assert "float3 v : packoffset(c1);" in code

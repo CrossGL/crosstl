@@ -87,6 +87,54 @@ def test_control_input_is_unsized_and_its_output_keeps_the_patch_size(tmp_path):
     _glslang(tmp_path, code, "tesc")
 
 
+def test_rust_control_writes_use_the_builtin_in_both_glsl_profiles(tmp_path):
+    path = tmp_path / "probe.rs"
+    path.write_text("""#![no_std]
+use spirv_std::glam::*;
+use spirv_std::spirv;
+
+#[spirv(tessellation_control(output_vertices = 3))]
+pub fn main(
+    #[spirv(invocation_id)] id: u32,
+    position: [Vec4; 3],
+    out_position: &mut [Vec4; 3],
+    #[spirv(tess_level_outer)] outer: &mut [f32; 4],
+    #[spirv(tess_level_inner)] inner: &mut [f32; 2],
+) {
+    out_position[id as usize] = position[id as usize] * 2.0;
+    outer[0] = 1.0;
+    outer[1] = 1.0;
+    outer[2] = 1.0;
+    inner[0] = 1.0;
+}
+""")
+    for backend in ("opengl", "gles"):
+        code = crosstl.translate(str(path), backend=backend, format_output=False)
+        assert "out_position[gl_InvocationID] =" in code
+        assert "position[uint(id)]" in code
+        _glslang(tmp_path, code, "tesc")
+
+
+def test_control_writes_through_an_unsigned_copy_keep_the_read_index(tmp_path):
+    source = CONTROL.replace(
+        "out_pos[gl_InvocationID] = in_pos[gl_InvocationID];",
+        "uint id = uint(gl_InvocationID); out_pos[uint(id)] = in_pos[uint(id)];",
+    )
+    for backend in ("opengl", "gles"):
+        code = _translate(tmp_path, source, backend=backend)
+        assert "out_pos[gl_InvocationID] = in_pos[uint(id)];" in code
+        _glslang(tmp_path, code, "tesc")
+
+
+def test_a_modified_index_is_not_replaced_with_the_invocation_id(tmp_path):
+    source = CONTROL.replace(
+        "out_pos[gl_InvocationID] = in_pos[gl_InvocationID];",
+        "uint id = uint(gl_InvocationID); id += 1u; out_pos[id] = in_pos[id];",
+    )
+    code = _translate(tmp_path, source)
+    assert "out_pos[id] = in_pos[id];" in code
+
+
 def test_inner_dimensions_of_a_per_vertex_input_keep_their_sizes(tmp_path):
     code = _evaluation(
         tmp_path,

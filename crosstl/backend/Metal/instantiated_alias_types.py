@@ -36,6 +36,7 @@ from .alias_template_types import (
     find_alias_templates,
 )
 from .constraint_variables import ConstraintVariables, constraint_variables
+from .name_patterns import any_name
 from .signedness_traits import expand_signedness_traits
 from .struct_member_types import StructMemberTypes
 
@@ -100,10 +101,7 @@ class InstantiatedAliasTypes:
             if len(re.findall(rf"\busing\s+{re.escape(name)}\s*=", masked)) == 1
         }
         self._reference_re = (
-            re.compile(
-                _QUALIFIER
-                + rf"(?:{'|'.join(re.escape(name) for name in sorted(self._names))})\s*<"
-            )
+            re.compile(_QUALIFIER + rf"(?:{any_name(sorted(self._names))})\s*<")
             if self._names
             else None
         )

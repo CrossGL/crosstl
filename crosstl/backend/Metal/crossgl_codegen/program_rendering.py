@@ -24,6 +24,7 @@ from ..MetalParser import (
 )
 from ..null_array_parameters import declare_null_array_parameters
 from ..portable_builtins import generate_portable_builtin_support_code
+from ..reference_arrays import point_reference_arrays
 from ..static_array_members import hoist_static_array_members
 from ..struct_packing import lower_struct_packing
 from ..unscoped_enums import (
@@ -49,6 +50,7 @@ class MetalProgramRenderingMixin:
         self.small_vector_index_operations = set()
         self.metal_enum_arithmetic_types = {}
         self.metal_enum_member_types = {}
+        self.metal_enum_storage_types = {}
         self.wide_vector_types = {}
         self.wide_vector_binary_helpers = set()
         self.wide_vector_compound_helpers = set()
@@ -278,6 +280,7 @@ class MetalProgramRenderingMixin:
             if isinstance(enum, EnumNode):
                 self.register_metal_enum_arithmetic_contract(enum)
         self.metal_enum_index_values = enumerator_index_values(enums)
+        point_reference_arrays(self, functions)
         self.metal_fetched_struct_names = framebuffer_fetch_struct_names(
             functions,
             [
@@ -337,7 +340,7 @@ class MetalProgramRenderingMixin:
                 for member, _value in enum.members
             }
             for enum, enum_name in emitted_enums:
-                code += f"    enum {enum_name} {{\n"
+                code += f"    enum {enum_name}{self.enum_storage_suffix(enum)} {{\n"
                 # An enumerator is in scope from its own definition on, also in a scoped enum's later
                 # initializers (C++17 [basic.scope.pdecl]/3): ``enum class W { P = 2, Q = P + 3 }``.
                 declared_members = {}

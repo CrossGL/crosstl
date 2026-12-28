@@ -16,8 +16,9 @@ At the centre of a texel a linear filter gives that texel all of the weight, and
 applies the wrap mode of the texture. A gather with a reference compares each texel, through ``textureLod``, or
 through ``textureGrad`` with zero gradients for an array, which has no ``textureLod`` in GLSL ES 3.00.
 
-Gathers of cube maps, whose four texels can lie on several faces, and with a component that is not a constant stay as
-they are, and the generator refuses them.
+The four texels of a cube map can lie on several faces. Their centres are placed on the face the direction points to,
+and a centre beyond an edge of that face is folded onto the neighbouring one. A gather with a component that is not a
+constant stays as it is, and the generator refuses it.
 """
 
 from __future__ import annotations
@@ -43,8 +44,15 @@ _FORMS = {
     "textureGatherCompareOffset": (True, True),
 }
 # Texture type -> the number of its coordinates.
-_TEXTURES = {"sampler2D": 2, "sampler2DArray": 3, "texture2D": 2, "texture2DArray": 3}
-_SHADOWS = {"sampler2DShadow": 2, "sampler2DArrayShadow": 3}
+_TEXTURES = {
+    "sampler2D": 2,
+    "sampler2DArray": 3,
+    "samplerCube": 3,
+    "texture2D": 2,
+    "texture2DArray": 3,
+    "textureCube": 3,
+}
+_SHADOWS = {"sampler2DShadow": 2, "sampler2DArrayShadow": 3, "samplerCubeShadow": 3}
 _SAMPLERS = frozenset(
     {
         "sampler",
@@ -55,6 +63,46 @@ _SAMPLERS = frozenset(
     }
 )
 _CORNERS = ("vec2(0.0, 1.0)", "vec2(1.0, 1.0)", "vec2(1.0, 0.0)", "vec2(0.0, 0.0)")
+# The face a direction points to, with the axes of its coordinates (OpenGL 4.6 table 8.19), then each texel's centre in
+# the face's coordinates from -1 to 1. Beyond an edge the distance past it is taken from the major axis instead, which
+# is the centre of the texel across that edge. No texel lies beyond a corner, so there the neighbour's last one is used.
+_CUBE = """
+vec3 away = abs(place);
+vec3 major;
+vec3 across;
+vec3 down = vec3(0.0, -1.0, 0.0);
+if (away.z >= away.x && away.z >= away.y) {
+    float side = place.z < 0.0 ? -1.0 : 1.0;
+    major = vec3(0.0, 0.0, side);
+    across = vec3(side, 0.0, 0.0);
+} else if (away.y >= away.x) {
+    float side = place.y < 0.0 ? -1.0 : 1.0;
+    major = vec3(0.0, side, 0.0);
+    across = vec3(1.0, 0.0, 0.0);
+    down = vec3(0.0, 0.0, side);
+} else {
+    float side = place.x < 0.0 ? -1.0 : 1.0;
+    major = vec3(side, 0.0, 0.0);
+    across = vec3(0.0, 0.0, -side);
+}
+float size = float(textureSize(image, 0).x);
+vec2 middle = vec2(dot(place, across), dot(place, down)) / dot(place, major);
+vec2 texel = floor((middle * 0.5 + 0.5) * size - 0.5) + 0.5;
+float last = 1.0 - 1.0 / size;
+PREFIXvec4 texels = PREFIXvec4(0);
+for (int corner = 0; corner < 4; corner++) {
+    vec2 step = vec2(corner == 1 || corner == 2 ? 1.0 : 0.0, corner < 2 ? 1.0 : 0.0);
+    vec2 centre = (texel + step) / size * 2.0 - 1.0;
+    if (abs(centre.x) > 1.0) {
+        centre.y = clamp(centre.y, -last, last);
+    }
+    float depth = min(1.0, 2.0 - max(abs(centre.x), abs(centre.y)));
+    centre = clamp(centre, vec2(-1.0), vec2(1.0));
+    vec3 direction = major * depth + across * centre.x + down * centre.y;
+    texels[corner] = SAMPLE;
+}
+return texels;
+"""
 
 
 @functools.lru_cache(maxsize=None)
@@ -80,6 +128,15 @@ def _source(name, texture, sampler, lanes, compared, offset, component):
     if offset:
         parameters.append("ivec2 offset")
     prefix = texture[0] if texture[0] in "iu" else ""
+    head = f"{prefix}vec4 {name}({', '.join(parameters)}) {{\n"
+    if "Cube" in texture:
+        sample = f"textureLod({operands}, direction, 0.0).{component}"
+        if compared:
+            sample = (
+                f"textureCompareGrad({operands}, direction, reference, "
+                "vec3(0.0), vec3(0.0))"
+            )
+        return head + _CUBE.replace("PREFIX", prefix).replace("SAMPLE", sample) + "}"
     texels = []
     for corner in _CORNERS:
         place = f"(texel + {corner}) / size"
@@ -96,7 +153,7 @@ def _source(name, texture, sampler, lanes, compared, offset, component):
     moved = " + vec2(offset)" if offset else ""
     size = "textureSize(image, 0)" + (".xy" if lanes == 3 else "")
     return (
-        f"{prefix}vec4 {name}({', '.join(parameters)}) {{\n"
+        f"{head}"
         f"vec2 size = vec2({size});\n"
         f"vec2 texel = floor(place.xy * size - 0.5) + 0.5{moved};\n"
         f"return {prefix}vec4({', '.join(texels)});\n}}"
@@ -131,7 +188,7 @@ class _Gathers(ScopedWalker):
             # A separate depth texture is named by what it holds; its sampler says whether it compares.
             plain = plain.removesuffix("Shadow")
         lanes = shapes.get(plain)
-        if lanes is None:
+        if lanes is None or offset and "Cube" in plain:
             return
         count = 2 + (sampler is not None) + compared + offset
         component = "x"

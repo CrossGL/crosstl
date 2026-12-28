@@ -21,6 +21,7 @@ from .glsl_shadow_lod import (
     is_zero_lod_literal,
     zero_lod_compare_gradient_call,
 )
+from .glsl_version_choices import compared_version
 from .glsl_version_requirements import (
     VARIABLE_GATHER_OFFSET,
     parse_version_line,
@@ -679,7 +680,9 @@ class OpenGLImageOperationMixin:
         if number is None:
             return True
         return VARIABLE_GATHER_OFFSET.satisfied_by(
-            number, profile == "es", self.current_glsl_extensions
+            compared_version(self, number),
+            profile == "es",
+            self.current_glsl_extensions,
         )
 
     def glsl_gather_offsets_are_expressible(self, offset_args):

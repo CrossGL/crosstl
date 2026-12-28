@@ -23,6 +23,7 @@ from crosstl.translator.semantics.array_values import (
     hoist_array_constructors,
 )
 from crosstl.translator.semantics.rewrite import child_slots, get_child
+from tools.coverage import validators
 
 ASSIGNED_CGL = """
 shader Arrays {
@@ -675,13 +676,36 @@ def test_cuda_and_hip_build_indexed_array_constructors_in_a_local(tmp_path, targ
 
 
 @pytest.mark.parametrize("target", ["cuda", "hip"])
-def test_cuda_and_hip_refuse_array_constructors_assigned_to_arrays(target):
+def test_cuda_and_hip_copy_array_constructors_assigned_to_arrays(tmp_path, target):
     source = TYPED_ARRAY_CONSTRUCTOR_CGL % "int b[3]; b = i32[3](7, 8, 9);"
 
-    with pytest.raises(ArrayConstructorUnsupportedError) as raised:
-        hoist_array_constructors(parse(source), target)
+    code = _translate(tmp_path, source, ".cgl", target)
 
-    assert raised.value.reason_code == "array-constructor-assigned"
+    assert "[3] = {7, 8, 9};" in code
+    assert not re.search(r"^\s*b = ", code, re.M)
+    assert re.search(r"^\s*b\[\w+\] = ", code, re.M)
+
+
+WGSL_ZEROED = """
+var<workgroup> tile: array<array<f32, 3>, 2>;
+@group(0) @binding(0) var<storage, read_write> o: array<f32>;
+@compute @workgroup_size(4)
+fn main(@builtin(local_invocation_index) i: u32) {
+    tile[i & 1u][i % 3u] = f32(i);
+    workgroupBarrier();
+    o[i] = tile[1][i % 3u];
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+def test_cuda_and_hip_fill_an_array_with_one_constant_in_a_loop(tmp_path, target):
+    code = _translate(tmp_path, WGSL_ZEROED, ".wgsl", target)
+
+    assert re.search(r"tile\[zero_index\]\[cgl_element_0\] = 0\.0f;", code)
+    if not validators.missing(target):
+        verdict = validators.validate(target, code, "compute")
+        assert verdict.accepted, verdict.log
 
 
 @pytest.mark.parametrize("target", ["cuda", "hip"])

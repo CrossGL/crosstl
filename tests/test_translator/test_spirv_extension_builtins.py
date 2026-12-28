@@ -9,6 +9,7 @@ import pytest
 import crosstl
 from crosstl.translator.codegen.spirv_extension_builtins import unmapped_builtin_reason
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
+from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.semantics.builtin_values import BuiltinValueUnsupportedError
 
 FRAGMENT_INPUT = """shader Probe {
@@ -285,3 +286,45 @@ def test_draw_parameter_outside_the_vertex_stage_is_refused(tmp_path):
     source = FRAGMENT_INPUT.replace("TYPE", "int").replace("NAME", "gl_BaseVertex")
     with pytest.raises(BuiltinValueUnsupportedError, match=r"input of vertex"):
         _translate(tmp_path, source.replace("READ", ""))
+
+
+@pytest.mark.parametrize("template", [FRAGMENT_INPUT, COMPUTE_INPUT])
+@pytest.mark.parametrize(
+    "name, type_name, builtin, capability, extension", ANY_STAGE_BUILTINS
+)
+def test_any_stage_inputs_survive_spirv_import_without_debug_names(
+    tmp_path, template, name, type_name, builtin, capability, extension
+):
+    original = _translate(tmp_path, _source(template, name, type_name, ""))
+    # BuiltIn is authoritative even for a module stripped of every OpName.
+    assembly = re.sub(r"(?m)^\s*OpName .*?$", "", original)
+    path = tmp_path / "probe.spvasm"
+    path.write_text(assembly)
+    _validate(tmp_path, assembly)
+    converted = crosstl.translate(str(path), backend="cgl", format_output=False)
+    assert f"@{name}" in converted
+    assert f"@builtin({builtin})" not in converted
+    rebuilt = crosstl.translate(str(path), backend="vulkan", format_output=False)
+    _builtin_variable_has_no_location(rebuilt, builtin)
+    assert f"OpCapability {capability}" in rebuilt
+    assert f'OpExtension "{extension}"' in rebuilt
+    _validate(tmp_path, rebuilt)
+
+
+@pytest.mark.parametrize("target", ["wgsl", "metal", "cuda", "hip", "slang"])
+@pytest.mark.parametrize(
+    "name, type_name, builtin, capability, extension", ANY_STAGE_BUILTINS
+)
+def test_a_target_without_the_input_does_not_read_a_variable_that_nothing_writes(
+    tmp_path, target, name, type_name, builtin, capability, extension
+):
+    path = tmp_path / "probe.spvasm"
+    path.write_text(_translate(tmp_path, _source(COMPUTE_INPUT, name, type_name, "")))
+    if target == "slang":
+        output = crosstl.translate(str(path), backend=target, format_output=False)
+        assert f"builtin({builtin}:{type_name})" in output
+    elif (target, name) == ("cuda", "gl_SMIDNV"):
+        assert "smid" in crosstl.translate(str(path), backend=target)
+    else:
+        with pytest.raises(TranslationDiagnostic, match=name):
+            crosstl.translate(str(path), backend=target)

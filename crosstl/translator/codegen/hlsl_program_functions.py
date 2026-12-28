@@ -18,14 +18,19 @@ list was taken, and the stages must be the same objects. A pass that appends, re
 stage therefore makes the generator walk again. Every answer is a new list, because callers extend the list they
 receive. The calls in each function's body and the types of its variables, which two dozen of those analyses look through, are
 kept the same way.
-The generator drops the kept list when emission starts and when the attempt ends, including by an error.
+
+Resource and stage analyses also inspect the nodes of the program and its lowered function bodies. They share
+a bounded program walk for this same read-only phase. The generator drops both the list and the walk when
+emission starts and when the attempt ends, including by an error.
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Iterator
 
-__all__ = ["HlslProgramFunctions", "program_container_shape"]
+from .ast_walk import WalkedProgram, walk_ast_values
+
+__all__ = ["HlslProgramFunctions", "functions_in_walk", "program_container_shape"]
 
 _SEQUENCES = (list, tuple)
 
@@ -49,17 +54,35 @@ def program_container_shape(root: Any) -> tuple:
     return tuple(shape)
 
 
+def functions_in_walk(nodes: Iterable[Any]) -> list:
+    """Functions, stage-local functions and lambdas, in program order."""
+    return [
+        node for node in nodes if hasattr(node, "body") and hasattr(node, "parameters")
+    ]
+
+
 class HlslProgramFunctions:
     """The function list of one program, kept for one analysis phase."""
 
-    __slots__ = ("root", "functions", "shape", "_calls", "_variable_types")
+    __slots__ = ("root", "functions", "shape", "_calls", "_variable_types", "_walked")
 
-    def __init__(self, root: Any, functions: list) -> None:
+    def __init__(self, root: Any, functions: list | None = None) -> None:
         self.root = root
+        self._walked = WalkedProgram(root)
+        if functions is None:
+            functions = functions_in_walk(self._walked.walk(root))
         self.functions = tuple(functions)
         self.shape = program_container_shape(root)
         self._calls = {}
         self._variable_types = {}
+
+    def walk(self, root: Any) -> Iterator[Any]:
+        """Share read-only walks until a program container changes."""
+        if root is self.root and program_container_shape(root) != self.shape:
+            self._walked = None
+        if self._walked is None:
+            return walk_ast_values(root)
+        return self._walked.walk(root)
 
     def calls(self, body: Any, collect: Callable[[Any], list]) -> tuple:
         """What ``collect`` finds in the function body ``body``, looked for once."""

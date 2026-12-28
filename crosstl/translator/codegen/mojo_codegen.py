@@ -17,6 +17,7 @@ from ..ast import (
     MemberAccessNode,
     MeshOpNode,
     PointerAccessNode,
+    PointerReinterpretNode,
     RayQueryOpNode,
     RayTracingOpNode,
     StructNode,
@@ -33,7 +34,7 @@ from ..refusals import MojoRefusal
 from ..semantics.declared_types import declared_type_names
 from ..unhandled import UNHANDLED
 from .array_utils import collect_literal_int_constants
-from .comma_expressions import is_comma_expression, refuse_comma_expression
+from .comma_expressions import is_comma_expression
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
 from .enum_utils import type_node_contains_generic_parameter
 from .generic_function_utils import (
@@ -58,10 +59,12 @@ from .mojo_math_helpers import MojoMathHelperMixin
 from .mojo_matrix_ops import MojoMatrixOpMixin
 from .mojo_numeric_functions import MOJO_NUMERIC_CALLABLE_NAMES
 from .mojo_pointer_expressions import MojoPointerExpressionMixin
+from .mojo_pointer_values import NULL_POINTER, type_pointer_values
 from .mojo_private_globals import MojoPrivateGlobalMixin
 from .mojo_refusals import (  # noqa: F401  (registers the Mojo refusal)
     MojoLoweringRefused,
 )
+from .mojo_remainders import MojoRemainderMixin
 from .mojo_resource_access import MojoResourceAccessMixin
 from .mojo_resource_calls import MojoResourceCallMixin
 from .mojo_resource_helpers import MojoResourceHelperMixin
@@ -69,6 +72,7 @@ from .mojo_resource_types import MojoResourceTypeMixin
 from .mojo_result_types import MojoResultTypeMixin
 from .mojo_return_aliases import MojoReturnAliasMixin
 from .mojo_semantics import MojoSemanticMixin
+from .mojo_sequenced_expressions import MojoSequencedExpressionMixin
 from .mojo_shared_memory import SHARED_ARRAY, MojoSharedMemoryMixin
 from .mojo_split_builtins import MojoSplitBuiltinMixin
 from .mojo_stage_contracts import MojoStageContractMixin
@@ -235,6 +239,7 @@ __all__ = [
 
 class MojoCodeGen(
     MojoKernelArgumentMixin,
+    MojoSequencedExpressionMixin,
     MojoBufferObjectMixin,
     MojoPrivateGlobalMixin,
     MojoStageContractMixin,
@@ -265,6 +270,7 @@ class MojoCodeGen(
     MojoSplitBuiltinMixin,
     MojoSharedMemoryMixin,
     MojoArithmeticConversionMixin,
+    MojoRemainderMixin,
     MojoResultTypeMixin,
 ):
     """Emit Mojo-like shader source from the shared CrossGL AST."""
@@ -285,6 +291,7 @@ class MojoCodeGen(
         self.reset_mojo_private_globals()
         self.variable_types = {}
         self.enum_types = {}
+        self.enum_constant_types = {}
         self.enum_variant_aliases = {}
         self.enum_variant_values = {}
         self.enum_variant_constructors = {}
@@ -305,6 +312,7 @@ class MojoCodeGen(
         self.mojo_resource_binding_cursors = {}
         self.mojo_source_resource_bindings = {}
         self.mojo_used_resource_bindings = {}
+        self.mojo_resource_owners, self.mojo_resource_owner = {}, None
         self.mojo_resource_binding_initializers = {}
         self.required_resource_types = set()
         self.required_resource_sample_types = set()
@@ -333,15 +341,7 @@ class MojoCodeGen(
         self.required_geometry_stream_helpers = set()
         self.required_tessellation_patch_helpers = set()
         self.required_mesh_helpers = set()
-        self.required_reinterpret_helpers = set()
-        self.requires_bitcast_import = False
-        self.requires_threadfence_import = False
-        self.requires_atomic_import = False
-        self.required_texture_runtime = set()
-        self.mojo_image_formats = {}
-        self.mojo_resource_argument_types = {}
-        self.requires_shared_memory_imports = False
-        self.required_bit_imports = set()
+        self._reset_module_imports()
         self.required_wave_helpers = {}
         self.required_ray_helpers = set()
         self.required_helpers = set()
@@ -382,6 +382,8 @@ class MojoCodeGen(
         self.swizzle_assignment_counter = 0
         self.increment_expression_counter = 0
         self.expression_prelude_stack = []
+        self.mojo_sequenced_count = 0
+        self.mojo_sequenced_operators = {}
         self.type_mapping = {
             # Scalar Types
             "void": "None",
@@ -579,6 +581,7 @@ class MojoCodeGen(
             MOJO_CALLABLE_FUNCTION_NAMES | MOJO_NUMERIC_CALLABLE_NAMES,
             "Mojo",
             non_calls=MOJO_NON_CALLS,
+            refuse_reserved=True,
         )
         return output
 
@@ -594,6 +597,7 @@ class MojoCodeGen(
         # A storage block holding one runtime-sized array is that array: a pointer argument of the kernel.
         lower_mojo_single_array_storage_blocks(ast)
         self.mark_mojo_shared_array_values(ast)
+        type_pointer_values(ast)
         self.called_math_helpers = self.math_helpers_called_by(ast)
         self.struct_types = {}
         self.function_return_types = {}
@@ -609,6 +613,7 @@ class MojoCodeGen(
         self.reset_mojo_kernel_arguments(ast)
         self.reset_mojo_private_globals()
         self.enum_types = {}
+        self.enum_constant_types = {}
         self.enum_variant_aliases = {}
         self.enum_variant_values = {}
         self.enum_variant_constructors = {}
@@ -631,6 +636,7 @@ class MojoCodeGen(
         self.mojo_resource_binding_cursors = {}
         self.mojo_source_resource_bindings = {}
         self.mojo_used_resource_bindings = {}
+        self.mojo_resource_owners, self.mojo_resource_owner = {}, None
         self.mojo_resource_binding_initializers = {}
         self.required_resource_types = set()
         self.required_resource_sample_types = set()
@@ -659,15 +665,7 @@ class MojoCodeGen(
         self.required_geometry_stream_helpers = set()
         self.required_tessellation_patch_helpers = set()
         self.required_mesh_helpers = set()
-        self.required_reinterpret_helpers = set()
-        self.requires_bitcast_import = False
-        self.requires_threadfence_import = False
-        self.requires_atomic_import = False
-        self.required_texture_runtime = set()
-        self.mojo_image_formats = {}
-        self.mojo_resource_argument_types = {}
-        self.requires_shared_memory_imports = False
-        self.required_bit_imports = set()
+        self._reset_module_imports()
         self.required_wave_helpers = {}
         self.required_ray_helpers = set()
         self.required_helpers = set()
@@ -706,6 +704,8 @@ class MojoCodeGen(
         self.swizzle_assignment_counter = 0
         self.increment_expression_counter = 0
         self.expression_prelude_stack = []
+        self.mojo_sequenced_count = 0
+        self.mojo_sequenced_operators = {}
 
         header = "# Generated Mojo Shader Code\n"
         header += "from std.math import *\n"
@@ -855,6 +855,8 @@ class MojoCodeGen(
             header += "from max.gpu.memory import AddressSpace\n"
         if self.requires_atomic_import:
             header += "from std.atomic import Atomic\n"
+        if self.required_sync_imports:
+            header += f"from max.gpu.sync import {', '.join(sorted(self.required_sync_imports))}\n"
         if self.requires_threadfence_import:
             header += "from max.gpu.intrinsics import threadfence\n"
         if "StaticTuple[" in code:
@@ -875,6 +877,19 @@ class MojoCodeGen(
             + wave_helpers
             + code
         )
+
+    def _reset_module_imports(self):
+        """Keep the imports and resource types of each emitted module local to it."""
+        self.required_reinterpret_helpers = set()
+        self.requires_bitcast_import = False
+        self.required_sync_imports = set()
+        self.requires_threadfence_import = False
+        self.requires_atomic_import = False
+        self.required_texture_runtime = set()
+        self.mojo_image_formats = {}
+        self.mojo_resource_argument_types = {}
+        self.requires_shared_memory_imports = False
+        self.required_bit_imports = set()
 
     def reject_parameterized_generic_enum_specializations(self, ast):
         if not self.generic_enum_struct_definitions:
@@ -922,12 +937,17 @@ class MojoCodeGen(
         code = self.generate_expression_value(expr, target_type, target_context)
         if target_type is None or isinstance(expr, (str, int, float, bool)):
             return code
+        code = self.mojo_generic_pointer(expr, code, target_type)
         return self.mojo_converted_to_target(expr, code, target_type)
 
     def generate_expression_value(self, expr, target_type=None, target_context=None):
         """Render a CrossGL expression as Mojo expression syntax in its own type."""
         if is_comma_expression(expr):
-            return refuse_comma_expression("Mojo", expr)
+            return self.generate_mojo_comma_expression(
+                expr, target_type, target_context
+            )
+        if isinstance(expr, IdentifierNode) and NULL_POINTER in expr.annotations:
+            return f"{self.map_type(expr.annotations[NULL_POINTER])}.unsafe_dangling()"
         shared_array = self.mojo_shared_array_value(expr)
         if shared_array is not None:
             return shared_array
@@ -955,6 +975,8 @@ class MojoCodeGen(
             return self.generate_constructor_node(expr, target_type, target_context)
         elif isinstance(expr, CastNode):
             return self.generate_cast_node(expr)
+        elif isinstance(expr, PointerReinterpretNode):
+            return self.generate_mojo_pointer_view(expr)
         elif isinstance(expr, SwizzleNode):
             return self.generate_swizzle_node(expr)
         elif isinstance(expr, BuiltinVariableNode):

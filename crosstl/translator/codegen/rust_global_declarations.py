@@ -7,6 +7,7 @@ from ..ast import (
     StructNode,
 )
 from .rust_gpu_constants import rust_const_initializer_reason
+from .rust_gpu_spelling import GLAM_MATRIX
 from .rust_resource_bindings import (
     refuse_module_stage_interface,
     refuse_unbound_rust_resource,
@@ -313,6 +314,8 @@ class RustGlobalDeclarationMixin:
         scalar_initializer = self.rust_scalar_default_literal(rust_type)
         if scalar_initializer is not None:
             return scalar_initializer
+        if GLAM_MATRIX.fullmatch(rust_type):
+            return f"{self.rust_constructor_path(rust_type)}::ZERO"
         return "Default::default()"
 
     def rust_array_innermost_type(self, rust_type):

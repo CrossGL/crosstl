@@ -11,14 +11,18 @@ tessellation stage has ``gl_MaxPatchVertices`` (32) elements, a geometry input o
 primitive, and ``gl_out`` one per output control point.
 
 ``gl_in.length()`` and ``gl_out.length()`` fold to those lengths. A use the arrays cannot express (a whole
-``gl_in[i]`` value, ``gl_out`` outside a tessellation control stage, or a block member other than ``gl_Position``
-and ``gl_PointSize``) is left in place, so the emitter refuses it as an unknown variable.
+``gl_in[i]`` value, ``gl_out`` outside a tessellation control stage, or another block member) is left in place, so the
+emitter refuses it as an unknown variable.
+
+``gl_ClipDistance`` and ``gl_CullDistance`` are arrays that the shader sizes, by declaring them again or by the
+constants that index them (GLSL 4.60 section 7.1.7). Every stage of the program takes the largest size it gives them.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
 from ..semantics.rewrite import child_slots, get_child, set_child
+from ..semantics.stage_distances import distance_sizes
 
 __all__ = [
     "MAX_PATCH_VERTICES",
@@ -33,6 +37,14 @@ MAX_PATCH_VERTICES = 32
 _MEMBERS = {
     "gl_Position": ("vec4", "Position"),
     "gl_PointSize": ("float", "PointSize"),
+}
+# Each has the size that the shader gives it.
+_DISTANCES = {"gl_ClipDistance": "ClipDistance", "gl_CullDistance": "CullDistance"}
+_DISTANCE_STORAGE = {
+    "Vertex": "Output",
+    "TessellationEvaluation": "Output",
+    "Geometry": "Output",
+    "Fragment": "Input",
 }
 _BLOCKS = {"gl_in": "Input", "gl_out": "Output"}
 _PREFIX = "gl_PerVertex"
@@ -56,7 +68,10 @@ def _parse_name(name):
     for block, storage in _BLOCKS.items():
         storage_tag = "In" if storage == "Input" else "Out"
         prefix = f"{_PREFIX}{storage_tag}_"
-        if name.startswith(prefix) and name[len(prefix) :] in _MEMBERS:
+        if name.startswith(prefix) and name[len(prefix) :] in {
+            **_MEMBERS,
+            **_DISTANCES,
+        }:
             return storage, name[len(prefix) :]
     return None
 
@@ -70,6 +85,8 @@ def lower_per_vertex_builtin_arrays(program, codegen):
     if program is None:
         return 0
     stages = list((getattr(program, "stages", None) or {}).items())
+    codegen.per_vertex_distance_sizes = distance_sizes(program)
+    _drop_distance_declarations(program, stages)
     count = 0
     for stage_type, stage in stages:
         model = codegen.spirv_execution_model(codegen.stage_key(stage_type))
@@ -86,6 +103,25 @@ def lower_per_vertex_builtin_arrays(program, codegen):
     for function in getattr(program, "functions", None) or ():
         count += lowering.visit(function)
     return count
+
+
+def _gives_a_size(variable):
+    declared = getattr(variable, "var_type", None)
+    return (
+        variable.name in _DISTANCES
+        and isinstance(declared, A.ArrayType)
+        and getattr(declared.element_type, "name", None) == "float"
+    )
+
+
+def _drop_distance_declarations(program, stages):
+    """Remove ``out float gl_ClipDistance[2];``, which only gives a size."""
+    holders = [(program, "global_variables")]
+    holders += [(stage, "local_variables") for _type, stage in stages]
+    for holder, field in holders:
+        variables = getattr(holder, field, None)
+        if variables:
+            variables[:] = [v for v in variables if not _gives_a_size(v)]
 
 
 def _sole_stage(codegen, stages):
@@ -144,7 +180,7 @@ class _PerVertexLowering:
         if not isinstance(element, A.ArrayAccessNode):
             return node
         block = _block_name(element.array)
-        if block is None or node.member not in _MEMBERS:
+        if block is None or node.member not in {**_MEMBERS, **_DISTANCES}:
             return node
         array = A.IdentifierNode(per_vertex_builtin_name(block, node.member))
         return A.ArrayAccessNode(array, element.index)
@@ -196,11 +232,25 @@ def per_vertex_builtin_info(codegen, name):
     """
     if str(name) in _PRIMITIVE_BUILTINS:
         return _PRIMITIVE_BUILTINS[str(name)]
+    sizes = getattr(codegen, "per_vertex_distance_sizes", None) or {}
+    if name in _DISTANCES:
+        size = sizes.get(name)
+        if size is None:
+            return None
+        stages = set(_DISTANCE_STORAGE)
+        return f"float[{size}]", _DISTANCES[name], _DISTANCE_STORAGE, stages
     parsed = _parse_name(str(name))
     if parsed is None:
         return None
     storage, member = parsed
-    element_type, builtin = _MEMBERS[member]
+    elements = ""
+    if member in _DISTANCES:
+        if member not in sizes:
+            return None
+        element_type, builtin = "float", _DISTANCES[member]
+        elements = f"[{sizes[member]}]"
+    else:
+        element_type, builtin = _MEMBERS[member]
     model = codegen.current_stage_builtin_execution_model()
     if storage == "Output":
         models = {"TessellationControl"}
@@ -217,7 +267,7 @@ def per_vertex_builtin_info(codegen, name):
             )
         else:
             length = MAX_PATCH_VERTICES
-    return f"{element_type}[{length}]", builtin, storage, models
+    return f"{element_type}[{length}]{elements}", builtin, storage, models
 
 
 def _per_vertex_stage(codegen):

@@ -23,6 +23,11 @@ refuses an OpenCL C built-in that has no CrossGL counterpart.
 
 import re
 
+from crosstl.translator.semantics.opencl_intrinsics import (
+    APPROXIMATE_MATH,
+    PORTABLE_MATH,
+)
+
 __all__ = ["format_opencl_library_call"]
 
 _RENAMES = {
@@ -33,27 +38,8 @@ _RENAMES = {
     "sub_sat": "subsat",
     "mad_sat": "madsat",
     "bit_reverse": "bitfieldReverse",
-    "fast_length": "length",
-    "fast_distance": "distance",
-    "fast_normalize": "normalize",
+    **PORTABLE_MATH,
 }
-for _prefix in ("native_", "half_"):
-    for _name in (
-        "cos",
-        "exp",
-        "exp2",
-        "exp10",
-        "log",
-        "log2",
-        "log10",
-        "powr",
-        "sin",
-        "sqrt",
-        "tan",
-    ):
-        _RENAMES[_prefix + _name] = _name
-    _RENAMES[_prefix + "rsqrt"] = "inversesqrt"
-    _RENAMES[_prefix + "recip"] = "rcp"
 
 _GROUP_OPERATIONS = {
     "add": "Add",
@@ -200,16 +186,28 @@ def _shape(type_name):
 def _operand_shape(converter, argument):
     """``(lanes, element)`` of a scalar or short vector argument, or ``None``."""
     shape = converter.opencl_shape(argument)
-    return None if shape is None else (shape[1], shape[0])
+    if shape is None:
+        return converter.opencl_argument_shape(argument)
+    return shape[1], shape[0]
 
 
 def _typed(lanes, element):
     return element if lanes == 1 else f"vec{lanes}<{element}>"
 
 
+_ADDRESS_TYPES = {
+    "size_t": "u64",
+    "uintptr_t": "u64",
+    "ptrdiff_t": "i64",
+    "intptr_t": "i64",
+}
+
+
 def _reinterpret(converter, func_name, arg):
     """``as_<type>(arg)``, or ``None`` when ``func_name`` is not one or the sizes differ."""
-    target = converter.convert_hip_type_to_crossgl(func_name[3:])
+    name = func_name[3:]
+    # The importer computes with 32-bit sizes, but a cast keeps all 64 bits of its operand.
+    target = _ADDRESS_TYPES.get(name) or converter.convert_hip_type_to_crossgl(name)
     target_shape = _shape(target)
     source_shape = _operand_shape(converter, arg)
     if target_shape is None or source_shape is None:
@@ -326,6 +324,12 @@ def format_opencl_library_call(converter, func_name, args):
     """The CrossGL expression of the OpenCL C built-in call ``func_name(args)``, or ``None``."""
     if converter.is_user_defined_function(func_name):
         return None
+    if func_name in APPROXIMATE_MATH and (
+        getattr(converter, "target", None) == "opencl"
+        or converter.normalize_target_safe_cgl
+    ):
+        # A device can implement its reduced-accuracy operations differently from the full-precision ones.
+        return f"{func_name}({', '.join(converter.visit(arg) for arg in args)})"
     if func_name in _RENAMES:
         values = ", ".join(converter.visit(arg) for arg in args)
         return f"{_RENAMES[func_name]}({values})"

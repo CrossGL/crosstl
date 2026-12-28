@@ -201,14 +201,14 @@ class VulkanFunctionBodyValueMixin:
 
         if result_id and opcode == "OpUndef" and operands:
             expressions[result_id] = self.spirv_assembly_undef_expression(
-                operands[0], types
+                operands[0], types, constants
             )
             expression_type_ids[result_id] = operands[0]
             return True
 
         if result_id and opcode == "OpConstantNull" and operands:
             expressions[result_id] = self.spirv_assembly_null_expression(
-                operands[0], types
+                operands[0], types, constants
             )
             expression_type_ids[result_id] = operands[0]
             return True
@@ -429,6 +429,7 @@ class VulkanFunctionBodyValueMixin:
                     decorations,
                     constants,
                     types,
+                    member_names,
                 ),
             )
             return True

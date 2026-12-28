@@ -1,6 +1,34 @@
 """Helpers for recognizing resource query expressions in CrossGL AST nodes."""
 
-from ..ast import ArrayAccessNode, FunctionCallNode
+from dataclasses import dataclass
+
+from ..ast import ArrayAccessNode, AssignmentNode, FunctionCallNode, VariableNode
+
+
+@dataclass
+class _QueryIndex:
+    """The functions and resource-related parts of their bodies for one generation pass."""
+
+    functions: list
+    by_name: dict
+    overloaded: set
+    parameters: dict
+    bodies: dict
+    calls: dict[str, list[FunctionCallNode]]
+    callers: dict[str, list[tuple[str, FunctionCallNode]]]
+    has_queries: bool
+
+    def propagate(self, pending, mark):
+        """Follow newly required formals back to actual arguments. The marker queues each formal once."""
+        while pending:
+            callee, resource = pending.pop()
+            for position, parameter in enumerate(self.by_name[callee].parameters):
+                if getattr(parameter, "name", None) != resource:
+                    continue
+                for caller, call in self.callers.get(callee, ()):
+                    args = getattr(call, "arguments", getattr(call, "args", []))
+                    if position < len(args):
+                        mark(caller, args[position])
 
 
 class ResourceQueryMixin:
@@ -14,102 +42,108 @@ class ResourceQueryMixin:
         "textureQueryLevels",
     }
 
-    def collect_resource_query_requirements(self, node):
-        """Collect global and function-parameter resources needing metadata."""
-        functions = self.query_collect_functions(node)
-        functions_by_name = {getattr(func, "name", None): func for func in functions}
-        functions_by_name = {
-            name: func for name, func in functions_by_name.items() if name
-        }
-        param_names = {
-            func_name: {
-                getattr(param, "name", None)
-                for param in getattr(func, "parameters", getattr(func, "params", []))
+    def query_index(self, root):
+        """Visit the program and each named body once, before the generator starts mutating its state."""
+        functions, by_name, overloaded = [], {}, set()
+        has_queries = False
+        for node in self.query_walk_nodes(root):
+            if hasattr(node, "body") and hasattr(node, "parameters"):
+                functions.append(node)
+                name = getattr(node, "name", None)
+                if name:
+                    if name in by_name:
+                        overloaded.add(name)
+                    by_name[name] = node
+            if not has_queries and isinstance(node, FunctionCallNode):
+                has_queries = (
+                    self.raw_function_call_name(node) in self.query_function_names
+                )
+
+        # Keep the last declaration for a name, as the metadata and call-site lookups do. Return
+        # analysis also needs the complete list, including overloaded definitions.
+        parameters, bodies, calls, callers = {}, {}, {}, {}
+        for name, func in by_name.items():
+            parameters[name] = {
+                p.name for p in func.parameters if getattr(p, "name", None)
             }
-            for func_name, func in functions_by_name.items()
-        }
-        param_names = {
-            func_name: {name for name in names if name}
-            for func_name, names in param_names.items()
-        }
-
-        global_query_names = set()
-        function_param_query_names = {
-            func_name: set() for func_name in functions_by_name
-        }
-
-        def mark_resource_name(func_name, resource_name):
-            if not resource_name:
-                return False
-            if resource_name in param_names.get(func_name, set()):
-                before = len(function_param_query_names[func_name])
-                function_param_query_names[func_name].add(resource_name)
-                return len(function_param_query_names[func_name]) != before
-            before = len(global_query_names)
-            global_query_names.add(resource_name)
-            return len(global_query_names) != before
-
-        for func_name, func in functions_by_name.items():
-            for call in self.query_walk_nodes(getattr(func, "body", [])):
-                if not isinstance(call, FunctionCallNode):
-                    continue
-                func_call_name = self.raw_function_call_name(call)
-                raw_args = getattr(call, "arguments", getattr(call, "args", []))
-                if func_call_name in self.query_function_names and raw_args:
-                    mark_resource_name(func_name, self.get_expression_name(raw_args[0]))
-
-        changed = True
-        while changed:
-            changed = False
-            for caller_name, caller in functions_by_name.items():
-                caller_params = param_names.get(caller_name, set())
-                for call in self.query_walk_nodes(getattr(caller, "body", [])):
-                    if not isinstance(call, FunctionCallNode):
-                        continue
-                    callee_name = self.raw_function_call_name(call)
-                    callee = functions_by_name.get(callee_name)
-                    if callee is None:
-                        continue
-
-                    callee_required = function_param_query_names.get(callee_name, set())
-                    if not callee_required:
-                        continue
-
-                    callee_params = getattr(
-                        callee, "parameters", getattr(callee, "params", [])
-                    )
-                    raw_args = getattr(call, "arguments", getattr(call, "args", []))
-                    for index, param in enumerate(callee_params):
-                        if index >= len(raw_args):
-                            continue
-                        param_name = getattr(param, "name", None)
-                        if param_name not in callee_required:
-                            continue
-
-                        arg_name = self.get_expression_name(raw_args[index])
-                        if not arg_name:
-                            continue
-                        if arg_name in caller_params:
-                            before = len(function_param_query_names[caller_name])
-                            function_param_query_names[caller_name].add(arg_name)
-                            changed = (
-                                changed
-                                or len(function_param_query_names[caller_name])
-                                != before
-                            )
-                        else:
-                            before = len(global_query_names)
-                            global_query_names.add(arg_name)
-                            changed = changed or len(global_query_names) != before
-
-        return (
-            global_query_names,
-            {
-                func_name: names
-                for func_name, names in function_param_query_names.items()
-                if names
-            },
+            bodies[name] = [
+                node
+                for node in self.query_walk_nodes(getattr(func, "body", []))
+                if isinstance(node, (FunctionCallNode, AssignmentNode, VariableNode))
+            ]
+            calls[name] = [
+                node for node in bodies[name] if isinstance(node, FunctionCallNode)
+            ]
+            for call in calls[name]:
+                callee = self.raw_function_call_name(call)
+                if callee in by_name:
+                    callers.setdefault(callee, []).append((name, call))
+        return _QueryIndex(
+            functions,
+            by_name,
+            overloaded,
+            parameters,
+            bodies,
+            calls,
+            callers,
+            has_queries,
         )
+
+    def prepare_resource_query_metadata(self, node, *, index=None):
+        """Share an index between texture and buffer queries without retaining bodies across translations."""
+        queries = index or self.query_index(node)
+        (
+            self.query_resource_names,
+            self.query_metadata_function_params,
+        ) = self.collect_resource_query_requirements(node, index=queries)
+        (
+            self.structured_buffer_length_names,
+            self.structured_buffer_length_function_params,
+        ) = self.collect_structured_buffer_length_requirements(node, index=queries)
+        self.query_functions_by_name = queries.by_name
+        self.overloaded_function_names = queries.overloaded
+
+    def collect_resource_query_requirements(self, node, *, index=None):
+        """Collect global and function-parameter resources needing metadata."""
+
+        def target(call):
+            if self.raw_function_call_name(call) in self.query_function_names:
+                args = getattr(call, "arguments", getattr(call, "args", []))
+                if args:
+                    return args[0]
+            return None
+
+        return self._query_requirements(index or self.query_index(node), target)
+
+    def collect_structured_buffer_length_requirements(self, root, *, index=None):
+        """Collect buffers that need explicit length sidecar parameters."""
+        return self._query_requirements(
+            index or self.query_index(root), self.structured_buffer_dimensions_target
+        )
+
+    def _query_requirements(self, index, target):
+        """Propagate each required parameter to its callers, including recursive call graphs."""
+        global_names, required, pending = set(), {}, []
+
+        def mark(function, expression):
+            name = self.get_expression_name(expression)
+            if not name:
+                return
+            if name not in index.parameters[function]:
+                global_names.add(name)
+                return
+            names = required.setdefault(function, set())
+            if name not in names:
+                names.add(name)
+                pending.append((function, name))
+
+        for function, calls in index.calls.items():
+            for call in calls:
+                resource = target(call)
+                if resource is not None:
+                    mark(function, resource)
+        index.propagate(pending, mark)
+        return global_names, required
 
     def collect_resource_query_names(self, node):
         """Collect resource names used directly in resource query calls."""
@@ -158,14 +192,6 @@ class ResourceQueryMixin:
 
         visit_node(node)
         return query_names
-
-    def query_collect_functions(self, root):
-        """Collect function-like nodes from an AST subtree."""
-        functions = []
-        for node in self.query_walk_nodes(root):
-            if hasattr(node, "body") and hasattr(node, "parameters"):
-                functions.append(node)
-        return functions
 
     def query_walk_nodes(self, root):
         """Yield AST nodes recursively while avoiding parent/annotation cycles."""

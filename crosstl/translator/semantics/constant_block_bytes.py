@@ -2,7 +2,9 @@
 
 A Metal ``constant Args& args`` lays out ``bool``, ``short``, ``uchar`` and ``half`` members in one or two bytes
 (MSL 3.2 table 2.1). A uniform block has no such member in SPIR-V without optional features, in WGSL or in Slang's
-constant buffers, and their output refused the shader:
+constant buffers, and their output refused the shader. The HLSL generator reads the registers of such a block itself.
+OpenGL output gives narrow members 32 bits, as it does in storage buffers, unless the program keeps the source's bytes
+(:mod:`.narrow_storage`).
 
 .. code-block:: c
 
@@ -11,6 +13,15 @@ constant buffers, and their output refused the shader:
 
 :func:`read_constant_block_bytes` declares such a block as the 32-bit words of the same bytes and writes each read of
 a member on them, as :mod:`.memory_views` does for storage buffers.
+
+A target that has no declaration for such a layout copied the whole block into variables of each thread before the first
+read: HLSL, GLSL and Slang read ``__constant__ float table[4096]`` of a CUDA program 4,096 times to use one element.
+The arrays that the host of a CUDA or HIP program writes are therefore read from the words too, whatever they hold.
+SPIR-V needs no optional layout for a block of words, where C's spacing of a ``float`` array takes one.
+
+The Metal importer marks a reference whose members MSL places elsewhere than std140 does. In
+``struct Args { float4 scale; half bias; }`` every member starts at the same byte in both, but a target that gives
+``bias`` 32 bits reads the two bytes after it too, so :func:`mark_narrow_references` marks such a reference as well.
 """
 
 from __future__ import annotations
@@ -19,53 +30,180 @@ import copy
 
 from .. import ast as A
 from ..codegen.glsl_block_layout import declared_buffer_layout
-from .hub_types import iter_structs, type_from_node
+from ..codegen.hlsl_entry_arguments import entry_argument_owners
+from .bfloat16 import bfloat16_type
+from .constant_reference_layouts import (
+    is_constant_reference,
+    is_stage_entry,
+    stage_entry_ids,
+)
+from .device_private_globals import _make_names_unique, _redeclares
+from .hub_types import BOOL, iter_functions, iter_structs, type_from_node
 from .memory_pointers import lowered_program
 from .memory_views import layout_rules
+from .narrow_storage import keeps_source_layout
 
-__all__ = ["TARGETS", "read_constant_block_bytes"]
+__all__ = ["TARGETS", "mark_narrow_references", "read_constant_block_bytes"]
 
 TARGETS = frozenset({"slang", "spirv", "vulkan", "wgsl"})
+# The targets that read the arrays of a CUDA or HIP host from words.
+ARRAY_TARGETS = TARGETS | {"directx", "hlsl", "opengl", "glsl", "gles", "essl", "rust"}
 
 
 def _is_narrow(value_type, structs, active=()):
     """Whether a value of ``value_type`` has a scalar that takes one or two bytes in Metal's memory."""
     if isinstance(value_type, A.ArrayType):
         return _is_narrow(value_type.element_type, structs, active)
+    if bfloat16_type(value_type) is not None:
+        return True
     scalar = type_from_node(value_type)
     if scalar is not None:
         return scalar.kind == "b" or scalar.bits < 32
     name = getattr(value_type, "name", None)
     if name not in structs or name in active:
         return False
+    if isinstance(structs[name], A.EnumNode):
+        # An enumeration takes the bytes of its underlying type, which is ``int`` unless it states one.
+        underlying = structs[name].underlying_type
+        return underlying is not None and _is_narrow(underlying, structs, active)
     return any(
         _is_narrow(member.member_type, structs, (*active, name))
-        for member in structs[name].members
+        for member in getattr(structs[name], "members", None) or []
     )
 
 
-def _narrow_blocks(program):
-    """The names of the structures that the constant blocks with narrow members hold."""
-    structs = {struct.name: struct for struct in iter_structs(program)}
-    return {
-        block.members[0].name
-        for block in getattr(program, "cbuffers", None) or []
-        if len(block.members) == 1
-        and declared_buffer_layout(block.attributes) == "metal"
-        and not isinstance(block.members[0].member_type, A.ArrayType)
-        and _is_narrow(block.members[0].member_type, structs)
-    }
-
-
-def read_constant_block_bytes(program, target, source="") -> None:
-    """Declare the constant blocks of ``program`` with narrow members as words, and read the members from them."""
+def mark_narrow_references(program, target, source="") -> None:
+    """Mark the constant references of ``program`` that hold narrow values with the layout of MSL."""
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return
     if layout_rules(source) != "metal":
         return
-    blocks = _narrow_blocks(program)
+    structs = {struct.name: struct for struct in iter_structs(program)}
+    entries = stage_entry_ids(program)
+    for function in iter_functions(program):
+        if not is_stage_entry(function, entries):
+            continue
+        for parameter in function.parameters or []:
+            if not is_constant_reference(parameter):
+                continue
+            held = parameter.param_type.referenced_type
+            value = type_from_node(held)
+            if (
+                (value is None or value.scalar != BOOL)  # see bool_storage.py
+                and declared_buffer_layout(parameter.attributes) is None
+                and not getattr(parameter.param_type, "is_mutable", False)
+                and _is_narrow(held, structs)
+            ):
+                parameter.attributes = [
+                    *(parameter.attributes or []),
+                    A.AttributeNode("buffer_layout", [A.IdentifierNode("metal")]),
+                ]
+
+
+def _holds_array(value_type, structs, active=()):
+    """Whether a value of ``value_type`` is an array or has a member that holds one."""
+    if isinstance(value_type, A.ArrayType):
+        return True
+    name = getattr(value_type, "name", None)
+    if name not in structs or name in active:
+        return False
+    return any(
+        _holds_array(member.member_type, structs, (*active, name))
+        for member in getattr(structs[name], "members", None) or []
+    )
+
+
+def _holds_double(value_type, structs, active=()):
+    """Whether a value of ``value_type`` has a 64-bit floating-point number in it."""
+    while isinstance(value_type, A.ArrayType):
+        value_type = value_type.element_type
+    name = getattr(value_type, "name", None)
+    if name in structs and name not in active:
+        return any(
+            _holds_double(member.member_type, structs, (*active, name))
+            for member in getattr(structs[name], "members", None) or []
+        )
+    value = type_from_node(value_type)
+    return value is not None and value.kind == "f" and value.bits == 64
+
+
+def _has_parameter(function, member):
+    return any(p.name == member.name for p in function.parameters or [])
+
+
+def _worded_blocks(program, target, source, arguments):
+    """The names of the values that the constant blocks to read from words hold.
+
+    Without ``arguments``, the blocks of a kernel's own arguments are left out.
+    """
+    structs = {struct.name: struct for struct in iter_structs(program)}
+    held = {
+        block.members[0].name: block.members[0]
+        for block in getattr(program, "cbuffers", None) or []
+        if len(block.members) == 1
+        and declared_buffer_layout(block.attributes) == "metal"
+        and (arguments or not entry_argument_owners(block))
+    }
+    narrow = {name for name, m in held.items() if _is_narrow(m.member_type, structs)}
+    if layout_rules(source) == "cuda":
+        if target not in ARRAY_TARGETS:
+            return set()
+        return narrow | {
+            name for name, m in held.items() if _holds_array(m.member_type, structs)
+        }
+    # CrossGL declares ``__constant__`` memory as an array in the uniform address space. The rules of its source place
+    # packed vectors in structures only.
+    arrays = {
+        name for name, m in held.items() if isinstance(m.member_type, A.ArrayType)
+    }
+    placed = {
+        name
+        for name in arrays
+        if not any(a.name == "packed" for a in held[name].attributes or [])
+    }
+    if target in TARGETS or (target == "opengl" and keeps_source_layout(program)):
+        placed |= narrow - arrays
+    return placed if target in ARRAY_TARGETS else set()
+
+
+def read_constant_block_bytes(program, target, source="", arguments=True) -> None:
+    """Declare the constant blocks of ``program`` with narrow members or arrays as words, and read them from those.
+
+    ``arguments`` includes the blocks that hold the arguments of one kernel.
+    """
+    if not isinstance(program, A.ShaderNode):
+        return
+    if layout_rules(source) not in ("cuda", "metal"):
+        return
+    blocks = _worded_blocks(program, target, source, arguments)
     if not blocks:
         return
+    # A local variable or parameter with the name of a block hides it in part of a function.
+    members = [
+        block.members[0]
+        for block in program.cbuffers
+        if block.members and block.members[0].name in blocks
+    ]
+    functions = list(iter_functions(program))
+    for member in members:
+        # A Metal block is a parameter of its kernel, and another function's parameter of that name is no block.
+        hiding = [
+            function
+            for function in functions
+            if (layout_rules(source) == "cuda" or not _has_parameter(function, member))
+            and _redeclares(function, member.name)
+        ]
+        if hiding:
+            _make_names_unique(program, functions, [member])
+    blocks = {member.name for member in members}
     lowered = lowered_program(copy.deepcopy(program), target, source, blocks)
+    if lowered is None:
+        # Two words of a block have no form as a double. The generators read a table of doubles themselves.
+        structs = {struct.name: struct for struct in iter_structs(program)}
+        doubles = {m.name for m in members if _holds_double(m.member_type, structs)}
+        if not doubles or doubles == blocks:
+            return
+        blocks -= doubles
+        lowered = lowered_program(copy.deepcopy(program), target, source, blocks)
     if lowered is not None:
         vars(program).update(vars(lowered))

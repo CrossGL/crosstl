@@ -3,13 +3,15 @@ SPIR-V lets each form's instruction take, and their probes."""
 
 import pytest
 
+import crosstl
+from crosstl.translator.semantics import TextureOperandUnsupportedError
 from tools.coverage import probes, validators
 from tools.coverage.features import spirv_std
 from tools.coverage.model import Type
 
 # An excerpt of spirv-std 0.11's image.rs: the ImageWithMethods implementation that the sample-parameter macro
-# expands, with a fetch, a gather, a sample and a projective depth comparison, whose asm! strings end in the $LOD and
-# $PARAMS placeholders the macro fills.
+# expands, with a fetch, a gather, a sample and depth comparisons, whose asm! strings end in the $LOD and $PARAMS
+# placeholders the macro fills.
 IMAGE = r"""
 #[crate::macros::gen_sample_param_permutations]
 impl<
@@ -105,6 +107,27 @@ impl<
     }
 
     #[crate::macros::gpu_only]
+    fn sample_depth_reference_with<F>(
+        &self,
+        sampler: Sampler,
+        coordinate: impl ImageCoordinate<F, DIM, ARRAYED>,
+        depth_reference: f32,
+        params: SampleParams,
+    ) -> SampledType
+    where
+        F: Float,
+    {
+        let mut result = Default::default();
+        unsafe {
+            asm!(
+                "%result = OpImageSampleDref$LOD _ %sampledImage %coordinate %depth_reference $PARAMS",
+                "OpStore {result} %result",
+            );
+        }
+        result
+    }
+
+    #[crate::macros::gpu_only]
     #[doc(alias = "OpImageSampleProjDrefImplicitLod")]
     fn sample_depth_reference_with_project_coordinate_with<F>(
         &self,
@@ -138,6 +161,9 @@ def test_each_form_is_a_feature_per_operand_its_instruction_takes(features):
     assert sorted(features) == [
         "Image::fetch_with(lod)",
         "Image::fetch_with(sample_index)",
+        "Image::sample_depth_reference_with(bias)",
+        "Image::sample_depth_reference_with(grad)",
+        "Image::sample_depth_reference_with(lod)",
         "Image::sample_depth_reference_with_project_coordinate_with(bias)",
         "Image::sample_depth_reference_with_project_coordinate_with(grad)",
         "Image::sample_depth_reference_with_project_coordinate_with(lod)",
@@ -167,6 +193,7 @@ def test_only_a_bias_needs_a_fragment_shader(features):
     stages = {name: feature.stage for name, feature in features.items()}
     assert {name for name, stage in stages.items() if stage == "fragment"} == {
         "Image::sample_with(bias)",
+        "Image::sample_depth_reference_with(bias)",
         "Image::sample_depth_reference_with_project_coordinate_with(bias)",
     }
 
@@ -176,6 +203,9 @@ def test_forms_are_the_glsl_texture_functions_with_the_same_operand(features):
     assert spelled == {
         "Image::fetch_with(lod)": "texelFetch",
         "Image::fetch_with(sample_index)": "texelFetch",
+        "Image::sample_depth_reference_with(bias)": "texture",
+        "Image::sample_depth_reference_with(grad)": "textureGrad",
+        "Image::sample_depth_reference_with(lod)": "textureLod",
         "Image::sample_depth_reference_with_project_coordinate_with(bias)": (
             "textureProj"
         ),
@@ -206,6 +236,46 @@ def test_probes_import_the_trait_and_pass_the_operand(features):
     ).source
     assert "uniform sampler2DMS u0;" in crossgl
     assert "texelFetch(u0, a1, a2)" in crossgl
+
+
+@pytest.mark.parametrize(
+    "method, operation, bias",
+    [
+        ("sample_depth_reference_with", "textureCompare", "a4"),
+        (
+            "sample_depth_reference_with_project_coordinate_with",
+            "textureCompareProj",
+            "a3",
+        ),
+    ],
+)
+def test_depth_comparison_keeps_the_bias(tmp_path, features, method, operation, bias):
+    feature = features[f"Image::{method}(bias)"]
+    source = probes.build(feature, "rust").source
+    path = tmp_path / "compare.rs"
+    path.write_text(source, encoding="utf-8")
+
+    hlsl = crosstl.translate(str(path), backend="directx", format_output=False)
+    assert "SamplerComparisonState u1" in hlsl
+    assert "u0.SampleCmpBias(u1," in hlsl
+    assert f", {bias})" in hlsl
+    if operation == "textureCompare":
+        assert "u0.SampleCmpBias(u1, a2, a3, a4)" in hlsl
+    if validators.available("hlsl"):
+        verdict = validators.validate("hlsl", hlsl, feature.stage)
+        assert verdict.accepted, verdict.log
+
+    with pytest.raises(TextureOperandUnsupportedError) as caught:
+        crosstl.translate(str(path), backend="wgsl")
+    assert caught.value.missing_capabilities == ("wgsl.compare-bias",)
+
+    # Without the explicit result type the importer must still infer a scalar.
+    inferred = source.replace("let r: f32 =", "let r =")
+    assert inferred != source
+    path.write_text(inferred, encoding="utf-8")
+    crossgl = crosstl.translate(str(path), backend="cgl", format_output=False)
+    assert f"float r = {operation}(u0, u1," in crossgl
+    assert f", {bias})" in crossgl
 
 
 @pytest.mark.skipif(

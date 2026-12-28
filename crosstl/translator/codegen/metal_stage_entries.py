@@ -594,6 +594,7 @@ class MetalStageEntryMixin:
             depth = metal_conservative_depth_semantic(member)
             if depth is not None:
                 return depth
+        if struct_name in self.metal_colour_struct_names:
             color = metal_fragment_output_color_semantic(self, member)
             if color is not None:
                 return color

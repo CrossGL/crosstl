@@ -13,6 +13,7 @@ from ..arithmetic_conversions import builtin_arithmetic_conversion
 from ..array_element_receivers import array_element_receiver_end
 from ..builtin_type_spellings import one_word_integer_types
 from ..member_address_types import decayed_member_array_type
+from ..member_path_types import member_of_member_type
 from .support import (
     IDENTIFIER_RE,
     _MetalBufferTypeView,
@@ -252,7 +253,14 @@ class MetalTypeInferenceMixin:
             return None
         match = re.match(r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\[", expr)
         if match is None:
-            return None
+            return member_of_member_type(
+                self,
+                expr,
+                buffer_element_types,
+                local_variable_types,
+                struct_field_types,
+                structs_by_name,
+            )
         element_end = array_element_receiver_end(expr, match.end() - 1, 1)
         if element_end is None:
             return None

@@ -43,6 +43,22 @@ kernel void sum(device const float* weights [[buffer(1)]], device char* out [[bu
     ((device float*)out)[i] = total;
 }
 """
+VALUE_OF_A_BUFFERS_NAME = """#include <metal_stdlib>
+using namespace metal;
+float load(device const char* p, uint at, uint type) {
+  if (type == 0) return float(*reinterpret_cast<device const uchar*>(p + at));
+  return *reinterpret_cast<device const float*>(p + at);
+}
+kernel void strided(device char* out [[buffer(0)]], device const char* input [[buffer(1)]],
+                    constant long* sizes [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+  reinterpret_cast<device float*>(out)[i] = load(input, i * uint(sizes[0]), 1);
+}
+kernel void cast(device char* out [[buffer(0)]], device const char* input [[buffer(1)]],
+                 device const char* other [[buffer(2)]], constant uint4& sizes [[buffer(4)]],
+                 uint i [[thread_position_in_grid]]) {
+  reinterpret_cast<device float*>(out)[i] = load(input, i * sizes.x, sizes.z) + load(other, i * sizes.y, sizes.w);
+}
+"""
 STAGES = """shader P {
   cbuffer Camera @binding(0) { mat4 view; }
   cbuffer Material @binding(0) { vec4 color; }
@@ -108,6 +124,13 @@ def test_a_local_of_a_resources_name_uses_no_register(tmp_path):
     code = translate(tmp_path, LOCAL_OF_A_RESOURCES_NAME, "metal")
     assert re.findall(r"(\w+) : register\(t1\)", code) == ["x", "weights"], code
     assert_compiles(tmp_path, code, CSMain="cs_6_0", CSMain_2="cs_6_0")
+
+
+def test_a_value_named_like_another_kernels_buffer_uses_no_buffer_register(tmp_path):
+    """PyTorch's ternary kernels take ``constant uint4& sizes`` where its unary ones bind a buffer ``sizes``."""
+    code = translate(tmp_path, VALUE_OF_A_BUFFERS_NAME, "metal")
+    assert re.findall(r"(\w+) : register\(t2\)", code) == ["sizes", "other"], code
+    assert_compiles(tmp_path, code, CSMain="cs_6_2", CSMain_2="cs_6_2")
 
 
 def test_vertex_and_pixel_shader_have_their_own_blocks(tmp_path):

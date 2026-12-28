@@ -8,11 +8,13 @@
 - ``isclose(a, b, atol, rtol)`` is ``a == b`` or, for finite operands, ``|a - b| <= max(atol, rtol * max(|a|, |b|))``;
   ``symmetrical=False`` uses ``atol + rtol * |b|``, and ``equal_nan=True`` makes two NaNs close.
 - ``ulp(x)`` is the distance from ``|x|`` to the next value of the type, and to the previous one for the largest.
+- ``frexp(x)`` is the mantissa and the exponent of ``x``, both of its type, which two functions of the output
+  return. ``modf(x)`` is ``trunc(x)`` and the rest.
 - ``mulwide(a, b)`` is the 64-bit product of two 32-bit integers.
 - ``recip(x)`` is ``1 / x``, of which the GPU instructions MAX uses are approximations.
 
-``gamma(x)`` is C's ``tgamma``. ``scalb`` takes a floating-point exponent that may be fractional or infinite, which
-no CrossGL function does, so it is refused.
+``gamma(x)`` is C's ``tgamma``. ``scalb`` takes a floating-point exponent. A fractional exponent produces a NaN,
+and either infinity has special rules for zero and infinite bases.
 """
 
 from __future__ import annotations
@@ -142,10 +144,30 @@ def _align_up(texts, scalar, width):
 
 
 def _divmod(converter, call):
-    operands = _operands(converter, call, ("numerator", "denominator"))
+    parameters = ("numerator", "denominator")
+    operands = _operands(converter, call, parameters)
     if isinstance(operands, str):
         return converter.refuse_library_call(call, operands)
     texts, scalar, width = operands
+    if scalar == "float":
+        # Only the requested element is emitted. Its arguments appear once.
+        # A call can change the value of even a simple variable read by its
+        # sibling. CrossGL does not specify the order of argument evaluation.
+        nodes = [call.argument(i, key) for i, key in enumerate(parameters)]
+        if not converter.repeatable(*nodes) and not any(
+            converter.is_numeric_literal(node) for node in nodes
+        ):
+            return converter.refuse_library_call(
+                call, "its operands would have an unspecified evaluation order"
+            )
+        names = ("divmodQuotient", "divmodRemainder")
+        if any(converter.is_user_defined_function(name) for name in names):
+            return converter.refuse_library_call(
+                call, "a function of the program hides a divmod projection"
+            )
+        kind = vector_type(scalar, width)
+        args = _float_operands(converter, call, parameters, texts, kind)
+        return tuple(f"{name}({args})" for name in names), (kind, kind)
     if not converter.repeatable(*call.arguments):
         return converter.refuse_library_call(call, _TWICE)
     pair = (
@@ -158,6 +180,59 @@ def _divmod(converter, call):
         )
     kind = vector_type(scalar, width)
     return pair, (kind, kind)
+
+
+def _pair(write):
+    """A rule for ``write(converter, text, width)``, the two values of a function of one 32-bit float vector."""
+
+    def rule(converter, call):
+        operands = _operands(converter, call, ("x",))
+        if isinstance(operands, str):
+            return converter.refuse_library_call(call, operands)
+        (text,), scalar, width = operands
+        kind = vector_type(scalar, width)
+        if scalar != "float" or kind is None:
+            return converter.refuse_library_call(
+                call, f"CrossGL has no expression for it on {width} {scalar} values"
+            )
+        if not converter.repeatable(*call.arguments):
+            return converter.refuse_library_call(call, _TWICE)
+        return write(converter, text, width), (kind, kind)
+
+    return rule
+
+
+# Mojo's ``frexp`` returns a zero for both zeros, and an infinity or a NaN with the exponent 0.
+_FREXP = """    float {name}(float x) {{
+        if (x == 0.0) {{ return 0.0; }}
+        if (isinf(x) || isnan(x)) {{ return {special}; }}
+        int exponent = 0;
+        float mantissa = frexp(x, exponent);
+        return {result};
+    }}
+"""
+_FREXP_PARTS = {
+    "mojo_frexp_mantissa": ("x", "mantissa"),
+    "mojo_frexp_exponent": ("0.0", "float(exponent)"),
+}
+
+
+def _mantissa_and_exponent(converter, text, width):
+    values = []
+    for stem, (special, result) in _FREXP_PARTS.items():
+        name = converter.library_function(
+            stem, lambda name: _FREXP.format(name=name, special=special, result=result)
+        )
+        if width == 1:
+            values.append(f"{name}({text})")
+        else:
+            lanes = ", ".join(f"{name}({text}.{lane})" for lane in "xyzw"[:width])
+            values.append(f"vec{width}({lanes})")
+    return tuple(values)
+
+
+def _whole_and_rest(_converter, text, _width):
+    return f"trunc({text})", f"({text} - trunc({text}))"
 
 
 def _is_close(converter, call):
@@ -259,8 +334,33 @@ def _iota(converter, call):
     return f"{kind}({lanes})", kind
 
 
-def _no_form(reason):
-    return lambda converter, call: converter.refuse_library_call(call, reason)
+def _scalb(converter, call):
+    parameters = ("arg0", "arg1")
+    operands = _operands(converter, call, parameters)
+    if isinstance(operands, str):
+        return converter.refuse_library_call(call, operands)
+    texts, scalar, width = operands
+    if scalar != "float":
+        return converter.refuse_library_call(
+            call,
+            "the importer supports Float32 values only for a floating-point exponent",
+        )
+    kind = vector_type(scalar, width)
+    args = _float_operands(converter, call, parameters, texts, kind)
+    return f"scalb({args})", kind
+
+
+def _float_operands(converter, call, parameters, texts, kind):
+    """Give literals the width and element type of the nonliteral operand."""
+    return ", ".join(
+        (
+            f"{kind}({text})"
+            if converter.expression_type(call.argument(index, key))
+            in {"int literal", "float literal"}
+            else text
+        )
+        for index, (key, text) in enumerate(zip(parameters, texts))
+    )
 
 
 MATH_RULES = {
@@ -268,6 +368,7 @@ MATH_RULES = {
     "align_up": _rule(("value", "alignment"), _align_up, _INTEGERS),
     "ceildiv": _rule(("numerator", "denominator"), _ceiling_quotient, _NUMBERS),
     "divmod": _divmod,
+    "frexp": _pair(_mantissa_and_exponent),
     "gamma": _rule(
         ("x",),
         lambda texts, scalar, width: f"tgamma({texts[0]})",
@@ -277,6 +378,7 @@ MATH_RULES = {
     "inf": _constant("0x7F800000u", "an infinity"),
     "iota": _iota,
     "isclose": _is_close,
+    "modf": _pair(_whole_and_rest),
     "mulwide": _mulwide,
     "nan": _constant("0x7FC00000u", "a NaN"),
     "recip": _rule(
@@ -285,6 +387,6 @@ MATH_RULES = {
         FLOAT_SCALARS,
         repeats=False,
     ),
-    "scalb": _no_form("CrossGL scales by an integer exponent only"),
+    "scalb": _scalb,
     "ulp": _rule(("x",), _ulp, FLOAT_SCALARS),
 }

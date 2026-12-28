@@ -221,6 +221,8 @@ class RustResultTypeMixin:
                         func_expr, "object_expr", getattr(func_expr, "object", None)
                     )
                 )
+                if func_expr.member == "map" and self.vector_type_info(receiver_type):
+                    return receiver_type
                 if receiver_type is not None and func_expr.member in {
                     "add",
                     "sub",
@@ -230,6 +232,11 @@ class RustResultTypeMixin:
                 }:
                     return receiver_type
             func_name = getattr(func_expr, "name", func_expr)
+            if (
+                func_name == "accelerationStructureEXT"
+                and not self.is_user_defined_function(func_name)
+            ):
+                return func_name
             if isinstance(func_name, str) and self.vector_type_info(func_name):
                 return func_name
             if (
@@ -253,6 +260,13 @@ class RustResultTypeMixin:
                 return scalar_type
             return_type = self.user_function_return_types.get(func_name)
             if return_type and return_type != "void":
+                # A callee's type parameters belong to its declaration. Locals
+                # inferred from a call need the result in the caller's scope.
+                callee = self.user_function_nodes.get(func_name)
+                if getattr(callee, "generic_params", None):
+                    bindings = self.infer_call_generic_substitutions(callee, expr)
+                    if bindings:
+                        return self.substitute_type_parameters(return_type, bindings)
                 return return_type
             builtin_type = self.builtin_function_result_type(func_name, arguments)
             if builtin_type is not None:

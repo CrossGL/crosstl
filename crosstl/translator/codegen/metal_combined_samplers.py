@@ -237,12 +237,14 @@ def _sampler_for(texture, name, taken):
     sampler_type = PrimitiveType("sampler")
     if isinstance(texture.var_type, ArrayType):
         sampler_type = ArrayType(sampler_type, deepcopy(texture.var_type.size))
-    return VariableNode(
+    sampler = VariableNode(
         name=name,
         var_type=sampler_type,
         attributes=attributes,
         qualifiers=[q for q in texture.qualifiers or [] if str(q) == "uniform"],
     )
+    sampler.add_annotation("metal.combined_texture", texture.name)
+    return sampler
 
 
 def _combined_samplers(variables):

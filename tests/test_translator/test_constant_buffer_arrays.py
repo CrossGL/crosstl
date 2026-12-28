@@ -195,6 +195,10 @@ def test_crossgl_non_uniform_index_is_dropped_for_metal_and_kept_for_hlsl(tmp_pa
     assert "NonUniformResourceIndex(" in hlsl
 
 
-def test_metal_refuses_arrays_of_constant_buffers(tmp_path):
-    with pytest.raises(Exception, match="argument buffer"):
-        _translate(tmp_path, "blocks.frag", GLSL_BLOCK_ARRAY, "metal")
+def test_metal_binds_fixed_and_runtime_arrays_of_blocks_independently(tmp_path):
+    metal = _translate(tmp_path, "blocks.frag", GLSL_BLOCK_ARRAY, "metal")
+    assert "const device weights_slot* weights [[buffer(4)]]" in metal
+    assert "const device fixed_blocks_slot* fixed_blocks [[buffer(0)]]" in metal
+    assert "weights[input.idx].elements[0].data[1]" in metal
+    assert "fixed_blocks[input.idx].elements[0].bias" in metal
+    assert "nonuniformEXT" not in metal

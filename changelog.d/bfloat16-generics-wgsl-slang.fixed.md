@@ -1,1 +1,0 @@
-- WGSL and Slang output did not round the results of a generic function called with bfloat16 values.

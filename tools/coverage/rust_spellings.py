@@ -33,6 +33,19 @@ def acos_approx(value: str) -> str:
     return f"({value} >= 0.0 ? {result} : {PI} - {result})"
 
 
+def rotation_columns(quat: str) -> list[str]:
+    """The three columns of the rotation the quaternion ``quat`` makes, as glam's ``quat_to_axes`` computes them."""
+    x, y, z, w = (f"{quat}.{c}" for c in "xyzw")
+    xx, xy, xz = (f"({x} * ({c} + {c}))" for c in (x, y, z))
+    yy, yz, zz = f"({y} * ({y} + {y}))", f"({y} * ({z} + {z}))", f"({z} * ({z} + {z}))"
+    wx, wy, wz = (f"({w} * ({c} + {c}))" for c in (x, y, z))
+    return [
+        f"vec3(1.0 - ({yy} + {zz}), {xy} + {wz}, {xz} - {wy})",
+        f"vec3({xy} - {wz}, 1.0 - ({xx} + {zz}), {yz} + {wx})",
+        f"vec3({xz} + {wy}, {yz} - {wx}, 1.0 - ({xx} + {yy}))",
+    ]
+
+
 def axis_angle(axis: str, angle: str) -> tuple[str, str]:
     """The vector part and the scalar part of glam's ``Quat::from_axis_angle``: the axis scaled by the sine of half
     the angle, and the cosine of half the angle."""
@@ -99,6 +112,18 @@ def _vec3_slerp(a: str, b: str, s: str) -> str:
         f"(abs({cosine}) < 1.0 - 0.0000003 ? {weighted} "
         f": ({cosine} < 0.0 ? {half_turn} * ({length} / {lengths[0]}) : mix({a}, {b}, {s})))"
     )
+
+
+# CrossGL.assignment computes size and scale once for both of these packed results.
+# The fourth component is either the original length or the presence tag of Option<Vec3>.
+NORMALIZATION = {
+    "Vec3::normalize_and_length": (
+        "(isfinite(scale) && scale > 0.0 ? vec4({0} * scale, size) : vec4(1.0, 0.0, 0.0, 0.0))"
+    ),
+    "Vec3::try_normalize": (
+        "(isfinite(scale) && scale > 0.0 ? vec4({0} * scale, 1.0) : vec4(0.0))"
+    ),
+}
 
 
 # Rust names a function by its trait or type, as ``Float::ln`` or ``Vec3::lerp``; only the ones that compute what
@@ -258,9 +283,10 @@ OTHER_NAMES = {
     # Vec3::is_finite tests every element at once, and is_finite_mask each one.
     "Float::exp_m1": "expm1",
     "Float::ln_1p": "log1p",
-    # rust-gpu computes cbrt as GLSL.std.450 Pow with the exponent 1/3 (rustc_codegen_spirv's
-    # builder/libm_intrinsics.rs), which is undefined for a negative base, where C's cbrt is negative.
-    "Float::cbrt": "pow({0}, 1.0 / 3.0)",
+    # Both methods accept negative bases. Keep these as expressions so rust-gpu's GLSL.std.450 Pow
+    # instruction does not identify other languages' cbrt and powi as floating-point pow in ir.groups.
+    "Float::cbrt": "cbrt({0})",
+    "Float::powi": "powi({0}, {1})",
     "Float::is_finite": "isfinite",
     "Float::is_normal": "isnormal",
     "Float::is_sign_negative": "signbit",
@@ -313,10 +339,9 @@ OTHER_NAMES = {
     "read_clock_khr": "clockARB",
     "read_clock_uvec2_khr": "clock2x32ARB",
     # num-traits computes recip as 1 / x and glam's Vec3::recip divides each element the same way, as HLSL's
-    # rcp does. rust-gpu lowers powi to GLSL.std.450 Pow, CrossGL's pow, which takes a float exponent.
+    # rcp does.
     "Float::recip": "rcp",
     "Vec3::recip": "rcp",
-    "Float::powi": "pow({0}, float({1}))",
     # spirv-std converts one float to a half through the first element of PackHalf2x16, with a zero second
     # element, and back through the first element of UnpackHalf2x16 (crates/spirv-std/src/float.rs).
     "f32_to_f16": "packHalf2x16(vec2({0}, 0.0))",
@@ -331,6 +356,23 @@ OTHER_NAMES = {
     # negation of is_sign_negative, a subnormal is a non-zero value smaller in magnitude than MIN_POSITIVE,
     # and signum is NaN for NaN and otherwise 1.0 with the operand's sign.
     "Float::is_sign_positive": "!signbit({0})",
+    # num-traits f32::integer_decode returns (u64, i16, i8). A binary32 significand fits in the
+    # low word. The exponent includes the binary point shift, and subnormals shift left by one.
+    "Float::integer_decode": (
+        "uvec4((floatBitsToUint({0}) & 0x7F800000u) == 0u"
+        " ? ((floatBitsToUint({0}) & 0x7FFFFFu) << 1u)"
+        " : ((floatBitsToUint({0}) & 0x7FFFFFu) | 0x800000u), 0u,"
+        " uint(int((floatBitsToUint({0}) >> 23u) & 255u) - 150) & 0xFFFFu,"
+        " (floatBitsToUint({0}) >> 31u) == 0u ? 1u : 255u)"
+    ),
+    # core::num::FpCategory's discriminants. Decode the exponent and fraction directly,
+    # so neither a negative sign nor a flushed subnormal changes the answer.
+    "Float::classify": (
+        "((floatBitsToUint({0}) & 0x7F800000u) == 0x7F800000u"
+        " ? ((floatBitsToUint({0}) & 0x007FFFFFu) == 0u ? 1u : 0u)"
+        " : ((floatBitsToUint({0}) & 0x7F800000u) == 0u"
+        " ? ((floatBitsToUint({0}) & 0x007FFFFFu) == 0u ? 2u : 3u) : 4u))"
+    ),
     "Float::is_subnormal": "({0} != 0.0 && abs({0}) < 1.17549435e-38)",
     "Float::signum": "(isnan({0}) ? {0} : copysign(1.0, {0}))",
     "Float::max_value": "(3.40282347e38)",
@@ -341,6 +383,7 @@ OTHER_NAMES = {
     # glam's Vec3 methods that glam writes in Rust arithmetic (glam 0.34, src/f32/vec3.rs), written with the same
     # CrossGL operations. glam's length_squared is dot(v, v). Its max_element and min_element compare with > and
     # <, which pick the same element as max and min unless an element is NaN.
+    "Vec3::map": "{0}.map({1})",
     "Vec3::element_sum": "({0}.x + {0}.y + {0}.z)",
     "Vec3::element_product": "({0}.x * {0}.y * {0}.z)",
     "Vec3::max_element": "max({0}.x, max({0}.y, {0}.z))",

@@ -9,7 +9,7 @@ A structure that a kernel shares with the host keeps the declared bytes with the
 - an array whose elements sit 16 bytes apart, as in std140 and HLSL constant buffers, holds 4-lane elements;
 - an array or matrix whose last element leaves room for the next member, as HLSL constant buffers pack them, is one
   ``flat`` array of scalars, read with ``vload``;
-- a ``bool`` is the 32-bit integer the source language stores;
+- a ``bool`` is the integer the source language stores: a ``uchar`` in the layout of C and Metal, else 32 bits;
 - unnamed space in the declared layout is a ``cgl_pad`` member.
 
 :meth:`OpenCLLayoutMixin.place_struct` lays the members of one structure out by the declared rules and refuses a member
@@ -24,10 +24,12 @@ from dataclasses import dataclass, replace
 from .. import ast as A
 from .buffer_member_layout import (
     member_explicit_offset,
+    member_has_explicit_placement,
     member_is_packed,
     member_is_row_major,
 )
 from .glsl_block_layout import (
+    METAL_LAYOUT,
     STD140_LAYOUT,
     STD430_LAYOUT,
     crossgl_struct_layout_type,
@@ -36,7 +38,11 @@ from .glsl_block_layout import (
     member_explicit_alignment,
 )
 from .glsl_hlsl_cbuffer import layout_scalar_offsets
-from .hlsl_buffer_layout import HLSL_CBUFFER_LAYOUT, HlslLayoutError
+from .hlsl_buffer_layout import (
+    HLSL_CBUFFER_LAYOUT,
+    HlslLayoutError,
+    with_byte_booleans,
+)
 from .opencl_refusals import refuse
 from .opencl_types import CLType, declaration, scalar_name, spell, value
 from .push_constant_blocks import is_push_constant
@@ -173,6 +179,35 @@ class OpenCLLayoutMixin:
             for source, cl, t in self.struct_fields[name]
         ]
 
+    def note_byte_flags(self, t):
+        """Store the ``bool`` values of the structure ``t`` in one byte each, as C and C++ do."""
+        if t.kind == "array":
+            self.note_byte_flags(t.element)
+        if t.kind != "struct":
+            return
+        fields = []
+        for source, cl, member in self.struct_fields[t.name]:
+            self.note_byte_flags(member)
+            if member.is_value and member.is_bool:
+                member = replace(member, stored=value("u", 8, member.lanes))
+            elif member.kind == "array" and member.element.is_value:
+                element = member.element
+                if element.is_bool:
+                    element = replace(element, stored=value("u", 8, element.lanes))
+                    member = replace(member, element=element)
+            fields.append((source, cl, member))
+        self.struct_fields[t.name] = fields
+
+    def holds_flags(self, t):
+        """Whether the structure ``t`` has a ``bool`` that no type of a fixed size stores."""
+        while t.kind == "array":
+            t = t.element
+        if t.kind == "struct":
+            return any(
+                self.holds_flags(member) for _, _, member in self.struct_fields[t.name]
+            )
+        return t.is_value and t.is_bool and t.stored is None
+
     def shape(self, t):
         """The :class:`_Shape` of a value of type ``t``."""
         if t.stored is not None:
@@ -198,10 +233,11 @@ class OpenCLLayoutMixin:
         if t.kind != "struct":
             refuse(f"layout: a {t.kind} has no bytes in a buffer")
         cursor, alignment, offsets = 0, 1, []
-        for _source, _cl, member in self.struct_fields[t.name]:
+        for source, _cl, member in self.struct_fields[t.name]:
             inner = self.shape(member)
             cursor = _align(cursor, inner.align)
-            offsets += [cursor + o for o in inner.offsets]
+            if source is not None:  # Padding holds no value.
+                offsets += [cursor + o for o in inner.offsets]
             cursor += inner.size
             alignment = max(alignment, inner.align)
         return _Shape(_align(cursor, alignment), alignment, tuple(offsets))
@@ -238,9 +274,14 @@ class OpenCLLayoutMixin:
                 self._layout_members,
                 constant_value=self.constant_int,
             )
+            if layout == METAL_LAYOUT:
+                declared = with_byte_booleans(declared) or declared
             self.place_struct(struct, declared, layout, root=True)
         except HlslLayoutError as error:
-            if self._natural(CLType("struct", name=struct)):
+            if self._natural(CLType("struct", name=struct)) and not any(
+                member_has_explicit_placement(member)
+                for member in self.structs[struct].members or []
+            ):
                 return
             refuse(f"resource: '{name}': {error}")
 
@@ -313,7 +354,7 @@ class OpenCLLayoutMixin:
         if inner.kind == "struct":
             self.place_struct(inner.name, declared, layout)
         expected = tuple(layout_scalar_offsets(placement.layout_type, layout, 0))
-        for candidate in _storage_types(t):
+        for candidate in _storage_types(t, 8 if layout == METAL_LAYOUT else 32):
             shape = self.shape(candidate)
             if (
                 shape.offsets == expected
@@ -336,11 +377,11 @@ def _flat_offsets(t, start=0):
     ]
 
 
-def _storage_types(t):
-    """The types that may store a member of type ``t``, plainest first."""
+def _storage_types(t, flag_bits=32):
+    """The types that may store a member of type ``t``, plainest first; a ``bool`` takes ``flag_bits``."""
     if t.is_value:
         if t.is_bool:
-            stored = value("u", 32, t.lanes)
+            stored = value("u", flag_bits, t.lanes)
             for candidate in _storage_types(stored):
                 yield replace(t, stored=candidate)
             return
@@ -349,15 +390,20 @@ def _storage_types(t):
             yield replace(t, packed=True)
         return
     if t.kind == "array" and t.element.is_value:
-        for element in _storage_types(t.element):
+        for element in _storage_types(t.element, flag_bits):
             yield replace(t, element=element)
-        if t.element.value.bits == 32:
+        if t.element.value.bits == 32 and flag_bits == 32:
             element = t.element
             if element.is_bool:
                 element = replace(element, stored=value("u", 32, element.lanes))
             yield replace(t, element=element, slots=True)
     else:
         yield t
+        if t.kind == "array" and t.element.kind == "array":
+            # The rows of ``packed_float3 v[2][3]``.
+            for element in _storage_types(t.element, flag_bits):
+                if not element.flat and not element.slots:
+                    yield replace(t, element=element)
     inner = t
     while inner.kind in ("array", "matrix"):
         inner = inner.element

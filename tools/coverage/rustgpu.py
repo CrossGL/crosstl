@@ -21,6 +21,20 @@ import subprocess
 from pathlib import Path
 
 TARGET = "spirv-unknown-vulkan1.1"
+# glam's to_euler selects pointers into a temporary vector inside the library. Optimize both probes
+# before validation to fold the constant axis selection. rust-gpu does not implement rustc's thin LTO.
+OPTIMIZED = "vulkan1.1-opt1"
+OPTIMIZED_FLAGS = ("-Copt-level=1", "-Clto=off", "-Ccodegen-units=1")
+# Vec3::write_to_slice copies through core::slice. Inline the copy chain and fold its known
+# length before rust-gpu sees it. Keep inlining off elsewhere, particularly for format_args.
+SLICE_COPY = "vulkan1.1-opt1-mir3-inline-copy"
+SLICE_COPY_FLAGS = (
+    *OPTIMIZED_FLAGS,
+    "-Zmir-opt-level=3",
+    "-Zinline-mir=yes",
+    "-Zinline-mir-threshold=400",
+    "-Zinline-mir-hint-threshold=400",
+)
 # SPV_EXT_mesh_shader needs SPIR-V 1.4, so mesh and task probes compile for Vulkan 1.2 (SPIR-V 1.5), the environment
 # the other languages' mesh probes are validated for (validators.SPIRV_1_4_ENVIRONMENT).
 MESH_TARGET = "spirv-unknown-vulkan1.2"
@@ -78,6 +92,8 @@ CAPABILITIES = (
     "ImageBuffer",
     # Storage image formats outside the Shader capability's set (rg32f, r16f, r8, ...); glslang declares it for GLSL.
     "StorageImageExtendedFormats",
+    # A sample count query on a storage image declares a multisampled OpTypeImage.
+    "StorageImageMultisample",
     # Storage images without a format qualifier, as Metal and OpenCL C declare them.
     "StorageImageReadWithoutFormat",
     "StorageImageWriteWithoutFormat",

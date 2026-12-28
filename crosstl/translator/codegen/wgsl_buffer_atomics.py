@@ -48,6 +48,7 @@ from ..ast import (
     BreakNode,
     CaseNode,
     CastNode,
+    ContinueNode,
     DoWhileNode,
     ExpressionStatementNode,
     ForNode,
@@ -70,6 +71,7 @@ from ..ast import (
     WhileNode,
 )
 from ..refusals import TranslationRefusal
+from ..semantics.hub_types import call_name, is_pure_callee
 
 ATOMIC_MODIFY_NAMES = frozenset(
     {
@@ -285,6 +287,23 @@ def _body_statements(body):
     return [body]
 
 
+def _continues(node):
+    """Whether the body ``node`` of a loop has a ``continue`` of that loop."""
+    if isinstance(node, ContinueNode):
+        return True
+    if isinstance(node, (list, tuple)):
+        return any(_continues(item) for item in node)
+    if not isinstance(node, ASTNode) or isinstance(
+        node, (ForNode, WhileNode, DoWhileNode, LoopNode)
+    ):
+        return False
+    return any(
+        _continues(value)
+        for name, value in vars(node).items()
+        if name not in ("annotations", "parent", "source_location")
+    )
+
+
 def _walk(node):
     """``node`` and its descendants once each, without entering lambdas."""
     stack, seen = [node], set()
@@ -302,9 +321,11 @@ def _walk(node):
 
 
 def _repeatable(expr):
-    """Whether evaluating ``expr`` twice is the same as once: no call, assignment or increment."""
+    """Whether evaluating ``expr`` twice is the same as once: no assignment, increment or call that may do one."""
     for node in _walk(expr):
-        if isinstance(node, (FunctionCallNode, AssignmentNode)):
+        if isinstance(node, AssignmentNode):
+            return False
+        if isinstance(node, FunctionCallNode) and not is_pure_callee(call_name(node)):
             return False
         if isinstance(node, UnaryOpNode) and node.operator in INCREMENT_OPERATORS:
             return False
@@ -322,6 +343,9 @@ class _Program:
         self.functions = []
         self.write_positions = {}
         self.slots = {}
+        self.atomic_roots = (
+            set()
+        )  # the module names whose memory atomic built-ins address
         self.compare_count = 0
         self._holds = {}
         stages = list(getattr(ast, "stages", {}).values())
@@ -519,6 +543,15 @@ class _Program:
                     slot = self.scalar_slot(node.arguments[0], lookup)
                     if slot is not None:
                         self.add_slot(slot)
+                        self.atomic_roots.add(_root_name(node.arguments[0]))
+
+
+def _root_name(expr):
+    while isinstance(expr, (ArrayAccessNode, MemberAccessNode)):
+        expr = (
+            expr.array_expr if isinstance(expr, ArrayAccessNode) else expr.object_expr
+        )
+    return expr.name
 
 
 class _Rewriter:
@@ -636,11 +669,14 @@ class _Rewriter:
         if isinstance(stmt, ForNode):
             return [self.for_statement(stmt, prelude)]
         if isinstance(stmt, DoWhileNode):
-            _set(
-                stmt,
-                body=self.body(stmt.body),
-                condition=self.expr(stmt.condition, None),
-            )
+            body = self.body(stmt.body)
+            # A ``continue`` goes to the condition, past statements at the end of the body.
+            guard = None if _continues(body) else []
+            condition = self.expr(stmt.condition, guard)
+            if guard:
+                end = self.loop_guard(guard, condition)
+                return [LoopNode(BlockNode([*self.nonempty(body), *end]))]
+            _set(stmt, body=body, condition=condition)
             return [stmt]
         if isinstance(stmt, LoopNode):
             stmt.body = self.body(stmt.body)
@@ -730,6 +766,12 @@ class _Rewriter:
                 value[:] = [
                     visit(item) if isinstance(item, ASTNode) else item for item in value
                 ]
+            elif isinstance(value, dict) and id(value) not in replaced:
+                # The named members of a structure constructor, ``P { a: value }``.
+                replaced[id(value)] = value
+                for key, item in value.items():
+                    if isinstance(item, ASTNode):
+                        value[key] = visit(item)
         return node
 
     def slot_at(self, expr):
@@ -1084,7 +1126,18 @@ def plan_wgsl_buffer_atomics(ast, scalar_name, is_stage_resource):
     ast = copy.deepcopy(ast)
     program = _Program(ast, scalar_name, is_stage_resource)
     program.strip_explicit_atomics()
+    explicit = set(program.slots)
     program.collect_slots()
+
+    from .wgsl_atomic_structures import separate_atomic_structures
+
+    if separate_atomic_structures(
+        program, {owner for owner, _name in explicit if owner}
+    ):
+        explicit = {key: slot for key, slot in program.slots.items() if key in explicit}
+        program = _Program(ast, scalar_name, is_stage_resource)
+        program.slots.update(explicit)
+        program.collect_slots()
     rewriter = _Rewriter(program)
     for function, resources, _ in program.functions:
         rewriter.function(function, resources)

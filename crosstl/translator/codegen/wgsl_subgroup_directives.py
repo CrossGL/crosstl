@@ -8,7 +8,8 @@ the module also turns off the ``subgroup_uniformity`` diagnostic, whose default 
 subgroup-uniform control flow and lane arguments (WGSL, "Filterable Triggering Rules").
 
 naga 30 refuses ``enable subgroups;`` as not yet implemented (gfx-rs/wgpu#5555) and reads the subgroup built-ins
-without it, so a wgpu host removes that line before naga reads the module.
+without it, so a wgpu host removes that line before naga reads the module. A module that enables an extension of wgpu,
+which no other compiler takes, leaves the line out.
 """
 
 from __future__ import annotations
@@ -56,6 +57,7 @@ _VALUES = frozenset(
 _CALL = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 _BUILTIN = re.compile(r"@builtin\(\s*(\w+)\s*\)")
 _DECLARED = re.compile(r"\bfn\s+(\w+)")
+_WGPU_EXTENSION = re.compile(r"\benable (?:wgpu_\w+|draw_index);")
 
 
 def uses_subgroups(text: str) -> bool:
@@ -72,5 +74,9 @@ def uses_subgroups(text: str) -> bool:
 def add_subgroup_directives(lines: list[str]) -> None:
     """Insert :data:`SUBGROUP_DIRECTIVES` after the header comment of the module ``lines`` when it uses subgroups.
     Directives come before every declaration."""
-    if uses_subgroups("\n".join(lines)):
-        lines[1:1] = ["", *SUBGROUP_DIRECTIVES]
+    text = "\n".join(lines)
+    if uses_subgroups(text):
+        directives = list(SUBGROUP_DIRECTIVES)
+        if _WGPU_EXTENSION.search(text):
+            directives.remove("enable subgroups;")
+        lines[1:1] = ["", *directives]

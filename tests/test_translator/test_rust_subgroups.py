@@ -191,3 +191,22 @@ def test_quad_operations_of_a_declared_derivative_group_are_refused():
                 layout="layout(derivative_group_linearKHR) in;",
             )
         )
+
+
+def test_a_builtin_read_by_two_names_is_one_entry_parameter(tmp_path):
+    # SPIR-V allows one variable per built-in input (VUID-StandaloneSpirv-OpEntryPoint-09658).
+    code = _rust("""
+        shader Probe {
+            compute {
+                layout(local_size_x = 4, local_size_y = 1, local_size_z = 1) in;
+                buffer uint* outp;
+                void main(uint3 id @ gl_GlobalInvocationID, uint lane @ gl_SubgroupInvocationID) {
+                    outp[id.x] = gl_GlobalInvocationID.x + lane + gl_SubgroupInvocationID;
+                }
+            }
+        }
+        """)
+    assert code.count("#[spirv(global_invocation_id)]") == 1
+    assert code.count("#[spirv(subgroup_local_invocation_id)]") == 1
+    assert re.search(r"let gl_SubgroupInvocationID: u32 = lane\w*;", code)
+    assert_generated_rust_smoke_compiles(code, tmp_path)

@@ -1,1 +1,0 @@
-HLSL hull, domain and geometry shaders whose varyings have semantics without a fixed location, such as `WORLDPOS`, now translate to GLSL: they link to the vertex and fragment stages by name, or by location where a geometry shader receives and emits the same name.

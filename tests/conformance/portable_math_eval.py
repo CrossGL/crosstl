@@ -1,9 +1,9 @@
 """Evaluate the portable math helpers' CrossGL text over binary32 operands and measure it against numpy.
 
-``crosstl/translator/semantics/portable_math.py`` defines ``sinpi``, ``cospi``, ``fdim``, ``nextafter``, ``ilogb``
-and ``copysign`` for targets that lack them. This module evaluates the parsed helpers themselves, one numpy lane per
+``crosstl/translator/semantics/portable_math.py`` defines ``sinpi``, ``cospi``, ``fdim``, ``nextafter``, ``ilogb``,
+``copysign`` and ``atan2`` for targets that lack them. This module evaluates the parsed helpers themselves, one numpy lane per
 operand, with the integer evaluator of :mod:`.libm_exhaustive` extended by what those helpers use besides integer
-arithmetic: ``int`` as int32, correctly rounded binary32 ``+``, ``-`` and ``*`` without contraction, binary32
+arithmetic: ``int`` as int32, correctly rounded binary32 ``+``, ``-``, ``*`` and ``/`` without contraction, binary32
 comparisons, ``floor`` and the conversions between ``float``, ``int`` and ``uint``. The references are numpy's binary32
 ``nextafter``, ``copysign`` and ``frexp`` and an exact binary64 reduction for the pi functions.
 
@@ -100,6 +100,8 @@ class PortableEvaluator(Evaluator):
             return super().binary(operator, left, right, mask)
         if operator in _COMPARISONS:
             return _COMPARISONS[operator](left, right)
+        if operator == "/" and left.dtype == F32:
+            return np.divide(left, right, dtype=F32)
         function = _ARITHMETIC.get(operator) or (
             _BITWISE.get(operator) if left.dtype == I32 else None
         )
@@ -124,7 +126,7 @@ def evaluator():
 
     register_default_sources()
     program = SOURCE_REGISTRY.get("cgl").parse(
-        portable_math.helper_program_source(list(portable_math.FUNCTIONS))
+        portable_math.helper_program_source([*portable_math.FUNCTIONS, "atan2"])
     )
     return PortableEvaluator(program.functions)
 

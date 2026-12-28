@@ -45,7 +45,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # Keep merge bases available for the three-dot diff. The selector
+          # reads the corpus manifest to select the Linux slices for a pull request.
           fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tests/__init__.py
+            /tests/conformance/__init__.py
+            /tests/conformance/ci_plan.py
+            /tests/conformance/corpus/manifest.json
           persist-credentials: false
       - name: Select legs
         id: select
@@ -105,6 +113,11 @@ jobs:
         with:
           pinned: "true"
 
+      # It checks HLSL that needs Shader Model 6.10.
+      - name: Install the DXC Shader Model 6.10 preview
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-dxc-preview
+
       - name: Install pinned glslang and SPIRV-Tools
         uses: ./.github/actions/install-shader-validators
 
@@ -120,13 +133,23 @@ jobs:
 
       - name: Corpus against the scoreboard and latency budgets
         env:
+          CROSSTL_CONFORMANCE_DXC_PREVIEW: ${{ env.CROSSTL_COVERAGE_DXC_PREVIEW }}
           TARGETS: ${{ matrix.targets }}
           # A manual run's slices win; otherwise the plan's (empty: every slice).
           SLICES: ${{ github.event.inputs.slices || matrix.slices }}
         run: >-
           python -m tests.conformance.corpus.run --output "$CORPUS_OUT" --targets "$TARGETS"
           ${SLICES:+--slices "$SLICES"} --workers "$(python -c 'import os; print(os.cpu_count() or 2)')"
+          --entry-workers "$(python -c 'import os; print(min(4, os.cpu_count() or 1))')"
           --scoreboard "$CORPUS_SCOREBOARD"
+
+      - name: Require complete scheduled measurements
+        if: ${{ success() && github.event_name == 'schedule' }}
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: >-
+          python -m tools.tracker.check_reports corpus "$CORPUS_OUT"
+          --targets "$TARGETS" --scoreboard "$CORPUS_SCOREBOARD"
 
       - name: Upload results
         if: ${{ !cancelled() }}

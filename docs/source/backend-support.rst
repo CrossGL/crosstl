@@ -146,7 +146,7 @@ so its programs can be translated through CrossGL to the targets above.
      - ``.metal``, ``.msl``
    * - Vulkan SPIR-V
      - ``vulkan``
-     - ``.spvasm``
+     - ``.spvasm``, ``.spv`` (binary module)
    * - WebGPU / WGSL
      - ``wgsl``, also named as ``webgpu``
      - ``.wgsl``

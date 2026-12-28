@@ -69,6 +69,28 @@ template [[host_name("narrow")]] [[kernel]] void gemm<half, 1, 2>(device half* o
     } == {"wide": "256", "narrow": "64"}
 
 
+def test_a_thread_limit_calls_a_constexpr_helper_with_named_constants(tmp_path):
+    source = """
+namespace tile {
+    constant constexpr int span = 40;
+}
+constant constexpr int lanes = 16;
+constant constexpr int groups = 2;
+inline constexpr int choose(int x, int y) {
+    return x > y ? 6 : x == y ? 4 : groups;
+}
+template <int W>
+[[max_total_threads_per_threadgroup(choose(W, tile::span) * lanes)]]
+kernel void scale(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) { o[i] = W; }
+template [[host_name("low")]] kernel void scale<8>(device float* o, uint i);
+template [[host_name("middle")]] kernel void scale<40>(device float* o, uint i);
+template [[host_name("high")]] kernel void scale<80>(device float* o, uint i);
+"""
+    assert {
+        name: value for value, name in LIMIT.findall(_translate(tmp_path, source))
+    } == {"low": "32", "middle": "64", "high": "96"}
+
+
 @pytest.mark.parametrize("backend", ["directx", "opengl", "vulkan", "wgsl"])
 def test_other_targets_have_no_thread_limit(tmp_path, backend):
     kernel = "[[kernel, max_total_threads_per_threadgroup(64)]] void k"

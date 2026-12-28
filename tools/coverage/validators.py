@@ -17,7 +17,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import rustgpu, tint
+from . import optix, rustgpu, tint
 from .model import RAYTRACING_STAGES
 
 TIMEOUT = 60
@@ -220,20 +220,24 @@ def version(name: str) -> str:
 
 def toolchain(language: str, target: str = "") -> tuple[str, ...]:
     """The tools that checking ``language`` probes for ``target`` runs."""
+    if language == "slang" and target == "optix":
+        return ("slangc", "nvcc")
     if language == "slang" and target in SLANG_SOURCE_TARGETS:
         return ("slangc", SLANG_SOURCE_TARGETS[target])
     if language == "hlsl" and target == HLSL_PREVIEW:
         return ("dxc-preview",)
+    if language == "rust" and target in (rustgpu.OPTIMIZED, rustgpu.SLICE_COPY):
+        return ("rust-gpu", "spirv-val")
     return {
         "spirv": ("spirv-as", "spirv-val"),
         "wgsl": ("naga", "tint"),
-        # An imported OpenCL C probe is checked as the HLSL it is emitted to (runner.ROUND_TRIPS).
-        "opencl": ("clang", "dxc"),
     }.get(language, (TOOLS[language],))
 
 
 def missing(language: str, target: str = "") -> str:
     """The first tool that checking ``language`` probes for ``target`` needs and this machine lacks, or ``""``."""
+    if language == "slang" and target == "optix" and not optix.include():
+        return optix.INCLUDE
     return next((tool for tool in toolchain(language, target) if not command(tool)), "")
 
 
@@ -288,10 +292,33 @@ def suffix(language: str, stage: str) -> str:
 _ESSL_VERSION = re.compile(r"\A(?:\s|//[^\n]*\n)*#\s*version\s+300\s+es\b")
 
 
+# The extensions of WebGL 2 that glslang does not take in GLSL ES 3.00. Each adds a part of desktop GLSL to it.
+_WEBGL_EXTENSION = re.compile(
+    r"^[ \t]*#[ \t]*extension[ \t]+GL_(?:ANGLE_clip_cull_distance|NV_shader_noperspective_interpolation"
+    r"|OES_sample_variables|OES_shader_multisample_interpolation)\b.*$",
+    re.M,
+)
+
+
+def webgl_checked_source(source: str) -> str:
+    """The text glslang checks a WebGL shader as.
+
+    It is the shader itself, or, for one that enables an extension of ``_WEBGL_EXTENSION``, the same shader as desktop
+    GLSL 4.50, which has GLSL ES 3.00's precision qualifiers and what these extensions add.
+    """
+    checked, extensions = _WEBGL_EXTENSION.subn("", source)
+    if not extensions:
+        return source
+    return re.sub(r"\bversion\s+300\s+es\b", "version 450", checked, count=1)
+
+
 def _essl(name: str, source: str, scratch: str) -> Verdict:
     """Check a WebGL shader with glslang as GLSL ES 3.00, the shading language of WebGL 2."""
     if not _ESSL_VERSION.match(source):
         return Verdict(False, "error: the shader does not begin with #version 300 es")
+    checked = webgl_checked_source(source)
+    if checked != source:
+        Path(scratch, name).write_text(checked)
     return run([*command("glslangValidator"), name], scratch)
 
 
@@ -431,6 +458,14 @@ def host_workgroup_defines(source: str) -> list[str]:
     ]
 
 
+def host_workgroup_constants(source: str) -> dict[str, int]:
+    """The host's WGSL workgroup dimensions by override id. Keep shader-defined values intact."""
+    return {
+        found[1]: int(HOST_WORKGROUP_SIZE)
+        for found in _HOST_WORKGROUP_OVERRIDE.finditer(source)
+    }
+
+
 def host_workgroup_overrides(source: str) -> list[str]:
     """naga's arguments that size a WGSL translation whose host chooses its workgroup size, or none for any other.
 
@@ -439,8 +474,8 @@ def host_workgroup_overrides(source: str) -> list[str]:
     """
     return [
         argument
-        for found in _HOST_WORKGROUP_OVERRIDE.finditer(source)
-        for argument in ("--override", f"{found[1]}={HOST_WORKGROUP_SIZE}")
+        for identifier, size in host_workgroup_constants(source).items()
+        for argument in ("--override", f"{identifier}={size}")
     ]
 
 
@@ -570,6 +605,19 @@ _SLANG_ATTRIBUTED_ENTRY = re.compile(
 _SLANG_STAGE_KINDS = {"fragment": ("pixel",)}
 
 
+def slang_conformance(source: str) -> tuple[str, ...]:
+    """Register just this probe's concrete type and its constant linker ID."""
+    from .slang_dynamic import CALL, INTERFACE, PAYLOAD
+
+    if (
+        CALL in source
+        and f"interface {INTERFACE}" in source
+        and f"struct {PAYLOAD} : {INTERFACE}" in source
+    ):
+        return "-conformance", f"{PAYLOAD}:{INTERFACE}=0"
+    return ()
+
+
 def slang_entry(source: str, stage: str = "") -> str:
     """The entry point of a Slang shader: the function a ``[shader(...)]`` attribute marks for ``stage``, else the
     first function such an attribute marks, or ``main``.
@@ -591,6 +639,9 @@ def _slang(
     # compiler target other than the usual one needs the entry named even so, and a translation keeps the entry
     # name of its source (a Metal probe's ``probe``), so the attributed function is the entry. For a source target
     # the output must follow the entry point it holds.
+    traversal = target == "optix"
+    if traversal:
+        target = "cuda"
     attributed = "[shader(" in source
     entry = entry or slang_entry(source, stage)
     entry_point = [
@@ -603,6 +654,7 @@ def _slang(
             *command("slangc"),
             name,
             *entry_point,
+            *slang_conformance(source),
             *host_workgroup_defines(source),
             "-target",
             target or SLANG_TARGET,
@@ -615,6 +667,30 @@ def _slang(
     )
     if target not in SLANG_SOURCE_TARGETS or not compiled.accepted:
         return compiled
+    if traversal:
+        # OptiX resolves its device operations when loading PTX. A regular CUDA
+        # object build would try to assemble them as standalone CUDA calls.
+        ptx = Path(scratch, "probe.ptx")
+        verdict = run(
+            [
+                *command("nvcc"),
+                f"-arch={CUDA_ARCH}",
+                "-std=c++17",
+                "-DSLANG_CUDA_ENABLE_OPTIX",
+                f"-I{optix.include()}",
+                "-ptx",
+                output,
+                "-o",
+                ptx.name,
+            ],
+            scratch,
+        )
+        if not verdict.accepted:
+            return verdict
+        if not ptx.is_file():
+            return Verdict(False, "error: nvcc produced no OptiX PTX")
+        error = optix.ptx_error(source, ptx.read_text())
+        return Verdict(False, f"error: {error}") if error else verdict
     if target == "cuda":
         arguments = (a.format(source=output) for a in COMPILE_ARGUMENTS["cuda"])
         return run([*command("nvcc"), *arguments], scratch)
@@ -654,13 +730,23 @@ def naga_source(source: str) -> str:
     return _NAGA_UNIMPLEMENTED.sub("", source)
 
 
+# The extensions of wgpu, which only naga compiles. A module that enables one says so in its first lines, so Tint would
+# report nothing but the unknown name. naga's view index needs no directive.
+_NAGA_EXTENSION = re.compile(
+    r"^[ \t]*enable[ \t]+(?:wgpu_\w+|draw_index)[ \t]*;|@builtin\(view_index\)", re.M
+)
+
+
 def _wgsl(name: str, source: str, scratch: str) -> Verdict:
-    """Check WGSL with naga, and then with Tint where it is installed (the coverage run requires both)."""
+    """Check WGSL with naga, and then with Tint where it is installed (the coverage run requires both).
+
+    A module that uses an extension of wgpu is checked with naga alone.
+    """
     folder = Path(scratch, "naga")
     folder.mkdir()
     folder.joinpath(name).write_text(naga_source(source))
     checked = run([*command("naga"), name], str(folder))
-    if not checked.accepted or not command("tint"):
+    if not checked.accepted or not command("tint") or _NAGA_EXTENSION.search(source):
         return checked
     return run([*command("tint"), name], scratch)
 
@@ -678,6 +764,29 @@ def _spirv(name: str, source: str, stage: str, scratch: str) -> Verdict:
     if not assembled.accepted:
         return assembled
     return run([*command("spirv-val"), *environment, "probe.spv"], scratch)
+
+
+def compile_rust(
+    stage: str, profile: str, arguments: list[str], scratch: str
+) -> Verdict:
+    """Use the selected profile for both validation and lowering. Never retry a rejected module."""
+    compiler = rustgpu.command(rustgpu.target(stage))
+    if not profile:
+        return run([*compiler, *arguments], scratch)
+    if profile == rustgpu.SLICE_COPY and stage == "compute":
+        compiler = tuple(flag for flag in compiler if flag != "-Zinline-mir=off")
+        flags = rustgpu.SLICE_COPY_FLAGS
+    elif profile == rustgpu.OPTIMIZED and stage in ("compute", "fragment"):
+        flags = rustgpu.OPTIMIZED_FLAGS
+    else:
+        return Verdict(False, f"unsupported Rust profile {profile} for {stage}")
+    validator = command("spirv-val")
+    if not validator:
+        return Verdict(False, "optimized Rust probes require spirv-val")
+    compiled = run([*compiler, *flags, *arguments], scratch)
+    if not compiled.accepted:
+        return compiled
+    return run([*validator, "--target-env", "vulkan1.1", "probe.spv"], scratch)
 
 
 def validate(
@@ -709,8 +818,7 @@ def validate(
             return _metal(name, stage, scratch)
         if language == "rust":
             Path(scratch, name).write_text(host_sized_rust(source))
-            compiler = rustgpu.command(rustgpu.target(stage))
-            return run([*compiler, name, "--out-dir", "."], scratch)
+            return compile_rust(stage, target, [name, "--out-dir", "."], scratch)
         if language == "slang":
             return _slang(name, source, stage, entry, target, scratch)
         return _spirv(name, source, stage, scratch)

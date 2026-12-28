@@ -111,8 +111,14 @@ def test_lane_views_write_the_scalars_of_the_buffer(tmp_path, target):
 }
 """
     before = [0x11112222, 0x33334444, 0x55556666, 0x77778888]
+    if target == "opengl":  # GLSL output gives each half of a buffer 32 bits.
+        before = list(struct.unpack("<8I", struct.pack("<8f", *range(8))))
     (after,) = _results(tmp_path, target, source, ".metal", [before])
-    assert after == [before[0], 0x40003C00, 0xC4004200, before[3]]
+    if target == "opengl":
+        written = struct.unpack("<8f", struct.pack("<8I", *after))
+        assert written == (0.0, 1.0, 1.0, 2.0, 3.0, -4.0, 6.0, 7.0)
+    else:
+        assert after == [before[0], 0x40003C00, 0xC4004200, before[3]]
 
 
 def test_directx_gathers_binary16_lanes(tmp_path):

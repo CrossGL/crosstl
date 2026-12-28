@@ -2,6 +2,7 @@
 
 import re
 
+from ..free_operator_names import OPERATOR_HELPER_PREFIX, operator_label
 from ..library_overloads import LIBRARY_OVERLOAD_NAMES
 from ..MetalAst import (
     DesignatedInitializerNode,
@@ -880,7 +881,8 @@ class MetalSourceOverloadMixin:
         """
 
         value_type = self.metal_source_overload_value_type(metal_type)
-        if value_type is None:
+        if value_type is None or value_type.endswith("*"):
+            # A pointer to the structure has no conversion: `p + 1` is an address.
             return []
         resolved_type = self.normalized_metal_type(value_type)
         if resolved_type not in self.struct_member_types:
@@ -1034,16 +1036,11 @@ class MetalSourceOverloadMixin:
         helpers[aggregate_index] = conversion[0]
         return tuple(helpers), tuple(converted_types)
 
-    def metal_free_operator_helper_label(self, operator, arity):
-        if operator == "-" and arity == 1:
-            return "negate"
-        return self.metal_free_operator_helper_labels.get(operator)
-
     def metal_free_operator_candidates(self, operator, arity):
-        label = self.metal_free_operator_helper_label(operator, arity)
+        label = operator_label(operator, arity)
         if label is None:
             return []
-        prefix = f"{self.metal_free_operator_helper_prefix}{label}__"
+        prefix = f"{OPERATOR_HELPER_PREFIX}{label}__"
         candidates = []
         overloads_by_name = getattr(self, "user_function_overloads_by_name", {})
         for function_name in self.metal_free_operator_helper_names(
@@ -1071,7 +1068,7 @@ class MetalSourceOverloadMixin:
             or cache[0] is not overloads_by_name
             or cache[1] != len(overloads_by_name)
         ):
-            helper_prefix = self.metal_free_operator_helper_prefix
+            helper_prefix = OPERATOR_HELPER_PREFIX
             cache = (
                 overloads_by_name,
                 len(overloads_by_name),

@@ -10,7 +10,9 @@ from __future__ import annotations
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.SPIRV_codegen import UnsupportedSPIRVFeatureError
+from crosstl.translator.semantics.workgroup_initializers import (
+    WorkgroupInitializerError,
+)
 
 HLSL = """
 RWStructuredBuffer<int> o : register(u1);
@@ -66,7 +68,5 @@ def test_workgroup_array_is_workgroup_storage(tmp_path, suffix, source):
 def test_workgroup_variable_initializer_is_refused(tmp_path):
     path = tmp_path / "probe.cgl"
     path.write_text(CROSSGL.replace("shared int tile[64];", "shared int tile = 3;"))
-    with pytest.raises(
-        UnsupportedSPIRVFeatureError, match="cannot take an initializer"
-    ):
+    with pytest.raises(WorkgroupInitializerError, match="'tile' has an initial value"):
         crosstl.translate(str(path), backend="vulkan", format_output=False)

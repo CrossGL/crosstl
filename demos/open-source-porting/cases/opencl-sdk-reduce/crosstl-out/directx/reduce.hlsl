@@ -12,7 +12,7 @@ cbuffer CrossGLDispatchInfo : register(b3) {
 };
 int op(int lhs, int rhs);
 
-int read_local(int shared_[1024], uint count, int zero, uint i);
+int read_local(int shared__1[1024], uint count, int zero, uint i);
 
 uint zmin(uint a, uint b);
 
@@ -20,8 +20,8 @@ int op(int lhs, int rhs) {
     return min(lhs, rhs);
 }
 
-int read_local(int shared_[1024], uint count, int zero, uint i) {
-    return ((i < count) ? shared_[i] : zero);
+int read_local(int shared__1[1024], uint count, int zero, uint i) {
+    return ((i < count) ? shared__1[i] : zero);
 }
 
 uint zmin(uint a, uint b) {

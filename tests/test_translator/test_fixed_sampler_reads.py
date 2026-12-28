@@ -5,6 +5,7 @@ import itertools
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tools.coverage import validators
 
 VALIDATORS = {"directx": "hlsl", "opengl": "glsl", "vulkan": "spirv"}
@@ -50,6 +51,56 @@ def test_a_filter_reads_its_texels(tmp_path, filtering, fetches):
         "opengl",
     )
     assert code.count("texelFetch(") == fetches
+
+
+# Each pair holds a read through a sampler with pixel coordinates and the value computed from the texels.
+PIXELS = """
+#include <metal_stdlib>
+using namespace metal;
+constexpr sampler near(filter::nearest, address::clamp_to_edge, coord::pixel);
+constexpr sampler soft(filter::linear, address::clamp_to_edge, coord::pixel);
+constexpr sampler less(filter::nearest, address::clamp_to_edge, coord::pixel, compare_func::less);
+constexpr sampler past(filter::linear, address::clamp_to_edge, coord::pixel, compare_func::greater_equal);
+constexpr sampler zero(filter::nearest, address::clamp_to_zero, coord::pixel);
+kernel void k(texture2d<float> t [[texture(0)]], depth2d<float> d [[texture(1)]], texture2d_array<float> a [[texture(2)]],
+              depth2d_array<float> e [[texture(3)]],
+              device float2* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  int2 q = int2(i % 4, i / 4) - 1, top = int2(t.get_width(), t.get_height()) - 1;
+  float2 p = float2(q) + 0.5;
+  uint2 at = uint2(clamp(q, int2(0), top)), next = uint2(clamp(q + 1, int2(0), top));
+  float one = d.read(at), four = d.read(at) + d.read(uint2(next.x, at.y)) + d.read(uint2(at.x, next.y)) + d.read(next);
+  float r = 0.4;
+  uint n = i * 12;
+  out[n + 0] = float2(t.sample(near, p).x, t.read(at).x);
+  out[n + 1] = float2(t.sample(near, p, int2(1, 1)).y, t.read(next).y);
+  out[n + 2] = float2(d.sample(near, p), one);
+  out[n + 3] = float2(d.sample(soft, p + 0.5) * 4, four);
+  float4 g = d.gather(near, p + 0.5);
+  out[n + 4] = float2(g.x * 8 + g.y * 4 + g.z * 2 + g.w, d.read(uint2(at.x, next.y)) * 8 + d.read(next) * 4 + d.read(uint2(next.x, at.y)) * 2 + one);
+  g = t.gather(soft, p, int2(0), component::z);
+  uint2 low = uint2(clamp(q, int2(0), top));
+  out[n + 5] = float2(g.w, t.read(low).z);
+  out[n + 6] = float2(d.sample_compare(less, p, r), r < one ? 1.0 : 0.0);
+  g = d.gather_compare(less, p + 0.5, r);
+  out[n + 7] = float2(g.y, r < d.read(next) ? 1.0 : 0.0);
+  out[n + 8] = float2(d.sample_compare(past, p + 0.5, r) * 4, float(r >= one) + float(r >= d.read(uint2(next.x, at.y))) + float(r >= d.read(uint2(at.x, next.y))) + float(r >= d.read(next)));
+  out[n + 9] = float2(a.sample(near, p, 1).x, a.read(at, 1).x);
+  out[n + 10] = float2(e.sample(near, p, 1, int2(1, 1)), e.read(next, 1));
+  bool in = all(q >= 0) && all(q <= top);
+  out[n + 11] = float2(t.sample(zero, p).x, in ? t.read(at).x : 0.0);
+}
+"""
+
+
+# Rust output refuses texel fetches from depth textures.
+@pytest.mark.parametrize("target", [t for t in VALUE_TARGETS if t != "rust"])
+def test_pixel_coordinates_read_the_texels_of_the_sampler(tmp_path, target):
+    points, pairs = 24, 12
+    buffers = [("f", [-1.0] * (points * pairs * 2))]
+    [values] = kernel_values(tmp_path, PIXELS, target, buffers, points)
+    for index in range(points * pairs):
+        read, expected = values[2 * index : 2 * index + 2]
+        assert read == pytest.approx(expected, abs=1e-5), divmod(index, pairs)
 
 
 DEPTH = """

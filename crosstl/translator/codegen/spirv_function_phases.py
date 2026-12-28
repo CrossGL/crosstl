@@ -10,7 +10,7 @@ from .precise_dataflow import (
     structures_with_precise_members,
 )
 from .spirv_entry_bindings import reserve_entry_buffer_bindings
-from .spirv_fragment_interlock import begin_entry_interlock
+from .spirv_fragment_interlock import begin_entry_interlock, call_entry_in_interlock
 from .spirv_function_parameters import SpirvFunctionParameterContext
 from .spirv_mesh_builtins import glsl_mesh_builtin_output_infos
 from .spirv_written_parameters import store_written_value_parameters
@@ -336,3 +336,4 @@ class SpirvFunctionPhaseMixin:
                 self.create_unreachable()
 
         self.end_function()
+        call_entry_in_interlock(self, self.current_function_id)

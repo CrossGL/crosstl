@@ -9,6 +9,7 @@ must keep the member.
 import re
 from typing import Iterable
 
+from ..name_patterns import any_name
 from ..text_scanners import mask_comments_and_literals
 
 _THIS_ARROW = re.compile(r"\bthis\s*->\s*")
@@ -32,9 +33,7 @@ def pointer_member_is_written(body: str, member_names: Iterable[str]) -> bool:
     text = _THIS_DEREF.sub("", text)
     text = _THIS_ARROW.sub("", text)
     text = _THIS_DOT.sub("", text)
-    pattern = re.compile(
-        r"\b(?:" + "|".join(re.escape(name) for name in names) + r")\b"
-    )
+    pattern = re.compile(r"\b(?:" + any_name(names) + r")\b")
     for match in pattern.finditer(text):
         stop = match.start()
         while stop > 0 and text[stop - 1].isspace():

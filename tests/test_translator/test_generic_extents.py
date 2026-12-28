@@ -1,5 +1,7 @@
 """Generic functions that size arrays by their value parameters, and calls whose types the arguments give."""
 
+import re
+
 import pytest
 
 import crosstl
@@ -122,8 +124,17 @@ def test_a_buffer_can_be_null_where_it_is_a_pointer(tmp_path, target):
     assert "== nullptr" in _check(tmp_path, NULL_CHECK, target, "cu")
 
 
-@pytest.mark.parametrize("target", ["hlsl", "glsl", "wgsl", "spirv", "rust", "mojo"])
+@pytest.mark.parametrize("target", ["hlsl", "glsl", "wgsl", "spirv", "rust"])
 @pytest.mark.parametrize("source", [NULL_CHECK, NAMED_ALIKE])
-def test_a_bound_buffer_has_no_null_state(tmp_path, source, target):
+def test_the_host_says_whether_a_bound_buffer_is_null(tmp_path, source, target):
+    path = tmp_path / "program.cu"
+    path.write_text(source)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    names = set(re.findall(r"\w+is_null\b", code))
+    assert any(re.fullmatch("copy_in_*is_null", name) for name in names), names
+
+
+@pytest.mark.parametrize("source", [NULL_CHECK, NAMED_ALIKE])
+def test_a_bound_buffer_has_no_null_state_in_mojo(tmp_path, source):
     with pytest.raises(Exception, match="null"):
-        _check(tmp_path, source, target, "cu")
+        _check(tmp_path, source, "mojo", "cu")

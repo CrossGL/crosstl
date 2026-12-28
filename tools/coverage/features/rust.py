@@ -15,8 +15,9 @@ from __future__ import annotations
 import math
 import re
 
-from .. import spellings
+from .. import glam_arrays, rust_rotations, rustgpu, spellings
 from ..model import VOID, Feature, Param, Signature, Type
+from ..rust_spellings import NORMALIZATION
 from .common import prototype
 
 # The scalar type a probe uses for a parameter bounded by each spirv_std trait; atomics and subgroup integer
@@ -90,30 +91,20 @@ _FUNCTION_STAGES = {
     # OpExecuteCallableKHR passes on callable data, which a callable shader receives as a parameter.
     "execute_callable": "callable",
 }
-# Functions whose result no CrossGL function computes, with the reason.
-_UNSPELLED = {
-    "Float::integer_decode": (
-        "no CrossGL function returns a float's mantissa, exponent and sign as integers"
-    ),
-    "Vec3::any_orthonormal_pair": (
-        "no CrossGL function returns two vectors orthonormal to a vector"
-    ),
-    "Vec3::normalize_and_length": (
-        "no CrossGL function returns a vector's direction and length together"
-    ),
-    "Vec3::try_normalize": "no CrossGL function returns an optional value",
-    "Float::classify": "no CrossGL function returns a float's category",
-    "Vec3::to_array": "no CrossGL function converts a vector to an array",
-    "Vec3::write_to_slice": (
-        "no CrossGL function writes a vector's elements to an array"
-    ),
-    "Vec3::map": "CrossGL has no closures or function values",
-}
+
+
+def vector_slice_stores(axes: str) -> str:
+    """CrossGL assignments for a glam vector or quaternion writing the start of a slice."""
+    return "; ".join(f"{{1}}[{i}] = {{0}}.{axis}" for i, axis in enumerate(axes))
+
+
 # CrossGL builds vectors with constructors, and reads or replaces an element with the subscript operator, rather than
 # with functions.
 _CONSTRUCTORS = {
     "Vec3::new": "vec3",
     "Vec3::splat": "vec3",
+    "Vec3::to_array": glam_arrays.vector("xyz"),
+    "Vec3::write_to_slice": vector_slice_stores("xyz"),
     "vector_extract_dynamic": spellings.SUBSCRIPT,
     "vector_insert_dynamic": spellings.ELEMENT,
 }
@@ -349,9 +340,14 @@ def signature(
             continue
         if element and not element.opaque and _components(self_type):
             # A mutable slice holds one value per component of the receiver, as glam requires: a matrix writes its
-            # columns in order and a quaternion x, y, z and w. The probe passes a local array of that length.
+            # columns in order and a quaternion x, y, z and w. Use the output buffer as the actual slice.
             array = Type(element.scalar, element.shape, count=_components(self_type))
-            params.append(Param(array, "out"))
+            direction = (
+                "slice output"
+                if name in ("write_to_slice", "write_cols_to_slice")
+                else "out"
+            )
+            params.append(Param(array, direction))
             continue
         mutable = bool(re.match(r"&\s*mut\b", kind))
         if kind.startswith("&"):
@@ -526,8 +522,12 @@ def _feature(
     counterpart = None
     if name in _CONSTRUCTORS:
         spelled = _CONSTRUCTORS[name]
-    elif name in _UNSPELLED:
-        spelled, note = "", note or _UNSPELLED[name]
+    elif name in NORMALIZATION and found:
+        spelled = NORMALIZATION[name]
+        counterpart = Signature(Type("float", (4,)), found.params)
+    elif name == rust_rotations.BASIS:
+        spelled = rust_rotations.EXPRESSIONS[name]
+        counterpart = rust_rotations.counterpart(name)
     elif name in spellings.COUNTERPARTS["rust"]:
         spelled, counterpart = prototype(spellings.COUNTERPARTS["rust"][name])
     else:
@@ -544,6 +544,7 @@ def _feature(
         note=note,
         spelling=spelling,
         counterpart=counterpart,
+        target=rustgpu.SLICE_COPY if name == "Vec3::write_to_slice" else "",
     )
 
 

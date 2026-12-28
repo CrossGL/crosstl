@@ -1060,6 +1060,9 @@ class OpenGLLocalIdentifierMixin:
 
     def glsl_identifier_requires_escape(self, name, extra_reserved=()):
         name = str(name or "")
+        if name in ("gl_ClipDistance", "gl_CullDistance"):
+            # A shader gives these built-in arrays their size by declaring them (GLSL 4.60 section 7.1.7).
+            return False
         return (
             not name
             or name in self.GLSL_RESERVED_IDENTIFIERS

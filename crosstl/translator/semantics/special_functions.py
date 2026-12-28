@@ -12,8 +12,16 @@ Mesa's CPU driver over 500,000 random operands each, the largest errors in units
 positive operands, ``hypot`` 2, ``remainder`` 0, ``tanpi`` 5, ``asinpi`` 4, ``sinpi``, ``cospi``, ``acospi``,
 ``atanpi`` and ``atan2pi`` 3. OpenCL C 3.0 section 7.4 allows more for each.
 
-- ``cbrt`` divides the exponent by three in the bits and takes two Halley steps. ``hypot`` scales the operands by a
-  power of two, so that no square overflows or vanishes.
+- ``cbrt`` divides the exponent by three in the bits and takes two Halley steps. Below 2^-102 even a normal
+  operand can lose the difference between the cubed estimate and the input when a device flushes subnormal
+  results. Scale by 2^48 to keep the difference normal, then undo the factor of 2^16 on the root. For a
+  subnormal input, set the exponent to -78 and subtract 2^-78. The exact difference is the significand
+  times 2^-101, without an integer-to-float conversion.
+- ``hypot`` scales the operands by a power of two to preserve both significant squares. In the tiny
+  range, scaling by 2^96 raises the smallest positive square to 2^-106. To restore a subnormal result,
+  add 2^-30 so that one ulp equals a scaled subnormal step, then remove the exponent bits. Scale until
+  the larger operand reaches 2^-48. Above that, dropping a subnormal square (less than 2^-126) changes
+  the sum by less than 2^-30 relative to the larger square.
 - ``expm1`` and the exponential in ``erfc`` reduce ``x = k ln 2 + r`` with ``ln 2`` in two parts. ``log1p`` keeps
   the rounding error of ``1 + x``.
 - ``erfc`` is ``exp(-x * x)`` times a polynomial over ``1 + 2x``. The exponentials of an exact and a small part of
@@ -32,7 +40,21 @@ positive operands, ``hypot`` 2, ``remainder`` 0, ``tanpi`` 5, ``asinpi`` 4, ``si
 
 from __future__ import annotations
 
+from ..binary32_atan2 import reduced_ratio
+
 __all__ = ["CORE_FUNCTIONS", "SPECIAL_FUNCTIONS"]
+
+
+def _scale_small_magnitude(bits, shift):
+    """Scale a small unsigned binary32 magnitude by 2^shift without denormal arithmetic.
+
+    Increment a normal exponent directly. For a subnormal, put its fraction into a normal
+    number with unbiased exponent shift - 126 and subtract the implicit leading one.
+    """
+    unit = f"0x{(shift + 1) << 23:08X}u"
+    return f"""{bits} < 0x00800000u
+            ? uintBitsToFloat({bits} | {unit}) - uintBitsToFloat({unit})
+            : uintBitsToFloat({bits} + 0x{shift << 23:08X}u)"""
 
 
 def _polynomial(variable, coefficients):
@@ -456,9 +478,9 @@ SPECIAL_FUNCTIONS = {
     }}
     float a = uintBitsToFloat(bits);
     float scale = 1.0;
-    if (bits < 0x00800000u) {{
-        a = a * 16777216.0;
-        scale = 0.00390625;
+    if (bits < 0x0C800000u) {{
+        a = {_scale_small_magnitude("bits", 48)};
+        scale = 0.0000152587890625;
     }} else if (bits >= 0x7E000000u) {{
         a = a * 0.125;
         scale = 2.0;
@@ -481,18 +503,21 @@ SPECIAL_FUNCTIONS = {
         return {_INFINITY};
     }}
     uint largest = max(a, b);
-    float down = 1.0;
-    float up = 1.0;
-    if (largest >= 0x5E800000u) {{
-        down = 8.4703294725e-22;
-        up = 1180591620717411303424.0;
-    }} else if (largest < 0x20800000u) {{
-        down = 1208925819614629174706176.0;
-        up = 8.2718061255302767e-25;
+    if (largest < 0x27800000u) {{
+        float u = {_scale_small_magnitude("a", 96)};
+        float v = {_scale_small_magnitude("b", 96)};
+        float scaled = sqrt(u * u + v * v);
+        if (scaled < uintBitsToFloat(0x30800000u)) {{
+            return uintBitsToFloat(floatBitsToUint(scaled + uintBitsToFloat(0x30800000u)) - 0x30800000u);
+        }}
+        return uintBitsToFloat(floatBitsToUint(scaled) - 0x30000000u);
     }}
-    float p = uintBitsToFloat(a) * down;
-    float q = uintBitsToFloat(b) * down;
-    return sqrt(p * p + q * q) * up;""",
+    if (largest < 0x5E800000u) {{
+        return sqrt(x * x + y * y);
+    }}
+    float p = x * 8.4703294725e-22;
+    float q = y * 8.4703294725e-22;
+    return sqrt(p * p + q * q) * 1180591620717411303424.0;""",
     ),
     "expm1": (
         _F,
@@ -736,22 +761,11 @@ SPECIAL_FUNCTIONS = {
         "T",
         "T y, T x",
         f"""
-    uint a = floatBitsToUint(y) & 0x7FFFFFFFu;
-    uint b = floatBitsToUint(x) & 0x7FFFFFFFu;
-    if (a > 0x7F800000u || b > 0x7F800000u) {{
-        return {_NAN};
-    }}
-    float largest = uintBitsToFloat(max(a, b));
-    float value = 0.0;
-    if (a == b) {{
-        value = a == 0u ? 0.0 : 0.25;
-    }} else if (max(a, b) != 0x7F800000u) {{
-        float scale = largest > 1.0e30 ? 9.5367431640625e-07 : 1.0;
-        value = {{p}}arc_tangent((uintBitsToFloat(min(a, b)) * scale) / (largest * scale));
-    }}
-    value = a > b ? 0.5 - value : value;
-    value = (floatBitsToUint(x) >> 31u) != 0u ? 1.0 - value : value;
-    return uintBitsToFloat(floatBitsToUint(value) | (floatBitsToUint(y) & 0x80000000u));""",
+{reduced_ratio(inv_pi=True)}
+    float value = {{p}}arc_tangent(reduced);
+    if (invert) {{ value = 0.5 - value; }}
+    if (negativeX) {{ value = 1.0 - value; }}
+    return uintBitsToFloat(floatBitsToUint(value) | sign);""",
     ),
     "tanpi": (
         _F,

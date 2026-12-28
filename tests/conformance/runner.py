@@ -81,6 +81,7 @@ class Cell:
     artifact: Path | None = None
     binary: Path | None = None
     abi: dict = field(default_factory=dict)
+    expected_storage: bytes | None = None
 
 
 def translate(case, target, route, root):
@@ -158,11 +159,37 @@ def prepare(
             case.constants is not None,
             input_count=len(case.input_buffers),
             slots=case.slots,
+            omitted_input=case.omitted_input,
         )
+        if case.writable_inputs and case.threads % abi["group"][0]:
+            raise InterfaceChanged(
+                "A writable buffer fixture must dispatch whole workgroups"
+            )
+        if target == "spirv" and case.row_texture_source is not None:
+            from . import vulkan_resources
+
+            vulkan_resources.bind_texture_rows(
+                abi.get("resources", []), case.row_texture_source.read_text()
+            )
     except InterfaceChanged as error:
         cell.outcome = "harness-error" if route == "reference" else "interface-changed"
         base["message"] = str(error)
         return cell
+    if case.storage_write is not None and target in ("spirv", "glsl"):
+        from . import vulkan_resources
+
+        try:
+            resources = abi.get("resources", [])
+            if target == "glsl":
+                resources = vulkan_resources.storage_from_glsl(resources)
+            cell.expected_storage = vulkan_resources.after_store(
+                resources, *case.storage_write
+            )
+        except InterfaceChanged as error:
+            cell.outcome = "interface-changed"
+            base["message"] = str(error)
+            return cell
+        abi["read_storage"] = True
     binary = directory / ("shader" + BINARIES[target])
     validations, reflection = validate(
         artifact,
@@ -233,20 +260,48 @@ def evaluate(cell, job, size, result):
     if result["status"] != "executed":
         return {"outcome": result["status"], "execution": result}
     output = (directory / "output.bin").read_bytes()
-    unchanged = all(
-        (directory / filename).read_bytes() == data.tobytes()
-        for filename, data in zip(
-            buffer_files(len(case.input_buffers)), case.input_buffers
-        )
-    )
+    unchanged, writable = True, []
+    files = buffer_files(len(case.input_buffers))
+    for index, (filename, data) in enumerate(zip(files, case.input_buffers)):
+        current = (directory / filename).read_bytes()
+        if index in case.writable_inputs:
+            writable.append(current)
+            unchanged &= len(current) == data.nbytes
+        else:
+            unchanged &= current == data.tobytes()
     guard = np.full(GUARD_WORDS, CANARY, dtype=np.uint32).tobytes()
     guarded = len(output) == size + len(guard) and output[size:] == guard
-    matched, detail = compare(case, output[:size])
+    extra = b"".join(writable)
+    matched, detail = compare(case, output[:size] + extra)
     outcome = (
         ("preserved" if matched else "diverged")
         if any(case.readings.values())
         else "observed"
     )
+    storage = {}
+    if cell.expected_storage is not None and unchanged and guarded:
+        path = directory / "storage.bin"
+        if not path.is_file():
+            return {
+                "outcome": "harness-error",
+                "execution": result,
+                "message": "Storage readback is missing",
+            }
+        actual = path.read_bytes()
+        expected = cell.expected_storage
+        storage["storageSHA256"] = digest(actual)
+        if actual != expected:
+            matched, outcome = False, "diverged"
+            first = next(
+                (i for i, (a, b) in enumerate(zip(actual, expected)) if a != b),
+                min(len(actual), len(expected)),
+            )
+            storage["message"] = (
+                f"Storage resource differs at byte {first}: expected {expected[first:first+4].hex()}, "
+                f"read {actual[first:first+4].hex()}"
+            )
+            # A failed native comparison needs a reason even if the output buffer matched.
+            detail = {"reason": storage["message"], **detail}
     if not (unchanged and guarded):
         outcome = "memory-corruption"
     return dict(
@@ -256,7 +311,9 @@ def evaluate(cell, job, size, result):
         comparison=detail,
         inputUnchanged=unchanged,
         outputGuardIntact=guarded,
-        outputSHA256=digest(output),
+        outputSHA256=digest(output + extra),
+        **({"writableInputs": list(case.writable_inputs)} if writable else {}),
+        **storage,
     )
 
 

@@ -71,6 +71,7 @@ from ..codegen.hlsl_buffer_layout import (
     struct_type,
 )
 from ..codegen.push_constant_blocks import is_push_constant
+from ..codegen.slang_hlsl_cbuffer_layout import slang_placed_packoffsets
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .buffer_references import is_buffer_reference
 from .constant_buffer_layouts import TARGET_LAYOUTS
@@ -118,8 +119,8 @@ class ConstantBufferArrayLayoutError(TranslationDiagnostic):
 
 
 class _Structs:
-    def __init__(self, program):
-        self._collect(iter_structs(program))
+    def __init__(self, program, *, slang_pointers=False):
+        self._collect(iter_structs(program), slang_pointers=slang_pointers)
 
     @classmethod
     def of(cls, struct_nodes):
@@ -127,7 +128,8 @@ class _Structs:
         structs._collect(struct_nodes)
         return structs
 
-    def _collect(self, struct_nodes):
+    def _collect(self, struct_nodes, *, slang_pointers=False):
+        self.slang_pointers = slang_pointers
         self.structs = {}
         self.references = set()  # a member of these types holds an address
         for struct in struct_nodes:
@@ -141,16 +143,25 @@ class _Structs:
             if isinstance(name, str) and not getattr(struct, "is_cbuffer", False):
                 self.structs.setdefault(name, struct)
 
+    def member_layout_type(self, declared):
+        """A native Slang device pointer occupies eight bytes. Keep the type in the declaration."""
+        if self.slang_pointers:
+            if isinstance(declared, A.PointerType) and not declared.address_space:
+                return A.PrimitiveType("uint64_t")
+            if isinstance(declared, A.ArrayType):
+                element = self.member_layout_type(declared.element_type)
+                if element is not declared.element_type:
+                    return A.ArrayType(element, declared.size)
+        if _struct_name(declared) in self.references:
+            return A.PrimitiveType("uint64_t")
+        return declared
+
     def tuples(self, members, placed):
         """The members to lay out, with every placement (``True``), offsets alone (``"offset"``) or none."""
         return [
             (
                 member.name,
-                (
-                    A.PrimitiveType("uint64_t")
-                    if _struct_name(member.member_type) in self.references
-                    else member.member_type
-                ),
+                self.member_layout_type(member.member_type),
                 member_is_row_major(member),
                 member_explicit_offset(member) if placed else None,
                 member_explicit_alignment(member) if placed is True else None,
@@ -415,6 +426,32 @@ def _check_constant_buffer_arrays(structs, program, target, native):
         )
 
 
+def _holds_placed_struct(structs, member):
+    inner = _struct_name(member.member_type)
+    return inner in structs.structs and structs.holds_placements(
+        structs.structs[inner].members
+    )
+
+
+def _slang_names_registers(structs, block, layout):
+    """Whether Slang output places every member of ``block`` at its declared byte.
+
+    It writes a ``packoffset`` for each, or reads an HLSL-packed block that needs it from registers.
+    """
+    if layout == HLSL_CBUFFER_LAYOUT:
+        return True
+    if layout not in {None, STD140_LAYOUT} or any(
+        isinstance(member, A.StructMemberNode) and _holds_placed_struct(structs, member)
+        for member in block.members or []
+    ):
+        return False
+    try:
+        slang_placed_packoffsets(structs.layout_type(block.name, block.members, True))
+    except HlslLayoutError:
+        return False
+    return True
+
+
 def _check_blocks(structs, program, target, layouts, planned, push_constants):
     """Refuse a constant block, other than a push-constant block unless ``push_constants``, that declares no layout
     in ``planned`` and whose placements move a scalar under one of ``layouts``."""
@@ -425,6 +462,8 @@ def _check_blocks(structs, program, target, layouts, planned, push_constants):
             continue
         layout = declared_buffer_layout(getattr(block, "attributes", None))
         if layout in planned or not structs.holds_placements(block.members):
+            continue
+        if target in SLANG_TARGETS and _slang_names_registers(structs, block, layout):
             continue
         if any(
             structs.placements_move(block.name, block.members, native)
@@ -561,10 +600,8 @@ def _check_slang_cbuffer(structs, block, target, name=None, moved=_SLANGC_MOVES_
     for member in block.members or []:
         if not isinstance(member, A.StructMemberNode):
             continue
-        inner = _struct_name(member.member_type)
-        if inner in structs.structs and structs.holds_placements(
-            structs.structs[inner].members
-        ):
+        if _holds_placed_struct(structs, member):
+            inner = _struct_name(member.member_type)
             _refuse(
                 target,
                 name,
@@ -666,7 +703,7 @@ def refuse_unplaced_member_offsets(program, target) -> None:
         return
     if target in KEEPING_TARGETS:
         return
-    structs = _Structs(program)
+    structs = _Structs(program, slang_pointers=target in SLANG_TARGETS)
     _check_storage_elements(structs, program, target)
     if target in METAL_TARGETS:
         native = (METAL_LAYOUT,)

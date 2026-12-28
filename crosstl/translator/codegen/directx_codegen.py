@@ -43,6 +43,7 @@ from ..cooperative_matrix import get_cooperative_matrix_fragment_mapping
 from ..refusals import DirectXRefusal
 from ..resource_identity import resource_identity_marker
 from ..semantics.constant_buffers import constant_buffer_element
+from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
 from ..semantics.hub_types import iter_functions
 from ..semantics.rewrite import pure_user_function_names
@@ -96,7 +97,7 @@ from .directx_pointer_arguments import DirectXPointerArgumentMixin
 from .directx_pointer_assignments import DirectXPointerAssignmentMixin
 from .directx_pointer_parameters import DirectXPointerParameterMixin
 from .directx_pointer_storage_views import DirectXPointerStorageViewMixin
-from .directx_pointer_variants import DirectXPointerVariantMixin
+from .directx_pointer_variants import TASK_STAGES, DirectXPointerVariantMixin
 from .directx_precise_helpers import DirectXPreciseHelperMixin
 from .directx_private_word_views import DirectXPrivateWordViewMixin
 from .directx_program_options import DirectXProgramOptionMixin
@@ -238,7 +239,7 @@ from .hlsl_expression_type_scope import (
 )
 from .hlsl_extension_builtins import (
     HLSL_GLSL_SYSTEM_VALUES,
-    hlsl_builtin_input_parameter,
+    hlsl_builtin_parameter,
     hlsl_stage_builtin_read,
 )
 from .hlsl_function_body_scans import HlslFunctionBodyScans
@@ -259,7 +260,6 @@ from .hlsl_mesh_semantics import collect_hlsl_mesh_output_struct_offsets
 from .hlsl_narrow_integers import HLSLNarrowIntegerMixin
 from .hlsl_narrow_system_values import hlsl_narrow_compute_system_value_bridge
 from .hlsl_precise_functions import HLSLPreciseFunctionMixin
-from .hlsl_program_functions import HlslProgramFunctions
 from .hlsl_ray_queries import hlsl_ray_query_expression, hlsl_ray_query_helpers
 from .hlsl_register_slots import SharedResourceSlots
 from .hlsl_resource_access_variants import HLSLResourceAccessVariantsMixin
@@ -643,6 +643,7 @@ class HLSLCodeGen(
         self.hlsl_software_subgroup_invocation_variable = None
         self.required_hlsl_physical_subgroup_id_helper = False
         self.hlsl_physical_subgroup_id_helper_names = {}
+        self.hlsl_borrowed_subgroup_tables = {}
         self.hlsl_lowered_struct_resource_members = {}
         self.generic_struct_definitions = {}
         self.generic_struct_specializations = {}
@@ -1260,6 +1261,7 @@ class HLSLCodeGen(
         self.hlsl_fixed_array_return_struct_metadata = {}
         self.required_hlsl_fixed_array_read_helpers = set()
         self.hlsl_struct_constructor_names = {}
+        self.keep_program_functions(ast)
         self.hlsl_struct_constructor_reserved_names = {
             node.name
             for node in self.walk_ast(ast)
@@ -1490,7 +1492,6 @@ class HLSLCodeGen(
         self.global_variable_types.update(self.directx_specialization_constant_types)
         self.global_variable_types.update(self.collect_cbuffer_member_types(cbuffers))
         functions = self.collect_functions(ast)
-        self.hlsl_program_functions = HlslProgramFunctions(ast, functions)
         self.hlsl_entry_resources = HlslEntryResources(self, ast, functions)
         self.hlsl_compute_num_workgroups_uniform = (
             self.hlsl_compute_num_workgroups_uniform_names(
@@ -1814,9 +1815,9 @@ class HLSLCodeGen(
             self.generic_enum_specializations,
         )
 
+        self.keep_program_functions(ast)
         self.hlsl_atomic_resources.prepare(ast)
         self.storage_parameter_texels.prepare(ast)
-        self.keep_program_functions(ast)
         comparison_texture_names, comparison_sampler_names = (
             self.collect_comparison_resources(ast)
         )
@@ -2829,13 +2830,37 @@ class HLSLCodeGen(
         unreachable_calls=None,
     ):
         body = getattr(function, "body", None)
-        operation_records = self.hlsl_software_subgroup_operation_records(body)
-        operation = operation_records[0][0] if operation_records else "WaveShuffleDown"
-        source_location = (
-            getattr(operation_records[0][1], "source_location", None)
-            if operation_records
-            else getattr(function, "source_location", None)
-        )
+
+        def control_flow_error(
+            statement, message, reason="potentially-divergent-control-flow"
+        ):
+            # The resolved collective call graph is acyclic. Only follow an unambiguous path
+            # from this statement, never another collective elsewhere in the function.
+            root = statement
+            operation = None
+            location = getattr(statement, "source_location", None)
+            while True:
+                records = self.hlsl_software_subgroup_operation_records(root)
+                callees = [
+                    dependent_calls[id(node)]
+                    for node in self.walk_ast(root)
+                    if id(node) in dependent_calls
+                ]
+                if len(records) + len(callees) != 1:
+                    break
+                if records:
+                    operation, site = records[0]
+                    location = location or getattr(site, "source_location", None)
+                    break
+                root = callees[0].body
+            return self.hlsl_software_subgroup_error(
+                message,
+                workgroup_size=self.hlsl_software_subgroup_workgroup_size,
+                operation=operation,
+                reason=reason,
+                source_location=location or getattr(function, "source_location", None),
+            )
+
         loop_constants = loop_constant_bindings(
             function,
             self.initial_literal_int_constants(function),
@@ -3242,18 +3267,14 @@ class HLSLCodeGen(
                         )
                         for condition in conditions
                     ):
-                        raise self.hlsl_software_subgroup_error(
+                        raise control_flow_error(
+                            statement,
                             "DirectX software subgroup barriers and early returns "
                             "require statically uniform control flow",
-                            workgroup_size=self.hlsl_software_subgroup_workgroup_size,
-                            operation=operation,
                             reason=(
                                 "early-return-unproven"
                                 if has_return
                                 else "potentially-divergent-control-flow"
-                            ),
-                            source_location=getattr(
-                                statement, "source_location", source_location
                             ),
                         )
                     for branch in [
@@ -3297,15 +3318,10 @@ class HLSLCodeGen(
                             )
                         )
                         if strided_plan is None and not trip_uniform:
-                            raise self.hlsl_software_subgroup_error(
+                            raise control_flow_error(
+                                statement,
                                 "DirectX software subgroup barriers require a "
                                 "statically uniform for loop",
-                                workgroup_size=self.hlsl_software_subgroup_workgroup_size,
-                                operation=operation,
-                                reason="potentially-divergent-control-flow",
-                                source_location=getattr(
-                                    statement, "source_location", source_location
-                                ),
                             )
                     if strided_plan is not None:
                         # Every invocation runs the workgroup's rounds; the
@@ -3348,15 +3364,10 @@ class HLSLCodeGen(
                         ForInNode,
                     ),
                 ):
-                    raise self.hlsl_software_subgroup_error(
+                    raise control_flow_error(
+                        statement,
                         "DirectX software subgroup barriers require statically "
                         "uniform control flow",
-                        workgroup_size=self.hlsl_software_subgroup_workgroup_size,
-                        operation=operation,
-                        reason="potentially-divergent-control-flow",
-                        source_location=getattr(
-                            statement, "source_location", source_location
-                        ),
                     )
                 if any(
                     isinstance(child, TernaryOpNode)
@@ -3365,13 +3376,10 @@ class HLSLCodeGen(
                     )
                     for child in self.walk_ast(statement)
                 ):
-                    raise self.hlsl_software_subgroup_error(
+                    raise control_flow_error(
+                        statement,
                         "DirectX software subgroup barriers cannot be selected by "
                         "a conditional expression",
-                        workgroup_size=self.hlsl_software_subgroup_workgroup_size,
-                        operation=operation,
-                        reason="potentially-divergent-control-flow",
-                        source_location=source_location,
                     )
                 if any(
                     isinstance(child, BinaryOpNode)
@@ -3384,13 +3392,10 @@ class HLSLCodeGen(
                     )
                     for child in self.walk_ast(statement)
                 ):
-                    raise self.hlsl_software_subgroup_error(
+                    raise control_flow_error(
+                        statement,
                         "DirectX software subgroup barriers cannot be selected by "
                         "a short-circuit expression",
-                        workgroup_size=self.hlsl_software_subgroup_workgroup_size,
-                        operation=operation,
-                        reason="potentially-divergent-control-flow",
-                        source_location=source_location,
                     )
 
                 if uniform_call_arguments is not None:
@@ -3709,7 +3714,9 @@ class HLSLCodeGen(
             )
 
         dependent_calls = {
-            id(call) for calls in call_edges.values() for call, _target in calls
+            id(call): functions_by_id[target]
+            for calls in call_edges.values()
+            for call, target in calls
         }
         self.hlsl_software_subgroup_function_names = {
             functions_by_id[key].name for key in dependent_ids
@@ -4551,7 +4558,7 @@ class HLSLCodeGen(
             semantic = self.semantic_from_node(p)
             if semantic is None:
                 semantic = default_vertex_parameter_semantics.get(id(p))
-            builtin_input = hlsl_builtin_input_parameter(
+            builtin = hlsl_builtin_parameter(
                 self,
                 p,
                 param_type,
@@ -4559,11 +4566,13 @@ class HLSLCodeGen(
                 effective_shader_type,
                 emitted_param_names,
             )
-            if builtin_input is not None:
-                declaration, prologue = builtin_input
+            if builtin is not None:
+                declaration, prologue, epilogue = builtin
                 if declaration is not None:
                     params.append(declaration)
                 parameter_prologue_statements.append(prologue)
+                if epilogue is not None:
+                    parameter_epilogue_statements.append(epilogue)
                 continue
             dispatch_thread_id_bridge = None
             if effective_shader_type == "compute":
@@ -4750,6 +4759,8 @@ class HLSLCodeGen(
                 if name and param_type:
                     self.current_identifier_aliases[builtin_name] = name
                     self.local_variable_types[name] = param_type
+        elif effective_shader_type in TASK_STAGES:
+            self.name_hlsl_task_workgroup_count()
         elif effective_shader_type == "compute":
             params_str = self.bind_hlsl_compute_builtin_parameters(
                 func, execution_config, param_names, params_str
@@ -4769,7 +4780,7 @@ class HLSLCodeGen(
                 self.local_variable_types[group_index_param] = "uint"
             subgroup_id_local = self.current_hlsl_compute_subgroup_id_local
             if subgroup_id_local is not None:
-                helper_name = self.hlsl_physical_subgroup_id_helper_name()
+                helper_name = self.hlsl_entry_subgroup_id_helper(func)
                 group_index_name = self.current_hlsl_compute_subgroup_id_group_index
                 parameter_prologue_statements.insert(
                     narrowed_parameters,
@@ -5725,6 +5736,9 @@ class HLSLCodeGen(
     def expression_result_type(self, expr):
         if expr is None:
             return None
+        transform_type = hit_object_transform_type(expr)
+        if transform_type is not None:
+            return transform_type
         if is_comma_expression(expr):
             return self.expression_result_type(comma_result_operand(expr))
         if isinstance(expr, PointerReinterpretNode):
@@ -5898,9 +5912,7 @@ class HLSLCodeGen(
                 return false_type
             if true_type == false_type:
                 return true_type
-            if true_type == "float" or false_type == "float":
-                return "float"
-            return true_type or false_type
+            return self.hlsl_scalar_selection_type(expr, true_type, false_type)
         if isinstance(expr, AssignmentNode):
             target = getattr(expr, "target", getattr(expr, "left", None))
             return self.expression_result_type(target)
@@ -8529,6 +8541,12 @@ class HLSLCodeGen(
     def generate_texture_call(self, func_name, args, *, call_node=None):
         if not func_name:
             return None
+        if (
+            func_name == "is_null_texture"
+            and len(args) == 1
+            and func_name not in self.function_return_types
+        ):
+            return self.null_texture_expression(args[0])
         texel_buffer_call = self.hlsl_texel_buffers.generate_call(func_name, args)
         if texel_buffer_call is not None:
             return texel_buffer_call

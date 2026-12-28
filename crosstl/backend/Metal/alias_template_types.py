@@ -29,11 +29,13 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
+from .name_patterns import any_name
 from .struct_member_types import StructMemberTypes
 
 __all__ = [
     "AliasTemplate",
     "AliasTemplateTypes",
+    "before_replaced_type",
     "expand_alias_template_types",
     "expand_concrete_alias_template_references",
     "find_alias_templates",
@@ -259,7 +261,7 @@ def expand_alias_template_types(
         # `constant ::lib::array<T>` qualifies the name globally: a keyword is no scope.
         r"(?!(?:constant|const|device|thread|threadgroup|typename|volatile|return)\b)"
         r"(?P<qualifier>(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*)"
-        rf"(?P<name>{'|'.join(re.escape(name) for name in names)})\s*<"
+        rf"(?P<name>{any_name(names)})\s*<"
     )
     pieces: list[str] = []
     position = 0
@@ -294,11 +296,22 @@ def expand_alias_template_types(
             pieces.append(text[position : angle_start + 1])
             position = angle_start + 1
             continue
-        pieces.append(text[position : match.start()])
+        pieces.append(before_replaced_type(text[position : match.start()], replacement))
         pieces.append(replacement)
         position = angle_end + 1
     pieces.append(text[position:])
     return "".join(pieces)
+
+
+def before_replaced_type(before: str, replacement: str) -> str:
+    """``before``, the text in front of a type, without the ``typename`` that a plain ``replacement`` cannot take."""
+
+    if "::" in replacement:
+        return before
+    kept = before.rstrip()
+    if kept == before or not re.search(r"\btypename\Z", kept[-9:]):
+        return before
+    return kept[: -len("typename")]
 
 
 def _encloses(namespace: str, enclosing: str) -> bool:

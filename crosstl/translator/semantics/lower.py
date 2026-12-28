@@ -18,6 +18,7 @@ from .helpers import HelperSet
 from .hub_types import call_name
 from .libm_binary64 import BINARY64_TARGETS
 from .libm_binary64 import FUNCTIONS as BINARY64_FUNCTIONS
+from .libm_binary64 import TARGET_FUNCTIONS as BINARY64_TARGET_FUNCTIONS
 from .nan_conversions import ORIGIN, lower_conversion
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 from .rule_table import (
@@ -64,6 +65,13 @@ class Lowerer:
         self.program = program
         self.target = target
         self.report = report
+        # Targets missing all these overloads also need a walk for ordinary built-ins.
+        self.needs_binary64_math = target in BINARY64_TARGETS
+        self.binary64_helpers = (
+            BINARY64_FUNCTIONS
+            if self.needs_binary64_math
+            else BINARY64_TARGET_FUNCTIONS.get(target, ())
+        )
         self.helpers = HelperSet(program, target, RuleInexpressibleError)
         self.step_values = StepValueHelpers(program, target, RuleInexpressibleError)
         self.compound_values = CompoundValueHoister(program)
@@ -164,13 +172,21 @@ class Lowerer:
             "f",
             32,
         ):
-            if (
-                (result_type.kind, result_type.bits) == ("f", 64)
-                and intrinsic in BINARY64_FUNCTIONS
-                and self.target in BINARY64_TARGETS
-            ):
+            if (result_type.kind, result_type.bits) == (
+                "f",
+                64,
+            ) and intrinsic in self.binary64_helpers:
                 # The binary64 helper of libm_binary64, which lower_binary64_math substitutes after this pass.
+                self.needs_binary64_math = True
                 return call(intrinsic, operands)
+            if self.target == "mojo" and result_type.bits == 64:
+                # Mojo's sin and cos take binary64 values, and its round halves to even.
+                if intrinsic in LIBM_INTRINSICS:
+                    return call(LIBM_INTRINSICS[intrinsic][0], operands)
+                if intrinsic in ROUND_AWAY_INTRINSICS:
+                    return self.helpers.call(
+                        f"{intrinsic}_double", result_type.lanes, operands
+                    )
             raise RuleInexpressibleError(
                 f"{intrinsic} on a {result_type.bits}-bit {_KIND_NAMES.get(result_type.kind, 'value')} operand has "
                 f"no helper for {self.target}: the helper takes binary32 values only",

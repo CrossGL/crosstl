@@ -407,6 +407,12 @@ class MetalIdentifierMixin:
         if operand_type in self.local_struct_type_aliases:
             local_alias = self.local_struct_type_aliases[operand_type]
         resolved_type = self.resolve_type_alias(local_alias)
+        array = declarator_array_parts(resolved_type)
+        while (
+            operator == "alignof" and array is not None
+        ):  # An array is aligned as its elements are.
+            resolved_type = self.resolve_type_alias(array[0])
+            array = declarator_array_parts(resolved_type)
         layout = self.metal_concrete_type_layout(resolved_type)
         if layout is None:
             layout = metal_operand_layout(str(resolved_type))
@@ -459,6 +465,9 @@ class MetalIdentifierMixin:
         layout = metal_type_layout(resolved_type)
         if layout is not None:
             return layout
+        storage = self.metal_enum_storage_type(resolved_type)
+        if storage is not None:
+            return metal_type_layout(storage)
 
         array_base, _ = self.generic_type_parts(resolved_type)
         array = (

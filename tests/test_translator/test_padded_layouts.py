@@ -25,11 +25,11 @@ from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.semantics.padded_layouts import pad_structured_layouts
 from crosstl.translator.semantics.structured_layouts import (
-    StructuredLayoutUnsupportedError,
     _layout,
     _round,
     _Shapes,
 )
+from tests.kernel_value_helpers import kernel_values
 from tests.test_translator.test_slang_value_resizes import run_compute, run_tool
 from tools.coverage import execution, validators
 
@@ -54,6 +54,9 @@ def accepted(code):
     if validators.available("hlsl"):
         verdict = validators.validate("hlsl", code, "compute")
         assert verdict.accepted, verdict.log
+
+
+ONE = struct.unpack("<I", struct.pack("<f", 1.0))[0]
 
 
 def structures(rng):
@@ -455,19 +458,26 @@ def test_matrix_columns_with_gaps_are_stored_as_words(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("body", "reason"),
+    ("body", "stored"),
     [
-        ("device float3* w = v + 1; w[i].x = 1.0f;", "other than through an element"),
-        ("bool3 b = bool3(true); f[i].on = b.x;", "cannot be split into 32-bit words"),
+        ("device float3* w = v + 1; w[i].x = 1.0f;", ([0] * 4 + [ONE] + [0] * 3, None)),
+        ("bool3 b = bool3(true); f[i].on = b.x;", (None, [1] + [0] * 7)),
     ],
 )
-def test_layouts_and_accesses_that_have_no_form_are_refused(tmp_path, body, reason):
+def test_accesses_that_no_padded_structure_has_use_words(tmp_path, body, stored):
     source = (
         "struct Flag { bool on; float3 c; };\n"
         "kernel void k(device float3* v [[buffer(0)]], device Flag* f [[buffer(1)]], "
         f"uint i [[thread_position_in_grid]]) {{ {body} }}"
     )
-    if "f[i]" not in body:
-        source = source.replace("device Flag* f [[buffer(1)]], ", "")
-    with pytest.raises(StructuredLayoutUnsupportedError, match=re.escape(reason)):
-        translate(tmp_path, source)
+    # A buffer that the kernel does not name has no register in HLSL.
+    unused, kept = (
+        ("device Flag* f [[buffer(1)]], ", 0)
+        if stored[1] is None
+        else ("device float3* v [[buffer(0)]], ", 1)
+    )
+    source = source.replace(unused, "").replace("[[buffer(1)]]", "[[buffer(0)]]")
+    values = kernel_values(
+        tmp_path, source, "directx", [("I", [0] * 8)], 1, suffix=".metal"
+    )
+    assert list(values[0]) == stored[kept]

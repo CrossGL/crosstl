@@ -9,11 +9,16 @@ from ..import_exact_lookups import (
     constant_or_literal,
     keyword_safe_identifier,
 )
+from ..integer_signedness_import import (
+    spirv_integer_binary_expression,
+    spirv_integer_conversion_expression,
+)
 from ..matrix_order_import import ROW_MAJOR_ATTRIBUTE, stored_rows
 from ..ray_tracing_import import (
     SpirvInstructionUnsupportedError,
     ray_variable_locations,
 )
+from ..special_floats import special_float_literal
 from ..type_declaration_names import declarable_struct_name
 from ..VulkanAst import (
     ArrayAccessNode,
@@ -489,7 +494,7 @@ class VulkanGlobalMixin:
                     ]
                 members.append(member_node)
 
-            if members:
+            if members or not type_info.get("member_types"):
                 signature = (
                     type_info["name"],
                     tuple((member.vtype, member.name) for member in members),
@@ -630,6 +635,10 @@ class VulkanGlobalMixin:
             for constituent_id in constituent_ids
         ]
         kind = types.get(type_id, {}).get("kind")
+        if kind == "cooperative_matrix":
+            return FunctionCallNode(f"cooperative_matrix_fill<{type_name}>", args)
+        if kind == "cooperative_vector" and len(set(constituent_ids)) == 1:
+            args = args[:1]
         if kind in {"array", "runtime_array"}:
             # CrossGL writes array values as initializer lists, as OpCompositeConstruct does.
             return InitializerListNode(args)
@@ -648,13 +657,26 @@ class VulkanGlobalMixin:
     @staticmethod
     def spirv_name_struct_constants(constants, types):
         """Name the struct constructors of constant composites after their now-registered struct types."""
-        for value in constants.values():
+        waiting = list(constants.values())
+        while waiting:
+            value = waiting.pop()
             type_id = getattr(value, "spirv_struct_type_id", None)
-            if isinstance(value, FunctionCallNode) and type_id is not None:
-                value.name = types[type_id]["name"]
+            if isinstance(value, FunctionCallNode):
+                if type_id is not None:
+                    value.name = types[type_id]["name"]
+                waiting.extend(value.args)
+            elif isinstance(value, InitializerListNode):
+                waiting.extend(value.elements)
 
     def spirv_spec_constant_op_expression(
-        self, operation, operands, names, constants, types
+        self,
+        operation,
+        operands,
+        names,
+        constants,
+        types,
+        result_type_id=None,
+        constant_types=None,
     ):
         if (
             operation in {
@@ -672,7 +694,31 @@ class VulkanGlobalMixin:
             self.spirv_constant_operand_expression(operand, names, constants)
             for operand in operands
         ]
+        operand_types = [(constant_types or {}).get(operand) for operand in operands]
+        if operation in {"SConvert", "UConvert", "FConvert"} and len(args) == 1:
+            return spirv_integer_conversion_expression(
+                operation,
+                result_type_id,
+                args[0],
+                operand_types[0],
+                types,
+                self.spirv_vector_type_name,
+            ) or FunctionCallNode(
+                self.spirv_type_name(result_type_id, types) or result_type_id, args
+            )
         if operation in self.SPIRV_SPEC_CONSTANT_BINARY_OPS and len(args) == 2:
+            signed = spirv_integer_binary_expression(
+                operation,
+                result_type_id,
+                args[0],
+                operand_types[0],
+                args[1],
+                operand_types[1],
+                types,
+                self.spirv_vector_type_name,
+            )
+            if signed is not None:
+                return signed
             return BinaryOpNode(
                 args[0], self.SPIRV_SPEC_CONSTANT_BINARY_OPS[operation], args[1]
             )
@@ -715,6 +761,9 @@ class VulkanGlobalMixin:
         value = constants.get(operand)
         if self.spirv_is_generated_constant_expression(value):
             return value
+        if value is not None and operand not in self.spirv_module_spec_constants:
+            # Only a specialization constant is declared under its name.
+            return value
         if names and operand in names:
             return names[operand]
         if value is not None:
@@ -728,6 +777,11 @@ class VulkanGlobalMixin:
         if type_info.get("name") == "uint" and str(literal).isdigit():
             # CrossGL reads an unsuffixed literal as int; one above INT_MAX would widen to a 64-bit integer.
             return f"{literal}u" if int(str(literal)) > 0x7FFFFFFF else literal
+        if type_info.get("name") == "u64" and str(literal).isdigit():
+            # Nor does int64_t hold one above its largest value.
+            return f"{literal}uL" if int(str(literal)) > 0x7FFFFFFFFFFFFFFF else literal
+        if type_info.get("name") == "i64" and str(literal) == "-9223372036854775808":
+            return "(-9223372036854775807 - 1)"
         if type_info.get("name") not in {"half", "float", "double"}:
             return literal
 
@@ -739,13 +793,7 @@ class VulkanGlobalMixin:
         if not stripped.lower().startswith("0x") or "p" not in stripped.lower():
             return literal
 
-        try:
-            float.fromhex(text)
-        except OverflowError:
-            return "-1e+309" if text.startswith("-") else "1e+309"
-        except ValueError:
-            return literal
-        return literal
+        return special_float_literal(type_info["name"], text) or literal
 
     def spirv_integer_constant_operand(self, operand, constants):
         value = constant_or_literal(constants, operand)

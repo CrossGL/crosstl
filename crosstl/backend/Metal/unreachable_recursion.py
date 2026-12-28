@@ -20,6 +20,7 @@ import re
 from typing import Any, Iterator
 
 from .external_functions import iterate_nodes
+from .free_operator_names import OPERATOR_HELPER_PREFIX
 
 __all__ = ["drop_unused_recursive_functions"]
 
@@ -89,6 +90,8 @@ def drop_unused_recursive_functions(ast: Any) -> None:
         name
         for name, overloads in defined.items()
         if any(getattr(function, "qualifier", None) for function in overloads)
+        # ``a + b`` calls an operator helper that it does not name.
+        or name.startswith(OPERATOR_HELPER_PREFIX)
     }
     for content in _other_content(ast):
         roots |= _named(content, names)

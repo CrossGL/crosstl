@@ -107,6 +107,15 @@ SUBGROUP_CLUSTERED = {
 # GLSL.std.450 SMax, SMin, UMax and UMin, which CrossGL's max and min select by type. Its named barriers are
 # RUST_FUNCTION_MAP's, which a barrier statement's fence sequence (BARRIER_SEQUENCES) also reads.
 RENAMES = {
+    "ddx": "dFdx",
+    "ddx_fine": "dFdxFine",
+    "ddx_coarse": "dFdxCoarse",
+    "ddy": "dFdy",
+    "ddy_fine": "dFdyFine",
+    "ddy_coarse": "dFdyCoarse",
+    "fwidth": "fwidth",
+    "fwidth_fine": "fwidthFine",
+    "fwidth_coarse": "fwidthCoarse",
     **SUBGROUP_REDUCTIONS,
     "signed_max": "max",
     "signed_min": "min",

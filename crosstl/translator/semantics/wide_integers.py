@@ -13,8 +13,8 @@ A vector of 64-bit integers becomes a structure of pairs, and its operations cal
 functions (:mod:`.wide_integer_vectors`).
 
 What the pass cannot rewrite is refused with :class:`WideIntegerUnsupportedError`: atomics on 64-bit integers, vectors
-of them as members of a structure, whose alignment WGSL cannot give them, and a call or an operand whose type is not
-known.
+of them as members of a structure, whose alignment WGSL cannot give them, a buffer whose pairs would not keep the bytes
+that HLSL gives the integers (:mod:`.wide_integer_places`), and a call or an operand whose type is not known.
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ from .hub_types import (
     type_from_name,
     type_from_node,
 )
+from .overloaded_functions import fitting_overloads
 from .rewrite import (
     call,
     child_slots,
@@ -49,11 +50,14 @@ from .rewrite import (
     is_pure,
     set_child,
 )
+from .type_aliases import resolve_type_aliases
+from .wide_integer_places import keep_places, placed_words
 from .wide_integer_vectors import LANES, STRUCTURE
 
 __all__ = ["WideIntegerUnsupportedError", "legalize_wide_integers"]
 
 WIDE_TARGETS = {
+    "gles": "GLSL ES 3.20 has no 64-bit integer type (section 4.1)",
     "webgl": "GLSL ES 3.00 has no 64-bit integer type (section 4.1)",
     "wgsl": "WGSL has no 64-bit integer type (WGSL section 6.2.3)",
 }
@@ -269,7 +273,34 @@ def _component(name):
 
 
 class _WideScope(TypeScope):
-    """Expression types that know the functions on 64-bit integers."""
+    """Expression types that know the functions on 64-bit integers and the structures that expressions give."""
+
+    def node_type(self, expr):
+        known = super().node_type(expr)
+        if known is not None:
+            return known
+        if isinstance(expr, A.FunctionCallNode):
+            # ``s.Load<Item>(16).key >> 32`` reads a member of the structure that a function returns.
+            return self._returned(expr)
+        if isinstance(expr, A.TernaryOpNode):
+            return self.node_type(expr.true_expr) or self.node_type(expr.false_expr)
+        if isinstance(expr, A.AssignmentNode):
+            return self.node_type(expr.target)
+        if isinstance(expr, A.CommaExpressionNode):
+            return self.node_type(expr.expressions[-1])
+        return None
+
+    def _returned(self, expr):
+        name = call_name(expr)
+        if name not in self.functions:
+            return None
+        if name not in self.overloads:
+            return self.functions[name]
+        types = {
+            repr(function.return_type): function.return_type
+            for function in fitting_overloads(self.overloads[name], expr, self)
+        }
+        return next(iter(types.values())) if len(types) == 1 else None
 
     def _infer_call(self, expr):
         name = call_name(expr)
@@ -459,14 +490,23 @@ class WideLegalizer:
 
     def elements(self, literal, declared):
         element = element_type_node(declared) if declared is not None else None
-        for slot in list(child_slots(literal)):
+        fields = self.scope.structs.get(str(getattr(declared, "name", "")))
+        slots = list(child_slots(literal))
+        fields = list(fields.values()) if fields and len(slots) <= len(fields) else []
+        for place, slot in enumerate(slots):
             child = get_child(literal, *slot)
+            if fields:
+                element = fields[place]
             if isinstance(child, A.ArrayLiteralNode):
                 self.elements(child, element)
                 continue
             set_child(literal, *slot, self.take(child, type_from_node(element)))
 
     def assignment(self, node):
+        if isinstance(node.value, A.ArrayLiteralNode):
+            self.elements(node.value, self.scope.node_type(node.target))
+            set_child(node, "target", None, self.visit(node.target))
+            return node
         target_type = self.scope.infer(node.target)
         value_type = self.scope.infer(node.value)
         if not _is_wide(target_type) and not _is_wide(value_type):
@@ -513,16 +553,31 @@ class WideLegalizer:
             self.scope.pop()
             return node
         if isinstance(node, A.VariableNode):
+            known = self.scope.infer(node.initial_value)
+            if getattr(node.var_type, "name", None) == "auto" and _is_wide(known):
+                # ``auto n = ulong(address) % 4``, whose value an earlier pass has written with integers.
+                if known.lanes == 1:
+                    node.var_type = A.NamedType(
+                        "int64" if known.kind == "i" else "uint64"
+                    )
             self.initializer(node, "var_type", "initial_value")
             self.scope.declare(node.name, node.var_type)
             return node
         if isinstance(node, A.AssignmentNode):
             return self.assignment(node)
         if isinstance(node, A.ReturnNode):
-            if node.value is not None:
+            if isinstance(node.value, A.ArrayLiteralNode):
+                self.elements(node.value, self.return_type)
+            elif node.value is not None:
                 expected = type_from_node(self.return_type)
                 set_child(node, "value", None, self.take(node.value, expected))
             return node
+        if isinstance(node, A.SwitchNode):
+            # A reader gives a label past the range of an int 64 bits, though the selector is a uint.
+            selected = self.scope.infer(node.expression)
+            for case in node.cases if selected is not None else ():
+                if case.value is not None:
+                    case.value = self.take(case.value, selected)
         rewrite = {
             A.LiteralNode: self.literal,
             A.UnaryOpNode: self.unary,
@@ -615,6 +670,20 @@ class WideLegalizer:
             return _pair(value)
         return node
 
+    def step_value(self, node, lanes):
+        """The value of ``x++`` as ``(x = x + 1) - 1``, and of ``++x`` as ``(x = x + 1)``."""
+        postfix = getattr(node, "is_postfix", False)
+        if postfix and lanes > 1:
+            self.refuse(f"the value of '{node.op}' on a 64-bit integer vector", node)
+        operator = _STEPS[node.op]
+        one = A.LiteralNode(1, A.PrimitiveType("int"))
+        step = A.AssignmentNode(node.operand, one, operator + "=")
+        step.source_location = node.source_location
+        value = self.assignment(step)
+        if not postfix:
+            return value
+        return self.helper("sub" if operator == "+" else "add", value, _pair(1))
+
     def unary(self, node):
         known = self.scope.infer(node.operand)
         if not _is_wide(known):
@@ -622,7 +691,7 @@ class WideLegalizer:
             return node
         lanes = known.lanes
         if node.op in _STEPS:
-            self.refuse(f"the value of '{node.op}' on a 64-bit integer", node)
+            return self.step_value(node, lanes)
         operand = self.visit(node.operand)
         value = _constant(operand)
         if node.op == "!":
@@ -860,10 +929,31 @@ class WideLegalizer:
         if name in _BACK_TO_BITS and len(arguments) == 1:
             value = self.visit(arguments[0])
             return value if name == "unpackUint2x32" else call("ivec2", [value])
+        if name.startswith("as_type<") and len(arguments) == 1:
+            result = type_from_name(name[len("as_type<") : -1])
+            if (value := self.same_bytes(result, types[0], arguments[0])) is not None:
+                return value
         if any(map(_is_wide, types)):
             return self.builtin(node, name, arguments, types)
         self.children(node)
         return node
+
+    def same_bytes(self, result, known, argument):
+        """``as_type`` between a 64-bit integer and two 32-bit ones, or two 64-bit integers; else ``None``."""
+        if result is None or known is None:
+            return None
+        if _is_wide(result) and _is_wide(known) and result.lanes == known.lanes:
+            return self.visit(argument)
+        wide, words = (known, result) if _is_wide(known) else (result, known)
+        if not (_is_wide(wide) and wide.lanes == 1):
+            return None
+        if words.kind not in "iu" or words.bits != 32 or words.lanes != 2:
+            return None
+        # The pair is a ``uvec2``.
+        value = self.visit(argument)
+        if words.kind == "u":
+            return value
+        return call("ivec2" if words is result else "uvec2", [value])
 
     @staticmethod
     def with_arguments(node, arguments):
@@ -1060,7 +1150,17 @@ def legalize_wide_integers(program, target) -> bool:
         _renamed(program, hidden)
     found = _mentions(program)
     if found:
+        # The GLSL generators declare aliases themselves, but the scope and the layouts below know only the types.
+        resolve_type_aliases(program, target, keep=False)
+        places = placed_words(program)
         WideLegalizer(program, target).run()
+        moved = keep_places(program, places)
+        if moved is not None:
+            raise WideIntegerUnsupportedError(
+                target,
+                f"'{moved.name}', whose 64-bit integers HLSL aligns to 8 bytes and the pairs of words to 4",
+                getattr(moved, "source_location", None),
+            )
     if hidden:
         _renamed(program, {new: old for old, new in hidden.items()})
     return found

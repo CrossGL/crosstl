@@ -23,6 +23,8 @@ keep their native loads. The rest of the program keeps using the source's own st
 * a padded structure read as a value goes through a generated function that copies its members;
 * a store of a whole structure becomes one store per member, which leaves the padding as it was.
 
+A Direct3D structured buffer holds elements of up to 2,048 bytes, so a larger element keeps its mark as well.
+
 A layout that padding cannot express (columns of a matrix that lie apart, MSL's one-byte booleans, 8-bit values, which
 HLSL has no type for) keeps its mark, and :mod:`.structured_layouts` stores the buffer as 32-bit words or refuses it.
 Append and consume buffers are left to that pass too. The marks of the padded buffers are removed.
@@ -53,6 +55,7 @@ from .structured_layouts import (
     _Shape,
     _Shapes,
     _substitute,
+    exceeds_direct3d_element,
     legalize_structured_layouts,
 )
 
@@ -138,6 +141,8 @@ class _Structures:
     def element(self, type_node, context):
         """The storage of a buffer element of ``type_node``, or ``None`` when HLSL gives it its layout already."""
         shape = self.shapes.of(type_node, context)
+        if exceeds_direct3d_element(shape.stride):
+            raise _Inexpressible
         if _same_layout(shape, "hlsl"):
             return None
         return self.repeated(shape, type_node)

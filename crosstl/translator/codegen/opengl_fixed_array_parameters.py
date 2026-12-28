@@ -17,6 +17,7 @@ from ..ast import (
     VariableNode,
 )
 from ..validation import expression_debug_name
+from .glsl_expression_type_cache import glsl_expression_type_scope
 from .opengl_values import (
     OpenGLFixedArrayResourceError,
     OpenGLPrivatePointerParameterError,
@@ -388,23 +389,52 @@ class OpenGLFixedArrayParameterMixin:
         return binding
 
     def glsl_checked_private_pointer_interval(
-        self, expression, intervals, constants, *, require_arithmetic_types=False
+        self,
+        expression,
+        intervals,
+        constants,
+        *,
+        require_arithmetic_types=False,
+        destination_type=None,
     ):
-        """Do not use mathematical bounds that depend on source integer overflow."""
-        for node in self.walk_ast(expression):
-            if not isinstance(node, (BinaryOpNode, UnaryOpNode)):
-                continue
-            bounds = self.glsl_private_pointer_interval(node, intervals, constants)
-            domain = self.glsl_integer_type_domain(node, allow_wide=True)
-            if require_arithmetic_types and (bounds is None or domain is None):
-                return None
-            if (
-                bounds is not None
-                and domain is not None
-                and not (domain.minimum <= bounds[0] <= bounds[1] <= domain.maximum)
-            ):
-                return None
-        return self.glsl_private_pointer_interval(expression, intervals, constants)
+        """Check overflow at every operation. Only a store can tolerate a proven congruent wrap."""
+        # No proof can be used without bounds on the result. In particular,
+        # a data-dependent index need not type every operator beneath it.
+        result = self.glsl_private_pointer_interval(expression, intervals, constants)
+        if result is None:
+            return None
+        # The lexical tables stay fixed for this query. Share the expression's
+        # operand types while still checking overflow at every intermediate.
+        with glsl_expression_type_scope(self):
+            for node in self.walk_ast(expression):
+                if not isinstance(node, (BinaryOpNode, UnaryOpNode)):
+                    continue
+                bounds = (
+                    result
+                    if node is expression
+                    else self.glsl_private_pointer_interval(node, intervals, constants)
+                )
+                if bounds is None:
+                    if require_arithmetic_types:
+                        return None
+                    continue
+                domain = self.glsl_integer_type_domain(node, allow_wide=True)
+                if domain is None:
+                    if require_arithmetic_types:
+                        return None
+                    continue
+                if not domain.minimum <= bounds[0] <= bounds[1] <= domain.maximum:
+                    break
+            else:
+                return result
+
+        # Only overflowing arithmetic can benefit from a modular proof. An
+        # expression without mathematical bounds cannot gain them by wrapping.
+        if destination_type is None or require_arithmetic_types:
+            return None
+        return self.glsl_congruent_storage_interval(
+            expression, intervals, constants, destination_type
+        )
 
     def glsl_simple_struct_constructor_member_intervals(
         self,
@@ -1245,6 +1275,9 @@ class OpenGLFixedArrayParameterMixin:
                 f"{lower} through {upper}, but backing '{backing_name}' has "
                 f"extent {extent}"
             )
+        elif self.index_ranges == "assumed":
+            # The project trusts the source to stay inside its workgroup memory.
+            return
         raise OpenGLWorkgroupPointerError(
             message,
             function_name=function_name,

@@ -60,12 +60,19 @@ HLSL_SCALAR_TYPES = {
     "int16": "int16_t",
     "uint16": "uint16_t",
     "float16": "float16_t",
+    # HLSL output holds the bits of a bfloat16 value.
+    "bfloat16": "uint16_t",
     # HLSL has no 8-bit integers: a value of one takes 32 bits.
     "int8": "int",
     "uint8": "uint",
 }
 # Reinterpretations of the 16 bits of a ``uint16_t``.
-_FROM_HALF_WORD = {"int16": "asint16", "uint16": "", "float16": "asfloat16"}
+_FROM_HALF_WORD = {
+    "int16": "asint16",
+    "uint16": "",
+    "float16": "asfloat16",
+    "bfloat16": "",
+}
 _PACKOFFSET = re.compile(r"\s*:\s*packoffset\s*\([^)]*\)\s*$")
 _ORIENTATION = re.compile(r"^(?:row_major|column_major)\s+")
 
@@ -316,6 +323,12 @@ class HlslGlslBlockRegisters:
         self.hlsl_glsl_block_loaders: List[str] = []
         self.hlsl_glsl_block_patch_functions = set()
 
+    def hlsl_block_global_declaration(self, member):
+        """The declaration of the ``static`` global that holds ``member``, whose structures are not in a buffer."""
+        return self.generate_hlsl_cbuffer_member_declaration(
+            member, storage_type=self.hlsl_bfloat16_groupshared_register_type
+        )
+
     def hlsl_glsl_block_register_code(self, node, layout, layout_type):
         """The ``static`` members, word reader and loader of a GLSL block read from ``uint4`` registers.
 
@@ -339,7 +352,7 @@ class HlslGlslBlockRegisters:
         )
         declarations = ""
         for member, placement in zip(members, placements):
-            declaration = self.generate_hlsl_cbuffer_member_declaration(member)
+            declaration = self.hlsl_block_global_declaration(member)
             declaration = _ORIENTATION.sub("", _PACKOFFSET.sub("", declaration))
             declarations += f"static {declaration};\n"
             self.hlsl_glsl_block_load_value(

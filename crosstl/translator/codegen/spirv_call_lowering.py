@@ -33,6 +33,7 @@ from .spirv_fragment_interlock import INTERLOCK_CALLS, spirv_interlock_call
 from .spirv_geometry_streams import (
     STREAM_FUNCTIONS,
 )
+from .spirv_hit_objects import spirv_hit_object_call
 from .spirv_interpolation import (
     SPIRV_INTERPOLATION_FUNCTIONS,
     spirv_interpolation_call,
@@ -150,6 +151,13 @@ class SpirvCallLoweringMixin:
             callee_name
         ):
             return spirv_invocation_reorder_call(self, list(expr.args))
+
+        if isinstance(callee_name, str) and not self.has_function_reference(
+            callee_name
+        ):
+            handled, value = spirv_hit_object_call(self, callee_name, list(expr.args))
+            if handled:
+                return value
 
         if callee_name in SPIRV_SHADER_CLOCKS and not self.has_function_reference(
             callee_name

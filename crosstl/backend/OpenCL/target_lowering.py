@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import Tuple
 
+from crosstl.translator.argument_block_layouts import take_argument_marks
 from crosstl.translator.ast import (
     ArrayAccessNode,
     ArrayType,
@@ -30,6 +31,10 @@ from crosstl.translator.ast import (
 )
 from crosstl.translator.host_workgroup_size import function_entry_execution_config
 from crosstl.translator.renames import renamed
+from crosstl.translator.semantics.device_private_globals import _make_names_unique
+from crosstl.translator.semantics.written_stage_inputs import (
+    copy_written_kernel_arguments,
+)
 from crosstl.translator.validation import IMAGE_FORMAT_METADATA_NAMES
 
 OPENCL_TARGET_UNSUPPORTED_CODE = "opencl.target.unsupported"
@@ -56,11 +61,12 @@ _SCALAR_TYPE_NAMES = frozenset(
 _STAGE_CONTROL_ATTRIBUTES = {"compute", "workgroup_size", "local_size"}
 _EVENT_LOCAL_MEMORY_BUILTINS = {
     "async_work_group_copy",
+    "async_work_group_strided_copy",
     "wait_group_events",
 }
 # OpenCL C 2.0 device-side enqueue event functions.
 # They create and signal clk_event_t objects that only an OpenCL device queue
-# understands, and no target has an equivalent.
+# understands. Keep them on explicit CrossGL exports and OpenCL round trips.
 _DEVICE_ENQUEUE_EVENT_BUILTINS = {
     "capture_event_profiling_info",
     "create_user_event",
@@ -205,7 +211,7 @@ def _format_list(values):
     return ", ".join(sorted(set(values)))
 
 
-def _opencl_target_contracts(cgl_ast):
+def _opencl_target_contracts(cgl_ast, target_backend=None):
     functions = [
         function
         for function in getattr(cgl_ast, "functions", []) or []
@@ -250,6 +256,8 @@ def _opencl_target_contracts(cgl_ast):
     for builtin_name in sorted(
         called_names.intersection(_EVENT_LOCAL_MEMORY_BUILTINS) - defined_names
     ):
+        if target_backend == "opencl":
+            continue
         contracts.append(
             OpenCLTargetUnsupportedContract(
                 code=OPENCL_TARGET_BUILTIN_CODE,
@@ -271,6 +279,8 @@ def _opencl_target_contracts(cgl_ast):
     for builtin_name in sorted(
         called_names.intersection(_DEVICE_ENQUEUE_EVENT_BUILTINS) - defined_names
     ):
+        if target_backend in ("opencl", "cgl", "crossgl"):
+            continue
         contracts.append(
             OpenCLTargetUnsupportedContract(
                 code=OPENCL_TARGET_BUILTIN_CODE,
@@ -279,7 +289,7 @@ def _opencl_target_contracts(cgl_ast):
                 signature=f"{builtin_name}(...)",
                 reason=(
                     "device-side enqueue event builtins operate on OpenCL "
-                    "clk_event_t objects that no target can represent"
+                    "clk_event_t objects that this target cannot represent"
                 ),
                 action=(
                     "move event creation and signalling to the host, or keep the "
@@ -295,7 +305,7 @@ def _opencl_target_contracts(cgl_ast):
 def validate_opencl_intermediate_for_target(cgl_ast, target_backend=None):
     """Reject OpenCL intermediates that target codegen cannot lower correctly."""
 
-    contracts = _opencl_target_contracts(cgl_ast)
+    contracts = _opencl_target_contracts(cgl_ast, target_backend)
     if not contracts:
         return
 
@@ -523,6 +533,25 @@ def _placed_as_in_std140(value_type):
     return str(getattr(value_type, "name", "")) in _SCALAR_TYPE_NAMES
 
 
+def _module_bindings(program, target_backend):
+    """The numbers that the resources declared outside the kernels have.
+
+    DirectX moves the clashing ones by itself, and WGSL output writes a table with a value as a ``const``.
+    """
+    if target_backend == "directx":
+        return set()
+    return {
+        _parameter_binding(declaration)
+        for declarations in (program.global_variables, program.cbuffers)
+        for declaration in declarations or []
+        if declaration.get_annotation(ENTRY_ARGUMENT_ANNOTATION) is None
+        and not (
+            target_backend in ("wgsl", "webgpu")
+            and getattr(declaration, "initial_value", None) is not None
+        )
+    }
+
+
 def _target_kernel_cbuffer(function_name, scalar_parameters, binding):
     members = [
         StructMemberNode(
@@ -531,8 +560,11 @@ def _target_kernel_cbuffer(function_name, scalar_parameters, binding):
         )
         for parameter in scalar_parameters
     ]
-    attributes = [_binding_attribute(binding)]
-    if not all(_placed_as_in_std140(member.member_type) for member in members):
+    marked = take_argument_marks(scalar_parameters, members)
+    attributes = [_binding_attribute(binding), *marked]
+    if not marked and not all(
+        _placed_as_in_std140(member.member_type) for member in members
+    ):
         # Metal's rules place the members of a structure as OpenCL C does.
         attributes.append(AttributeNode("buffer_layout", [IdentifierNode("metal")]))
     cbuffer = StructNode(f"{function_name}_Args", members, attributes=attributes)
@@ -877,6 +909,15 @@ def _normalize_opencl_for_loop_counter_types(functions):
             )
 
 
+def _rename_hidden_globals(program, functions, kernels):
+    """Rename each program-scope variable that a parameter of a kernel hides, since both become globals here."""
+    arguments = {
+        parameter.name for kernel in kernels for parameter in kernel.parameters or []
+    }
+    hidden = [v for v in program.global_variables or [] if v.name in arguments]
+    _make_names_unique(program, functions, hidden)
+
+
 def _kernel_stage(function, parameters=(), local_variables=()):
     """The compute stage of a kernel, which keeps ``parameters`` and declares ``local_variables``."""
     function.parameters = list(parameters)
@@ -904,6 +945,7 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
     if target_backend in TARGETS_WITH_KERNEL_ARGUMENTS:
         _mark_workgroup_pointer_parameters(functions, target_backend)
     else:
+        copy_written_kernel_arguments(cgl_ast)
         _specialize_workgroup_pointer_helpers(functions)
     _normalize_opencl_for_loop_counter_types(functions)
     functions = _prune_unused_empty_helpers(functions)
@@ -916,9 +958,15 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
         else:
             remaining_functions.append(function)
 
-    if not target_functions or target_backend == "opencl":
+    if not target_functions:
+        return cgl_ast
+    if target_backend == "opencl":
+        # Keep the native kernel arguments and the pruned helper list.
+        cgl_ast.functions = functions
         return cgl_ast
 
+    if target_backend not in TARGETS_WITH_KERNEL_ARGUMENTS:
+        _rename_hidden_globals(cgl_ast, functions, target_functions)
     cgl_ast.functions = remaining_functions
     if target_backend in TARGETS_WITH_KERNEL_ARGUMENTS:
         for function in target_functions:
@@ -936,6 +984,7 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
             )
         return cgl_ast
 
+    module_bindings = _module_bindings(cgl_ast, target_backend)
     for function in target_functions:
         global_variables = []
         local_variables = []
@@ -959,6 +1008,8 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
                 binding = _parameter_binding(parameter)
                 if binding is None:
                     binding = next_binding
+                    while binding in module_bindings:
+                        binding += 1
                 next_binding = max(next_binding, binding + 1)
                 global_variables.append(
                     _mark_directx_relocatable_binding(
@@ -984,7 +1035,7 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
                 binding = _parameter_binding(parameter)
                 if binding is None:
                     binding = next_binding
-                    while binding in taken:
+                    while binding in taken or binding in module_bindings:
                         binding += 1
                 next_binding = max(next_binding, binding + 1)
                 global_variables.append(
@@ -1007,6 +1058,8 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
             scalar_parameters.append(parameter)
 
         if scalar_parameters:
+            while next_binding in module_bindings:
+                next_binding += 1
             cgl_ast.cbuffers.append(
                 _target_kernel_cbuffer(
                     function.name,

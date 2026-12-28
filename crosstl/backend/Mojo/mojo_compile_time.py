@@ -17,7 +17,7 @@ import re
 from ..common_ast import VariableNode, VectorConstructorNode
 from .pointer_kernels import split_type_arguments
 
-__all__ = ["resolve_compile_time_names"]
+__all__ = ["compile_time_integer", "compile_time_text", "resolve_compile_time_names"]
 
 _TYPE_TEXTS = ("vtype", "return_type", "type_name", "vector_type", "target_type")
 _PARAMETERIZED_TYPES = {"Array", "InlineArray", "SIMD", "Scalar", "UnsafePointer"}
@@ -46,7 +46,7 @@ def _is_compile_time(node) -> bool:
     )
 
 
-def _text(node) -> str | None:
+def compile_time_text(node) -> str | None:
     """The source text of a type or of integer arithmetic, else ``None``."""
     if isinstance(node, (str, int)) and not isinstance(node, bool):
         return str(node)
@@ -54,26 +54,26 @@ def _text(node) -> str | None:
     if kind == "VariableNode":
         return None if node.vtype else node.name
     if kind == "MemberAccessNode":
-        receiver = _text(node.object)
+        receiver = compile_time_text(node.object)
         return receiver and f"{receiver}.{node.member}"
     if kind == "ArrayAccessNode":
         parts = (
             node.index.elements if _kind(node.index) == "TupleNode" else [node.index]
         )
-        texts = [_text(node.array), *map(_text, parts)]
+        texts = [compile_time_text(node.array), *map(compile_time_text, parts)]
         return None if None in texts else f"{texts[0]}[{', '.join(texts[1:])}]"
     if kind == "BinaryOpNode":
-        sides = _text(node.left), _text(node.right)
+        sides = compile_time_text(node.left), compile_time_text(node.right)
         return None if None in sides else f"({sides[0]} {node.op} {sides[1]})"
     if kind == "UnaryOpNode":
-        operand = _text(node.operand)
+        operand = compile_time_text(node.operand)
         return operand and f"({node.op}{operand})"
     if kind == "FunctionCallNode" and node.name == "Int" and len(node.args or []) == 1:
-        return _text(node.args[0])
+        return compile_time_text(node.args[0])
     return None
 
 
-def _integer(text, sizes) -> int | None:
+def compile_time_integer(text, sizes) -> int | None:
     """The value of the integer arithmetic ``text`` over the names in ``sizes``, else ``None``."""
     try:
         root = python_syntax.parse(text.strip(), mode="eval").body
@@ -125,13 +125,13 @@ class _Names:
         name, value = declaration.name, declaration.initial_value
         if not isinstance(name, str) or value is None:
             return False
-        text = _text(value)
+        text = compile_time_text(value)
         if text is None:
             return False
         if self.is_type(value) and not declaration.vtype:
             self.types[name] = (self.rewrite(copy.deepcopy(value)), self.resolve(text))
             return True
-        size = _integer(text, self.sizes)
+        size = compile_time_integer(text, self.sizes)
         if size is not None:
             self.sizes[name] = size
         return False
@@ -139,6 +139,8 @@ class _Names:
     def is_type(self, node) -> bool:
         if _kind(node) == "VariableNode":
             return node.name in self.types or self.known_type(node.name)
+        if _kind(node) == "MemberAccessNode":
+            return getattr(node.object, "name", None) == "DType"
         return (
             _kind(node) == "ArrayAccessNode"
             and _kind(node.array) == "VariableNode"
@@ -169,7 +171,8 @@ class _Names:
             parts = [
                 (
                     part
-                    if part.isdigit() or (size := _integer(part, self.sizes)) is None
+                    if part.isdigit()
+                    or (size := compile_time_integer(part, self.sizes)) is None
                     else str(size)
                 )
                 for part in parts
@@ -211,6 +214,14 @@ class _Names:
             if materialized and not node.args:
                 # A run-time copy of a compile-time value is that value.
                 return VariableNode("", materialized.group(1))
+        elif kind == "CallNode" and not node.args:
+            called = node.callee
+            if (
+                type(called).__name__ == "ArrayAccessNode"
+                and getattr(called.array, "name", None) == "materialize"
+                and isinstance(getattr(called.index, "name", None), str)
+            ):
+                return VariableNode("", called.index.name)
         return node
 
     def is_type_name(self, node) -> bool:

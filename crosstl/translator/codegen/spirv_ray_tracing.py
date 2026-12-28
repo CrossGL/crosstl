@@ -17,6 +17,7 @@ from ..ast import (
 )
 from .spirv_atomic_load_store import SPIRV_ATOMIC_LOAD_STORE_FUNCTIONS
 from .spirv_constant_folding import spirv_folded_texel_offset
+from .spirv_hit_objects import is_hit_object_type_name
 from .spirv_literal_context import is_literal_operand
 from .spirv_ray_locations import ray_location_variable
 from .spirv_values import (
@@ -1016,8 +1017,11 @@ class SpirvRayTracingMixin:
     def function_is_only_inlined(self, function_node) -> bool:
         """Whether a parameter, a buffer or a ray query, has no form that a separate function could take."""
         return self.function_has_storage_buffer_parameters(function_node) or any(
-            self.is_ray_query_type_name(self.function_parameter_type_name(param) or "")
-            for param in self.function_parameters(function_node)
+            self.is_ray_query_type_name(type_name) or is_hit_object_type_name(type_name)
+            for type_name in (
+                self.function_parameter_type_name(param) or ""
+                for param in self.function_parameters(function_node)
+            )
         )
 
     def ray_query_pointer_from_expression(self, expr) -> Optional[SpirvId]:

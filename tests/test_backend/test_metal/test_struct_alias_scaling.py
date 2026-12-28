@@ -6,7 +6,13 @@ string, and compiling a pattern for each, cost minutes per module; the result de
 string names.
 """
 
+from collections.abc import ValuesView
+
 from crosstl.backend.Metal import pattern_cache
+from crosstl.backend.Metal.explicit_specialization_aliases import (
+    resolve_explicit_specialization_aliases,
+)
+from crosstl.backend.Metal.preprocessing.support import _MetalTypeAliasBinding
 from crosstl.backend.Metal.preprocessor import MetalPreprocessor
 
 STRUCT_COUNT = 60
@@ -94,3 +100,104 @@ def test_pattern_cache_compiles_each_pattern_once():
     source = r"(?<![A-Za-z0-9_:])value_t(?=::)"
     assert pattern_cache.pattern(source) is pattern_cache.pattern(source)
     assert pattern_cache.PATTERN_CACHE_SIZE > 512
+
+
+def test_plain_types_and_bodies_skip_module_wide_struct_scans():
+    class Definitions(ValuesView):
+        def __iter__(self):
+            raise AssertionError("unexpected module-wide lookup")
+
+    class Structs(dict):
+        def values(self):
+            return Definitions(self)
+
+    processor, definitions = _definitions()
+    structs = Structs((s.name, s) for s in definitions)
+    for text in ("int", "vec<float, 2>", "detail::Index"):
+        assert processor._canonicalize_struct_scoped_type(
+            text, definitions[0], structs
+        ) == processor._normalize_template_argument_text(text)
+    body = "using namespace metal; /* typedef Block0 B; */ return 0;"
+    assert processor._collect_struct_type_aliases(body, set(structs), [], structs) == {}
+
+
+def test_local_rewrites_can_expose_a_qualified_alias_template():
+    processor = MetalPreprocessor()
+    source = """
+        struct Owner { template <typename T> using Item = T; };
+        struct Use { using Local = Owner::Item<int>; };
+    """
+    structs = {s.name: s for s in processor._find_concrete_struct_definitions(source)}
+
+    assert (
+        processor._canonicalize_struct_scoped_type("Local", structs["Use"], structs)
+        == "int"
+    )
+    body = "using Local = Owner; Local receiver;"
+    aliases = processor._collect_struct_type_aliases(body, set(structs), [], structs)
+    assert aliases["Local"][0].target == "Owner"
+
+
+def test_local_types_resolve_only_names_they_use_at_each_position(monkeypatch):
+    source = "\n".join(f"using Unused{i} = int;" for i in range(STRUCT_COUNT))
+    source += """
+        using Width = short;
+        using Scalar = float;
+        namespace outer { using Element = Scalar; }
+        void first() { typedef int Width; Width a; }
+        void second() { Width b; }
+    """
+    preprocessor = MetalPreprocessor()
+    resolve = preprocessor._resolve_struct_type_alias_at
+    checked = []
+
+    def record(aliases, name, position):
+        checked.append(name)
+        return resolve(aliases, name, position)
+
+    monkeypatch.setattr(preprocessor, "_resolve_struct_type_alias_at", record)
+    aliases = preprocessor._collect_local_type_alias_bindings(
+        source, [(0, len(source))]
+    )
+    assert checked == ["Scalar"]
+    for declaration, width in [("Width a;", "int"), ("Width b;", "short")]:
+        checked.clear()
+        result = preprocessor._resolve_type_aliases_at(
+            "Triple<outer::Element, Width, Width>", aliases, source.index(declaration)
+        )
+        assert result == f"Triple<float,{width},{width}>"
+        assert sorted(checked) == ["Width", "outer::Element"]
+
+
+def test_plain_aliases_exposed_by_a_qualified_replacement_are_resolved():
+    preprocessor = MetalPreprocessor()
+    aliases = {
+        "Types::Pair": [_MetalTypeAliasBinding(1, 0, 90, "Product<Value, Value>")],
+        "Value": [_MetalTypeAliasBinding(0, 0, 90, "float")],
+    }
+    expanded = preprocessor._resolve_type_aliases_at("Types::Pair*", aliases, 20)
+    assert expanded == "Product<float,float>*"
+
+
+def test_primary_definition_counts_are_local_to_the_module():
+    processor = MetalPreprocessor()
+    source = """
+        template<typename T> struct Select;
+        template<typename T> struct Select {};
+        template<> struct Select<int> { using type = short; };
+        template<> class Select<float> { public: typedef half type; };
+        // struct Select {};
+        Select<int>::type a;
+        Select<float>::type b;
+    """
+    other = """
+        namespace other {
+            struct Base {};
+            template<typename T> class Select : public Base {};
+        }
+    """
+    ambiguous = source + other
+    assert resolve_explicit_specialization_aliases(processor, ambiguous) == ambiguous
+    unambiguous = resolve_explicit_specialization_aliases(processor, source)
+    assert "short a;" in unambiguous
+    assert "half b;" in unambiguous

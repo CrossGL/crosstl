@@ -6,12 +6,12 @@ functions they make public, and this module turns each into a feature with a sig
 Generic parameters are made concrete as in the HLSL list: a floating-point or arithmetic ``T`` is ``float``, an
 integer, atomic or unconstrained one ``int``, a logical one ``uint``, and a ``let`` size is 2, or 4 for the length of a
 cooperative vector (``CoopVec<T, N>``), which keeps its element type and length. A value parameter no argument fixes,
-such as the alignment of ``loadAligned``, is spelled out as 4. A string argument is the empty literal, a pack of
+such as the alignment of ``loadAligned``, is spelled out as 4. A string argument is a literal, a pack of
 parameters (``expand each T``) is empty, a type pack (``each T``) is one ``int``, so that ``makeTuple`` makes a
 ``Tuple<int>``, and a pointer is a uniform that holds a device address. A function whose every
 ``[require(...)]`` names a stage-only capability is probed in that stage. Probes compile for SPIR-V. A function whose
 ``require`` names no SPIR-V target compiles for HLSL instead when it allows HLSL, which DXC then checks in the stage
-Direct3D allows it in, and otherwise for CUDA, which nvcc then checks, unless it needs OptiX. A target whose
+Direct3D allows it in, and otherwise for CUDA, which nvcc then checks, with optional OptiX SDK headers for traversal queries. A target whose
 ``__target_switch`` case is only a comment, as HLSL's is for ``debugBreak``, does not count as allowing the function.
 Any other function stays untested.
 """
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 
-from .. import spellings
+from .. import optix, spellings
 from ..model import (
     COOP_COLUMNS,
     COOP_VECTOR_LENGTH,
@@ -39,6 +39,7 @@ from ..model import (
     tuple_of,
 )
 from .common import pick, split
+from .hlsl import immediate_arguments
 from .hlsl import stage_of as direct3d_stage
 from .slang_meta import HEAD, Declaration, declarations
 
@@ -107,7 +108,7 @@ FALLBACKS = ("hlsl", "cuda")
 _SWITCHED = re.compile(r"\b(\w+)\s*\([^()]*\)\s*\{\s*__target_switch\s*\{")
 _COMMENT_CASE = re.compile(r'\bcase\s+(\w+)\s*:\s*__intrinsic_asm\s*"/\*')
 # The OptiX capabilities. CUDA source that calls an OptiX function includes the OptiX SDK's device headers, which
-# NVIDIA distributes under its own SDK license rather than with the CUDA toolkit, so nvcc cannot compile such a probe.
+# NVIDIA distributes separately from the CUDA toolkit. Only traversal queries have an OptiX probe.
 _OPTIX = re.compile(r"\boptix_\w+")
 OPTIX_NOTE = "needs the OptiX SDK headers, which the CUDA toolkit does not include"
 _GENERIC_TYPE = re.compile(r"(vector|matrix|CoopVec|Tuple)\s*<(.*)>")
@@ -255,14 +256,33 @@ def signature(declaration: Declaration) -> Signature | None:
         return None
     generics = _generics(declaration.generics)
     result = match.group("arrow") or match.group("result")
+    # Slang's hlsl.meta.slang declares NonUniformResourceIndex over arithmetic T, but
+    # deprecates non-integer resource indices. Probe the uint index that HLSL takes.
+    if (
+        declaration.name == "NonUniformResourceIndex"
+        and "".join(declaration.generics.split()) == f"{result}:__BuiltinArithmeticType"
+    ):
+        generics[result] = "uint"
+    # ReportHit accepts an unconstrained attribute type in Slang. Use the same
+    # two-component barycentric record as the DirectX intersection probe.
+    if declaration.name == "ReportHit" and declaration.generics.isidentifier():
+        generics[declaration.generics] = "udt"
     params = [p for p in split(match.group("params")) if p.strip()]
     if any("..." in p for p in params):
         return None
     # A parameter pack (``expand each T``) is probed with no elements.
     params = [p for p in params if p.split()[0] != "expand"]
-    return Signature(
-        slang_type(result, generics), tuple(_parameter(p, generics) for p in params)
-    )
+    kind = slang_type(result, generics)
+    # Slang's hlsl.meta.slang declares workgroupUniformLoad<T>(__ref T v).
+    # It returns v and takes its workgroup address on WGSL. The ordinary
+    # __ref probe would pass an output buffer and drop the returned value.
+    if (
+        declaration.name == "workgroupUniformLoad"
+        and len(params) == 1
+        and params[0].split()[:2] == ["__ref", result]
+    ):
+        return Signature(kind, (Param(kind, "workgroup"),))
+    return Signature(kind, tuple(_parameter(p, generics) for p in params))
 
 
 def stage(declaration: Declaration) -> str:
@@ -442,6 +462,23 @@ def unprobed_generic(declaration: Declaration) -> str:
     return ""
 
 
+# core.meta.slang's aligned pointer accesses. A CrossGL buffer reference promises the alignment
+# of its block, so reading or writing its member emits the corresponding Slang aligned operation.
+_INT = Type("int")
+_POINTER = Param(_INT, "pointer")
+_WORD = Param(_INT, "word reference")
+_ALIGNED_ACCESS = {
+    ("loadAligned<4>", Signature(_INT, (_POINTER,))): (
+        "{0}.value",
+        Signature(_INT, (_WORD,)),
+    ),
+    ("storeAligned<4>", Signature(VOID, (_POINTER, Param(_INT)))): (
+        "{0}.value = {1}",
+        Signature(VOID, (_WORD, Param(_INT))),
+    ),
+}
+
+
 def parse(
     core: str, hlsl: str, glsl_names: set[str] | frozenset[str] = frozenset()
 ) -> list[Feature]:
@@ -470,7 +507,18 @@ def parse(
             if target == "hlsl":
                 stage = direct3d_stage(name) or stage
             elif any(_OPTIX.search(d.requires) for d in found):
-                candidates, note = [], OPTIX_NOTE
+                candidates = [
+                    (s, d)
+                    for s, d in candidates
+                    if target == "cuda"
+                    and "optix_multilevel_traversal" in d.requires
+                    and _stage(name, d) == "closest-hit"
+                    and optix.matches(name, s)
+                ]
+                if candidates:
+                    target, stage = "optix", "closest-hit"
+                else:
+                    note = OPTIX_NOTE
             elif not target:
                 candidates, note = [], "needs a target other than SPIR-V, HLSL and CUDA"
         chosen = None
@@ -479,13 +527,30 @@ def parse(
         source = next((d for s, d in candidates if s == chosen), declared[0][1])
         if chosen and (unprobed := unprobed_generic(source)):
             chosen, note = None, unprobed
+        if declared[0][0] == "hlsl":
+            chosen = immediate_arguments(name, chosen)
         spelled = explicit(source, chosen) if chosen else ""
+        if name == "createDynamicObject":
+            from .. import slang_dynamic
+
+            # The first type must be an interface.
+            # The two-argument overload supplies the object data as well as its ID.
+            if any(
+                len(split(d.generics)) == 2
+                and len(s.params) == 2
+                and s.params[0].type == Type("uint")
+                for s, d in candidates
+            ):
+                chosen, spelled, note = slang_dynamic.SIGNATURE, slang_dynamic.CALL, ""
+            else:
+                chosen, spelled, note = None, "", "no typed dynamic payload overload"
         crossgl = spellings.spelling("slang", name, glsl_names)
         # CrossGL calls a function it has no name of its own for by Slang's name, and one it names differently, as
         # as_type for bit_cast, by its own name, each with the generic arguments neither language infers from the
         # result. An expression spelling already says what it computes.
         if spelled.startswith(f"{name}<") and not spellings.is_expression(crossgl):
             crossgl += spelled[len(name) :]
+        crossgl, counterpart = _ALIGNED_ACCESS.get((spelled, chosen), (crossgl, None))
         features.append(
             Feature(
                 "slang",
@@ -497,6 +562,7 @@ def parse(
                 stage=stage,
                 note=note,
                 spelling=spelled,
+                counterpart=counterpart,
                 target=target if chosen else "",
             )
         )

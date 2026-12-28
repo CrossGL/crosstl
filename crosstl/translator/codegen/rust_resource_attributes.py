@@ -28,6 +28,7 @@ from .rust_gpu_interface import (
     UNIFORM_VALUE_KIND,
     WORKGROUP_KIND,
     is_uniform_value,
+    repeated_builtin_input,
     storage_slice_parts,
 )
 from .rust_gpu_spec_constants import (
@@ -35,6 +36,8 @@ from .rust_gpu_spec_constants import (
     spec_constant_local,
     spec_constant_parameter,
 )
+from .rust_gpu_tessellation import rust_tessellation_level
+from .rust_gpu_workgroup_size import WORKGROUP_SIZE_KIND
 
 
 class RustResourceAttributeMixin:
@@ -760,6 +763,35 @@ class RustResourceAttributeMixin:
             ]
         )
         return f"#[spirv({', '.join(spirv_args)})] "
+
+    def add_rust_entry_resources(
+        self, params, resources, func, stage_node, shader_type
+    ):
+        """Keep patch interface instructions before the entry's ordinary locals."""
+        prologue = []
+        for info in resources:
+            if info.get("attribute") in ("tess_level_inner", "tess_level_outer"):
+                prologue.insert(0, rust_tessellation_level(self, params, info))
+                continue
+            if info.get("kind") == WORKGROUP_SIZE_KIND:
+                local = self.rust_workgroup_size_local(
+                    info["node"].name, func, stage_node, shader_type
+                )
+            else:
+                local = self.add_rust_resource_parameter(params, info)
+            if local is not None:
+                prologue.append(local)
+        return prologue
+
+    def add_rust_resource_parameter(self, params, resource_info):
+        """Add a resource to an entry point's ``params``; the local it declares from it, else ``None``."""
+        param = self.generate_rust_resource_parameter(resource_info)
+        if resource_info.get("kind") == BUILTIN_INPUT_KIND:
+            local = repeated_builtin_input(params, param)
+            if local is not None:
+                return local
+        params.append(param)
+        return self.rust_resource_parameter_local(resource_info)
 
     def generate_rust_resource_parameter(self, resource_info):
         """One entry-point parameter: a bound resource, workgroup memory or a built-in input (rust_gpu_interface)."""

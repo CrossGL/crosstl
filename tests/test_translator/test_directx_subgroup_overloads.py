@@ -27,6 +27,61 @@ def _generate(body, helpers):
     )
 
 
+@pytest.mark.parametrize(
+    "prefix", ["", "results[invocation] = WaveShuffleDown(invocation, 1u);"]
+)
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if (invocation > 0u) { results[invocation] = relay(invocation); }",
+        "for (uint i = 0u; i < invocation; ++i) { results[invocation] = relay(i); }",
+        "results[invocation] = invocation > 0u ? relay(invocation) : 0u;",
+        "bool positive = invocation > 0u && relay(invocation) > 0u;",
+    ],
+)
+def test_refusal_names_the_operation_in_the_rejected_helper_path(prefix, body):
+    helpers = """
+    uint fold(uint x) { return WaveActiveSum(x); }
+    float fold(float x) { return WaveShuffleDown(x, 1u); }
+    uint relay(uint x) { return fold(x); }
+    """
+    with pytest.raises(DirectXSoftwareSubgroupError) as raised:
+        _generate(prefix + body, helpers)
+    assert raised.value.reason == "potentially-divergent-control-flow"
+    assert raised.value.operation == "WaveActiveSum"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "combine(invocation)",
+        "fold(invocation) + fold(1u)",
+        "fold(invocation) + WaveShuffleDown(invocation, 1u)",
+    ],
+)
+def test_refusal_omits_an_ambiguous_operation(expression):
+    helpers = """
+    uint fold(uint x) { return WaveActiveSum(x); }
+    uint combine(uint x) { return WaveActiveSum(x) + WaveShuffleDown(x, 1u); }
+    """
+    with pytest.raises(DirectXSoftwareSubgroupError) as raised:
+        _generate(
+            f"if (invocation > 0u) {{ results[invocation] = {expression}; }}", helpers
+        )
+    assert raised.value.reason == "potentially-divergent-control-flow"
+    assert raised.value.operation is None
+
+
+def test_early_return_without_a_collective_has_no_operation():
+    with pytest.raises(DirectXSoftwareSubgroupError) as raised:
+        _generate(
+            "if (invocation > 0u) { return; } results[invocation] = fold(invocation);",
+            "uint fold(uint x) { return WaveActiveSum(x); }",
+        )
+    assert raised.value.reason == "early-return-unproven"
+    assert raised.value.operation is None
+
+
 @pytest.mark.parametrize("prototype", [False, True])
 def test_source_overloads_keep_independent_uniform_arguments(tmp_path, prototype):
     helpers = """

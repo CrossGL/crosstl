@@ -99,6 +99,7 @@ class SpirvTypeConstantMixin:
         self.global_variables = {}
         # (ray tracing storage class, location) -> variable names, for payloads named by location.
         self.ray_storage_locations = {}
+        self.hit_object_type = None
         self.stage_global_variables = {}
         self.local_variables = {}
         self.named_constants = {}
@@ -218,6 +219,8 @@ class SpirvTypeConstantMixin:
         self.builtin_names_by_variable_id = {}
         self.readonly_builtin_pointer_names = {}
         self.readonly_pointer_names = {}
+        # The values that variables start with, by the variable (``ensure_assignable_pointer_for_name``).
+        self.value_copies = {}
         self.patch_parameter_metadata = {}
         self.tessellation_output_patch_locations = {}
         self.tessellation_patch_constant_interfaces = {}
@@ -270,6 +273,8 @@ class SpirvTypeConstantMixin:
         # share a slot as the image and sampler halves of one combined image sampler.
         self.binding_occupants = {}
         self.shared_binding_nodes = set()
+        self.aliased_buffer_names = set()
+        self.aliased_slots = {}
         # Descriptor slots of resources bound by HLSL register or vk::binding, by node id.
         self.hlsl_descriptor_slots = {}
         # Descriptor slots of the current entry point's buffer/texture/sampler parameters, by parameter name.
@@ -1269,7 +1274,7 @@ class SpirvTypeConstantMixin:
                 return None
             operator = getattr(expr, "operator", getattr(expr, "op", None))
             return self.emit_specialization_constant_unary_operation(operator, operand)
-        return specialization_conversion_expression(self, expr)
+        return specialization_conversion_expression(self, expr, target_type)
 
     def register_vector_constant(
         self, vector_type: SpirvId, components: List[SpirvId]

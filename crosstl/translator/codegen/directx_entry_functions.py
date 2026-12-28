@@ -36,9 +36,14 @@ from .array_utils import (
 )
 from .directx_values import DirectXMappedOverloadError
 from .enum_utils import sanitize_type_name
+from .generic_call_results import (
+    generic_call_result_type_name,
+    generic_calls_read_by,
+)
+from .generic_function_utils import generic_function_call_key
 from .hlsl_expression_type_scope import expression_scoped_type_query
 from .hlsl_host_workgroup_size import hlsl_entry_local_size
-from .hlsl_program_functions import HlslProgramFunctions
+from .hlsl_program_functions import HlslProgramFunctions, functions_in_walk
 from .hlsl_sample_positions import (
     HLSL_SAMPLE_POSITION,
     hlsl_explicit_sample_position,
@@ -280,10 +285,8 @@ class DirectXEntryFunctionMixin:
         return False
 
     def keep_program_functions(self, ast):
-        """Keep each function's calls and variable types until :meth:`finish_sampler_analysis`."""
-        self.hlsl_program_functions = HlslProgramFunctions(
-            ast, self.collect_functions(ast)
-        )
+        """Keep program nodes and function facts for one read-only analysis phase."""
+        self.hlsl_program_functions = HlslProgramFunctions(ast)
 
     def finish_sampler_analysis(self, implicit_member_samplers):
         """Record the samplers of texture members and end the phase whose functions were kept."""
@@ -294,11 +297,7 @@ class DirectXEntryFunctionMixin:
         kept = getattr(self, "hlsl_program_functions", None)
         if kept is not None and (functions := kept.lookup(root)) is not None:
             return functions
-        functions = []
-        for node in self.walk_ast(root):
-            if hasattr(node, "body") and hasattr(node, "parameters"):
-                functions.append(node)
-        return functions
+        return functions_in_walk(self.walk_ast(root))
 
     def hlsl_function_calls(self, function):
         """The calls in ``function``'s body, in walk order."""
@@ -763,6 +762,13 @@ class DirectXEntryFunctionMixin:
                 expression.arguments,
                 call_node=expression,
             )
+            if generic_calls_read_by(self, expression):
+                # ``T f<T>(T x)`` returns what the instance the call selects returns.
+                result = generic_call_result_type_name(
+                    self, expression, generic_function_call_key
+                )
+                if result is not None:
+                    return result
             if resolved is not None:
                 return self.type_name_string(getattr(resolved, "return_type", None))
         return self.expression_result_type(expression)

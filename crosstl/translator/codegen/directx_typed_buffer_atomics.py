@@ -781,12 +781,8 @@ class DirectXTypedBufferAtomicMixin:
         float_atomic = (
             self.map_type(target_type) == "float" and func_name in FLOAT_ATOMICS
         )
-        # Shader model 6.6 declares InterlockedMax and InterlockedMin on a
-        # uint64_t UAV element; the other 64-bit atomics stay refused.
-        wide_atomic = target_kind == "uint64_t" and func_name in {
-            "atomicMax",
-            "atomicMin",
-        }
+        # Shader model 6.6 declares the Interlocked functions on 64-bit integers.
+        wide_atomic = target_kind in {"int64_t", "uint64_t"}
         if target_kind not in {"int", "uint"} and not float_atomic and not wide_atomic:
             target_label = self.type_name_string(target_type) or str(resource_type)
             raise DirectXRefusal(

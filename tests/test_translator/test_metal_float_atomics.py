@@ -159,9 +159,19 @@ def test_glsl_storage_float_atomics_keep_native_metal_operation(operation):
     assert "reinterpret_cast<device atomic_float*>" in generated
 
 
-@pytest.mark.parametrize(
-    "operation", ["atomicMin", "atomicMax", "atomicAnd", "atomicOr", "atomicXor"]
-)
+@pytest.mark.parametrize("operation", ["atomicMin", "atomicMax"])
+def test_float_extremes_go_through_a_helper(operation):
+    source = f"""shader AtomicBuffer {{
+        buffer float values[1];
+        compute {{ void main() {{ {operation}(values[0], 1.5); }} }}
+    }}"""
+    generated = MetalCodeGen().generate_stage(parse(source), "compute")
+    helper = f"__crossgl_device_atomic_{operation[-3:].lower()}_float"
+    assert f"static float {helper}(" in generated
+    assert f"{helper}(&values[0], 1.5)" in generated
+
+
+@pytest.mark.parametrize("operation", ["atomicAnd", "atomicOr", "atomicXor"])
 def test_float_atomics_reject_operations_without_native_metal_support(operation):
     source = f"""shader AtomicBuffer {{
         buffer float values[1];

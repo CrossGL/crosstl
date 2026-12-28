@@ -562,12 +562,7 @@ class MetalStatementParsingMixin:
         if self.is_range_for_statement():
             return self.parse_range_for_statement()
 
-        init = None
-        if self.current_token[0] != "SEMICOLON":
-            init = self.parse_for_init()
-            if self.current_token[0] == "COMMA":
-                init = self.parse_for_tail_items(init, "SEMICOLON")
-        self.eat("SEMICOLON")
+        init = self.parse_init_statement()
 
         condition, leading = None, []
         if self.current_token[0] != "SEMICOLON":
@@ -578,25 +573,26 @@ class MetalStatementParsingMixin:
         if self.current_token[0] != "RPAREN":
             update = self.parse_expression(allow_comma=True)
             if self.current_token[0] == "COMMA":
-                update = self.parse_for_tail_items(update, "RPAREN")
+                update = self.parse_for_tail_items(update)
         self.eat("RPAREN")
 
         self.parse_control_statement_attributes()
         body = self.with_loop_condition(leading, self.parse_statement_body())
+        if leading:
+            condition = None
+        if self.declares_several_types(init):
+            # One declaration of CrossGL has one type.
+            return BlockNode([*init, ForNode(None, condition, update, body)])
+        init = init[0] if len(init) == 1 else init or None
+        return ForNode(init, condition, update, body)
 
-        return ForNode(init, None if leading else condition, update, body)
-
-    def parse_for_tail_items(self, first_item, terminator):
+    def parse_for_tail_items(self, first_item):
         items = [first_item]
         while self.current_token[0] == "COMMA":
             self.eat("COMMA")
-            if self.current_token[0] == terminator:
+            if self.current_token[0] == "RPAREN":
                 break
-            items.append(
-                self.parse_for_init()
-                if terminator == "SEMICOLON"
-                else self.parse_expression()
-            )
+            items.append(self.parse_expression())
         return items
 
     def is_range_for_statement(self):
@@ -637,23 +633,50 @@ class MetalStatementParsingMixin:
         self.apply_declarator_metadata(node, type_suffix, grouped_suffix)
         return node
 
-    def parse_for_init(self):
+    def parse_init_statement(self):
+        """The declarations ``T a = x, *b = y;`` or the expressions of an init-statement, with its semicolon."""
+        items = []
+        if self.current_token[0] == "SEMICOLON":
+            self.eat("SEMICOLON")
+            return items
         if self.is_declaration_start():
             vtype, qualifiers = self.parse_type_specifier()
-            name, array_sizes, type_suffix, grouped_suffix = self.parse_declarator()
-            init_type = self.apply_declarator_type_suffix(vtype, type_suffix)
-            var_node = VariableNode(init_type, name, qualifiers=qualifiers)
-            var_node.array_sizes = array_sizes
-            self.apply_declarator_metadata(var_node, type_suffix, grouped_suffix)
-            self.register_local_variable_name(name)
-            if "const" in qualifiers or "constexpr" in qualifiers:
-                var_node.is_const = True
-            if self.current_token[0] == "EQUALS":
-                self.eat("EQUALS")
-                init_value = self.parse_expression()
-                return AssignmentNode(var_node, init_value)
-            return var_node
-        return self.parse_expression(allow_comma=True)
+            items.append(self.parse_init_declarator(vtype, qualifiers))
+            vtype = self.base_type_for_remaining_declarators(vtype)
+            while self.current_token[0] == "COMMA":
+                self.eat("COMMA")
+                items.append(self.parse_init_declarator(vtype, qualifiers))
+        else:
+            items.append(self.parse_expression(allow_comma=True))
+        self.eat("SEMICOLON")
+        return items
+
+    @staticmethod
+    def declares_several_types(items):
+        """Whether the declarations ``items`` of one init-statement have different types."""
+        declared = [
+            item.left if isinstance(item, AssignmentNode) else item for item in items
+        ]
+        types = {
+            (node.vtype, str(node.array_sizes), str(node.qualifiers))
+            for node in declared
+            if isinstance(node, VariableNode) and node.vtype
+        }
+        return len(types) > 1
+
+    def parse_init_declarator(self, vtype, qualifiers):
+        name, array_sizes, type_suffix, grouped_suffix = self.parse_declarator()
+        declared_type = self.apply_declarator_type_suffix(vtype, type_suffix)
+        declaration = VariableNode(declared_type, name, qualifiers=list(qualifiers))
+        declaration.array_sizes = array_sizes
+        self.apply_declarator_metadata(declaration, type_suffix, grouped_suffix)
+        self.register_local_variable_name(name)
+        if "const" in qualifiers or "constexpr" in qualifiers:
+            declaration.is_const = True
+        if self.current_token[0] != "EQUALS":
+            return declaration
+        self.eat("EQUALS")
+        return AssignmentNode(declaration, self.parse_expression())
 
     def parse_return_statement(self):
         self.eat("RETURN")

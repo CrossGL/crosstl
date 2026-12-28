@@ -20,10 +20,12 @@ trigonometric ones.
 from __future__ import annotations
 
 import functools
+import itertools
 import re
 from typing import NamedTuple
 
 from .core_functions import FLOAT_TEMPLATES
+from .integer_methods import integer_texts
 from .tuple_names import tuple_struct_name, variant_struct_name
 
 __all__ = [
@@ -36,6 +38,32 @@ __all__ = [
 
 _VECTORS = "vec2 vec3 vec4 dvec2 dvec3 dvec4"
 _MATRICES = "mat2 mat3 mat4 dmat2 dmat3 dmat4"
+
+
+def _checked_inverse(*, optional):
+    """glam computes the determinant from the same cofactors as the inverse.
+
+    A finite inverse can be zero after overflow in the determinant. Keep
+    its success flag separate from the zero payload of a failed inverse.
+    """
+    signature = "OPTION(T) T_try_inverse" if optional else "T T_inverse_or_zero"
+    success = "OPTION(T)(true, result)" if optional else "result"
+    zero = "T(COLUMNS(C(0.0)))"
+    failure = f"OPTION(T)(false, {zero})" if optional else zero
+    return f"""
+{signature}(T m) {{
+  T adj = T_adjugate(m);
+  C terms = m[0] * C(COLUMNS(adj[#][0]));
+  S det = SUM(terms.#);
+  if (det != 0.0) {{
+    S reciprocal = 1.0 / det;
+    T result = T(COLUMNS(adj[#] * reciprocal));
+    if (T_is_finite(result)) {{ return {success}; }}
+  }}
+  return {failure};
+}}
+"""
+
 
 TEMPLATES = (
     (
@@ -139,6 +167,25 @@ T T_with_y(T v, S value) { v.y = value; return v; }
     (
         "vec4 dvec4 ivec4 uvec4",
         "T T_with_w(T v, S value) { v.w = value; return v; }",
+    ),
+    *(
+        (
+            types,
+            "\n".join(
+                f"T T_with_{''.join(names)}(T v, V{len(names)} value) {{ "
+                + " ".join(
+                    f"v.{name} = value.{'xyz'[i]};" for i, name in enumerate(names)
+                )
+                + " return v; }"
+                for size in (2, 3)
+                for names in itertools.permutations(components, size)
+                if size < len(components)
+            ),
+        )
+        for types, components in (
+            ("vec3 dvec3 ivec3 uvec3", "xyz"),
+            ("vec4 dvec4 ivec4 uvec4", "xyzw"),
+        )
     ),
     (
         "ivec2 ivec3 ivec4 uvec2 uvec3 uvec4 bvec2 bvec3 bvec4",
@@ -318,6 +365,9 @@ OPTION(T) T_checked_add_signed(T a, I b) {
     (
         "ivec2 ivec3 ivec4 uvec2 uvec3 uvec4",
         """
+T T_saturating_add(T a, T b) { return T(EACH(S_saturating_add(a.#, b.#))); }
+T T_saturating_sub(T a, T b) { return T(EACH(S_saturating_sub(a.#, b.#))); }
+T T_saturating_mul(T a, T b) { return T(EACH(S_saturating_mul(a.#, b.#))); }
 uint T_manhattan_distance(T a, T b) { return SUM(S_abs_diff(a.#, b.#)); }
 OPTION(uint) T_checked_manhattan_distance(T a, T b) {
   uint sum = 0u;
@@ -471,14 +521,49 @@ bool T_abs_diff_eq(T a, T b, S limit) { return ALL(C_abs_diff_eq(a[#], b[#], lim
 bool T_is_finite(T m) { return ALL(!any(isnan(m[#])) && !any(isinf(m[#]))); }
 bool T_is_nan(T m) { return ANY(any(isnan(m[#]))); }
 T T_mul_diagonal_scale(T m, C scale) { return T(COLUMNS(m[#] * scale[#])); }
-T T_inverse_or_zero(T m) {
-  if (S_finite(1.0 / determinant(m))) {
-    T result = inverse(m);
-    if (T_is_finite(result)) { return result; }
-  }
-  return T(COLUMNS(C(0.0)));
-}
 void T_set_row(inout T m, uint index, C row) { EVERY(m[#][index] = row[#];) }
+""",
+    ),
+    (_MATRICES, _checked_inverse(optional=True)),
+    (_MATRICES, _checked_inverse(optional=False)),
+    (
+        "mat2 dmat2",
+        """
+T T_adjugate(T m) { return T(C(m[1].y, -m[0].y), C(-m[1].x, m[0].x)); }
+""",
+    ),
+    (
+        "mat3 dmat3",
+        """
+T T_adjugate(T m) {
+  return transpose(T(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1])));
+}
+""",
+    ),
+    # Each row pair supplies the 2x2 minors of columns zw, zw, yw and yz.
+    # Expanding along the first remaining column gives four cofactors at once.
+    (
+        "mat4 dmat4",
+        """
+C T_minors(C a, C b) { return a.zzyy * b.wwwz - a.wwwz * b.zzyy; }
+T T_adjugate(T m) {
+  T rows = transpose(m);
+  C x = rows[0];
+  C y = rows[1];
+  C z = rows[2];
+  C w = rows[3];
+  C xy = T_minors(x, y);
+  C xz = T_minors(x, z);
+  C xw = T_minors(x, w);
+  C yz = T_minors(y, z);
+  C yw = T_minors(y, w);
+  C zw = T_minors(z, w);
+  C signs = C(1.0, -1.0, 1.0, -1.0);
+  return T((y.yxxx * zw - z.yxxx * yw + w.yxxx * yz) * signs,
+           (x.yxxx * zw - z.yxxx * xw + w.yxxx * xz) * -signs,
+           (x.yxxx * yw - y.yxxx * xw + w.yxxx * xy) * signs,
+           (x.yxxx * yz - y.yxxx * xz + z.yxxx * xy) * -signs);
+}
 """,
     ),
     (
@@ -782,8 +867,9 @@ def _type_names(type_name):
     names["I"] = f"ivec{width}"
     names["C"] = f"{prefix}vec{width}"
     names["Q"] = f"{prefix}quat"
+    integer = type_name[0] if scalar in {"int", "uint"} else prefix
     for size in (2, 3, 4):
-        names[f"V{size}"] = f"{prefix}vec{size}"
+        names[f"V{size}"] = f"{integer}vec{size}"
         names[f"M{size}"] = f"{prefix}mat{size}"
     return names, width
 
@@ -826,6 +912,8 @@ def glam_functions():
             text = _TOKEN.sub(lambda match, names=names: names[match[1]], text)
             for function in _parse(text):
                 functions[function.name] = function
+    for text in integer_texts():
+        functions.update((function.name, function) for function in _parse(text))
     return _without_missing_operations(functions)
 
 

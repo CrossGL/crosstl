@@ -38,6 +38,7 @@ RAY_STORAGE_CLASSES = {
     "callabledatainnv": "IncomingCallableDataKHR",
     "hitattributeext": "HitAttributeKHR",
     "hitattributenv": "HitAttributeKHR",
+    "hitobjectattributeext": "HitObjectAttributeEXT",
 }
 
 _GLOBAL = re.compile(r"%(\w+) = OpVariable %\w+ (\w+)")

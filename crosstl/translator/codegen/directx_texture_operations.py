@@ -426,6 +426,17 @@ class DirectXTextureOperationMixin:
         lod = self.generate_expression(lod_arg) if lod_arg is not None else "0"
         return f"textureSize({texture_name}, {lod})"
 
+    def null_texture_expression(self, texture_arg):
+        """Whether nothing is bound to a texture, MSL's ``is_null_texture``.
+
+        ``GetDimensions`` returns 0 for a register that has nothing, or a null descriptor, bound to it (Direct3D's
+        ``resinfo`` instruction), and a bound texture has at least one texel.
+        """
+        size = self.hlsl_texel_buffers.size_of(texture_arg)
+        if size is None:
+            size = self.texture_query_size_expression(texture_arg)
+        return f"all({size} == 0)"
+
     def texture_query_levels_expression(self, texture_arg):
         texture_name = self.generate_expression(texture_arg)
         descriptor = self.texture_query_resource_descriptor(texture_arg)

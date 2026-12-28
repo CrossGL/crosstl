@@ -98,10 +98,15 @@ CROSSGL_SCALARS = {
     "uint64_t": "ulong",
     "i64": "long",
     "u64": "ulong",
+    # The bits of a brain floating-point number, which no GLSL, HLSL or SPIR-V block has a type for.
+    "bfloat16": "uint16",
     "half": "float16",
     "float16": "float16",
     "float16_t": "float16",
     "f16": "float16",
+    "bfloat": "bfloat16",
+    "bfloat16": "bfloat16",
+    "bfloat16_t": "bfloat16",
     "short": "int16",
     "int16": "int16",
     "int16_t": "int16",
@@ -120,6 +125,7 @@ CROSSGL_VECTOR_PREFIXES = {
     "i64vec": "long",
     "u64vec": "ulong",
     "f16vec": "float16",
+    "bfloat16vec": "bfloat16",
     "i16vec": "int16",
     "u16vec": "uint16",
 }
@@ -214,8 +220,9 @@ def packed_layout_type(layout_type, member_name=""):
     """``layout_type`` stored in MSL's packed form: a vector, or an array of vectors, of a ``@ packed`` member."""
     if layout_type.kind == "vector":
         return replace(layout_type, packed=True)
-    if layout_type.kind == "array" and layout_type.element.kind == "vector":
-        return replace(layout_type, element=replace(layout_type.element, packed=True))
+    if layout_type.kind == "array":
+        element = packed_layout_type(layout_type.element, member_name)
+        return replace(layout_type, element=element)
     raise HlslLayoutError(
         f"member '{member_name}' is marked packed, but only vectors and arrays of vectors have a packed form"
     )

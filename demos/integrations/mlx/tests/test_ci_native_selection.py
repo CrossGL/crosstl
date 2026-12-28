@@ -360,7 +360,7 @@ def test_portable_host_subgroup_products_budget_covers_llvmpipe_runs():
 def test_project_arithmetic_selection_retains_every_device_test():
     workflow = (WORKFLOW_DIR / "demo-project-testing.yml").read_text()
     step = workflow_text.workflow_job_step_section(
-        workflow, "mlx-metal-porting", "Validate binary32 arithmetic"
+        workflow, "translator-native", "Validate binary32 arithmetic"
     )
     expression = "execute or original_metal or modules_link_together"
     assert f'-k "{expression}"' in step
@@ -433,7 +433,9 @@ def test_native_arithmetic_selection_retains_every_device_test():
     assert "--timeout-seconds 180" in power_step
     assert "--timeout-seconds 480" in step
     modules = re.findall(r"tests/test_translator/test_[a-z_]+\.py", step)
-    assert len(modules) == len(set(modules)) == 11
+    assert len(modules) == len(set(modules)) == 12
+    assert 'CROSTL_REQUIRE_BOOLEAN_CONVERSIONS: "1"' in step
+    assert "tests/test_translator/test_metal_boolean_conversions.py" in modules
     assert 'CROSTL_REQUIRE_METAL_POWER: "1"' in step
     assert "tests/test_translator/test_metal_power.py" in modules
     assert 'CROSTL_REQUIRE_MULTIPLICATION_PROFILE: "1"' in step
@@ -465,7 +467,15 @@ def test_native_arithmetic_selection_retains_every_device_test():
                 for node in ast.walk(function)
             ):
                 required.add(identity)
-    assert len(required) == 20
+    assert len(required) == 22
+    assert (
+        "tests/test_translator/test_metal_boolean_conversions.py",
+        "test_constructor_executes_on_issue_words",
+    ) in required
+    assert (
+        "tests/test_translator/test_metal_boolean_conversions.py",
+        "test_spelling_profiles_execute",
+    ) in required
     assert (
         "tests/test_translator/test_metal_contraction_profile.py",
         "test_contraction_profiles_execute",

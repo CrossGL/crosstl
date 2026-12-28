@@ -1436,11 +1436,11 @@ def test_webgl_translate_spirv_builtin_position_omits_gl_pervertex(tmp_path):
         ),
     ),
 )
-def test_webgl_codegen_rejects_clip_and_cull_distance_writes(
+def test_webgl_codegen_enables_the_extension_of_clip_and_cull_distances(
     declaration, assignment, builtin
 ):
     shader = f"""
-    shader WebGLUnsupportedDistances {{
+    shader WebGLDistances {{
         vertex {{
             {declaration}
 
@@ -1452,11 +1452,9 @@ def test_webgl_codegen_rejects_clip_and_cull_distance_writes(
     }}
     """
 
-    with pytest.raises(
-        WebGLLoweringRefused,
-        match=rf"WebGL target does not support vertex built-in output '{builtin}'",
-    ):
-        WebGLCodeGen().generate(parse_shader(shader))
+    code = WebGLCodeGen().generate(parse_shader(shader))
+    assert code.count("#extension GL_ANGLE_clip_cull_distance : require\n") == 1
+    assert f"{builtin}[0] = 1.0;" in code
 
 
 @pytest.mark.parametrize(

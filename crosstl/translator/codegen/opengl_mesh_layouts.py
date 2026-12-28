@@ -9,6 +9,7 @@ from ..ast import (
 )
 from ..refusals import OpenGLRefusal
 from ..resource_identity import resource_identity_marker
+from ..semantics.declaration_scopes import declared_names
 from ..validation import (
     collect_cbuffer_declaration_name_conflicts,
     collect_cbuffer_member_global_conflicts,
@@ -1285,6 +1286,15 @@ class OpenGLMeshLayoutMixin:
         )
         count_limits = self.glsl_mesh_output_count_limits(func, stage_layout_qualifiers)
         infos = {}
+        # The outputs link by location, so one whose name is taken, or hidden by a local, gets another.
+        used = set(self.glsl_global_identifier_names)
+        used |= set(self.program_type_names) | set(self.function_return_types)
+        used |= declared_names(func.body)
+        used |= {
+            parameter.name
+            for parameter in getattr(func, "parameters", None) or []
+            if not self.is_mesh_output_parameter(parameter)
+        }
         for param in getattr(func, "parameters", getattr(func, "params", [])) or []:
             if not self.is_mesh_output_parameter(param):
                 continue
@@ -1320,12 +1330,26 @@ class OpenGLMeshLayoutMixin:
                     info["members"][member.name] = {
                         "node": member,
                         "type": self.member_type_name(member),
-                        "output_name": member.name,
+                        "output_name": self.mesh_output_name(
+                            member.name, role, mapped_semantic, used
+                        ),
                         "semantic": mapped_semantic,
                     }
 
             infos[param.name] = info
         return infos
+
+    def mesh_output_name(self, name, role, semantic, used):
+        """The name of the output array of a member. A built-in has none, and keeps no name from the others."""
+        if (role == "vertices" and self.is_vertex_builtin_output(semantic)) or (
+            role == "primitives" and self.is_mesh_primitive_builtin(semantic)
+        ):
+            return name
+        candidate, suffix = name, 1
+        while candidate in used:
+            candidate, suffix = f"{name}_{suffix}", suffix + 1
+        used.add(candidate)
+        return candidate
 
     def generate_glsl_mesh_payload_parameter_declaration(self, func):
         """Declare a mesh entry's payload parameter as the ``taskPayloadSharedEXT`` block it reads.

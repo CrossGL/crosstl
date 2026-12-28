@@ -19,9 +19,11 @@ from .c_reference_parameters import is_output_parameter
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
 from .hlsl_entry_arguments import separate_entry_argument_names
 from .lowering_refusals import LoweringRefusalMixin
+from .output_assignment import is_assigned_first
 from .precise_evaluation import refuse_precise_evaluation
 from .rust_builtin_result_types import RustBuiltinResultTypeMixin
 from .rust_callables import RustCallableMixin
+from .rust_constant_overflow import rust_constant_overflow_attribute
 from .rust_exact_lookups import (
     rust_generic_template_reason,
     rust_operator,
@@ -54,6 +56,7 @@ from .rust_gpu_mesh import (
     lower_rust_mesh_stages,
     rust_mesh_stage_attribute,
 )
+from .rust_gpu_optix import lower_rust_optix_reports
 from .rust_gpu_per_vertex import lower_per_vertex_builtins
 from .rust_gpu_ray_queries import (
     add_rust_gpu_ray_query_imports,
@@ -83,7 +86,7 @@ from .rust_gpu_tessellation import (
     refuse_rust_tessellation_entry,
     rust_tessellation_stage_attribute,
 )
-from .rust_gpu_workgroup_size import WORKGROUP_SIZE_KIND, RustWorkgroupSizeMixin
+from .rust_gpu_workgroup_size import RustWorkgroupSizeMixin
 from .rust_leading_type_arguments import split_rust_leading_type_arguments
 from .rust_literal_casts import type_negative_literal_casts
 from .rust_match_lowering import RustMatchMixin
@@ -365,6 +368,7 @@ class RustCodeGen(
         self.sync_map = dict(RUST_SYNC_MAP)
         self.variable_types = {}
         self.local_variable_names = set()
+        self.acceleration_locals = None
         self.lazy_static_names = set()
         self.glsl_buffer_block_accesses = {}
         self.glsl_buffer_block_layouts = {}
@@ -472,6 +476,7 @@ class RustCodeGen(
         ast = prepare_rust_gpu_images(self, ast)
         lower_rust_gpu_constant_blocks(self, ast)
         prepare_rust_gpu_ray_queries(self, ast)
+        lower_rust_optix_reports(self, ast)
         explicit_specialization_refusals(self, ast, "Rust")
         self.rust_referenced_names = referenced_identifier_names(ast)
         self.rust_free_names = free_identifier_names(ast)
@@ -485,6 +490,7 @@ class RustCodeGen(
         refuse_outside_rust_gpu_subset(self, ast)
         self.variable_types = {}
         self.local_variable_names = set()
+        self.acceleration_locals = None
         self.lazy_static_names = set()
         self.glsl_buffer_block_accesses = {}
         self.glsl_buffer_block_layouts = {}
@@ -768,6 +774,20 @@ class RustCodeGen(
             )
         ) and str(rust_type).endswith(">")
 
+    def fragment_output_declaration(self, body, output, indent, lifetime):
+        """The variable that holds a fragment function's ``out`` parameter, with a value if a path assigns none."""
+        parameter, output_type, _semantic = output
+        name = getattr(parameter, "name", None)
+        self.register_variable_type(name, output_type, scope="local")
+        mapped = self.map_type_with_lifetime(output_type, lifetime)
+        value = None
+        if not is_assigned_first(getattr(body, "statements", body), name):
+            value = self.local_value_default_initializer(mapped)
+        return (
+            f"{'  ' * (indent + 1)}let mut {self.rust_identifier(name)}: {mapped}"
+            f"{'' if value is None else f' = {value}'};\n"
+        )
+
     def generate_function(
         self,
         func,
@@ -782,13 +802,15 @@ class RustCodeGen(
         if precise or self.is_function_prototype(func):
             return precise or ""
 
-        code = ""
+        code = rust_constant_overflow_attribute(func)
         code += "  " * indent
         saved_variable_types = self.variable_types.copy()
         saved_local_variable_names = self.local_variable_names.copy()
+        saved_acceleration_locals = self.acceleration_locals
         saved_glsl_buffer_block_accesses = self.glsl_buffer_block_accesses.copy()
         saved_glsl_buffer_block_layouts = self.glsl_buffer_block_layouts.copy()
         self.local_variable_names = set()
+        self.acceleration_locals = None
         saved_return_type = self.current_return_type
         saved_shader_type = self.current_shader_type
         saved_generic_param_names = self.current_generic_param_names
@@ -800,6 +822,7 @@ class RustCodeGen(
         self.current_rust_stage_outputs = []
         self.current_generic_param_names = set(self.generic_param_names(func))
         self.current_shader_type = shader_type
+        self.current_function_name = getattr(func, "name", None)
         param_list = list(getattr(func, "parameters", getattr(func, "params", [])))
         if extra_params:
             param_list.extend(extra_params)
@@ -939,16 +962,11 @@ class RustCodeGen(
                 f"{self.map_function_parameter_type_with_lifetime(param_type, reference_lifetime)}"
             )
             emitted_param_names.add(param_name)
-        for info in promoted_resource_params:
-            if info.get("kind") == WORKGROUP_SIZE_KIND:
-                local = self.rust_workgroup_size_local(
-                    info["node"].name, func, stage_node, shader_type
-                )
-            else:
-                params.append(self.generate_rust_resource_parameter(info))
-                local = self.rust_resource_parameter_local(info)
-            if local is not None:
-                local_alias_declarations.append(local)
+        local_alias_declarations.extend(
+            self.add_rust_entry_resources(
+                params, promoted_resource_params, func, stage_node, shader_type
+            )
+        )
 
         params_str = ", ".join(params) if params else ""
         self.retype_rust_workgroup_references()
@@ -1011,17 +1029,8 @@ class RustCodeGen(
         body = getattr(func, "body", [])
         body_statements = []
         if fragment_output_info is not None:
-            output_param, output_type, _semantic = fragment_output_info
-            output_name = self.rust_identifier(getattr(output_param, "name", None))
-            self.register_variable_type(
-                getattr(output_param, "name", None),
-                output_type,
-                scope="local",
-            )
-            code += (
-                "  " * (indent + 1)
-                + f"let mut {output_name}: "
-                + f"{self.map_type_with_lifetime(output_type, reference_lifetime)};\n"
+            code += self.fragment_output_declaration(
+                body, fragment_output_info, indent, reference_lifetime
             )
         if hasattr(body, "statements"):
             body_statements = body.statements
@@ -1055,6 +1064,7 @@ class RustCodeGen(
         code += "  " * indent + "}\n\n"
         self.variable_types = saved_variable_types
         self.local_variable_names = saved_local_variable_names
+        self.acceleration_locals = saved_acceleration_locals
         self.glsl_buffer_block_accesses = saved_glsl_buffer_block_accesses
         self.glsl_buffer_block_layouts = saved_glsl_buffer_block_layouts
         self.current_return_type = saved_return_type

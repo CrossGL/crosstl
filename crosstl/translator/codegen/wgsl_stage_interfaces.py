@@ -27,6 +27,7 @@ from .wgsl_stage_io import (
     entry_parameter_locations,
     refuse_unmapped_system_semantic,
 )
+from .wgsl_stage_kinds import WORKGROUP_STAGES, stage_attributes
 
 
 class WGSLStageInterfaceMixin:
@@ -96,13 +97,13 @@ class WGSLStageInterfaceMixin:
                 self.stage_workgroup_size_defaults(stage_node),
                 self.workgroup_size_constants(),
             )
-            if stage_name == "compute"
+            if stage_name in WORKGROUP_STAGES
             else None
         )
         self._current_function_return_type = getattr(entry_point, "return_type", None)
         try:
-            attributes = [f"@{stage_name}"]
-            if stage_name == "compute":
+            attributes = stage_attributes(self, stage_node, stage_name)
+            if stage_name in WORKGROUP_STAGES:
                 attributes.append(self.generate_workgroup_size_attribute(stage_node))
             stage_resource_parameter_ids = {
                 id(parameter)
@@ -157,7 +158,7 @@ class WGSLStageInterfaceMixin:
                 self.pop_identifier_scope()
             overrides = (
                 self.stage_workgroup_size_overrides(stage_node)
-                if stage_name == "compute"
+                if stage_name in WORKGROUP_STAGES
                 else []
             )
             return "\n".join(overrides + attributes + [f"{signature} {body}"])

@@ -72,6 +72,44 @@ float4 main(float4 p : SV_Position, uint s : SV_SampleIndex) : SV_Target {
     _spirv_val(tmp_path, code)
 
 
+def test_rust_sample_mask_words_are_converted_after_the_load(tmp_path):
+    source = """#![no_std]
+use spirv_std::glam::*;
+use spirv_std::spirv;
+
+#[spirv(fragment)]
+pub fn main(uv: Vec2, #[spirv(sample_mask, flat)] mask: [u32; 1], color: &mut Vec4) {
+    *color = Vec4::new(uv.x, uv.y, (mask[0] & 1) as f32, 1.0);
+}
+"""
+    code = _translate(tmp_path, source, "mask.rs")
+    mask = next(
+        line.split()[1] for line in code.splitlines() if "BuiltIn SampleMask" in line
+    )
+    assert any(
+        "OpLoad %_arr_int_" in line and line.split()[-1] == mask
+        for line in code.splitlines()
+    )
+    assert "OpBitcast %uint " in code
+    assert "OpCompositeConstruct %_arr_uint_" in code
+    _spirv_val(tmp_path, code)
+
+
+def test_mismatched_sample_mask_lengths_are_refused(tmp_path):
+    source = """
+shader Probe {
+    struct FragmentInput { vec2 uv; uint mask[2] @ gl_SampleMaskIn; };
+    fragment {
+        vec4 main(FragmentInput input) @ gl_FragColor {
+            return vec4(input.uv, float(input.mask[1] & 1u), 1.0);
+        }
+    }
+}
+"""
+    with pytest.raises(TranslationDiagnostic, match="SampleMask input expects"):
+        _translate(tmp_path, source, "mask.cgl")
+
+
 SHARED_STRUCT = """
 struct VSOutput {
     float4 Pos : SV_POSITION;
@@ -101,4 +139,29 @@ def test_read_point_size_member_of_a_pixel_input_is_refused(tmp_path):
             SHARED_STRUCT.replace("READ", "input.PSize"),
             "points.frag.hlsl",
             source_backend="directx",
+        )
+
+
+def test_a_member_of_that_name_in_another_struct_is_not_a_read(tmp_path):
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct Uniforms { float pointSize; };
+struct Point { float4 position [[position]]; float pointSize [[point_size]]; half4 color; };
+vertex Point vs(uint v [[vertex_id]], const device float4* p [[buffer(0)]], constant Uniforms& u [[buffer(1)]]) {
+    Point o;
+    o.position = p[v];
+    o.pointSize = u.pointSize;
+    o.color = half4(p[v]);
+    return o;
+}
+fragment half4 fs(Point in [[stage_in]]) { return in.color; }
+"""
+    code = _translate(tmp_path, source, "points.metal")
+    assert code.count("BuiltIn PointSize") == 1
+    _spirv_val(tmp_path, code)
+    with pytest.raises(TranslationDiagnostic, match="gl_PointSize"):
+        _translate(
+            tmp_path,
+            source.replace("return in.color", "return in.pointSize"),
+            "r.metal",
         )

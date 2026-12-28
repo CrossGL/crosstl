@@ -31,7 +31,13 @@ def test_score_leaves_untested_out_of_the_denominator():
     assert Score().percent is None
 
 
-def test_report_groups_results_and_marks_directions_not_measured():
+@pytest.fixture
+def unmeasured_output(monkeypatch):
+    # Older reports include a placeholder for the then unmeasured OpenCL C output row.
+    monkeypatch.setitem(report.NOT_MEASURED, ("opencl", "output"), "no probes")
+
+
+def test_report_groups_results_and_marks_directions_not_measured(unmeasured_output):
     results = [
         Result(ABS, "output", "supported", validator="glslangValidator"),
         Result(
@@ -55,7 +61,9 @@ def test_report_groups_results_and_marks_directions_not_measured():
     assert "not measured" in report.summary(data)
 
 
-def test_coverage_json_stores_features_as_rows_and_each_diagnostic_once(tmp_path):
+def test_coverage_json_stores_features_as_rows_and_each_diagnostic_once(
+    tmp_path, unmeasured_output
+):
     texture = Feature("glsl", "function", "texture", None)
     results = [
         Result(ABS, "output", "supported"),
@@ -99,7 +107,9 @@ def _split(tmp_path, data):
     return tmp_path / "coverage.json"
 
 
-def test_the_coverage_branch_keeps_each_backends_features_in_its_own_file(tmp_path):
+def test_the_coverage_branch_keeps_each_backends_features_in_its_own_file(
+    tmp_path, unmeasured_output
+):
     data = report.build(
         [Result(ABS, "output", "supported"), Result(ABS, "input", "wrong", "bad")],
         ["glsl", "opencl"],
@@ -297,6 +307,45 @@ def test_kept_verdicts_carry_over_for_the_same_tool(monkeypatch, tmp_path):
     runner._checker.cache_clear()
     runner.run(["good"], workers=1)
     assert calls[4:] == ["good"]
+
+
+@pytest.mark.parametrize("operation", ["read", "touch", "publish"])
+def test_competing_verdict_workers_still_report_the_compiler_result(
+    monkeypatch, tmp_path, operation
+):
+    calls = []
+    _counting_validator(monkeypatch, calls, {"dxc": "dxcompiler.dll: 1.8"})
+    monkeypatch.setenv(runner.VERDICTS, str(tmp_path))
+    expected = validators.Verdict(False, "error: bad probe")
+    if operation == "publish":
+        # Windows refuses to rename over a verdict a second worker just published.
+        def competing_rename(partial, destination):
+            destination.write_bytes(partial.read_bytes())
+            raise FileExistsError(destination)
+
+        monkeypatch.setattr(runner.Path, "rename", competing_rename)
+        monkeypatch.setattr(runner.Path, "replace", competing_rename)
+    else:
+        assert runner.run(["bad"], workers=1) == [expected]
+        (path,) = tmp_path.iterdir()
+        owner, method = (
+            (runner.Path, "read_text") if operation == "read" else (os, "utime")
+        )
+        original = getattr(owner, method)
+
+        def denied(file, *args, **kwargs):
+            if file == path:
+                raise PermissionError(path)
+            return original(file, *args, **kwargs)
+
+        monkeypatch.setattr(owner, method, denied)
+    assert runner.run(["bad"], workers=1) == [expected]
+    assert calls == ["bad"] * (2 if operation == "read" else 1)
+    (path,) = tmp_path.iterdir()
+    assert len(path.name) == 64 and path.read_bytes().splitlines() == [
+        b"0",
+        b"error: bad probe",
+    ]
 
 
 def test_kept_verdicts_are_only_those_the_last_run_used(monkeypatch, tmp_path):

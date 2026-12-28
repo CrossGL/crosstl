@@ -7,15 +7,13 @@ from ..ast import (
     BinaryOpNode,
     FunctionCallNode,
 )
+from ..integer_literals import WIDE_INTEGER_SUFFIXES
 from ..refusals import SlangRefusal
 from .array_utils import split_array_type_suffix
 from .slang_atomic_fences import slang_atomic_fence_call
 from .slang_core_functions import SLANG_CORE_FUNCTION_RENAMES
 from .slang_cull_distance import slang_cull_distance_argument
-from .slang_exact_lookups import (
-    SLANG_BITCAST_INTRINSICS,
-    slang_foreign_call_reason,
-)
+from .slang_exact_lookups import SLANG_BITCAST_INTRINSICS, slang_foreign_call_reason
 
 
 class SlangExpressionPartsMixin:
@@ -79,6 +77,8 @@ class SlangExpressionPartsMixin:
 
     def slang_callee_name(self, callee):
         """The Slang name of a call to ``callee``, which the program does not declare; refuses a foreign built-in."""
+        if callee in self.struct_member_types:
+            return callee
         if callee in self.function_map:
             return self.function_map[callee]
         if callee in SLANG_CORE_FUNCTION_RENAMES:
@@ -153,8 +153,11 @@ class SlangExpressionPartsMixin:
             "floatBitsToUint": "uint",
             "intBitsToFloat": "float",
             "uintBitsToFloat": "float",
+            "asint": "int",
+            "asuint": "uint",
+            "asfloat": "float",
         }.get(func_name)
-        if component_type is None or not args:
+        if component_type is None or len(args or []) != 1:
             return None
 
         arg_type = self.expression_result_type(args[0])
@@ -204,6 +207,8 @@ class SlangExpressionPartsMixin:
             and not isinstance(value, bool)
         ):
             return f"{value}u"
+        if literal_type in WIDE_INTEGER_SUFFIXES and isinstance(value, int):
+            return f"{value}{WIDE_INTEGER_SUFFIXES[literal_type]}"
         if isinstance(value, str):
             escaped = self.escape_literal(value, quote='"')
             return f'"{escaped}"'
