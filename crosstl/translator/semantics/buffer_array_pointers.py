@@ -110,12 +110,18 @@ def keeps_its_buffers(function, buffer) -> bool:
     return True
 
 
-def pointer_terms(value):
-    """``(p, [a, b])`` of the pointer expression ``p + a + b``, which ``(p + a) + b`` and ``&p[a]`` are too."""
-    offsets = []
+def pointer_terms(value, scope=None):
+    """``(p, [a, b])`` of the pointer expression ``p + a + b``, which ``(p + a) + b`` and ``&p[a]`` are too.
+
+    The last term of ``p + a - b`` is ``-b``, a signed number where ``scope`` knows the type of ``b``.
+    """
+    offsets, taken = [], []
     while True:
         if isinstance(value, A.BinaryOpNode) and value.operator == "+":
             offsets.insert(0, value.right)
+            value = value.left
+        elif isinstance(value, A.BinaryOpNode) and value.operator == "-":
+            taken.insert(0, _signed(value.right, scope))
             value = value.left
         elif (
             isinstance(value, A.UnaryOpNode)
@@ -125,13 +131,25 @@ def pointer_terms(value):
             offsets.insert(0, value.operand.index_expr)
             value = value.operand.array_expr
         else:
-            return value, offsets
+            return value, offsets + [A.UnaryOpNode("-", number) for number in taken]
+
+
+def _signed(number, scope):
+    """``number`` as a signed one, since minus a ``uint`` is a large number to a sum of 64 bits."""
+    kind = scope.infer(number) if scope else None
+    if kind is None or kind.kind != "u":
+        return number
+    name = "int64_t" if kind.bits == 64 else "int"
+    return A.FunctionCallNode(A.IdentifierNode(name), [number])
 
 
 def sum_of(terms):
     total = terms[0]
     for term in terms[1:]:
-        total = A.BinaryOpNode(total, "+", term)
+        if isinstance(term, A.UnaryOpNode) and term.operator == "-":
+            total = A.BinaryOpNode(total, "-", term.operand)
+        else:
+            total = A.BinaryOpNode(total, "+", term)
     return total
 
 
@@ -178,7 +196,7 @@ class _BufferPointers(ScopedWalker):
     def visit_declaration(self, node):
         if not isinstance(node.var_type, A.PointerType) or node.initial_value is None:
             return
-        buffer, offsets = pointer_terms(node.initial_value)
+        buffer, offsets = pointer_terms(node.initial_value, self.scope)
         if not is_buffer_of_array(self.scope, buffer, self.names_buffers):
             return
         if not keeps_its_buffers(self.function, buffer):
