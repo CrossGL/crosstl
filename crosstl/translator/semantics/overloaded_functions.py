@@ -23,11 +23,19 @@ from dataclasses import replace
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .bfloat16 import bfloat16_type
-from .enum_values import scalar_enums
+from .enum_values import enum_values, scalar_enums
 from .function_name_collisions import _declared_names
-from .hub_types import FLOAT32, HubType, call_name, type_from_node
+from .hub_types import (
+    FLOAT32,
+    HubType,
+    arithmetic_result,
+    call_name,
+    promote,
+    type_from_node,
+)
 from .match_statements import spelling
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
+from .sized_enums import enum_number_type
 
 __all__ = [
     "OverloadedCallAmbiguousError",
@@ -101,8 +109,15 @@ def rename_enum_overloads(program, target) -> int:
 def enumeration_types(program):
     """The number type of each enumeration of ``program`` and the enumeration of each enumerator, by their names."""
     enums = scalar_enums(program)
+    needs_values = any(
+        enum.underlying_type is None and any(v.value is not None for v in enum.variants)
+        for enum in enums
+    )
+    values = enum_values(program) if needs_values else {}
     numbers = {
-        enum.name: type_from_node(enum.underlying_type or A.PrimitiveType("int"))
+        enum.name: type_from_node(
+            enum_number_type(enum, values) or A.PrimitiveType("int")
+        )
         for enum in enums
     }
     enumerators = {
@@ -369,17 +384,36 @@ def _argument_type(node, scope):
     elif isinstance(node, A.FunctionCallNode) and call_name(node) in numbers:
         # ``Mode(1)``
         known = call_name(node)
+    elif isinstance(node, A.UnaryOpNode) and node.op in {"+", "-", "~"}:
+        # Applying a numeric operator to an unscoped enumerator promotes it
+        # before overload resolution. The bare enumerator keeps its own type.
+        operand = _argument_type(node.operand, scope)
+        if isinstance(operand, _Enumeration):
+            return promote(operand.number) if operand.number is not None else None
+        if isinstance(operand, HubType):
+            return promote(operand)
+        return operand if node.op != "~" else None
     elif isinstance(node, A.TernaryOpNode):
-        chosen = [_argument_type(n, scope) for n in (node.true_expr, node.false_expr)]
-        known = chosen[0] if chosen[0] == chosen[1] else _value_type(node, scope)
+        left, right = (
+            _argument_type(n, scope) for n in (node.true_expr, node.false_expr)
+        )
+        if left == right:
+            return left
+        if isinstance(left, _Enumeration) or isinstance(right, _Enumeration):
+            return _numeric_result(left, right)
+        known = _value_type(node, scope)
+    elif isinstance(node, A.BinaryOpNode) and node.op in _NUMBER_OPERATORS:
+        known = scope.infer(node)
+        if known is None:
+            left = _argument_type(node.left, scope)
+            right = _argument_type(node.right, scope)
+            if node.op in {"+", "-", "*", "/"}:
+                narrow = _bfloat16_result((left, right))
+                if narrow is not None:
+                    return narrow
+            return _numeric_result(left, right, shift=node.op in {"<<", ">>"})
     else:
         known = _value_type(node, scope)
-    if known is None and getattr(node, "op", None) in _NUMBER_OPERATORS:
-        operands = [node.left, node.right] if isinstance(node, A.BinaryOpNode) else []
-        types = [_argument_type(operand, scope) for operand in operands]
-        types = [getattr(type_, "number", type_) for type_ in types]
-        if types and all(isinstance(t, HubType) and t.lanes == 1 for t in types):
-            return max([*types, HubType("i", 32)], key=_conversion_rank)
     if isinstance(known, str) and known in numbers:
         known = _Enumeration(known)
         known.number = numbers[known]
@@ -392,9 +426,13 @@ def enumeration_of(node, scope):
     return str(known) if isinstance(known, _Enumeration) else None
 
 
-def _conversion_rank(type_):
-    """The place of a number type in the usual arithmetic conversions ([expr.arith.conv])."""
-    return type_.kind == "f", type_.bits, type_.kind == "u"
+def _numeric_result(left, right, *, shift=False):
+    """Arithmetic loses the enumeration type. Only the left operand determines a shift's type."""
+    left = getattr(left, "number", left)
+    right = getattr(right, "number", right)
+    if not all(isinstance(t, HubType) and t.lanes == 1 for t in (left, right)):
+        return None
+    return promote(left) if shift else arithmetic_result(left, right)
 
 
 def _value_type(node, scope):
@@ -404,7 +442,9 @@ def _value_type(node, scope):
     if isinstance(node, A.UnaryOpNode) and node.op in ("+", "-"):
         return _argument_type(node.operand, scope)
     if isinstance(node, A.BinaryOpNode) and node.op in ("+", "-", "*", "/"):
-        return _bfloat16_result(node, scope)
+        return _bfloat16_result(
+            (_argument_type(node.left, scope), _argument_type(node.right, scope))
+        )
     if isinstance(node, A.ConstructorNode):
         return _spelled(node.constructor_type)
     declared = scope.node_type(node)
@@ -420,9 +460,8 @@ def _value_type(node, scope):
     return None if declared is None else _spelled(declared)
 
 
-def _bfloat16_result(node, scope):
+def _bfloat16_result(types):
     """The type of arithmetic with a ``bfloat16`` operand, which :class:`.TypeScope` has no type for."""
-    types = [_argument_type(operand, scope) for operand in (node.left, node.right)]
     narrow = [t for t in types if isinstance(t, str) and bfloat16_type(t) is not None]
     if not narrow or None in types:
         return None
