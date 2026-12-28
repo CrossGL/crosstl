@@ -38,7 +38,16 @@ from .. import spellings
 from ..crossgl import DIALECT as CROSSGL
 from ..model import OPENCL_ATOMICS as ATOMIC_TYPES
 from ..model import OPENCL_ENUMERATIONS as ENUMERATIONS
-from ..model import STRING, VOID, Feature, Param, Signature, Type
+from ..model import (
+    OPENCL_FENCE_ARGUMENTS,
+    OPENCL_POINTER_FUNCTIONS,
+    STRING,
+    VOID,
+    Feature,
+    Param,
+    Signature,
+    Type,
+)
 from ..objects import UNIFORMS
 
 # Vendor extensions, which the specification and the Khronos registry leave to their vendors.
@@ -197,6 +206,12 @@ def _elements(param: Param) -> Param:
 
 # Each query takes an image of the dimensions the native overload uses, without a sampler.
 _IMAGE_QUERIES = {
+    "get_image_channel_order": ("image2d_t", "texture2D", "get_image_channel_order"),
+    "get_image_channel_data_type": (
+        "image2d_t",
+        "texture2D",
+        "get_image_channel_data_type",
+    ),
     "get_image_width": ("image2d_t", "texture2D", "textureSize({0}, 0).x"),
     "get_image_height": ("image2d_t", "texture2D", "textureSize({0}, 0).y"),
     "get_image_depth": ("image3d_t", "texture3D", "textureSize({0}, 0).z"),
@@ -680,6 +695,9 @@ _EXPLICIT_ATOMICS = {
         for op in ("add", "sub", "max", "min", "or", "and", "xor")
     },
 }
+DEFAULT_ATOMICS = {name.removesuffix("_explicit") for name in _EXPLICIT_ATOMICS} | {
+    "atomic_init"
+}
 _LEGACY_ATOMICS = {
     f"{prefix}_{op}": spelling
     for prefix in ("atom", "atomic")
@@ -689,6 +707,26 @@ _LEGACY_ATOMICS = {
         ("sub", "atomicSub"),
     )
 }
+
+
+def _default_atomic(feature: Feature) -> Feature | None:
+    native = feature.signature
+    if not native or not native.params:
+        return None
+    first, *rest = native.params
+    if first.type.opaque not in {"atomic_int", "atomic_uint", "atomic_flag"}:
+        return None
+    if "compare_exchange" in feature.name:
+        if len(rest) != 2 or rest[0].direction != "address":
+            return None
+        # Pass the initialized private variable by name. The target takes its address.
+        rest[0] = Param(rest[0].type)
+    cell = Param(Type(first.type.scalar), "inout")
+    return replace(
+        feature,
+        crossgl=f"opencl_{feature.name}",
+        counterpart=Signature(native.result, (cell, *rest)),
+    )
 
 
 def _relaxed_atomic(feature: Feature) -> Feature | None:
@@ -778,6 +816,23 @@ def counterpart(feature: Feature, glsl_names: set[str]) -> Feature:
         if image:
             return image
     name = feature.name
+    if (
+        name == "atomic_work_item_fence"
+        and feature.signature
+        and tuple(p.type.opaque for p in feature.signature.params)
+        == ("cl_mem_fence_flags", "memory_order", "memory_scope")
+    ):
+        return replace(
+            feature,
+            crossgl=f"opencl_atomic_work_item_fence({', '.join(OPENCL_FENCE_ARGUMENTS)})",
+            counterpart=Signature(VOID, ()),
+        )
+    if name in OPENCL_POINTER_FUNCTIONS:
+        return replace(feature, crossgl=name)
+    if name in DEFAULT_ATOMICS:
+        default = _default_atomic(feature)
+        if default:
+            return default
     if name in _EXPLICIT_ATOMICS:
         explicit = _relaxed_atomic(feature)
         if explicit:
@@ -798,6 +853,10 @@ def counterpart(feature: Feature, glsl_names: set[str]) -> Feature:
     elif feature.signature and feature.group == _AS_TYPE_GROUP and spelling == name:
         # Keep each destination distinct, including the pointer-sized types of the 64-bit SPIR target.
         spelling = f"as_type<{CROSSGL.type(feature.signature.result)}>({{}})"
+    elif name == "printf":
+        # Use the same format and native int status as the OpenCL probe. A CrossGL
+        # debug printf has no value and cannot be used to measure this operation.
+        spelling = 'opencl_printf("%f\\n", {1})'
     elif name in {"barrier", "work_group_barrier"}:
         spelling, signature = "barrier", Signature(VOID, ())
     elif name == "sub_group_barrier":

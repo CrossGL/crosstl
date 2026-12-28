@@ -4,12 +4,14 @@ from ..ast import (
     AssignmentNode,
     BinaryOpNode,
     FunctionCallNode,
+    LiteralNode,
     MemberAccessNode,
     UnaryOpNode,
 )
 from ..semantics.hub_types import call_name
 from .enum_utils import (
     generate_enum_constructor_call,
+    generic_type_parts,
 )
 from .generic_function_utils import (
     generate_numeric_trait_method_call,
@@ -74,6 +76,42 @@ class SlangCallExpressionMixin:
             for item in self.walk_ast(value)
         )
 
+    def slang_tuple_or_hash_call(self, name, args):
+        """Validate Slang tuple and string calls before passing them to slangc."""
+        if name == "getStringHash":
+            if not (
+                len(args) == 1
+                and isinstance(args[0], LiteralNode)
+                and getattr(args[0].literal_type, "name", None) == "string"
+            ):
+                return self.refuse_lowering(
+                    "Slang getStringHash requires a string literal", "0"
+                )
+        elif name == "concat":
+            if len(args) != 2 or any(
+                self.is_scalar_value_type(self.expression_result_type(arg))
+                for arg in args
+            ):
+                return self.refuse_lowering("Slang concat requires two tuples", "0")
+        elif name == "Tuple" or name.startswith("Tuple<"):
+            _, members = generic_type_parts(name)
+            # slangc accepts a copy constructor. It can crash on a single
+            # scalar passed as the initializer for a multi-element tuple.
+            if name == "Tuple" or (
+                len(args) != len(members)
+                and not (
+                    len(args) == 1
+                    and self.convert_type(self.expression_result_type(args[0]))
+                    == self.convert_type(name)
+                )
+            ):
+                return self.refuse_lowering(
+                    f"Slang {name} requires one value per member or a matching tuple",
+                    "0",
+                )
+        rendered = (self.generate_expression_without_expected(arg) for arg in args)
+        return f"{self.convert_type(name)}({', '.join(rendered)})"
+
     def generate_slang_function_call_expression(
         self,
         node,
@@ -123,6 +161,16 @@ class SlangCallExpressionMixin:
             callee = func_expr
         else:
             callee = self.generate_expression(func_expr)
+        if (
+            isinstance(callee, str)
+            and (
+                callee in {"getStringHash", "makeTuple", "concat", "Tuple"}
+                or callee.startswith("Tuple<")
+            )
+            and callee not in self.user_function_names
+            and callee.partition("<")[0] not in self.user_struct_names
+        ):
+            return self.slang_tuple_or_hash_call(callee, node.args)
         if (
             callee == "select"
             and callee not in self.user_function_names

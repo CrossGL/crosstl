@@ -165,6 +165,23 @@ def test_hlsl_bit_functions_keep_unsigned_results_on_the_metal_gpu(tmp_path):
     assert _run_metal(metal, HLSL_INPUTS, len(HLSL_EXPECTED), "I") == HLSL_EXPECTED
 
 
+def test_wgsl_vector_leading_zeros_on_the_metal_gpu(tmp_path):
+    path = tmp_path / "leading.wgsl"
+    path.write_text(
+        """
+@group(0) @binding(0) var<storage, read> src: array<vec3<i32>>;
+@group(0) @binding(1) var<storage, read_write> dst: array<vec3<i32>>;
+@compute @workgroup_size(1)
+fn main() { dst[0] = countLeadingZeros(src[0]); }
+""",
+        encoding="utf-8",
+    )
+    metal = crosstl.translate(str(path), backend="metal", format_output=False)
+    # Both storage arrays have a 16-byte stride. Only the first three words are lanes.
+    words = struct.pack("<4i", 0, 1 << 9, -(1 << 31), 0)
+    assert _run_metal(metal, (words,), 4, "i")[:3] == (32, 22, 0)
+
+
 @pytest.mark.parametrize("backend", ["opengl", "metal", "wgsl", "vulkan", "mojo"])
 def test_hlsl_bit_functions_are_spelled_for_targets_without_them(backend, tmp_path):
     output = _translate(HLSL_PROGRAM, backend, tmp_path)

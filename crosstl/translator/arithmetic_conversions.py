@@ -8,6 +8,7 @@ remain responsible for rendering the required conversions.
 import re
 from dataclasses import dataclass
 from enum import Enum
+from functools import lru_cache
 from typing import FrozenSet, Optional, Tuple
 
 from .refusals import CrossGLRefusal, TranslationRefusal
@@ -165,6 +166,12 @@ def source_integer_shape(
 ) -> Optional[Tuple[ArithmeticScalarKind, int, int]]:
     """Return ``(kind, bits, lanes)`` for a recognized source integer type."""
 
+    return _source_integer_shape(str(type_name or ""))
+
+
+@lru_cache(maxsize=256)
+def _source_integer_shape(type_name: str):
+    # Pure spelling lookup. Neither a mutable node nor a program can enter the cache.
     compact = _normalized_source_type(type_name)
     generic = re.fullmatch(
         r"(?:[a-z_][a-z0-9_:]*(?:vec|vector)|vec|vector)<([^,<>]+),([234])>",
@@ -207,22 +214,25 @@ def narrow_integer_shape(
     return shape
 
 
+# Canonical numeric types form a fixed set. Their metadata is immutable.
+_TARGET_TYPES = {
+    name: ArithmeticType(name, name, kind, bits)
+    for name, (kind, bits) in _TARGET_SCALAR_TYPES.items()
+}
+_TARGET_TYPES.update(
+    {
+        f"{prefix}{width}": ArithmeticType(
+            f"{prefix}{width}", f"{prefix}{width}", kind, bits, width
+        )
+        for prefix, (kind, bits) in _TARGET_VECTOR_TYPES.items()
+        for width in (2, 3, 4)
+    }
+)
+
+
 def target_arithmetic_type(type_name: str) -> Optional[ArithmeticType]:
     """Parse a canonical GLSL-family numeric scalar or vector type."""
-
-    target_type = str(type_name or "").strip()
-    scalar = _TARGET_SCALAR_TYPES.get(target_type)
-    if scalar is not None:
-        return ArithmeticType(target_type, target_type, scalar[0], scalar[1])
-
-    vector = re.fullmatch(
-        r"(bvec|ivec|uvec|i64vec|u64vec|vec|dvec)([234])", target_type
-    )
-    if vector is None:
-        return None
-    prefix, lanes_text = vector.groups()
-    kind, bits = _TARGET_VECTOR_TYPES[prefix]
-    return ArithmeticType(target_type, target_type, kind, bits, int(lanes_text))
+    return _TARGET_TYPES.get(str(type_name or "").strip())
 
 
 def arithmetic_type(source_type: str, target_type: str) -> Optional[ArithmeticType]:

@@ -14,17 +14,20 @@ from dataclasses import dataclass
 
 from . import constructs, execution, lanes, ray_addresses, uniform_probes
 from .dialect import Buffer, Dialect, NoSpelling, ProbeError
+from .features.spirv import STRUCT_FORMS
 from .languages import DIALECTS
 from .model import (
     ATOMIC_OPERANDS,
     POINTER_SIZED,
     RAYTRACING_STAGES,
+    STRING,
     VOID,
     Feature,
     Param,
     Signature,
     Type,
     tuple_element,
+    tuple_of,
 )
 from .objects import Receiver, Uniforms, local_object
 from .rust_rotations import EXPRESSIONS as ROTATIONS
@@ -122,10 +125,12 @@ class _Builder:
         payload: bool = False,
         tracing: bool = False,
         half_grid: bool = False,
+        struct_result: bool = False,
     ):
         self.dialect = dialect
         # Whether a 16-bit float argument is converted from a float input on :data:`_HALF_GRID`.
         self.half_grid = half_grid
+        self.struct_result = struct_result
         self.receiver = receiver
         self.interpolant = interpolant
         # Whether the probe declares a payload (:data:`_PAYLOAD_STAGES`).
@@ -441,10 +446,29 @@ class _Builder:
         if self.receiver:
             name = self.receiver.call(name)
         result = signature.result
+        if name == "getStringHash" and signature.params == (Param(STRING, "const"),):
+            # Slang folds the hash at compile time. The empty literal hashes
+            # to zero, which would also pass for a dropped call.
+            arguments = ['"CrossGL"']
         assigned = dialect.assignment(name, result, arguments)
         if assigned:
             self.lines += assigned[0]
         call = assigned[1] if assigned else dialect.call(name, arguments)
+        if (
+            name == "concat"
+            and result == tuple_of("int", 2)
+            and signature.params == (Param(tuple_of("int", 1)),) * 2
+        ):
+            # Read both members. The baseline reads the same two input
+            # elements so its index addition is not credited to concat.
+            if baseline:
+                pair = [f"{arg}._0" for arg in arguments]
+            else:
+                self.lines.append(dialect.declare(result, "joined", call))
+                pair = ["joined._0", "joined._1"]
+            vector = Type("int", (2,))
+            output, stores = self._stored(vector, dialect.construct(vector, pair))
+            return self.lines + stores, output
         reading = dialect.reading(result.opaque) if result.opaque else None
         held = dialect.holding(result.opaque) if result.opaque else ""
         if address_query:
@@ -454,6 +478,15 @@ class _Builder:
         elif output is None and reading:
             kind, read = reading
             output, stores = self._stored(kind, read.format(call))
+        elif self.struct_result:
+            # GLSL.std.450 FrexpStruct and ModfStruct. The two vec2s occupy disjoint
+            # lanes, so dropping either the return value or the out argument is observable.
+            output = Type("float", (4,))
+            second = dialect.cast(result, arguments[1])
+            stores = [
+                dialect.declare(result, "r", call),
+                dialect.store(dialect.construct(output, ["r", second])),
+            ]
         elif output is None and held:
             output = Type("uint")
             stores = [f"{held} r = {call};", dialect.store(dialect.literal(output))]
@@ -614,6 +647,13 @@ def build(
     ):
         raise NoSpelling("CrossGL cannot express explicit AMD wait counts")
     name = feature.crossgl if crossgl else feature.spelling or feature.name
+    if feature.language == "opencl" and name == feature.name:
+        from .opencl import special_kernel
+
+        special = special_kernel(dialect, feature, baseline)
+        if special is not None:
+            source, reads = special
+            return Probe(language, source, dialect.entry, dialect.suffix, reads)
     if not name:
         raise NoSpelling(
             "CrossGL has no spelling for this operation"
@@ -653,6 +693,7 @@ def build(
         feature.stage in _PAYLOAD_STAGES,
         feature.stage == _TRACING_STAGE,
         feature.language in _TOWARD_ZERO,
+        struct_result=feature.group == "glsl-std-450" and feature.name in STRUCT_FORMS,
     )
     signature = feature.signature
     if crossgl and feature.counterpart:
@@ -679,6 +720,15 @@ def build(
     buffers.append((dialect.buffer_element(output, atomic), "outp"))
     declarations = builder.declarations
     extra = {"prelude": dialect.enable(feature.extension)} if feature.extension else {}
+    if (
+        language == "slang"
+        and feature.stage == "compute"
+        and not builder.offsets
+        and not declarations
+    ):
+        # slangc assigns implicit slots before removing unused buffers. A translation
+        # that drops the unread input earlier must still put the output at slot 1.
+        extra["vk_bindings"] = True
     if builder.word_references:
         extra["word_references"] = builder.word_references
     if crossgl and feature.language in _STRUCTURED and output.shape == (3,):

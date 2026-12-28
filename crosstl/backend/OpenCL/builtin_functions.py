@@ -23,6 +23,11 @@ refuses an OpenCL C built-in that has no CrossGL counterpart.
 
 import re
 
+from crosstl.translator.semantics.opencl_intrinsics import (
+    APPROXIMATE_MATH,
+    PORTABLE_MATH,
+)
+
 __all__ = ["format_opencl_library_call"]
 
 _RENAMES = {
@@ -33,27 +38,8 @@ _RENAMES = {
     "sub_sat": "subsat",
     "mad_sat": "madsat",
     "bit_reverse": "bitfieldReverse",
-    "fast_length": "length",
-    "fast_distance": "distance",
-    "fast_normalize": "normalize",
+    **PORTABLE_MATH,
 }
-for _prefix in ("native_", "half_"):
-    for _name in (
-        "cos",
-        "exp",
-        "exp2",
-        "exp10",
-        "log",
-        "log2",
-        "log10",
-        "powr",
-        "sin",
-        "sqrt",
-        "tan",
-    ):
-        _RENAMES[_prefix + _name] = _name
-    _RENAMES[_prefix + "rsqrt"] = "inversesqrt"
-    _RENAMES[_prefix + "recip"] = "rcp"
 
 _GROUP_OPERATIONS = {
     "add": "Add",
@@ -338,6 +324,12 @@ def format_opencl_library_call(converter, func_name, args):
     """The CrossGL expression of the OpenCL C built-in call ``func_name(args)``, or ``None``."""
     if converter.is_user_defined_function(func_name):
         return None
+    if func_name in APPROXIMATE_MATH and (
+        getattr(converter, "target", None) == "opencl"
+        or converter.normalize_target_safe_cgl
+    ):
+        # A device can implement its reduced-accuracy operations differently from the full-precision ones.
+        return f"{func_name}({', '.join(converter.visit(arg) for arg in args)})"
     if func_name in _RENAMES:
         values = ", ".join(converter.visit(arg) for arg in args)
         return f"{_RENAMES[func_name]}({values})"

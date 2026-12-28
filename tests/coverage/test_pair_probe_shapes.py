@@ -7,17 +7,19 @@ the modes GLSL states in the shader to the render pipeline.
 
 import pytest
 
+from tools.coverage import __main__ as cli
 from tools.coverage import (
     features,
     lowering,
     pairs,
     probes,
+    report,
     runner,
     spirv_input,
     uniform_probes,
     validators,
 )
-from tools.coverage.model import PAIR, Feature, Param, Signature, Type
+from tools.coverage.model import PAIR, Feature, Param, Result, Signature, Type
 from tools.coverage.upstream import UpstreamError
 
 FLOAT = Type("float")
@@ -151,6 +153,51 @@ def test_a_function_into_webgl_is_translated_from_its_uniform_shaped_probe():
     assert not pairs.uniform_shaped(WEBGL_DFDX, "webgl", "webgl")
 
 
+def test_the_split_matrix_validates_metal_to_webgl_once_on_the_metal_host(
+    monkeypatch, tmp_path, capsys
+):
+    source = tmp_path / "rows.json"
+    report.write({"backends": rows()}, source)
+    monkeypatch.setattr(
+        features, "load", lambda language, offline=False: CATALOG[language]
+    )
+    monkeypatch.setattr(validators, "version", lambda tool: "test")
+    checked = []
+
+    def run(jobs, workers, keep):
+        checked.extend((f.language, target, f.name) for f, _, target, _ in jobs)
+        return [Result(f, PAIR, "supported", into=target) for f, _, target, _ in jobs]
+
+    monkeypatch.setattr(runner, "run", run)
+    args = ["run", "--pairs", str(source), "--group-by-compiler", "--strict"]
+    monkeypatch.setattr(validators, "available", lambda language: language == "metal")
+    assert cli.main([*args, "--backend", "metal"]) == 2
+    assert "webgl (glslangValidator)" in capsys.readouterr().err
+    assert not checked
+    reports = []
+    for backend in ("webgl", "metal"):
+        installed = {"webgl", backend}
+        monkeypatch.setattr(validators, "available", installed.__contains__)
+        path = tmp_path / f"{backend}.json"
+        assert cli.main([*args, "--backend", backend, "--output", str(path)]) == 0
+        reports.append(report.load(path))
+    [linux, apple] = reports
+    assert {(c["source"], c["target"]) for c in linux["pairs"]} == {("glsl", "webgl")}
+    assert {(c["source"], c["target"]) for c in apple["pairs"]} == {
+        ("glsl", "metal"),
+        ("metal", "webgl"),
+    }
+    assert apple["validators"].keys() >= {"metal", "glslangValidator"}
+    expected = pairs.plan(rows(), ["metal", "webgl"], CATALOG.__getitem__)
+    assert sorted(checked) == sorted(
+        (f.language, target, f.name) for f, _, target, _ in expected.jobs
+    )
+    merged = report.merge(reports)
+    assert [(c["source"], c["target"]) for c in merged["pairs"]] == expected.cells
+    assert cli.main(["run", "--group-by-compiler"]) == 2
+    assert "needs --pairs" in capsys.readouterr().err
+
+
 # The group each source's feature list files its derivative under. With DERIVATIVES this gives the feature
 # features.load returns, so the probe-shape tests need no cached upstream sources;
 # test_the_derivative_features_are_the_pinned_ones checks the copies against the sources when they are cached.
@@ -229,7 +276,7 @@ def test_the_source_compiler_accepts_the_uniform_shaped_probe(source):
     assert pairs._shaped_rejection(feature, source, shaped) == ""
 
 
-@pytest.mark.parametrize("source", ["glsl", "gles", "spirv"])
+@pytest.mark.parametrize("source", ["glsl", "gles", "spirv", "metal"])
 def test_a_uniform_shaped_cell_into_webgl_is_supported(source):
     feature = _pinned(source)
     for language, target in ((source, feature.target), ("webgl", "")):

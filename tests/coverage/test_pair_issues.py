@@ -1,10 +1,14 @@
 """The tracking issues of the translation matrix cells between CUDA, GLSL, HLSL and Metal."""
 
+from dataclasses import replace
 from itertools import product
+
+import pytest
 
 from tools.coverage import issues
 
 from .issue_cases import (
+    Repository,
     backend_row,
     coverage_report,
     feature_entry,
@@ -87,3 +91,85 @@ def test_cell_issues_do_not_disturb_the_row_issues():
     assert {"pair/metal/hlsl", "tracking/hlsl/output"} <= created
     state = issues_after(issues.plan(report, []))
     assert not [a for a in issues.plan(report, state) if a.key.startswith("pair/")]
+
+
+def _closed(report):
+    return [
+        replace(i, state="closed", reason="completed")
+        for i in issues_after(issues.plan(report, [], "o/r"))
+    ]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_an_older_matrix_cannot_reopen_a_pair_when_the_rows_contain_a_fix(dry_run):
+    report = _report(_cell("metal", "glsl", a="wrong"), rows=(hlsl_row(),))
+    report["matrix"] = {"commit": "a" * 40}
+    state = _closed(report)
+    repository = Repository(
+        state,
+        closers={i.number: "fix" for i in state},
+        history={report["commit"]: {"fix"}},
+    )
+    messages = []
+    actions = issues.reconcile(report, repository, dry_run=dry_run, log=messages.append)
+    assert {a.key for a in actions if a.kind == "reopen"} == {
+        i.key for i in state if not i.key.startswith("pair/")
+    }
+    assert any("closed by fix" in line and "aaaaaaaaaaaa" in line for line in messages)
+    assert len(repository.asked) == len(state)
+
+
+def test_a_fresh_matrix_can_confirm_the_regression():
+    report = _report(_cell("metal", "glsl", a="wrong"))
+    report["matrix"] = {"commit": "b" * 40}
+    state = _closed(report)
+    repository = Repository(
+        state, closers={state[0].number: "fix"}, history={"b" * 40: {"fix"}}
+    )
+    assert kinds(issues.reconcile(report, repository)) == [
+        ("reopen", "pair/metal/glsl")
+    ]
+    assert issues.reconcile(report, repository) == []
+
+
+def test_an_unstamped_run_checks_the_rows_commit():
+    report = _report(_cell("metal", "glsl", a="wrong"))
+    state = _closed(report)
+    repository = Repository(state, closers={state[0].number: "fix"})
+    assert issues.reconcile(report, repository) == []
+    repository.history[report["commit"]] = {"fix"}
+    assert kinds(issues.reconcile(report, repository)) == [
+        ("reopen", "pair/metal/glsl")
+    ]
+
+
+@pytest.mark.parametrize(
+    "stamp", [None, {}, ["bad"], {"commit": ""}, {"commit": "HEAD"}, {"commit": True}]
+)
+def test_an_unreadable_stamp_leaves_pair_issues_alone_without_hiding_row_findings(
+    stamp,
+):
+    report = _report(_cell("metal", "glsl", a="wrong"), rows=(hlsl_row(),))
+    opened = issues_after(issues.plan(report, []))
+    report["matrix"] = stamp
+    messages = []
+    actions = issues.reconcile(report, Repository(), log=messages.append)
+    assert actions and not any(a.key.startswith("pair/") for a in actions)
+    assert any("no valid matrix revision" in m for m in messages)
+    fixed = _report(_cell("metal", "glsl", a="supported")) | {"matrix": stamp}
+    assert issues.plan(fixed, opened) == []
+
+
+def test_a_failed_history_check_does_not_let_a_carried_matrix_reopen_an_issue():
+    class Unknown(Repository):
+        def contains(self, head, commit):
+            raise RuntimeError("unavailable")
+
+    report = _report(_cell("metal", "glsl", a="wrong")) | {
+        "matrix": {"commit": "b" * 40}
+    }
+    state = _closed(report)
+    repository = Unknown(state, closers={state[0].number: "fix"})
+    messages = []
+    assert issues.reconcile(report, repository, log=messages.append) == []
+    assert any("could not verify" in line for line in messages)

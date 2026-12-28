@@ -1,0 +1,1 @@
+Generate GLSL for multi-entry kernels that cast untyped buffers to records without first trying an incompatible layout. Reuse immutable numeric type information and avoid rescanning unchanged helper bodies.
