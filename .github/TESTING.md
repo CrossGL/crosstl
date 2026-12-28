@@ -145,6 +145,11 @@ toolchain pins and timeouts.
 ### Issue tracker measurements
 
 A job that fails on consecutive scheduled runs can produce an issue.
+If a job is cancelled between two failures, the tracker can still report
+the two failures. It requires three first attempts of the same scheduled
+workflow on `main` and a unique match for the job and step in all three.
+The cancelled step supplies no evidence of a failure or recovery.
+Missing or skipped jobs and repeated cancellations do not qualify.
 When the job is uniquely identified, its issue links to an example and
 the run's artifacts at the measured commit. A matrix report links to one
 of its affected jobs. Check that step's log for the command and
