@@ -1,6 +1,6 @@
 """Opt-in HLSL binary32 products, including signed underflow and independently rounded results."""
 
-from crosstl.translator.fused_math import FMA_HELPER_KEYS, binary32_fma_support
+from crosstl.translator.fused_math import binary32_product_support
 from crosstl.translator.refusals import DirectXSourceRefusal
 
 from .DirectxAst import VariableNode
@@ -87,19 +87,14 @@ class HLSLProductMixin:
             raise HLSLProductError(
                 "A profiled HLSL product needs the asfloat and asuint intrinsics"
             )
-        names = {key: self.product_name(key) for key in FMA_HELPER_KEYS}
         scalar = self.product_name("float")
-        flush = (
-            "true" if self.binary32_multiplication_profile == "rne-flush" else "false"
-        )
-        # Adding zero of the product's sign preserves signed zero and
-        # reduces the fused operation to one correctly rounded product.
-        code = binary32_fma_support(names) + f"""
+        bits = self.product_name("bits")
+        flush = self.binary32_multiplication_profile == "rne-flush"
+        if not flush and "findMSB" in self.source_function_names:
+            raise HLSLProductError("A gradual HLSL product needs the findMSB intrinsic")
+        code = binary32_product_support(bits, flush=flush) + f"""
 float {scalar}(float a, float b) {{
-    uint left = asuint(a);
-    uint right = asuint(b);
-    uint zero = (left ^ right) & 0x80000000u;
-    return asfloat({names["bits"]}(left, right, zero, {flush}));
+    return asfloat({bits}(asuint(a), asuint(b)));
 }}
 """
         for value_type in sorted(self.product_widths - {"float"}):

@@ -1,7 +1,9 @@
 """Explicit HLSL product underflow, independent of the device's floating-point modes."""
 
 import json
+import random
 import shutil
+import struct
 from pathlib import Path
 
 import pytest
@@ -71,6 +73,14 @@ def test_vector_products_and_compound_stores_survive_saved_crossgl(tmp_path, tar
     generated = translate(str(path), backend=target, format_output=False)
     assert "Berkeley SoftFloat" in generated
     _compile(generated, target, tmp_path)
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_scalar_product_omits_fma_and_unused_normalization(tmp_path, profile):
+    generated = _translate(tmp_path, profile=profile)
+    assert "uint crosstl_hlsl_product_bits(uint a, uint b)" in generated
+    assert "crosstl_hlsl_product_shift_jam" not in generated
+    assert ("findMSB" in generated) == (profile == "rne-gradual")
 
 
 def test_unrelated_products_are_unchanged(tmp_path):
@@ -172,20 +182,21 @@ def test_h_denorm_executes_the_selected_reading(tmp_path, profile):
 
 @pytest.mark.parametrize("profile", PROFILES)
 def test_vector_products_execute_once_on_tiny_and_exceptional_values(tmp_path, profile):
-    import struct
 
     source = """
         StructuredBuffer<uint> words : register(t0);
         RWStructuredBuffer<uint> products : register(u1);
         [numthreads(64,1,1)] void main(uint3 id : SV_DispatchThreadID) {
-            uint i = 2 * id.x;
-            uint k = i;
-            float b = asfloat(words[i+1]);
-            float2 pair = float2(asfloat(words[k++]), b) * float2(b, asfloat(words[i]));
-            pair *= 1.0;
-            products[3*id.x] = asuint(pair.x);
-            products[3*id.x+1] = asuint(pair.y);
-            products[3*id.x+2] = k;
+            for (uint index = id.x; index < 1024; index += 64) {
+                uint i = 2 * index;
+                uint k = i;
+                float b = asfloat(words[i+1]);
+                float2 pair = float2(asfloat(words[k++]), b) * float2(b, asfloat(words[i]));
+                pair *= 1.0;
+                products[3*index] = asuint(pair.x);
+                products[3*index+1] = asuint(pair.y);
+                products[3*index+2] = k;
+            }
         }
     """
     edges = [
@@ -200,9 +211,13 @@ def test_vector_products_execute_once_on_tiny_and_exceptional_values(tmp_path, p
     ]
     values = bytearray()
     expected = bytearray()
-    for a in edges:
-        for b in edges:
-            result = _oracle(a, b, profile == "rne-flush")
-            expected.extend(struct.pack("<III", result, result, len(values) // 4 + 1))
-            values.extend(struct.pack("<II", a, b))
+    pairs = [(a, b) for a in edges for b in edges]
+    rng = random.Random(1420)
+    pairs.extend(
+        (rng.getrandbits(32), rng.getrandbits(32)) for _ in range(1024 - len(pairs))
+    )
+    for a, b in pairs:
+        result = _oracle(a, b, profile == "rne-flush")
+        expected.extend(struct.pack("<III", result, result, len(values) // 4 + 1))
+        values.extend(struct.pack("<II", a, b))
     _check(tmp_path, source, profile, bytes(values), bytes(expected))
