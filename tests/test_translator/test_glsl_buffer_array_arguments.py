@@ -12,6 +12,10 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator import ast as A
+from crosstl.translator.lexer import Lexer
+from crosstl.translator.parser import Parser
+from crosstl.translator.semantics import buffer_array_arguments
 
 CONSTANT_ELEMENTS = """
 shader Probe {
@@ -56,6 +60,49 @@ shader Probe {
 """
 
 GLSL_TARGETS = ["opengl", "gles"]
+
+
+@pytest.mark.parametrize("order", ["buffer_first", "scalar_first"])
+def test_same_arity_overload_keeps_the_buffer_call_ambiguous(order):
+    overload = "float first(float x) { return x; }"
+    before = "compute {" if order == "buffer_first" else "float first("
+    source = RUNTIME_ELEMENT.replace(before, overload + "\n    " + before)
+    program = Parser(Lexer(source).get_tokens()).parse()
+
+    buffer_array_arguments.pass_buffer_array_indices(program, "opengl")
+
+    assert [fn.name for fn in program.functions] == ["first", "first"]
+
+
+def test_distinct_arity_can_specialize_without_shadowing_a_user_name():
+    source = RUNTIME_ELEMENT.replace(
+        "compute {", "float first(float x, float y) { return x + y; } compute {"
+    ).replace(
+        "outp[0] = first(bufs[k]);",
+        "float first_bufs = 2.0; outp[0] = first(bufs[k]) + first(1.0, first_bufs);",
+    )
+    program = Parser(Lexer(source).get_tokens()).parse()
+
+    buffer_array_arguments.pass_buffer_array_indices(program, "opengl")
+
+    assert "first_bufs_2" in {fn.name for fn in program.functions}
+    assert any(
+        fn.name == "first" and len(fn.parameters) == 2 for fn in program.functions
+    )
+
+
+def test_unused_buffer_helper_skips_whole_program_name_walks(monkeypatch):
+    source = RUNTIME_ELEMENT.replace("first(bufs[k])", "bufs[k][0]")
+    program = Parser(Lexer(source).get_tokens()).parse()
+
+    def unexpected(*args):
+        pytest.fail("no helper to copy or drop")
+
+    monkeypatch.setattr(buffer_array_arguments, "declared_names", unexpected)
+    monkeypatch.setattr(buffer_array_arguments, "read_names", unexpected)
+    monkeypatch.setattr(A.BlockNode, "walk", unexpected)
+    buffer_array_arguments.pass_buffer_array_indices(program, "opengl")
+    assert [fn.name for fn in program.functions] == ["first"]
 
 
 def _translate(tmp_path, name, source, target):

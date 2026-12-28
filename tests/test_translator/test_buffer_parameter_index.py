@@ -29,10 +29,10 @@ def test_only_unique_definitions_contribute_buffer_positions():
     generic.generic_params = ["T"]
     prototype = helper("take", PTR, FLOAT)
     prototype.body = None
-    assert args._pointer_parameters(
-        program(pointer, scalar, two, generic, prototype)
-    ) == {("take", 2): (two, [1])}
-    assert not args._pointer_parameters(program(scalar, pointer, pointer))
+    assert args._buffer_callees(program(pointer, scalar, two, generic, prototype)) == {
+        ("take", 2): (two, [1])
+    }
+    assert not args._buffer_callees(program(scalar, pointer, pointer))
 
 
 def test_stage_functions_and_new_copies_are_visible_between_rounds():
@@ -41,16 +41,16 @@ def test_stage_functions_and_new_copies_are_visible_between_rounds():
     stage = A.StageNode(A.ShaderStage.COMPUTE, main, local_functions=[local])
     shader = program()
     shader.stages = {stage.stage: stage}
-    targets = args._pointer_parameters(shader)
+    targets = args._buffer_callees(shader)
     assert targets == {("take", 3): (local, [0, 2]), ("main", 1): (main, [0])}
     copy = helper("take_copy", BUFFER, FLOAT)
     stage.local_functions.append(copy)
-    assert args._pointer_parameters(shader) == {
+    assert args._buffer_callees(shader) == {
         **targets,
         ("take_copy", 2): (copy, [0]),
     }
     shader.functions.append(helper("take", FLOAT, FLOAT, FLOAT))
-    assert ("take", 3) not in args._pointer_parameters(shader)
+    assert ("take", 3) not in args._buffer_callees(shader)
 
 
 def unexpected(*args):

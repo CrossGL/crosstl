@@ -57,40 +57,38 @@ def pass_buffer_array_indices(program, target) -> None:
         return
     copies = _Copies(program)
     for _round in range(_MAX_ROUNDS):
-        # A copy can itself pass a buffer to another helper in the next round.
-        targets = _pointer_parameters(program)
-        if not targets:
+        # A round can introduce new helpers. Resolve their signatures before the next walk.
+        callees = _buffer_callees(program)
+        if not callees:
             break
-        walker = _PassedBuffers(program, targets, target)
+        walker = _PassedBuffers(program, callees, target)
         walker.run_program()
         if not copies.replace(walker.found):
             break
         index_buffer_array_pointers(program, target, passed=True)
-    copies.drop_replaced()
+    if copies.replaced:
+        copies.drop_replaced()
 
 
-def _pointer_parameters(program):
-    """Index the unique definitions each call can use, including stage-local functions."""
-    definitions = {}
+def _buffer_callees(program):
+    """Unique, non-generic definitions by name and arity, with their buffer parameter positions."""
+    candidates = {}
     for function in iter_functions(program):
         if function.body is None or getattr(function, "generic_params", None):
             continue
-        key = (function.name, len(function.parameters or ()))
-        # Even an overload taking scalars makes this name and arity ambiguous.
-        definitions[key] = None if key in definitions else function
-
-    targets = {}
-    for key, function in definitions.items():
-        if function is None:
+        parameters = function.parameters or []
+        key = function.name, len(parameters)
+        # A scalar overload of the same arity makes a buffer overload ambiguous too.
+        if key in candidates:
+            candidates[key] = None
             continue
         positions = []
-        for position, parameter in enumerate(function.parameters or ()):
+        for position, parameter in enumerate(parameters):
             wanted = parameter_type(parameter)
             if isinstance(wanted, A.PointerType) or is_buffer_type(wanted):
                 positions.append(position)
-        if positions:
-            targets[key] = function, positions
-    return targets
+        candidates[key] = (function, positions) if positions else None
+    return {key: match for key, match in candidates.items() if match is not None}
 
 
 def _path(buffer):
@@ -107,9 +105,9 @@ def _path(buffer):
 class _PassedBuffers(ScopedWalker):
     """The calls with a buffer of an array for a pointer: ``(call, callee, {position: argument})``."""
 
-    def __init__(self, program, targets, target):
+    def __init__(self, program, callees, target):
         super().__init__(program)
-        self.targets, self.target = targets, target
+        self.callees, self.target = callees, target
         self.found, self.function = [], None
 
     def run(self, function, stage):
@@ -119,10 +117,10 @@ class _PassedBuffers(ScopedWalker):
     def visit(self, node):
         if not isinstance(node, A.FunctionCallNode) or not node.arguments:
             return
-        target = self.targets.get((call_name(node), len(node.arguments)))
-        if target is None:
+        match = self.callees.get((call_name(node), len(node.arguments)))
+        if match is None:
             return
-        callee, positions = target
+        callee, positions = match
         found = {}
         for position in positions:
             buffer, offsets = pointer_terms(node.arguments[position])
@@ -226,8 +224,6 @@ class _Copies:
 
     def drop_replaced(self):
         """Drop the functions that only the replaced calls named."""
-        if not self.replaced:
-            return
         named = {
             node.name
             for function in iter_functions(self.program)
