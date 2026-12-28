@@ -37,6 +37,7 @@ import copy
 
 from .. import ast as A
 from ..host_workgroup_size import is_compute_function_entry
+from . import rewrite
 from .hub_types import TypeScope, call_name, type_from_node
 from .rewrite import child_slots, clone, get_child, is_pure, set_child
 from .single_exit import can_write_single_exit, single_exit_body
@@ -188,9 +189,12 @@ def _statements_of(body):
 
 
 def _walk(node):
-    yield node
-    for field, key in child_slots(node):
-        yield from _walk(get_child(node, field, key))
+    pending = [node]
+    while pending:
+        item = pending.pop()
+        yield item
+        for field, key in reversed(rewrite.child_slot_list(item)):
+            pending.append(get_child(item, field, key))
 
 
 def _assigned_names(body):
@@ -251,29 +255,24 @@ class HelperInliner:
 
     def warp_functions(self, helpers):
         """Ids of the helpers that call a warp intrinsic, directly or through other such helpers."""
-        calls = {
-            id(function): _called_names(function)
-            for group in helpers.values()
-            for function in group
-        }
-        warp = {
-            id(function)
-            for group in helpers.values()
-            for function in group
-            if any(self.is_intrinsic(node) for node in _walk(function))
-        }
-        names = {
-            name for name, group in helpers.items() if any(id(f) in warp for f in group)
-        }
-        changed = True
-        while changed:
-            changed = False
-            for name, group in helpers.items():
-                for function in group:
-                    if id(function) not in warp and calls[id(function)] & names:
-                        warp.add(id(function))
-                        names.add(name)
-                        changed = True
+        calls, warp, names = [], set(), set()
+        for group in helpers.values():
+            for function in group:
+                # The call graph includes names in types and attributes. Only an
+                # intrinsic in a rewritable child selects a helper directly.
+                direct, called = False, set()
+                for node in function.walk():
+                    direct = direct or self.is_intrinsic(node)
+                    if isinstance(node, A.FunctionCallNode):
+                        called.add(_split_generic_call(call_name(node))[0])
+                if direct and any(self.is_intrinsic(node) for node in _walk(function)):
+                    warp.add(id(function))
+                    names.add(function.name)
+                else:
+                    calls.append((function, called))
+        names = _calling_names(names, ((f.name, called) for f, called in calls))
+        # A caller can reach any overload. An unrelated overload itself stays a call.
+        warp.update(id(function) for function, called in calls if called & names)
         return warp, names
 
     # Entries ---------------------------------------------------------------------------------------------------
@@ -442,7 +441,7 @@ class HelperInliner:
             lazy = {"right"}
         elif isinstance(node, A.TernaryOpNode):
             lazy = {"true_expr", "false_expr"}
-        for field, key in list(child_slots(node)):
+        for field, key in rewrite.child_slot_list(node):
             child = get_child(node, field, key)
             replacement = self.expression(
                 child, prelude, results, stack, conditional or field in lazy
@@ -582,12 +581,14 @@ class HelperInliner:
                 f"the value of {base}, which returns void", "helper-void-value", node
             )
         renames, statements, copies_back = {}, [], []
-        assigned = _assigned_names(body)
+        assigned = None
         for parameter, argument in zip(function.parameters or [], arguments):
             kind = self.substituted(clone(parameter.param_type), bound)
             qualifiers = set(getattr(parameter, "qualifiers", None) or [])
             if self.names_storage(parameter):
                 named = isinstance(argument, A.IdentifierNode)
+                if named and assigned is None:
+                    assigned = _assigned_names(body)
                 if not named or parameter.name in assigned:
                     if _is_pointer(kind):
                         # The parameter is a pointer variable of the function.
@@ -676,7 +677,7 @@ class HelperInliner:
                 ]
                 node.function = A.IdentifierNode(f"{base}<{', '.join(spelled)}>")
                 node.name = node.function
-        for field, key in list(child_slots(node)):
+        for field, key in rewrite.child_slot_list(node):
             child = get_child(node, field, key)
             replacement = self.substituted(child, bound)
             if replacement is not child:
@@ -709,7 +710,7 @@ class HelperInliner:
             if isinstance(node, A.VariableNode):
                 if node.initial_value is not None:
                     visit(node.initial_value)
-                for field, key in list(child_slots(node)):
+                for field, key in rewrite.child_slot_list(node):
                     child = get_child(node, field, key)
                     if child is not node.initial_value:
                         visit(child)
@@ -717,7 +718,7 @@ class HelperInliner:
                 scopes[-1][node.name] = local
                 node.name = local
                 return
-            for field, key in list(child_slots(node)):
+            for field, key in rewrite.child_slot_list(node):
                 child = get_child(node, field, key)
                 if (
                     isinstance(node, A.FunctionCallNode)
@@ -734,6 +735,23 @@ class HelperInliner:
         return body
 
 
+def _calling_names(names, calls):
+    """The function names that lead to one of ``names``, following each call edge backwards once."""
+    if not names:
+        return set()
+    callers = {}
+    for caller, called in calls:
+        for name in called:
+            callers.setdefault(name, set()).add(caller)
+    reached, pending = set(names), list(names)
+    while pending:
+        for caller in callers.get(pending.pop(), ()):
+            if caller not in reached:
+                reached.add(caller)
+                pending.append(caller)
+    return reached
+
+
 def _references(program, skipped):
     """The names called or read anywhere in ``program`` outside the functions in ``skipped``."""
     names = set()
@@ -745,7 +763,7 @@ def _references(program, skipped):
             names.add(_split_generic_call(call_name(node))[0])
         elif isinstance(node, A.IdentifierNode):
             names.add(node.name)
-        for field, key in child_slots(node):
+        for field, key in rewrite.child_slot_list(node):
             visit(get_child(node, field, key))
 
     visit(program)
@@ -754,22 +772,20 @@ def _references(program, skipped):
 
 def _called_functions(program, helpers, warp):
     """Ids of the ``warp`` functions some code outside them calls, directly or through other ``warp`` functions."""
-    functions = [
-        function
-        for group in helpers.values()
-        for function in group
-        if id(function) in warp
-    ]
-    used = _references(program, set(warp))
-    called = set()
-    changed = True
-    while changed:
-        changed = False
-        for function in functions:
-            if id(function) not in called and function.name in used:
-                called.add(id(function))
-                used |= _references(function, set())
-                changed = True
+    # Scan the roots once, then only the bodies reached from those roots. A
+    # reference to an overloaded name keeps each of its candidate definitions.
+    skipped = set(warp)
+    if not skipped:
+        return set()
+    pending = list(_references(program, skipped))
+    remaining, called = dict(helpers), set()
+    while pending:
+        for function in remaining.pop(pending.pop(), ()):
+            key = id(function)
+            if key in skipped:
+                skipped.remove(key)
+                called.add(key)
+                pending.extend(_references(function, skipped))
     return called
 
 
@@ -810,15 +826,14 @@ def refuse_returning_warp_helpers(program, is_intrinsic, refuse, selected) -> No
         if (entry := _compute_entry(stage)) is not None
     ]
     warp = {name for name, called in calls.items() if any(map(is_intrinsic, called))}
-    pending = warp
-    while pending:
-        pending = {name for name in calls.keys() - warp if calls[name] & warp}
-        warp |= pending
+    warp = _calling_names(warp, calls.items())
     returning = {
         name: helpers[name][0]
         for name in warp
         if len(helpers[name]) == 1 and _returns_early(helpers[name][0])
     }
+    if not returning:
+        return
     for _stage, entry in entries:
         if not selected(entry):
             continue
@@ -894,16 +909,6 @@ def drop_uncalled_functions(program, lists, helpers, called):
     A function some code still calls stays, and so does every function it calls.
     """
     skipped = set(called)
-    while True:
-        used = _references(program, skipped)
-        kept = {
-            id(function)
-            for group in helpers.values()
-            for function in group
-            if id(function) in skipped and function.name in used
-        }
-        if not kept:
-            break
-        skipped -= kept
+    skipped -= _called_functions(program, helpers, skipped)
     for group in lists:
         group[:] = [function for function in group if id(function) not in skipped]
