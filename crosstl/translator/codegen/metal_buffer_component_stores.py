@@ -116,7 +116,7 @@ def _vector_access(codegen, base):
     return access, access["offset"]
 
 
-def _component_offsets(codegen, target):
+def _component_offsets(codegen, target, lines):
     """``(access, [component offsets])`` for a component write to a buffer vector, or ``(None, None)``."""
     if isinstance(target, MemberAccessNode):
         indices = _swizzle(getattr(target, "member", None))
@@ -127,6 +127,8 @@ def _component_offsets(codegen, target):
             return None, None
         if any(index >= access.get("components", 0) for index in indices):
             return None, None
+        if len(indices) > 1:
+            offset = codegen.metal_store_offset(target, offset, lines)
         size = access.get("component_size", 4)
         return access, [byte_offset_add(offset, size * index) for index in indices]
     if isinstance(target, ArrayAccessNode):
@@ -145,7 +147,8 @@ def _component_offsets(codegen, target):
 
 def metal_buffer_component_store(codegen, target, rhs, op):
     """Metal statements storing the components ``target`` writes from the rendered ``rhs``, or ``None``."""
-    access, offsets = _component_offsets(codegen, target)
+    lines = []
+    access, offsets = _component_offsets(codegen, target, lines)
     if access is None:
         return None
     if (
@@ -171,8 +174,13 @@ def metal_buffer_component_store(codegen, target, rhs, op):
             return codegen.metal_buffer_compound_store_diagnostic(op, access)
     buffer_name = access["buffer"]
     memory = access.get("memory", "")
-    lines = []
     if len(offsets) == 1:
+        if binary_op is not None and not codegen.metal_expression_is_side_effect_free(
+            target
+        ):
+            return codegen.metal_scalar_store(
+                component_type, buffer_name, offsets[0], f"({rhs})", memory, op=op
+            )
         sources = [f"({rhs})"]
     else:
         temp = codegen.next_metal_temp_variable("component_store")

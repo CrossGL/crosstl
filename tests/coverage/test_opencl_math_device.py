@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from crosstl.translator.semantics.opencl_intrinsics import OPENCL_MATH
+from crosstl.translator.semantics.opencl_intrinsics import APPROXIMATE_MATH, OPENCL_MATH
 from tools.coverage import features, probes, runner
 
 
@@ -23,8 +23,8 @@ def test_opencl_math_against_native_overloads():
         if d.available and d.compiler_available
     )
     context = cl.Context([device])
-    names = set(OPENCL_MATH) | {"cross"}
-    assert len(names) == 40
+    names = set(OPENCL_MATH) | {"cross", "mad", "fma"}
+    assert len(names) == 42
     kernels, sources = {}, []
     for feature in features.load("opencl", offline=True):
         name = feature.name
@@ -34,11 +34,17 @@ def test_opencl_math_against_native_overloads():
         probe = probes.build(feature, "crossgl")
         generated = runner.translate(probe.source, probe.suffix, "opencl", "cgl")
         assert f"{name}(" in generated
-        # Link both variants into one program so each device needs just one build.
-        kernels[name] = (f"reference_{name}", f"translated_{name}")
-        for code, entry, unique in zip(
-            (native.source, generated), (native.entry, "compute_main"), kernels[name]
-        ):
+        # Build the reference, CrossGL output and saved-source round trips together.
+        variants = [(native.source, native.entry), (generated, "compute_main")]
+        if name in APPROXIMATE_MATH or name in {"mad", "fma"}:
+            hub = runner.translate(native.source, native.suffix, "cgl", "opencl")
+            roundtrip = runner.translate(hub, ".cgl", "opencl", "cgl")
+            assert f"{name}(" in roundtrip
+            variants.append((roundtrip, native.entry))
+        kernels[name] = []
+        for index, (code, entry) in enumerate(variants):
+            unique = f"check_{index}_{name}"
+            kernels[name].append(unique)
             sources.append(code.replace(f"void {entry}(", f"void {unique}("))
     assert set(kernels) == names
     sources.append(
@@ -75,6 +81,8 @@ def test_opencl_math_against_native_overloads():
 
     # Values in the domains of all the approximate functions. The cross probe reads two consecutive float4s.
     values = np.array([0.25, 0.5, 1.0, 0.75, 1.25, 0.625, 0.875, 0.375] * 2, np.float32)
+    # Include products that distinguish fused and separate rounding on PoCL.
+    values[:3] = np.random.default_rng(0).uniform(0.0625, 0.9375, 3)
     source = buffer(values)
     powers = buffer(np.array([-3, -2, -1, 1, 2, 3, 4, 5], np.int32))
     payloads = buffer(np.arange(8, dtype=np.uint32))
@@ -91,7 +99,8 @@ def test_opencl_math_against_native_overloads():
                 cl.Kernel(program, entry)(queue, (8,), (1,), *inputs, output)
                 cl.enqueue_copy(queue, values, output).wait()
                 results.append(values)
-            np.testing.assert_array_equal(*results, err_msg=name)
+            for actual in results[1:]:
+                np.testing.assert_array_equal(results[0], actual, err_msg=name)
         # The standard probes consume the primary result. Check all three secondary outputs too.
         output = np.array([-0.5] + [99.0] * 5, np.float32)
         stored = buffer(output)

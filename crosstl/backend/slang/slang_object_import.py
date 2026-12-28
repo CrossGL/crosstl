@@ -923,6 +923,10 @@ class _Importer(
                 node.name = made.name
                 node.args = self.arguments(node.args, made)
                 return node
+        if self.has_handles:
+            handled = self.typed_handle_call(node)
+            if handled is not None:
+                return handled
         node.name = self.lower_generic_call(name)
         node.args = self.arguments(node.args, self.called(node))
         return node

@@ -18,8 +18,15 @@ pre-commit install
 
 `pre-commit` runs black, isort, ruff and the repository checks on the files
 you commit. Run `pre-commit run --all-files` before your first push if you
-installed it late. The Lint check runs the same pinned hooks on every file a
-pull request changes, and the merge queue runs them again.
+installed it late. GitHub Actions runs the pinned formatting and lint hooks
+on changed files in pull requests and the merge queue. Lint checks the whole
+tree weekly, on manual runs and when the hook configuration changes. The test
+workflows cover the local test hooks.
+
+Lint shows the diff when a hook rewrites a file. Run the hooks locally, review
+the diff and commit the fixes on your branch. Leave the shared pre-commit.ci
+integration disabled. To refresh hook versions, run `pre-commit autoupdate`
+and review the full-tree check before merging the update.
 
 Native validators are optional. Tests that need glslang, DXC, SPIRV-Tools or
 the Metal toolchain are skipped when the tool is missing, and CI runs them on
@@ -116,7 +123,16 @@ The tracker groups rejected probes by language, missing comparisons by
 language and device, and missing matrix tools by toolchain. Reproduce a
 probe with the command in its issue and check the reference compiler or
 runtime first. An output that compiles still needs its own runtime check
-before an execution gap can close.
+before an execution gap can close. A matrix failure found by running the
+translation stays open until that feature succeeds on the same runtime.
+Running a different probe in the same language pair leaves it pending.
+
+The daily tracker checks the measured commits of the coverage rows and the
+translation matrix separately. An older result can identify a new issue even
+when work on `main` moved ahead of the measurement. The report links to the
+tested revision. The tracker updates or closes existing reports only after a
+current measurement or when it can verify that intervening changes left the
+inputs untouched. An unknown or unrelated revision leaves its issues pending.
 
 To preview coverage issue changes, fetch the index together with the feature
 files it names. The tracker files up to 25 new issues per run in priority

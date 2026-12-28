@@ -2814,8 +2814,8 @@
     "contract": {
       "path": "demos/integrations/mlx/contracts/reduce.metal-roundtrip.json",
       "schema_version": 2,
-      "sha256": "f607173e0ee78be7b00060b610abca9d2b9be30e057f70ea98df0d8ee92a1b73",
-      "size_bytes": 1477025,
+      "sha256": "9c51f9ebff6cc2a3f421d1122787146f23cf7bae2e7ccd907dffed2a5ab1d87c",
+      "size_bytes": 1477023,
       "entry_identity_fields": [
         "entryPoint",
         "shape",
@@ -2838,7 +2838,7 @@
       "project_diagnostic_count": 0,
       "provenance": "entry-scoped-translate",
       "intermediate": "crossgl",
-      "specialization_count": 9216,
+      "specialization_count": 7418,
       "unsupported_specialization_count": 0,
       "reachable_kernel_count_per_artifact": 1,
       "exact_materialization_digests_included": true,
@@ -2899,15 +2899,15 @@
       ]
     },
     "artifacts": {
-      "generated_size_bytes_total": 21329408,
+      "generated_size_bytes_total": 21262469,
       "generated_size_range": {
         "minimum": {
           "entryPoint": "init_reduce_sumint32",
           "sizeBytes": 457
         },
         "maximum": {
-          "entryPoint": "col_reduce_looped_large_5_32_32_reduce_mincomplex64",
-          "sizeBytes": 18394
+          "entryPoint": "row_reduce_looped_large_5_reduce_mincomplex64",
+          "sizeBytes": 19086
         }
       }
     },
@@ -3181,8 +3181,8 @@
     "contract": {
       "path": "demos/integrations/mlx/contracts/reduce.opengl-translation.json",
       "schema_version": 2,
-      "sha256": "894599727cc4b0d5deb1e3eec4420ec57cec4a6d11d42357082b66b865ecd7f3",
-      "size_bytes": 1500901,
+      "sha256": "0b63ffc10c80f286601f77fa20e2542c63160c5d683c1b73577974ced2cf607b",
+      "size_bytes": 1500981,
       "entry_identity_fields": [
         "entryPoint",
         "shape",
@@ -3206,7 +3206,7 @@
       "target_entry_point": "main",
       "provenance": "entry-scoped-translate",
       "intermediate": "crossgl",
-      "specialization_count": 9216,
+      "specialization_count": 7418,
       "unsupported_specialization_count": 0,
       "reachable_kernel_count_per_artifact": 1,
       "exact_materialization_digests_included": true,
@@ -3355,7 +3355,7 @@
       ]
     },
     "artifacts": {
-      "generated_size_bytes_total": 44853060,
+      "generated_size_bytes_total": 45171535,
       "generated_size_range": {
         "minimum": {
           "entryPoint": "init_reduce_minbool_",
@@ -3363,7 +3363,7 @@
         },
         "maximum": {
           "entryPoint": "col_reduce_2pass_large_5_32_32_reduce_prodcomplex64",
-          "sizeBytes": 44794
+          "sizeBytes": 44470
         }
       }
     },
@@ -5642,11 +5642,11 @@
       },
       "opengl": {
         "argmin_float32": {
-          "sha256": "5a517235076f7fb636727a26f98787df8bab87eccd1fc623f7b7e6439f88383a",
+          "sha256": "ca8b5b61a9b017dba05341e46279942fa3181e5e3a56ce7f299371446dffe964",
           "size_bytes": 8030
         },
         "argmax_float32": {
-          "sha256": "e39ef4311dee5d06fba17542fa53bb1d34d8c13a647dde2c5deac26f1d6f6d0b",
+          "sha256": "e0e93d6fed2eb6ca3696607b17f26bb966546d6c6b101e459bd91bc1b4e15b67",
           "size_bytes": 8036
         },
         "subgroup_enforcement": "explicit-32-lane-software-subgroup",

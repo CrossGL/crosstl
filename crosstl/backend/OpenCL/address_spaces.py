@@ -111,7 +111,7 @@ def pointer_space(pointer, spaces):
     return "global" if _GLOBAL.search(text) else None
 
 
-def resolve_address_space_functions(program) -> int:
+def resolve_address_space_functions(program, *, native=False) -> int:
     """Replace the calls whose pointer has a declared address space, in place; returns how many."""
     functions = [
         node
@@ -155,7 +155,7 @@ def resolve_address_space_functions(program) -> int:
             name = value.name if is_call and isinstance(value.name, str) else ""
             is_fence = node_kind(value) == "SyncNode" or _FENCE_CALL.fullmatch(name)
             inside = in_fence or bool(is_fence)
-            if str(getattr(value, "op", "")) in ("==", "!="):
+            if not native and str(getattr(value, "op", "")) in ("==", "!="):
                 known = is_set(value, spaces)
                 if known is not None:
                     count += 1
@@ -163,9 +163,29 @@ def resolve_address_space_functions(program) -> int:
             for field, held in list(vars(value).items()):
                 if isinstance(held, (str, list, tuple)) or hasattr(held, "__dict__"):
                     setattr(value, field, resolved(held, spaces, inside))
+            # Folding a matching conversion can leave (&object)[0]. Keep
+            # the original place for both reads and writes on scalar targets.
+            if (
+                node_kind(value) == "ArrayAccessNode"
+                and node_kind(value.array) == "UnaryOpNode"
+                and value.array.op == "&"
+                and str(value.index) in ("0", "0u", "0U")
+            ):
+                return value.array.operand
+            # A barrier needs a flag at import time. Elsewhere retain actual
+            # native pointer queries, including evaluations with side effects.
             if name in names and len(value.args) == 1:
-                space = pointer_space(value.args[0], spaces)
-                if space and name == "get_fence":
+                operand = value.args[0]
+                # Preserve conversions on derived pointers in native code. A named pointer
+                # already in the requested space needs no conversion for any target.
+                if (
+                    native
+                    and not in_fence
+                    and (name == "get_fence" or not isinstance(operand, str))
+                ):
+                    return value
+                space = pointer_space(operand, spaces)
+                if space in _FENCES and name == "get_fence":
                     count += 1
                     return _FENCES[space] if in_fence else _FLAGS[_FENCES[space]]
                 if space and space == _CONVERSIONS.get(name):
