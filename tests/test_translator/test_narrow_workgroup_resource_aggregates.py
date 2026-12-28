@@ -283,6 +283,24 @@ def test_narrow_shared_lowering_names_the_storage_type(tmp_path, kind):
     assert "bfloat16_t" not in names
 
 
+@pytest.mark.parametrize("spelling", ["f16", "half"])
+def test_every_spelling_of_binary16_has_a_shared_layout(tmp_path, spelling):
+    path = tmp_path / "narrow.metal"
+    path.write_text(_source("half"))
+    text = translate(str(path), backend="cgl", format_output=False)
+    ast = parse(re.sub(r"\b(?:float16|half|f16)\b", spelling, text))
+    lowered = lower_resource_aggregates(
+        ast, workgroup_access_assertions=_assertions("half", "directx")[0]
+    )
+    names = {
+        node.name
+        for node in lowered.walk()
+        if isinstance(node, (PrimitiveType, NamedType))
+    }
+    assert "float16" in names
+    assert not names & {"f16", "half"}
+
+
 def test_narrow_integer_shared_allocations_remain_rejected(tmp_path):
     with pytest.raises(ResourceAggregateError) as error:
         _lowered("half", extent_bits=16)(tmp_path)

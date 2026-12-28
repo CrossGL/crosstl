@@ -1,6 +1,7 @@
 """What each measurement becomes: the findings of :mod:`tools.tracker.sources`."""
 
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -156,6 +157,7 @@ def test_the_matrix_files_only_what_no_row_has(matrix_report):
     wrong = next(f for f in causes_ if "member" in f.title)
     assert {"bug", "priority:medium", "backend:metal"} <= set(wrong.labels)
     assert "--source-backend cuda --backend metal" in wrong.body
+    assert all("--execute" not in f.body for f in causes_)
     tracking = by_key(scan)["matrix/metal"]
     # The index also lists the gaps still waiting behind the filing limit.
     assert "CUDA `g`: `alone`" in tracking.body
@@ -228,6 +230,42 @@ def test_output_the_reference_tool_accepts_but_that_computes_something_else_is_u
     )
     assert coverage._silent({"detail": detail})
     assert not coverage._silent({"detail": "probe.rs:3:4: error: no"})
+
+
+@pytest.mark.parametrize(
+    ("source", "name", "failure", "stand_in"),
+    [
+        ("glsl", "findLSB", execution.DIVERGED, False),
+        ("rust", "a feature's name", execution.REJECTED, False),
+        ("mojo", "signed-division", execution.DIVERGED, True),
+    ],
+)
+def test_matrix_runtime_issues_replay_the_device_check(
+    matrix_report, source, name, failure, stand_in
+):
+    detail = f"on vulkan-lavapipe, the translation {failure}"
+    if stand_in:
+        detail += (
+            f"\n{execution.STAND_IN}, because no {source} probe runs on this runtime."
+        )
+    matrix_report["pairs"] = [matrix_cell(source, "spirv", gap(name, detail, "wrong"))]
+    scan = coverage.matrix(matrix_report, "o/r")
+    [finding] = [f for f in scan.findings if not f.structural]
+    assert finding.key.startswith("construct/" if stand_in else "matrix/")
+    assert "python -m crosstl translate " in finding.body
+    [replay] = [
+        shlex.split(line)
+        for line in finding.body.splitlines()
+        if line.startswith("python -m tools.coverage run ") and "--execute" in line
+    ]
+    assert replay[replay.index("--backend") + 1] == "spirv"
+    assert replay[replay.index("--pairs") + 1] == "published/coverage.json"
+    assert replay[replay.index("--feature") + 1] == name
+    assert replay[replay.index("--output") + 1] == "replay.json"
+    # Strict mode could discard the report when a different source has an idle probe of the same name.
+    assert "--strict" not in replay and "--direction" not in replay
+    assert "`features/pairs/`" in finding.body
+    assert f"{source} to spirv {name}" in finding.body
 
 
 def test_a_construct_that_computes_something_else_is_one_issue_for_all_targets(
@@ -425,7 +463,8 @@ def test_each_conformance_case_with_a_changed_result_is_one_issue():
     issue = found["conformance/g_mod"]
     assert issue.title == "GLSL case `g_mod` changes meaning in HLSL and Metal"
     assert "priority:high" in issue.labels
-    assert "--cases g_mod --targets hlsl,metal" in issue.body
+    assert "--cases g_mod --targets hlsl --runtimes d3d12-warp" in issue.body
+    assert "--cases g_mod --targets metal --runtimes metal-apple" in issue.body
 
 
 def test_the_committed_scoreboards_can_be_read():
@@ -602,6 +641,29 @@ jobs:
 def repeat(path, current, previous=None):
     history = [run(3, "failure"), run(2, "failure")]
     return scan_runs(path, history, {3: current, 2: previous or current})
+
+
+def test_repeated_job_failures_do_not_imply_the_same_step_failed(workflow):
+    name = "Project porting (macOS)"
+    first = [job(name, step="Compile")]
+    second = [job(name, step="Validate")]
+    (same,) = repeat(workflow, second).findings
+    (mixed,) = repeat(workflow, second, first).findings
+    assert (mixed.key, mixed.title) == (same.key, same.title)
+    assert "in the step `Validate`" not in mixed.body
+    assert "`Compile` and `Validate`" in mixed.body
+    assert repeat(workflow, first, second).findings == [mixed]
+    (incomplete,) = repeat(workflow, second, [job(name)]).findings
+    assert incomplete.key == same.key
+    assert "in the step `Validate`" not in incomplete.body
+
+
+def test_conflicting_failures_with_one_display_name_cannot_form_a_shard_issue(matrix):
+    name = "Native checks (linux, gemm-0)"
+    jobs = [job(name, step="Install"), job(name, step="Run")]
+    assert not repeat(matrix, jobs, jobs[1:]).findings
+    assert not repeat(matrix, list(reversed(jobs)), jobs[:1]).findings
+    assert repeat(matrix, jobs[:1] * 2, jobs[:1]).findings
 
 
 def test_group_only_the_same_shard_family_and_failing_step(matrix):

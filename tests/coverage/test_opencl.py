@@ -440,8 +440,18 @@ def test_opencl_output_distinguishes_refusal_missing_probe_and_invalid_code(
     def output(name):
         return runner.run_output(opencl.counterpart(catalog[name], {"sin"}), "opencl")
 
-    # OpenCL C all takes an integer sign mask. CrossGL all expects boolean lanes.
-    refused = output("all")
+    from crosstl.translator.codegen.opencl_refusals import refuse
+
+    # Integer sign masks now have a native OpenCL C lowering. Exercise the
+    # classifier without depending on any particular built-in staying unsupported.
+    assert output("all").outcome == "supported"
+
+    def reject(*args, **kwargs):
+        refuse("function: unavailable on this device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("crosstl.translate", reject)
+        refused = output("all")
     assert refused.outcome == "refused"
     assert "project.translate.opencl-lowering-unsupported" in refused.detail
     # The image channel order depends on host metadata that CrossGL cannot query.

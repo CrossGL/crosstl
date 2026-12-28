@@ -313,6 +313,26 @@ def _silent(feature: dict) -> bool:
     )
 
 
+def _device_replay(source: str, target: str, feature: dict) -> list[str]:
+    """Replay the matrix comparison when translation alone cannot reproduce the diagnostic."""
+    if not execution.found(feature.get("detail") or ""):
+        return []
+    return [
+        "",
+        "Copy `coverage.json` and the full `features/` directory, including `features/pairs/`, from this"
+        " measurement into `published/`. Use the matrix revision and the compilers and runtime named"
+        " in the diagnostic.",
+        "",
+        "```bash",
+        f"python -m tools.coverage run --backend {target} --pairs published/coverage.json"
+        f" --feature {shlex.quote(feature['name'])} --execute --keep probes --output replay.json",
+        "```",
+        "",
+        f"Check the {text.code(source + ' to ' + target + ' ' + feature['name'])} line for the runtime diagnostic."
+        " A compile-only result leaves the device failure unverified.",
+    ]
+
+
 def _computes_otherwise(feature: dict) -> bool:
     """Whether ``feature`` is a construct whose translation computes something else than the target's own probe."""
     detail = feature.get("detail") or ""
@@ -362,6 +382,7 @@ def _construct(
                     "",
                     "Compare the output with the probe by reading: a changed operator, a lost reference parameter, a"
                     " narrower type or a member at another offset are the usual causes.",
+                    *_device_replay(source, target, first),
                 ],
                 [
                     "### Where to look",
@@ -480,6 +501,7 @@ def _matrix_cause(
                     f" --source-backend {runner.INPUT_BACKENDS[source]}"
                     f" --backend {runner.OUTPUT_BACKENDS[target]} --output -",
                     "```",
+                    *_device_replay(source, target, first),
                 ],
                 [
                     "### Where to look",

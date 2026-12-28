@@ -57,12 +57,38 @@ def pass_buffer_array_indices(program, target) -> None:
         return
     copies = _Copies(program)
     for _round in range(_MAX_ROUNDS):
-        walker = _PassedBuffers(program, copies, target)
+        # A round can introduce new helpers. Resolve their signatures before the next walk.
+        callees = _buffer_callees(program)
+        if not callees:
+            break
+        walker = _PassedBuffers(program, callees, target)
         walker.run_program()
         if not copies.replace(walker.found):
             break
         index_buffer_array_pointers(program, target, passed=True)
-    copies.drop_replaced()
+    if copies.replaced:
+        copies.drop_replaced()
+
+
+def _buffer_callees(program):
+    """Unique, non-generic definitions by name and arity, with their buffer parameter positions."""
+    candidates = {}
+    for function in iter_functions(program):
+        if function.body is None or getattr(function, "generic_params", None):
+            continue
+        parameters = function.parameters or []
+        key = function.name, len(parameters)
+        # A scalar overload of the same arity makes a buffer overload ambiguous too.
+        if key in candidates:
+            candidates[key] = None
+            continue
+        positions = []
+        for position, parameter in enumerate(parameters):
+            wanted = parameter_type(parameter)
+            if isinstance(wanted, A.PointerType) or is_buffer_type(wanted):
+                positions.append(position)
+        candidates[key] = (function, positions) if positions else None
+    return {key: match for key, match in candidates.items() if match is not None}
 
 
 def _path(buffer):
@@ -79,9 +105,9 @@ def _path(buffer):
 class _PassedBuffers(ScopedWalker):
     """The calls with a buffer of an array for a pointer: ``(call, callee, {position: argument})``."""
 
-    def __init__(self, program, copies, target):
+    def __init__(self, program, callees, target):
         super().__init__(program)
-        self.copies, self.target = copies, target
+        self.callees, self.target = callees, target
         self.found, self.function = [], None
 
     def run(self, function, stage):
@@ -91,15 +117,13 @@ class _PassedBuffers(ScopedWalker):
     def visit(self, node):
         if not isinstance(node, A.FunctionCallNode) or not node.arguments:
             return
-        callee = self.copies.callee(node)
-        if callee is None:
+        match = self.callees.get((call_name(node), len(node.arguments)))
+        if match is None:
             return
+        callee, positions = match
         found = {}
-        for position, argument in enumerate(node.arguments):
-            wanted = parameter_type(callee.parameters[position])
-            if not isinstance(wanted, A.PointerType) and not is_buffer_type(wanted):
-                continue
-            buffer, offsets = pointer_terms(argument)
+        for position in positions:
+            buffer, offsets = pointer_terms(node.arguments[position])
             if not is_buffer_of_array(self.scope, buffer, self.target != "slang"):
                 continue
             if self.target in _GLSL_TARGETS and not _numbers(buffer):
@@ -143,18 +167,7 @@ class _Copies:
 
     def __init__(self, program):
         self.program, self.made, self.replaced = program, {}, set()
-        self.taken = declared_names(program) | read_names(program)
-
-    def callee(self, node):
-        found = [
-            function
-            for function in iter_functions(self.program)
-            if function.name == call_name(node)
-            and function.body is not None
-            and len(function.parameters or []) == len(node.arguments)
-            and not getattr(function, "generic_params", None)
-        ]
-        return found[0] if len(found) == 1 else None
+        self.taken = None
 
     def replace(self, found):
         """Make each call of ``found`` call a copy; returns whether one does."""
@@ -186,6 +199,8 @@ class _Copies:
         return changed
 
     def unique(self, base):
+        if self.taken is None:
+            self.taken = declared_names(self.program) | read_names(self.program)
         name, count = base, 1
         while name in self.taken:
             count += 1

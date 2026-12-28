@@ -27,6 +27,7 @@ from .slang_classes import lower_classes, name_enum_options
 from .slang_clock_import import SLANG_CLOCK_IMPORTS
 from .slang_core_function_import import (
     SLANG_CORE_FUNCTION_IMPORTS,
+    check_abort_arguments,
     crossgl_half_unpack_call,
     crossgl_pi_function_call,
     crossgl_ray_hit_call,
@@ -2960,7 +2961,7 @@ class SlangToCrossGLConverter(
             elif function_name in self.type_map and function_name[:1].islower():
                 name = self.map_type(function_name)
             else:
-                name = self.crossgl_intrinsic_name(function_name)
+                name = self.crossgl_intrinsic_name(function_name, expr.args)
             return f"{name}({args})"
         elif isinstance(expr, MethodCallNode):
             obj = self.generate_expression(expr.object, is_main)
@@ -3476,7 +3477,7 @@ class SlangToCrossGLConverter(
             return self.map_generic_matrix_type(slang_type)
         return None
 
-    def crossgl_intrinsic_name(self, name):
+    def crossgl_intrinsic_name(self, name, arguments=()):
         """The CrossGL name of callee ``name``: the CrossGL spelling of a Slang intrinsic ``function_map`` renames.
 
         Any other callee is carried as written: a constructor, or a Slang or HLSL built-in that CrossGL spells the
@@ -3487,6 +3488,8 @@ class SlangToCrossGLConverter(
             return self.function_map[name]
         if name in SLANG_CORE_FUNCTION_IMPORTS:
             return SLANG_CORE_FUNCTION_IMPORTS[name]
+        if name == "abort":
+            check_abort_arguments(self.target, arguments)
         refuse_unwritable(name)
         return name
 

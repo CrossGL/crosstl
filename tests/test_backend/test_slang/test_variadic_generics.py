@@ -96,3 +96,60 @@ def test_packs_of_different_lengths_are_refused(tmp_path):
             "{ int s = 0; expand s += (each t) * (each u); return s; }\n",
             "o[0] = f(makeTuple(1, 2), makeTuple(3));",
         )
+
+
+CONCAT = """RWStructuredBuffer<int> o;
+struct Tuple2<T,U> { U wrong; T extra; };
+int crossgl_concat(int x) { return x + 1; }
+Tuple<int, float> pair(inout int n) {
+    n += 1;
+    return makeTuple(n, 2.5);
+}
+[shader("compute")][numthreads(1,1,1)]
+void main() {
+    int n = 3;
+    let a = concat(pair(n), makeTuple(7u, -2));
+    let b = concat(makeTuple(), concat(makeTuple(11), makeTuple(13)));
+    let c = concat(a, b);
+    let d = concat(makeTuple(17), makeTuple(8));
+    o[0] = c._0;
+    o[1] = int(c._1 * 4.0);
+    o[2] = int(c._2);
+    o[3] = c._3;
+    o[4] = n;
+    o[5] = c._4;
+    o[6] = c._5;
+    o[7] = d._0;
+    o[8] = crossgl_concat(d._1);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "wgsl", "opengl", "directx", "slang"])
+def test_concat_preserves_members_and_evaluates_each_input_once(tmp_path, target):
+    guard = [0xDEADBEEF] * 7
+    (words,) = _results(tmp_path, target, CONCAT, ".slang", [[0] * 9 + guard])
+    # pair runs once, yielding (4, 2.5), and the user's crossgl_concat still adds one.
+    assert words == [4, 10, 7, 0xFFFFFFFE, 4, 11, 13, 17, 9, *guard]
+
+
+def test_concat_reuses_the_helper_for_each_concrete_tuple_pair(tmp_path):
+    text = _crossgl(
+        tmp_path,
+        "",
+        "let a = concat(makeTuple(2), makeTuple(3)); "
+        "let b = concat(makeTuple(5), makeTuple(7)); o[0] = a._1 + b._0;",
+    )
+    assert text.count("Tuple2_int_int crossgl_concat(") == 1
+    assert text.count("crossgl_concat(") == 3
+    assert "return Tuple2_int_int(left._0, right._0);" in text
+
+
+def test_concat_declared_by_the_user_keeps_its_own_result(tmp_path):
+    text = _crossgl(
+        tmp_path,
+        "int concat(Tuple<int> lhs, Tuple<int> rhs) {return lhs._0 - rhs._0;}",
+        "o[0] = concat(makeTuple(9), makeTuple(6));",
+    )
+    assert "crossgl_concat" not in text
+    assert "o[0] = concat(Tuple1_int(9), Tuple1_int(6));" in text

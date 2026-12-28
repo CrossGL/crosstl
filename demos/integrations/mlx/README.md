@@ -49,7 +49,10 @@ run, which selects every leg (`ci_leg_guard.py`). Every merge-queue group
 runs the smoke job. The upstream op tests (36 groups on 3 targets, 39 to 141
 minutes per job) never run in a merge-queue group or a push, whose runs must
 stay near 25 minutes; the nightly run, a dispatch and a `ci:full` pull request
-run every group on every target. A pull request runs the full tier only when it carries the `ci:full` label,
+run every group on every target. A merge-queue group that changes the translator
+but no MLX file runs the five jobs with the translator's own native checks
+(`ci_native.py`), without building MLX or running its tests. A pull request runs
+the full tier only when it carries the `ci:full` label,
 because the full tier is several hundred jobs on runners every open pull
 request shares. Run `gh workflow run demo-project-testing.yml --ref <branch>`
 for a single full run of a branch. Pull requests that change the MLX demo,

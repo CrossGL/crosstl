@@ -250,6 +250,9 @@ def undeclared_function_calls(program, target=None, entry_point=None):
             continue
         if name in BUILTIN_FUNCTION_NAMES or name in BUILTIN_TYPE_NAMES:
             continue
+        if target == "rust" and name == "demote_to_helper_invocation":
+            # spirv-std exposes demotion separately from fragment termination.
+            continue
         if target == "opencl" and name in OPENCL_FUNCTIONS:
             continue
         if name.startswith(RESERVED_NAME_PREFIX):

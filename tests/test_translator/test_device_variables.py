@@ -1,7 +1,7 @@
 """Device address-space variables are refused for targets without program-scope device memory.
 
-A CrossGL ``device`` variable is one object that every invocation shares. Only CUDA and HIP declare one
-(``__device__``); the other generators wrote it as a uniform, a per-invocation copy or nothing (issue #4726).
+A CrossGL ``device`` variable is one object that every invocation shares. CUDA and HIP declare it as
+``__device__`` and OpenCL as program-scope ``__global``. Other targets must preserve the refusal (issue #4726).
 """
 
 import pytest
@@ -79,13 +79,13 @@ def test_device_variable_is_refused_by_name_and_target(tmp_path, source, target)
     assert "'acc'" in str(error)
 
 
-@pytest.mark.parametrize("target", ["cuda", "hip"])
-def test_cuda_and_hip_keep_the_device_variable(tmp_path, target):
+@pytest.mark.parametrize("target", ["cuda", "hip", "opencl"])
+def test_compute_targets_keep_the_device_variable(tmp_path, target):
     code = crosstl.translate(_write(tmp_path, SHADER_SCOPE), backend=target)
     assert "acc[64]" in code
 
 
-@pytest.mark.parametrize("target", ["", "cgl", "crossgl", "cuda", "hip"])
+@pytest.mark.parametrize("target", ["", "cgl", "crossgl", "cuda", "hip", "opencl"])
 def test_keeping_targets_pass_the_program_through(target):
     refuse_device_variables(_parse(SHADER_SCOPE), target)
     refuse_device_variables(_parse(STAGE_SCOPE), target)

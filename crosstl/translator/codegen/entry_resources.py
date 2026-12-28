@@ -30,7 +30,7 @@ from .hlsl_entry_arguments import (
     rename_references,
     separate_entry_argument_names,
 )
-from .stage_utils import declaration_signature
+from .stage_utils import declaration_signature, structural_signature
 
 __all__ = [
     "EntryResources",
@@ -136,6 +136,14 @@ def entry_pipelines(entries):
         yield entry, pipeline
 
 
+def _resource_signature(node):
+    # Memory qualifiers can live on the parameter itself, outside its type and binding
+    # attributes. Two kernels can use the same slot and name with different access rules.
+    return declaration_signature(node), structural_signature(
+        getattr(node, "resource_qualifiers", None) or ()
+    )
+
+
 def _module_signatures(ast) -> dict:
     """The signature of each module variable by name, and ``None`` for the other names of the module."""
     names = {}
@@ -146,7 +154,7 @@ def _module_signatures(ast) -> dict:
         for node in getattr(ast, field, None) or []:
             names[getattr(node, "name", None)] = None
     for variable in getattr(ast, "global_variables", None) or []:
-        names[getattr(variable, "name", None)] = declaration_signature(variable)
+        names[getattr(variable, "name", None)] = _resource_signature(variable)
     return names
 
 
@@ -198,7 +206,7 @@ def _clashes(ast, bound):
     declared = _module_signatures(ast) if bound else {}
     for resource in bound:
         node = resource[-1]
-        signature = declaration_signature(node)
+        signature = _resource_signature(node)
         if declared.setdefault(node.name, signature) != signature:
             yield resource
 

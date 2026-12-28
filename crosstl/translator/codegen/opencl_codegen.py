@@ -9,9 +9,9 @@ program-scope resources, so the stage's declarations become the kernel's argumen
 - a ``shared`` variable is a ``__local`` variable of the kernel's outermost block (section 6.7.1).
 
 A function that reads one of them takes it as an extra argument, appended after its own parameters, and every call
-passes it on. ``out`` and ``inout`` parameters are pointers to the caller's variable. Program constants are
-``__constant`` variables. The stage's ``local_size`` is the kernel's ``reqd_work_group_size``. A kernel may not be
-called ``main``, so the entry ``main`` is written ``compute_main``.
+passes it on. ``out`` and ``inout`` parameters are pointers to the caller's variable. Program constants use
+``__constant`` storage. Device variables use program-scope ``__global`` storage to persist between launches.
+The stage's ``local_size`` is the kernel's ``reqd_work_group_size``. A kernel may not be called ``main``, so the entry ``main`` is written ``compute_main``.
 
 Every construct the emitter has no faithful spelling for raises :class:`~.opencl_refusals.OpenCLLoweringRefused`:
 other stages, textures and samplers, matrices, bool vectors, recursion, and the layouts OpenCL C
@@ -26,8 +26,10 @@ from .. import ast as A
 from ..argument_block_layouts import has_argument_marks
 from ..semantics.atomic_volatile_memory import is_only_indexed
 from ..semantics.builtin_values import glsl_builtin_name
+from ..semantics.device_variables import is_device_variable
 from ..semantics.double_literals import type_double_literals
 from ..semantics.helpers import helper_resource_names, is_helper
+from ..semantics.hub_types import type_from_name
 from .buffer_length_arguments import lower_buffer_lengths
 from .generic_pointer_spaces import assign_generic_pointer_spaces
 from .host_workgroup_size_ids import is_host_sized_workgroup
@@ -48,7 +50,7 @@ from .opencl_images import (
     is_image_resource,
 )
 from .opencl_layouts import OpenCLLayoutMixin, member_declaration, support_types
-from .opencl_matrices import OpenCLMatrixMixin
+from .opencl_matrices import OpenCLMatrixMixin, matrix_from_name
 from .opencl_memory import ADDRESS_SPACES, OpenCLMemoryMixin
 from .opencl_names import cl_name
 from .opencl_refusals import OpenCLLoweringRefused, refuse
@@ -198,7 +200,7 @@ class OpenCLCodeGen(
         for entry in entries:
             self._place_entry_parameters(entry)
         structs = self._struct_lines()
-        constants = self._constant_lines()
+        constants = self._constant_lines() + self._device_lines()
         functions = [
             (cl_name(name), self._prototype(name) + ";", self._function_text(name))
             for name in self.function_order
@@ -313,6 +315,7 @@ class OpenCLCodeGen(
         # The kernel's ``__local`` variables by name while a kernel body is written, else None.
         self.kernel_locals = None
         self.private_globals = []
+        self.device_globals = []
 
     def note_type(self, t):
         if t is not None and t.kind == "value" and t.value.kind == "f":
@@ -515,6 +518,9 @@ class OpenCLCodeGen(
                 continue
             if resource_kinds(node):
                 continue
+            if is_device_variable(node):
+                self.device_globals.append((node, cl_name(node.name)))
+                continue
             if not qualifiers & {"const", "constant"} or node.initial_value is None:
                 unknown = sorted(qualifiers - _PRIVATE_QUALIFIERS)
                 if unknown:
@@ -543,6 +549,61 @@ class OpenCLCodeGen(
             self.scopes[0][node.name] = Symbol(name, t, "__constant", "constant")
         return lines
 
+    def _device_initializer(self, node, t):
+        # At program scope only compile-time data is available. In particular a kernel built-in
+        # or an earlier mutable object cannot be used to initialize another device variable.
+        initial = node.initial_value
+        calls = called_names(initial)
+        if identifier_names(initial) - calls - self.constant_values.keys() or any(
+            callee in self.functions
+            or (
+                callee not in self.structs
+                and type_from_name(callee) is None
+                and matrix_from_name(callee) is None
+            )
+            for callee in calls
+        ):
+            refuse(
+                f"global: the device variable '{node.name}' needs a constant initializer"
+            )
+        return self.initializer(initial, t)
+
+    def _device_lines(self):
+        """Program-scope storage belongs to the program, never to an invocation or a kernel argument."""
+        lines = []
+        if not self.device_globals:
+            return lines
+        used = {symbol.text for symbol in self.scopes[0].values()}
+        used.update(cl_name(name) for name in (*self.resources, *self.functions))
+        for node, name in self.device_globals:
+            if name in used:
+                refuse(f"global: two declarations use the OpenCL name '{name}'")
+            used.add(name)
+            qualifiers = set(node.qualifiers or [])
+            if node.name in self.resources or qualifiers - {
+                "device",
+                "static",
+                "const",
+                "volatile",
+            }:
+                refuse(
+                    f"global: conflicting declarations or qualifiers for '{node.name}'"
+                )
+            t = convert_type(node.var_type, self.structs, self.constant_values)
+            if t.kind not in ("value", "struct", "array", "matrix"):
+                refuse(f"global: the device variable '{node.name}' is a {t.kind}")
+            self.note_declared(t)
+            modifiers = "".join(
+                f"{q} " for q in ("static", "const", "volatile") if q in qualifiers
+            )
+            text = f"{modifiers}__global {declaration(t, name)}"
+            if node.initial_value is not None:
+                text += f" = {self._device_initializer(node, t)}"
+            lines.append(text + ";")
+            kind = "constant" if "const" in qualifiers else "device"
+            self.declare(node.name, Symbol(name, t, "__global", kind))
+        return lines
+
     def _collect_resources(self, ast, stage):
         nodes = [
             node
@@ -555,6 +616,15 @@ class OpenCLCodeGen(
                 continue
             qualifiers = set(getattr(node, "qualifiers", None) or [])
             kinds = resource_kinds(node)
+            if not kinds and is_device_variable(node):
+                # Named stages can be translated in separate passes and joined afterwards.
+                # Give each its own object even when the declarations match byte for byte.
+                if stage is None or stage.entry_point is None:
+                    refuse("global: a stage device variable needs a compute entry")
+                entry = stage.entry_point.name
+                name = f"cgl_device_{len(entry)}_{entry}_{cl_name(node.name)}"
+                self.device_globals.append((node, name))
+                continue
             if len(kinds) != 1:
                 refuse(
                     f"resource: the stage variable '{node.name}' is not a buffer, uniform or shared variable"

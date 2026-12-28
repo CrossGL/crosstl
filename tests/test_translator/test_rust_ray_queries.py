@@ -302,18 +302,78 @@ def test_a_column_of_an_object_to_world_matrix_is_a_value(tmp_path):
     assert_generated_rust_smoke_compiles(code, tmp_path)
 
 
+def test_a_query_transform_can_be_indexed_dynamically(tmp_path):
+    source = _kernel(
+        "RayQuery<RAY_FLAG_NONE> q; outp[i] = q.CommittedObjectToWorld()[i].x;"
+    )
+    code = _translate(source, tmp_path)
+    assert code.count("q.get_committed_intersection_object_to_world()") == 1
+    assert (
+        "Mat4x3::from_cols(m.x_axis, m.y_axis, m.z_axis, m.w_axis) }.col(i as usize).x"
+        in _flat(code)
+    )
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+@pytest.mark.parametrize("inverse", [False, True])
+def test_hlsl_transform_queries_preserve_dxr_rows_and_intersections(tmp_path, inverse):
+    source = """
+RaytracingAccelerationStructure scene : register(t1);
+RWStructuredBuffer<float4> values : register(u0);
+[numthreads(1, 1, 1)] void main() {
+    RayQuery<RAY_FLAG_NONE> q;
+    RayDesc ray;
+    ray.Origin = float3(0.0, 0.0, 0.0);
+    ray.TMin = 0;
+    ray.Direction = float3(0, 0, 1);
+    ray.TMax = 9;
+    q.TraceRayInline(scene, 0, 255, ray);
+    while (q.Proceed()) {
+        float3x4 candidate = q.CandidateObjectToWorld3x4();
+        values[0] = candidate[2];
+    }
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+        float4x3 committed = q.CommittedObjectToWorld4x3();
+        values[1].xyz = committed[3];
+    }
+}
+"""
+    if inverse:
+        source = source.replace("ObjectToWorld", "WorldToObject")
+    code = _translate(source, tmp_path, "query.hlsl")
+    lines = [
+        line.strip()
+        for line in code.splitlines()
+        if "Mat4x3::from_cols(m.x_axis," in line
+    ]
+    assert len(lines) == 2
+    candidate, committed = lines
+    assert "candidate: Mat4x3" in candidate and ".transpose()" not in candidate
+    assert "committed: Mat3x4" in committed and committed.endswith(".transpose();")
+    if inverse:
+        assert code.count("OpRayQueryGetIntersectionWorldToObjectKHR") == 2
+        assert "%intersection = OpConstant %u32 0" in candidate
+        assert "%intersection = OpConstant %u32 1" in committed
+    else:
+        assert candidate.count("q.get_candidate_intersection_object_to_world()") == 1
+        assert committed.count("q.get_committed_intersection_object_to_world()") == 1
+    assert "(candidate).transpose().z_axis" in code
+    assert "(committed).transpose().w_axis" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
 REFUSALS = [
     pytest.param(
-        "RayQuery<RAY_FLAG_NONE> q; outp[i] = q.CommittedObjectToWorld()[i].x;",
+        "RayQuery<RAY_FLAG_NONE> q; outp[i] = q.CommittedObjectToWorld()[4].x;",
         "",
-        r"only a column of an object-to-world matrix at a literal index is a value",
-        id="object-to-world-computed-column",
+        r"index 4 is past the last of the 4 components",
+        id="object-to-world-out-of-bounds",
     ),
     pytest.param(
-        "RayQuery<RAY_FLAG_NONE> q; mat3x4 m = q.CommittedObjectToWorld4x3(); outp[i] = m[0].x;",
+        "RayQuery<RAY_FLAG_NONE> q; outp[i] = q.CommittedObjectToWorld(1u)[0].x;",
         "",
-        r"ray query: 'CommittedObjectToWorld4x3' returns a 4x3 or 3x4 matrix, and glam has no non-square",
-        id="object-to-world",
+        r"ray query: 'CommittedObjectToWorld' takes 0 arguments, got 1",
+        id="object-to-world-column-arity",
     ),
     pytest.param(
         "RayQuery<RAY_FLAG_NONE> q; q.TraceRayInline(scene, 0u, 0xFFu, 1.0); outp[i] = 0.0;",
@@ -359,3 +419,68 @@ shader Probe {
     message = str(refused.value)
     assert "ray query: 'globalQuery' is declared at module scope" in message
     assert "ray query: member 'query' of struct 'Holder' is a RayQuery" in message
+
+
+def test_an_address_handle_assigned_in_a_branch_owns_its_value(tmp_path):
+    body = """
+            accelerationStructureEXT chosen;
+            if (i == 0u) {
+                chosen = scene;
+            } else {
+                chosen = accelerationStructureEXT(uvec2(i, 1u));
+            }
+            accelerationStructureEXT copy = chosen;
+"""
+    body += TRACE.replace("TraceRayInline(scene,", "TraceRayInline(copy,")
+    body += "outp[i] = q.Proceed() ? 1.0 : 0.0;"
+    code = _translate(_kernel(body), tmp_path)
+    assert "scene: &AccelerationStructure" in code
+    assert "chosen: AccelerationStructure;" in code
+    assert "copy: AccelerationStructure" in code
+    assert "q.initialize((&copy)," in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "scope", ["", "if (i == 0u)", "for (uint j = 0u; j < 1u; j++)"]
+)
+@pytest.mark.parametrize("outer_handle", [True, False])
+def test_address_handle_shadowing_is_lexical(tmp_path, scope, outer_handle):
+    handle = "accelerationStructureEXT local = accelerationStructureEXT(uvec2(i, 1u));"
+    read = (
+        TRACE.replace("TraceRayInline(scene,", "TraceRayInline(local,")
+        + "outp[i] = q.Proceed() ? 1.0 : 0.0;"
+    )
+    scalar = "float local = fin[i];"
+    store = "outp[i] = local;"
+    if outer_handle:
+        outer, inner, after = handle, scalar + store, read
+    else:
+        outer, inner, after = scalar, handle + read, store
+    code = _translate(
+        _kernel(f"{outer} {scope} {{ {inner} }} {after}", declarations=""), tmp_path
+    )
+    borrowed, copied = ("local", "local_1") if outer_handle else ("local_1", "local")
+    assert f"q.initialize((&{borrowed})," in code
+    assert f"outp[i as usize] = {copied};" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+def test_address_initializer_reads_the_outer_handle_with_a_fresh_name(tmp_path):
+    body = (
+        """
+        accelerationStructureEXT local = accelerationStructureEXT(uvec2(i, 1u));
+        float local_1 = fin[i];
+        if (i == 0u) {
+            let local = local;
+    """
+        + TRACE.replace("TraceRayInline(scene,", "TraceRayInline(local,")
+        + """
+            outp[i] = q.Proceed() ? local_1 : 0.0;
+        }
+    """
+    )
+    code = _translate(_kernel(body, declarations=""), tmp_path)
+    assert "local_2: AccelerationStructure" in code
+    assert "q.initialize((&local_2)," in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)

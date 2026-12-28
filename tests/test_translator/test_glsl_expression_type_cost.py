@@ -9,9 +9,40 @@ independent of the machine's speed, and check that the memoised types leave the 
 import pytest
 
 import crosstl.translator.codegen.opengl_call_arguments as call_arguments
+import crosstl.translator.codegen.opengl_resource_bindings as bindings
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
+
+
+def test_plain_types_skip_generic_specialization(monkeypatch):
+    generator = GLSLCodeGen()
+    generator.enforce_concrete_glsl_types = True
+
+    def unexpected(*args):
+        pytest.fail("a type without arguments has no specialization")
+
+    monkeypatch.setattr(bindings, "generic_enum_specialized_type_name", unexpected)
+    monkeypatch.setattr(bindings, "generic_struct_specialized_type_name", unexpected)
+    monkeypatch.setattr(generator, "materialized_generic_type_name", unexpected)
+    assert generator.map_type("float") == "float"
+    assert generator.map_type("vec3") == "vec3"
+    assert generator.map_type("uint[4]") == "uint[4]"
+
+
+def test_type_arguments_after_alias_resolution_and_substitution():
+    generator = GLSLCodeGen()
+    generator.enforce_concrete_glsl_types = True
+    generator.current_type_aliases = {"Position": "vec<float, 3>"}
+    generator.generic_type_parameter_names = {"T"}
+    assert generator.map_type("Position") == "vec3"
+    assert generator.map_type("Node_float<float>") == "Node_float"
+    with pytest.raises(
+        bindings.OpenGLTemplateTypeError, match="unresolved template type 'T'"
+    ):
+        generator.map_type("T")
+    generator.current_generic_function_substitutions = {"T": "vec<float, 2>"}
+    assert generator.map_type("T") == "vec2"
 
 
 def _program(expression):

@@ -25,6 +25,32 @@ ADD = method("IVec3::saturating_add_unsigned", INT3, INT3, UINT3)
 SUB = method("IVec3::saturating_sub_unsigned", INT3, INT3, UINT3)
 
 
+def test_float_classification_reads_both_signs_and_all_exponent_boundaries():
+    feature = method("Float::classify", Type("", opaque="FpCategory"), Type("float"))
+    values = execution.probe_inputs(feature, "fin")
+    assert values.dtype == np.float32
+    positive, negative = values[:7], values[7:14]
+    assert not np.signbit(positive).any() and np.signbit(negative).all()
+    assert np.array_equal(negative, -positive, equal_nan=True)
+    limits = np.finfo(np.float32)
+    assert positive[0] == 0
+    assert positive[1] == limits.smallest_subnormal
+    assert positive[2] == np.nextafter(limits.tiny, np.float32(0))
+    assert positive[3] == limits.tiny
+    assert positive[4] == limits.max
+    assert np.isposinf(positive[5]) and np.isnan(positive[6])
+    ordinary = execution.inputs("fin")
+    assert np.array_equal(values[14:], ordinary[14:])
+    assert np.array_equal(
+        execution.probe_inputs(feature, "iin"), execution.inputs("iin")
+    )
+    for other in (
+        method("Float::abs", Type("float"), Type("float")),
+        method("Float::classify", UINT, Type("float"), language="glsl"),
+    ):
+        assert np.array_equal(execution.probe_inputs(other, "fin"), ordinary)
+
+
 @pytest.mark.parametrize("name", ["saturating_div", "wrapping_div"])
 def test_integer_division_probes_never_trap_on_a_zero_divisor(name):
     feature = method(f"IVec3::{name}", INT3, INT3, INT3)
@@ -173,16 +199,18 @@ def test_checked_word_comparison_rejects_false_none_and_different_nan_payloads()
     native = np.array([0, 0, 0, 0, pad], dtype=np.uint32)
     exact = np.array([0, 0, 0, 1], dtype=np.uint32)
     correct = np.append(exact, np.uint32(pad))
-    assert not execution.difference(native, correct, exact, integer=True)
-    assert "word 3" in execution.difference(native, native, exact, integer=True)
+    assert not execution.difference(native, correct, exact, checked_vector=True)
+    assert "word 3" in execution.difference(native, native, exact, checked_vector=True)
     for i in range(len(correct)):
         corrupt = correct.copy()
         corrupt[i] ^= np.uint32(1)
-        assert f"word {i}" in execution.difference(native, corrupt, exact, integer=True)
+        assert f"word {i}" in execution.difference(
+            native, corrupt, exact, checked_vector=True
+        )
     # -1 and -2 both encode float NaNs but remain different integer results.
     a, b = np.array([0xFFFFFFFF, 0xFFFFFFFE], dtype=np.uint32).reshape(2, 1)
     assert not execution.difference(a, b)
-    assert "word 0" in execution.difference(a, b, integer=True)
+    assert "word 0" in execution.difference(a, b, checked_vector=True)
 
 
 @pytest.mark.parametrize(

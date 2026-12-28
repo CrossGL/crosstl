@@ -48,16 +48,20 @@ def _warn_missing_profiles(source: Source, folder: Path, run: int) -> None:
     if source.name == "fuzz":
         return
     suite = Path("tests/conformance")
-    result = "translated/results.jsonl"
+    results = ("translated/results.jsonl",)
     if source.name == "corpus":
         suite /= "corpus"
-        result = "results.jsonl"
-    if (folder / result).is_file():
+        # The upload includes toolchains.md from the parent of CORPUS_OUT, so GitHub keeps the corpus directory.
+        results = ("corpus/results.jsonl", "results.jsonl")
+    if any((folder / result).is_file() for result in results):
         return  # A flat, manually downloaded artifact does not identify its profile.
     missing = []
     for board in sorted((suite / "scoreboards").glob("ci-*.json")):
-        path = folder / f"{source.name}-{board.stem}" / result
-        if not path.is_file() or not path.stat().st_size:
+        leg = folder / f"{source.name}-{board.stem}"
+        if not any(
+            (leg / result).is_file() and (leg / result).stat().st_size
+            for result in results
+        ):
             missing.append(board.stem)
     if missing:
         profiles = ", ".join(missing)

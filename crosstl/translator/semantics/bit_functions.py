@@ -38,7 +38,7 @@ language computes ``abs`` in the operand type), while a carrier holds 32768. The
 Each conversion to a narrow type reduces its value modulo 2^N (C++ [conv.integral]), which every emitter spells for
 its carriers. A narrow scalar of a promoting source that results from arithmetic is an ``int`` already, so a call
 on it is left alone (C++ [conv.prom]). A call of a program function with one of these names is never rewritten.
-The pass runs for every target before the narrow-integer passes.
+The pass runs before the narrow-integer passes. OpenCL C reverses narrow values at their own width.
 """
 
 from __future__ import annotations
@@ -213,6 +213,9 @@ class BitFunctions(NarrowLegalizer):
 
     def narrow_call(self, node, name):
         """``node`` computed at the width of its narrow argument, or unchanged when the argument is not narrow."""
+        if self.target == "opencl" and name in _REVERSALS:
+            # OpenCL C has a width-specific reversal for each integer type.
+            return node
         argument = node.arguments[0]
         narrow = self.narrow_value(argument)
         if narrow is None:

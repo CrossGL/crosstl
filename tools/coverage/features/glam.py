@@ -380,6 +380,7 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
     "BVec3::all": "all",
     "BVec3::bitmask": "(uint({0}.x) | (uint({0}.y) << 1u) | (uint({0}.z) << 2u))",
     "BVec3::test": "{0}[{1}]",
+    "BVec3::set": "{0}[{1}] = {2}",
     # glam's matrices are arrays of columns, as CrossGL's are (src/f32/scalar/mat4.rs).
     "Mat4::from_cols": "mat4",
     "Mat4::from_rows": "transpose(mat4({0}, {1}, {2}, {3}))",
@@ -387,8 +388,13 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
     # The column arrays hold the same floats in the same order (src/f32/scalar/mat4.rs).
     "Mat4::from_cols_array_2d": (f"mat4({_listed(16)})", _floats(16)),
     "Mat4::from_rows_array": (f"transpose(mat4({_listed(16)}))", _floats(16)),
-    # A slice is the probe's whole input buffer, whose first elements the method reads.
+    # Slices use the start of the probe's input or output buffer.
     "Mat4::from_cols_slice": f"mat4({_elements(16)})",
+    "Mat4::write_cols_to_slice": "; ".join(
+        f"{{1}}[{4 * column + row}] = {{0}}[{column}][{row}]"
+        for column in range(4)
+        for row in range(4)
+    ),
     "Mat4::from_rows_slice": f"transpose(mat4({_elements(16)}))",
     "Mat4::from_diagonal": _matrix(
         4,
@@ -465,6 +471,9 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
     "Mat3::from_mat4_minor": _minor(3),
     "Mat3::from_mat2": "mat3",
     "Mat4::col": "{0}[{1}]",
+    "Mat4::set_row": "; ".join(
+        f"{{0}}[{i}][{{1}}] = {{2}}.{axis}" for i, axis in enumerate("xyzw")
+    ),
     "Mat4::row": "transpose({0})[{1}]",
     "Mat4::is_finite": _each_column(4, "all(isfinite({0}[#]))"),
     "Mat4::is_nan": _each_column(4, "any(isnan({0}[#]))", " || "),
@@ -546,6 +555,7 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
     "Quat::from_vec4": "vec4",
     "Quat::from_array": ("vec4", _floats(4)),
     "Quat::from_slice": f"vec4({_elements(4)})",
+    "Quat::write_to_slice": rust.vector_slice_stores("xyzw"),
     "Quat::from_axis_angle": "vec4({0} * sin({1} * 0.5), cos({1} * 0.5))",
     "Quat::from_scaled_axis": (
         "(length({0}) == 0.0 ? vec4(0.0, 0.0, 0.0, 1.0) "
@@ -617,19 +627,11 @@ _OPTIONAL = "no CrossGL function returns an optional value"
 _UNSPELLED = {
     "IVec3::checked_mul": _OPTIONAL,
     "Mat4::try_inverse": _OPTIONAL,
-    "BVec3::set": "no CrossGL function changes an element of a vector in place",
-    "Mat4::set_row": "no CrossGL function changes a row of a matrix in place",
     "Mat4::col_mut": "CrossGL has no references to a matrix's columns",
     "Mat4::to_cols_array": "no CrossGL function converts a matrix to an array",
     "Mat4::to_rows_array": "no CrossGL function converts a matrix to an array",
     "Mat4::to_cols_array_2d": "no CrossGL function converts a matrix to an array",
-    "Mat4::write_cols_to_slice": (
-        "no CrossGL function writes a matrix's elements to an array"
-    ),
     "Quat::to_array": "no CrossGL function converts a vector to an array",
-    "Quat::write_to_slice": (
-        "no CrossGL function writes a vector's elements to an array"
-    ),
 }
 _NO_BUILT_IN = "no CrossGL built-in computes it"
 
@@ -657,6 +659,15 @@ def _counterpart(
 
 
 def _spelled(feature: Feature) -> Feature:
+    if feature.name == "Mat4::col_mut" and feature.signature:
+        # col_mut selects a column pointer with OpPhi. VariablePointers permits that in Workgroup
+        # storage, unlike Function storage. Each probe workgroup has just one invocation.
+        receiver, *arguments = feature.signature.params
+        signature = replace(
+            feature.signature,
+            params=(Param(receiver.type, "workgroup address"), *arguments),
+        )
+        feature = replace(feature, signature=signature)
     spelled = SPELLINGS.get(feature.name, "")
     operands = None
     if isinstance(spelled, tuple):
@@ -664,6 +675,14 @@ def _spelled(feature: Feature) -> Feature:
     counterpart = _counterpart(feature.signature, operands)
     note = feature.note
     if not spelled:
+        from .. import rust_rotations
+
+        if feature.signature and feature.name in rust_rotations.EXPRESSIONS:
+            return replace(
+                feature,
+                crossgl=rust_rotations.EXPRESSIONS[feature.name],
+                counterpart=rust_rotations.counterpart(feature.name),
+            )
         note = note or _UNSPELLED.get(feature.name, _NO_BUILT_IN)
     return replace(feature, crossgl=spelled, counterpart=counterpart, note=note)
 

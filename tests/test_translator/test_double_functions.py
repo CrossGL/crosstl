@@ -270,3 +270,43 @@ def _next_after(x, y):
         return math.copysign(5e-324, y)
     (bits,) = struct.unpack("<q", struct.pack("<d", x))
     return struct.unpack("<d", struct.pack("<q", bits + ((x < y) == (x > 0) or -1)))[0]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_nextafter_steps_by_one_bit_even_when_comparisons_flush_subnormals(
+    tmp_path, target
+):
+    # Cross zero, the word carry, the normal/subnormal boundary and both infinities.
+    values = [
+        0.0,
+        5e-324,
+        9e-323,
+        float.fromhex("0x0.00000ffffffffp-1022"),
+        float.fromhex("0x0.0000100000000p-1022"),
+        float.fromhex("0x0.fffffffffffffp-1022"),
+        float.fromhex("0x1p-1022"),
+        1.0,
+        float.fromhex("0x1.fffffffffffffp1023"),
+        math.inf,
+    ]
+    values += [-x for x in values]
+    values.append(math.nan)
+    pairs = [(x, y) for x in values for y in values]
+    source = """
+    extern "C" __global__ void step_toward(const double* x, const double* y, double* outp) {
+        unsigned i = blockIdx.x;
+        outp[i] = nextafter(x[i], y[i]);
+    }
+    """
+    first, second = zip(*pairs)
+    buffers = [("d", list(first)), ("d", list(second)), ("d", [9.0] * len(pairs))]
+    actual = kernel_values(tmp_path, source, target, buffers, len(pairs), suffix=".cu")[
+        2
+    ]
+    assert len(actual) == len(pairs)
+    for (x, y), value in zip(pairs, actual):
+        expected = math.nextafter(x, y)
+        if math.isnan(expected):
+            assert math.isnan(value), (x, y, value)
+        else:
+            assert value.hex() == expected.hex(), (x, y)

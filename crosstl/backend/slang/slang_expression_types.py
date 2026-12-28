@@ -224,6 +224,25 @@ class ExpressionTypes:
             return self.resolved(found["type"]) if found else None
         return None
 
+    def tuple_concat_types(self, node):
+        """The two tuple types and their concatenation, preserving each member's type and order."""
+        if (
+            len(node.args) != 2
+            or "concat" in self.functions
+            or "concat" in self.generic_functions
+            or self.lookup("concat") is not None
+            or (self.receiver is not None and self.has_method(self.receiver, "concat"))
+        ):
+            return None
+        kinds = tuple(self.type_of(arg) for arg in node.args)
+        members = []
+        for kind in kinds:
+            base, args = self.instances.get(kind, (None, ()))
+            if base is None or self.tuple_structs.get(len(args)) != base:
+                return None
+            members.extend(args)
+        return kinds, self.resolved(f"Tuple<{', '.join(members)}>")
+
     def _call_type(self, node):
         name = str(node.name)
         if name in ("diffPair", "detach") and name not in self.functions:
@@ -232,6 +251,10 @@ class ExpressionTypes:
             return name
         if name == "nonuniform" and len(node.args) == 1:
             return self.type_of(node.args[0])
+        if name == "concat":
+            joined = self.tuple_concat_types(node)
+            if joined is not None:
+                return joined[1]
         if name == "makeTuple" and name not in self.functions:
             types = [self.type_of(item) for item in node.args]
             if None in types:

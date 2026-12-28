@@ -46,7 +46,10 @@ def failures(jobs: list[dict]) -> dict[str, str]:
                 for step in job.get("steps") or ()
                 if step.get("conclusion") in _FAILED
             ]
-            found[job["name"]] = steps[0] if steps else ""
+            # Two instances can share a display name. Only attribute a step when both agree.
+            name = job["name"]
+            first = steps[0] if steps else ""
+            found[name] = first if found.get(name, first) == first else ""
     return found
 
 
@@ -97,6 +100,7 @@ def _finding(
     *,
     matrix: str = "",
     members: tuple[str, ...] = (),
+    different_steps: tuple[str, ...] = (),
 ) -> Finding:
     workflow = _title(path)
     history = (
@@ -126,6 +130,9 @@ def _finding(
             f" {STREAK} scheduled runs on `main`"
             + (f", in the step {text.code(step)}." if step else "."),
         ]
+        if different_steps:
+            names = text.names(text.code(s) for s in different_steps)
+            description.append(f"The runs first failed in different steps, {names}.")
         done = "The next scheduled run passes this job. Fix what it found; do not skip the check."
     return Finding(
         key,
@@ -181,10 +188,14 @@ def _repeated(
     findings = []
     groups = defaultdict(list)
     for name in sorted(set.intersection(*(set(batch) for batch in failed))):
-        step = failed[0][name]
+        steps = {batch[name] for batch in failed}
+        step = failed[0][name] if len(steps) == 1 else ""
         if name not in shards:
-            findings.append(_finding(path, name, step, repository))
-        elif step and all(batch[name] == step for batch in failed):
+            different = tuple(sorted(steps)) if not step and "" not in steps else ()
+            findings.append(
+                _finding(path, name, step, repository, different_steps=different)
+            )
+        elif step:
             matrix, family = shards[name]
             groups[matrix, family, step].append(name)
     for (matrix, family, step), members in sorted(groups.items()):

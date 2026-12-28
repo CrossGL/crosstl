@@ -239,7 +239,7 @@ def test_ci_requires_floating_remainder_in_existing_math_job():
     )
     workflow = path.read_text()
     step = workflow_text.workflow_job_step_section(
-        workflow, "mlx-metal-porting", "Validate OpenGL Metal math semantics"
+        workflow, "translator-native", "Validate OpenGL Metal math semantics"
     )
     assert f'{REQUIRE_ENV}: "1"' in step
     assert "tests/test_translator/test_floating_remainder_math.py" in step

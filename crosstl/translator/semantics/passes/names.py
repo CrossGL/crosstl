@@ -128,8 +128,10 @@ def run(program, report, entry_point=None) -> None:
     lower_struct_methods(program, report.target)
     lower_descriptor_heaps(program, report.target, report.source)
     pass_launch_sized_memory(program, report.target)
-    bind_host_pointers(program, report.target)
-    keep_places_of_unread_pointers(program, report.target)
+    # Copying a host structure would otherwise make the binding pass load every
+    # pointer, even one the kernel never reads.
+    unread = keep_places_of_unread_pointers(program, report.target)
+    bind_host_pointers(program, report.target, unread)
     write_component_subscripts(program, report.target)
     point_array_parameters(program, report.target)
     select_shared_elements(program, report.target)

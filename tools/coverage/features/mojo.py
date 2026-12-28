@@ -65,13 +65,6 @@ _SPELLED = {scalar: name for name, scalar in _NAMED.items()}
 _CONVENTIONS = frozenset({"mut", "read", "var", "ref", "owned"})
 # Compile-time parameter kinds a probe can fill in with a constant, and the constant it uses.
 _LITERALS = {"Int": "1", "Int32": "1", "SIMDLength": "1", "Bool": "True"}
-# Operations CrossGL has no spelling for, with the reason.
-UNSPELLED = {
-    "warp.match_all": (
-        "CrossGL's lane match over the whole warp is CUDA's __match_all_sync, which also returns whether the lanes "
-        "agree through a pointer"
-    ),
-}
 # MAX's GPU modules, as a probe imports them (:meth:`..kernels.Mojo.enable`). A warp or block function is called
 # through its module, as ``warp.sum``, because their sum, max and min have the names of built-in and std.math
 # functions; a synchronization or index function is imported by name, and an Atomic method through its type.
@@ -432,8 +425,15 @@ def parse(
                 else:
                     crossgl = ""
                     note = note or "CrossGL cannot express these AMD wait counts"
-            elif name in UNSPELLED:
-                crossgl, note = "", UNSPELLED[name]
+            elif name == "warp.match_all" and (
+                spelling != "warp.match_all[mask_type=DType.uint32]"
+                or found != Signature(Type("uint"), (Param(Type("float")),))
+            ):
+                crossgl = ""
+                note = (
+                    note
+                    or "the lane match probe requires a Float32 key and an explicit UInt32 mask"
+                )
             elif crossgl == name and "." in name:
                 # A module-qualified name is no CrossGL spelling.
                 crossgl = ""
