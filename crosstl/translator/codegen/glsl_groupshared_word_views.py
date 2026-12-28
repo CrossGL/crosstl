@@ -61,6 +61,7 @@ from ..ast import (
 )
 from ..refusals import OpenGLRefusal
 from ..semantics.rewrite import child_slots, clone, get_child, is_pure, set_child
+from .array_utils import evaluate_literal_int_expression
 
 __all__ = ["lower_glsl_groupshared_word_views"]
 
@@ -137,13 +138,16 @@ def _sites(root):
     return found
 
 
-def _scalar(type_node, *, include_bfloat=False):
+def _scalar(type_node, *, tile_aliases=False):
     if isinstance(type_node, NamedType) and getattr(type_node, "generic_args", None):
         return None
     if isinstance(type_node, (PrimitiveType, NamedType)):
         name = getattr(type_node, "name", None)
-        if include_bfloat and name in ("bfloat", "bfloat16"):
-            return ("bfloat16", "bfloat16", 16)
+        if tile_aliases:
+            if name in ("f16", "float16_t"):
+                return _SCALARS["float16"]
+            if name in ("bfloat", "bfloat16", "bfloat16_t"):
+                return ("bfloat16", "bfloat16", 16)
         return _SCALARS.get(name)
     return None
 
@@ -261,7 +265,7 @@ class _Function:
             return
         target = node.initial_value.target_type
         scalar = _scalar(
-            getattr(target, "pointee_type", None), include_bfloat=array.compact
+            getattr(target, "pointee_type", None), tile_aliases=array.compact
         )
         if (
             scalar is None
@@ -671,12 +675,14 @@ def _shared_words(type_node):
     """Count known scalar lanes in widened declarations, excluding any implementation padding."""
     words = 1
     while isinstance(type_node, (ArrayType, VectorType)):
-        size = _constant_int(type_node.size)
-        if size is None or size <= 0:
+        size = evaluate_literal_int_expression(type_node.size)
+        if size is None:
+            return None
+        if size <= 0:
             return 0
         words *= size
         type_node = type_node.element_type
-    return words if _scalar(type_node, include_bfloat=True) is not None else 0
+    return words if _scalar(type_node, tile_aliases=True) is not None else 0
 
 
 def _pack_tiles(ast, shared, functions, taken, writing_functions, fresh):
@@ -685,11 +691,18 @@ def _pack_tiles(ast, shared, functions, taken, writing_functions, fresh):
     tiles = []
     for node in shared:
         size = _shared_words(node.var_type)
-        words += size
-        if not size or not isinstance(node.var_type, ArrayType):
+        if size is None:
+            # Keep symbolic dimensions intact for specialization.
             continue
-        scalar = _scalar(node.var_type.element_type, include_bfloat=True)
+        words += size
+        if not isinstance(node.var_type, ArrayType):
+            continue
+        scalar = _scalar(node.var_type.element_type, tile_aliases=True)
         if scalar and scalar[0] in _TILE_SCALARS:
+            if size == 0:
+                raise OpenGLRefusal(
+                    f"Shared tile '{node.name}' needs a positive length"
+                )
             tiles.append(_Array(node, scalar, size, compact=True))
     if words <= _PORTABLE_WORDS or not tiles:
         return

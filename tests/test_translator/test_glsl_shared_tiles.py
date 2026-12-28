@@ -182,3 +182,32 @@ def test_store_rounds_once_at_ties_and_evaluates_its_index_once(tmp_path, kind, 
     assert code.count("i++") == 1
     (out,) = run_code(tmp_path, "glsl", code, [("f", [-1.0] * 64)], 1)
     assert out == [1.0 + round(i / 2) * step for i in reversed(range(64))]
+
+
+@pytest.mark.parametrize("kind", ["half", "f16", "float16_t", "bfloat16_t"])
+def test_tile_aliases_with_constant_expressions_have_the_same_layout(tmp_path, kind):
+    source = _tile("4096 * 3").replace("half", kind)
+    code = _compile(tmp_path, source)
+    assert re.search(r"shared uint \w+\[6144\];", code)
+    (out,) = run_code(tmp_path, "glsl", code, [("f", [-1.0] * 64)], 1)
+    assert out == [2.0 * i for i in reversed(range(64))]
+
+
+@pytest.mark.parametrize("extent", ["0", "1 - 2"])
+def test_proven_nonpositive_tile_extents_are_refused(tmp_path, extent):
+    with pytest.raises(OpenGLRefusal, match="positive length"):
+        _compile(tmp_path, _tile(extent))
+
+
+def test_unknown_extent_keeps_its_symbol(tmp_path):
+    source = _tile("COUNT").replace(
+        "shader Test {", "shader Test { const int COUNT = 64;"
+    )
+    code = _compile(tmp_path, source)
+    assert re.search(r"shared float \w+\[COUNT\];", code)
+    assert "atomic" not in code
+
+
+def test_constant_expression_cannot_exceed_the_packed_budget(tmp_path):
+    with pytest.raises(OpenGLRefusal, match="32772 bytes"):
+        _compile(tmp_path, _tile("2 * 8192 + 1"))
