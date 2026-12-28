@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from tools.coverage import execution, probes, runner
+from tools.coverage import execution, lowering, probes, runner, rustgpu, semantic
 from tools.coverage.features import glam
 
 
@@ -19,6 +19,7 @@ def rotations():
         sources[owner] = f"""
 impl {owner} {{
     pub fn from_euler(order: EulerRot, a: f32, b: f32, c: f32) -> Self {{ todo!() }}
+    pub fn to_euler(self, order: EulerRot) -> (f32, f32, f32) {{ todo!() }}
     {extra}
 }}
 """
@@ -75,3 +76,49 @@ def test_rotation_inputs_cover_identity_quarter_turns_and_both_sides_of_the_cuto
     assert np.any(np.linalg.norm(q[:, :3], axis=1) < 1e-8)
     assert np.any(np.linalg.norm(q[:, :3], axis=1) > 1e-8)
     np.testing.assert_array_equal(q[5], -q[6])
+
+
+@pytest.mark.parametrize("owner", ("Mat4", "Quat"))
+def test_inverse_euler_rotation_preserves_the_three_angles(rotations, owner):
+    feature = rotations[f"{owner}::to_euler"]
+    assert feature.target == rustgpu.OPTIMIZED
+    assert not rotations[f"{owner}::from_euler"].target
+    assert not rotations["Quat::to_axis_angle"].target
+    native, cgl = (probes.build(feature, language) for language in ("rust", "crossgl"))
+    assert native.reads and native.reads == cgl.reads
+    assert "let (x, y, z) = a.to_euler(EulerRot::XYZ);" in native.source
+    assert "outp[i] = Vec4::new(x, y, z, 0.0);" in native.source
+    assert "cy > 0.0000019073486328125" in cgl.source
+    assert "regular ? -atan(m[1].x, m[0].x) : -0.0" in cgl.source
+    for language in ("rust", "crossgl"):
+        baseline = probes.build(feature, language, baseline=True).source
+        assert "to_euler" not in baseline and "atan(" not in baseline
+    assert "outp[i as usize]" in runner.translate(cgl.source, cgl.suffix, "rust", "cgl")
+
+
+def test_euler_matrices_are_proper_rotations_with_singular_cases(rotations):
+    data = execution.probe_inputs(rotations["Mat4::to_euler"], "fin")
+    columns = data.reshape(execution.THREADS, 4, 4)
+    for m in columns:
+        np.testing.assert_allclose(m @ m.T, np.eye(4), atol=2e-7)
+        assert np.linalg.det(m) == pytest.approx(1.0)
+    np.testing.assert_allclose(columns[2:4, 2, 0], [1.0, -1.0], atol=2e-7)
+
+
+def test_inverse_euler_profile_is_shared_with_the_semantic_baseline(
+    rotations, monkeypatch
+):
+    profiles = []
+
+    def lower(language, source, entry, stage, **options):
+        profiles.append(options["rust_profile"])
+        op = "OpFNegate" if "to_euler" in source else "OpLoad"
+        return (
+            f"%1 = OpFunction %void None %type\n%2 = {op} %float %x\nOpFunctionEnd",
+            "",
+        )
+
+    monkeypatch.setattr(lowering, "can_lower", lambda language: True)
+    monkeypatch.setattr(lowering, "lower", lower)
+    assert semantic.lower(rotations["Quat::to_euler"]) == ("OpFNegate", "")
+    assert profiles == [rustgpu.OPTIMIZED] * 2

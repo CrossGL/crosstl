@@ -1,0 +1,1 @@
+Metal ports can select how each conversion from `float` to `bool` treats subnormal values. Set `binary32_boolean_conversion_profile` for the source spellings you have measured. Other conversions, comparisons and input data keep their existing behavior.

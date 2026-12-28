@@ -428,18 +428,21 @@ class MetalExpressionFormMixin:
                 counts = [
                     self.expression_component_count(arg) for arg in expr.arguments
                 ]
-                if (
-                    width
-                    and all(count is not None for count in counts)
-                    and sum(counts) > width
-                ):
+                known = width and None not in counts
+                if known and sum(counts) > width:
                     raise UnsupportedMetalFeatureError(
                         "vector-list-initialization",
                         f"Vector initializer for {metal_type} exceeds its {width} components",
                         reason="element-count-mismatch",
                         source_location=getattr(expr, "source_location", None),
                     )
-                rendered = f"{metal_type}{{{args}}}"
+                # A braced Metal vector takes one scalar per lane. A
+                # constructor can combine vectors without rereading them.
+                if known and any(count > 1 for count in counts):
+                    args += ", 0" * (width - sum(counts))
+                    rendered = f"{metal_type}({args})"
+                else:
+                    rendered = f"{metal_type}{{{args}}}"
             else:
                 rendered = f"{metal_type}({args})"
             return (

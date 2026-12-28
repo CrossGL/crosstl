@@ -2,7 +2,7 @@
 
 import pytest
 
-from tools.coverage import probes, rustgpu, validators
+from tools.coverage import glam_arrays, probes, rustgpu, validators
 from tools.coverage.features import glam, rust
 from tools.coverage.model import Param, Signature, Type
 
@@ -57,8 +57,20 @@ impl Mat4 {
         Self::ZERO
     }
 
+    pub const fn to_cols_array(&self) -> [f32; 16] {
+        [0.0; 16]
+    }
+
+    pub const fn to_rows_array(&self) -> [f32; 16] {
+        [0.0; 16]
+    }
+
     pub const fn to_cols_array_2d(&self) -> [[f32; 4]; 4] {
         [[0.0; 4]; 4]
+    }
+
+    pub fn col(&self, index: usize) -> Vec4 {
+        self.x_axis
     }
 
     pub fn col_mut(&mut self, index: usize) -> &mut Vec4 {
@@ -125,6 +137,10 @@ impl Quat {
 
     pub fn from_affine3a(a: &crate::Affine3A) -> Self {
         Self::IDENTITY
+    }
+
+    pub fn to_array(self) -> [f32; 4] {
+        [self.x, self.y, self.z, self.w]
     }
 
     pub fn write_to_slice(self, slice: &mut [f32]) {
@@ -195,9 +211,8 @@ def test_glam_methods_take_crossgl_spellings_or_say_why_not():
     assert "0.99999988" in slerp.crossgl and "-0.0012624911" in slerp.crossgl
     assert "sin(" in probes.build(slerp, "crossgl").source
     euler = features["Mat4::to_euler"]
-    assert euler.crossgl == "" and euler.note == "no CrossGL built-in computes it"
-    with pytest.raises(probes.NoSpelling):
-        probes.build(euler, "crossgl")
+    assert euler.counterpart.params == (Param(MAT4_TYPE),)
+    assert "regular ? -atan(m[2].y, m[2].z)" in probes.build(euler, "crossgl").source
 
 
 def test_glam_setters_preserve_the_full_mutated_value():
@@ -277,9 +292,55 @@ def test_glam_arrays_and_slices_are_read_as_glam_reads_them():
     assert (
         probes.build(columns, "crossgl").source == probes.build(array, "crossgl").source
     )
-    # A result's column arrays are stored as its first column, as a matrix is.
-    source = probes.build(features["Mat4::to_cols_array_2d"], "rust").source
-    assert "let r: Vec4 = Vec4::from((a0.to_cols_array_2d())[0]);" in source
+
+
+@pytest.mark.parametrize(
+    "method", ["to_cols_array", "to_rows_array", "to_cols_array_2d"]
+)
+def test_glam_matrix_array_results_keep_the_shape_and_memory_order(method):
+    feature = parse()[f"Mat4::{method}"]
+    native = probes.build(feature, "rust").source
+    crossgl = probes.build(feature, "crossgl").source
+    nested = method == "to_cols_array_2d"
+    kind = "[[f32; 4]; 4]" if nested else "[f32; 16]"
+    assert f"let r: {kind} = a0.{method}();" in native
+    if nested:
+        assert "float r[4][4] = {{a0[0][0], a0[0][1]" in crossgl
+        assert "a0[2][3]}, {a0[3][0]" in crossgl
+    elif method == "to_rows_array":
+        assert (
+            "float r[16] = {a0[0][0], a0[1][0], a0[2][0], a0[3][0], a0[0][1]" in crossgl
+        )
+    else:
+        assert (
+            "float r[16] = {a0[0][0], a0[0][1], a0[0][2], a0[0][3], a0[1][0]" in crossgl
+        )
+    for i in range(16):
+        index = f"[{i // 4}][{i % 4}]" if nested else f"[{i}]"
+        store = f"outp[i * 16 + {i}] = r{index};"
+        assert store in native and store in crossgl
+    for language in ("rust", "crossgl"):
+        baseline = probes.build(feature, language, baseline=True).source
+        assert method not in baseline and "outp[i *" not in baseline
+
+
+def test_glam_array_results_must_fit_the_per_invocation_output_range():
+    with pytest.raises(probes.ProbeError, match="exceeds 16 words"):
+        glam_arrays.dimensions(Type("float", count=17), 16)
+    with pytest.raises(probes.ProbeError, match="exceeds 15 words"):
+        glam_arrays.dimensions(Type("", opaque="[[f32; 4]; 4]"), 15)
+    assert glam_arrays.dimensions(Type("float", (4,)), 16) == ()
+
+
+def test_glam_quaternion_returns_all_four_array_elements():
+    feature = parse()["Quat::to_array"]
+    native = probes.build(feature, "rust").source
+    crossgl = probes.build(feature, "crossgl").source
+    assert "let r: [f32; 4] = Quat::from_vec4(a0).to_array();" in native
+    assert "float r[4] = {a0.x, a0.y, a0.z, a0.w};" in crossgl
+    for i in range(4):
+        store = f"outp[i * 4 + {i}] = r[{i}];"
+        assert store in native and store in crossgl
 
 
 @pytest.mark.parametrize(
@@ -325,14 +386,33 @@ def test_glam_slice_probes_observe_all_stores_from_one_invocation(
         assert "outp[0]" not in baseline
 
 
-def test_glam_column_references_are_read_through():
-    source = probes.build(parse()["Mat4::col_mut"], "rust").source
+def test_glam_read_only_column_still_returns_a_value():
+    column = parse()["Mat4::col"]
+    native = probes.build(column, "rust").source
+    assert "let r: Vec4 = a0.col(a1);" in native
+    assert "workgroup" not in native
+    assert "vec4 r = a0[a1];" in probes.build(column, "crossgl").source
+
+
+def test_glam_column_references_write_back_to_the_matrix():
+    column = parse()["Mat4::col_mut"]
+    source = probes.build(column, "rust").source
     assert "VariablePointers" in rustgpu.CAPABILITIES
     assert "#[spirv(compute(threads(1)))]" in source
     assert "#[spirv(workgroup)] a0: &mut Mat4" in source
     assert "*a0 = Mat4::from_cols(" in source
     assert "let a1: usize = ((uin[i + 0]) as usize) % 4;" in source
-    assert "let r: Vec4 = *(a0.col_mut(a1));" in source
+    assert "let column = a0.col_mut(a1);" in source
+    assert "*column = -*column;" in source
+    crossgl = probes.build(column, "crossgl").source
+    assert "a0[a1] = -a0[a1];" in crossgl
+    for i, axis in enumerate("xyzw"):
+        assert f"outp[i * 4 + {i}] = a0.{axis}_axis;" in source
+        assert f"outp[i * 4 + {i}] = a0[{i}];" in crossgl
+    for language in ("rust", "crossgl"):
+        baseline = probes.build(column, language, baseline=True).source
+        assert "col_mut" not in baseline and "a0[a1] =" not in baseline
+        assert "outp[i] = outp[i];" in baseline
 
 
 def test_glam_affine_transforms_are_made_from_their_matrix():
@@ -405,7 +485,8 @@ def test_glam_options_and_tuples_of_matrices_are_read():
     source = probes.build(features["Mat4::try_inverse"], "rust").source
     assert "let r: Mat4 = a0.try_inverse().unwrap_or_default();" in source
     source = probes.build(features["Mat4::to_euler"], "rust").source
-    assert "a0.to_euler(EulerRot::XYZ).0" in source
+    assert "let (x, y, z) = a.to_euler(EulerRot::XYZ);" in source
+    assert "outp[i] = Vec4::new(x, y, z, 0.0);" in source
 
 
 def test_rust_packing_functions_are_glsl_packing_functions():

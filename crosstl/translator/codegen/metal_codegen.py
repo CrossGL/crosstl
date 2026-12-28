@@ -406,6 +406,7 @@ class MetalCodeGen(
         "exp2",
         "faceforward",
         "floor",
+        "fmod",
         "fract",
         "length",
         "log",

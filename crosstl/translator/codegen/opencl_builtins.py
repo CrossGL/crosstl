@@ -104,7 +104,14 @@ _FLOAT_UNARY = {
         "radians degrees normalize exp10 log10 logb cbrt expm1 log1p erf erfc lgamma tgamma sinpi cospi tanpi asinpi acospi atanpi rint"
     ).split()
 }
-_FLOAT_UNARY.update({"inversesqrt": "rsqrt", "rsqrt": "rsqrt", "roundEven": "rint"})
+_FLOAT_UNARY.update(
+    {
+        "inverseSqrt": "rsqrt",
+        "inversesqrt": "rsqrt",
+        "rsqrt": "rsqrt",
+        "roundEven": "rint",
+    }
+)
 # Floating-point functions of several operands of one type (result: that type).
 _FLOAT_NARY = {
     "pow": ("pow", 2),

@@ -258,7 +258,9 @@ class MetalExpressionMixin:
         filled_matrix = self.generate_metal_make_filled_matrix(expr, is_main)
         if filled_matrix is not None:
             return filled_matrix
-        profiled_constructor = self.generate_metal_half_widening_constructor(
+        profiled_constructor = self.profiled_boolean_constructor(
+            expr.name, expr.args, is_main
+        ) or self.generate_metal_half_widening_constructor(
             expr.name, expr.args, is_main
         )
         if profiled_constructor is not None:
@@ -432,7 +434,10 @@ class MetalExpressionMixin:
         wrapper_arguments |= self.generate_braced_call_arguments(
             materialized_name, expr, is_main
         )
-        if self.binary16_widening_profile is not None:
+        if (
+            self.binary16_widening_profile is not None
+            or "argument" in self.binary32_boolean_conversion_profile
+        ):
             selected = self.selected_metal_callable(expr)
             if selected is None:
                 candidates = self.metal_user_function_overloads(
@@ -741,7 +746,7 @@ class MetalExpressionMixin:
             return free_operator_call
         converted = None
         if expr.op == "!":
-            converted = render_condition(self, expr.operand, is_main)
+            converted = render_condition(self, expr.operand, is_main, "negation")
         elif expr.op in {"-", "+", "~"}:
             converted = render_converted_operand(self, expr.operand, is_main)
         if converted is not None:
@@ -827,7 +832,7 @@ class MetalExpressionMixin:
                 getattr(expr, "source_location", None),
                 operation="?:",
             )
-        condition = render_condition(self, expr.condition, is_main)
+        condition = render_condition(self, expr.condition, is_main, "conditional")
         if condition is None:
             condition = self.generate_precedence_operand(
                 expr.condition,
@@ -867,7 +872,12 @@ class MetalExpressionMixin:
         compound_literal = self.generate_metal_compound_literal(expr, is_main)
         if compound_literal is not None:
             return compound_literal
-        profiled_constructor = self.generate_metal_half_widening_constructor(
+        profiled_constructor = self.profiled_boolean_constructor(
+            expr.target_type,
+            [expr.expression],
+            is_main,
+            "static_cast" if getattr(expr, "is_static_cast", False) else "cast",
+        ) or self.generate_metal_half_widening_constructor(
             expr.target_type, [expr.expression], is_main
         )
         if profiled_constructor is not None:
@@ -952,7 +962,9 @@ class MetalExpressionMixin:
             )
             if vote_mask is not None:
                 return vote_mask
-        profiled_constructor = self.generate_metal_half_widening_constructor(
+        profiled_constructor = self.profiled_boolean_constructor(
+            expr.type_name, expr.args, is_main
+        ) or self.generate_metal_half_widening_constructor(
             expr.type_name, expr.args, is_main
         )
         if profiled_constructor is not None:

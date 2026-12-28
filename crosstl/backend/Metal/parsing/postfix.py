@@ -35,6 +35,7 @@ class MetalPostfixParsingMixin:
                 expression = self.parse_expression()
                 self.eat("RPAREN")
                 node = CastNode(target_type, expression, qualifiers=qualifiers)
+                node.is_static_cast = True
                 continue
             if self.is_as_type_template_call(node):
                 template_args = self.parse_template_argument_suffix()

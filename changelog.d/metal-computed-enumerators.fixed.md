@@ -1,0 +1,1 @@
+- Enumerators whose values take a conversion, a constant or a function to compute (`Total = int(Kind::Count) * kLanes + 1`) have their numbers in every target, also when they follow one another. OpenGL output counted on from 0 behind such an enumerator, and HLSL and OpenGL output could use an enumerator of an `unsigned int` enumeration ahead of its declaration.

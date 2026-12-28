@@ -7493,12 +7493,9 @@ def test_hlsl_narrow_integer_aliases_map_to_valid_hlsl_integer_types():
     generated_code = generate_code(parse_code(tokenize_code(shader)))
 
     assert "int signedScalar(int input)" in generated_code
-    assert (
-        "int one = (int(uint((int(uint(int(1)) << 24u) >> 24)) << 24u) >> 24);"
-        in generated_code
-    )
+    assert "int one = int(1);" in generated_code
     assert "uint unsignedScalar(uint input)" in generated_code
-    assert "uint one = (uint((uint(uint(1u)) & 255u)) & 255u);" in generated_code
+    assert "uint one = 1u;" in generated_code
     assert "int2 signedPair(int2 input)" in generated_code
     assert (
         "int2 inc = (int2(uint2((int2(uint2(int2(1, 2)) << 24u) >> 24)) << 24u) >> 24);"
