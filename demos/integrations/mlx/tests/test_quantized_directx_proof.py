@@ -251,6 +251,7 @@ def _translated_payload(module, mlx_root, work_dir, generated=None):
                 "provenance": {
                     "pipeline": "entry-scoped-translate",
                     "intermediate": "crossgl",
+                    "targetProfile": "directx-12",
                 },
                 "entryPoint": {
                     "source": module.MLX_QUANTIZED_ENTRY_POINT,
@@ -379,15 +380,15 @@ def test_quantized_directx_proof_pins_revision_source_header_and_entry():
     assert module.GENERATED_ARTIFACTS == {
         module.MLX_QUANTIZED_ENTRY_POINT: {
             "sha256": (
-                "b20a8d475b5054089763be475610bd0c4b186131bd03e995b9ed5185cc32da0b"
+                "2ca10d4c3639a104ce1c23bdd85809c38d1b2f74307fb41e335466ead7620682"
             ),
-            "sizeBytes": 6239,
+            "sizeBytes": 6152,
         },
         module.MLX_QUANTIZED_GATHER_ENTRY_POINT: {
             "sha256": (
-                "0c49438127581efadd22a83acd9ac6afc7fdbb4231d4a1986ecbe96f0b90dc5f"
+                "5a04496204cc367a5ffd328056af86a0c39c4de0b4498dca8921cda163b479cb"
             ),
-            "sizeBytes": 18355,
+            "sizeBytes": 18268,
         },
     }
     assert module.DIRECTX_TARGET_PROFILE == "directx-12"
@@ -564,6 +565,10 @@ def test_quantized_directx_translation_uses_public_project_api(
         ),
         lambda payload: payload["artifacts"][0].update(source="other.metal"),
         lambda payload: payload["artifacts"][0].update(target="opengl"),
+        lambda payload: payload["artifacts"][0]["provenance"].pop("targetProfile"),
+        lambda payload: payload["artifacts"][0]["provenance"].update(
+            targetProfile="hlsl-vulkan"
+        ),
         lambda payload: payload["artifacts"][0]["entryPoint"].update(
             target="OtherMain"
         ),

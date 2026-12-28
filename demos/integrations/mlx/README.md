@@ -4691,8 +4691,8 @@ launches `MTL::Size(thread_group_size, 1, 1)` with up to
 `maxTotalThreadsPerThreadgroup` threads, and any multiple of 32 keeps each
 group inside one SIMD-group. The project rules therefore give the entry
 `[numthreads(64, 1, 1)]` and `[WaveSize(32)]`, which requires Shader Model 6.6.
-The generated HLSL is 6,239 bytes with SHA-256
-`b20a8d475b5054089763be475610bd0c4b186131bd03e995b9ed5185cc32da0b`.
+The generated HLSL is 6,152 bytes with SHA-256
+`2ca10d4c3639a104ce1c23bdd85809c38d1b2f74307fb41e335466ead7620682`.
 This path verifies the completed template-member and owner-dependent `constexpr`
 work tracked by CrossGL/crosstl#1476 and CrossGL/crosstl#1672. After unreachable
 materializations are pruned, this selected float specialization contains no live
@@ -4746,8 +4746,8 @@ The pinned `gather_qmv` host dispatch in `mlx/backend/metal/quantized.cpp` sets
 `bk = 32` and `MTL::Size group_dims(bk, 2, 1)`. The project rule therefore
 emits `[numthreads(32, 2, 1)]`. The kernel's simdgroup indices require a
 32-lane subgroup, so the generated HLSL also emits `[WaveSize(32)]` and requires
-Shader Model 6.6. The resulting artifact is 18,355 bytes with SHA-256
-`0c49438127581efadd22a83acd9ac6afc7fdbb4231d4a1986ecbe96f0b90dc5f`.
+Shader Model 6.6. The resulting artifact is 18,268 bytes with SHA-256
+`5a04496204cc367a5ffd328056af86a0c39c4de0b4498dca8921cda163b479cb`.
 Windows CI compiles it with DXC profile `cs_6_6` and `-WX`. This is selected-entry
 evidence for the fixed-array alias work tracked by
 [#1497](https://github.com/CrossGL/crosstl/issues/1497) and the read-only storage
