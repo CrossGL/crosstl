@@ -14,7 +14,7 @@ from .support import (
     IDENTIFIER_RE,
     SIMPLE_DECLARATION_EVENT_RE,
     _keyword_before,
-    _MetalIntegralConstantBinding,
+    _MetalIntegralConstantSource,
     _MetalStructDefinition,
     _MetalStructMethod,
     _MetalTypeAliasBinding,
@@ -488,7 +488,7 @@ class MetalLocalVariableMixin:
         expression: str,
         position: int,
         type_aliases: Dict[str, List[_MetalTypeAliasBinding]],
-        local_integral_constants: Dict[str, List[_MetalIntegralConstantBinding]],
+        local_integral_constants: _MetalIntegralConstantSource,
     ) -> Optional[str]:
         constructor = re.match(r"(?P<name>[A-Za-z_]\w*)\s*([({])", expression)
         if constructor is None:
@@ -509,7 +509,7 @@ class MetalLocalVariableMixin:
         type_name: str,
         position: int,
         type_aliases: Dict[str, List[_MetalTypeAliasBinding]],
-        local_integral_constants: Dict[str, List[_MetalIntegralConstantBinding]],
+        local_integral_constants: _MetalIntegralConstantSource,
     ) -> Optional[str]:
         source_type = self._canonicalize_type_aliases_at(
             type_name, type_aliases, position
@@ -537,6 +537,8 @@ class MetalLocalVariableMixin:
                 conditional[angle_open + 1 : angle_close]
             )
             if len(arguments) == 3:
+                if callable(local_integral_constants):
+                    local_integral_constants = local_integral_constants()
                 visible_constants = self._local_integral_constants_at(
                     local_integral_constants,
                     position,
