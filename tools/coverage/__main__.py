@@ -360,7 +360,7 @@ def _run(args: argparse.Namespace) -> int:
         results, used = execution.run(results, args.runtimes)
         executed = sum(1 for r in results if r.runtime)
         print(f"executed {executed} probes on {', '.join(used) or 'no runtime'}")
-        idle = execution.idle(results)
+        idle = execution.idle(results, runtimes=args.runtimes)
         if args.strict and idle:
             print(f"error: no executable {', '.join(idle)} probe ran", file=sys.stderr)
             return 2
