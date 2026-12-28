@@ -422,6 +422,7 @@ def executable(result: Result) -> bool:
     if result.feature.language == "gles" and result.feature.stage in (
         "vertex",
         "geometry",
+        "tessellation-control",
         "tessellation-evaluation",
         "fragment",
     ):

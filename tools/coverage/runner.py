@@ -357,7 +357,15 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
     if language in ("opencl", "crossgl") and opencl_wide.supports(feature):
         return probes.build(feature, language, keep_high_word=True)
     if feature.language == "gles" and language in ("gles", "crossgl"):
-        from . import gles_fragment_textures, gles_fragments, gles_shared
+        from . import gles_control, gles_fragment_textures, gles_fragments, gles_shared
+
+        if gles_control.accepts(feature):
+            from .templates.tessellation import gles_control as control_source
+
+            return replace(
+                probes.build(feature, language),
+                source=control_source(feature.name, language),
+            )
 
         dialect = probes.DIALECTS[language]
         if gles_fragments.derivative(feature):

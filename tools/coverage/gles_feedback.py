@@ -5,7 +5,7 @@ import re
 import struct
 from contextlib import ExitStack
 
-from . import gles_draw, gles_geometry, gles_tessellation
+from . import gles_control, gles_draw, gles_geometry, gles_tessellation
 
 PROBES = {
     "vertex": "stage",
@@ -19,6 +19,7 @@ NATIVE_MISMATCH = "native vertex feedback differs from the expected values"
 STAGES = {
     "vertex": (PROBES, NATIVE_MISMATCH),
     "geometry": (gles_geometry.PROBES, gles_geometry.NATIVE_MISMATCH),
+    "tessellation-control": (gles_control.PROBES, gles_control.NATIVE_MISMATCH),
     "tessellation-evaluation": (
         gles_tessellation.PROBES,
         gles_tessellation.NATIVE_MISMATCH,
@@ -51,10 +52,14 @@ _ARRAY, _POINTS = 0x8892, 0
 
 
 def _shape(text, name):
-    if "gl_Position =" not in text or re.search(
+    if re.search(
         r"\b(?:uniform|buffer|inout|shared|atomic\w*|sampler\w*|image\w*|for|while|do)\b",
         text,
     ):
+        return False
+    if name in gles_control.PROBES:
+        return gles_control.shape(text, name)
+    if "gl_Position =" not in text:
         return False
     if name in gles_tessellation.PROBES:
         return gles_tessellation.shape(text, name)
@@ -86,6 +91,7 @@ def accepts(result):
             or feature.target
             or feature.extension
         )
+        and (feature.stage != "tessellation-control" or gles_control.accepts(feature))
         and _shape(result.sources[0], feature.name)
     )
 
@@ -101,12 +107,17 @@ def _vertices(name):
 
 
 def _expected(name, driver=None):
-    if name in gles_tessellation.PROBES:
+    if name in gles_tessellation.PROBES or name in gles_control.PROBES:
+        layout = "tessellation-evaluation" if name in gles_control.PROBES else name
 
         def read(source, words):
-            return _read(driver, source, name, words)
+            return _read(driver, source, layout, words)
 
-        yield from gles_tessellation.expected(name, read, _GUARD)
+        points = gles_tessellation.expected(layout, read, _GUARD)
+        if name in gles_control.PROBES:
+            yield from gles_control.expected(name, points, _GUARD)
+        else:
+            yield from points
     elif name in gles_geometry.PROBES:
         yield from gles_geometry.expected(name)
     else:
@@ -119,14 +130,20 @@ def _read(driver, shader, name, count):
     geometry = shader if name in gles_geometry.PROBES else None
     tessellation = None
     positions = _POSITIONS
-    if name in gles_tessellation.PROBES:
+    varyings = [b"gl_Position"]
+    if name in gles_control.PROBES:
+        tessellation = (shader, gles_control.evaluation(name))
+        positions = gles_control.positions(name)
+        varyings.append(b"levels")
+        if name == "tessellation-patch-output":
+            varyings.append(b"patchValue")
+    elif name in gles_tessellation.PROBES:
         tessellation = (gles_tessellation.control(name), shader)
         positions = gles_tessellation.positions(name)
     elif geometry:
         positions = gles_geometry.positions(name)
     vertex = shader if name in PROBES else _PASS_THROUGH_VERTEX
     attribute = b"position" if name in PROBES else b"data"
-    varyings = [b"gl_Position"]
     if extra := _EXTRA.get(name):
         varyings.append(extra.encode())
     version = vertex.splitlines()[0]
@@ -149,7 +166,10 @@ void main() {{ color = vec4(1.0); }}
         if gl("glGetAttribLocation", _I, _U, ctypes.c_char_p)(program, attribute) != 0:
             raise RuntimeError("expected position at attribute 0")
         if tessellation:
-            mode, capture = gles_tessellation.modes(driver, stack, program, name)
+            layout = "tessellation-evaluation" if name in gles_control.PROBES else name
+            mode, capture = gles_tessellation.modes(
+                driver, stack, program, layout, input_width=len(positions)
+            )
         elif geometry:
             mode, capture = gles_geometry.modes(driver, program, name)
         else:
