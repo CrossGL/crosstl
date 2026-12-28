@@ -60,6 +60,8 @@ class Finding:
     body: str
     labels: tuple[str, ...]
     parent: str = ""
+    # Resolve these inline issue keys to existing reports when the planner has their numbers.
+    references: tuple[str, ...] = field(default=(), kw_only=True)
     milestone: str = ""
     weight: int = 1
     file: bool = True
