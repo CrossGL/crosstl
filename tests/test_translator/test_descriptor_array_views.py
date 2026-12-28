@@ -1,0 +1,115 @@
+"""A pointer selected from an argument buffer holds its descriptor, even for narrow views."""
+
+import shutil
+import struct
+
+import pytest
+
+from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
+
+from .test_memory_views import _run, _translate, _vulkan_runtime
+from .test_metal_argument_buffers import _validate_spirv
+
+KERNEL = """
+#include <metal_stdlib>
+using namespace metal;
+struct Submesh {
+    uint flags [[id(0)]];
+    constant uint *indices [[id(1)]];
+};
+kernel void decode(device uint *result [[buffer(0)]], constant Submesh *subs [[buffer(1)]],
+                   uint i [[thread_position_in_grid]]) {
+    BODY
+}
+"""
+
+READ = """
+    constant TYPE *p = (constant TYPE *)subs[0].indices;
+    result[0] = uint(p[0]);
+    result[1] = uint(p[1]);
+    result[2] = uint(p[2]);
+    result[3] = uint(p[3]);
+"""
+
+
+@pytest.mark.parametrize(
+    "kind,fmt", [("ushort", "H"), ("short", "h"), ("uchar", "B"), ("char", "b")]
+)
+def test_reads_packed_indices_without_touching_other_words(tmp_path, kind, fmt):
+    source = KERNEL.replace("BODY", READ.replace("TYPE", kind))
+    code = _translate(tmp_path, source, "vulkan")
+    assert "OpShiftRightLogical" in code
+    if fmt.islower():
+        assert "OpShiftRightArithmetic" in code
+    env = _vulkan_runtime()
+    if not env or not shutil.which("spirv-as"):
+        pytest.skip("needs a Vulkan runtime with vkrun and spirv-as")
+    guard = bytes.fromhex("deadbeef") * 4
+    words = bytes.fromhex("0180ffff7b002f03") + guard
+    flags = struct.pack("<I", 1) + guard
+    expected = struct.unpack_from("<4" + fmt, words)
+    packed = struct.pack("<4I", *(v & 0xFFFFFFFF for v in expected))
+    got = _run(tmp_path, env, code, [bytes(16) + guard, flags, words])
+    assert got == [packed + guard, flags, words]
+
+
+def test_index_variable_can_change_after_selecting_the_buffer(tmp_path):
+    source = KERNEL.replace(
+        "BODY",
+        """
+        uint selected = i / 2u;
+        constant Submesh& submesh = subs[selected];
+        constant ushort *p = (constant ushort *)submesh.indices;
+        selected = 0;
+        result[i] = uint(p[i]);
+    """,
+    )
+    code = _translate(tmp_path, source, "vulkan")
+    assert "OpCapability RuntimeDescriptorArray" in code
+    assert " NonUniform" in code
+    assert "OpShiftRightLogical" in code
+    _validate_spirv(tmp_path, code)
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "p = (constant ushort *)subs[1].indices; result[i] = p[i];",
+        "constant ushort *q = p; result[i] = q[i];",
+        "constant ushort *q = &p[2]; result[i] = q[i];",
+        "p++; result[i] = uint(p[i]);",
+        "result[i] = uint(p[i]); result[i + 1] = uint(*(p + 2));",
+    ],
+)
+def test_a_pointer_that_moves_or_escapes_still_requires_word_lowering(tmp_path, use):
+    body = "constant ushort *p = (constant ushort *)subs[0].indices; " + use
+    with pytest.raises(
+        PointerReinterpretationError, match="cannot follow this pointer"
+    ):
+        _translate(tmp_path, KERNEL.replace("BODY", body), "vulkan")
+
+
+@pytest.mark.parametrize("kind", ["half", "ulong"])
+def test_array_selection_does_not_make_unsupported_views_readable(tmp_path, kind):
+    with pytest.raises(PointerReinterpretationError) as caught:
+        _translate(
+            tmp_path, KERNEL.replace("BODY", READ.replace("TYPE", kind)), "vulkan"
+        )
+    assert caught.value.reason == "unsupported-scalar-layout"
+
+
+@pytest.mark.parametrize("kind", ["ushort", "uint2"])
+def test_the_buffer_must_contain_scalar_words(tmp_path, kind):
+    source = KERNEL.replace("uint *indices", f"{kind} *indices")
+    source = source.replace("BODY", READ.replace("TYPE", "ushort"))
+    with pytest.raises(PointerReinterpretationError) as caught:
+        _translate(tmp_path, source, "vulkan")
+    assert caught.value.reason == "untraced-view"
+
+
+def test_writable_buffers_cannot_use_the_read_only_view_fallback(tmp_path):
+    source = KERNEL.replace("constant uint *indices", "device uint *indices")
+    body = "device ushort *p = (device ushort *)subs[0].indices; p[i] = 1; result[i] = uint(p[i]);"
+    with pytest.raises(PointerReinterpretationError) as caught:
+        _translate(tmp_path, source.replace("BODY", body), "vulkan")
+    assert caught.value.reason == "untraced-view"
