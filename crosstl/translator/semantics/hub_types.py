@@ -518,6 +518,10 @@ class TypeScope:
         members = self.structs.get(_struct_name(node))
         return None if members is None else list(members.values())
 
+    def struct_name(self, access):
+        """The name of the structure whose member ``access`` reads, or ``None``."""
+        return _struct_name(self._object_type(access))
+
     def _loads_an_element(self, expr) -> bool:
         """Whether ``expr`` is CrossGL's read of a buffer element, ``buffer_load(buffer, index)``."""
         return (
