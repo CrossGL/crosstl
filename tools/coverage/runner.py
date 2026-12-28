@@ -279,6 +279,11 @@ def _native_verdict(
     return feature, verdict
 
 
+def _row_probe(feature: Feature, language: str) -> probes.Probe:
+    """Build a direct input or output probe. Pairs and IR comparisons keep the original templates."""
+    return probes.build(feature, language)
+
+
 def _native_rejection(feature: Feature, language: str) -> tuple[Feature, str]:
     """The feature as it is probed, and why the target rejects its own probe: an empty string when the target accepts
     the probe or the check cannot run."""
@@ -287,7 +292,7 @@ def _native_rejection(feature: Feature, language: str) -> tuple[Feature, str]:
     ):
         return feature, ""
     try:
-        native = probes.build(feature, language)
+        native = _row_probe(feature, language)
     except probes.ProbeError:
         return feature, ""
     _keep(feature, "output", language, "native" + native.suffix, native.source)
@@ -320,7 +325,7 @@ def run_output(feature: Feature, language: str) -> Result:
 
     probe, refusal = None, ""
     try:
-        probe = probes.build(feature, CROSSGL_DIALECTS.get(language, "crossgl"))
+        probe = _row_probe(feature, CROSSGL_DIALECTS.get(language, "crossgl"))
     except probes.NoSpelling as error:
         refusal = str(error)
     except probes.ProbeError as error:
@@ -388,7 +393,7 @@ def run_output(feature: Feature, language: str) -> Result:
             native = (
                 spirv_input.build(feature)
                 if language == "spirv"
-                else probes.build(feature, language)
+                else _row_probe(feature, language)
             )
         except probes.ProbeError:
             return result("supported")
@@ -465,7 +470,7 @@ def run_input(feature: Feature, language: str) -> Result:
         if language == "spirv":
             probe = spirv_input.build(feature)
         else:
-            probe = probes.build(feature, language)
+            probe = _row_probe(feature, language)
     except probes.ProbeError as error:
         return result("untested", str(error))
     _keep(feature, "input", language, "probe" + probe.suffix, probe.source)
