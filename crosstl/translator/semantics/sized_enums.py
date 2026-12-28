@@ -7,7 +7,8 @@ enum of ``unsigned int`` compared, divided and converted its values above ``INT_
 
 :func:`lower_sized_enums` writes the underlying type in place of the enum, ``uint8 kind``, and a number of that type in
 place of each enumerator, ``uint8(1)``. A ``case`` label and an array extent take the plain number. The passes for
-narrow storage and arithmetic then treat the values as those of any other ``uint8``.
+narrow storage and arithmetic then treat the values as those of any other ``uint8``. The enumerators of an
+``unsigned int``, which every target has, keep their names as constants: ``constant uint Kind_Leaf = 0;``.
 
 An enum in a constant block becomes an ``int`` in the same way, because the block's members are placed by size. So does
 one in a buffer whose elements have a layout of the source language. A kernel's argument ``Mode mode`` does for SPIR-V,
@@ -42,6 +43,11 @@ def _has_own_type(enum):
     )
 
 
+def _is_unsigned_int(enum):
+    underlying = type_from_node(enum.underlying_type) if enum.underlying_type else None
+    return underlying is not None and (underlying.kind, underlying.bits) == ("u", 32)
+
+
 def _name_unsigned_type(enum, values):
     """Name the type of an enum whose enumerators do not fit ``int``: ``unsigned int`` ([dcl.enum]/7)."""
     own = [values.get(f"{enum.name}::{variant.name}") for variant in enum.variants]
@@ -56,8 +62,11 @@ def _literal(value):
 
 
 class _Lowering:
-    def __init__(self, enums, values):
+    def __init__(self, program, enums, values):
+        self.program = program
         self.types = {enum.name: enum.underlying_type or _INT for enum in enums}
+        self.unsigned = {enum.name for enum in enums if _is_unsigned_int(enum)}
+        self.constants = {}
         self.numbers = {
             f"{enum.name}::{variant.name}": (
                 enum,
@@ -68,6 +77,24 @@ class _Lowering:
         }
         self.visited = set()
 
+    def _constant(self, enumerator, number):
+        """The name of the constant that holds an enumerator of ``unsigned int``."""
+        if enumerator not in self.constants:
+            taken = {
+                node.name
+                for field in ("constants", "global_variables", "functions", "structs")
+                for node in getattr(self.program, field, None) or []
+            }
+            taken |= {constant.name for constant in self.constants.values()}
+            name = enumerator.replace("::", "_")
+            while name in taken:
+                name += "_"
+            literal = A.LiteralNode(number, A.PrimitiveType("uint"))
+            self.constants[enumerator] = A.ConstantNode(
+                name, A.PrimitiveType("uint"), literal
+            )
+        return self.constants[enumerator].name
+
     def visit(self, value, is_constant=False):
         """``value`` without the enums, changed in place where it is a node or a list."""
         if isinstance(value, A.IdentifierNode) and value.name in self.numbers:
@@ -76,6 +103,8 @@ class _Lowering:
                 return _literal(number)
             if enum.underlying_type is None:
                 return _literal(number)
+            if enum.name in self.unsigned and number >= 0:
+                return A.IdentifierNode(self._constant(value.name, number))
             name = str(getattr(enum.underlying_type, "name", enum.underlying_type))
             return A.FunctionCallNode(A.IdentifierNode(name), [_literal(number)])
         if isinstance(value, A.NamedType) and value.name in self.types:
@@ -198,7 +227,11 @@ def lower_sized_enums(program, enums, values, target=""):
         )
     ]
     if sized:
-        _Lowering(sized, values).visit(program)
+        lowering = _Lowering(program, sized, values)
+        lowering.visit(program)
+        if lowering.constants:
+            constants = getattr(program, "constants", None) or []
+            program.constants = [*lowering.constants.values(), *constants]
         dropped = set(map(id, sized))
         for owner in (program, *_stages(program)):
             for field, items in vars(owner).items():

@@ -1,0 +1,1 @@
+- HLSL input: `ConstantBuffer<T>` keeps HLSL's packing in Metal, OpenGL, GLSL ES, SPIR-V, WGSL and Slang output, as `cbuffer` does. Members behind a `float3` or an array were read at other bytes.
