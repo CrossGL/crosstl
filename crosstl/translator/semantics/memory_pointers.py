@@ -113,6 +113,7 @@ from .rewrite import child_slots, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
+from .workgroup_pointer_outputs import pass_workgroup_arrays
 
 __all__ = [
     "TARGETS",
@@ -1946,6 +1947,8 @@ def lowered_program(work, target, source, blocks=frozenset()):
         work
     )  # A pointer names its buffer, so ``src`` of two kernels has to be two names.
     separate_pointer_names(work)
+    if source == "cuda" and target in {"vulkan", "spirv"}:
+        pass_workgroup_arrays(work)
     aim_references(work)
     _point_references(work)
     _index_pointer_parameters(work)
