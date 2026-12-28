@@ -2,7 +2,8 @@
 
 :data:`FLOAT_TEMPLATES` holds the methods in the form of :mod:`.glam_functions`, whose module docstring explains it:
 
-- ``cbrt`` refines ``pow(|x|, 1/3)`` with one Newton step, and keeps the sign of a zero.
+- ``cbrt`` scales subnormals up by 2^24 before the power and its result down by 2^8. The Newton correction
+  uses ``|x| / root² - root`` so the cube of a rounded-up root need never fit in a float.
 - ``exp_m1`` and ``ln_1p`` keep their relative precision near zero, where ``exp(x) - 1`` and ``log(1 + x)`` cancel:
   ``exp_m1`` sums the Taylor series for ``|x| < 0.5``, and ``ln_1p`` the series of ``2 atanh(x / (2 + x))`` for
   ``|x| < 0.3``. The first terms left out are below half a unit in the last place.
@@ -42,11 +43,17 @@ TUPLE(uint64_t, int16_t, int8_t) double_integer_decode(double x) {
 float float_cbrt(float x) {
   float size = abs(x);
   if (!(size > 0.0) || isinf(x)) { return x; }
+  float scale = 1.0;
+  if (size < 1.17549435e-38) {
+    size = size * 16777216.0;
+    scale = 0.00390625;
+  }
   float root = pow(size, 0.33333334);
-  root = root - (root * root * root - size) / (3.0 * root * root);
+  root = (root + (size / (root * root) - root) / 3.0) * scale;
   return x < 0.0 ? -root : root;
 }
 float float_exp_m1(float x) {
+  if (x == 0.0) { return x; }
   if (abs(x) < 0.5) {
     float tail = 0.0013888889 + x * (0.0001984127 + x * (0.0000248015873 + x * 0.00000275573192));
     tail = 0.5 + x * (0.16666667 + x * (0.041666668 + x * (0.0083333333 + x * tail)));
