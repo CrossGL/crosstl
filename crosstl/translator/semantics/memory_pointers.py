@@ -352,6 +352,56 @@ class PointerLowering:
                 # Nothing says what a library function's pointers point into.
                 raise _Unlowerable(info.function.name)
         self._find_zero_slots()
+        if (
+            self.viewed
+            and not self.pass_buffers
+            and not self.float_words
+            and not self.several
+        ):
+            self._entry_promotions()
+
+    def _entry_promotions(self):
+        """Find buffers that entries still need to promote, before rewriting the rest of the module."""
+        candidates = []
+        for instance in self.instances:
+            info = instance.info
+            if not info.entry:
+                continue
+            owned = [
+                name for name, (space, _) in info.storage.items() if space == "entry"
+            ]
+            if not owned:
+                continue
+            # An entry can name its own memory through a view, or through a conditional
+            # pointer even without a view. The latter needs the ordinary write.
+            if any((id(info.function), name) in self.viewed for name in owned):
+                candidates.append(instance)
+            elif any(isinstance(node, A.TernaryOpNode) for node in info.nodes):
+                return
+        if not candidates or len(candidates) == len(self.instances):
+            return
+        # Use the writer itself to see which operation the entry reaches first. A view
+        # might never be used, or another operation might require a different retry.
+        # Its temporary helpers, word choices and memory numbers must not escape.
+        probe = copy.copy(self)
+        probe.views = ViewWords(
+            self.program, self.views.rules, self.views.packed, self.views.blocks
+        )
+        probe.views.names = self.module_names | set(self.by_name) | set(self.globals)
+        probe.in_words, probe.wide = set(), {}
+        probe.numbers, probe.groups = self.numbers.copy(), self.groups.copy()
+        needs = []
+        for instance in candidates:
+            try:
+                InstanceWriter(probe, instance, probe.views.names).function()
+            except _NeedsGlobal as needed:
+                needs.append(needed)
+            except (_Unlowerable, _PointerFormError, _ViewError, *_NEEDS):
+                return
+            else:
+                return
+        # All the candidate entries require promotion. Keep their original order.
+        raise _Needs(needs)
 
     def instance(self, info, bindings, types):
         key = (id(info), tuple(sorted(bindings.items(), key=lambda item: item[0])))

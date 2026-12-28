@@ -61,3 +61,95 @@ def test_declaring_word_views_parses_each_helper_once(monkeypatch):
     pointers._declare_words(attempt)
     assert [function.name for function in program.functions] == [load, store, "run"]
     assert len(reads) == 1
+
+
+def _rewrite_views(first, change="*p += 1u;"):
+    source = """shader Views {
+        void change(uint* p) { BODY }
+        @compute void first(RWStructuredBuffer<uint> words) {
+            uint16_t* halves = (uint16_t*)words;
+            uint x = 3u;
+            FIRST
+            change(&x);
+        }
+        @compute void second(RWStructuredBuffer<uint> words) {
+            uint16_t* halves = (uint16_t*)words;
+            uint x = 9u;
+            change(&x);
+            halves[2] = uint16_t(x);
+        }
+    }"""
+    program = parse(source.replace("BODY", change).replace("FIRST", first))
+    return pointers.lowered_program(program, "opengl", "cuda")
+
+
+def test_entry_stores_promote_together_before_rewriting_the_whole_program(monkeypatch):
+    writes = []
+    original = pointers._write
+
+    def counted(lowering):
+        writes.append(list(lowering.globals))
+        return original(lowering)
+
+    monkeypatch.setattr(pointers, "_write", counted)
+    result = _rewrite_views("halves[1] = uint16_t(x);")
+    assert writes == [["words", "second_words"]]
+    assert [f.name for f in result.functions] == [
+        "cgl_store_uint16_words",
+        "cgl_store_uint16_second_words",
+        "change",
+        "first",
+        "second",
+    ]
+
+
+def test_an_earlier_load_still_claims_the_first_buffer_name():
+    result = _rewrite_views("x = uint(halves[3]);")
+    assert [buffer.name for buffer in result.global_variables] == [
+        "words",
+        "second_words",
+    ]
+    assert [f.name for f in result.functions[:2]] == [
+        "cgl_load_uint16_words",
+        "cgl_store_uint16_second_words",
+    ]
+
+
+def test_an_unused_view_does_not_promote_its_buffer():
+    result = _rewrite_views("")
+    assert [buffer.name for buffer in result.global_variables] == ["words"]
+    first, second = result.functions[-2:]
+    assert len(first.parameters) == 1
+    assert not second.parameters
+
+
+def test_deferred_helper_still_refuses_indexing_past_its_one_object():
+    assert _rewrite_views("halves[1] = uint16_t(x);", "uint k = p[2];") is None
+
+
+def test_an_additional_view_before_a_store_can_delay_a_buffer_promotion():
+    program = parse("""shader Views {
+        void change(uint* p) { *p += 1u; }
+        @compute void first(RWStructuredBuffer<uint> words, RWStructuredBuffer<uint> other) {
+            uint16_t* halves = (uint16_t*)words;
+            uint x = uint(((uint16_t*)other)[3]);
+            change(&x);
+            halves[2] = uint16_t(x);
+        }
+        @compute void second(RWStructuredBuffer<uint> words) {
+            uint16_t* halves = (uint16_t*)words;
+            halves[2] = uint16_t(9u);
+        }
+    }""")
+    result = pointers.lowered_program(program, "opengl", "cuda")
+    # The first entry needs the view of other before it can store anything.
+    assert [b.name for b in result.global_variables] == [
+        "words",
+        "first_words",
+        "other",
+    ]
+    assert [f.name for f in result.functions[:3]] == [
+        "cgl_load_uint16_other",
+        "cgl_store_uint16_first_words",
+        "cgl_store_uint16_words",
+    ]
