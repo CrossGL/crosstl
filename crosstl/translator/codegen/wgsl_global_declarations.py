@@ -170,8 +170,11 @@ class WGSLGlobalDeclarationMixin:
             initializer = f" = {value}"
         prefix = f"{attributes}\n" if attributes else ""
         variable_name = self.module_identifier_name(node.name)
+        declared = node.var_type
+        if address_space == "workgroup" and node.name in self._scalar_workgroup_arrays:
+            declared = declared.element_type
         type_name = self.type_name_string(
-            self.atomic_declaration_type(None, node.name, node.var_type),
+            self.atomic_declaration_type(None, node.name, declared),
             allow_storage_resources=True,
         )
         resource_declarations = self.generate_resource_member_global_variables(

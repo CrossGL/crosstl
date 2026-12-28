@@ -26,7 +26,11 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..semantics.structured_layouts import _substitute
 
-__all__ = ["WGSLWorkgroupLocalError", "hoist_workgroup_locals"]
+__all__ = [
+    "WGSLWorkgroupLocalError",
+    "hoist_workgroup_locals",
+    "scalar_workgroup_arrays",
+]
 
 WORKGROUP_QUALIFIERS = frozenset({"threadgroup", "workgroup", "shared", "groupshared"})
 _DECLARATIONS = (
@@ -234,3 +238,64 @@ def hoist_workgroup_locals(program, entry_stage) -> int:
             program.global_variables.append(local)
             count += 1
     return count
+
+
+def _literal_integer(expr, value):
+    number = expr.value if isinstance(expr, A.LiteralNode) else expr
+    return (type(number) is int and number == value) or number == str(value)
+
+
+def scalar_workgroup_arrays(program):
+    """One-element arrays whose only uses select element zero.
+
+    A scalar in the same address space preserves the element's address and
+    sharing. It also avoids Naga's invalid ArrayStride decoration on Workgroup
+    arrays. Keep the array if its size can change, its name is shadowed, a
+    subscript might have effects or a caller can observe the whole array.
+    """
+    variables = list(getattr(program, "global_variables", None) or [])
+    for stage in _stages(program):
+        variables.extend(getattr(stage, "local_variables", None) or [])
+    candidates = {
+        var.name: var
+        for var in variables
+        if _is_workgroup_local(var)
+        and all(str(q).lower() in WORKGROUP_QUALIFIERS for q in var.qualifiers)
+        and not var.resource_qualifiers
+        and isinstance(var.var_type, A.ArrayType)
+        and _literal_integer(var.var_type.size, 1)
+        and isinstance(var.var_type.element_type, A.PrimitiveType)
+        and var.var_type.element_type.name in {
+            "float",
+            "int",
+            "uint",
+            "f32",
+            "i32",
+            "u32",
+        }
+        and var.initial_value is None
+        and not var.attributes
+    }
+    indexed = set()
+    if not candidates:
+        return indexed
+    for parent in _walk(program):
+        if isinstance(parent, A.IdentifierNode):
+            continue
+        name = getattr(parent, "name", None)
+        if isinstance(name, str) and candidates.get(name) is not parent:
+            candidates.pop(name, None)
+        for child in parent.child_nodes():
+            if not isinstance(child, A.IdentifierNode) or child.name not in candidates:
+                continue
+            if (
+                isinstance(parent, A.ArrayAccessNode)
+                and parent.array_expr is child
+                and _literal_integer(parent.index_expr, 0)
+            ):
+                indexed.add(child.name)
+            else:
+                del candidates[child.name]
+        if not candidates:
+            break
+    return indexed.intersection(candidates)
