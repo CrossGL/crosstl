@@ -1,22 +1,22 @@
 #include <metal_stdlib>
 using namespace metal;
-// Hazard H16: C++ brace elision. An inner structure, array or vector takes its values from the enclosing list, and
-// what the list does not reach is zero.
+// Hazard H16: C++ brace elision. Structures and arrays take values from the enclosing list. A vector has its own
+// braces. The missing fields and lanes are zero.
 struct Pair { float a; float2 b; };
 struct Table { Pair rows[2]; int n; float tail[3]; };
-constant Pair FLAT = {1.0, 2.0, 3.0};
-constant Table LINE = {1.0, 2.0, 3.0, 4.0, 5.0};
-Pair make(float x) { return {x, 2.0, x}; }
+constant Pair FLAT = {1.0, {2.0, 3.0}};
+constant Table LINE = {1.0, {2.0, 3.0}, 4.0, {5.0}};
+Pair make(float x) { return {x, {2.0, x}}; }
 kernel void hazard(device const float* src [[buffer(0)]], device float* dst [[buffer(1)]],
                    uint i [[thread_position_in_grid]]) {
     float x = src[2 * i], y = src[2 * i + 1];
-    Pair flat = {x, y, x + y};
+    Pair flat = {x, {y, x + y}};
     Pair copied = Pair{flat};
     Pair assigned;
     assigned = {y, float2(x, 1.0)};
     Table table = {flat, make(y), 7, {x, y}};
-    Table cut = {{{x}, {y, x}}};
-    float4 mixed = {float2(x, y), 3.0, 4.0};
+    Table cut = {{{x}, {y, {x}}}};
+    float4 mixed = float4(float2(x, y), 3.0, 4.0);
     float3 padded = float3{x, y};
     float3 one = float3{y};
     float2 points[2] = {{x, y}, {y}};
