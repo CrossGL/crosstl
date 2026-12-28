@@ -390,6 +390,8 @@ class _Evaluator:
         self.stage_constants, self.stage_functions = stage_scope or ({}, {})
         self.stage_visible = self.scope_stage_visible = stage_scope is not None
         self.values = {}
+        # ``"Mode::Sum": _Value``, which :mod:`.enum_values` fills in the order of the declarations.
+        self.enumerators = {}
         self.pending = set()
         self.frame = None
         self.steps = 0
@@ -430,6 +432,8 @@ class _Evaluator:
         if self.stage_visible:
             tables.insert(0, self.stage_constants)
         entry = next((table[name] for table in tables if name in table), None)
+        if entry is None and name in self.enumerators:
+            return self.enumerators[name]
         if entry is None:
             raise _Unresolved(f"{name} is not a compile-time constant")
         if entry is _AMBIGUOUS:
@@ -462,6 +466,10 @@ class _Evaluator:
         :mod:`.half` does this for a ``half`` constant, whose values are all binary32 values.
         """
         self.values[id(declaration)] = _Value(FLOAT32, value)
+
+    def define_enumerator(self, names, value, hub):
+        """Let the expressions evaluated from here on read an enumerator with the ``value`` of type ``hub``."""
+        self.enumerators.update(dict.fromkeys(names, _Value(hub, value)))
 
     def value(self, expression):
         """The value of ``expression`` as a Python number, or ``None`` when it is not evaluated."""

@@ -7,14 +7,29 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.opengl_values import OpenGLPrivatePointerParameterError
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
 from tests.kernel_value_helpers import run_code
 
 
-def _translate(tmp_path, source):
+def _translate(tmp_path, source, target):
     path = tmp_path / "tiles.cu"
     path.write_text(source)
-    return crosstl.translate(str(path), backend="vulkan", format_output=False)
+    return crosstl.translate(str(path), backend=target, format_output=False)
+
+
+def _assembly(tmp_path, source, target):
+    code = _translate(tmp_path, source, target)
+    if target == "vulkan":
+        return code
+    from tools.coverage import execution, validators
+
+    if not validators.available("glsl"):
+        pytest.skip("needs glslang")
+    diagnostics = []
+    assembly = execution.as_spirv("glsl", code, diagnostics=diagnostics)
+    assert assembly, diagnostics
+    return assembly
 
 
 REPEATED = """
@@ -44,14 +59,16 @@ extern "C" __global__ void run(const int* src, int* dst) {
 """
 
 
-def test_shared_array_is_per_declaration_not_per_call(tmp_path):
-    code = _translate(tmp_path, REPEATED)
+@pytest.mark.parametrize("target", ["vulkan", "opengl"])
+def test_shared_array_is_per_declaration_not_per_call(tmp_path, target):
+    code = _assembly(tmp_path, REPEATED, target)
     assert len(re.findall(r"OpVariable %\S+ Workgroup\b", code)) == 2
     _, dst = run_code(tmp_path, None, code, [("i", [11, 13, 17]), ("i", [0] * 3)], 1)
     assert dst == [11, 13, 17]
 
 
-def test_caller_and_callee_share_arrays_with_different_views(tmp_path):
+@pytest.mark.parametrize("target", ["vulkan", "opengl"])
+def test_caller_and_callee_share_arrays_with_different_views(tmp_path, target):
     source = """
 __device__ void allocate(int** words, int** spare) {
     (void)spare;
@@ -70,12 +87,13 @@ __device__ int load(int x, int y) {
 }
 extern "C" __global__ void run(const int* src, int* dst) { dst[0] = load(src[0], src[1]); }
 """
-    code = _translate(tmp_path, source)
+    code = _assembly(tmp_path, source, target)
     _, dst = run_code(tmp_path, None, code, [("i", [19, 23]), ("i", [0])], 1)
     assert dst == [42]
 
 
-def test_a_lane_can_read_another_lanes_write_through_a_second_call(tmp_path):
+@pytest.mark.parametrize("target", ["vulkan", "opengl"])
+def test_a_lane_can_read_another_lanes_write_through_a_second_call(tmp_path, target):
     source = """
 __device__ void share(int **out) {
     __shared__ int tile[4];
@@ -92,7 +110,7 @@ extern "C" __global__ void run(const int* src, int* dst) {
     dst[lane] = reader[(lane + 1u) % blockDim.x];
 }
 """
-    code = _translate(tmp_path, source)
+    code = _assembly(tmp_path, source, target)
     assert len(re.findall(r"OpVariable %\S+ Workgroup\b", code)) == 1
     # CUDA leaves the launch size to the caller. Specialize the x dimension to four
     # lanes to distinguish one array per workgroup from copies private to each lane.
@@ -128,6 +146,14 @@ extern "C" __global__ void run(const int* src, int* dst) {
     ],
     ids=["other-side-effect", "conditional-call", "unused-argument-effect"],
 )
-def test_partial_lowering_cannot_drop_a_call_or_an_effect(tmp_path, source):
-    with pytest.raises(SpirvLoweringRefused, match="points to a generic pointer"):
-        _translate(tmp_path, source)
+@pytest.mark.parametrize("target", ["vulkan", "opengl"])
+def test_partial_lowering_cannot_drop_a_call_or_an_effect(tmp_path, source, target):
+    if target == "opengl":
+        error, reason = (
+            OpenGLPrivatePointerParameterError,
+            "no concrete fixed backing array",
+        )
+    else:
+        error, reason = SpirvLoweringRefused, "points to a generic pointer"
+    with pytest.raises(error, match=reason):
+        _translate(tmp_path, source, target)

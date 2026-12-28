@@ -24,21 +24,25 @@ def lower_math(gen, name, arguments):
         output = INT.with_lanes(t.lanes) if name == "lgamma_r" else t
         return _with_output(gen, name, first, t, arguments[1], output)
     texts = [first]
-    if len(arguments) == 2:
+    if len(arguments) >= 2:
         second, operand = gen.expression(arguments[1])
         expected = INT.with_lanes(t.lanes) if name in ("pown", "rootn") else t
         if operand != expected:
             refuse(f"function: {name} takes a matching second operand in every lane")
         texts.append(second)
+    if name == "remquo":
+        return _with_output(
+            gen, name, ", ".join(texts), t, arguments[2], INT.with_lanes(t.lanes)
+        )
     result = t.scalar() if name in ("fast_distance", "fast_length") else t
     return f"{name}({', '.join(texts)})", result
 
 
-def _with_output(gen, name, first, result, argument, output):
+def _with_output(gen, name, operands, result, argument, output):
     """Pass an address where possible. Write a vector component through a private temporary."""
     after = []
     address = gen._reference_argument(name, argument, output, "out", "", [], after)
-    call = f"{name}({first}, {address})"
+    call = f"{name}({operands}, {address})"
     if not after:
         return call, result
     returned = gen.temporary(argument, "result", result)

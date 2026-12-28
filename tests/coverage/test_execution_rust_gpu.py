@@ -25,8 +25,12 @@ ADD = method("IVec3::saturating_add_unsigned", INT3, INT3, UINT3)
 SUB = method("IVec3::saturating_sub_unsigned", INT3, INT3, UINT3)
 
 
-def test_float_classification_reads_both_signs_and_all_exponent_boundaries():
-    feature = method("Float::classify", Type("", opaque="FpCategory"), Type("float"))
+@pytest.mark.parametrize(
+    "name, result",
+    [("Float::classify", "FpCategory"), ("Float::integer_decode", "(u64, i16, i8)")],
+)
+def test_float_bit_probes_read_both_signs_and_all_exponent_boundaries(name, result):
+    feature = method(name, Type.other(result), Type("float"))
     values = execution.probe_inputs(feature, "fin")
     assert values.dtype == np.float32
     positive, negative = values[:7], values[7:14]
@@ -46,7 +50,7 @@ def test_float_classification_reads_both_signs_and_all_exponent_boundaries():
     )
     for other in (
         method("Float::abs", Type("float"), Type("float")),
-        method("Float::classify", UINT, Type("float"), language="glsl"),
+        method(name, UINT, Type("float"), language="glsl"),
     ):
         assert np.array_equal(execution.probe_inputs(other, "fin"), ordinary)
 
@@ -294,3 +298,19 @@ def test_checked_sums_require_every_component_and_the_option_tag(name, second, s
         assert words[4 * i : 4 * i + 4].view(np.int32).tolist() == expected
     unsigned = method(f"UVec3::{name}", Type.other("Option<UVec3>"), UINT3, second)
     assert execution.exact_words(unsigned, "spirv", "") is None
+
+
+@pytest.mark.parametrize("name", ["Vec3::normalize_and_length", "Vec3::try_normalize"])
+def test_normalization_probes_include_ordinary_and_unrepresentable_lengths(name):
+    result = "(Vec3, f32)" if name.endswith("_length") else "Option<Vec3>"
+    feature = method(name, Type.other(result), Type("float", (3,)))
+    values = execution.probe_inputs(feature, "fin")
+    assert values.dtype == np.float32 and np.isfinite(values).all()
+    with np.errstate(under="ignore", over="ignore"):
+        sizes = [np.linalg.norm(values[i : i + 3]) for i in (0, 3, 5, 8)]
+    assert sizes == [0, 5, 0, np.inf]
+    assert values[7] != 0 and np.isfinite(values[10])
+    ordinary = execution.inputs("fin")
+    assert np.array_equal(values[13:], ordinary[13:])
+    other = method("Vec3::normalize", Type("float", (3,)), Type("float", (3,)))
+    assert np.array_equal(execution.probe_inputs(other, "fin"), ordinary)

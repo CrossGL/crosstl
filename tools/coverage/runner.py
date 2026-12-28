@@ -19,6 +19,7 @@ from . import (
     gles_extensions,
     linking,
     metal_reflection,
+    opencl_atomics,
     optix,
     placeholders,
     probes,
@@ -394,6 +395,10 @@ def run_output(feature: Feature, language: str) -> Result:
         if (
             not feature.counterpart
             or native.reads == probe.reads
+            or (
+                language == "opencl"
+                and opencl_atomics.same_storage(feature, native.reads, probe.reads)
+            )
             or linking.links(feature, language)
         ):
             return replace(result("supported"), sources=(native.source, translated))

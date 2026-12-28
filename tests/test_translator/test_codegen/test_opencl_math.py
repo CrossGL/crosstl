@@ -72,6 +72,58 @@ def test_output_to_vector_lane_is_copied_back(tmp_path):
     assert "y.x = cgl_argument" in code
 
 
+def test_remquo_matches_the_quotient_shape_and_copies_back_one_lane(tmp_path):
+    code = _math(
+        tmp_path,
+        """
+        dvec2 x = dvec2(o[0], o[1]);
+        ivec2 q;
+        dvec2 r = remquo(x, dvec2(2.0), q);
+        o[2] = float(r.x + r.y) + float(q.y);
+        o[3] = remquo(o[0], o[1], q.x);
+        o[4] = float(q.x);
+    """,
+    )
+    assert "double2 r = remquo(x," in code and ", &q)" in code
+    assert "remquo(o[0], o[1], &cgl_argument" in code
+    assert "q.x = cgl_argument" in code
+
+
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+def test_remquo_keeps_double_operands_and_writes_the_quotient(tmp_path, suffix):
+    code = translate(
+        tmp_path,
+        """
+        extern "C" __global__ void probe(double* data, int* quotients) {
+            int i = threadIdx.x;
+            int q;
+            double r = remquo(data[i], data[i+1], &q);
+            data[i] = r;
+            quotients[i] = q;
+        }
+        """,
+        f"probe.{suffix}",
+    )
+    assert "cl_khr_fp64" in code
+    assert "double r = remquo(data[i]," in code and ", &q)" in code
+    assert "quotients[i] = q;" in code
+
+
+def test_hlsl_vector_rsqrt_keeps_the_vector_overload(tmp_path):
+    code = translate(
+        tmp_path,
+        """
+        RWStructuredBuffer<float2> data : register(u0);
+        [numthreads(1, 1, 1)]
+        void main(uint3 id : SV_DispatchThreadID) {
+            data[id.x] = rsqrt(data[id.x]);
+        }
+        """,
+        "probe.hlsl",
+    )
+    assert "data[id.x] = rsqrt(data[id.x]);" in code
+
+
 def test_payload_width_determines_nan_precision(tmp_path):
     code = _math(
         tmp_path,
@@ -97,6 +149,9 @@ def test_payload_width_determines_nan_precision(tmp_path):
         ("o[0] = nan(-1);", "unsigned"),
         ("o[0] = sincos(o[1], 3.0);", "not assignable"),
         ("o[0] = lgamma_r(o[1], o[2]);", "parameter's type"),
+        ("int q; o[0] = remquo(o[1], 7, q);", "matching second operand"),
+        ("float q; o[0] = remquo(o[1], o[2], q);", "parameter's type"),
+        ("int q; vec2 x = remquo(vec2(1.0), vec2(2.0), q);", "parameter's type"),
     ),
 )
 def test_invalid_math_overloads_are_refused(tmp_path, body, reason):
@@ -121,3 +176,49 @@ def test_user_function_takes_precedence_over_the_library(tmp_path):
         "probe.cgl",
     )
     assert "cgl_native_sin(o[1])" in code
+
+
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+def test_full_range_double_trig_uses_separately_rounded_helpers(tmp_path, suffix):
+    code = translate(
+        tmp_path,
+        """
+        extern "C" __global__ void wave(const double* xs, double* out) {
+            unsigned int i = threadIdx.x;
+            double x = xs[i];
+            double s;
+            double c;
+            sincos(x, &s, &c);
+            out[i] = s + c + sin(x) + cos(x);
+        }
+        """,
+        f"wave.{suffix}",
+    )
+    helpers, kernel = code.split("__kernel void wave(")
+    assert (
+        "double cgl_rule_libm64_sin(double x) { #pragma OPENCL FP_CONTRACT OFF"
+        in helpers
+    )
+    assert (
+        "double3 cgl_rule_libm64_rem_pio2(double x) { #pragma OPENCL FP_CONTRACT OFF"
+        in helpers
+    )
+    assert "FP_CONTRACT" not in kernel
+    for operation in ("sin", "cos"):
+        assert kernel.count(f"cgl_rule_libm64_{operation}(x)") == 2
+    assert "(float)" not in kernel
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_opencl_native_binary64_calls_are_independent_of_the_libm_rule(
+    tmp_path, strict
+):
+    extra = " + __cgl_libm_sin(x)" if strict else ""
+    code = _math(
+        tmp_path,
+        f"double x = double(o[0]); o[1] = float(sin(x) + cos(x) + exp(x){extra});",
+    )
+    kernel = code.split("__kernel")[-1]
+    assert "sin(x) + cos(x)" in kernel and "exp(x)" in kernel
+    assert ("cgl_rule_libm64_sin(x)" in kernel) is strict
+    assert ("FP_CONTRACT" in code) is strict

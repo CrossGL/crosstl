@@ -658,11 +658,13 @@ class MetalFunctionMixin:
                                 is not None
                                 or isinstance(stmt.value, ArrayAccessNode)
                                 or self.binary16_widening_profile is not None
+                                or "return" in self.binary32_boolean_conversion_profile
                             ):
                                 value = self.generate_initializer_value(
                                     stmt.value,
                                     is_main,
                                     self.current_function_return_type,
+                                    boolean_form="return",
                                 )
                             else:
                                 value = self.generate_expression(stmt.value, is_main)
