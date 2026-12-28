@@ -348,10 +348,11 @@ def test_opencl_probe_fixes_the_work_group_size_the_hlsl_check_needs():
 def test_opencl_input_is_checked_by_clang_after_a_crossgl_round_trip(monkeypatch):
     feature = by_name(opencl.parse(HEADER))["sin"]
     calls = []
+    kernel = "__kernel void probe(void) {}"
 
     def translate(source, suffix, backend, source_backend):
         calls.append((suffix, backend, source_backend))
-        return f"{backend} text"
+        return kernel if backend == "opencl" else "shader Probe {}"
 
     def validated(language, source, stage, entry="", target=""):
         calls.append((language, source))
@@ -366,7 +367,7 @@ def test_opencl_input_is_checked_by_clang_after_a_crossgl_round_trip(monkeypatch
         ("opencl", _probe("sin")),
         (".cl", "cgl", "opencl"),
         (".cgl", "opencl", "cgl"),
-        ("opencl", "opencl text"),
+        ("opencl", kernel),
     ]
     assert validators.toolchain("opencl") == ("clang",)
 

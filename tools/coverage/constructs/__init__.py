@@ -71,7 +71,7 @@ def _kinds(grammar: dict) -> dict[str, list[dict]]:
     return {k["kind"]: k.get("enumerants", []) for k in grammar["operand_kinds"]}
 
 
-def _stage_name(enumerant: str) -> str:
+def stage_name(enumerant: str) -> str:
     """``TessellationControl`` -> ``tessellation-control``, ``GLCompute`` -> ``compute``, ``AnyHitKHR`` -> ``any-hit``."""
     bare = re.sub(r"(KHR|EXT|NV)$", "", enumerant).removeprefix("GL")
     return re.sub(r"(?<!^)(?=[A-Z])", "-", bare).lower()
@@ -100,7 +100,7 @@ def universe(grammar_text: str) -> list[Construct]:
         constructs += [Construct("type", name, (anchor,)) for name in names]
     for model in kinds["ExecutionModel"]:
         if _STAGE_CAPABILITIES & set(model.get("capabilities", ())):
-            name = _stage_name(model["enumerant"])
+            name = stage_name(model["enumerant"])
             anchor = f"ExecutionModel.{model['enumerant']}"
             constructs.append(Construct("stage", name, (anchor,), name))
     missing = sorted({a for c in constructs for a in c.anchors} - found)

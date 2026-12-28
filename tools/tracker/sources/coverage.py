@@ -21,6 +21,7 @@ from collections import defaultdict
 from tools.coverage import (
     causes,
     decorations,
+    entries,
     execution,
     ir,
     issues,
@@ -321,6 +322,7 @@ def _silent(feature: dict) -> bool:
         execution.found(detail)
         or linking.found(detail)
         or decorations.LOSES in detail
+        or entries.MISSING in detail
         or placeholders.PLACEHOLDER in detail
     )
 

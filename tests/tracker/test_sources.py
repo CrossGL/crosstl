@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests.coverage.issue_cases import backend_row, coverage_report
-from tools.coverage import causes, execution, runner
+from tools.coverage import causes, entries, execution, runner
 from tools.labels import load as load_labels
 from tools.tracker import engine, text
 from tools.tracker.client import issue_from
@@ -230,6 +230,29 @@ def test_output_the_reference_tool_accepts_but_that_computes_something_else_is_u
     )
     assert coverage._silent({"detail": detail})
     assert not coverage._silent({"detail": "probe.rs:3:4: error: no"})
+
+
+def test_a_missing_shader_entry_is_urgent_and_reuses_an_identical_output_bug(
+    matrix_report,
+):
+    detail = entries.missing("opencl", "compute", "float helper() { return 1; }")
+    failure = gap("f", detail, "wrong")
+    matrix_report["pairs"] = [
+        matrix_cell(source, "opencl", failure) for source in ("cuda", "hip")
+    ]
+    matrix_report["backends"].append(backend_row("opencl", "output", [good("f")]))
+
+    def findings():
+        return [
+            f
+            for f in coverage.matrix(matrix_report, "o/r").findings
+            if not f.structural
+        ]
+
+    [finding] = findings()
+    assert finding.weight == 2 and "priority:high" in finding.labels
+    matrix_report["backends"][-1] = backend_row("opencl", "output", [failure])
+    assert not findings()
 
 
 @pytest.mark.parametrize(
