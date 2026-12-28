@@ -254,11 +254,32 @@ DEFINITION = re.compile(r"^\s*(%\S+) = (Op\w+)((?: \S+)*)\s*$")
 _ANNOTATIONS = frozenset({"OpName", "OpDecorate"})
 
 
-def unused_buffers(variables: set[str], lines: list[str]) -> set[str]:
-    """The SPIR-V variables named only by their declaration, metadata or entry-point interface."""
+def unused_buffers(
+    variables: set[str], lines: list[str], *, ignore_debug: bool = False
+) -> set[str]:
+    """The SPIR-V variables named only by their declaration, metadata or entry-point interface.
+
+    Slang's debug records do not read a buffer. Ignore them only when checking reads.
+    Removing a buffer that a debug instruction still names would invalidate the module.
+    """
     unused = variables.copy()
+    debug = set()
     for line in lines:
         words = line.split()
+        if ignore_debug and words[1:] == [
+            "=",
+            "OpExtInstImport",
+            '"NonSemantic.Shader.DebugInfo.100"',
+        ]:
+            debug.add(words[0])
+        if (
+            debug
+            and len(words) > 5
+            and words[1:3] == ["=", "OpExtInst"]
+            and words[4] in debug
+            and words[5] == "DebugGlobalVariable"
+        ):
+            continue
         if words[:1] == ["OpEntryPoint"] or (
             words and words[0] in variables and words[1:3] == ["=", "OpVariable"]
         ):

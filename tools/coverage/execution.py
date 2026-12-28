@@ -397,10 +397,16 @@ def _omitted_input(result: Result, texts: list[str]) -> str:
         return ""
     if spoken[0] == "rust" and "fin: &[f32]" not in result.sources[0]:
         return ""
+    if spoken[0] == "slang" and "[[vk::binding(1, 0)]]" not in result.sources[0]:
+        # Without an explicit output slot, dropping an unused parameter can change
+        # implicit numbering without violating the source shader's interface.
+        return ""
     # A SPIR-V source is itself the retained module. Identify the descriptor by binding,
     # since its debug name may be absent. Only metadata and the declaration may name it.
     variables = {name for name, slot in _BINDING.findall(kept) if slot == "0"}
-    if len(variables) != 1 or not lowering.unused_buffers(variables, kept.splitlines()):
+    if len(variables) != 1 or not lowering.unused_buffers(
+        variables, kept.splitlines(), ignore_debug=True
+    ):
         return ""
     return ("native", "translated")[rust]
 

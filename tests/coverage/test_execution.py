@@ -192,7 +192,12 @@ def test_only_the_rust_module_can_omit_a_proven_unused_input(
     )
     modules = {"rust": omitted, "spirv": kept, "glsl": kept}
     sources = {"rust": rust, "spirv": kept, "glsl": "glsl"}
-    feature = Feature(source, "type", "runtime-array-length", None)
+    name = (
+        "workgroup_memory_barrier_with_group_sync"
+        if source == "rust"
+        else "OpControlBarrier"
+    )
+    feature = Feature(source, "function", name, None)
     result = Result(
         feature,
         PAIR,
@@ -233,6 +238,39 @@ def test_a_missing_rust_read_must_not_look_like_an_unused_placeholder():
     assert not execution._omitted_input(
         replace(result, reference="glsl"), [retained, omitted]
     )
+
+
+def test_only_the_declared_debug_info_import_can_describe_an_unread_buffer():
+    declaration = '%dbg = OpExtInstImport "NonSemantic.Shader.DebugInfo.100"'
+    variable = "%fin = OpVariable %pointer StorageBuffer"
+    metadata = "%rec = OpExtInst %void %dbg DebugGlobalVariable %name %type %fin %flags"
+    lines = [declaration, variable, metadata]
+    unused = execution.lowering.unused_buffers
+    assert not unused(
+        {"%fin"}, lines
+    )  # A removed variable would leave a dangling debug reference.
+    assert unused({"%fin"}, lines, ignore_debug=True) == {"%fin"}
+    for changed in (
+        [*lines, "%read = OpAccessChain %p %fin %index"],
+        [declaration, variable, metadata.replace("%dbg", "%unknown")],
+        [declaration, variable, metadata.replace("DebugGlobalVariable", "DebugPrintf")],
+        ['%dbg = OpExtInstImport "NonSemantic.DebugPrintf"', variable, metadata],
+    ):
+        assert not unused({"%fin"}, changed, ignore_debug=True)
+
+
+def test_slang_must_name_the_output_slot_before_the_rust_input_can_be_omitted():
+    kept = _module(("fin",), named=False).replace("OpDecorate %params Binding 2\n", "")
+    omitted = _module((), named=False).replace("OpDecorate %params Binding 1\n", "")
+    native = "RWStructuredBuffer<float> fin;\nRWStructuredBuffer<uint> outp;"
+    feature = Feature("slang", "function", "WaveGetLaneIndex", None)
+    result = Result(feature, PAIR, "supported", sources=(native, "rust"), into="rust")
+    assert not execution._omitted_input(result, [kept, omitted])
+    pinned = native.replace("\n", "\n[[vk::binding(1, 0)]] ")
+    original = replace(result, sources=(pinned, "rust"))
+    assert execution._omitted_input(original, [kept, omitted]) == "translated"
+    live = replace(result, sources=(pinned + "\nuint n = fin.Length;", "rust"))
+    assert not execution._omitted_input(live, [kept, omitted])
 
 
 def test_every_run_gets_the_same_inputs_and_small_integers():

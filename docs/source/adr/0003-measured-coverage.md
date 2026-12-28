@@ -151,6 +151,9 @@ Rust can omit that unused declaration. A matrix comparison can still run if the 
 probe has no input reads and the other module's SPIR-V uses the descriptor only in its
 declaration and metadata. Binding 0 must be vacant in the Rust module. Both outputs must
 remain at binding 1. The host supplies the same guarded buffers without changing either shader.
+Slang probes that need only those two buffers pin the slots explicitly when the input
+is unread. The check recognizes Slang's nonsemantic debug record for a global variable.
+An actual buffer access still prevents omission.
 
 ### 4. The CrossGL IR is measured as its own row
 

@@ -667,6 +667,15 @@ def build(
     buffers.append((dialect.buffer_element(output, atomic), "outp"))
     declarations = builder.declarations
     extra = {"prelude": dialect.enable(feature.extension)} if feature.extension else {}
+    if (
+        language == "slang"
+        and feature.stage == "compute"
+        and not builder.offsets
+        and not declarations
+    ):
+        # slangc assigns implicit slots before removing unused buffers. A translation
+        # that drops the unread input earlier must still put the output at slot 1.
+        extra["vk_bindings"] = True
     if builder.word_references:
         extra["word_references"] = builder.word_references
     if crossgl and feature.language in _STRUCTURED and output.shape == (3,):
