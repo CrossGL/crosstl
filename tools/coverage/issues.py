@@ -522,6 +522,32 @@ def bug_body(
     return "\n".join(lines) + "\n"
 
 
+def _ir_waiting(plan: _Plan, rows: list[dict]) -> bool:
+    """An output bug awaiting its device check cannot prove its IR group recovered."""
+    awaiting = set()
+    for row in rows:
+        if row["direction"] != "output":
+            continue
+        language = row["language"]
+        prefix = key("wrong", language, "output") + "/"
+        for issue_key, names in plan.pending.items():
+            if issue_key.startswith(prefix):
+                awaiting.update((language, name) for name in names)
+    if not awaiting:
+        return False
+    for members in ir.groups(rows).values():
+        # Another member or a validated SPIR-V expression still establishes
+        # expressibility even when the original backend remains unmeasured.
+        if any(
+            f.get("expressed")
+            or (f["outcome"] == "supported" and (lang, f["name"]) not in awaiting)
+            for lang, f in members
+        ):
+            awaiting.difference_update((lang, f["name"]) for lang, f in members)
+    # A probe missing from this snapshot cannot prove a recovery either.
+    return bool(awaiting)
+
+
 def _tracking(plan: _Plan, row: dict, bugs: dict[str, int]) -> None:
     prefix = key("wrong", row["language"], row["direction"]) + "/"
     if not (row["counts"]["refused"] or row["counts"]["wrong"]) and any(
@@ -781,6 +807,13 @@ def plan(
         _adopt(state, row, causes)
     bugs = {k: i.number for k, i in state.managed.items() if k.startswith("wrong/")}
     for row in rows:
+        if (
+            row["language"] == ir.LANGUAGE
+            and state.pending
+            and not _gaps(row)
+            and _ir_waiting(state, rows)
+        ):
+            continue
         _tracking(state, row, bugs)
     for cell in cells:
         _pair(state, cell)

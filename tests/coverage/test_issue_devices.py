@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from tools.coverage import execution, issues, linking
+from tools.coverage import execution, ir, issues, linking
 
 from .issue_cases import backend_row, coverage_report, feature_entry, issues_after
 
@@ -202,3 +202,61 @@ def test_legacy_webgpu_reports_reproduce_the_original_device_check(reason, failu
         assert any(a.kind == "close" and a.number == bug.number for a in changes) == (
             runtime == device
         )
+
+
+def _with_ir(*rows):
+    return coverage_report(*rows, ir.build(list(rows)))
+
+
+def test_ir_summary_waits_for_the_last_unverified_output_member():
+    failed = _failed("exchange") | {"semantic": "OpAtomicExchange"}
+    state = issues_after(issues.plan(_with_ir(_row(failed)), []))
+    assert {i.key for i in state if i.key.startswith("tracking/")} == {
+        "tracking/hlsl/output",
+        "tracking/crossgl/ir",
+    }
+    missing = feature_entry("exchange", "supported") | {"semantic": "OpAtomicExchange"}
+    for fields in (
+        {},
+        {"runtime": OTHER},
+        {"unrun": [f"on {DEVICE}, its native probe diverged from the expected output"]},
+    ):
+        held = issues.plan(_with_ir(_row(missing | fields)), state)
+        assert not held
+    unrelated = feature_entry("other", "supported") | {"runtime": DEVICE}
+    assert not issues.plan(_with_ir(_row(unrelated)), state)
+    good = _row(missing | {"runtime": DEVICE})
+    closed = issues.plan(_with_ir(good), state)
+    assert {a.number for a in closed if a.kind == "close"} == {i.number for i in state}
+
+
+@pytest.mark.parametrize("alternative", ["other backend", "same backend", "SPIR-V"])
+def test_ir_can_recover_through_another_proven_member(alternative):
+    failed = _failed("exchange") | {"semantic": "OpAtomicExchange"}
+    state = issues_after(issues.plan(_with_ir(_row(failed)), []))
+    missing = feature_entry("exchange", "supported") | {"semantic": "OpAtomicExchange"}
+    accepted = feature_entry("swap", "supported") | {"semantic": "OpAtomicExchange"}
+    if alternative == "SPIR-V":
+        recovery = _with_ir(
+            _row(missing | {"outcome": "refused", "expressed": "spirv"})
+        )
+    elif alternative == "same backend":
+        recovery = _with_ir(_row(missing, accepted))
+    else:
+        recovery = _with_ir(_row(missing), backend_row("wgsl", "output", [accepted]))
+    closed = [
+        action.key for action in issues.plan(recovery, state) if action.kind == "close"
+    ]
+    assert closed == ["tracking/crossgl/ir"]
+
+
+def test_other_ir_gaps_are_still_visible_when_a_device_check_is_pending():
+    failed = _failed("exchange") | {"semantic": "OpAtomicExchange"}
+    state = issues_after(issues.plan(_with_ir(_row(failed)), []))
+    unmeasured = feature_entry("exchange", "supported") | {
+        "semantic": "OpAtomicExchange"
+    }
+    refusal = feature_entry("other", "refused", detail="unsupported")
+    changes = issues.plan(_with_ir(_row(unmeasured, refusal)), state)
+    [summary] = [change for change in changes if change.key == "tracking/crossgl/ir"]
+    assert summary.kind == "edit" and "other" in summary.body
