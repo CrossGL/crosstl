@@ -116,7 +116,9 @@ def enumeration_types(program):
 def _become_one(group, numbers):
     """Whether functions of ``group`` have the same parameters once an enumeration is a number."""
     signatures = {_signature(function) for function in group}
-    written = {tuple(numbers.get(t, t) for t in types) for types in signatures}
+    written = {
+        tuple(numbers[t] if t in numbers else t for t in types) for types in signatures
+    }
     return len(written) < len(signatures)
 
 

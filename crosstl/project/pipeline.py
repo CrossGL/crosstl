@@ -28064,7 +28064,7 @@ def _crossgl_ast_for_project_target(
     ast = fold_frozen_specialization_branches(ast, frozen_constants)
     if word_views:
         request_word_views(ast)
-    request_narrow_buffer_layout(ast, narrow_buffer_layout, target)
+    request_narrow_buffer_layout(ast, narrow_buffer_layout, target, reported=True)
     keep_native_matrices(ast, profile or target)
     apply_rule_carrying(ast, original_source_backend, target, entry_point)
     return ast

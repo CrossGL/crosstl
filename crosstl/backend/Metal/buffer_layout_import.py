@@ -171,7 +171,7 @@ def _layout(node, rules):
 
 def _crossgl(node):
     """``node`` as CrossGL keeps it: a struct member keeps its packed storage (``@ packed``), and a packed vector
-    that is no struct member's own type (the buffer element itself, or an element of a nested array) is a vector.
+    that is no struct member's own type or in an array of one (the buffer element itself) is a vector.
     """
     if node.form == "struct":
         return replace(node, members=tuple(_member(member) for member in node.members))
@@ -193,11 +193,10 @@ def _plain(node):
 
 
 def _member(node):
-    if node.form == "vector":
-        return node
-    if node.form == "array" and node.element.form == "vector":
-        return node
-    return _crossgl(node)
+    value = node
+    while value.form == "array":
+        value = value.element
+    return node if value.form == "vector" else _crossgl(node)
 
 
 def _walk(node):
@@ -359,21 +358,15 @@ class MetalBufferLayoutImport:
         return self.metal_buffer_element_layout(element, context)
 
     def metal_packed_member(self, member):
-        """Whether a struct member is stored as an MSL packed vector (``packed_float3``) or a one-dimensional array
-        of them, the members CrossGL marks ``@ packed``; a deeper array of packed vectors is a plain array there,
-        and the layout checks refuse it where its layout matters."""
+        """Whether a struct member is stored as an MSL packed vector (``packed_float3``) or an array of them, the
+        members CrossGL marks ``@ packed``."""
         if not isinstance(member, VariableNode):
             return False
         text = str(self.resolve_type_alias(getattr(member, "vtype", None)) or "")
         text = re.sub(r"^(?:(?:const|volatile)\s+)+", "", text.strip()).strip()
-        depth = len(getattr(member, "array_sizes", None) or [])
-        while True:
-            array = _ARRAY.match(text)
-            if array is None:
-                break
-            depth += 1
+        while (array := _ARRAY.match(text)) is not None:
             text = str(self.resolve_type_alias(array.group(1).strip()) or "").strip()
-        return depth <= 1 and bool(_PACKED.match(text))
+        return bool(_PACKED.match(text))
 
     def metal_device_pointer_element_type(self, parameter):
         """The element type of a ``device`` or ``constant`` pointer parameter of a helper function, or ``None``.

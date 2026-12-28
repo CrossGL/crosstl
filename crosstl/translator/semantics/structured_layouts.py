@@ -243,6 +243,7 @@ class _Shape:
             kind=self.kind,
             lanes=self.lanes,
             source=self.source,
+            bits=self.bits,
             spacing=self.spacing,
         )
 
@@ -262,11 +263,9 @@ class _Shape:
         if self.form in ("struct", "union"):
             return self.name
         if self.form == "matrix":
-            return (
-                f"mat{self.count}"
-                if self.count == self.lanes
-                else f"mat{self.count}x{self.lanes}"
-            )
+            shape = f"{self.count}" if self.count == self.lanes else ""
+            shape = shape or f"{self.count}x{self.lanes}"
+            return f"{'f16mat' if self.bits == 16 else 'mat'}{shape}"
         if self.element.form != "array" and self.words <= _MAX_ARRAY_WORDS:
             return f"{self.element.type_text()}[{self.count}]"
         raise StructuredLayoutUnsupportedError(
@@ -360,7 +359,7 @@ def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
         packed = shape.packed and rules == "metal"
         return _opaque_layout(shape.opaque, "hlsl" if packed else rules)
     if shape.form == "matrix" and shape.spacing == 1:
-        return _opaque_layout(("f", 32, shape.lanes, shape.count), rules)
+        return _opaque_layout(("f", shape.bits, shape.lanes, shape.count), rules)
     if shape.form in ("array", "matrix"):
         element = shape.element or shape.column
         size, alignment, leaves = _layout(element, rules)
@@ -1726,6 +1725,20 @@ def exceeds_direct3d_element(stride) -> bool:
     return stride > DIRECT3D_ELEMENT_LIMIT
 
 
+def layout_rules_of(target) -> str:
+    """The rules by which ``target`` lays out the elements of its storage buffers."""
+    for targets, rules in (
+        (CUDA_TARGETS, "cuda"),
+        (OPENCL_TARGETS, "opencl"),
+        (MOJO_TARGETS, "mojo"),
+        (RUST_TARGETS, "rust"),
+        (_HLSL_RULE_TARGETS, "hlsl"),
+    ):
+        if target in targets:
+            return rules
+    return "std430"
+
+
 def _word_reason(source, target_rules, oversized):
     if oversized:
         return f"takes more than the {DIRECT3D_ELEMENT_LIMIT} bytes of a Direct3D structured buffer element"
@@ -1743,16 +1756,7 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
     if found is None:
         return None
     slot, var_type, element_type, source = found
-    if target in CUDA_TARGETS:
-        target_rules = "cuda"
-    elif target in OPENCL_TARGETS:
-        target_rules = "opencl"
-    elif target in MOJO_TARGETS:
-        target_rules = "mojo"
-    elif target in RUST_TARGETS:
-        target_rules = "rust"
-    else:
-        target_rules = "hlsl" if target in _HLSL_RULE_TARGETS else "std430"
+    target_rules = layout_rules_of(target)
     if target == "slang":
         _mark_scalar_elements(declaration, element_type, shapes[source])
     kind = "buffer parameter" if inline else "structured buffer"

@@ -41,7 +41,7 @@ from .device_private_globals import _make_names_unique, _redeclares
 from .hub_types import BOOL, iter_functions, iter_structs, type_from_node
 from .memory_pointers import lowered_program
 from .memory_views import layout_rules
-from .narrow_storage import keeps_source_layout
+from .narrow_storage import keeps_source_layout, reports_constant_layouts
 
 __all__ = ["TARGETS", "mark_narrow_references", "read_constant_block_bytes"]
 
@@ -50,34 +50,45 @@ TARGETS = frozenset({"slang", "spirv", "vulkan", "wgsl"})
 ARRAY_TARGETS = TARGETS | {"directx", "hlsl", "opengl", "glsl", "gles", "essl", "rust"}
 
 
-def _is_narrow(value_type, structs, active=()):
-    """Whether a value of ``value_type`` has a scalar that takes one or two bytes in Metal's memory."""
+def _is_narrow(value_type, structs, active=(), bits=16):
+    """Whether a value of ``value_type`` has a scalar of up to ``bits`` bits, 8 or 16, in Metal's memory."""
     if isinstance(value_type, A.ArrayType):
-        return _is_narrow(value_type.element_type, structs, active)
+        return _is_narrow(value_type.element_type, structs, active, bits)
+    if isinstance(value_type, A.MatrixType):
+        return _is_narrow(value_type.element_type, structs, active, bits)
     if bfloat16_type(value_type) is not None:
-        return True
+        return bits == 16
+    if str(getattr(value_type, "name", "")).startswith("f16mat"):
+        return bits == 16
     scalar = type_from_node(value_type)
     if scalar is not None:
-        return scalar.kind == "b" or scalar.bits < 32
+        return scalar.kind == "b" or scalar.bits <= bits
     name = getattr(value_type, "name", None)
     if name not in structs or name in active:
         return False
     if isinstance(structs[name], A.EnumNode):
         # An enumeration takes the bytes of its underlying type, which is ``int`` unless it states one.
         underlying = structs[name].underlying_type
-        return underlying is not None and _is_narrow(underlying, structs, active)
+        return underlying is not None and _is_narrow(underlying, structs, active, bits)
     return any(
-        _is_narrow(member.member_type, structs, (*active, name))
+        _is_narrow(member.member_type, structs, (*active, name), bits)
         for member in getattr(structs[name], "members", None) or []
     )
 
 
 def mark_narrow_references(program, target, source="") -> None:
     """Mark the constant references of ``program`` that hold narrow values with the layout of MSL."""
-    if target not in TARGETS or not isinstance(program, A.ShaderNode):
+    if not isinstance(program, A.ShaderNode) or layout_rules(source) != "metal":
         return
-    if layout_rules(source) != "metal":
-        return
+    # HLSL has types of 16 bits, and none of 8.
+    bits = 16
+    if target not in TARGETS:
+        if reports_constant_layouts(program):
+            return
+        if target in ("directx", "hlsl"):
+            bits = 8
+        elif target != "opengl" or not keeps_source_layout(program):
+            return
     structs = {struct.name: struct for struct in iter_structs(program)}
     entries = stage_entry_ids(program)
     for function in iter_functions(program):
@@ -92,7 +103,7 @@ def mark_narrow_references(program, target, source="") -> None:
                 (value is None or value.scalar != BOOL)  # see bool_storage.py
                 and declared_buffer_layout(parameter.attributes) is None
                 and not getattr(parameter.param_type, "is_mutable", False)
-                and _is_narrow(held, structs)
+                and _is_narrow(held, structs, bits=bits)
             ):
                 parameter.attributes = [
                     *(parameter.attributes or []),

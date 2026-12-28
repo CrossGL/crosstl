@@ -1237,13 +1237,9 @@ class SpirvBufferLayoutMixin:
         vector_info = self.vector_type_info_from_type(type_id)
         if vector_info is not None:
             component_type, component_count = vector_info
-            if self.type_contains_bfloat16(component_type):
-                component_size = self.uniform_scalar_size(component_type)
-                return component_size * (2 if component_count == 2 else 4)
-            if component_count == 2:
-                return 8
-            if component_count in {3, 4}:
-                return 16
+            # A vector of 64-bit components lies at a multiple of 16 or 32 bytes.
+            component_size = self.uniform_scalar_size(component_type)
+            return component_size * (2 if component_count == 2 else 4)
 
         return self.uniform_scalar_size(type_id)
 

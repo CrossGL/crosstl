@@ -1,0 +1,5 @@
+- Vulkan: arrays and buffers of structures with vectors of 64-bit numbers (`struct S { float a; long4 b; }`) have the step of the source, a multiple of 32 bytes. Elements after the first were read at wrong bytes.
+- Metal input: a `constant` structure whose only 16-bit members are `half` matrices is read at Metal's bytes in Vulkan and WGSL output. It was read as `float` matrices. With `narrow_buffer_layout="source"`, OpenGL reads every 8- and 16-bit member of a `constant` structure at Metal's bytes, and so does HLSL its 8-bit members.
+- HLSL: an `alignas` structure inside a `constant` structure starts at a multiple of its alignment.
+- OpenGL: a `device` reference to a structure with an enumeration is a buffer. Its name was undeclared in the output.
+- Metal input: arrays of arrays of packed vectors (`packed_float3 p[2][2]`), structures with packed vectors inside other structures, and structures with `half` matrices or 64-bit integers that a target places elsewhere are translated. They were refused.
