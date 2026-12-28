@@ -171,7 +171,7 @@ def _underlying(enum):
     return str(name) if name else "int"
 
 
-def lower_enum_values(program, target) -> int:
+def lower_enum_values(program, target, *, source="") -> int:
     """Fold enumerator array extents and rewrite conversions to enum types for ``target``; returns the count."""
     if str(target or "").lower() in _CARRYING or not isinstance(program, A.ShaderNode):
         return 0
@@ -187,7 +187,9 @@ def lower_enum_values(program, target) -> int:
     values = enum_values(program)
     always = str(target or "").lower() in _UNNAMED
     changed = 0
-    for enum in lower_sized_enums(program, enums.values(), values, target):
+    for enum in lower_sized_enums(
+        program, enums.values(), values, target, source=source
+    ):
         del enums[enum.name]
         changed += 1
     changed += sum(_fold_enumerators(enum, values, always) for enum in enums.values())
