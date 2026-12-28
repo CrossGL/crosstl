@@ -193,6 +193,26 @@ def test_an_unbounded_expression_needs_no_operand_range_checks(monkeypatch):
             )
             is None
         )
+    monkeypatch.setattr(generator, "glsl_congruent_storage_interval", unnecessary)
+    assert (
+        generator.glsl_checked_private_pointer_interval(
+            expression, {}, {}, destination_type="uint"
+        )
+        is None
+    )
+
+
+def test_only_stores_can_recover_a_provably_congruent_unsigned_wrap():
+    from crosstl.translator.ast import BinaryOpNode, IdentifierNode
+
+    generator = GLSLCodeGen()
+    generator.local_variable_source_types = {"i": "uint", "j": "uint"}
+    expression = BinaryOpNode(IdentifierNode("i"), "-", IdentifierNode("j"))
+    facts = {"i": (0, 2), "j": (1, 4)}
+    checked = generator.glsl_checked_private_pointer_interval
+    assert checked(expression, facts, {}) is None
+    assert checked(expression, facts, {}, destination_type="uint") == (-4, 1)
+    assert checked(expression, facts, {}, destination_type="uint64_t") is None
 
 
 @pytest.mark.parametrize("strict", [False, True])
