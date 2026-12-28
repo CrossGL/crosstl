@@ -7,15 +7,16 @@ result to one. GLSL ES 3.00, the language of WebGL 2, has no storage buffers, so
 accepted for the feature rather than for the buffers. Each dialect here is its language's, with each input buffer
 declared as a uniform array of :data:`.dialect.UNIFORM_ARRAY_LENGTH` elements, at the binding the buffer had: in a
 uniform block in GLSL and GLSL ES, in a constant buffer in HLSL and Slang, in a struct in Metal's constant address
-space, and in WGSL as an array of 4-vectors, since an array in WGSL's uniform address space has a stride of a
-multiple of 16 bytes. The output buffer becomes a local array of one element.
+space, and in Rust and WGSL as arrays of 4-vectors for a 16-byte uniform stride. The output buffer becomes a
+local array of one element.
 """
 
 from __future__ import annotations
 
-from .dialect import UNIFORM_ARRAY_LENGTH, Buffer, Dialect, uniform_read
+from .dialect import UNIFORM_ARRAY_LENGTH, Buffer, Dialect, ProbeError, uniform_read
 from .hlsl import HLSL, Slang
 from .languages import GLES, GLSL, WGSL, Metal
+from .rust import Rust
 
 # The probe's stage: the only one GLSL ES 3.00 shares with the stages of the functions the probes call.
 STAGE = "fragment"
@@ -94,6 +95,37 @@ class UniformMetal(_Shape, Metal):
         return super().fragment(buffers, body, declarations=declarations, **parts)
 
 
+class UniformRust(Rust):
+    """The derivative and sampled-image probes keep the result in the fragment color."""
+
+    def read(self, buffer: str, offset: int) -> str:
+        uniform_read(buffer, offset)
+        vector, lane = divmod(offset, 4)
+        return f"{buffer}[{vector}].{'xyzw'[lane]}"
+
+    def fragment(self, buffers: list[Buffer], body: list[str], **parts) -> str:
+        *inputs, (kind, output) = buffers
+        if any(t != "f32" for t, _ in inputs) or kind not in ("f32", "Vec4"):
+            raise ProbeError(
+                "Rust uniform probes need float inputs and a float or Vec4 result"
+            )
+        params = [
+            f"#[spirv(uniform, descriptor_set = 0, binding = {binding})] {name}: &[Vec4; {UNIFORM_ARRAY_LENGTH // 4}]"
+            for binding, (_, name) in enumerate(inputs)
+        ]
+        zero = "0.0" if kind == "f32" else "Vec4::ZERO"
+        local = f"let mut {output}: [{kind}; 1] = [{zero}; 1];"
+        value = f"{output}[i]"
+        color = f"Vec4::splat({value})" if kind == "f32" else value
+        parts = {**parts, "params": [*parts.get("params", ()), "color: &mut Vec4"]}
+        return self._entry(
+            ("#[spirv(fragment)]", *params),
+            [],
+            ["let i = 0usize;", local, *body, f"*color = {color};"],
+            parts,
+        )
+
+
 class UniformWGSL(_Shape, WGSL):
     _LANES = 4
 
@@ -122,6 +154,7 @@ DIALECTS: dict[str, Dialect] = {
         UniformGLSL(),
         UniformHLSL(),
         UniformMetal(),
+        UniformRust(),
         UniformSlang(),
         UniformWGSL(),
     )
