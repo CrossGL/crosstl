@@ -130,6 +130,14 @@ def _is_conversion_argument(arguments, call):
     return name in BUILTIN_TYPE_NAMES
 
 
+def reads_pointer_element(element, consumer):
+    """Whether a direct AST parent consumes the element by value."""
+    arguments = getattr(consumer, "arguments", None)
+    if arguments is not None and any(item is element for item in arguments):
+        return _is_conversion_argument(arguments, consumer)
+    return _is_value_read(element, consumer)
+
+
 def metal_pointer_view_is_read_only_use(expression, ancestors):
     """Prove that no write can go through the pointer ``expression`` yields.
 

@@ -52,6 +52,7 @@ from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
 from .declaration_scopes import separate_pointer_names
+from .descriptor_array_views import untraced_view
 from .float_atomics import floats_need_words
 from .host_threadgroup_memory import EXTENT_MACROS, declare_macro_sized_memory
 from .hub_types import call_name, element_type_node, iter_structs, type_from_node
@@ -1783,15 +1784,6 @@ def _move_local(program, function, parameter, pointer):
     return name
 
 
-def _refuse_views(program, target):
-    """Refuse the reinterpreted pointers left in ``program``, which SPIR-V output reads as the buffer's own elements."""
-    for function in program_function_nodes(program):
-        if isinstance(getattr(function, "body", None), A.BlockNode):
-            for node in function_body_nodes(function):
-                if _is_view(node):
-                    _refuse_view(node, _LANGUAGES.get(target, "GLSL"), target)
-
-
 def _refuse_reference(parameter, target):
     raise PointerReinterpretationError(
         f"{_LANGUAGES.get(target, 'GLSL')} output cannot bring the changes of the pointer '{parameter.name}', which "
@@ -2171,6 +2163,8 @@ def lower_memory_pointers(program, target, source="") -> None:
     elif lost is not None:
         _refuse_reference(lost, target)
     elif views_only and target not in _OWN_REFUSALS:
-        _refuse_views(program, target)
+        view = untraced_view(program, target)
+        if view is not None:
+            _refuse_view(view, _LANGUAGES.get(target, "GLSL"), target)
     elif target == "slang":
         _refuse_pointer_arrays(program, target)
