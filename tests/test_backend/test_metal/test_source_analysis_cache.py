@@ -96,3 +96,29 @@ def test_constrained_partial_structs_scan_each_source_once(monkeypatch):
     for scalar in SCALARS[1:]:
         assert f"struct Cell_{scalar} {{ uint value; }}" in output
     assert scans and max(scans.values()) == 1
+
+
+def test_parameter_lists_share_frozen_records_but_return_independent_lists(monkeypatch):
+    source = (
+        "typename... Ts, uint Width = 8, metal::enable_if_t<(Width > 1), bool> = true"
+    )
+    preprocessor = MetalPreprocessor()
+    split = preprocessor._split_template_parameter_list
+    scans = []
+
+    def counted(text):
+        scans.append(text)
+        return split(text)
+
+    monkeypatch.setattr(preprocessor, "_split_template_parameter_list", counted)
+    parameters = preprocessor._parse_template_parameter_list(source)
+    parameters.clear()
+    assert preprocessor._template_parameter_names(source) == ["Ts", "Width"]
+    assert preprocessor._variadic_template_parameter_names(source) == {"Ts"}
+    assert preprocessor._template_parameter_defaults(source) == {"Width": "8"}
+    assert preprocessor._template_parameter_constraints(source) == [
+        "metal::enable_if_t<(Width > 1), bool>"
+    ]
+    changed = source.replace("8", "16")
+    assert preprocessor._template_parameter_defaults(changed) == {"Width": "16"}
+    assert scans == [source, changed]
