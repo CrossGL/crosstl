@@ -1566,6 +1566,28 @@ def _run_webgpu(result: Result) -> Result:
 _MIXED = _WEBGPU + "-to-"
 
 
+def pair_tools(results: list[Result]) -> set[str]:
+    """Tools used to compare matrix pairs, including a dispatch that failed after a native success."""
+    comparisons = {
+        (device, languages(result))
+        for result in results
+        if result.direction == PAIR
+        for device in (result.runtime, *result.runtime_failures)
+        if device
+    }
+    tools = set()
+    for device, ends in comparisons:
+        if device == _WEBGPU or device.startswith(_MIXED):
+            tools.add("tint")
+        if not device.removeprefix(_MIXED).startswith("vulkan-"):
+            continue
+        tools.update(validators.toolchain("spirv"))
+        for language in ends:
+            if language != "spirv":
+                tools.update(("spirv-dis", validators.TOOLS[language]))
+    return tools
+
+
 def _mixed_wgsl(result: Result) -> bool:
     """One WGSL input buffer, one output word per invocation and a Vulkan translation."""
     return (
