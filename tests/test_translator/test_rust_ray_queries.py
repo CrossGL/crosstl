@@ -379,3 +379,48 @@ def test_an_address_handle_assigned_in_a_branch_owns_its_value(tmp_path):
     assert "copy: AccelerationStructure" in code
     assert "q.initialize((&copy)," in code
     assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "scope", ["", "if (i == 0u)", "for (uint j = 0u; j < 1u; j++)"]
+)
+@pytest.mark.parametrize("outer_handle", [True, False])
+def test_address_handle_shadowing_is_lexical(tmp_path, scope, outer_handle):
+    handle = "accelerationStructureEXT local = accelerationStructureEXT(uvec2(i, 1u));"
+    read = (
+        TRACE.replace("TraceRayInline(scene,", "TraceRayInline(local,")
+        + "outp[i] = q.Proceed() ? 1.0 : 0.0;"
+    )
+    scalar = "float local = fin[i];"
+    store = "outp[i] = local;"
+    if outer_handle:
+        outer, inner, after = handle, scalar + store, read
+    else:
+        outer, inner, after = scalar, handle + read, store
+    code = _translate(
+        _kernel(f"{outer} {scope} {{ {inner} }} {after}", declarations=""), tmp_path
+    )
+    borrowed, copied = ("local", "local_1") if outer_handle else ("local_1", "local")
+    assert f"q.initialize((&{borrowed})," in code
+    assert f"outp[i as usize] = {copied};" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+def test_address_initializer_reads_the_outer_handle_with_a_fresh_name(tmp_path):
+    body = (
+        """
+        accelerationStructureEXT local = accelerationStructureEXT(uvec2(i, 1u));
+        float local_1 = fin[i];
+        if (i == 0u) {
+            let local = local;
+    """
+        + TRACE.replace("TraceRayInline(scene,", "TraceRayInline(local,")
+        + """
+            outp[i] = q.Proceed() ? local_1 : 0.0;
+        }
+    """
+    )
+    code = _translate(_kernel(body, declarations=""), tmp_path)
+    assert "local_2: AccelerationStructure" in code
+    assert "q.initialize((&local_2)," in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
