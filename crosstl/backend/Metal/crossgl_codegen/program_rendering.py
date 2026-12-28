@@ -36,6 +36,7 @@ from ..unused_generic_definitions import (
     without_deferred_definitions,
 )
 from ..vote_masks import generate_vote_mask_support_code
+from .member_function_owners import MemberFunctionOwners
 
 
 class MetalProgramRenderingMixin:
@@ -98,6 +99,7 @@ class MetalProgramRenderingMixin:
         self.type_alias_enum_declarations = {}
         self.alias_template_cache = {}
         self.alias_template_resolution_stack = []
+        self.member_function_owners = MemberFunctionOwners(self)
         self.alias_template_structs = []
         self.alias_template_structs_by_qualified_name = {}
         self.alias_template_using_namespaces = []

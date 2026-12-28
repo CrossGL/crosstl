@@ -98,12 +98,7 @@ class MetalOverloadResolutionMixin:
         name = str(getattr(function, "name", ""))
         if "__" not in name:
             return ""
-        owners = {
-            str(getattr(struct, "namespace", "") or "")
-            for struct in self.alias_template_structs
-            if name.startswith(f"{struct.name}__")
-        }
-        return owners.pop() if len(owners) == 1 else ""
+        return self.member_function_owners.namespace(name)
 
     def qualified_function_lookup_names(self, function_name, explicitly_global):
         """The full names ``philox::rand`` may have, innermost enclosing namespace first ([basic.lookup.qual])."""

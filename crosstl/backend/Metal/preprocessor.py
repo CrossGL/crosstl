@@ -257,7 +257,7 @@ from .unreferenced_constrained_templates import (
 )
 from .unused_specialization_members import prune_unreferenced_specialization_members
 from .value_argument_callers import value_argument_caller_names
-from .value_receiver_calls import functions_called_on_values
+from .value_receiver_calls import ValueMemberNames, functions_called_on_values
 from .variable_templates import (
     fold_boolean_variable_templates,
     materialize_value_variable_templates,
@@ -3908,6 +3908,7 @@ class MetalPreprocessor(
                 by_owner.setdefault(member.owner_name, []).append(member)
 
         known_names = set(by_name)
+        value_members = ValueMemberNames(known_names)
         known_owners = set(by_owner)
         # A structure whose member functions are not lowered yet calls functions from its own body.
         # A structure names its own members when it declares them, which is no call.
@@ -3931,7 +3932,9 @@ class MetalPreprocessor(
             ):
                 pending.extend(by_name.get(referenced, ()))
             function_source = code[function.span[0] : function.span[1]]
-            for referenced in functions_called_on_values(function_source, known_names):
+            for referenced in functions_called_on_values(
+                function_source, value_members
+            ):
                 pending.extend(by_name[referenced])
             for referenced in functions_called_by_structures(
                 self, function_source, member_bodies, visited_structs
