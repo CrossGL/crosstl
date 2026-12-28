@@ -150,6 +150,10 @@ def test_opencl_probe_passes_a_block_and_reads_a_converted_pointer():
 
 
 def test_opencl_probe_prints_its_float_argument():
+    feature = opencl.counterpart(_features()["printf"], set())
+    crossgl = probes.build(feature, "crossgl").source
+    assert 'int r = opencl_printf("%f\\n", a1);' in crossgl
+    assert "outp[i] = r;" in crossgl
     assert 'int r = printf("%f\\n", a1);' in _probe("printf")
 
 

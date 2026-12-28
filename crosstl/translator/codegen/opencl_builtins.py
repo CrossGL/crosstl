@@ -33,6 +33,7 @@ from .opencl_extended_bits import BIT_FUNCTIONS, lower_bit_call
 from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
 from .opencl_integer_dot import integer_dot, is_byte_vector
 from .opencl_math import lower_math
+from .opencl_printf import lower_print
 from .opencl_refusals import refuse
 from .opencl_types import BOOL, INT, SIZE_T, UINT, CLType, scalar_name, spell, value
 from .opencl_vector_memory import lower_vector_memory
@@ -341,6 +342,8 @@ def lower_builtin_call(gen, name, arguments):
 
     ``arguments`` holds the argument nodes; ``gen`` renders them and keeps the helpers a lowering needs.
     """
+    if name in {"printf", "debugPrintfEXT", "opencl_printf"}:
+        return lower_print(gen, name, arguments)
     cast = _BIT_CAST.fullmatch(name)
     if cast is not None:
         return _bit_cast(gen, cast[1], arguments)

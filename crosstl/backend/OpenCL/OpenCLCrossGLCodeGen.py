@@ -170,7 +170,8 @@ class OpenCLPrintfValueUnsupportedError(TranslationDiagnostic):
     """An OpenCL C ``printf`` whose result is read.
 
     OpenCL C ``printf`` returns an ``int``, 0 when it ran and -1 otherwise (OpenCL C 3.0 section 6.15.14). CrossGL
-    ``printf`` is the Vulkan debug print, which returns nothing, so only a ``printf`` statement is imported.
+    ``printf`` is the Vulkan debug print, which returns nothing. Explicit CrossGL exports and OpenCL C
+    round trips carry a read status as ``opencl_printf``. Other targets can only import print statements.
     """
 
     code = CODE_PREFIX + "opencl-printf-value-unsupported"
@@ -1097,6 +1098,11 @@ class OpenCLToCrossGLConverter(
                 and id(node) not in self.opencl_printf_statements
                 and not self.is_user_defined_function(func_name)
             ):
+                if (
+                    self.normalize_target_safe_cgl
+                    or getattr(self, "target", None) == "opencl"
+                ) and not self.is_user_defined_function("opencl_printf"):
+                    return f"opencl_printf({', '.join(self.visit(arg) for arg in raw_args)})"
                 raise OpenCLPrintfValueUnsupportedError(
                     "OpenCL C printf returns an int (0, or -1 on failure), and CrossGL printf, the Vulkan "
                     "debug print, returns nothing, so its result cannot be read"

@@ -85,5 +85,5 @@ OPENCL_FUNCTIONS = (
     | frozenset(PACKED_DOTS)
     | {"dot_acc_sat"}
     | OPENCL_COMPARISONS
-    | {"bitselect", "select"}
+    | {"bitselect", "select", "opencl_printf"}
 )

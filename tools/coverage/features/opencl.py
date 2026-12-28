@@ -798,6 +798,10 @@ def counterpart(feature: Feature, glsl_names: set[str]) -> Feature:
     elif feature.signature and feature.group == _AS_TYPE_GROUP and spelling == name:
         # Keep each destination distinct, including the pointer-sized types of the 64-bit SPIR target.
         spelling = f"as_type<{CROSSGL.type(feature.signature.result)}>({{}})"
+    elif name == "printf":
+        # Use the same format and native int status as the OpenCL probe. A CrossGL
+        # debug printf has no value and cannot be used to measure this operation.
+        spelling = 'opencl_printf("%f\\n", {1})'
     elif name in {"barrier", "work_group_barrier"}:
         spelling, signature = "barrier", Signature(VOID, ())
     elif name == "sub_group_barrier":
