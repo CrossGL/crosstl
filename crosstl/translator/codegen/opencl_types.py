@@ -134,6 +134,10 @@ class CLType:
 VOID = CLType("void")
 EVENT = CLType("event")
 RESERVE_ID = CLType("reservation")
+QUEUE = CLType("queue_t")
+CLK_EVENT = CLType("clk_event_t")
+NDRANGE = CLType("ndrange_t")
+ENQUEUE_TYPES = {t.kind: t for t in (QUEUE, CLK_EVENT, NDRANGE)}
 NULL = CLType(
     "null"
 )  # The value of a null pointer, which a pointer of any type can have.
@@ -208,6 +212,8 @@ def spell(t: CLType) -> str:
         return "void"
     if t.kind == "event":
         return "event_t"
+    if t.kind in ENQUEUE_TYPES:
+        return t.kind
     if t.kind == "reservation":
         return "reserve_id_t"
     if t.kind == "pipe":
@@ -347,6 +353,10 @@ def convert_type(node, structs, constants) -> CLType:
         return CLType("struct", name=name)
     if name == "event_t":
         return EVENT
+    if name in ENQUEUE_TYPES:
+        if getattr(node, "generic_args", None):
+            refuse(f"type: {name} cannot take type arguments")
+        return ENQUEUE_TYPES[name]
     if name == "reserve_id_t":
         if getattr(node, "generic_args", None):
             refuse("type: reserve_id_t cannot take type arguments")

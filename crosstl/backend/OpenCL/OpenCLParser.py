@@ -1202,6 +1202,13 @@ class OpenCLParser(HipParser):
         if not self.match("LBRACE"):
             self.error("Expected block literal body")
 
+        if not params:
+            start = self.pos
+            statements = self.parse_block()
+            body = self.format_opencl_block_body(
+                [token.value for token in self.tokens[start : self.pos]]
+            )
+            return OpenCLBlockLiteralNode(params, body, statements)
         body = self.format_opencl_block_body(
             self.consume_balanced_token_values("LBRACE", "RBRACE")
         )

@@ -246,12 +246,14 @@ def test_opencl_passes_2d_images_as_kernel_arguments():
 
 def test_opencl_makes_events_and_queues_with_the_built_ins_that_return_them():
     source = _probe("enqueue_marker")
-    assert "queue_t a0 = get_default_queue();" in source
-    assert "clk_event_t a2 = create_user_event();" in source
-    assert "int r = enqueue_marker(a0, a1, &a2, &a3);" in source
+    assert "queue_t q = get_default_queue();" in source
+    assert "clk_event_t prior = create_user_event();" in source
+    assert "result = enqueue_marker(q, 1u, &prior, &done);" in source
+    assert "if (result == CLK_SUCCESS) { release_event(done); }" in source
     ranged = _probe("ndrange_2D")
-    assert "size_t a0[2] = {1, 1};" in ranged
-    assert "ndrange_t r = ndrange_2D(a0);" in ranged
+    assert "size_t sizes[2] = {1, 1};" in ranged
+    assert "ndrange_t region = ndrange_2D(sizes);" in ranged
+    assert "get_kernel_sub_group_count_for_ndrange(region," in ranged
     wait = _probe("wait_group_events")
     assert "event_t first = async_work_group_copy(tile, &fin[i], 2u, 0);" in wait
     assert (
@@ -260,8 +262,10 @@ def test_opencl_makes_events_and_queues_with_the_built_ins_that_return_them():
     )
     assert "wait_group_events(1, &done);" in wait
     profiled = _probe("capture_event_profiling_info")
+    assert "__global ulong* ticks" in profiled
+    assert "enqueue_kernel(" in profiled and "create_user_event(" not in profiled
     assert (
-        "capture_event_profiling_info(a0, CLK_PROFILING_COMMAND_EXEC_TIME, (__global void*)outp);"
+        "capture_event_profiling_info(done, CLK_PROFILING_COMMAND_EXEC_TIME, &ticks[2u * i]);"
         in profiled
     )
 

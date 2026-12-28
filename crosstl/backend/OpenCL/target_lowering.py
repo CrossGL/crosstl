@@ -65,7 +65,7 @@ _EVENT_LOCAL_MEMORY_BUILTINS = {
 }
 # OpenCL C 2.0 device-side enqueue event functions.
 # They create and signal clk_event_t objects that only an OpenCL device queue
-# understands, and no target has an equivalent.
+# understands. Keep them on explicit CrossGL exports and OpenCL round trips.
 _DEVICE_ENQUEUE_EVENT_BUILTINS = {
     "capture_event_profiling_info",
     "create_user_event",
@@ -278,6 +278,8 @@ def _opencl_target_contracts(cgl_ast, target_backend=None):
     for builtin_name in sorted(
         called_names.intersection(_DEVICE_ENQUEUE_EVENT_BUILTINS) - defined_names
     ):
+        if target_backend in ("opencl", "cgl", "crossgl"):
+            continue
         contracts.append(
             OpenCLTargetUnsupportedContract(
                 code=OPENCL_TARGET_BUILTIN_CODE,
@@ -286,7 +288,7 @@ def _opencl_target_contracts(cgl_ast, target_backend=None):
                 signature=f"{builtin_name}(...)",
                 reason=(
                     "device-side enqueue event builtins operate on OpenCL "
-                    "clk_event_t objects that no target can represent"
+                    "clk_event_t objects that this target cannot represent"
                 ),
                 action=(
                     "move event creation and signalling to the host, or keep the "

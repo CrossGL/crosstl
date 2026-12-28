@@ -612,6 +612,9 @@ def _refused_type_uses(program, target, entry_point):
         declared = declared | {
             "event_t",
             "reserve_id_t",
+            "clk_event_t",
+            "queue_t",
+            "ndrange_t",
             "opencl_read_pipe",
             "opencl_write_pipe",
         }

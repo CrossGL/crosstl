@@ -33,6 +33,7 @@ from .model import (
     OPENCL_POINTER_FUNCTIONS,
     Feature,
 )
+from .opencl_enqueue import ENQUEUE_SIGNATURES, missing_enqueue_step
 from .templates import ABSENT, TEMPLATES
 
 _PATTERNS = {
@@ -382,6 +383,10 @@ def lost(feature: Feature, language: str, source: str, imported: str = "") -> st
         for required in OPENCL_PIPE_FUNCTIONS[feature.name]:
             if not re.search(rf"\b{required}\s*\(", code):
                 return f"{LOSES} OpenCL C {required}"
+    if feature.language == language == "opencl" and feature.name in ENQUEUE_SIGNATURES:
+        missing_step = missing_enqueue_step(feature.name, _opencl_code(source))
+        if missing_step:
+            return f"{LOSES} OpenCL C {missing_step}"
     if feature.language == language == "opencl" and (
         feature.name in DEFAULT_ATOMICS
         or feature.name in OPENCL_POINTER_FUNCTIONS

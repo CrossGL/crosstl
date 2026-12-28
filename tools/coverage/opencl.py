@@ -17,16 +17,9 @@ from .model import (
     Type,
 )
 
-# The OpenCL C handle types a built-in makes, and the call a probe makes one with. An event_t is zero where no copy
-# made it (OpenCL C 3.0, section 6.15.11); the others come from the device-side enqueue functions (section 6.15.16).
-_HANDLES = {
-    "event_t": "0",
-    "queue_t": "get_default_queue()",
-    "clk_event_t": "create_user_event()",
-    "ndrange_t": "ndrange_1D(1)",
-}
-# A block, which the device-side enqueue functions run or query; the probe's block does nothing.
-_BLOCK = "void (^block)(void)"
+# An event_t is zero when no copy made it. Device enqueue has its own
+# probes with explicit event ownership and child blocks.
+_HANDLES = {"event_t": "0"}
 # A pointer into one named address space, a generic pointer, and a constant array, as the header spells them.
 _SPACE_POINTER = re.compile(r"(?:const )?(__local|__global) (\w+) ?\*")
 _POINTER = re.compile(r"(?:const )?(\w+) ?\*")
@@ -161,8 +154,6 @@ class OpenCL(Dialect):
             return None
         if spelling in _HANDLES:
             return Handle(name, (f"{spelling} {name} = {_HANDLES[spelling]};",))
-        if spelling == _BLOCK:
-            return Handle("^{}")
         if self._IMAGE.match(spelling):
             return Handle(name, declarations=(f"{spelling} {name};",))
         space = _SPACE_POINTER.fullmatch(spelling)

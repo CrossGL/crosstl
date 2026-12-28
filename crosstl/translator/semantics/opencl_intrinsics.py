@@ -133,6 +133,54 @@ POINTER_FUNCTIONS = frozenset(
 EVENT_FUNCTIONS = frozenset(
     {"async_work_group_copy", "async_work_group_strided_copy", "wait_group_events"}
 )
+# Enqueue commands and child-kernel queries (OpenCL C 6.15.17).
+ENQUEUE_BLOCKS = frozenset(
+    {
+        "enqueue_kernel",
+        "get_kernel_work_group_size",
+        "get_kernel_preferred_work_group_size_multiple",
+        "get_kernel_sub_group_count_for_ndrange",
+        "get_kernel_max_sub_group_size_for_ndrange",
+    }
+)
+ND_RANGE_FUNCTIONS = frozenset({"ndrange_1D", "ndrange_2D", "ndrange_3D"})
+ENQUEUE_FUNCTIONS = (
+    ENQUEUE_BLOCKS
+    | ND_RANGE_FUNCTIONS
+    | {
+        "get_default_queue",
+        "enqueue_marker",
+        "create_user_event",
+        "is_valid_event",
+        "release_event",
+        "retain_event",
+        "set_user_event_status",
+        "capture_event_profiling_info",
+    }
+)
+ENQUEUE_CONSTANTS = frozenset(
+    {
+        "CL_COMPLETE",
+        "CL_RUNNING",
+        "CL_SUBMITTED",
+        "CL_QUEUED",
+        "CLK_NULL_EVENT",
+        "CLK_NULL_QUEUE",
+        "CLK_SUCCESS",
+        "CLK_ENQUEUE_FAILURE",
+        "CLK_INVALID_QUEUE",
+        "CLK_INVALID_NDRANGE",
+        "CLK_INVALID_EVENT_WAIT_LIST",
+        "CLK_DEVICE_QUEUE_FULL",
+        "CLK_INVALID_ARG_SIZE",
+        "CLK_EVENT_ALLOCATION_FAILURE",
+        "CLK_OUT_OF_RESOURCES",
+        "CLK_PROFILING_COMMAND_EXEC_TIME",
+        "CLK_ENQUEUE_FLAGS_NO_WAIT",
+        "CLK_ENQUEUE_FLAGS_WAIT_KERNEL",
+        "CLK_ENQUEUE_FLAGS_WAIT_WORK_GROUP",
+    }
+)
 # Section 6.15.18. A collective reservation and its commit use the same scope.
 PIPE_FUNCTIONS = frozenset(
     {
@@ -151,6 +199,8 @@ PIPE_FUNCTIONS = frozenset(
 )
 OPENCL_FUNCTIONS = (
     EVENT_FUNCTIONS
+    | ENQUEUE_FUNCTIONS
+    | {"opencl_block"}
     | PIPE_FUNCTIONS
     | POINTER_FUNCTIONS
     | IMAGE_FORMAT_QUERIES

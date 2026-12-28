@@ -4,6 +4,7 @@ import re
 
 from crosstl.backend.HIP.HipAst import (
     ArrayAccessNode,
+    AssignmentNode,
     BinaryOpNode,
     CastNode,
     DesignatedInitializerNode,
@@ -23,6 +24,7 @@ from crosstl.backend.HIP.HipCrossGLCodeGen import HipToCrossGLConverter
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 from crosstl.translator.semantics.opencl_intrinsics import (
     DEFAULT_ATOMICS,
+    ENQUEUE_BLOCKS,
     WORK_ITEM_QUERIES,
 )
 
@@ -311,6 +313,8 @@ class OpenCLToCrossGLConverter(
         "sampler_t": "sampler",
         "event_t": "i32",
         "clk_event_t": "u64",
+        "kernel_enqueue_flags_t": "i32",
+        "clk_profiling_info": "i32",
         "image1d_t": "image1D",
         "image1d_array_t": "image1DArray",
         "image1d_buffer_t": "imageBuffer",
@@ -731,6 +735,36 @@ class OpenCLToCrossGLConverter(
         suffix = f"({args})" if args else "()"
         self.emit(f"// OpenCL macro block: {node.name}{suffix}")
 
+    def describe_hip_runtime_call(self, node):
+        # Testing a call for a host-side HIP operation eagerly renders its arguments,
+        # outside the only context in which the child block can be represented.
+        if isinstance(node.name, str) and node.name in ENQUEUE_BLOCKS:
+            return None
+        return super().describe_hip_runtime_call(node)
+
+    def child_block(self, block):
+        # A closure is never evaluated on the parent. Keep its expressions together
+        # until the OpenCL emitter can render them in a child-kernel scope.
+        if block.statements is None or self.is_user_defined_function("opencl_block"):
+            raise OpenCLBlockUnsupportedError(
+                "this OpenCL child kernel cannot be represented by opencl_block"
+            )
+        expressions = []
+        for stmt in block.statements:
+            if isinstance(stmt, FunctionCallNode):
+                expressions.append(self.visit(stmt))
+            elif isinstance(stmt, AssignmentNode) and isinstance(
+                stmt.left, ArrayAccessNode
+            ):
+                expressions.append(
+                    f"{self.visit_lvalue_expression(stmt.left)} {stmt.operator} {self.visit(stmt.right)}"
+                )
+            else:
+                raise OpenCLBlockUnsupportedError(
+                    "an OpenCL child block currently accepts calls and writes to array elements"
+                )
+        return f"opencl_block({', '.join(expressions)})"
+
     def visit_OpenCLBlockLiteralNode(self, node):
         raise OpenCLBlockUnsupportedError(
             "OpenCL block literals have no CrossGL equivalent: CrossGL has no closures "
@@ -1108,6 +1142,28 @@ class OpenCLToCrossGLConverter(
         func_name = getattr(node, "name", None)
         if isinstance(func_name, str):
             raw_args = getattr(node, "args", []) or []
+            if (
+                func_name == "capture_event_profiling_info"
+                and self.native_memory
+                and len(raw_args) == 3
+                and isinstance(raw_args[2], CastNode)
+                and self.strip_type_qualifiers(raw_args[2].target_type).replace(" ", "")
+                == "void*"
+                and not self.is_user_defined_function(func_name)
+            ):
+                # The native prototype converts the writable result pointer to global void*.
+                args = [*raw_args[:2], raw_args[2].expression]
+                return f"{func_name}({', '.join(self.visit(arg) for arg in args)})"
+            if (
+                func_name in ENQUEUE_BLOCKS
+                and self.native_memory
+                and raw_args
+                and isinstance(raw_args[-1], OpenCLBlockLiteralNode)
+                and not self.is_user_defined_function(func_name)
+            ):
+                args = [self.visit(arg) for arg in raw_args[:-1]]
+                args.append(self.child_block(raw_args[-1]))
+                return f"{func_name}({', '.join(args)})"
             if (
                 func_name == "printf"
                 and id(node) not in self.opencl_printf_statements
@@ -2008,6 +2064,10 @@ class OpenCLToCrossGLConverter(
             return pipe_type
         if normalized in self.OPENCL_VECTOR_TYPE_MAPPING:
             return self.OPENCL_VECTOR_TYPE_MAPPING[normalized]
+        if normalized == "clk_event_t" and self.native_memory:
+            return normalized
+        if normalized.startswith("size_t[") and self.native_grid:
+            return self.convert_hip_array_type(normalized, {"size_t": "size_t"})
         if normalized == "event_t" and getattr(self, "target", None) == "opencl":
             return normalized
         if normalized == "size_t" and self.native_grid:

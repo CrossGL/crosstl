@@ -11,7 +11,11 @@ from __future__ import annotations
 
 import re
 
-from ..semantics.opencl_intrinsics import PIPE_FUNCTIONS
+from ..semantics.opencl_intrinsics import (
+    ENQUEUE_CONSTANTS,
+    ENQUEUE_FUNCTIONS,
+    PIPE_FUNCTIONS,
+)
 
 __all__ = ["cl_name", "is_reserved"]
 
@@ -23,6 +27,7 @@ _KEYWORDS = frozenset("""
     __read_only read_only __write_only write_only __read_write read_write uniform pipe __attribute__ main
     image1d_t image2d_t image3d_t image1d_array_t image2d_array_t image1d_buffer_t image2d_depth_t
     image2d_array_depth_t image2d_msaa_t image2d_array_msaa_t image2d_msaa_depth_t image2d_array_msaa_depth_t
+    kernel_enqueue_flags_t clk_profiling_info
     sampler_t event_t queue_t ndrange_t clk_event_t reserve_id_t cl_mem_fence_flags memory_order memory_scope
     atomic_int atomic_uint atomic_long atomic_ulong atomic_float atomic_double atomic_half atomic_intptr_t
     atomic_uintptr_t atomic_size_t atomic_ptrdiff_t atomic_flag NULL
@@ -78,6 +83,8 @@ def is_reserved(name: str) -> bool:
         name in _KEYWORDS
         or name in _BUILTIN_FUNCTIONS
         or name in PIPE_FUNCTIONS
+        or name in ENQUEUE_CONSTANTS
+        or name in ENQUEUE_FUNCTIONS
         or name.startswith(_BUILTIN_PREFIXES)
         or _VECTOR_TYPE.fullmatch(name) is not None
     )

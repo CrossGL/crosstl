@@ -42,7 +42,7 @@ from .declared_types import declared_type_names, entry_dropped_function_ids
 from .descriptor_heaps import DESCRIPTOR_HEAPS
 from .gl_identifiers import is_gl_identifier
 from .host_threadgroup_memory import EXTENT_MACROS
-from .opencl_intrinsics import FENCE_FLAGS, MEMORY_SCOPES
+from .opencl_intrinsics import ENQUEUE_CONSTANTS, FENCE_FLAGS, MEMORY_SCOPES
 from .predefined_constants import predefined_integer
 from .rewrite import child_slots, get_child
 from .work_graph_nodes import BARRIER_FLAGS
@@ -505,7 +505,9 @@ def undeclared_identifier_uses(program, target=None, entry_point=None):
     structs = _struct_members(program)
     module = _module_names(program, structs)
     if target == "opencl":
-        module.update(FENCE_FLAGS, MEMORY_SCOPES, {"CLK_NULL_RESERVE_ID"})
+        module.update(
+            FENCE_FLAGS, MEMORY_SCOPES, ENQUEUE_CONSTANTS, {"CLK_NULL_RESERVE_ID"}
+        )
     module |= set((getattr(program, "annotations", None) or {}).get(EXTENT_MACROS, ()))
     every_stage = set()
     stage_names = {}

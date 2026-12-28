@@ -22,6 +22,7 @@ from ..semantics.hub_types import HubType, type_from_name
 from ..semantics.opencl_intrinsics import (
     DATA_FUNCTIONS,
     DEFAULT_ATOMICS,
+    ENQUEUE_FUNCTIONS,
     EVENT_FUNCTIONS,
     OPENCL_COMPARISONS,
     OPENCL_FUNCTIONS,
@@ -33,6 +34,7 @@ from ..semantics.opencl_intrinsics import (
     WORK_ITEM_QUERIES,
 )
 from .opencl_data_functions import lower_data_call
+from .opencl_enqueue import lower_enqueue
 from .opencl_extended_bits import BIT_FUNCTIONS, lower_bit_call
 from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
 from .opencl_integer_dot import integer_dot, is_byte_vector
@@ -42,7 +44,17 @@ from .opencl_pipes import lower_pipe_function
 from .opencl_pointer_functions import lower_event_function, lower_pointer_function
 from .opencl_printf import lower_print
 from .opencl_refusals import refuse
-from .opencl_types import BOOL, INT, SIZE_T, UINT, CLType, scalar_name, spell, value
+from .opencl_types import (
+    BOOL,
+    INT,
+    QUEUE,
+    SIZE_T,
+    UINT,
+    CLType,
+    scalar_name,
+    spell,
+    value,
+)
 from .opencl_vector_memory import lower_vector_memory
 
 __all__ = [
@@ -279,7 +291,7 @@ def convert(text: str, source: CLType, target: CLType) -> str:
     if source == target:
         return text
     if (
-        target.kind == "event"
+        (target.kind == "event" or target == QUEUE)
         and source.is_scalar
         and source.is_integer
         and re.fullmatch(r"0[ulUL]*", text)
@@ -363,6 +375,8 @@ def lower_builtin_call(gen, name, arguments):
         return lower_data_call(gen, name, arguments)
     if name in EVENT_FUNCTIONS or name == "event_t":
         return lower_event_function(gen, name, arguments)
+    if name in ENQUEUE_FUNCTIONS:
+        return lower_enqueue(gen, name, arguments)
     if name in PIPE_FUNCTIONS:
         return lower_pipe_function(gen, name, arguments)
     if name in POINTER_FUNCTIONS:
