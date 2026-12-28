@@ -57,12 +57,40 @@ def pass_buffer_array_indices(program, target) -> None:
         return
     copies = _Copies(program)
     for _round in range(_MAX_ROUNDS):
-        walker = _PassedBuffers(program, copies, target)
+        # A copy can itself pass a buffer to another helper in the next round.
+        targets = _pointer_parameters(program)
+        if not targets:
+            break
+        walker = _PassedBuffers(program, targets, target)
         walker.run_program()
         if not copies.replace(walker.found):
             break
         index_buffer_array_pointers(program, target, passed=True)
     copies.drop_replaced()
+
+
+def _pointer_parameters(program):
+    """Index the unique definitions each call can use, including stage-local functions."""
+    definitions = {}
+    for function in iter_functions(program):
+        if function.body is None or getattr(function, "generic_params", None):
+            continue
+        key = (function.name, len(function.parameters or ()))
+        # Even an overload taking scalars makes this name and arity ambiguous.
+        definitions[key] = None if key in definitions else function
+
+    targets = {}
+    for key, function in definitions.items():
+        if function is None:
+            continue
+        positions = []
+        for position, parameter in enumerate(function.parameters or ()):
+            wanted = parameter_type(parameter)
+            if isinstance(wanted, A.PointerType) or is_buffer_type(wanted):
+                positions.append(position)
+        if positions:
+            targets[key] = function, positions
+    return targets
 
 
 def _path(buffer):
@@ -79,9 +107,9 @@ def _path(buffer):
 class _PassedBuffers(ScopedWalker):
     """The calls with a buffer of an array for a pointer: ``(call, callee, {position: argument})``."""
 
-    def __init__(self, program, copies, target):
+    def __init__(self, program, targets, target):
         super().__init__(program)
-        self.copies, self.target = copies, target
+        self.targets, self.target = targets, target
         self.found, self.function = [], None
 
     def run(self, function, stage):
@@ -91,15 +119,13 @@ class _PassedBuffers(ScopedWalker):
     def visit(self, node):
         if not isinstance(node, A.FunctionCallNode) or not node.arguments:
             return
-        callee = self.copies.callee(node)
-        if callee is None:
+        target = self.targets.get((call_name(node), len(node.arguments)))
+        if target is None:
             return
+        callee, positions = target
         found = {}
-        for position, argument in enumerate(node.arguments):
-            wanted = parameter_type(callee.parameters[position])
-            if not isinstance(wanted, A.PointerType) and not is_buffer_type(wanted):
-                continue
-            buffer, offsets = pointer_terms(argument)
+        for position in positions:
+            buffer, offsets = pointer_terms(node.arguments[position])
             if not is_buffer_of_array(self.scope, buffer, self.target != "slang"):
                 continue
             if self.target in _GLSL_TARGETS and not _numbers(buffer):
@@ -143,18 +169,7 @@ class _Copies:
 
     def __init__(self, program):
         self.program, self.made, self.replaced = program, {}, set()
-        self.taken = declared_names(program) | read_names(program)
-
-    def callee(self, node):
-        found = [
-            function
-            for function in iter_functions(self.program)
-            if function.name == call_name(node)
-            and function.body is not None
-            and len(function.parameters or []) == len(node.arguments)
-            and not getattr(function, "generic_params", None)
-        ]
-        return found[0] if len(found) == 1 else None
+        self.taken = None
 
     def replace(self, found):
         """Make each call of ``found`` call a copy; returns whether one does."""
@@ -186,6 +201,8 @@ class _Copies:
         return changed
 
     def unique(self, base):
+        if self.taken is None:
+            self.taken = declared_names(self.program) | read_names(self.program)
         name, count = base, 1
         while name in self.taken:
             count += 1
@@ -209,6 +226,8 @@ class _Copies:
 
     def drop_replaced(self):
         """Drop the functions that only the replaced calls named."""
+        if not self.replaced:
+            return
         named = {
             node.name
             for function in iter_functions(self.program)
