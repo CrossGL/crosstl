@@ -4,7 +4,7 @@ import ctypes
 import re
 from contextlib import ExitStack
 
-from . import gles_draw, gles_fragment_textures, gles_views
+from . import gles_draw, gles_fragment_textures, gles_samples, gles_views
 from .model import Param, Signature, Type
 
 _U, _I, _F = ctypes.c_uint, ctypes.c_int, ctypes.c_float
@@ -30,6 +30,8 @@ def _vertex(fragment, name):
         version += "\n#extension GL_OVR_multiview2 : require\nlayout(num_views = 2) in;"
     if name == "flat-interpolation":
         qualifier += "flat "
+    if name == "sample-interpolation" and "sample in vec2 uv;" in fragment:
+        qualifier += "sample "
     kind = "vec2"
     if name == "noperspective-interpolation":
         # Match the actual qualifier so dropping it produces an observable
@@ -51,6 +53,12 @@ def _vertex(fragment, name):
     vec2 q = reverse ? p.yx : p;
     uv = q.x + 2.0 * q.y;
     gl_Position = vec4(q * 2.0 - 1.0, 0.0, 1.0);"""
+    elif name == "sample-mask-input":
+        # 0.453125 * 2 spans 3.625 pixels in our four-pixel viewport.
+        body = """    int i = gl_VertexID;
+    vec2 p = vec2(float((i << 1) & 2), float(i & 2)) * 0.453125;
+    uv = reverse ? vec2(1.0) - p : p;
+    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);"""
     elif name == "point-coordinate":
         body = """    uv = reverse ? vec2(0.75, 0.5) : vec2(0.25, 0.5);
     gl_PointSize = reverse ? 2.0 : 4.0;
@@ -165,11 +173,13 @@ def _read(driver, fragment, name, output=False):
     return result
 
 
-def _expected(name):
+def _expected(name, positions=None):
     """A 4x4 viewport starts at (1, 1). Pixels outside it and discarded samples stay untouched."""
 
     import numpy as np
 
+    if name in gles_samples.PROBES:
+        return gles_samples.expected(name, positions, _CLEAR)
     y, x = np.mgrid[:4, :4].astype(np.float32) + 0.5
     u, v = x / 4, y / 4
     count = _count(name)
@@ -295,6 +305,7 @@ def derivative_source(name, dialect):
 NATIVE_MISMATCH = "native fragment pixels differ from the expected framebuffer"
 PROBES = {
     **gles_views.PROBES,
+    **gles_samples.PROBES,
     **dict.fromkeys(DERIVATIVES, "function"),
     **dict.fromkeys(gles_fragment_textures.SIGNATURES, "function"),
     "fragment": "stage",
@@ -311,10 +322,10 @@ PROBES = {
 }
 _OUTPUT = re.compile(r"layout\(location = (\d+)\) out vec4 (\w+);")
 _INPUT = re.compile(
-    r"(?:layout\(location = 0\)|CROSSGL_LOCATION\(0\)) (flat |noperspective )?in (vec2|float) uv;"
+    r"(?:layout\(location = 0\)|CROSSGL_LOCATION\(0\)) (flat |noperspective |sample )?in (vec2|float) uv;"
 )
 _EXTRA = re.compile(
-    r"\b(?:uniform|buffer|inout|shared|atomic\w*|sampler\w*|image\w*|gl_SampleMask|for|while|do)\b"
+    r"\b(?:uniform|buffer|inout|shared|atomic\w*|sampler\w*|image\w*|for|while|do)\b"
 )
 
 
@@ -327,6 +338,10 @@ def _shape(text, name, output=False):
         text = gles_fragment_textures.remaining(text, output)
         if not text:
             return False
+    if name in gles_samples.PROBES:
+        versions = {"#version 320 es"}
+    if name != "sample-mask" and re.search(r"\bgl_SampleMask\b", text):
+        return False
     if name != "fragment-depth" and "gl_FragDepth" in text:
         return False
     inputs = _INPUT.findall(text)
@@ -334,6 +349,8 @@ def _shape(text, name, output=False):
     allowed = {"flat "} if name == "flat-interpolation" else {""}
     if name == "noperspective-interpolation":
         allowed.add("noperspective ")
+    if name == "sample-interpolation":
+        allowed.add("sample ")
     if (
         _EXTRA.search(text)
         or len(inputs) != 1
@@ -355,6 +372,7 @@ def _shape(text, name, output=False):
 def _known(feature):
     if (
         feature.name in gles_views.PROBES
+        or feature.name in gles_samples.PROBES
         or feature.name == "noperspective-interpolation"
     ) and (feature.spelling or feature.crossgl):
         return False
@@ -399,23 +417,36 @@ def compare(sources, name, driver, *, output=False):
         or not _shape(sources[1], name, output)
     ):
         return {"unrun": "the translation needs a different fragment interface"}
-    target = _expected(name)
-    bits = target.view(np.uint32)
     role = "its native probe"
     try:
-        native = _read(driver, sources[0], name)
-        if not np.array_equal(native.view(np.uint32), bits):
-            return {"unrun": NATIVE_MISMATCH}
-        role = "the translation"
-        actual = _read(driver, sources[1], name, output)
+        with ExitStack() as stack:
+            samples = (
+                gles_samples.Target(driver, stack, name)
+                if name in gles_samples.PROBES
+                else None
+            )
+            target = _expected(name, samples.positions if samples else None)
+            bits = target.view(np.uint32)
+
+            def read(text, generated=False):
+                if samples is None:
+                    return _read(driver, text, name, generated)
+                return samples.read(*_program(driver, stack, text, name), _CLEAR)
+
+            native = read(sources[0])
+            if not np.array_equal(native.view(np.uint32), bits):
+                return {"unrun": NATIVE_MISMATCH}
+            role = "the translation"
+            actual = read(sources[1], output)
     except (RuntimeError, ValueError) as error:
         return {"unrun": f"{role} did not run (harness-error)\n{str(error)[:400]}"}
     if np.array_equal(actual.view(np.uint32), bits):
         return {"matched": True}
     draw, slot, y, x, c = np.argwhere(actual.view(np.uint32) != bits)[0]
     index = (draw, slot, y, x, c)
+    location = "sample" if samples else "attachment"
     return {
         "wrong": (
-            f"{execution.DIVERGED}\nDraw {draw}, attachment {slot}, pixel ({x}, {y}), channel {c} is {actual[index]}, expected {target[index]}."
+            f"{execution.DIVERGED}\nDraw {draw}, {location} {slot}, pixel ({x}, {y}), channel {c} is {actual[index]}, expected {target[index]}."
         )
     }

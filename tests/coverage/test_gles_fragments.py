@@ -61,6 +61,7 @@ def test_only_known_gles_fragment_rows_have_a_host_oracle(name):
     native = row.sources[0]
     invalid_input = {
         "flat-interpolation": ("flat in", "in"),
+        "sample-interpolation": ("location = 0) sample in", "location = 2) sample in"),
         "noperspective-interpolation": (
             "location = 0) noperspective in",
             "location = 2) noperspective in",
@@ -177,7 +178,9 @@ def test_depth_comparison_and_point_footprints_have_independent_clear_regions():
 def test_discard_and_border_stay_at_the_sentinel():
     np = pytest.importorskip("numpy")
     for name in gles_fragments.PROBES:
-        pixels = gles_fragments._expected(name)
+        pixels = gles_fragments._expected(
+            name, ((0.375, 0.125), (0.875, 0.375), (0.125, 0.625), (0.625, 0.875))
+        )
         clear = np.array(gles_fragments._CLEAR)
         assert np.all(pixels[:, :, [0, -1], :] == clear)
         assert np.all(pixels[:, :, :, [0, -1]] == clear)
