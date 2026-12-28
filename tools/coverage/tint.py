@@ -62,6 +62,33 @@ def compare(
     """
     from .validators import host_workgroup_constants
 
+    checked, error = _run((*sources, words, host_workgroup_constants(sources[1])))
+    if checked is None:
+        return None, error
+    if checked.returncode == 0:
+        return True, ""
+    return (False if checked.returncode == 3 else None), error
+
+
+def readback(source: str, words: list[int], count: int) -> tuple[list[int] | None, str]:
+    """Run the WGSL reference alone and return every output word, including the guards."""
+    checked, error = _run((source, None, words, {}, count))
+    if checked is None or checked.returncode:
+        return None, error
+    try:
+        data = json.loads(checked.stdout)
+    except ValueError:
+        data = None
+    if (
+        not isinstance(data, list)
+        or len(data) != count
+        or any(type(word) is not int or not 0 <= word <= 0xFFFFFFFF for word in data)
+    ):
+        return None, "invalid WebGPU readback"
+    return data, ""
+
+
+def _run(payload):
     args = command()
     if not args:
         return None, "Dawn is unavailable"
@@ -69,7 +96,7 @@ def compare(
     try:
         checked = subprocess.run(
             [node, str(SCRIPT.with_name("compare.mjs")), package_dir],
-            input=json.dumps((*sources, words, host_workgroup_constants(sources[1]))),
+            input=json.dumps(payload),
             capture_output=True,
             text=True,
             timeout=60,
@@ -77,8 +104,8 @@ def compare(
     except (OSError, subprocess.TimeoutExpired) as error:
         return None, str(error)
     if checked.returncode == 0:
-        return True, ""
+        return checked, ""
     diagnostic = checked.stderr.strip().splitlines()
-    return (False if checked.returncode == 3 else None), (
+    return checked, (
         diagnostic[-1] if diagnostic else f"Dawn exited with {checked.returncode}"
     )
