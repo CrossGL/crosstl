@@ -1,0 +1,1 @@
+Rust input now lowers glam matrix `try_inverse` and preserves the success flag independently of the returned matrix. It also matches `inverse_or_zero` for overflowing determinants and non-finite inverses.
