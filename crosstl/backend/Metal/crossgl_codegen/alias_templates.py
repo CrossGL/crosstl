@@ -54,7 +54,8 @@ class MetalAliasTemplateMixin:
 
     @staticmethod
     def normalize_qualified_type_name(name):
-        return re.sub(r"\s*::\s*", "::", str(name or "").strip())
+        text = str(name or "").strip()
+        return re.sub(r"\s*::\s*", "::", text) if "::" in text else text
 
     def prepare_alias_template_resolution(self, ast, typedefs):
         declarations = {}
@@ -137,7 +138,7 @@ class MetalAliasTemplateMixin:
         if context is not None:
             self.current_type_resolution_context = context
         try:
-            for tier in self.alias_lookup_name_tiers(name):
+            for tier in self._alias_lookup_tiers(name):
                 declarations = [
                     declaration
                     for candidate in tier
@@ -301,6 +302,11 @@ class MetalAliasTemplateMixin:
             target = self.normalize_qualified_type_name(directive.get("target"))
             if not target:
                 continue
+            if not scope:
+                # At global scope the target is the only candidate.
+                if target not in targets:
+                    targets.append(target)
+                continue
             target_candidates = []
             for parent_scope in self.namespace_lookup_scopes(scope):
                 candidate = f"{parent_scope}::{target}" if parent_scope else target
@@ -352,25 +358,24 @@ class MetalAliasTemplateMixin:
         return names, scopes
 
     def alias_lookup_name_tiers(self, name):
+        """Return the complete list of lookup tiers in the current declaration context."""
+        return list(self._alias_lookup_tiers(name))
+
+    def _alias_lookup_tiers(self, name):
+        """Search direct declarations before resolving any imported namespaces."""
         raw_name = self.normalize_qualified_type_name(name)
         globally_qualified = raw_name.startswith("::")
         raw_name = raw_name.lstrip(":")
         if globally_qualified:
-            return [[raw_name]]
+            yield [raw_name]
+            return
 
         namespace = self.alias_resolution_namespace()
-        if "::" in raw_name:
-            tiers = []
-            for scope in self.namespace_lookup_scopes(namespace):
-                candidate = f"{scope}::{raw_name}" if scope else raw_name
-                if [candidate] not in tiers:
-                    tiers.append([candidate])
-            return tiers
-
-        tiers = []
         for scope in self.namespace_lookup_scopes(namespace):
             direct = f"{scope}::{raw_name}" if scope else raw_name
-            tiers.append([direct])
+            yield [direct]
+            if "::" in raw_name:
+                continue
             # ``using c10::metal::opmath_t;`` makes the name a member of the scope it appears in
             # ([namespace.udecl]/1), ahead of the namespaces a using-directive nominates.
             declared = using_declared_alias_targets(
@@ -380,14 +385,13 @@ class MetalAliasTemplateMixin:
                 self.normalize_qualified_type_name,
             )
             if declared:
-                tiers.append(declared)
+                yield declared
             imported = [
                 f"{target}::{raw_name}"
                 for target in self.visible_using_namespace_targets(scope)
             ]
             if imported:
-                tiers.append(imported)
-        return tiers
+                yield imported
 
     def declaration_visible_at_current_offset(self, declaration):
         if self.metal_later_declarations_visible:
@@ -405,7 +409,7 @@ class MetalAliasTemplateMixin:
         if "::" not in raw_name and raw_name in self.alias_resolution_shadow_names():
             return None
 
-        for tier in self.alias_lookup_name_tiers(name):
+        for tier in self._alias_lookup_tiers(name):
             aliases = [
                 declaration
                 for candidate in tier
@@ -848,7 +852,7 @@ class MetalAliasTemplateMixin:
         canonical_arguments = tuple(
             self.canonical_struct_template_argument(argument) for argument in arguments
         )
-        for tier in self.alias_lookup_name_tiers(owner_name):
+        for tier in self._alias_lookup_tiers(owner_name):
             exact = []
             primary = []
             for candidate_name in tier:
@@ -1253,7 +1257,7 @@ class MetalAliasTemplateMixin:
         if raw_name in self.alias_resolution_shadow_names():
             return False
 
-        for tier in self.alias_lookup_name_tiers(raw_name):
+        for tier in self._alias_lookup_tiers(raw_name):
             for candidate in tier:
                 declarations = [
                     *self.alias_template_declarations.get(candidate, []),
