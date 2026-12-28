@@ -97,6 +97,8 @@ _RESOURCE_TYPE_PREFIXES = (
     "iimage",
     "uimage",
     "subpassInput",
+    "isubpassInput",
+    "usubpassInput",
     "accelerationStructure",
     "RaytracingAccelerationStructure",
 )
