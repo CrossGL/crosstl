@@ -1,0 +1,3 @@
+- Metal input: integer arithmetic keeps C's values where it lost them without an error. `(c ? 1 : v) / 3` stored in a `uchar`, `c ? s : 100000` and bitwise compound assignments of a `bool` (HLSL, Slang), `uint z = (c ? 300 : 500) / v` and `u < -5l` (Vulkan), `x /= n` of a `ushort` (HLSL), `~200` beside a `uint` (WGSL).
+- Slang output: `switch` cases that run on into the next one carry a copy of its statements, and constant 64-bit unsigned numbers are compared with their sign bits flipped. slangc 2026.20 writes wrong code for both.
+- WGSL output: a call with an argument that converts, such as an `int` index, chooses the overload that its other arguments name.

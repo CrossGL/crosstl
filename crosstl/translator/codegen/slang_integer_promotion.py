@@ -21,6 +21,7 @@ promotes (``semantics/narrow.py`` PROMOTING_SOURCES, recorded by rule carrying),
 from __future__ import annotations
 
 from ..ast import AssignmentNode, BinaryOpNode, TernaryOpNode, UnaryOpNode
+from ..semantics.hub_types import arithmetic_result, type_from_name
 from ..semantics.narrow import PROMOTING_SOURCES
 from ..semantics.rewrite import clone, is_pure
 
@@ -37,7 +38,19 @@ PROMOTING_UNARY = frozenset({"-", "~", "+"})
 _UNTYPED = object()
 # Compound assignments whose narrow-width result is not the promoted result reduced modulo 2^N.
 # slangc has no operator for these on a ``bool`` variable.
-_BOOL_COMPOUND = frozenset({"+=", "-=", "*=", "/=", "%="})
+_BOOL_COMPOUND = frozenset({"+=", "-=", "*=", "/=", "%=", "<<=", ">>="})
+_FLOATING = frozenset({"half", "float", "double"})
+_SCALAR_NAMES = {
+    "i32": "int",
+    "u32": "uint",
+    "i64": "int64_t",
+    "u64": "uint64_t",
+    "f16": "half",
+    "f32": "float",
+    "f64": "double",
+}
+# slangc converts the value of these to ``bool`` first, C the variable to ``int``.
+_BOOL_BIT_COMPOUND = frozenset({"&=", "^="})
 _REWRITTEN_COMPOUND = frozenset({"/=", "%=", "<<=", ">>="})
 
 
@@ -63,10 +76,23 @@ class SlangIntegerPromotionMixin:
             return None
         return mapped if mapped in SLANG_NARROW_SCALARS else None
 
+    def slang_narrow_swizzle_type(self, type_name, width):
+        """The type of ``width`` components of ``type_name`` when it is a ``vector<uint8_t, 3>``, else ``None``."""
+        mapped = str(self.convert_type(type_name))
+        component = mapped[len("vector<") :].partition(",")[0]
+        if not mapped.startswith("vector<") or component not in SLANG_NARROW_SCALARS:
+            return None
+        return component if width == 1 else f"vector<{component}, {width}>"
+
     def _slang_known_scalar(self, type_name):
         if self.slang_narrow_scalar_type(type_name) is not None:
             return True
-        return bool(type_name) and self.is_scalar_value_type(type_name)
+        if not type_name:
+            return False
+        value_type = type_from_name(type_name)
+        return self.is_scalar_value_type(type_name) or (
+            value_type is not None and value_type.lanes == 1
+        )
 
     def slang_promoted_operands(self, node, left_type=_UNTYPED, right_type=_UNTYPED):
         """``(left, right)`` flags of the operands of ``node`` written as ``int(...)``, or ``None``.
@@ -133,6 +159,30 @@ class SlangIntegerPromotionMixin:
         ]
         return None not in arms and arms[0] != arms[1]
 
+    def slang_arms_beside_bool(self, node, true_expr, false_expr):
+        """The arms of ``c ? flag : 1.5``, where Slang would make a bool of the floating-point number."""
+        types = [
+            self.convert_type(self.type_name_string(arm_type)) if arm_type else None
+            for arm_type in map(
+                self.expression_result_type, (node.true_expr, node.false_expr)
+            )
+        ]
+        if types[0] == "bool" and types[1] in _FLOATING:
+            return f"{types[1]}({true_expr})", false_expr
+        if types[1] == "bool" and types[0] in _FLOATING:
+            return true_expr, f"{types[0]}({false_expr})"
+        return true_expr, false_expr
+
+    @staticmethod
+    def slang_chosen_scalar_type(true_type, false_type):
+        """The type of ``c ? a : b`` with numbers of two types, or ``None`` for other values."""
+        common = arithmetic_result(
+            type_from_name(true_type), type_from_name(false_type)
+        )
+        if common is None or common.lanes != 1:
+            return None
+        return _SCALAR_NAMES.get(f"{common.kind}{common.bits}")
+
     def slang_promoted_store(self, expr, value, expected_type):
         """``value`` converted to the narrow scalar ``expected_type`` when it is a promoted ``int`` result."""
         if not self.slang_narrow_scalars_promote:
@@ -165,7 +215,11 @@ class SlangIntegerPromotionMixin:
         if not isinstance(node, AssignmentNode):
             return node
         stored = self.expression_result_type(node.left)
-        if node.operator not in _BOOL_COMPOUND or stored != "bool":
+        if stored != "bool" or not (
+            node.operator in _BOOL_COMPOUND
+            or node.operator in _BOOL_BIT_COMPOUND
+            and self.expression_result_type(node.right) != "bool"
+        ):
             if (
                 not self.slang_narrow_scalars_promote
                 or node.operator not in _REWRITTEN_COMPOUND

@@ -142,12 +142,14 @@ class SpirvExpressionKindMixin:
             return float_literal_value(expr, constant, float(expr.value))
         if primitive_type_name in self.INTEGER_TYPE_NAMES:
             literal_value = int(expr.value)
+            expected_type_name = self.expected_primitive_type_name()
             if (
                 primitive_type_name in self.SIGNED_INTEGER_TYPES
-                and self.expected_primitive_type_name() in self.UNSIGNED_INTEGER_TYPES
+                and expected_type_name in self.UNSIGNED_INTEGER_TYPES
                 and literal_value >= 0
+                and (primitive_type_name != "i64" or expected_type_name == "u64")
             ):
-                primitive_type_name = self.expected_primitive_type_name()
+                primitive_type_name = expected_type_name
             primitive_type_name = self.integer_literal_type_for_value(
                 primitive_type_name, literal_value
             )
@@ -272,8 +274,9 @@ class SpirvExpressionKindMixin:
         else:
             # A literal operand takes the other operand's type, or its own when that is unknown, never the
             # enclosing expression's: in uint(v % 3) and (v > 0) ? 1u : 0u the literal stays int, so the
-            # operation stays signed. Operations without a literal operand keep the enclosing context, which
-            # loads and constructors read.
+            # operation stays signed. Operations without a literal operand keep an enclosing context that is
+            # no integer, which loads and constructors read: an integer one would reach the literals of
+            # uint((c ? 1 : 2) / v).
             previous_expected_type = self.current_expression_expected_type
             if expr.op in ("<<", ">>") and is_literal_operand(expr.left):
                 # A shift has the type of its left operand: ``-8 >> count`` keeps the sign for an unsigned count.
@@ -288,6 +291,8 @@ class SpirvExpressionKindMixin:
                     if operand_type is not None
                     else None
                 )
+            elif self.expected_primitive_type_name() in self.INTEGER_TYPE_NAMES:
+                self.current_expression_expected_type = None
             try:
                 left = self.process_expression(expr.left)
                 right = self.process_expression(expr.right)
@@ -350,6 +355,23 @@ class SpirvExpressionKindMixin:
         expr,
     ):
         """Lower a conditional expression."""
+        previous_expected_type = self.current_expression_expected_type
+        if self.expected_primitive_type_name() in self.INTEGER_TYPE_NAMES:
+            # The arms take each other's type before the enclosing expression converts the result.
+            arm_type = self.bitwise_expression_operand_type(
+                self.infer_expression_result_type(expr.true_expr),
+                self.infer_expression_result_type(expr.false_expr),
+            )
+            self.current_expression_expected_type = (
+                self.type_name_string(arm_type) if arm_type is not None else None
+            )
+        try:
+            return self.spirv_selected_value(expr)
+        finally:
+            self.current_expression_expected_type = previous_expected_type
+
+    def spirv_selected_value(self, expr):
+        """Lower a conditional expression whose arms' literals have their type."""
         short_circuit = lower_short_circuit_ternary(self, expr)
         if short_circuit is not None:
             return short_circuit

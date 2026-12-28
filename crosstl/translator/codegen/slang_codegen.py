@@ -1533,8 +1533,9 @@ class SlangCodeGen(
             false_type = self.expression_result_type(expr.false_expr)
             if true_type is None:
                 return None
-            same_type = self.convert_type(true_type) == self.convert_type(false_type)
-            return true_type if same_type else None
+            if self.convert_type(true_type) == self.convert_type(false_type):
+                return true_type
+            return self.slang_chosen_scalar_type(true_type, false_type)
         if isinstance(expr, ConstructorNode):
             constructor_type = self.type_name_string(
                 getattr(expr, "constructor_type", None)
@@ -1579,6 +1580,10 @@ class SlangCodeGen(
             member = str(expr.member)
             if object_type and all(ch in "xyzwrgba" for ch in member):
                 component_type = self.vector_component_type(object_type)
+                if component_type is None:
+                    narrow = self.slang_narrow_swizzle_type(object_type, len(member))
+                    if narrow is not None:
+                        return narrow
                 if component_type and len(member) == 1:
                     return component_type
                 if component_type:

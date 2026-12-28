@@ -226,6 +226,7 @@ class SlangExpressionNodeMixin:
         else:
             true_expr = self.generate_expression(node.true_expr)
             false_expr = self.generate_expression(node.false_expr)
+        true_expr, false_expr = self.slang_arms_beside_bool(node, true_expr, false_expr)
         true_expr = slang_constant_value(self, node.true_expr, true_expr)
         false_expr = slang_constant_value(self, node.false_expr, false_expr)
         return f"({condition} ? {true_expr} : {false_expr})"

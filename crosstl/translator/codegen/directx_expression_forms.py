@@ -1,5 +1,7 @@
 """HLSL renderings of the CrossGL expression forms that ``HLSLCodeGen.generate_expression`` dispatches on: cooperative-matrix operations, literals, names, operators, subscripts, constructors, member accesses and conditional expressions."""
 
+import re
+
 from ..ast import (
     ArrayLiteralNode,
     BinaryOpNode,
@@ -41,6 +43,9 @@ from .selected_operands import computes_with_selection
 from .storage_image_texels import (
     image_load_swizzle_extent,
 )
+
+# The text of an expression of integer literals, which HLSL gives no type of its own.
+_INTEGER_CONSTANT = re.compile(r"[-+~()*/%&|^<>\d ]+")
 
 
 class DirectXExpressionFormMixin:
@@ -217,6 +222,13 @@ class DirectXExpressionFormMixin:
             self.hlsl_integer_arithmetic_type_info(name)
             for name in (true_type, false_type)
         ]
+        wide = [
+            name
+            for name, info in zip((true_type, false_type), integers)
+            if info is not None and info["base_type"] in {"int64_t", "uint64_t"}
+        ]
+        if "bool" in mapped and wide:
+            return wide[0]
         if any(
             name == "bool" or self.hlsl_byte_integer_shape(arm_type) is not None
             for name, arm_type in zip(mapped, (true_type, false_type))
@@ -679,6 +691,29 @@ class DirectXExpressionFormMixin:
         ]
         return arms[0] != arms[1]
 
+    def hlsl_promoted_arms(self, expr, true_expr, false_expr):
+        """The arms of ``c ? a : b``, an ``int``, where HLSL would give the chosen value another type.
+
+        HLSL holds a ``uint8_t`` in a ``uint``. It takes ``uint16_t`` for a ``bool`` and a ``uint16_t``, and the type of
+        the other arm for a constant: ``c ? int16_t(1) : 100000`` is -31072.
+        """
+        texts = [true_expr, false_expr]
+        held = [
+            self.map_type(self.expression_result_type(arm))
+            for arm in (expr.true_expr, expr.false_expr)
+        ]
+        constant = [_INTEGER_CONSTANT.fullmatch(text) is not None for text in texts]
+        return [
+            (
+                f"int({text})"
+                if name == "uint"
+                or name != "int"
+                and (held[other] != "int" or constant[other])
+                else text
+            )
+            for name, text, other in zip(held, texts, (1, 0))
+        ]
+
     def generate_hlsl_ternary_expression(
         self,
         expr,
@@ -744,18 +779,11 @@ class DirectXExpressionFormMixin:
             true_expr, false_expr = self.hlsl_wide_integer_operands(
                 wide_integer_contract, true_expr, false_expr
             )
-        elif source_type == expected_type == "int":
-            # HLSL holds a ``uint8_t`` arm in a ``uint``, and takes ``uint16_t`` for a ``bool`` and a ``uint16_t``.
-            held = [
-                self.map_type(self.expression_result_type(arm))
-                for arm in (expr.true_expr, expr.false_expr)
-            ]
-            true_expr, false_expr = (
-                (
-                    f"int({text})"
-                    if name == "uint" or name != "int" and "int" not in held
-                    else text
-                )
-                for name, text in zip(held, (true_expr, false_expr))
-            )
+        elif source_type == "int" and self.map_type(expected_type) in {
+            "int",
+            "uint",
+            "int64_t",
+            "uint64_t",
+        }:
+            true_expr, false_expr = self.hlsl_promoted_arms(expr, true_expr, false_expr)
         return f"({condition} ? {true_expr} : {false_expr})"

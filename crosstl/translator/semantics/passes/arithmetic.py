@@ -35,6 +35,7 @@ from ..program_families import discharge_program_families
 from ..program_words import MATRIX_TYPE_WORDS, WAVE_WORDS
 from ..resource_shadows import rename_resource_shadows
 from ..rule_table import source_families
+from ..slang_wide_comparisons import compare_wide_constants
 from ..small_float_conversions import write_small_float_conversions
 from ..spirv_instructions import refuse_spirv_instructions
 from ..subgroup_rotations import lower_wave_rotations
@@ -103,6 +104,7 @@ def run(program, report, entry_point=None) -> None:
     round_suffixed_double_literals(program, report.target)
     if report.target == "slang":
         type_double_literals(program)
+        compare_wide_constants(program)
     flatten_stage_arrays(program, report.target)
     wrap_nested_arrays(program, report.target)
     if report.may_use_part("volatile"):

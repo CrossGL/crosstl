@@ -46,6 +46,7 @@ from ..semantics.constant_buffers import constant_buffer_element
 from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
 from ..semantics.hub_types import iter_functions
+from ..semantics.local_writes import functions_writing_only_locals
 from ..semantics.rewrite import pure_user_function_names
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..source_licenses import source_license_comments
@@ -653,6 +654,7 @@ class HLSLCodeGen(
         self.current_generic_function_substitutions = {}
         self.current_hlsl_available_functions = {}
         self.pure_user_function_names = frozenset()
+        self.functions_writing_only_locals = frozenset()
         self.hlsl_function_body_scans = HlslFunctionBodyScans(self)
         self.hlsl_program_functions = None
         self.hlsl_entry_resources = None
@@ -2558,6 +2560,7 @@ class HLSLCodeGen(
         }
         self.current_hlsl_available_functions = global_functions_by_name
         self.pure_user_function_names = pure_user_function_names(iter_functions(ast))
+        self.functions_writing_only_locals = functions_writing_only_locals(ast)
         functions_code = ""
         function_declaration_sources = []
         ordered_functions = order_functions_by_dependencies(
