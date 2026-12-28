@@ -63,11 +63,18 @@ WORK_ITEM_QUERIES = {
     "get_global_offset": 1,
 }
 DATA_FUNCTIONS = {"upsample": 2, "shuffle": 2, "shuffle2": 3, "vec_step": 1}
+EXTENDED_BITS = {
+    "bit_reverse": 1,
+    "bitfield_extract_signed": 3,
+    "bitfield_extract_unsigned": 3,
+    "bitfield_insert": 4,
+}
 OPENCL_FUNCTIONS = (
     frozenset(WORK_ITEM_QUERIES)
     | frozenset(OPENCL_MATH)
     | frozenset(VECTOR_MEMORY)
     | frozenset(DATA_FUNCTIONS)
+    | frozenset(EXTENDED_BITS)
     | OPENCL_COMPARISONS
     | {"bitselect", "select"}
 )

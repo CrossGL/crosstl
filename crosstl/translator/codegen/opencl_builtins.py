@@ -28,6 +28,7 @@ from ..semantics.opencl_intrinsics import (
     WORK_ITEM_QUERIES,
 )
 from .opencl_data_functions import lower_data_call
+from .opencl_extended_bits import BIT_FUNCTIONS, lower_bit_call
 from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
 from .opencl_math import lower_math
 from .opencl_refusals import refuse
@@ -190,6 +191,7 @@ _BARRIERS = {
 BUILTIN_FUNCTIONS = frozenset(
     {
         *OPENCL_FUNCTIONS,
+        *BIT_FUNCTIONS,
         *_FLOAT_UNARY,
         *_FLOAT_NARY,
         *_GENERIC_NARY,
@@ -369,6 +371,8 @@ def lower_builtin_call(gen, name, arguments):
         if count != expected:
             refuse(f"function: {name} takes {expected} arguments, not {count}")
 
+    if name in BIT_FUNCTIONS:
+        return lower_bit_call(gen, name, texts, types)
     if name in WORK_ITEM_QUERIES:
         arity(WORK_ITEM_QUERIES[name])
         if types and not (types[0].is_scalar and types[0].is_integer):
