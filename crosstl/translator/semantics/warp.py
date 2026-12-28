@@ -175,6 +175,8 @@ WARP_TARGETS = {
 _UNIFORM_BUILTINS = frozenset(
     {"gl_WorkGroupID", "gl_NumWorkGroups", "gl_WorkGroupSize"}
 )
+# SV_GroupID is a parameter semantic, not a built-in identifier.
+_UNIFORM_INPUTS = _UNIFORM_BUILTINS | {"SV_GroupID"}
 _UNIFORM_QUALIFIERS = frozenset({"uniform", "const", "constant"})
 _ESCAPES = (A.BreakNode, A.ContinueNode, A.ReturnNode)
 _LANE = "gl_LocalInvocationIndex"
@@ -333,6 +335,7 @@ class WarpLegalizer:
         self.nonuniform = set()
         self.nonuniform_names = set()
         self.uniform_globals = set()
+        self.uniform_inputs = {}
         self.uniform_functions = frozenset()
 
     # Program structure ------------------------------------------------------------------------------------------
@@ -477,13 +480,16 @@ class WarpLegalizer:
         self.scope.push()
         self._declare_globals(getattr(stage, "local_variables", None) or [])
         self._declare_blocks(getattr(stage, "local_cbuffers", None) or [])
+        # Input aliases are local to this entry and may shadow uniform globals.
+        self.uniform_inputs = {}
         for parameter in entry.parameters or []:
             declared = getattr(parameter, "param_type", None)
             self.scope.declare(parameter.name, declared)
             # An attribute names a built-in value; without one it is a number that the host passes.
             inputs = {attribute.name for attribute in parameter.attributes or []}
-            if inputs <= _UNIFORM_BUILTINS and type_from_node(declared) is not None:
-                self.uniform_globals.add(parameter.name)
+            self.uniform_inputs[parameter.name] = (
+                inputs <= _UNIFORM_INPUTS and type_from_node(declared) is not None
+            )
         self.find_early_returns(entry.body)
         self.uniform_here, self.tainted, self.left_divergently = True, False, False
         if isinstance(entry.body, list):
@@ -1125,9 +1131,12 @@ class WarpLegalizer:
         if isinstance(node, A.IdentifierNode):
             if self._is_nonuniform(node):
                 return False
+            if self._variable_key(node) != node.name:
+                return True
+            if node.name in self.uniform_inputs:
+                return self.uniform_inputs[node.name]
             return (
-                self._variable_key(node) != node.name
-                or node.name in self.uniform_globals
+                node.name in self.uniform_globals
                 or node.name in _UNIFORM_BUILTINS
                 or node.name in self.locals
             )
