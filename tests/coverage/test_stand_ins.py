@@ -149,19 +149,47 @@ def test_a_binding_the_source_does_not_state_is_not_wrong():
     assert execution.REBOUND in metal.detail and execution.STAND_IN in metal.detail
 
 
-def test_both_ends_run_under_direct3d_s_layout(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "language,name,offset",
+    [
+        ("cuda", "uniform-buffer", 1),
+        ("cuda", "global-constant", 0),
+        ("hip", "reserved-global-name", 2),
+        ("opencl", "constant-expression", 4),
+        ("opencl", "shared-sampler", 0),
+        ("metal", "constant-array", 0),
+    ],
+)
+def test_storage_parameters_follow_only_program_scope_constant_bindings(
+    language, name, offset
+):
+    original = probes.build(construct_feature(language, name), language).source
+    assert pairs._storage_offset(language, original) == offset
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_both_ends_run_under_direct3d_s_layout(monkeypatch, tmp_path, compiled):
     lowered = []
 
-    def as_spirv(language, source, dx_layout=False):
+    def lower(language, source, entry, *, dx_layout, **options):
         lowered.append((language, dx_layout))
-        return ""
+        if compiled and len(lowered) == 1:
+            return "; SPIR-V", ""
+        return "", "fatal error: generated SPIR-V is invalid\n" + "line\n" * 10
 
-    monkeypatch.setattr(execution, "as_spirv", as_spirv)
+    monkeypatch.setattr(lowering, "lower", lower)
     _, skipped = execution._execute(
         "metal", [(0, stood_in("metal", "hlsl"))], {}, tmp_path, True
     )
     assert lowered == [("hlsl", True), ("hlsl", True)]
-    assert skipped == {0: "dxc writes no SPIR-V for it"}
+    if compiled:
+        lines = skipped[0].splitlines()
+        assert lines[0] == "dxc writes no SPIR-V for the translation"
+        assert lines[1] == "fatal error: generated SPIR-V is invalid"
+        assert len(lines) == execution._QUOTED_LINES + 2
+        assert lines[-1] == f"{execution.STAND_IN}."
+    else:
+        assert skipped == {0: "dxc writes no SPIR-V for it"}
 
 
 def test_a_stand_in_cell_runs_as_spirv_apart_from_the_target_s_row(monkeypatch):
@@ -214,6 +242,48 @@ def _spirv_runtime():
     except Exception:
         return False
     return any(available.available for _, available in selection.get("spirv", []))
+
+
+@pytest.mark.skipif(
+    not (validators.available("glsl") and lowering.can_lower("glsl")),
+    reason="glslang or spirv-dis is not installed",
+)
+@pytest.mark.skipif(not _spirv_runtime(), reason="no Vulkan runtime")
+@pytest.mark.parametrize(
+    "language,name,offset",
+    [
+        ("cuda", "uniform-buffer", 1),
+        ("hip", "reserved-global-name", 2),
+        ("opencl", "constant-expression", 4),
+    ],
+)
+def test_kernel_constants_do_not_change_the_stand_in_or_mask_a_bad_binding(
+    language, name, offset
+):
+    result = pairs.run_pair(
+        construct_feature(language, name),
+        language,
+        "glsl",
+        construct_feature("glsl", name),
+    )
+    assert result.outcome == "supported" and result.storage_offset == offset
+    reference, translated = result.sources
+    binding = f"binding = {offset + len(execution.input_buffers(reference))})"
+    assert translated.count(binding) == translated.count("outp[i] = ") == 1
+    moved = translated.replace(binding, "binding = 9)")
+    changed = translated.replace("outp[i] = ", "outp[i] = 1.0 + ")
+    cases = [
+        replace(result, sources=(reference, text))
+        for text in (translated, moved, changed)
+    ]
+    (same, rebound, diverged), _ = execution.run(cases, workers=1)
+    assert same.outcome == "supported" and same.runtime, same.unrun
+    assert rebound.outcome == "supported" and not rebound.runtime
+    assert execution.REBOUND in rebound.unrun
+    assert diverged.outcome == "wrong" and diverged.runtime
+    assert (
+        execution.DIVERGED in diverged.detail and execution.STAND_IN in diverged.detail
+    )
 
 
 @pytest.mark.skipif(

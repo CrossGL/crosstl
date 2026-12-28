@@ -540,6 +540,27 @@ def stand_in(feature: Feature, source: str, target: str, partner: Feature) -> st
         return ""
 
 
+def _storage_offset(language: str, source: str) -> int:
+    """The kernel importers reserve one binding per program-scope constant before the parameters.
+
+    The probe templates declare one global per line. Count those declarations in the original
+    kernel, independently of the emitted shader. A literal OpenCL sampler has no buffer slot.
+    """
+    if language in ("cuda", "hip"):
+        globals_text = source.partition("__global__")[0]
+        return sum(
+            line.startswith("__constant__ ") for line in globals_text.splitlines()
+        )
+    if language == "opencl":
+        globals_text = source.partition("__kernel")[0]
+        return sum(
+            line.startswith("__constant ")
+            and not line.startswith("__constant sampler_t ")
+            for line in globals_text.splitlines()
+        )
+    return 0
+
+
 def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Result:
     """Translate ``feature``'s native probe in ``source`` straight to ``target`` and classify the translation.
 
@@ -626,6 +647,9 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
     native = stand_in(feature, source, target, partner)
     if native:
         return replace(
-            result("supported"), sources=(native, translated), reference=target
+            result("supported"),
+            sources=(native, translated),
+            reference=target,
+            storage_offset=_storage_offset(source, probe.source),
         )
     return result("supported")

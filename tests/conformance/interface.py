@@ -475,13 +475,24 @@ DISCOVER = {"metal": _metal, "hlsl": _hlsl, "glsl": _glsl, "spirv": _spirv}
 
 
 def interface(
-    path, target, source_group, constants=False, *, input_count=1, slots=None
+    path,
+    target,
+    source_group,
+    constants=False,
+    *,
+    input_count=1,
+    slots=None,
+    omitted_input=False,
 ):
     """Entry point, one-dimensional workgroup size, ordered storage slots and constants block of an artifact.
 
     ``input_count`` storage inputs occupy slots 0 through n-1, followed by the output at slot n; HLSL's are the
     registers of those numbers. ``slots``, when given, are instead the ``input_count + 1`` distinct slots of the
     inputs, in order, and of the output, and the result's ``bindings`` keep that order.
+
+    ``omitted_input`` is for SPIR-V coverage probes that never read the harness's single input.
+    The shader must bind only the output at slot 1 and leave slot 0 vacant. The host still
+    supplies both buffers, keeping the same input and output guards as for ordinary probes.
 
     ``constants`` says whether the case gives the host a constants block; the result's ``constants`` is then the
     block's ``slot`` (``None`` for push constants) and ``kind`` (``uniform`` or ``push``), and ``None`` otherwise.
@@ -496,7 +507,17 @@ def interface(
 
         # The host fills the buffers this record names with the sizes of the buffers it binds.
         options["size_records"] = parse_buffer_size_header(source)
-    found = DISCOVER[target](text, (source_group, 1, 1), constants, slots, **options)
+    if omitted_input:
+        if target != "spirv" or slots != (0, 1):
+            raise InterfaceChanged(
+                "Only a single SPIR-V input at binding 0 can be omitted"
+            )
+        if re.search(r"\bOpDecorate\s+%\S+\s+Binding\s+0\b", text):
+            raise InterfaceChanged("The omitted SPIR-V input binding 0 must be vacant")
+    expected = slots[1:] if omitted_input else slots
+    found = DISCOVER[target](text, (source_group, 1, 1), constants, expected, **options)
+    if omitted_input:
+        found["bindings"] = slots
     block = found["constants"]
     if (
         target == "spirv"

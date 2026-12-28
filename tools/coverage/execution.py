@@ -13,8 +13,8 @@ writes for them, on the harness's Vulkan runtime. Selected WGSL probes run direc
 host without the harness's Direct3D 12 runtime run as the SPIR-V DXC writes. The two go through the same compiler, so a
 difference between them comes from the translation. A probe the compiler cannot
 lower keeps its validation result, and so does one whose SPIR-V declares a 16-bit float, because lavapipe skips
-rounding through it. rust-gpu leaves out a storage buffer the probe never reads, so a Rust probe of a call that takes
-no argument binds only its output and keeps its validation result too.
+rounding through it. rust-gpu leaves out the dummy storage buffer of calls that read no arguments. In a matrix
+comparison, the other module can prove that this input is unused while both outputs stay at binding 1.
 DXC declares a counter buffer for each RWStructuredBuffer a function takes as a parameter; the source declares no such
 buffer, so one that nothing uses is left out of the SPIR-V instead of asking the host for a binding.
 The harness assembles and validates that SPIR-V for the oldest Vulkan version whose SPIR-V version is at least the
@@ -276,7 +276,11 @@ def _said(record: dict) -> str:
 
 def _quoted(record: dict) -> str:
     """The first lines of what the runtime said when it rejected the artifact of the harness ``record``."""
-    message = _said(record)
+    return _excerpt(_said(record))
+
+
+def _excerpt(message: str) -> str:
+    """Bound compiler and runtime diagnostics before publishing them with each feature."""
     lines = [line.rstrip() for line in message.splitlines() if line.strip()]
     text = "\n".join(lines[:_QUOTED_LINES])
     if len(text) > _QUOTED_CHARS:
@@ -383,6 +387,38 @@ def bound_inputs(texts: list[str]) -> str:
     )
 
 
+def _omitted_input(result: Result, texts: list[str]) -> str:
+    """Which Rust module omits the unused input of a generated compute probe, if any.
+
+    A probe that reads no arguments still declares ``fin`` at binding 0. Check the original
+    source as well as the other module's SPIR-V. A missing read in the translation alone
+    cannot establish that the native probe needs no input.
+    """
+    spoken = languages(result)
+    if result.reference or spoken.count("rust") != 1:
+        return ""
+    rust = spoken.index("rust")
+    kept = texts[1 - rust]
+    if _spirv_inputs(kept) != ("fin",) or len(_spirv_buffers(texts[rust])[1]) != 1:
+        return ""
+    if spoken[0] != "spirv" and _INPUT.findall(result.sources[0]) != ["fin"]:
+        return ""
+    if spoken[0] == "rust" and "fin: &[f32]" not in result.sources[0]:
+        return ""
+    if spoken[0] == "slang" and "[[vk::binding(1, 0)]]" not in result.sources[0]:
+        # Without an explicit output slot, dropping an unused parameter can change
+        # implicit numbering without violating the source shader's interface.
+        return ""
+    # A SPIR-V source is itself the retained module. Identify the descriptor by binding,
+    # since its debug name may be absent. Only metadata and the declaration may name it.
+    variables = {name for name, slot in _BINDING.findall(kept) if slot == "0"}
+    if len(variables) != 1 or not lowering.unused_buffers(
+        variables, kept.splitlines(), ignore_debug=True
+    ):
+        return ""
+    return ("native", "translated")[rust]
+
+
 def runnable(language: str, source: str) -> str:
     """``source`` as the runtime for ``language`` compiles it."""
     if language != "glsl" or not _GLSL_460.search(source):
@@ -436,10 +472,17 @@ def reads_cuda_warp_size(feature: Feature) -> bool:
     }
 
 
-def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
+def as_spirv(
+    language: str,
+    source: str,
+    *,
+    dx_layout: bool = False,
+    diagnostics: list[str] | None = None,
+) -> str:
     """The SPIR-V assembly ``language``'s reference compiler writes for a compute ``source``, or an empty string when
     it rejects the source. A SPIR-V ``source`` is its own assembly. ``dx_layout`` lowers HLSL with Direct3D's memory
-    layout (:data:`.lowering.DX_LAYOUT`)."""
+    layout (:data:`.lowering.DX_LAYOUT`). Append any compiler error to ``diagnostics`` when supplied.
+    """
     if language == "spirv":
         return source
     # GLSL's entry point is main, and naga and rust-gpu take none; HLSL and Slang name theirs after [numthreads(...)],
@@ -450,7 +493,7 @@ def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
         entry = validators.slang_entry(source, "compute")
     else:
         entry = validators.hlsl_entry(source, "compute")
-    assembly, _ = lowering.lower(
+    assembly, log = lowering.lower(
         language,
         source,
         entry,
@@ -458,6 +501,8 @@ def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
         dx_layout=dx_layout,
         shift_samplers=True,
     )
+    if diagnostics is not None and not assembly and log.strip():
+        diagnostics.append(_excerpt(log))
     if language == "hlsl":
         return lowering.with_image_bindings(lowering.without_unused_counters(assembly))
     if language == "rust" and assembly:
@@ -807,7 +852,16 @@ def _disagreement(expected, translated, differ, exact=None) -> str:
 
 
 def _case(
-    identity: str, path: Path, language: str, data, constants, capture, group: int
+    identity: str,
+    path: Path,
+    language: str,
+    data,
+    constants,
+    capture,
+    group: int,
+    *,
+    slots=None,
+    omitted_input=False,
 ):
     import numpy as np
 
@@ -829,6 +883,8 @@ def _case(
         out_count=THREADS * WORDS,
         check=check,
         constants=constants,
+        slots=slots,
+        omitted_input=omitted_input,
         src=path,
         lang=language,
     )
@@ -852,10 +908,13 @@ def rebinding(
     constants: bool,
     *,
     input_count: int = 1,
+    translated_slots: tuple[int, ...] | None = None,
+    omitted: str = "",
 ) -> str:
     """Why the harness cannot bind the ``translated`` probe the way it binds the ``native`` one, or an empty string
     when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
     both get a constants block. ``input_count`` is the number of storage inputs the host supplies to both probes.
+    A kernel's translated storage slots can differ from its stand-in's when the kernel declares global constants.
     """
     from tests.conformance.interface import (
         InterfaceChanged,
@@ -864,9 +923,20 @@ def rebinding(
     )
 
     objections = []
-    for path in (native, translated):
+    for role, path, slots in (
+        ("native", native, None),
+        ("translated", translated, translated_slots),
+    ):
         try:
-            interface(path, runs_as, 1, constants, input_count=input_count)
+            interface(
+                path,
+                runs_as,
+                1,
+                constants,
+                input_count=input_count,
+                slots=slots,
+                omitted_input=role == omitted,
+            )
             objections.append("")
         except WorkgroupSizeUnread:
             return ""
@@ -915,6 +985,7 @@ def _execute(
     # Each case's Vulkan environment, by the case's identity.
     environments = {}
     for index, result in chunk:
+        omitted = ""
         data = tuple(
             probe_inputs(result.feature, name)
             for name in input_buffers(result.sources[0])
@@ -924,17 +995,27 @@ def _execute(
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that
             # stands in for another language's is compared under Direct3D's layout at both ends.
             cell = _cell(result)
+            translation_errors = [] if cell else None
             texts = [
                 as_spirv(
                     spoken,
                     text,
                     dx_layout=cell and (role == "native" or bool(result.reference)),
+                    diagnostics=translation_errors if role == "translated" else None,
                 )
                 for role, spoken, text in zip(
                     ("native", "translated"), languages(result), result.sources
                 )
             ]
             if not all(texts):
+                if texts[0] and translation_errors:
+                    # Only compilation is known here. The reference has not run yet.
+                    compiler = validators.TOOLS[result.into]
+                    skipped[index] = (
+                        f"{compiler} writes no SPIR-V for the translation\n{translation_errors[0]}"
+                        + (f"\n{STAND_IN}." if result.reference else "")
+                    )
+                    continue
                 failed = list(
                     dict.fromkeys(
                         validators.TOOLS[spoken]
@@ -947,8 +1028,10 @@ def _execute(
                 continue
             mismatch = bound_inputs(texts) if cell else ""
             if mismatch:
-                skipped[index] = mismatch
-                continue
+                omitted = _omitted_input(result, texts)
+                if not omitted:
+                    skipped[index] = mismatch
+                    continue
         else:
             texts = [runnable(language, source) for source in result.sources]
             if texts[1] != result.sources[1]:
@@ -990,9 +1073,23 @@ def _execute(
         constants = CONSTANTS if block else None
         # A subgroup operation's probes run as one workgroup (:mod:`.lanes`), every other probe one per invocation.
         group = THREADS if lanes.cooperative(result.feature) else 1
+        slots = None
+        if result.reference and result.storage_offset:
+            start = result.storage_offset
+            slots = tuple(range(start, start + len(data) + 1))
         for role, path, text in zip(("native", "translated"), paths, texts):
             identity = f"{index:05d}-{role}"
-            case = _case(identity, path, runs_as, data, constants, outputs, group)
+            case = _case(
+                identity,
+                path,
+                runs_as,
+                data,
+                constants,
+                outputs,
+                group,
+                slots=slots if role == "translated" else None,
+                omitted_input=role == omitted,
+            )
             # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
             if (
                 role == "translated"
@@ -1004,7 +1101,14 @@ def _execute(
             environments[identity] = _assembly_environment(
                 language=runs_as, source=text
             )
-        rebound[index] = rebinding(runs_as, *paths, block, input_count=len(data))
+        rebound[index] = rebinding(
+            runs_as,
+            *paths,
+            block,
+            input_count=len(data),
+            translated_slots=slots,
+            omitted=omitted,
+        )
     if not cases:
         return {}, skipped
     # Native SPIR-V probes also carry their compiler's version. Slang's pointer probes list storage buffers in
