@@ -1,0 +1,114 @@
+"""Repeated lookups in the same generated Metal source keep declaration visibility."""
+
+from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+from crosstl.project import metal_declaration_scopes, metal_expression_types, pipeline
+
+
+def test_inherited_helpers_share_source_queries_but_keep_their_argument_types(
+    monkeypatch,
+):
+    source = """
+        template <typename T> T helper(T x) { return x; }
+        template <typename T> T use(T x) { return helper(x); }
+        float first(float x) { auto y = abs(x); return helper(y); }
+        float second(float x) { auto y = abs(x); return helper(y); }
+        float third(int x) { auto y = abs(x); return helper(y); }
+    """
+    preprocessor = MetalPreprocessor()
+    templates = {t.name: t for t in preprocessor._find_template_functions(source)}
+    contexts = [
+        pipeline._SourceInstantiationTemplateContext(
+            templates["use"], name, {"T": "float"}, {"T": "source-instantiation"}
+        )
+        for name in ("first", "second", "third")
+    ]
+    scans = []
+    mask = metal_expression_types.mask_comments_and_literals
+
+    def record(text):
+        scans.append(text)
+        return mask(text)
+
+    monkeypatch.setattr(metal_expression_types, "mask_comments_and_literals", record)
+    result = pipeline._materialize_inherited_source_template_helpers(
+        preprocessor=preprocessor,
+        materialized=source,
+        templates_by_name=templates,
+        source_contexts=contexts,
+        existing_materialized_names={},
+    )
+    assert result.text.count("return helper_float(y);") == 2
+    assert "third(int x) { auto y = abs(x); return helper(y); }" in result.text
+    assert scans.count(source) == 1
+
+
+def test_source_types_change_with_new_text_or_fields():
+    cache = pipeline._MetalMaterializationTypeEnvironmentCache()
+    source = "/* float abs(float x) { return x; } */"
+    old = cache.source_types_of(source, cache.struct_fields_by_name)
+    assert not old.defines("abs")
+    assert cache.source_types_of(source, cache.struct_fields_by_name) is old
+    source += "float abs(float x) { return x; }"
+    changed = cache.source_types_of(source, cache.struct_fields_by_name)
+    assert changed.defines("abs")
+    fields = {"Point": {"x": "float"}}
+    assert cache.source_types_of(source, fields).struct_fields == fields
+    assert not old.struct_fields
+
+
+def test_alias_pass_scans_each_block_once_and_uses_only_earlier_constants(monkeypatch):
+    source = """
+        void run() {
+            using Scalar = float;
+            constexpr int Width = 4;
+            struct Fragment_Scalar_Width { Scalar value; };
+            Fragment_Scalar_Width before;
+            constexpr int Height = Width + 1;
+            struct Row_Scalar_Height { Scalar value; };
+            Row_Scalar_Height after;
+        }
+    """
+    calls = []
+    scan = metal_declaration_scopes._scan
+
+    def record(text, start, stop):
+        calls.append((start, stop))
+        return scan(text, start, stop)
+
+    monkeypatch.setattr(metal_declaration_scopes, "_scan", record)
+    result = pipeline._inline_metal_concrete_using_template_aliases(
+        MetalPreprocessor(), source, []
+    )
+    assert "Fragment_float_4 before;" in result
+    assert "Row_float_5 after;" in result
+    assert len([start for start, stop in calls if start == source.index("{") + 1]) == 1
+
+
+def test_constant_lookups_match_a_fresh_prefix_in_either_order():
+    source = """{
+        constexpr int Width = 2; // constexpr int Other = 4;
+        const char* text = "int N = 0; }";
+        if (int Test = 1; Test) { constexpr int Width = 12; }
+        for (int i = 0; i < Width; ++i) { int Nested = i; }
+        constexpr int Height = Width + 3;
+    }"""
+    scans = {}
+    for block in pipeline._metal_block_spans(MetalPreprocessor(), source):
+        start, end = block
+        for position in range(end - 1, start, -1):
+            expected = {}
+            for a, b in metal_declaration_scopes.statement_spans(
+                source, start + 1, position
+            ):
+                binding = pipeline._metal_local_constant_declaration(
+                    source[a:b], expected
+                )
+                if binding is not None:
+                    expected[binding[0]] = binding[1]
+            assert (
+                pipeline._metal_local_integer_constants_before(
+                    source, block, position, scans
+                )
+                == expected
+            )
+    assert len(scans) == 3
