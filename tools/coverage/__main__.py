@@ -200,6 +200,15 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _validator_gaps(languages: list[str]) -> list[str]:
+    """Name the first missing tool in each validator chain, including secondary checks."""
+    return [
+        f"{language} ({tool})"
+        for language in languages
+        if (tool := validators.missing(language))
+    ]
+
+
 def _lowering_gaps(language: str) -> list[str]:
     """The tools a language's SPIR-V lowering needs that are not installed."""
     tools = (lowering.SPIRV_COMPILERS[language][0], "spirv-dis")
@@ -243,11 +252,7 @@ def _run_pairs(args: argparse.Namespace) -> int:
     for (_, target), host in hosts.items():
         if host in targets and target not in checked:
             checked.append(target)
-    missing = [
-        f"{target} ({validators.TOOLS[target]})"
-        for target in checked
-        if not validators.available(target)
-    ]
+    missing = _validator_gaps(checked)
     if args.strict and missing:
         print("error: missing tools for " + "; ".join(missing), file=sys.stderr)
         return 2
@@ -303,11 +308,7 @@ def _run(args: argparse.Namespace) -> int:
         return 2
     languages = args.backend or LANGUAGES
     directions = [args.direction] if args.direction else list(DIRECTIONS)
-    missing = [
-        f"{language} ({validators.TOOLS[language]})"
-        for language in languages
-        if not validators.available(language)
-    ] + [
+    missing = _validator_gaps(languages) + [
         f"{language} lowering to SPIR-V ({', '.join(_lowering_gaps(language))})"
         for language in languages
         if language in lowering.SPIRV_COMPILERS and not lowering.can_lower(language)
