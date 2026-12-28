@@ -24786,13 +24786,14 @@ def _opengl_aggregate_initializer_failure_details(
     return dict(sorted(details.items()))
 
 
-def _opengl_scalar_conversion_failure_details(
+def _scalar_conversion_failure_details(
     exc: Exception,
     unit: ProjectTranslationUnit,
     artifact_path: str | None,
 ) -> dict[str, Any]:
-    if _translation_failure_diagnostic_code(exc) != (
-        "project.translate.opengl-scalar-conversion-unsupported"
+    if _translation_failure_diagnostic_code(exc) not in (
+        "project.translate.opengl-scalar-conversion-unsupported",
+        "project.translate.crossgl-invalid-conversion",
     ):
         return {}
 
@@ -24803,7 +24804,7 @@ def _opengl_scalar_conversion_failure_details(
     conversion = {}
     source_type = getattr(exc, "source_type", None)
     target_type = getattr(exc, "target_type", None)
-    reason = getattr(exc, "reason", None)
+    reason = getattr(exc, "conversion_reason", None) or getattr(exc, "reason", None)
     if _is_non_empty_string(source_type):
         conversion["sourceType"] = source_type
     if _is_non_empty_string(target_type):
@@ -25883,7 +25884,7 @@ def _translation_failure_details(
         **_opengl_mapped_overload_failure_details(exc, unit, artifact_path),
         **_opengl_recursion_failure_details(exc, unit, artifact_path),
         **_opengl_aggregate_initializer_failure_details(exc, unit, artifact_path),
-        **_opengl_scalar_conversion_failure_details(exc, unit, artifact_path),
+        **_scalar_conversion_failure_details(exc, unit, artifact_path),
         **_opengl_complex_arithmetic_failure_details(exc, unit, artifact_path),
         **_compile_time_global_failure_details(exc, unit, artifact_path),
         **_boolean_ordered_intrinsic_failure_details(exc, unit, artifact_path),

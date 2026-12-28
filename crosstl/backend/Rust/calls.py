@@ -1043,6 +1043,16 @@ class RustCallMixin:
             return packing_call
         if "::" not in function_name:
             return None
+        address_type = self.acceleration_address_type(function_name)
+        if address_type is not None:
+            if (
+                len(args) != 1
+                or not arg_nodes
+                or self.map_type(self.infer_value_type(arg_nodes[0])) != address_type
+            ):
+                self.refuse_import(f"{function_name} takes one {address_type} address")
+                return ""
+            return f"accelerationStructureEXT({args[0]})"
         ray_flags = self.ray_flags_from_bits(function_name, args)
         if ray_flags is not None:
             return ray_flags

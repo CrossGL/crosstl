@@ -291,3 +291,38 @@ def test_next_binding_matches_rescanning_reference(seed):
                 assert generator.next_available_resource_binding_from(
                     used, namespace, binding, count
                 ) == reference_next_binding(used, namespace, binding, count)
+
+
+def test_lowered_program_scans_each_body_once_and_leaves_other_roots_live(monkeypatch):
+    from crosstl.translator.ast import FunctionNode
+    from crosstl.translator.codegen import ast_walk
+
+    shader = Parser(Lexer(SHADER).get_tokens()).parse()
+    function = next(
+        item
+        for item in reference_walk(shader)
+        if isinstance(item, FunctionNode) and item.body is not None
+    )
+    body = function.body
+    visited = []
+
+    def count(root):
+        visited.append(id(root))
+        return walk_ast_values(root)
+
+    monkeypatch.setattr(ast_walk, "walk_ast_values", count)
+    generator = GLSLCodeGen()
+    generator.glsl_lowered_program = ast_walk.WalkedProgram(shader)
+    first = generator.walk_ast(body)
+    second = generator.walk_ast(body)
+    expected = [id(item) for item in reference_walk(body)]
+    assert [id(node) for node in second] == expected
+    assert [id(node) for node in first] == expected
+    assert visited.count(id(body)) == 1
+    function.body = [IdentifierNode("replacement")]
+    assert [node.name for node in generator.walk_ast(function.body)] == ["replacement"]
+    function.body.append(IdentifierNode("appended"))
+    assert [node.name for node in generator.walk_ast(function.body)] == [
+        "replacement",
+        "appended",
+    ]

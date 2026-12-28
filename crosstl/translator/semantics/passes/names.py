@@ -43,6 +43,7 @@ from ..narrow_float_atomics import add_narrow_floats_in_words
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import rename_overloaded_functions
 from ..pointer_places import point_into_arrays
+from ..portable_opencl_math import lower_exported_opencl_math
 from ..program_words import STATIC_ASSERTIONS
 from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
@@ -107,6 +108,7 @@ def _refuse_kernel_libraries(program, report, entry_point) -> None:
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_host_functions(program, report.target)
+    lower_exported_opencl_math(program, report)
     write_character_literals(program, report.target)
     write_text_arguments(program, report.target)
     respell_sized_types(program, report.target)

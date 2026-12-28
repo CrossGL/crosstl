@@ -230,6 +230,11 @@ class RustResultTypeMixin:
                 }:
                     return receiver_type
             func_name = getattr(func_expr, "name", func_expr)
+            if (
+                func_name == "accelerationStructureEXT"
+                and not self.is_user_defined_function(func_name)
+            ):
+                return func_name
             if isinstance(func_name, str) and self.vector_type_info(func_name):
                 return func_name
             if (

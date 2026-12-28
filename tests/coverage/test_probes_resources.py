@@ -476,3 +476,34 @@ def test_a_counterpart_stands_in_for_a_signature_only_in_the_crossgl_probe():
     assert "vec3 r = frexp(a0, a1);" in source
     with pytest.raises(probes.ProbeError, match="no signature"):
         probes.build(feature, "wgsl")
+
+
+def test_hlsl_normalized_storage_probe_keeps_its_format_through_crossgl():
+    from .construct_grammar import construct_feature
+
+    feature = construct_feature("hlsl", "unorm-storage-image")
+    source = probes.build(feature, "hlsl").source
+    assert "RWTexture2D<unorm float4> img : register(u3);" in source
+    imported = runner.translate(source, ".hlsl", "cgl", "directx")
+    assert "@ format(rgba8)" in imported
+    translated = runner.translate(imported, ".cgl", "directx", "cgl")
+    assert '[[vk::image_format("rgba8")]]' in translated
+    assert "RWTexture2D<unorm float4>" in translated
+
+
+@pytest.mark.parametrize("language", ["hlsl", "slang"])
+def test_normalized_storage_probe_compiles_to_a_vulkan_rgba8_image(language):
+    from .construct_grammar import construct_feature
+
+    if not lowering.can_lower(language):
+        pytest.skip(f"no {language} compiler or spirv-dis")
+    feature = construct_feature(language, "unorm-storage-image")
+    source = probes.build(feature, language).source
+    verdict = validators.validate(language, source)
+    assert verdict.accepted, verdict.log
+    assert "ignored" not in verdict.log
+    assembly, log = lowering.lower(language, source, keep_bindings=True)
+    assert assembly, log
+    [image] = vulkan_resources.declarations(assembly)
+    assert image["type"] == vulkan_resources.STORAGE_IMAGE
+    assert image["format"] == "rgba8"

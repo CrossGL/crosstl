@@ -220,6 +220,8 @@ def _dxr_stages(program):
         if getattr(stage, "stage", None) in _RAY_STAGES
         and getattr(stage, "entry_point", None) is not None
     ]
+    if not ray_stages:
+        return []
     defined = defined_function_names(program)
     for function in _functions(program):
         if any(_is_dxr_call(node, defined) for node in _walk(function)):
