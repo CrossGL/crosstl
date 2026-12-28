@@ -109,11 +109,49 @@ def test_value_of_an_assignment(tmp_path, name, backend):
     assert result["o"] == expected
 
 
+# Programs in languages that load the index ``i`` before the call that changes it.
+TARGET_FIRST = {
+    "slang": (
+        PROGRAM % "v = (b[i].yx = pick(i)); o[0] = b[0].y; o[1] = b[1].y; o[2] = v.x;"
+    ),
+    "comp": (
+        """
+#version 450
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Data { float o[]; };
+ivec2 pick(inout int j) { j = 1; return ivec2(5, 6); }
+void main() {
+    int i = 0;
+    ivec2 b[2]; b[0] = ivec2(1); b[1] = ivec2(2);
+    ivec2 v = (b[i].yx = pick(i));
+    o[0] = b[0].y; o[1] = b[1].y; o[2] = v.x;
+}
+"""
+    ),
+    # An assignment has no value in WGSL, but the update of a loop is written as an expression.
+    "wgsl": (
+        """
+@group(0) @binding(0) var<storage, read_write> o: array<f32>;
+fn pick(j: ptr<function, i32>) -> vec2<i32> { *j = 1; return vec2<i32>(5, 6); }
+@compute @workgroup_size(1)
+fn main() {
+    var i: i32 = 0;
+    var b: array<vec2<i32>, 2>;
+    b[0] = vec2<i32>(1); b[1] = vec2<i32>(2);
+    for (; i < 1; b[i].yx = pick(&i)) {}
+    o[0] = f32(b[0].y); o[1] = f32(b[1].y); o[2] = f32(b[0].y);
+}
+"""
+    ),
+}
+
+
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
-def test_slang_fixes_the_index_before_the_value(tmp_path, backend):
-    path = tmp_path / "program.slang"
-    statements = "v = (b[i].yx = pick(i)); o[0] = b[0].y; o[1] = b[1].y; o[2] = v.x;"
-    path.write_text(PROGRAM % statements, encoding="utf-8")
+@pytest.mark.parametrize("extension", TARGET_FIRST)
+def test_index_is_fixed_before_the_value(tmp_path, extension, backend):
+    path = tmp_path / f"program.{extension}"
+    path.write_text(TARGET_FIRST[extension].lstrip(), encoding="utf-8")
     code = crosstl.translate(str(path), backend=backend, format_output=False)
-    result = run_on_host(tmp_path, HEADERS + code, {"o": [0.0] * 3})
-    assert result["o"] == [5, 2, 5]
+    buffer = "data.o" if extension == "comp" else "o"
+    result = run_on_host(tmp_path, HEADERS + code, {buffer: [0.0] * 3})
+    assert result[buffer] == [5, 2, 5]
