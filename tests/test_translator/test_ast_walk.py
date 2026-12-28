@@ -236,6 +236,22 @@ def test_walk_reads_children_after_resuming():
     assert pruned(walk_ast_values) == pruned(reference_walk) == ["root", "keep"]
 
 
+def test_unset_fields_do_not_hide_children_or_test_their_truth_value():
+    class Expression:
+        def __bool__(self):
+            raise AssertionError("a node is not a Python condition")
+
+    root, child, tail = Expression(), Expression(), Expression()
+    root.value = None
+    root.operands = [None, child, None, child]
+    child.parent = root
+    walk = walk_ast_values([None, root, None])
+    assert next(walk) is root
+    assert next(walk) is child
+    child.result = tail
+    assert list(walk) == [tail]
+
+
 def test_walk_handles_nesting_deeper_than_the_recursion_limit():
     root = node = Node(0)
     for index in range(1, 20000):
