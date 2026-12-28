@@ -1,0 +1,159 @@
+// Draw the unmodified probes on a real WebGL 2 context. The page has no network access.
+// Shader text is data passed to shaderSource, never part of the page's JavaScript.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const { chromium } = await import(pathToFileURL(join(process.argv[2], 'index.mjs')).href);
+const inputs = JSON.parse(readFileSync(0, 'utf8'));
+const browser = await chromium.launch({
+  executablePath: process.argv[3] || undefined, headless: true, chromiumSandbox: true,
+  args: ['--use-gl=angle', '--use-angle=swiftshader', '--host-resolver-rules=MAP * ~NOTFOUND'],
+});
+try {
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.abort());
+  const result = await page.evaluate(draw, inputs);
+  console.log(JSON.stringify({ ...result, browser: browser.version() }));
+} finally {
+  await browser.close();
+}
+
+function draw({ requests, positions }) {
+  const gl = document.createElement('canvas').getContext('webgl2', { antialias: false });
+  if (!gl) throw new Error('WebGL 2 is unavailable');
+  const debug = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL);
+  const version = gl.getParameter(gl.VERSION);
+  if (!version.startsWith('WebGL 2.0') || !renderer || !renderer.includes('SwiftShader')) {
+    throw new Error('Expected WebGL 2 on SwiftShader, found ' + version + ' on ' + renderer);
+  }
+
+  function check() {
+    const error = gl.getError();
+    if (gl.isContextLost() || error !== gl.NO_ERROR) throw new Error('WebGL context or API error ' + error);
+  }
+
+  // Exact, unclamped RGBA32F pixels. Keep the second attachment for the MRT probe.
+  function framebuffer() {
+    if (!gl.getExtension('EXT_color_buffer_float')) return false;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+    for (const attachment of [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]) {
+      const texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, 4, 4);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, attachment, gl.TEXTURE_2D, texture, 0);
+    }
+    const depth = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, 4, 4);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    gl.viewport(0, 0, 4, 4);
+    check();
+    return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  }
+
+  const renderable = framebuffer();
+  function companion(name) {
+    const point = name === 'point-coordinate';
+    const qualifier = name === 'flat-interpolation' ? 'flat ' : '';
+    // An oversized triangle covers every pixel. Its last vertex supplies the flat input.
+    return `#version 300 es
+      ${qualifier}out vec2 uv;
+      void main() {
+        uv = ${point ? 'vec2(0.75, 0.25)' : 'vec2((gl_VertexID << 1) & 2, gl_VertexID & 2)'};
+        gl_Position = ${point ? 'vec4(0.0, 0.0, 0.0, 1.0)' : 'vec4(uv * 2.0 - 1.0, 0.0, 1.0)'};
+        gl_PointSize = 4.0;
+      }`;
+  }
+
+  function pixels(name) {
+    const attachments = [gl.COLOR_ATTACHMENT0];
+    if (name === 'multiple-render-targets') attachments.push(gl.COLOR_ATTACHMENT1);
+    gl.drawBuffers(attachments);
+    const depth = name === 'fragment-depth';
+    const draws = depth ? 4 : name === 'front-facing' ? 2 : 1;
+    const values = [];
+    for (let pass = 0; pass < draws; ++pass) {
+      gl.frontFace(name === 'front-facing' && pass === 1 ? gl.CW : gl.CCW);
+      attachments.forEach((_, i) => gl.clearBufferfv(gl.COLOR, i, [-1, -2, -3, -4]));
+      if (depth) {
+        // Only one column should match the exact depth stored for this pass.
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.EQUAL);
+        gl.clearBufferfv(gl.DEPTH, 0, [0.25 + (pass + 0.5) / 8]);
+      }
+      if (name === 'point-coordinate') gl.drawArrays(gl.POINTS, 0, 1);
+      else gl.drawArrays(gl.TRIANGLES, 0, 3);
+      for (const attachment of attachments) {
+        gl.readBuffer(attachment);
+        const data = new Float32Array(64);
+        gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.FLOAT, data);
+        values.push(...data);
+      }
+    }
+    gl.disable(gl.DEPTH_TEST);
+    return values;
+  }
+
+  function feedback(size) {
+    const input = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, input);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(positions.flat()), gl.STATIC_DRAW);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(0);
+    const data = new Float32Array((size ? 5 : 4) * positions.length * 2 + 4).fill(-99);
+    const output = gl.createBuffer();
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, output);
+    gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, data, gl.DYNAMIC_READ);
+    gl.enable(gl.RASTERIZER_DISCARD);
+    gl.beginTransformFeedback(gl.POINTS);
+    gl.drawArraysInstanced(gl.POINTS, 0, positions.length, 2);
+    gl.endTransformFeedback();
+    gl.disable(gl.RASTERIZER_DISCARD);
+    gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, data);
+    gl.disableVertexAttribArray(0);
+    gl.deleteBuffer(input);
+    gl.deleteBuffer(output);
+    return Array.from(data);
+  }
+
+  function read({ name, vertex }, source) {
+    if (!vertex && !renderable) return { unrun: 'no floating-point framebuffer' };
+    const program = gl.createProgram();
+    const size = name === 'point-size';
+    try {
+      const fragment = '#version 300 es\nprecision highp float; out vec4 color; void main(){color=vec4(0.0);}';
+      for (const [type, code] of [
+        [gl.VERTEX_SHADER, vertex ? source : companion(name)],
+        [gl.FRAGMENT_SHADER, vertex ? fragment : source],
+      ]) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, code);
+        gl.compileShader(shader);
+        gl.attachShader(program, shader);
+        gl.deleteShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+          return { rejected: gl.getShaderInfoLog(shader) || 'compilation failed' };
+        }
+      }
+      if (vertex) {
+        gl.bindAttribLocation(program, 0, 'position');
+        gl.transformFeedbackVaryings(program,
+          size ? ['gl_Position', 'gl_PointSize'] : ['gl_Position'], gl.INTERLEAVED_ATTRIBS);
+      }
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        return { rejected: gl.getProgramInfoLog(program) || 'link failed' };
+      }
+      gl.useProgram(program);
+      return { values: vertex ? feedback(size) : pixels(name) };
+    } finally {
+      gl.deleteProgram(program);
+      check();
+    }
+  }
+
+  const results = requests.map(row => row.sources.map(source => read(row, source)));
+  return { version, renderer, results };
+}

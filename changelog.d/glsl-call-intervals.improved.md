@@ -1,0 +1,1 @@
+- OpenGL: check overloads once per call when tracking writes to arguments, and skip aggregate update analysis for calls without a candidate owner.

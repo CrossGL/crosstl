@@ -4727,6 +4727,15 @@ class GLSLCodeGen(
                 return self.glsl_source_expression_type(expression)
 
         def aggregate_updates(expression, intervals, *, additive=False):
+            # An update needs a stable, unescaped owner. Only then inspect
+            # every argument's type to rule out untracked aggregate aliases.
+            if not any(
+                isinstance(argument, IdentifierNode)
+                and argument.name not in escaped_names
+                and stable_lexical_type(argument) is not None
+                for argument in expression.arguments or ()
+            ):
+                return None
             source_types = lexical_source_types(expression)
             if source_types is None:
                 return None
@@ -5064,19 +5073,17 @@ class GLSLCodeGen(
                 ):
                     active_intervals.pop(interval_key, None)
 
-        def call_argument_mutation_keys(
-            function_name,
-            arguments,
-            argument_index,
-            argument,
-        ):
+        def call_candidates(node):
+            function_name = self.function_call_name(node)
             candidates = list(
                 self.glsl_function_overloads_by_name.get(function_name, ())
             )
             fallback = self.function_definitions.get(function_name)
             if fallback is not None and fallback not in candidates:
                 candidates.append(fallback)
-            argument_name = expression_debug_name(argument)
+            return candidates
+
+        def call_argument_mutation_keys(candidates, argument_index, argument):
             result = set()
             for candidate in candidates:
                 parameters = list(
@@ -5111,7 +5118,10 @@ class GLSLCodeGen(
                     for key in mutations
                     if key == parameter_name or key.startswith(f"{parameter_name}.")
                 }
-                if not argument_name and relevant:
+                if not relevant:
+                    continue
+                argument_name = expression_debug_name(argument)
+                if not argument_name:
                     return target_interval_keys(argument)
                 for key in relevant:
                     result.add(f"{argument_name}{key[len(parameter_name) :]}")
@@ -5163,24 +5173,15 @@ class GLSLCodeGen(
                     if relevant(node.operand):
                         mutated.update(target_interval_keys(node.operand))
                 elif isinstance(node, FunctionCallNode):
-                    function_name = self.function_call_name(node)
-                    candidates = list(
-                        self.glsl_function_overloads_by_name.get(function_name, ())
-                    )
-                    fallback = self.function_definitions.get(function_name)
-                    if fallback is not None and fallback not in candidates:
-                        candidates.append(fallback)
-                    for argument_index, argument in enumerate(node.arguments or []):
-                        if not relevant(argument):
-                            continue
-                        mutated.update(
-                            call_argument_mutation_keys(
-                                function_name,
-                                list(node.arguments or []),
-                                argument_index,
-                                argument,
-                            )
-                        )
+                    candidates = call_candidates(node)
+                    if candidates:
+                        for index, argument in enumerate(node.arguments or ()):
+                            if relevant(argument):
+                                mutated.update(
+                                    call_argument_mutation_keys(
+                                        candidates, index, argument
+                                    )
+                                )
                 if hasattr(node, "child_nodes"):
                     for child in node.child_nodes():
                         collect(child)
@@ -5878,17 +5879,13 @@ class GLSLCodeGen(
                             )
                         )
                 updates = aggregate_updates(value, intervals)
-                function_name = self.function_call_name(value)
-                for argument_index, argument in enumerate(arguments):
-                    clear_interval_targets(
-                        intervals,
-                        call_argument_mutation_keys(
-                            function_name,
-                            arguments,
-                            argument_index,
-                            argument,
-                        ),
-                    )
+                candidates = call_candidates(value)
+                if candidates:
+                    for index, argument in enumerate(arguments):
+                        clear_interval_targets(
+                            intervals,
+                            call_argument_mutation_keys(candidates, index, argument),
+                        )
                 if updates is not None:
                     intervals.update(updates)
                 return

@@ -471,46 +471,44 @@ class HipResourceCallMixin:
         return self.hip_surface_write(image_type, image_name, coord, value, value_type)
 
     def hip_surface_read(self, image_type, image_name, coord, value_type):
-        """The ``cgl_surf*read<value_type>`` call that reads the texel at ``coord``, or ``None``."""
+        """The helper call that reads the texel at ``coord``, or ``None``."""
+        if "CubeArray" in image_type:
+            self.require_surface_helper("cgl_cube_array_load")
+            return f"cgl_cube_array_load<{value_type}>({image_name}, {coord})"
         x = self.image_surface_x_offset(coord, value_type, image_type)
         y = self.coord_component(coord, "y")
         if "1DArray" in image_type:
-            self.require_surface_read_helper("cgl_surf1DLayeredread")
+            self.require_surface_helper("cgl_surf1DLayeredread")
             layer = self.coord_component(coord, "y")
             return f"cgl_surf1DLayeredread<{value_type}>({image_name}, {x}, {layer})"
         if "1D" in image_type:
-            self.require_surface_read_helper("cgl_surf1Dread")
+            self.require_surface_helper("cgl_surf1Dread")
             return f"cgl_surf1Dread<{value_type}>({image_name}, {x})"
-        if "CubeArray" in image_type:
-            self.require_surface_read_helper("cgl_surfCubemapLayeredread")
-            face = self.coord_component(coord, "z")
-            layer = self.coord_component(coord, "w")
-            return (
-                f"cgl_surfCubemapLayeredread<{value_type}>"
-                f"({image_name}, {x}, {y}, {face}, {layer})"
-            )
         if "Cube" in image_type:
-            self.require_surface_read_helper("cgl_surfCubemapread")
+            self.require_surface_helper("cgl_surfCubemapread")
             face = self.coord_component(coord, "z")
             return f"cgl_surfCubemapread<{value_type}>({image_name}, {x}, {y}, {face})"
         if "3D" in image_type:
-            self.require_surface_read_helper("cgl_surf3Dread")
+            self.require_surface_helper("cgl_surf3Dread")
             z = self.coord_component(coord, "z")
             return f"cgl_surf3Dread<{value_type}>({image_name}, {x}, {y}, {z})"
         if "Array" in image_type:
-            self.require_surface_read_helper("cgl_surf2DLayeredread")
+            self.require_surface_helper("cgl_surf2DLayeredread")
             layer = self.coord_component(coord, "z")
             return (
                 f"cgl_surf2DLayeredread<{value_type}>"
                 f"({image_name}, {x}, {y}, {layer})"
             )
         if "2D" in image_type:
-            self.require_surface_read_helper("cgl_surf2Dread")
+            self.require_surface_helper("cgl_surf2Dread")
             return f"cgl_surf2Dread<{value_type}>({image_name}, {x}, {y})"
         return None
 
     def hip_surface_write(self, image_type, image_name, coord, value, value_type):
         """The ``surf*write`` call that stores ``value`` at ``coord``, or ``UNHANDLED``."""
+        if "CubeArray" in image_type:
+            self.require_surface_helper("cgl_cube_array_store")
+            return f"cgl_cube_array_store<{value_type}>({image_name}, {coord}, {value})"
         x = self.image_surface_x_offset(coord, value_type, image_type)
         y = self.coord_component(coord, "y")
         if "1DArray" in image_type:
@@ -518,13 +516,6 @@ class HipResourceCallMixin:
             return f"surf1DLayeredwrite({value}, {image_name}, {x}, {layer})"
         if "1D" in image_type:
             return f"surf1Dwrite({value}, {image_name}, {x})"
-        if "CubeArray" in image_type:
-            face = self.coord_component(coord, "z")
-            layer = self.coord_component(coord, "w")
-            return (
-                f"surfCubemapLayeredwrite"
-                f"({value}, {image_name}, {x}, {y}, {face}, {layer})"
-            )
         if "Cube" in image_type:
             face = self.coord_component(coord, "z")
             return f"surfCubemapwrite({value}, {image_name}, {x}, {y}, {face})"

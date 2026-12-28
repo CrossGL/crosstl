@@ -313,7 +313,8 @@
         "spv"
       ],
       "target_profiles": [
-        "vulkan-khr-cooperative-matrix"
+        "vulkan-khr-cooperative-matrix",
+        "vulkan-cooperative-matrix"
       ],
       "target_extension": ".spvasm",
       "translator_codegen": "crosstl/translator/codegen/SPIRV_codegen.py",

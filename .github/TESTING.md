@@ -96,6 +96,12 @@ The CUDA and HIP coverage jobs compile a translated GLSL shader with
 by name in the resulting module. These checks need the vendor compilers
 but no GPU. They do not measure device execution.
 
+Scheduled and manual Complete Test Suite runs also use the pinned `nvcc`
+to compile native CUDA samples and round trips. The Native frontend job
+requires every selected test to run and saves failing pytest diagnostics
+in the `frontend-smoke-nvcc` artifact. A failure leaves the independent
+coverage publication running.
+
 Linux coverage uses Tint and Dawn on Vulkan to check WGSL subgroup
 election and workgroup arrays. It also checks that an inverted vote, a
 changed first lane and a write past the last lane all fail comparison.
@@ -155,7 +161,8 @@ the run's artifacts at the measured commit. A matrix report links to one
 of its affected jobs. Check that step's log for the command and
 the artifact name before downloading a large suite of results. Repeated
 failures keep the original example until the report changes. A passing
-job that skipped the affected step cannot resolve the issue.
+job that skipped the affected step cannot resolve the issue. If only one
+run identified a failing step, that step must still pass on a later run.
 
 The daily tracker reads the published coverage branch and the newest
 completed scheduled or manual run on `main` with usable artifacts for each
@@ -206,7 +213,11 @@ fail before it enters a committed scoreboard, even if the run passed its
 regression checks. Each case has one issue across targets and compiler
 settings. A failure of the untranslated source gives context when the inputs
 match. It cannot open an issue by itself. A typed refusal is a regression
-if the same cell previously translated successfully.
+only if the same cell previously translated successfully with matching
+shader, input and specialization constant hashes. A changed case can still
+reveal a new failure. Clearing a live failure requires a fresh measurement
+of the original inputs. If multiple versions of one case fail, the tracker
+can confirm their recoveries in separate runs.
 
 To preview a downloaded run, put its `conformance-ci-*` artifacts in
 `measured/conformance` and run

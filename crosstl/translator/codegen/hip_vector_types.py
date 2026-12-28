@@ -429,7 +429,7 @@ class HipVectorTypeMixin:
             "}"
         )
 
-    def require_surface_read_helper(self, helper_name):
+    def require_surface_helper(self, helper_name):
         helpers = {
             "cgl_surf1Dread": (
                 "template <typename T>\n"
@@ -485,14 +485,40 @@ class HipVectorTypeMixin:
                 "    return value;\n"
                 "}"
             ),
-            "cgl_surfCubemapLayeredread": (
-                "template <typename T>\n"
-                "__device__ T cgl_surfCubemapLayeredread(hipSurfaceObject_t surfObj, int x, int y, int face, int layer)\n"
-                "{\n"
-                "    T value;\n"
-                "    surfCubemapLayeredread(&value, surfObj, x, y, face, layer);\n"
-                "    return value;\n"
-                "}"
+            # ROCm 5.7 implements the layered wrappers with _lod_CM, so layer
+            # selects a mip level. The write wrapper also maps a pointer as a
+            # texel. CMa takes (x, y, layer, unused) in pixels and a separate
+            # face. NVIDIA uses a single flattened face index with a byte x.
+            # Keep the coordinate in one argument to evaluate it once.
+            "cgl_cube_array_load": (
+                """template <typename T, typename Coord>
+__device__ inline T cgl_cube_array_load(hipSurfaceObject_t surface, Coord coord)
+{
+#if defined(__HIP_PLATFORM_AMD__)
+    const auto texel = __ockl_image_load_CMa(
+        (unsigned int ADDRESS_SPACE_CONSTANT*)surface,
+        make_int4(coord.x, coord.y, coord.w, 0).data, coord.z);
+    return __hipMapFrom<T>(texel);
+#else
+    T value;
+    surfCubemapLayeredread(&value, surface, coord.x * sizeof(T), coord.y, 6 * coord.w + coord.z);
+    return value;
+#endif
+}"""
+            ),
+            "cgl_cube_array_store": (
+                """template <typename T, typename Coord>
+__device__ inline void cgl_cube_array_store(hipSurfaceObject_t surface, Coord coord, T value)
+{
+#if defined(__HIP_PLATFORM_AMD__)
+    __ockl_image_store_CMa(
+        (unsigned int ADDRESS_SPACE_CONSTANT*)surface,
+        make_int4(coord.x, coord.y, coord.w, 0).data, coord.z,
+        __hipMapTo<float4::Native_vec_>(value));
+#else
+    surfCubemapLayeredwrite(value, surface, coord.x * sizeof(T), coord.y, 6 * coord.w + coord.z);
+#endif
+}"""
             ),
         }
         self.require_helper_function(helper_name, helpers[helper_name])

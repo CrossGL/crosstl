@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -36,11 +37,11 @@ MLX_COPY_ENTRY = "v_copyfloat32float32"
 MLX_COPY_TEMPLATE_ARGUMENTS = {"N": "1", "T": "float", "U": "float"}
 MLX_COPY_GENERATED_ARTIFACTS = {
     "directx": {
-        "sha256": "59d93116085edb8601223a23b024548c9e1bb5f955d6009c2334cf703da52123",
-        "sizeBytes": 1546,
+        "sha256": "ef1d8fea84cde3ab22ad2c80cbaea4802ccf9853ce911cbcb5d46e4429147df9",
+        "sizeBytes": 1541,
     },
     "opengl": {
-        "sha256": "8f7725f7bfc591e6aab8ea65cc1088401d624b0eb4f4a131b10dc06d0569755d",
+        "sha256": "f3dd89d062b1ed343828c0afeae8e95ccea273166a42c6154a4183f9430850cc",
         "sizeBytes": 1668,
     },
 }
@@ -144,6 +145,18 @@ def _expected_scalar_layouts(target: str) -> dict[str, dict]:
     }
 
 
+def _check_directx_copy(generated: str) -> None:
+    """Check the typed input, output and one same-index copy even in drift-report mode."""
+    assert "StructuredBuffer<float> src : register(t0);" in generated.splitlines()
+    assert "RWStructuredBuffer<float> dst : register(u1);" in generated.splitlines()
+    assert len(re.findall(r"\bsrc\b", generated)) == 2
+    assert len(re.findall(r"\bdst\b", generated)) == 2
+    assert any(
+        f"dst[(index + i)] = cast_to_float_float({read});" in generated
+        for read in ("src[(index + i)]", "src.Load((index + i))")
+    )
+
+
 def _build_runtime_package(
     mlx_root: Path, work_dir: Path, target: str
 ) -> tuple[dict, Path]:
@@ -201,7 +214,7 @@ def _build_runtime_package(
         artifact,
         {
             "reachableSpecializationCount": 5,
-            "dependencyDiscoveryWorkCount": 7,
+            "dependencyDiscoveryWorkCount": 8,
             "prunedCandidateCount": 62424,
         },
     )
@@ -230,10 +243,7 @@ def _build_runtime_package(
     generated = (mlx_root / artifact["path"]).read_text(encoding="utf-8")
     if target == "directx":
         assert "float cast_to_float_float(float val)" in generated
-        assert (
-            "dst[(index + i)] = cast_to_float_float(src.Load((index + i)));"
-            in generated
-        )
+        _check_directx_copy(generated)
     else:
         assert "float cast_to_float_float(float val)" in generated
         # GLSL forbids writes to gl_GlobalInvocationID, so the kernel's
@@ -383,3 +393,22 @@ def test_pinned_mlx_copy_executes_through_directx_native_loader():
 
 def test_pinned_mlx_copy_executes_through_opengl_native_loader():
     _execute_pinned_mlx_copy("opengl")
+
+
+@pytest.mark.parametrize("read", ["src[(index + i)]", "src.Load((index + i))"])
+def test_directx_copy_preserves_the_typed_index(read):
+    code = (
+        "StructuredBuffer<float> src : register(t0);\n"
+        "RWStructuredBuffer<float> dst : register(u1);\n"
+        f"dst[(index + i)] = cast_to_float_float({read});"
+    )
+    _check_directx_copy(code)
+    for changed in (
+        code.replace(read, read.replace("+ i", "+ 1")),
+        code.replace("dst[(index + i)]", "dst[0]"),
+        code.replace("register(t0)", "register(t1)"),
+        code.replace("StructuredBuffer<float> src", "RWStructuredBuffer<float> src"),
+        code + "\nfloat extra = src[0];",
+    ):
+        with pytest.raises(AssertionError):
+            _check_directx_copy(changed)
