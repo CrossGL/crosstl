@@ -8,9 +8,9 @@ lines of the runtime's message. The harness binds both probes the way it finds t
 translation that turns those buffers into something else, such as pointers in a uniform block, cannot run in the native
 probe's place.
 
-Slang, WGSL and Rust have no runtime on the coverage hosts, so both probes run as the SPIR-V that the language's
-reference compiler (slangc, naga or rust-gpu) writes for them, on the harness's Vulkan runtime. So do HLSL probes on a
-host without the harness's Direct3D 12 runtime, as the SPIR-V DXC writes. The two go through the same compiler, so a
+Slang, WGSL and Rust normally run as the SPIR-V that the language's reference compiler (slangc, naga or rust-gpu)
+writes for them, on the harness's Vulkan runtime. Selected WGSL probes run directly on WebGPU. HLSL probes on a
+host without the harness's Direct3D 12 runtime run as the SPIR-V DXC writes. The two go through the same compiler, so a
 difference between them comes from the translation. A probe the compiler cannot
 lower keeps its validation result, and so does one whose SPIR-V declares a 16-bit float, because lavapipe skips
 rounding through it. rust-gpu leaves out a storage buffer the probe never reads, so a Rust probe of a call that takes
@@ -1134,7 +1134,9 @@ def _pass(
 
 # naga 30 writes ArrayStride on these Workgroup arrays, which spirv-val rejects under
 # VUID-StandaloneSpirv-None-10684. Both WGSL programs still have to pass naga and Tint.
-_WGSL_WORKGROUP_ARRAYS = frozenset(
+# These six constructs have a WGSL reference with one input and one invocation per workgroup.
+# Keep specialization-array-size on the direct WGSL rows only.
+_WGSL_SHARED_ARRAYS = frozenset(
     {
         "barrier-in-loop",
         "shared-2d-array",
@@ -1142,15 +1144,22 @@ _WGSL_WORKGROUP_ARRAYS = frozenset(
         "shared-memory-in-helper",
         "shared-struct-array",
         "shared-vector-array",
-        "specialization-array-size",
     }
 )
+_WGSL_WORKGROUP_ARRAYS = _WGSL_SHARED_ARRAYS | {"specialization-array-size"}
 
 
 def _webgpu(result: Result) -> bool:
-    """Only same-language WGSL rows. Matrix cells measure the SPIR-V each compiler emits."""
+    """Compare two WGSL shaders directly. Different reference languages still meet in SPIR-V."""
     feature = result.feature
-    if result.into or feature.language != "wgsl":
+    if result.into:
+        if not (
+            result.into == result.reference == "wgsl"
+            and stands_in(feature.language, result.into)
+            and feature.name in _WGSL_SHARED_ARRAYS
+        ):
+            return False
+    elif feature.language != "wgsl":
         return False
     return feature.name == "subgroupElect" or (
         feature.category == "compute"
@@ -1173,11 +1182,17 @@ def _run_webgpu(result: Result) -> Result:
         return replace(result, unrun=f"on {runtime}, {detail}")
     if matches:
         return replace(result, runtime=runtime)
+    reason = REJECTED if detail.startswith("invalid WebGPU translation:") else DIVERGED
+    if result.reference:
+        detail += (
+            f"\n{STAND_IN}. WebGPU runs both WGSL shaders here. "
+            f"The {result.feature.language} source is translated without running it."
+        )
     return replace(
         result,
         runtime=runtime,
         outcome="wrong",
-        detail=f"on {runtime}, the translation computes different results: {detail}",
+        detail=f"on {runtime}, the translation {reason}\n{detail}",
     )
 
 

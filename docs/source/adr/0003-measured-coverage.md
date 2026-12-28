@@ -81,7 +81,15 @@ With `--execute` and the default runtime selection, Dawn runs the native and tra
 on one Vulkan adapter. It checks the elected lanes and the untouched inactive lanes for `subgroupElect`. The
 workgroup probes each run 64 one-invocation workgroups, with identical input words in both runs. The comparison
 checks every output word and a guard after the last one. A missing adapter leaves the probe compile-only.
-Translation matrix cells still test the SPIR-V emitted by each compiler.
+
+For six shared-array constructs, CUDA, HIP, Metal, Mojo and OpenCL C translations to WGSL use the target's
+WGSL probe as their reference. Both WGSL programs run on Dawn. This checks the translated output against
+the construct's reference and says nothing about execution on the source device. These probes have one
+scalar input and one output per invocation. When the source leaves workgroup dimensions to the host, the
+host sets each generated size override to one, as it does for naga. Shader-defined values remain intact.
+This comparison excludes specialization constants and subgroup-size probes. Pairs with two different shader
+languages still compare their compilers' SPIR-V. Selecting `--runtimes vulkan-lavapipe` explicitly preserves
+the SPIR-V path and its validation diagnostics for the WGSL references too.
 
 llvmpipe's OpenGL lacks extensions such as the explicit arithmetic types, so when it rejects a
 native GLSL probe, or a 4.60 translation it can only compile as 4.50, both run again as the SPIR-V glslang writes for
