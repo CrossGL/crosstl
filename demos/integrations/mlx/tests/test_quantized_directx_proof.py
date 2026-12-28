@@ -250,8 +250,8 @@ def _translated_payload(module, mlx_root, work_dir, generated=None):
                 },
                 "provenance": {
                     "pipeline": "entry-scoped-translate",
-                    "intermediate": "crossgl",
                     "targetProfile": "directx-12",
+                    "intermediate": "crossgl",
                 },
                 "entryPoint": {
                     "source": module.MLX_QUANTIZED_ENTRY_POINT,
@@ -567,7 +567,7 @@ def test_quantized_directx_translation_uses_public_project_api(
         lambda payload: payload["artifacts"][0].update(target="opengl"),
         lambda payload: payload["artifacts"][0]["provenance"].pop("targetProfile"),
         lambda payload: payload["artifacts"][0]["provenance"].update(
-            targetProfile="hlsl-vulkan"
+            targetProfile="directx-11"
         ),
         lambda payload: payload["artifacts"][0]["entryPoint"].update(
             target="OtherMain"

@@ -580,8 +580,8 @@ def _translated_artifact(
         }
         and artifact.get("provenance") == {
             "pipeline": "entry-scoped-translate",
-            "intermediate": "crossgl",
             "targetProfile": DIRECTX_TARGET_PROFILE,
+            "intermediate": "crossgl",
         },
         "DirectX artifact provenance does not match pinned quantized.metal",
     )
