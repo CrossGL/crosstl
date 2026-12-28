@@ -175,12 +175,15 @@ def prepare(
         cell.outcome = "harness-error" if route == "reference" else "interface-changed"
         base["message"] = str(error)
         return cell
-    if case.storage_write is not None and target == "spirv":
+    if case.storage_write is not None and target in ("spirv", "glsl"):
         from . import vulkan_resources
 
         try:
+            resources = abi.get("resources", [])
+            if target == "glsl":
+                resources = vulkan_resources.storage_from_glsl(resources)
             cell.expected_storage = vulkan_resources.after_store(
-                abi.get("resources", []), *case.storage_write
+                resources, *case.storage_write
             )
         except InterfaceChanged as error:
             cell.outcome = "interface-changed"
@@ -282,7 +285,7 @@ def evaluate(cell, job, size, result):
             return {
                 "outcome": "harness-error",
                 "execution": result,
-                "message": "Vulkan storage readback is missing",
+                "message": "Storage readback is missing",
             }
         actual = path.read_bytes()
         expected = cell.expected_storage

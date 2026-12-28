@@ -299,7 +299,7 @@ DXC and Mesa failures can be reproduced in Docker on Linux.
 Scheduled and manually dispatched Linux coverage runs check OpenGL and
 Vulkan resource readbacks after uploading the measurements. The checks
 include intentionally changed texels, shadow references, counter operations,
-image sample counts and texture layers. For Vulkan's single-texel writes,
+image sample counts and texture layers. For OpenGL and Vulkan single-texel writes,
 one invocation writes a float, uint or normalized texel. The host compares
 the whole image or texel buffer, including every untouched texel.
 With Mesa, glslang, SPIRV-Tools,

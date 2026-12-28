@@ -226,6 +226,7 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "-q",
         "-rs",
         "tests/conformance/test_glsl_resources.py::test_coverage_compares_resource_reads_on_llvmpipe",
+        "tests/conformance/test_glsl_resources.py::test_llvmpipe_compares_storage_writes",
         "tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes",

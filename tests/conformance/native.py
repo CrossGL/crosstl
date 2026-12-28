@@ -229,7 +229,14 @@ def execute_opengl(job):
             constants.bind_to_uniform_block(block["slot"])
         resources = glsl_resources.bind(job)
         shader.run(group_x=_groups(job))
+        if job.get("read_storage"):
+            context.memory_barrier(
+                moderngl.TEXTURE_UPDATE_BARRIER_BIT | moderngl.BUFFER_UPDATE_BARRIER_BIT
+            )
         context.finish()
+        if job.get("read_storage"):
+            data = glsl_resources.read_storage(job, resources)
+            (Path(job["directory"]) / "storage.bin").write_bytes(data)
         for buffer, filename in buffers:
             if filename is not None:
                 (Path(job["directory"]) / filename).write_bytes(buffer.read())

@@ -412,6 +412,19 @@ def _levels(record: dict) -> int:
     return glsl_resources.levels(record["dimension"], record["type"] == STORAGE_IMAGE)
 
 
+def storage_from_glsl(records: list[dict]) -> list[dict]:
+    """Use the same packed texels as Vulkan for the corresponding OpenGL image.
+
+    Both harnesses generate the same initial texels. OpenGL uploads four components
+    and converts to the internal format, which :func:`element_bytes` packs directly.
+    """
+    if len(records) != 1 or records[0]["kind"] != "image":
+        raise InterfaceChanged("Expected one OpenGL storage image or buffer texture")
+    record = records[0]
+    kind = STORAGE_TEXEL if record["dimension"] == "Buffer" else STORAGE_IMAGE
+    return [dict(record, type=kind)]
+
+
 def after_store(
     records: list[dict], dimension: str, image_format: str, layer: int, texel: bytes
 ) -> bytes:
@@ -434,7 +447,7 @@ def after_store(
     initial = element_bytes(record, record["ordinal"])
     stride = width * height * depth * len(texel)
     if not 0 <= layer < layers or stride * layers != len(initial):
-        raise ValueError("The expected store does not fit the Vulkan resource")
+        raise ValueError("The expected store does not fit the resource")
     offset = layer * stride
     return initial[:offset] + texel + initial[offset + len(texel) :]
 

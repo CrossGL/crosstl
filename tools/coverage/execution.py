@@ -1022,7 +1022,9 @@ def _execute(
             else tuple(probe_inputs(result.feature, name) for name in names)
         )
         write = None
-        if runs_as == "spirv" and (expected := expected_storage_write(result.feature)):
+        if runs_as in ("spirv", "glsl") and (
+            expected := expected_storage_write(result.feature)
+        ):
             if names != ("fin",):
                 skipped[index] = (
                     "its single-texel store requires a single float input buffer"

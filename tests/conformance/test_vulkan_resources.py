@@ -11,7 +11,7 @@ import struct
 
 import pytest
 
-from . import glsl_resources, vulkan_resources
+from . import glsl_resources, storage_controls, vulkan_resources
 from .interface import InterfaceChanged, interface
 from .runtimes import RUNTIMES, Provision, provision
 
@@ -670,35 +670,9 @@ def test_coverage_compares_resource_reads_on_lavapipe(native, translated, expect
 @pytest.mark.skipif(
     not _NATIVE, reason="set CROSSTL_CONFORMANCE_NATIVE=1 to execute on native runtimes"
 )
-@pytest.mark.parametrize(
-    "name, before, after",
-    [
-        ("storage-image", "vec4(fin[i])", "vec4(vec3(fin[i]), -5.0)"),
-        ("storage-image-1d", "imageStore(img, 0,", "imageStore(img, 1,"),
-        ("storage-image-3d", "ivec3(0, 0, 0)", "ivec3(0, 0, 1)"),
-        ("storage-image-array", "ivec3(0, 0, 1)", "ivec3(0, 0, 0)"),
-        ("storage-texel-buffer", "imageStore(", "if (fin[i] > 100.0) imageStore("),
-        ("integer-storage-image", "uint(fin[i])", "uint(fin[i]) + 1u"),
-        ("unorm-storage-image", "vec4(fin[i])", "vec4(0.5)"),
-        # Retain the intended write but change an otherwise untouched texel.
-        (
-            "storage-image",
-            "outp[i]",
-            "imageStore(img, ivec2(1, 0), vec4(1.0)); outp[i]",
-        ),
-    ],
-)
+@pytest.mark.parametrize("name, before, after", storage_controls.MUTATIONS)
 def test_lavapipe_compares_storage_writes(name, before, after):
-    from tests.coverage.construct_grammar import construct_feature
-    from tools.coverage import probes
-
-    source = probes.build(construct_feature("glsl", name), "glsl").source
-    assert before in source
-    same = _run(source, source.replace("binding = 4", "binding = 7"), storage=name)
-    assert same.outcome == "supported", same
-    other = _run(source, source.replace(before, after), storage=name)
-    assert other.outcome == "wrong", other
-    assert "Storage resource differs at byte" in other.detail, other.detail
+    storage_controls.compare_writes(_run, name, before, after)
 
 
 @pytest.mark.skipif(
