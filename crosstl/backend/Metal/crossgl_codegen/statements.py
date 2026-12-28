@@ -18,6 +18,7 @@ from ..atomic_result_conversions import (
     convert_atomic_result,
     is_atomic_result_call,
 )
+from ..bit_field_members import promoted_bit_field_update
 from ..free_operator_names import COMPOUND_OPERATORS
 from ..half_texels import render_half_texel_operand
 from ..implicit_constructor_conversions import converted_assignment_value
@@ -509,6 +510,7 @@ class MetalStatementMixin:
         )
 
     def generate_assignment_statement(self, node, is_main):
+        node = promoted_bit_field_update(self, node) or node
         contracted_assignment = self.generate_metal_contracted_assignment(node, is_main)
         if contracted_assignment is not None:
             return contracted_assignment
