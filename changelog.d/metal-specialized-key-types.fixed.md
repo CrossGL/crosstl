@@ -1,1 +1,0 @@
-- Metal: `using Key = typename radix_bits<T>::type;` in a kernel template chooses the right `enable_if_t` helper in `last<Key>(…)`, also where `radix_bits` has specializations (PyTorch's sort).

@@ -1,1 +1,0 @@
-Mojo input and output translate `std.math.scalb` on `Float32` scalars and vectors. CrossGL keeps the native call in Mojo output and preserves fractional exponents, signed zeros and gradual underflow on other targets (#2320, #2321).

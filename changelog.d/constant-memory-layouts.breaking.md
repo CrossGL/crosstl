@@ -1,1 +1,0 @@
-`__constant__` memory of CUDA and HIP kernels that the host fills is read at the offsets of the C declaration. HLSL, GLSL, SPIR-V, Slang, Metal, OpenCL C and Rust output spaced the elements of an array of `float` 16 bytes apart, so a host that wrote them that way has to write them next to each other now.

@@ -1,1 +1,0 @@
-- Fragment shaders imported from Slang now read `SV_PointCoord` as point coordinates in GLSL, GLSL ES, WebGL, SPIR-V, Rust and Metal output.

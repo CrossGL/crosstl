@@ -1,1 +1,0 @@
-- Slang keeps fragment outputs as output parameters when the shader returns early, preserving writes on every exit path.
