@@ -40,6 +40,7 @@ from .opencl_types import (
     NULL,
     QUEUE,
     RESERVE_ID,
+    SIZE_T,
     UINT,
     CLType,
     convert_type,
@@ -670,6 +671,12 @@ class OpenCLExpressionMixin:
         computed = self.matrix_call(name, arguments)
         if computed is not None:
             return computed
+        if name == "size_t":
+            # Native OpenCL casts arrive as calls. Keep the device's address width.
+            if len(arguments) != 1:
+                refuse("constructor: size_t takes one argument")
+            text, source = self.expression(arguments[0])
+            return convert(text, source, SIZE_T), SIZE_T
         constructed = type_from_name(name)
         if constructed is not None:
             return self._value_constructor(CLType("value", constructed), arguments)
