@@ -231,9 +231,7 @@ def _device_check(detail: str) -> tuple[str, str] | None:
         return None
     if linking.found(first):
         return "linked", match[1]
-    if execution.found(first) or first.startswith(
-        "on webgpu-vulkan, the translation computes different results:"
-    ):
+    if execution.found(first):
         return "runtime", match[1]
     return None
 
@@ -440,7 +438,8 @@ def bug_body(
         )
     first = features[0]
     linked = linking.found(first.get("detail") or "")
-    executed = linked or execution.found(first.get("detail") or "")
+    ran = execution.failure(first.get("detail") or "")
+    executed = linked or bool(ran)
     if linked:
         probe = "CrossGL probe" if direction == "output" else "probe"
         native = f"native {chart.name(language)} probe"
@@ -451,10 +450,9 @@ def bug_body(
     elif executed:
         probe = "CrossGL probe" if direction == "output" else "probe"
         native = f"native {chart.name(language)} probe"
-        ran = (first.get("detail") or "").partition("\n")[0]
-        if execution.REBOUND in ran:
+        if ran == execution.REBOUND:
             failure = f"it does not bind the buffers the {native} binds, so it cannot run in its place"
-        elif execution.REJECTED in ran:
+        elif ran == execution.REJECTED:
             failure = f"the runtime that runs the {native} rejects it"
         else:
             failure = f"run, it does not compute what the {native} computes"

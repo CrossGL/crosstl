@@ -171,3 +171,34 @@ def test_partial_compiler_runs_also_retain_unmeasured_group_members():
     assert set(issues._covered(edit.body)) == {"sin", "cos"}
     assert "Still awaiting a compiler verdict for `cos`." in edit.body
     assert not issues.plan(partial, issues_after(changes, state))
+
+
+@pytest.mark.parametrize(
+    "reason,failure",
+    [
+        ("lane 1 expected 1, got 0", execution.DIVERGED),
+        ("invalid WebGPU translation: pipeline rejected", execution.REJECTED),
+    ],
+)
+def test_legacy_webgpu_reports_reproduce_the_original_device_check(reason, failure):
+    device = "webgpu-vulkan"
+    detail = f"on {device}, the translation computes different results: {reason}"
+    assert execution.failure(detail) == failure
+    assert not execution.found(f"on {device}, no Vulkan adapter")
+    feature = feature_entry("subgroupElect", "wrong", detail=detail) | {
+        "runtime": device
+    }
+    failed = _row(feature, direction="input") | {"language": "wgsl"}
+    state, bug = _open(failed)
+    assert "--feature subgroupElect --execute" in bug.body
+    if failure == execution.REJECTED:
+        assert "the runtime that runs the native WGSL probe rejects it" in bug.body
+    archived = replace(bug, body=bug.body.replace(" --execute", ""))
+    state[state.index(bug)] = archived
+    for runtime in ("", DEVICE, device):
+        good = feature_entry("subgroupElect", "supported") | {"runtime": runtime}
+        rerun = _row(good, direction="input") | {"language": "wgsl"}
+        changes = issues.plan(coverage_report(rerun), state)
+        assert any(a.kind == "close" and a.number == bug.number for a in changes) == (
+            runtime == device
+        )

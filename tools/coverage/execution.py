@@ -241,6 +241,13 @@ def failure(detail: str) -> str:
     first = detail.partition("\n")[0]
     if not first.startswith("on "):
         return ""
+    # Older Dawn diagnostics included the failing lane or pipeline rejection on this line.
+    webgpu = "on webgpu-vulkan, the translation computes different results:"
+    if first.startswith(webgpu):
+        reason = first.removeprefix(webgpu).strip()
+        return (
+            REJECTED if reason.startswith("invalid WebGPU translation:") else DIVERGED
+        )
     said = (DIVERGED, REBOUND, *_BROKEN.values())
     return next((text for text in said if f"the translation {text}" in first), "")
 
