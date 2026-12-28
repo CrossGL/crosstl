@@ -229,7 +229,14 @@ def execute_opengl(job):
             constants.bind_to_uniform_block(block["slot"])
         resources = glsl_resources.bind(job)
         shader.run(group_x=_groups(job))
+        if job.get("read_storage"):
+            context.memory_barrier(
+                moderngl.TEXTURE_UPDATE_BARRIER_BIT | moderngl.BUFFER_UPDATE_BARRIER_BIT
+            )
         context.finish()
+        if job.get("read_storage"):
+            data = glsl_resources.read_storage(job, resources)
+            (Path(job["directory"]) / "storage.bin").write_bytes(data)
         for buffer, filename in buffers:
             if filename is not None:
                 (Path(job["directory"]) / filename).write_bytes(buffer.read())
@@ -267,6 +274,8 @@ def execute_vulkan(job):
 
         # The images, samplers and texel buffers :mod:`.vulkan_resources` describes.
         args.append(f"res:{vulkan_resources.manifest(job['resources'], directory)}")
+    if job.get("read_storage"):
+        args.append(f"readback:{directory / 'storage.bin'}")
     # lavapipe runs the workgroups in index order without worker threads, so image atomics do not depend on
     # scheduling (:mod:`.vulkan_resources`).
     env = {**os.environ, "LP_NUM_THREADS": "0"} if job.get("ordered") else None

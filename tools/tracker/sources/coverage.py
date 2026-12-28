@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 import shlex
 from collections import defaultdict
+from dataclasses import replace
 
 from tools.coverage import (
     causes,
@@ -809,11 +810,21 @@ def matrix(report: dict, repository: str) -> Scan:
     )
 
 
-def scan(report: dict, repository: str, *, published: bool = False) -> list[Scan]:
+def scan(
+    report: dict,
+    repository: str,
+    *,
+    published: bool = False,
+    replayed: dict | None = None,
+) -> list[Scan]:
     """The daily tracker verifies all published sections together after extracting their findings."""
+    measured = matrix(replayed or report, repository)
+    if replayed is not None:
+        # A different output is not a passing check. Keep every existing report intact.
+        measured = replace(measured, create_only=True)
     return [
         rows(report, repository),
-        matrix(report, repository),
+        measured,
         *probes.scan(report, repository, published=published),
         *runtime.scan(report, repository, published=published),
     ]

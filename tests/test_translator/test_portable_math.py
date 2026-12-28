@@ -124,6 +124,28 @@ def test_cuda_and_hip_keep_their_library_calls(tmp_path, backend):
     assert f"{P.PREFIX}fdim(" not in code
 
 
+def test_pi_polynomials_keep_their_rounding_steps(tmp_path):
+    body = "outp[i] = cospi(x);"
+    glsl = _translate(tmp_path, body, "opengl")
+    for name in ("sin_kernel", "cos_kernel"):
+        definition = glsl.rsplit(P.PREFIX + name + "(float ", 1)[1].split("}", 1)[0]
+        assert "precise float " + P.PREFIX + "v_tail" in definition
+
+    assembly = _translate(tmp_path, body, "vulkan")
+    protected = set(re.findall(r"OpDecorate (%\w+) NoContraction", assembly))
+    # Both polynomials are straight-line functions. The reduction and
+    # entry point call them and need no blanket restriction of their own.
+    polynomials = [
+        fn
+        for fn in re.findall(r"OpFunction .*?OpFunctionEnd", assembly, re.S)
+        if "OpFMul" in fn and "OpFunctionCall" not in fn
+    ]
+    assert len(polynomials) == 2
+    for fn in polynomials:
+        operations = set(re.findall(r"(%\w+) = OpF(?:Add|Sub|Mul) ", fn))
+        assert operations and operations <= protected
+
+
 def test_glsl_helpers_compile(tmp_path):
     if shutil.which("glslangValidator") is None:
         pytest.skip("glslangValidator is not installed")

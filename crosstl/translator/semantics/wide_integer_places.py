@@ -10,10 +10,10 @@ integers are replaced, and :func:`keep_places` puts them there afterwards:
 
 * std430 aligns a ``uvec2`` to 8 bytes, so a structured buffer whose element it lays out as HLSL does becomes a std430
   buffer;
-* the members of a constant buffer get the offsets that they had.
+* the members of a constant buffer, and those of the structures it holds, get the offsets that they had.
 
-A buffer that neither brings back, such as a constant buffer with a structure that holds the integer, is returned, and
-the program is refused.
+A buffer that neither brings back is returned, and the program is refused. One example is a constant buffer with a
+structure that another buffer lays out by other rules.
 """
 
 from __future__ import annotations
@@ -116,10 +116,18 @@ class _Places:
             return None
 
     def starts(self, block):
-        """The offsets of the members of the constant buffer ``block``."""
+        """The offsets of the members of the constant buffer ``block`` and of each structure it holds, by its name."""
         held = crossgl_struct_layout_type(block.name, _members(block), self.members_of)
-        placements = struct_placements(held, HLSL_CBUFFER_LAYOUT)[0]
-        return [placement.offset for placement in placements]
+        starts, pending = {}, [held]
+        while pending:
+            shape = pending.pop()
+            if shape.kind == "array":
+                pending.append(shape.element)
+            elif shape.kind == "struct" and shape.struct_name not in starts:
+                placements = struct_placements(shape, HLSL_CBUFFER_LAYOUT)[0]
+                starts[shape.struct_name] = [place.offset for place in placements]
+                pending.extend(member for _name, member in shape.members)
+        return starts
 
     def in_std430(self, node):
         """Whether std430 puts the elements of the structured buffer ``node`` where HLSL does."""
@@ -149,6 +157,20 @@ def placed_words(program):
     return found
 
 
+def _place(members, starts):
+    """Give ``members`` the byte offsets ``starts``."""
+    for member, start in zip(members, starts):
+        offset = A.LiteralNode(start, A.PrimitiveType("int"))
+        member.attributes = [
+            *(
+                attribute
+                for attribute in member.attributes or []
+                if str(attribute.name).lower() not in ("offset", "packoffset")
+            ),
+            A.AttributeNode("offset", [offset]),
+        ]
+
+
 def keep_places(program, before):
     """Put the pairs of the declarations ``before`` where the integers were; return one where that is not possible."""
     places = _Places(program)
@@ -162,16 +184,13 @@ def keep_places(program, before):
                 if attribute.name == "buffer_layout":
                     attribute.arguments = [A.IdentifierNode("std430")]
             continue
-        for member, start in zip(node.members, kept):
-            offset = A.LiteralNode(start, A.PrimitiveType("int"))
-            member.attributes = [
-                *(
-                    attribute
-                    for attribute in member.attributes or []
-                    if str(attribute.name).lower() not in ("offset", "packoffset")
-                ),
-                A.AttributeNode("offset", [offset]),
-            ]
-        if places.words(node, layout) != words:
+        now = places.starts(node)
+        for name, starts in kept.items():
+            if now[name] != starts:
+                held = node if name == node.name else places.structs[name]
+                _place(held.members, starts)
+    # A structure whose members were placed for a constant buffer may be the element of another buffer too.
+    for node, layout, words, _kept in before:
+        if declared_layout(node) == layout and places.words(node, layout) != words:
             return node
     return None

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools.coverage import execution, gles_compute, issues, linking, report
+from tools.coverage import execution, gles_compute, issues, linking, probes, report
 from tools.coverage.model import Feature, Result
 
 SOURCE = """#version 320 es
@@ -120,6 +120,49 @@ def test_a_missing_readback_cannot_be_counted_or_recover_an_issue(monkeypatch):
     data = report.build([linked], ["gles"], ["output"], execute=True)
     row = data["backends"][0]
     assert row["executes"] and row["executed"] == 0 and row["linked"] == 1
+
+
+def test_short_circuit_requires_the_complete_native_pattern():
+    import numpy as np
+
+    name = "short-circuit-logic"
+    assert execution.direct_inputs(name, "fin")[:6].tolist() == [2, -1, 2, 2, 1, -1]
+    assert execution.direct_inputs(name, "iin")[:6].tolist() == [1, 0, -1, 2, 0, 1]
+    pattern = np.array([1, 2, 2, 0, 0, 2], np.float32).view(np.uint32)
+    pattern[3:5] = execution._UNWRITTEN
+    words = np.resize(pattern, execution.THREADS)
+    assert execution.short_circuit_writes("float", words)
+    assert not execution.short_circuit_writes("int", words)
+    assert not execution.short_circuit_writes("float", words[:-1])
+    for lane in (0, 2, 3, 4, 5, execution.THREADS - 1):
+        changed = words.copy()
+        changed[lane] ^= 1
+        assert not execution.short_circuit_writes("float", changed)
+
+
+def test_es_short_circuit_distinguishes_missing_and_extra_writes():
+    pytest.importorskip("moderngl")
+    from tests.coverage.test_linking import _context
+
+    if not _context("opengles"):
+        pytest.skip("EGL cannot make an OpenGL ES context here")
+    feature = Feature("gles", "control-flow", "short-circuit-logic", None)
+    source = probes.build(feature, "gles").source
+    extra = source.replace("if (iin[i] >", "outp[i] = 0.0; if (iin[i] >")
+    missing = source.replace("iin[i] < 0 || ", "")
+    changed = source.replace("outp[i] = 1.0;", "outp[i] = 3.0;")
+    pairs = [(source, s) for s in (source, extra, missing, changed)]
+    pairs += [(s, s) for s in (extra, missing, changed)]
+    cases = [replace(_probe(a, b), feature=feature) for a, b in pairs]
+    results, used = execution.run(cases, gles_compute.RUNTIME, workers=1)
+    assert used == [gles_compute.RUNTIME]
+    assert results[0].runtime == used[0] and results[0].outcome == "supported"
+    for result, lane in zip(results[1:4], (3, 2, 0)):
+        assert result.outcome == "wrong" and result.runtime == used[0]
+        assert f"word {lane}" in result.detail
+    for result in results[4:]:
+        assert result.outcome == "supported" and result.linked == used[0]
+        assert not result.runtime and "native conditional writes" in result.unrun
 
 
 def test_es_comparisons_are_isolated_from_the_next_probe_and_the_link_pass(monkeypatch):

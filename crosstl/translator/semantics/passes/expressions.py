@@ -87,7 +87,7 @@ def run(program, report, entry_point=None) -> None:
     write_vector_conversions(program, report.source, report.target)
     convert_narrow_operands(program, report.source, report.target)
     lower_runtime_global_initializers(program, report.target)
-    lower_portable_math(program, report.target)
+    lower_portable_math(program, report.target, source=report.source)
     lower_integer_dots(program, report.target)
     lower_packed_functions(program, report.target)
     rewrite_hlsl_call_forms(program, report.target)

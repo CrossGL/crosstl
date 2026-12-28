@@ -26,6 +26,7 @@ manual run (:func:`due`).
 from __future__ import annotations
 
 import datetime
+import hashlib
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
@@ -46,6 +47,7 @@ from . import (
 from .model import MATRIX_AGE_HOURS, PAIR, Feature, Result, Score, Type
 
 DIRECTION = PAIR
+MAX_REPLAY_BYTES = 8192
 MAX_AGE = datetime.timedelta(hours=MATRIX_AGE_HOURS)
 # Most matrix cells run with their target. Only the Metal host has both xcrun
 # for the uniform-shaped source and glslang for its WebGL translation.
@@ -339,7 +341,8 @@ def plan(
     return measured
 
 
-def _scored(features: list[dict]) -> dict:
+def scored(features: list[dict]) -> dict:
+    """Recount a measured cell after omitting features without usable evidence."""
     score = Score()
     for feature in features:
         score.add(feature["outcome"])
@@ -423,7 +426,7 @@ def reconcile(report: dict, previous: dict | None = None) -> dict:
                 }
             features.append(feature)
         kept.append(
-            {**_recount(cell, features), **_scored(features), "features": features}
+            {**_recount(cell, features), **scored(features), "features": features}
         )
     return {**report, "pairs": kept, "matrix": stamp}
 
@@ -644,7 +647,17 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
             partner = replace(partner, target=fallback)
             verdict = runner._validated(target, translated, stage, "", fallback)
     if not verdict.accepted:
-        return result("wrong", verdict.log)
+        failed = result("wrong", verdict.log)
+        if len(probe.source.encode()) > MAX_REPLAY_BYTES:
+            return failed
+        return replace(
+            failed,
+            rejected={
+                "source": probe.source,
+                "suffix": probe.suffix,
+                "sha256": hashlib.sha256(translated.encode()).hexdigest(),
+            },
+        )
     comment = placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment))

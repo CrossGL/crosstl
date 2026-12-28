@@ -14,10 +14,12 @@ SYNC_INIT = """
 from .sync import (
     AMDScheduleBarrierMask,
     async_copy_arrive,
+    cp_async_bulk_commit_group,
     cp_async_bulk_wait_group,
     mbarrier_arrive,
     mbarrier_init,
     named_barrier,
+    named_barrier_arrive,
     s_waitcnt_barrier,
     schedule_group_barrier,
 )
@@ -27,6 +29,14 @@ SYNC = """
 def named_barrier[
     num_threads: Int32,
 ](id: Int32 = 0):
+    pass
+
+
+def named_barrier_arrive[num_threads: Int32](id: Int32 = 0):
+    pass
+
+
+def cp_async_bulk_commit_group():
     pass
 
 
@@ -78,7 +88,7 @@ def sync_features(sync=SYNC):
 
 def test_a_barrier_object_is_a_pointer_into_shared_memory():
     features = sync_features()
-    shared = Param(Type("float"), "workgroup address")
+    shared = Param(Type("uint64"), "workgroup address")
     assert features["mbarrier_init"].signature == Signature(
         VOID, (shared, Param(Type("int")))
     )
@@ -102,24 +112,57 @@ def lines(feature, language):
     return [line.strip() for line in source.splitlines()]
 
 
+@pytest.mark.parametrize("name", ["named_barrier", "named_barrier_arrive"])
+def test_all_threads_reach_the_named_barrier(name):
+    feature = sync_features()[name]
+    source = lines(feature, "crossgl")
+    assert f"{name}({THREADS}, 0);" in source
+    assert any(f"local_size_x = {THREADS}," in line for line in source)
+    assert not any("if (" in line for line in source)
+
+
+def test_bulk_wait_keeps_its_read_mode():
+    wait = sync_features()["cp_async_bulk_wait_group"]
+    assert "cp_async_bulk_wait_group(1, true);" in lines(wait, "crossgl")
+
+
+@pytest.mark.parametrize(
+    "name,old,new",
+    [
+        ("named_barrier", "id: Int32 = 0", "id: Int32 = 2"),
+        ("named_barrier_arrive", "id: Int32 = 0", "id: Int32 = 7"),
+        ("cp_async_bulk_wait_group", "read: Bool = True", "read: Bool = False"),
+    ],
+)
+def test_new_defaults_do_not_reuse_the_probe(name, old, new):
+    feature = sync_features(SYNC.replace(old, new))[name]
+    with pytest.raises(probes.NoSpelling, match="parameters or defaults"):
+        probes.build(feature, "crossgl")
+
+
 def test_mojo_allocates_the_barrier_in_shared_memory_and_crossgl_declares_it():
     init = sync_features()["mbarrier_init"]
     source = lines(init, "mojo")
     assert "from std.memory import stack_allocation" in source
     assert "from max.gpu.memory import AddressSpace" in source
     assert (
-        "var a0 = stack_allocation[1, Float32, address_space=AddressSpace.SHARED]()"
+        "var a0 = stack_allocation[1, UInt64, address_space=AddressSpace.SHARED]()"
         in source
     )
-    assert "a0[0] = fin[i + 0]" in source
+    assert "a0[0] = UInt64(uin[i + 0])" in source
     assert "mbarrier_init(a0, a1)" in source
     source = lines(init, "crossgl")
-    assert "shared float a0;" in source
-    assert "a0 = fin[i + 0u];" in source
+    assert "shared uint64_t a0;" in source
+    assert "a0 = uint64_t(uin[i + 0u]);" in source
     assert "mbarrier_init(&a0, a1);" in source
-    # A language without pointers says so rather than spelling one.
-    with pytest.raises(probes.ProbeError, match="no probe passes glsl a pointer"):
+    # Test the address requirement separately from the dialect's 64-bit type check.
+    with pytest.raises(probes.ProbeError, match="no 64-bit integer probe for glsl"):
         probes.build(replace(init, language="glsl"), "glsl")
+    narrow = Signature(
+        VOID, (Param(Type("uint"), "workgroup address"), Param(Type("int")))
+    )
+    with pytest.raises(probes.ProbeError, match="no probe passes glsl a pointer"):
+        probes.build(replace(init, language="glsl", signature=narrow), "glsl")
 
 
 def test_default_wait_counts_leave_a_workgroup_execution_barrier(tmp_path):
@@ -160,13 +203,12 @@ def test_a_standalone_wait_has_no_execution_barrier():
     assert wait.crossgl != "workgroupExecutionBarrier"
 
 
-def test_a_scheduling_group_takes_every_alu_instruction_and_crossgl_has_none():
+def test_scheduling_group_operands_are_immediate_on_both_paths():
     group = sync_features()["schedule_group_barrier"]
     source = lines(group, "mojo")
     assert "from max.gpu.sync import AMDScheduleBarrierMask" in source
-    assert "schedule_group_barrier(AMDScheduleBarrierMask.ALL_ALU, a1, a2)" in source
-    with pytest.raises(probes.NoSpelling, match="no AMD instruction scheduling"):
-        probes.build(group, "crossgl")
+    assert "schedule_group_barrier(AMDScheduleBarrierMask.ALL_ALU, 1, 0)" in source
+    assert "schedule_group_barrier(1, 1, 0);" in lines(group, "crossgl")
 
 
 @pytest.mark.skipif(

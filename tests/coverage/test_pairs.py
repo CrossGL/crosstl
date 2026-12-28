@@ -1,6 +1,9 @@
+import hashlib
+from dataclasses import replace
+
 import pytest
 
-from tools.coverage import ir, pairs, runner, validators
+from tools.coverage import ir, pairs, report, runner, validators
 from tools.coverage.model import Feature, Param, Signature, Type
 
 VEC3 = Type("float", (3,))
@@ -261,6 +264,35 @@ def test_a_rejected_translation_is_wrong(monkeypatch):
     assert "bad" in result.detail
 
 
+def test_only_bounded_rejections_travel_with_a_published_matrix(monkeypatch, tmp_path):
+    monkeypatch.setattr(validators, "available", lambda language, target="": True)
+    monkeypatch.setattr(validators, "validate", _rejecting(translation=True))
+    monkeypatch.setattr(runner, "translate", lambda *args: "bad shader")
+    result = pairs.run_pair(GLSL_ABS, "glsl", "hlsl", HLSL_ABS)
+    assert result.rejected["sha256"] == hashlib.sha256(b"bad shader").hexdigest()
+    assert result.rejected["suffix"] == ".comp"
+    assert "abs(" in result.rejected["source"]
+    results = [
+        replace(result, feature=replace(GLSL_ABS, name=name))
+        for name in ("c", "a", "b")
+    ]
+    data = report.build(results, [], [], cells=[("glsl", "hlsl")])
+    for name, content in report.site(data).items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    (cell,) = report.load(tmp_path / "coverage.json")["pairs"]
+    assert cell["counts"]["wrong"] == 3
+    assert [f.get("rejected") for f in cell["features"]] == [
+        result.rejected,
+        result.rejected,
+        None,
+    ]
+    monkeypatch.setattr(pairs, "MAX_REPLAY_BYTES", 1)
+    oversized = pairs.run_pair(GLSL_ABS, "glsl", "hlsl", HLSL_ABS)
+    assert oversized.outcome == "wrong" and not oversized.rejected
+
+
 def test_a_feature_the_target_rejects_in_its_own_probe_is_untested(monkeypatch):
     monkeypatch.setattr(validators, "available", lambda language, target="": True)
     monkeypatch.setattr(validators, "validate", _rejecting(translation=False))
@@ -270,6 +302,7 @@ def test_a_feature_the_target_rejects_in_its_own_probe_is_untested(monkeypatch):
     result = pairs.run_pair(GLSL_ABS, "glsl", "hlsl", HLSL_ABS)
     assert result.outcome == "untested"
     assert result.detail == "the target's own probe is rejected: error: bad"
+    assert not result.rejected
 
 
 def test_a_placeholder_in_the_translation_is_wrong(monkeypatch, checked):
@@ -281,6 +314,7 @@ def test_a_placeholder_in_the_translation_is_wrong(monkeypatch, checked):
     result = pairs.run_pair(GLSL_ABS, "glsl", "hlsl", HLSL_ABS)
     assert result.outcome == "wrong"
     assert "abs not supported" in result.detail
+    assert not result.rejected
 
 
 def test_a_feature_without_a_native_probe_is_untested():

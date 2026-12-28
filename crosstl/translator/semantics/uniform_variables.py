@@ -143,6 +143,36 @@ def _is_narrow_table(variable, structs) -> bool:
     return value is not None and value.kind in "iu" and value.bits < 32
 
 
+def _points_to_rows(node, name, rows) -> bool:
+    """Whether an expression below ``node`` takes fewer than ``rows`` subscripts of the array ``name``.
+
+    Its value is a pointer to rows then, which Metal output writes as a structure only for buffers.
+    """
+    taken = 0
+    while isinstance(node, A.ArrayAccessNode):
+        if _points_to_rows(node.index_expr, name, rows):
+            return True
+        node, taken = node.array_expr, taken + 1
+    if isinstance(node, A.IdentifierNode):
+        return node.name == name and taken < rows
+    return any(
+        _points_to_rows(get_child(node, field, key), name, rows)
+        for field, key in child_slot_list(node)
+    )
+
+
+def _has_row_pointers(program, table) -> bool:
+    """Whether ``program`` makes a pointer to rows of the array of arrays ``table``."""
+    rows, element = 0, table.var_type.element_type
+    while isinstance(element, A.ArrayType):
+        rows, element = rows + 1, element.element_type
+    return any(
+        _points_to_rows(function.body, table.name, rows)
+        for function in iter_functions(program)
+        if rows and isinstance(getattr(function, "body", None), A.ASTNode)
+    )
+
+
 def _read_member(node, name, member):
     """Write each use of the variable ``name`` below ``node`` as its ``member``."""
     for field, key in child_slot_list(node):
@@ -159,9 +189,13 @@ def _wrap_tables(program, tables, used):
     _make_names_unique(program, functions, tables)
     for table in tables:
         literal_counts(table.var_type)
+        # ``@packed`` says how the elements are stored.
+        attributes = table.attributes or []
+        packed = [a for a in attributes if str(a.name).lower() == "packed"]
+        table.attributes = [a for a in attributes if a not in packed]
         struct = A.StructNode(
             _unique(f"{table.name}_table", used),
-            [A.StructMemberNode("elements", table.var_type)],
+            [A.StructMemberNode("elements", table.var_type, attributes=packed)],
         )
         program.structs = [*(program.structs or []), struct]
         table.var_type = A.NamedType(struct.name)
@@ -208,6 +242,7 @@ def lower_uniform_variables(program, target) -> None:
             for v in variables
             if getattr(v, "initial_value", None) is None
             and _is_narrow_table(v, structs)
+            and not _has_row_pointers(program, v)
         ]
         _wrap_tables(program, tables, used)
     for variable in variables:

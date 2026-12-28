@@ -1,4 +1,4 @@
-"""Run supported compute probes on a GPU runtime and compare what they compute with the native probe.
+"""Run supported compute probes on a device and compare what they compute with the native probe.
 
 A translation the reference tool accepts can still compute something else. Where Core's conformance harness
 (``tests/conformance``) has a runtime for a language, the native probe and CrossTL's translation run there on the
@@ -78,7 +78,7 @@ round correctly, such as ``normalize``, in other steps, and may lose the sign of
 floats match within a few rounding errors there (:func:`rounding`).
 
 A cell of the translation matrix (:mod:`.pairs`) translates a native probe in one language into another. The two run
-on the same runtime only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
+on the same device in a matrix cell only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
 for HLSL and glslang for GLSL, on the Vulkan runtime. A translation out of Metal, CUDA, HIP, OpenCL C or Mojo has no
 native probe that runs there. The target's probe stands in when it has the same semantics, with CUDA and OpenCL C numeric
 widths supplied independently of the Vulkan device (:func:`stands_in`). Those languages, apart from Metal,
@@ -97,14 +97,24 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import executed, gles_compute, lanes, lowering, ray_addresses, tint, validators
+from . import (
+    executed,
+    gles_compute,
+    lanes,
+    lowering,
+    opencl_compute,
+    ray_addresses,
+    tint,
+    validators,
+)
 from .model import Feature, Result, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .storage_probes import BufferProbe, buffer_probe
+from .storage_writes import expected as expected_storage_write
 
 # Row comparators with their own native host. Each decides which two-source compute probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
-_DIRECT = {"gles": gles_compute}
+_DIRECT = {"gles": gles_compute, "opencl": opencl_compute}
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
 SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spvasm"}
@@ -236,6 +246,7 @@ RUNTIME_FAILURES = frozenset({"timeout", "runtime-error"})
 _BROKEN = {
     "memory-corruption": "writes outside its output buffer or into its input buffer",
     "driver-rejected": REJECTED,
+    "diverged": DIVERGED,
 }
 # How much of the runtime's message for a rejected translation its diagnostic quotes, after the first line.
 _QUOTED_LINES = 6
@@ -450,6 +461,15 @@ def runs(language: str) -> bool:
     return language in _DIRECT or language in SUFFIXES or language in VIA_SPIRV
 
 
+def reserves_input_slot(language: str) -> bool:
+    """Only fixed-slot hosts bind an unread input before the output.
+
+    OpenCL dispatches by positional kernel arguments. Adding a buffer to a
+    no-input probe would also change the signatures used by its device tests.
+    """
+    return language == "gles" or language in SUFFIXES or language in VIA_SPIRV
+
+
 def languages(result: Result) -> tuple[str, str]:
     """The languages of ``result``'s native probe and of its translation: the feature's own for a row's result, and
     the cell's source and target for a translation matrix result (:mod:`.pairs`), whose native probe is the target's
@@ -539,6 +559,28 @@ def inputs(buffer: str, atomic: bool = False):
             if buffer != "fin" or word == _UNWRITTEN:
                 words[element::8] = word
     return data
+
+
+def direct_inputs(name: str, buffer: str):
+    """Inputs for native buffer readbacks that can verify the short-circuit probe's unwritten lanes."""
+    import numpy as np
+
+    if name == "short-circuit-logic":
+        # Exercise zero divisors, both sides of || and both paths that leave the output untouched.
+        if buffer == "fin":
+            return np.resize(np.array([2, -1, 2, 2, 1, -1], np.float32), THREADS + SPAN)
+        if buffer == "iin":
+            return np.resize(np.array([1, 0, -1, 2, 0, 1], np.int32), THREADS + SPAN)
+    return inputs(buffer)
+
+
+def short_circuit_writes(kind: str, words) -> bool:
+    """Require the exact pattern, including untouched lanes 3 and 4 in each block of six."""
+    import numpy as np
+
+    one, two = np.array([1.0, 2.0], np.float32).view(np.uint32)
+    expected = np.array([one, two, two, _UNWRITTEN, _UNWRITTEN, two], np.uint32)
+    return kind == "float" and np.array_equal(words, np.resize(expected, THREADS))
 
 
 def probe_inputs(feature: Feature, buffer: str):
@@ -896,17 +938,32 @@ def _case(
     slots=None,
     omitted_input=False,
     receiver: BufferProbe | None = None,
+    storage_write=None,
 ):
     import numpy as np
 
     from tests.conformance.cases import Case
 
+    if receiver and identity.endswith("-translated"):
+        receiver, data = receiver.translated(data)
+
     def check(_, output):
         capture[identity] = np.array(output)
         if receiver and identity.endswith("-native"):
             return receiver.check_native(output)
+        if storage_write is not None and output[0] != 0:
+            return False, {
+                "reason": "the storage probe must also write zero to outp[0]"
+            }
         return True, {}
 
+    threads, out_count = THREADS, THREADS * WORDS
+    if receiver:
+        threads, out_count = receiver.threads, receiver.out_count
+    elif storage_write is not None:
+        # Write-only image templates store to a fixed texel. A second lane would race
+        # the first. Guard the output immediately after the one zero they also write.
+        threads = out_count = 1
     return Case(
         id=identity,
         cls="coverage",
@@ -914,10 +971,11 @@ def _case(
         rule="coverage probe",
         inputs=data,
         out_dtype=np.uint32,
-        threads=receiver.threads if receiver else THREADS,
+        threads=threads,
         group=group,
-        out_count=receiver.out_count if receiver else THREADS * WORDS,
+        out_count=out_count,
         writable_inputs=receiver.writable_inputs if receiver else (),
+        storage_write=storage_write,
         check=check,
         constants=constants,
         slots=slots,
@@ -947,11 +1005,13 @@ def rebinding(
     input_count: int = 1,
     native_slots: tuple[int, ...] | None = None,
     translated_slots: tuple[int, ...] | None = None,
+    translated_input_count: int | None = None,
     omitted: str = "",
 ) -> str:
     """Why the harness cannot bind the ``translated`` probe the way it binds the ``native`` one, or an empty string
     when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
     both get a constants block. ``input_count`` is the number of storage inputs the host supplies to both probes.
+    ``translated_input_count`` replaces that count for a translation that binds just a queue's counter.
     A kernel's translated storage slots can differ from its stand-in's when the kernel declares global constants.
     """
     from tests.conformance.interface import (
@@ -971,7 +1031,11 @@ def rebinding(
                 runs_as,
                 1,
                 constants,
-                input_count=input_count,
+                input_count=(
+                    translated_input_count
+                    if role == "translated" and translated_input_count is not None
+                    else input_count
+                ),
                 slots=slots,
                 omitted_input=role == omitted,
             )
@@ -1025,14 +1089,22 @@ def _execute(
     for index, result in chunk:
         omitted = ""
         receiver = buffer_probe(result, via_spirv=via_spirv)
+        names = input_buffers(result.sources[0])
         data = (
             receiver.inputs()
             if receiver
-            else tuple(
-                probe_inputs(result.feature, name)
-                for name in input_buffers(result.sources[0])
-            )
+            else tuple(probe_inputs(result.feature, name) for name in names)
         )
+        write = None
+        if runs_as in ("spirv", "glsl") and (
+            expected := expected_storage_write(result.feature)
+        ):
+            if names != ("fin",):
+                skipped[index] = (
+                    "its single-texel store requires a single float input buffer"
+                )
+                continue
+            data[0][0], write = expected
         if via_spirv:
             # A matrix cell's native HLSL probe runs with the memory layout Direct3D gives its buffers, which is
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that
@@ -1136,6 +1208,7 @@ def _execute(
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
                 receiver=receiver,
+                storage_write=write,
             )
             # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
             if (
@@ -1155,6 +1228,7 @@ def _execute(
             input_count=len(data),
             native_slots=native_slots,
             translated_slots=slots,
+            translated_input_count=len(slots) - 1 if receiver else None,
             omitted=omitted,
         )
     if not cases:
@@ -1241,6 +1315,8 @@ def _judge(
     where = f"on {runtime}" + (
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""
     )
+    if translated["outcome"] == "interface-changed":
+        rebound = translated.get("message") or rebound
     stand_in = ""
     if result.reference:
         stand_in = f"\n{STAND_IN}, because no {result.feature.language} probe runs on this runtime."
@@ -1279,10 +1355,14 @@ def _judge(
         )
     # These readbacks include additional buffers. Compare their mixed words exactly.
     receiver = buffer_probe(result, via_spirv=via_spirv)
+    native_words = (
+        webgpu_words if webgpu_words is not None else outputs[f"{index:05d}-native"]
+    )
     if receiver:
         within = None
+        native_words = receiver.comparable_words(native_words)
     found = difference(
-        webgpu_words if webgpu_words is not None else outputs[f"{index:05d}-native"],
+        native_words,
         outputs[f"{index:05d}-translated"],
         exact,
         within,

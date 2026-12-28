@@ -36,6 +36,7 @@ from .constant_reference_layouts import (
     is_stage_entry,
     stage_entry_ids,
 )
+from .device_private_globals import _make_names_unique
 from .hub_types import BOOL, iter_functions, iter_structs, type_from_node
 from .memory_pointers import lowered_program
 from .memory_views import layout_rules
@@ -111,6 +112,20 @@ def _holds_array(value_type, structs, active=()):
     )
 
 
+def _holds_double(value_type, structs, active=()):
+    """Whether a value of ``value_type`` has a 64-bit floating-point number in it."""
+    while isinstance(value_type, A.ArrayType):
+        value_type = value_type.element_type
+    name = getattr(value_type, "name", None)
+    if name in structs and name not in active:
+        return any(
+            _holds_double(member.member_type, structs, (*active, name))
+            for member in getattr(structs[name], "members", None) or []
+        )
+    value = type_from_node(value_type)
+    return value is not None and value.kind == "f" and value.bits == 64
+
+
 def _worded_blocks(program, target, source):
     """The names of the values that the constant blocks to read from words hold."""
     structs = {struct.name: struct for struct in iter_structs(program)}
@@ -151,6 +166,22 @@ def read_constant_block_bytes(program, target, source="") -> None:
     blocks = _worded_blocks(program, target, source)
     if not blocks:
         return
+    # A local variable or parameter with the name of a block hides it in part of a function.
+    members = [
+        block.members[0]
+        for block in program.cbuffers
+        if block.members and block.members[0].name in blocks
+    ]
+    _make_names_unique(program, list(iter_functions(program)), members)
+    blocks = {member.name for member in members}
     lowered = lowered_program(copy.deepcopy(program), target, source, blocks)
+    if lowered is None:
+        # Two words of a block have no form as a double. The generators read a table of doubles themselves.
+        structs = {struct.name: struct for struct in iter_structs(program)}
+        doubles = {m.name for m in members if _holds_double(m.member_type, structs)}
+        if not doubles or doubles == blocks:
+            return
+        blocks -= doubles
+        lowered = lowered_program(copy.deepcopy(program), target, source, blocks)
     if lowered is not None:
         vars(program).update(vars(lowered))

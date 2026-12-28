@@ -130,7 +130,7 @@ Push a commit without the marker instead. When the branch is behind `main`,
 | `corpus.yml` | The pinned third-party corpus in `tests/conformance/corpus` |
 | `fuzz.yml` | Weekly crash fuzzing of every importer |
 | `demo.yml`, `native-host-loader.yml`, `deferred-native-compilation.yml` | The open-source porting demo and the native host contracts, for changes to their paths |
-| `docs.yml` | The Sphinx documentation build, which fails on any warning |
+| `docs.yml` | Sphinx builds the docs and language pages with warnings treated as errors. With GitHub Actions selected under Settings → Pages and no custom domain, a push or manual run at the current tip of CrossGL/crosstl main publishes the HTML to GitHub Pages. The build runs even when Pages is disabled. |
 | `release.yml` | Distribution builds for packaging changes, and publishing from a release tag (see [RELEASING.md](RELEASING.md)) |
 | `issue-tracker.yml` | Daily: files, updates and closes the issues for what the other workflows measured, and puts open issues in the milestones and epics of `.github/roadmap.yml` (`tools/tracker`); a pull request that changes the tracker prints the changes instead |
 | `issue-triage.yml` | Labels a new issue with the languages chosen in its form, and assigns an issue to whoever comments `/take` on it or asks for it in their own words |
@@ -143,6 +143,14 @@ The workflow files and their header comments describe each job's steps,
 toolchain pins and timeouts.
 
 ### Issue tracker measurements
+
+A job that fails on consecutive scheduled runs can produce an issue.
+When the job is uniquely identified, its issue links to an example and
+the run's artifacts at the measured commit. A matrix report links to one
+of its affected jobs. Check that step's log for the command and
+the artifact name before downloading a large suite of results. Repeated
+failures keep the original example until the report changes. A passing
+job that skipped the affected step cannot resolve the issue.
 
 The daily tracker reads the published coverage branch and the newest
 completed scheduled or manual run on `main` with usable artifacts for each
@@ -215,6 +223,17 @@ A full successful rerun of each affected case resolves that report.
 A different revision can supply evidence only if the translator,
 demo files, workflow and project configuration have matching Git objects.
 
+For a compiler rejection in the translation matrix, a new publication can
+include the native probe and a SHA-256 digest of the rejected output. Each
+cell keeps up to two probes of at most 8 KiB each. The read-only collector
+retranslates up to four older probes in isolated workers. It stops starting
+workers after a minute. A changed output defers that diagnostic until the
+compiler runs again. It cannot close or modify an existing matrix issue.
+Unchanged outputs, unavailable workers and older publications without probes
+keep their original evidence. To preview a collected comparison, pass
+`--matrix-replay measured/matrix-replay.json` alongside `--coverage` and set
+`GITHUB_SHA` to the checkout used by the collector.
+
 If a source is missing or unreadable, CI warns and skips that source.
 An issue covering several inputs keeps earlier failures until a run measures
 them again. The remaining sources can still report new problems. The
@@ -232,6 +251,16 @@ resolve it. The tracker groups findings by input language under
 `fixture-latency/`, preserving the original path, byte count and slow targets.
 Add `--timings measured/conformance/translation-times.json` to the command
 above and use `--show fixture-latency/` to preview these issues.
+
+The corpus tracker groups slow translations and timeouts by source language
+under `latency/`. It also checks whether the same typed refusal for one
+pinned input consumes more than ten CPU seconds across at least three
+feasible targets. The fastest CPU sample times the number of affected
+targets must exceed the limit. A single slow run cannot trigger this check.
+Reports link to the existing refusal when available. The comparison uses
+the translator's `cpuSeconds` in `results.jsonl` and excludes checker time.
+An incomplete rerun or a missing clock reading cannot clear an earlier
+finding. No additional corpus run is needed.
 
 ### Previously supported fixture routes
 
@@ -312,7 +341,10 @@ DXC and Mesa failures can be reproduced in Docker on Linux.
 Scheduled and manually dispatched Linux coverage runs check OpenGL and
 Vulkan resource readbacks after uploading the measurements. The checks
 include intentionally changed texels, shadow references, counter operations,
-image sample counts and texture layers. With Mesa, glslang, SPIRV-Tools,
+image sample counts and texture layers. For OpenGL and Vulkan single-texel writes,
+one invocation writes a float, uint or normalized texel. The host compares
+the whole image or texel buffer, including every untouched texel.
+With Mesa, glslang, SPIRV-Tools,
 DXC and naga installed,
 set `CROSSTL_CONFORMANCE_MESA=host` and `CROSSTL_CONFORMANCE_NATIVE=1`
 and run the `tools.pytest_required` command in the Mesa readback step of

@@ -253,7 +253,7 @@ jobs:
           CROSSTL_CONFORMANCE_MESA: host
         run: python -m pytest -q --tb=short tests/coverage/test_slang_device_addresses.py
 
-      # The rows are compile-only. Separately run every OpenCL C device check on PoCL and retain the full direct
+      # Test the PoCL row comparator and the standalone OpenCL C dispatch. Also retain the full direct
       # OpenCL C to HLSL check, including input features with no matching feature in the HLSL output row.
       - name: Check OpenCL C execution and HLSL compatibility
         timeout-minutes: 10
@@ -338,8 +338,10 @@ jobs:
         run: >-
           python -m tools.pytest_required -q -rs
           tests/conformance/test_glsl_resources.py::test_coverage_compares_resource_reads_on_llvmpipe
+          tests/conformance/test_glsl_resources.py::test_llvmpipe_compares_storage_writes
           tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts
+          tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes
           tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl
 
   # One leg per language: each compiles four probes per feature, and together they would outlast a job's timeout.
