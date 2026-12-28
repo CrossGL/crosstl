@@ -109,6 +109,12 @@ table gives SPIR-V's `OpFRem` the error inherited from `x - y * trunc(x / y)`, w
 native probe of an `fmod` runs as SPIR-V that uses `OpFRem`, a translated word also matches when it is the exact
 remainder of the probe's arguments.
 
+If glslang specifically rejects `GL_EXT_clip_cull_distance` or
+`GL_OES_viewport_array` as unsupported, the ES clip-distance, cull-distance and viewport-index probes
+can instead use an ES driver advertising that exact extension. Both original and translated shaders must
+compile and link in the same ES 3.2 context without source changes. Each feature records the driver's name
+and version alongside the glslang diagnostic. Without such a driver these probes stay untested.
+
 A separate OpenCL C device test checks one-dimensional dispatch, global invocation IDs and two typed global buffers.
 With PyOpenCL and a device that supports kernel compilation (such as PoCL), run
 `CROSSTL_COVERAGE_CLANG=clang-18 python -m pytest tests/coverage/test_opencl_readback.py`. It checks the entry point
