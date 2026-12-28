@@ -847,8 +847,13 @@ class MetalGLSLBufferBlockMixin:
             for child_name, child in (member.get("members") or {}).items():
                 visit(f"{member_name}.{child_name}", child)
 
-        for field_name, member in access["members"].items():
-            visit(field_name, member)
+        if access.get("members"):
+            for field_name, member in access["members"].items():
+                visit(field_name, member)
+        else:
+            # Vector and matrix loads can differ in component width or column stride.
+            # The caller supplies the address, so the index is not part of the layout.
+            visit("value", {**access, "offset": 0})
         return sha1("|".join(parts).encode("utf-8")).hexdigest()[:10]
 
     def metal_aggregate_load_helper_name(self, access):
@@ -858,6 +863,9 @@ class MetalGLSLBufferBlockMixin:
             f"{self.metal_aggregate_helper_suffix(access)}_"
             f"{self.metal_aggregate_layout_signature(access)}"
         )
+        helper_name = self.unique_metal_generated_name(
+            helper_name, self.user_function_names
+        )
         self.required_glsl_buffer_aggregate_load_helpers[helper_name] = access
         return helper_name
 
@@ -865,6 +873,9 @@ class MetalGLSLBufferBlockMixin:
         self, target_name, buffer_name, offset, access, indent=1
     ):
         indent_str = "    " * indent
+        if not access.get("members"):
+            value = self.metal_buffer_load(buffer_name, offset, access)
+            return [f"{indent_str}{target_name} = {value};"]
         lines = []
         for field_name, member in access["members"].items():
             member_offset = byte_offset_add(offset, member["offset"])
@@ -1084,20 +1095,30 @@ class MetalGLSLBufferBlockMixin:
         if access is None or access.get("runtime_array"):
             return None
         self.metal_glsl_buffer_whole_array_check(access, indexed=False)
-        if access.get("members"):
-            return self.metal_aggregate_load(access["buffer"], access["offset"], access)
-        return self.metal_buffer_load(access["buffer"], access["offset"], access)
+        return self.metal_glsl_buffer_load(expr, access)
 
     def generate_glsl_buffer_block_array_load(self, expr):
         access = self.glsl_buffer_block_array_access(expr)
         if access is None:
             return None
         self.metal_glsl_buffer_whole_array_check(access, indexed=True)
+        return self.metal_glsl_buffer_load(expr, access)
+
+    def metal_glsl_buffer_load(self, expr, access):
+        buffer, offset = access["buffer"], access["offset"]
+        if (
+            access.get("members")
+            or access.get("matrix_columns")
+            or access.get("components", 1) > 1
+        ) and not self.metal_expression_is_side_effect_free(expr):
+            # Evaluate a subscript like i++ once, inside the original expression
+            # (including conditional arms). Pass the address to avoid narrowing a
+            # wide byte offset to the helper's uint parameter.
+            helper = self.metal_aggregate_load_helper_name(access)
+            return f"{helper}({buffer} + {offset}, 0u)"
         if access.get("members"):
-            return self.metal_aggregate_load(
-                access["buffer"], access["offset_expr"], access
-            )
-        return self.metal_buffer_load(access["buffer"], access["offset_expr"], access)
+            return self.metal_aggregate_load(buffer, offset, access)
+        return self.metal_buffer_load(buffer, offset, access)
 
     def generate_glsl_buffer_block_store(self, target, rhs, op):
         component_store = metal_buffer_component_store(self, target, rhs, op)
