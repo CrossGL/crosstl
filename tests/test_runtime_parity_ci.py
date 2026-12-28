@@ -159,5 +159,6 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "-rs",
         "tests/conformance/test_glsl_resources.py::test_coverage_compares_resource_reads_on_llvmpipe",
         "tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe",
+        "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts",
         "tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl",
     ]

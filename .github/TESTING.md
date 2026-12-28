@@ -271,8 +271,9 @@ DXC and Mesa failures can be reproduced in Docker on Linux.
 
 Scheduled and manually dispatched Linux coverage runs check OpenGL and
 Vulkan resource readbacks after uploading the measurements. The checks
-include intentionally changed texels, shadow references, counter operations
-and texture layers. With Mesa, glslang, SPIRV-Tools, DXC and naga installed,
+include intentionally changed texels, shadow references, counter operations,
+image sample counts and texture layers. With Mesa, glslang, SPIRV-Tools,
+DXC and naga installed,
 set `CROSSTL_CONFORMANCE_MESA=host` and `CROSSTL_CONFORMANCE_NATIVE=1`
 and run the `tools.pytest_required` command in the Mesa readback step of
 `coverage.yml`. A missing device or skipped comparison fails that step.
