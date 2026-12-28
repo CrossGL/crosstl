@@ -94,7 +94,9 @@ _NATIVE: dict[str, dict[str, frozenset | None]] = {
     "cuda": dict(_ALL),
     "hip": dict(_ALL),
     "opencl": dict(_ALL),
-    "slang": {"fdim": ANY, "nextafter": ANY, "copysign": ANY},
+    # Slang's nextafter(double, double) can compare a subnormal equal to zero on devices that
+    # flush subnormal operands. Keep its native overloads for narrower operands.
+    "slang": {"fdim": ANY, "nextafter": frozenset({_F16, _F32}), "copysign": ANY},
     "mojo": {"nextafter": ANY, "copysign": ANY},
     "rust": {"copysign": ANY},
     "opengl": {"copysign": frozenset({_F32})},
@@ -297,17 +299,24 @@ _DEFINITIONS = {
     return packDouble2x32(uvec2(xbits.x, (xbits.y & 0x7fffffffu) | (ybits.y & 0x80000000u)));
 }"""
     ),
+    # A device can flush subnormal inputs to zero for comparisons while still preserving their bits.
+    # Increase the magnitude only if the signs agree and the destination is farther from zero.
     "nextafter_double": (
         """double {p}nextafter_double(double x, double y) {
-    if (isnan(x) || isnan(y)) { return x + y; }
-    if (x == y) { return y; }
-    if (x == double(0.0)) {
-        return packDouble2x32(uvec2(1u, y < double(0.0) ? 0x80000000u : 0u));
-    }
     uvec2 xbits = unpackDouble2x32(x);
+    uvec2 ybits = unpackDouble2x32(y);
     uint low = xbits.x;
     uint high = xbits.y;
-    if ((x < y) == (x > double(0.0))) {
+    uint a = high & 0x7fffffffu;
+    uint b = ybits.y & 0x7fffffffu;
+    if (a > 0x7ff00000u || (a == 0x7ff00000u && low != 0u)) { return x; }
+    if (b > 0x7ff00000u || (b == 0x7ff00000u && ybits.x != 0u)) { return y; }
+    if (high == ybits.y && low == ybits.x) { return y; }
+    if ((a | low) == 0u) {
+        if ((b | ybits.x) == 0u) { return y; }
+        return packDouble2x32(uvec2(1u, ybits.y & 0x80000000u));
+    }
+    if (((high ^ ybits.y) & 0x80000000u) == 0u && (a < b || (a == b && low < ybits.x))) {
         low = low + 1u;
         if (low == 0u) { high = high + 1u; }
     } else {
@@ -331,7 +340,7 @@ _DEFINITIONS = {
 }
 # Parameters and locals take the reserved prefix too, so that no helper declaration shadows a program global.
 _LOCALS = (
-    "t x y a r high low z tail square rest bits magnitude sign twice nearest quadrant value xbits ybits from to next"
+    "t x y a b r high low z tail square rest bits magnitude sign twice nearest quadrant value xbits ybits from to next"
 ).split()
 _LOCAL_PATTERN = re.compile(r"(?<!\.)\b(" + "|".join(_LOCALS) + r")\b")
 # Functions whose binary16 operands compute in binary32 (nextafter would need binary16 steps).
