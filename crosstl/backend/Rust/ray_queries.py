@@ -84,6 +84,24 @@ def is_ray_query_method(name):
 class RustRayQueryMixin:
     """Writes the declaration and the methods of a ray query."""
 
+    def acceleration_address_type(self, path):
+        """Required address type for a spirv-std acceleration structure constructor."""
+        if not path.endswith(("::from_vec", "::from_u64")):
+            return None
+        owner, method = self.resolve_imported_module_path(path).rsplit("::", 1)
+        owner = self.imported_type_aliases.get(owner, owner)
+        if owner == "AccelerationStructure" and (
+            owner in self.struct_member_types or owner in self.type_aliases
+        ):
+            return None
+        if owner not in (
+            "AccelerationStructure",
+            "ray_tracing::AccelerationStructure",
+            "spirv_std::ray_tracing::AccelerationStructure",
+        ):
+            return None
+        return "uvec2" if method == "from_vec" else "uint64_t"
+
     def is_ray_query(self, node):
         return self.is_ray_query_type(self.infer_value_type(node))
 

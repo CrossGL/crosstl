@@ -85,6 +85,12 @@ class RustStatementMixin:
             binding_keyword = self.local_let_keyword(stmt)
             binding_name = self.rust_identifier(stmt.name)
             rust_type = self.map_type(vtype)
+            if (
+                rust_type == "RayTracingAccelerationStructure"
+                and initial_value is not None
+                and self.type_name_string(vtype) not in self.struct_member_types
+            ):
+                rust_type = "&AccelerationStructure"
             if self.pointer_type_parts(rust_type) is not None:
                 # Dereferencing a raw pointer needs unsafe code that rust-gpu's SPIR-V pointer model does not
                 # accept for a pointer into a storage buffer or a local.
