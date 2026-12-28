@@ -115,3 +115,22 @@ def test_two_targets_of_a_file_share_its_import(tmp_path, imports):
     ]
     assert len(set(outputs)) == 3
     assert len(imports) == 1
+
+
+@pytest.mark.parametrize("first", ["opencl", "opengl"])
+def test_opencl_native_grid_has_a_distinct_import_cache_key(tmp_path, first):
+    register_default_sources()
+    path = tmp_path / "grid.cl"
+    source = "kernel void k(global ulong* o) { o[0] = get_global_offset(0); }"
+    path.write_text(source, encoding="utf-8")
+
+    def read(target):
+        return imported_crossgl(
+            SOURCE_REGISTRY.get("opencl"), source, file_path=str(path), target=target
+        )
+
+    read(first)
+    assert "get_global_offset(0)" in read("opencl")
+    for target in ("opengl", "directx", "metal"):
+        assert "get_global_offset" not in read(target)
+        assert "o[0] = 0u;" in read(target)
