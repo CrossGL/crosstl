@@ -140,6 +140,12 @@ def test_image_probes_pass_sample_and_index_textures_and_update_an_image_in_plac
             "array-of-textures-nonuniform-index",
             "int k = int(fin[i]) & 1;\n",
         ),
+        ("rust", "array-of-textures-nonuniform-index", "OpCapability ShaderNonUniform"),
+        (
+            "rust",
+            "array-of-textures-nonuniform-index",
+            "let k = (fin[i] as i32 & 1) as usize;",
+        ),
         ("rust", "array-of-textures-loop-index", "for k in 0..2 {\n"),
         (
             "glsl",
@@ -214,7 +220,7 @@ def test_image_probes_pass_sample_and_index_textures_and_update_an_image_in_plac
         "cuda": arrays,
         "hip": arrays,
         "opencl": arrays,
-        "rust": {"array-of-textures-nonuniform-index"},
+        "rust": set(),
         "mojo": names,
     }
     for language, missing in absent.items():

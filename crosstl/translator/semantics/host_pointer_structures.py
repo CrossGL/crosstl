@@ -91,7 +91,8 @@ def _is_value(declaration):
 
 
 class _Binder:
-    def __init__(self, program, target):
+    def __init__(self, program, target, unread):
+        self.unread = unread
         self.program, self.target = program, target
         self.structs = {
             s.name: s for s in iter_structs(program) if isinstance(s, A.StructNode)
@@ -114,14 +115,16 @@ class _Binder:
     # -- The pointers of a structure ------------------------------------------------------------------------------------
 
     def pointers(self, type_node, path=()):
-        """Path -> the type of the memory behind each pointer of a structure of ``type_node``."""
+        """Path -> pointee type. An unread pointer reserves a binding number but needs no buffer."""
         struct = self.structs.get(getattr(type_node, "name", None))
         if struct is None or struct.generic_params:
             return {}
         found = {}
         for member in struct.members or []:
             kind, place = member.member_type, (*path, member.name)
-            if is_generic_pointer_type(kind):
+            if (struct.name, member.name) in self.unread:
+                found[place] = None
+            elif is_generic_pointer_type(kind):
                 (pointee,) = kind.generic_args
                 if getattr(pointee, "name", None) == "void":
                     raise _Unbound
@@ -229,6 +232,8 @@ class _Binder:
         integer = A.PrimitiveType("int")
         found = {}
         for number, (path, pointee) in enumerate(pointers.items(), binding):
+            if pointee is None:
+                continue
             found[path] = (
                 self.fresh("_".join((name, *path))),
                 A.ArrayType(_plain(pointee), None),
@@ -368,7 +373,7 @@ class _Binder:
             kind = getattr(declaration, field)
             try:
                 pointers = self.pointers(kind)
-                if not pointers:
+                if not any(t is not None for t in pointers.values()):
                     continue
                 self._bind(declaration, kind, entry, owners, pointers)
             except _Unbound:
@@ -474,7 +479,7 @@ class _Binder:
         return struct.name
 
 
-def bind_host_pointers(program, target) -> None:
+def bind_host_pointers(program, target, unread=()) -> None:
     """Bind a buffer for each pointer of the structures that the host gives the kernels of ``program``."""
     target = str(target or "").lower()
     if target in _KEEPS or not isinstance(program, A.ShaderNode):
@@ -484,4 +489,4 @@ def bind_host_pointers(program, target) -> None:
         for struct in iter_structs(program)
         for member in getattr(struct, "members", None) or []
     ):
-        _Binder(program, target).run()
+        _Binder(program, target, unread).run()

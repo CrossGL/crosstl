@@ -8,6 +8,7 @@ vector of the closure's results, ``vec3((v.x * k), (v.y * k), (v.z * k))``. The 
 
 from __future__ import annotations
 
+from .non_uniform_images import is_sampled_array
 from .RustAst import ArrayAccessNode, BlockNode, ClosureNode, MemberAccessNode
 from .variant_values import PLACE
 
@@ -21,6 +22,17 @@ _SLICE_METHODS = frozenset(
 
 class RustElementAccessMixin:
     """Members of ``RustToCrossGLConverter`` for calls that name elements (module docstring)."""
+
+    non_uniform_samples = False
+
+    def element_index(self, node):
+        """Mark sampled descriptor arrays, leaving ordinary memory indices alone."""
+        index = self.generate_expression(node.index)
+        if self.non_uniform_samples and not index.isdecimal():
+            array_type = self.map_type(self.infer_value_type(node.array) or "")
+            if is_sampled_array(array_type):
+                return f"NonUniformResourceIndex({index})"
+        return index
 
     def indexed_element(self, node):
         """The element that the method call ``node`` refers to, as an ``ArrayAccessNode``, or ``None``."""

@@ -100,6 +100,14 @@ def match_any[
     mask_type: DType = (DType.uint32 if WARP_SIZE <= 32 else DType.uint64),
 ](value: Scalar[dtype]) -> Scalar[mask_type]:
     return 0
+
+
+def match_all[
+    dtype: DType,
+    //,
+    mask_type: DType = (DType.uint32 if WARP_SIZE <= 32 else DType.uint64),
+](value: Scalar[dtype]) -> Scalar[mask_type]:
+    return 0
 """
 
 MAX_SYNC_INIT = """
@@ -159,6 +167,7 @@ def test_mojo_reads_max_gpu_warp_and_sync_functions():
         "warp.max",
         "warp.vote",
         "warp.match_any",
+        "warp.match_all",
     }
     # max.gpu.sync's functions are those its __init__.mojo imports from the sync module; types are not functions.
     assert sync == {"barrier", "named_barrier", "syncwarp"}
@@ -231,6 +240,31 @@ def test_mojo_names_the_mask_type_of_votes_and_matches():
     match = features["warp.match_any"]
     assert match.spelling == "warp.match_any[mask_type=DType.uint32]"
     assert match.signature.result == Type("uint")
+
+
+def test_warp_match_all_compares_the_low_ballot_words_of_bitwise_matches():
+    feature = _gpu_features()["warp.match_all"]
+    assert feature.spelling == "warp.match_all[mask_type=DType.uint32]"
+    assert lanes.cooperative(feature) and not lanes.divergent(feature)
+    native = probes.build(feature, "mojo")
+    crossgl = probes.build(feature, "crossgl")
+    assert native.reads and native.reads == crossgl.reads
+    assert "warp.match_all[mask_type=DType.uint32](a0)" in native.source
+    assert f"local_size_x = {THREADS}," in crossgl.source
+    assert (
+        "subgroupBallot(floatBitsToUint(a0) == subgroupBroadcastFirst(floatBitsToUint(a0))).x "
+        "== subgroupBallot(true).x ? subgroupBallot(true).x : 0u" in crossgl.source
+    )
+
+
+def test_warp_match_all_probe_cannot_truncate_a_wider_vote():
+    warp = MAX_WARP.replace(
+        "DType.uint32 if WARP_SIZE <= 32 else DType.uint64", "DType.uint64"
+    )
+    feature = by_name(mojo.parse("", "", "", "", "", warp=warp))["warp.match_all"]
+    assert not feature.crossgl
+    with pytest.raises(probes.ProbeError, match="explicit UInt32 mask"):
+        probes.build(feature, "crossgl")
 
 
 def test_mojo_probes_import_the_gpu_module_they_call():

@@ -146,6 +146,15 @@ def test_plan_inputs_cover_pull_requests(name):
     checkout = workflow["jobs"]["legs"]["steps"][0]
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"]["fetch-depth"] == 0, "the plan diffs against the base"
+    assert checkout["with"]["sparse-checkout-cone-mode"] is False
+    paths = [
+        "/tests/__init__.py",
+        "/tests/conformance/__init__.py",
+        "/tests/conformance/ci_plan.py",
+    ]
+    if name == "corpus.yml":
+        paths.append("/tests/conformance/corpus/manifest.json")
+    assert checkout["with"]["sparse-checkout"].splitlines() == paths
     assert f"--workflow {name[:-4]}" in plan_step(workflow)["run"]
 
 

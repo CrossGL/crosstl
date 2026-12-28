@@ -89,9 +89,13 @@ RUST = {
         "        a[r][c] = (r * 3 + c) as f32;\n    }\n}\na[(iin[i] & 1) as usize][2] = fin[i];\n"
         "outp[i] = a[1][2] * 100.0 + a[0][2] * 10.0 + a[1][0];"
     ),
+    # glam's Index and IndexMut select a Function pointer with OpPhi, invalid for Vulkan. Exercise the
+    # dynamic SPIR-V operations directly. Mask both indices to the four valid components.
     "vector-dynamic-index": Template(
-        "let mut v = $vec4::new(1.0, 2.0, 4.0, 8.0);\nlet k = (iin[i] & 3) as usize;\nv[k] = fin[i];\n"
-        "outp[i] = v[k] * 100.0 + v[(k + 1) & 3] * 10.0 + v.x;"
+        "let mut v = $vec4::new(1.0, 2.0, 4.0, 8.0);\nlet k = (iin[i] & 3) as usize;\n"
+        "v = unsafe { vector_insert_dynamic(v, k, fin[i]) };\n"
+        "outp[i] = unsafe { vector_extract_dynamic(v, k) } * 100.0 + "
+        "unsafe { vector_extract_dynamic(v, (k + 1) & 3) } * 10.0 + v.x;"
     ),
     "integer-vector-arithmetic": Template(
         "let a = $ivec2::new(iin[i], 3);\nlet b = a * 2 + $ivec2::new(1, 5);\n"

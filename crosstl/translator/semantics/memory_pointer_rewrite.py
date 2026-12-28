@@ -145,6 +145,8 @@ class InstanceWriter(AddressWriter, ViewWriter):
             declared.append(A.ParameterNode(name, buffer, attributes=layout))
         elif binding.kind not in ("global", NULL) and binding.root in ("", name):
             qualifiers = [] if binding.constant else ["inout"]
+            if binding.kind == "shared" and self.instance.places[name].viewed:
+                value_type = self._memory(self.instance.places[name])
             declared.append(A.ParameterNode(name, value_type, qualifiers=qualifiers))
         qualifiers = ["inout"] if binding.moved else []
         for terms in [] if binding.indices else self.instance.places[name].indices:

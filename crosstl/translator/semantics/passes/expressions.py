@@ -26,7 +26,6 @@ from ..generic_deduction import write_generic_arguments
 from ..glsl_implicit_conversions import write_glsl_conversions
 from ..hlsl_call_forms import rewrite_hlsl_call_forms
 from ..hlsl_intrinsic_helpers import lower_hlsl_intrinsics
-from ..initializer_shapes import refuse_initializer_shape_mismatches
 from ..integer_dots import lower_integer_dots
 from ..local_references import lower_local_references
 from ..match_chains import join_match_arms
@@ -53,6 +52,7 @@ from ..union_byte_updates import write_out_union_byte_updates
 from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_union_word_views
 from ..unused_templates import drop_unused_templates
+from ..value_checks import check_values
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
 from ..vector_value_conversions import write_vector_conversions
@@ -76,7 +76,7 @@ def run(program, report, entry_point=None) -> None:
     write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)
-    refuse_initializer_shape_mismatches(program, report.source, report.target)
+    check_values(program, report, entry_point)
     write_glsl_conversions(program, report.source, report.target)
     lower_composed_functions(program, report.target)
     convert_registered_structures(program, report.target)

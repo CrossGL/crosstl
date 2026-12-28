@@ -49,18 +49,32 @@ def read(paths: Iterable[Path]) -> list[dict]:
 
     cells: dict[str, dict] = {}
     for path in paths:
+        seen = set()
         for line in path.read_text(encoding="utf-8").splitlines():
             record = json.loads(line)
             identity = f"{record['slice']}:{record['unit']}|{record['target']}"
+            errors = record.get("errors", [])
             if (
                 record["cell"] != identity
+                or identity in seen
+                or not all(
+                    isinstance(record[field], str) and record[field]
+                    for field in ("slice", "unit")
+                )
+                or any(
+                    record.get(field) is not None and not isinstance(record[field], str)
+                    for field in ("message", "diagnosticCode")
+                )
+                or not isinstance(errors, list)
+                or not all(isinstance(error, str) for error in errors)
                 or record["outcome"] not in CODES
                 or record["target"] not in TARGETS
                 or record["language"] not in text.IMPORTERS
                 or record["feasibility"] not in {"feasible", "partial", "infeasible"}
             ):
                 raise ValueError(f"Invalid corpus measurement for {identity}")
-            cells.setdefault(record["cell"], record)
+            seen.add(identity)
+            cells.setdefault(identity, record)
     return list(cells.values())
 
 

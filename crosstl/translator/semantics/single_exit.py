@@ -16,7 +16,7 @@ from __future__ import annotations
 from .. import ast as A
 from .rewrite import clone
 
-__all__ = ["single_exit_body"]
+__all__ = ["can_write_single_exit", "single_exit_body"]
 
 
 class _NoSingleExit(Exception):
@@ -37,11 +37,7 @@ def single_exit_body(function, statements, fresh):
         isinstance(final, A.ReturnNode) or not _returns(final)
     ):
         return [clone(item) for item in statements]
-    has_value = any(
-        isinstance(item, A.ReturnNode) and item.value is not None
-        for statement in statements
-        for item in statement.walk()
-    )
+    has_value = _returns_value(statements)
     value = fresh("returned") if has_value else None
     flag = None
     try:
@@ -64,6 +60,27 @@ def single_exit_body(function, statements, fresh):
     return body
 
 
+def can_write_single_exit(statements):
+    """Check the same placement as single_exit_body without cloning or editing the body.
+
+    A guard is always available for this check. Only a reachable return in an
+    unsupported statement or a missing value on some path can prevent placement.
+    """
+    try:
+        _, leaves = _Placement(None, check_only=True).place(statements)
+    except _NoSingleExit:
+        return False
+    return leaves or not _returns_value(statements)
+
+
+def _returns_value(statements):
+    return any(
+        isinstance(item, A.ReturnNode) and item.value is not None
+        for statement in statements
+        for item in statement.walk()
+    )
+
+
 def _returns(node):
     return node is not None and any(isinstance(i, A.ReturnNode) for i in node.walk())
 
@@ -71,7 +88,8 @@ def _returns(node):
 class _Placement:
     """Moves what follows a ``return`` out of its way; ``flag``, when there is one, says that a ``return`` was met."""
 
-    def __init__(self, value, flag=None):
+    def __init__(self, value, flag=None, *, check_only=False):
+        self.check_only = check_only
         self.value = value
         self.flag = flag
 
@@ -79,8 +97,9 @@ class _Placement:
         """``(statements, leaves)`` without a ``return``; ``leaves`` says whether every path through them had one."""
         result = []
         for index, statement in enumerate(statements):
-            rest = statements[index + 1 :]
             if isinstance(statement, A.ReturnNode):
+                if self.check_only:
+                    return result, True
                 if statement.value is not None:
                     result.append(_store(self.value, statement.value))
                 if self.flag is not None:
@@ -90,6 +109,7 @@ class _Placement:
             if not _returns(statement):
                 result.append(statement)
                 continue
+            rest = statements[index + 1 :]
             if isinstance(statement, A.BlockNode):
                 placed, leaves = self.place(statement.statements)
                 moved = [A.BlockNode(placed)]
@@ -104,6 +124,8 @@ class _Placement:
 
     def guarded(self, statements, rest):
         """``statements``, then ``rest`` where they met no ``return``."""
+        if self.check_only:
+            return self.place(rest)
         if self.flag is None:
             raise _NeedsFlag
         placed, leaves = self.place(rest)
@@ -122,10 +144,11 @@ class _Placement:
             )
             for branch in branches
         ]
-        blocks = [A.BlockNode(statements) for statements, _leaves in placed]
-        node.then_branch = node.if_body = blocks[0]
-        node.else_if_bodies = blocks[1:-1]
-        node.else_branch = node.else_body = blocks[-1] if placed[-1][0] else None
+        if not self.check_only:
+            blocks = [A.BlockNode(statements) for statements, _leaves in placed]
+            node.then_branch = node.if_body = blocks[0]
+            node.else_if_bodies = blocks[1:-1]
+            node.else_branch = node.else_body = blocks[-1] if placed[-1][0] else None
         leaves = all(leaves for _placed, leaves in placed)
         if is_moved or leaves or not rest:
             return [node], leaves

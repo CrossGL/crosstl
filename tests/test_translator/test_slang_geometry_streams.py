@@ -17,6 +17,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.refusals import SlangRefusal
 
 TRIANGLE_STRIP_GLSL = """#version 450
 layout(points) in;
@@ -117,6 +118,7 @@ def test_glsl_geometry_stage_becomes_a_stream_entry(tmp_path):
 def test_invocations_layer_and_primitive_id_reach_their_system_values(tmp_path):
     code = _slang(tmp_path, INSTANCED_GLSL)
     flat = _flat(code)
+    assert "[require(hlsl)]" not in flat
     assert "[instance(2)]" in flat, code
     assert "output.layer = uint(int(invocationID));" in flat, code
     assert "uint layer : SV_RenderTargetArrayIndex;" in flat, code
@@ -127,10 +129,110 @@ def test_invocations_layer_and_primitive_id_reach_their_system_values(tmp_path):
         assert re.search(rf"OpDecorate %\S+ BuiltIn {builtin}\b", spirv), builtin
 
 
-def test_several_vertex_streams_are_refused(tmp_path):
-    # slangc 2026.20 aborts on a second stream object (internal error in spirv-emit), so the generator refuses.
-    with pytest.raises(ValueError, match="at most one stream output parameter"):
-        _slang(tmp_path, TWO_STREAMS_GLSL)
+@pytest.mark.parametrize("count", [2, 4])
+def test_multiple_point_streams_keep_their_dxil_stream_ids(tmp_path, count):
+    source = TWO_STREAMS_GLSL
+    if count == 4:
+        source = (
+            source.replace("max_vertices = 2", "max_vertices = 4")
+            .replace(
+                "void main()",
+                "layout(stream = 2, location = 2) out vec4 c;\n"
+                "layout(stream = 3, location = 3) out vec4 d;\nvoid main()",
+            )
+            .replace(
+                "EmitStreamVertex(1);",
+                "EmitStreamVertex(1);\n"
+                "    c = gl_in[0].gl_Position * 3.0; EmitStreamVertex(2);\n"
+                "    d = gl_in[0].gl_Position * 4.0; EmitStreamVertex(3);",
+            )
+        )
+    code = _slang(tmp_path, source)
+    assert code.count("[require(hlsl)]") == 1
+    for i in range(count):
+        assert f"inout PointStream<GeometryOutput{i}> stream{i}" in code
+        assert f"stream{i}.Append(output{i});" in code
+    if not (shutil.which("slangc") and shutil.which("dxc")):
+        return
+    slang = tmp_path / "geometry.slang"
+    hlsl = tmp_path / "geometry.hlsl"
+    assembly = tmp_path / "geometry.dxasm"
+    slang.write_text(code, encoding="utf-8")
+    compiler = ["slangc", str(slang), "-entry", "main", "-stage", "geometry"]
+    for command in (
+        [*compiler, "-target", "hlsl", "-o", str(hlsl)],
+        [
+            "dxc",
+            "-T",
+            "gs_6_0",
+            "-E",
+            "main",
+            str(hlsl),
+            "-Fc",
+            str(assembly),
+            "-Fo",
+            "geometry.dxil",
+        ],
+    ):
+        result = subprocess.run(
+            command, cwd=tmp_path, capture_output=True, text=True, timeout=180
+        )
+        assert result.returncode == 0, result.stderr
+    dxil = assembly.read_text(encoding="utf-8")
+    assert re.findall(r"call void @dx\.op\.emitStream\(i32 97, i8 (\d+)\)", dxil) == [
+        str(i) for i in range(count)
+    ]
+    # Reject an unsupported target before slangc reaches its single-stream SPIR-V emitter.
+    result = subprocess.run(
+        [*compiler, "-target", "spirv", "-o", "geometry.spv"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode != 0
+    assert "not available" in result.stderr and "spirv" in result.stderr
+
+
+def test_missing_stream_is_not_renumbered(tmp_path):
+    gap = TWO_STREAMS_GLSL.replace("stream = 1", "stream = 2").replace(
+        "EmitStreamVertex(1)", "EmitStreamVertex(2)"
+    )
+    with pytest.raises(SlangRefusal, match="stream1.*non-empty"):
+        _slang(tmp_path, gap)
+
+
+@pytest.mark.parametrize(
+    "streams,reason",
+    [
+        ("inout LineStream<PointOut> second", "require PointStream"),
+        ("out PointStream<PointOut> second", "second.*inout"),
+        ("inout PointStream<vec4> second", "second.*non-empty vertex struct"),
+        ("inout PointStream<Untagged> second", "Untagged.value.*semantic"),
+        (
+            ", ".join(f"inout PointStream<PointOut> s{i}" for i in range(1, 5)),
+            "at most four",
+        ),
+    ],
+)
+def test_each_explicit_stream_must_be_an_inout_point_stream(tmp_path, streams, reason):
+    source = tmp_path / "geometry.cgl"
+    source.write_text(f"""
+        shader main {{
+            struct PointOut {{ vec4 position @ gl_Position; }}
+            struct Untagged {{ vec4 value; }}
+            geometry {{
+                @ maxvertexcount(4)
+                void main(point vec4 position[1] @ Position, inout PointStream<PointOut> first, {streams}) {{
+                    PointOut p;
+                    p.position = position[0];
+                    first.Append(p);
+                }}
+            }}
+        }}
+    """)
+    with pytest.raises(SlangRefusal, match=reason):
+        crosstl.translate(str(source), backend="slang", format_output=False)
 
 
 def test_directx_keeps_the_same_stream_form(tmp_path):

@@ -452,6 +452,56 @@ class RustGlamLibraryMixin:
         scalar = {"d": "f64", "i": "i32", "u": "u32", "b": "bool"}.get(vector[1], "f32")
         return scalar, int(vector[2]), None
 
+    def glam_slice_write(self, call, indent):
+        """A glam slice write evaluates its receiver once and writes the leading elements in column order."""
+        method = call.name
+        if not isinstance(method, MemberAccessNode) or method.member not in (
+            "write_to_slice",
+            "write_cols_to_slice",
+        ):
+            return None
+        receiver = method.object
+        kind = self.glam_library_type(self.infer_value_type(receiver))
+        if not kind:
+            return None
+        columns = method.member == "write_cols_to_slice"
+        shape = self._glam_array_shape("to_cols_array" if columns else "to_array", kind)
+        if shape is None:
+            return None
+        scalar, count, _ = shape
+        destination = call.args[0] if len(call.args) == 1 else None
+        if isinstance(destination, ReferenceNode) and destination.is_mutable:
+            destination = destination.expression
+        if not isinstance(destination, str) or not self.is_plain_identifier(
+            destination
+        ):
+            self.refuse_import(
+                f"{method.member} needs one mutable slice or array variable"
+            )
+            return ""
+        element = self.map_type(scalar)
+        declared = self.map_type(self.infer_value_type(destination))
+        array = re.fullmatch(rf"{re.escape(element)}\[(\d+)\]", declared)
+        if declared != f"RWStructuredBuffer<{element}>" and (
+            not array or int(array[1]) < count
+        ):
+            self.refuse_import(
+                f"{method.member} needs a writable slice of at least {count} {element} elements"
+            )
+            return ""
+        value = self.generate_expression(receiver)
+        target = self.generate_expression(destination)
+        local = self.crossgl_identifier(
+            "_rust_slice_value", re.findall(r"\w+", value + " " + target)
+        )
+        lines = [f"{_crossgl_type(kind)} {local} = {value};"]
+        width = int(kind[-1]) if columns else None
+        for i in range(count):
+            field = f"[{i // width}][{i % width}]" if columns else "." + "xyzw"[i]
+            lines.append(f"{target}[{i}] = {local}{field};")
+        body = "".join(f"{indent}    {line}\n" for line in lines)
+        return f"{indent}{{\n{body}{indent}}}\n"
+
     def _format_glam_to_array(self, method_name, obj, args, type_name, receiver_node):
         if args or not method_name.startswith("to_"):
             return None

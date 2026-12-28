@@ -226,7 +226,7 @@ def _run_pairs(args: argparse.Namespace) -> int:
     results = runner.run(measured.jobs, args.jobs or None, keep=args.keep)
     results += measured.results
     if args.execute:
-        results, used = execution.run(results)
+        results, used = execution.run(results, args.runtimes)
         executed = sum(1 for r in results if r.runtime)
         print(f"executed {executed} translations on {', '.join(used) or 'no runtime'}")
         unlowered = execution.unlowered(results)
@@ -384,10 +384,16 @@ def _publish(args: argparse.Namespace) -> int:
         data = pairs.reconcile(rows, measured)
     elif args.previous and args.previous.is_file():
         try:
-            data = pairs.reconcile(data, report.load(args.previous))
+            if data.get("pairs"):
+                # A full new measurement can repair a damaged previous publication.
+                data = pairs.reconcile(data)
+            else:
+                rows = {k: v for k, v in data.items() if k not in ("pairs", "matrix")}
+                data = pairs.reconcile(rows, report.load(args.previous))
         except (OSError, ValueError, KeyError) as error:
-            # Losing the carried matrix for one run is better than not publishing the rows.
-            print(f"warning: cannot read {args.previous}: {error}", file=sys.stderr)
+            # Replacing the branch here would discard the previous matrix and its measurement history.
+            print(f"error: cannot read {args.previous}: {error}", file=sys.stderr)
+            return 2
     try:
         paths = publish.write_site(data, args.output_dir, previous, args.repository)
     except ValueError as error:

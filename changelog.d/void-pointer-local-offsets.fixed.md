@@ -1,0 +1,1 @@
+Pointer lowering now keeps byte offsets when a typed pointer initializes or updates a local `void*`, including CUDA kernels that first offset a pointer and then read or write a different element type.

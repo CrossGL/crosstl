@@ -1,0 +1,1 @@
+- Slang now round-trips abort messages and their operands through CrossGL. DirectX reports unsupported message calls, and the coverage runner validates shader aborts without submitting them to Vulkan.

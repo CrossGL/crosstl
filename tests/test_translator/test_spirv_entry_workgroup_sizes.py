@@ -6,7 +6,6 @@ import subprocess
 
 import pytest
 
-from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
 from tests.spirv_friendly_names import translate_spirv
 
 HEADER = "#include <metal_stdlib>\nusing namespace metal;\n"
@@ -138,9 +137,32 @@ def test_entries_of_different_sizes_each_read_their_own_size(tmp_path):
     _validate(tmp_path, code)
 
 
-def test_shared_function_of_entries_of_different_sizes_is_refused(tmp_path):
-    with pytest.raises(SpirvLoweringRefused, match="different workgroup sizes"):
-        _translate(tmp_path, SHARED_HELPER, ".cgl")
+@pytest.mark.parametrize("nested", [False, True])
+def test_shared_function_receives_each_callers_workgroup_size(tmp_path, nested):
+    source = SHARED_HELPER
+    if nested:
+        source = source.replace("uint group_width()", "uint width()").replace(
+            "    compute {",
+            "    uint group_width() { return width(); }\n    compute {",
+            1,
+        )
+    code = _translate(tmp_path, source, ".cgl")
+    assert "BuiltIn WorkgroupSize" not in code
+    assert len(_lines(code, "OpFunctionParameter %v3uint")) == 1 + int(nested)
+    for width in (64, 8):
+        size = re.search(
+            rf"(%\S+) = OpConstantComposite %v3uint %uint_{width} %uint_1 %uint_1",
+            code,
+        ).group(1)
+        assert len(_lines(code, rf"OpFunctionCall %uint %\S+ {size}$")) == 1
+    _validate(tmp_path, code)
+
+
+def test_shared_function_keeps_a_common_workgroup_size(tmp_path):
+    code = _translate(tmp_path, SHARED_HELPER.replace("8,", "64,"), ".cgl")
+    assert "BuiltIn WorkgroupSize" in code
+    assert "OpFunctionParameter %v3uint" not in code
+    _validate(tmp_path, code)
 
 
 def test_host_sized_kernel_takes_its_size_from_the_pipeline(tmp_path):

@@ -143,6 +143,9 @@ BOOL = value("b", 1)
 FLOAT = value("f", 32)
 INT = value("i", 32)
 UINT = value("u", 32)
+# Preserve the device ABI in declarations. Use the widest possible size_t
+# for conversions to fixed-width CrossGL types so a 64-bit ID is never cut short.
+SIZE_T = CLType("value", HubType("u", 64), name="size_t")
 SAMPLER = CLType("sampler")
 # CrossGL's texture and image types: the kind of the lanes a read gives, the declaration and the dimensions.
 _IMAGE_NAME = re.compile(
@@ -203,6 +206,8 @@ def spell(t: CLType) -> str:
         return t.name
     if t.kind == "matrix":
         return f"cgl_{scalar_name(t.element)}{t.size}x{t.element.lanes}"
+    if t.kind == "value" and t.name == "size_t":
+        return "size_t"
     if t.kind == "value" and t.packed:
         return f"cgl_packed_{scalar_name(t)}{t.value.lanes}"
     if t.kind == "value":
@@ -323,6 +328,8 @@ def convert_type(node, structs, constants) -> CLType:
         if getattr(node, "generic_args", None):
             refuse(f"type: the generic structure {name} has no OpenCL C spelling")
         return CLType("struct", name=name)
+    if name == "size_t":
+        return SIZE_T
     image = image_type(str(name)) if name else None
     if image is not None:
         return image

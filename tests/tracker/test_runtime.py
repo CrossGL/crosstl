@@ -58,7 +58,11 @@ def test_execution_faults_survive_the_report_without_changing_compiler_scores():
     (finding,) = (finding for scan in scans for finding in scan.findings)
     assert finding.key == f"runtime/pair/glsl/spirv/{DEVICE}"
     assert items_of(finding.body) == {"function/sin", "function/cos"}
-    assert "--backend spirv --pairs coverage.json --feature cos" in finding.body
+    assert (
+        "--backend spirv --pairs published/coverage.json --feature cos" in finding.body
+    )
+    assert "`features/`" in finding.body and "`features/pairs/`" in finding.body
+    assert "--execute --keep probes --output replay.json" in finding.body
     assert COMMIT in finding.body and "dispatch failed" in finding.body
     assert "timeout" in finding.body and "runtime-error" in finding.body
     assert "priority:high" in finding.labels
@@ -119,6 +123,7 @@ def test_each_runtime_and_measurement_keeps_its_own_evidence():
     (finding,) = (finding for scan in scans for finding in scan.findings)
     assert finding.key == f"runtime/row/glsl/output/{DEVICE}"
     assert "--direction output --runtimes vulkan-lavapipe" in finding.body
+    assert "published/" not in finding.body and "--pairs" not in finding.body
     data["commit"] = "c" * 40
     assert not runtime.scan(data, "o/r")
     data["matrix"] = {"commit": COMMIT}

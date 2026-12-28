@@ -497,3 +497,17 @@ def test_glslang_shows_a_private_or_workgroup_copy_of_a_device_global(
     assert decorations.lost(DEVICE_GLOBAL, "glsl", source) == (
         "" if kept else COPY_LOSS
     )
+
+
+@pytest.mark.parametrize("array", ["acc", "cgl_device_4_main_acc"])
+def test_opencl_device_global_is_a_program_array_and_not_a_kernel_argument(array):
+    declaration = f"__global float {array}[64]"
+    for suffix in (";", " = {1.f};"):
+        assert decorations.lost(DEVICE_GLOBAL, "opencl", declaration + suffix) == ""
+    for code in (
+        f"kernel void probe(\n{declaration}\n) {{}}",
+        f"kernel void probe() {{\nfloat {array}[64];\n}}",
+        f"__global float {array}[16];",
+        f"__constant float {array}[64] = {{0}};",
+    ):
+        assert decorations.lost(DEVICE_GLOBAL, "opencl", code) == COPY_LOSS

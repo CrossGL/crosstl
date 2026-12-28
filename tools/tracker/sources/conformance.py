@@ -121,24 +121,35 @@ def _heldout(identities: Iterable[str]) -> int:
     return max((int(match.group(1)) + 1 for match in indices if match), default=0)
 
 
-def _reproduce(case: str, targets: list[str], heldout: int) -> list[str]:
+def _reproduce(
+    case: str, profiles: dict[tuple[str, str, str], set[str]], heldout: int
+) -> list[str]:
     if _GENERATED.fullmatch(case):
         # Generated cases are not in the runner's --cases lookup. The count affects the seeded program sequence.
         selection = f"--heldout-per-family {heldout}"
-        source = f"The runner generates `{case}` in `conformance-out/heldout-sources/{case}/`."
+        source = f"The runner generates `{case}` under `heldout-sources/{case}/` in each output directory."
     else:
         selection = f"--cases {case}"
         source = f"The source is in `{CASES}/{case}/`."
-    return [
+    lines = [
         "### Reproduce",
         "",
-        "```bash",
-        f"python -m tests.conformance.runner {selection} --targets {','.join(targets)}"
-        " --configs strict,relaxed --output conformance-out",
-        "```",
-        "",
-        f"{source} Use the runtime shown above. The translations and results are in `conformance-out`.",
+        f"{source} Choose the command for your platform. Check `{case}` in the output's `results.jsonl`."
+        " An `unavailable` or `compiled-only` result gives no evidence of device execution.",
     ]
+    # The runner defaults to any available runtime and can silently compile a device test without running it.
+    # Commands for different devices may need different hosts. Each also needs a fresh output directory.
+    for (target, runtime, environment), configs in sorted(profiles.items()):
+        selected = "none" if runtime.startswith("compile-only@") else runtime
+        lines += [
+            "",
+            "```bash",
+            f"python -m tests.conformance.runner {selection} --targets {target} --runtimes {selected}"
+            f" --environment {environment} --configs {','.join(sorted(configs))}"
+            f" --output conformance-out/{target}-{runtime}-{environment}",
+            "```",
+        ]
+    return lines
 
 
 def _case(
@@ -150,11 +161,13 @@ def _case(
     repository: str,
 ) -> Finding:
     groups = defaultdict(set)
+    profiles = defaultdict(set)
     details = {}
     same_failure = False
     urgent = False
     for identity, outcome in sorted(failures.items()):
-        _, source, target, config, _, _, runtime = identity.split("|")
+        _, source, target, config, _, environment, runtime = identity.split("|")
+        profiles[target, runtime, environment].add(config)
         record = records.get(identity, {})
         native = records.get(identity.replace("|translated|", "|reference|"), {})
         reference = None
@@ -208,7 +221,7 @@ def _case(
                     " The source column shows the result without translation when that check ran.",
                 ],
                 rows,
-                _reproduce(case, targets, heldout),
+                _reproduce(case, profiles, heldout),
                 [
                     "### Where to look",
                     "",

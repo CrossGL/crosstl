@@ -259,7 +259,8 @@ class Param:
     declares as a uniform, ``word reference``, a CrossGL buffer reference to a four-byte aligned integer,
     ``workgroup``, a variable the compute workgroup shares, ``workgroup address`` and
     ``constant address``, a pointer to such a variable or to one in constant memory, ``buffer``, a runtime-sized
-    array, for which the probe passes its input buffer of the parameter's type, ``condition``, a constant the
+    array, for which the probe passes its input buffer of the parameter's type, ``slice output``, the leading
+    elements of the output buffer, written once by invocation zero, ``condition``, a constant the
     compiler checks, for which the probe passes true, or ``mutable``, a receiver the method changes in place, which
     the probe stores after the call. A subgroup operation takes a fixed ``cluster`` size and a uniform rotation
     ``delta``. A ``first lane`` operand selects the lane at index zero.

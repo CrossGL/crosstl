@@ -60,6 +60,8 @@ def compare(
     A missing device or unusable native result gives no verdict. Only a rejected or different
     translation counts as wrong.
     """
+    from .validators import host_workgroup_constants
+
     args = command()
     if not args:
         return None, "Dawn is unavailable"
@@ -67,7 +69,7 @@ def compare(
     try:
         checked = subprocess.run(
             [node, str(SCRIPT.with_name("compare.mjs")), package_dir],
-            input=json.dumps((*sources, words)),
+            input=json.dumps((*sources, words, host_workgroup_constants(sources[1]))),
             capture_output=True,
             text=True,
             timeout=60,
