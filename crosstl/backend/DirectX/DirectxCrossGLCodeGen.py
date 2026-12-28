@@ -1213,6 +1213,9 @@ class HLSLToCrossGLConverter(
             return f"{left} {op} {right}"
 
         elif isinstance(expr, UnaryOpNode):
+            matrix_step = self.matrix_step_expression(expr, is_main)
+            if matrix_step is not None:
+                return matrix_step
             operand = self.generate_expression(expr.operand, is_main)
             operand = self.maybe_parenthesize(expr.operand, operand)
             if getattr(expr, "is_postfix", False):
