@@ -42,8 +42,10 @@ from .rewrite import (
 )
 
 __all__ = [
+    "METAL_MATH_SPELLINGS",
     "MetalMathFunctionUnsupportedError",
     "PI_FUNCTIONS",
+    "SQUARED_LENGTHS",
     "lower_metal_math_spellings",
 ]
 
@@ -60,6 +62,8 @@ _OPENCL_ARITY = {
 }
 _SQUARED = {"length_squared": 1, "distance_squared": 2}
 _ARITY = {**_OPENCL_ARITY, **_SQUARED}
+METAL_MATH_SPELLINGS = frozenset(_ARITY)
+SQUARED_LENGTHS = frozenset(_SQUARED)
 _CARRYING = frozenset({"metal", "cgl", "crossgl", ""})
 # Functions a target's own math library provides, so the call is kept for its generator.
 _NATIVE_FUNCTIONS = {

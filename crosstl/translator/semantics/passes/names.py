@@ -38,7 +38,7 @@ from ..leading_type_arguments import name_leading_type_arguments
 from ..library_type_names import rename_library_type_names
 from ..local_structs import hoist_local_structs
 from ..matrix_array_lists import assign_matrix_lists
-from ..metal_half_unpacks import lower_metal_half_unpacks
+from ..metal_half_unpacks import METAL_HALF_UNPACKS, lower_metal_half_unpacks
 from ..narrow_float_atomics import add_narrow_floats_in_words
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import rename_overloaded_functions
@@ -109,12 +109,15 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_host_functions(program, report.target)
     lower_exported_opencl_math(program, report)
-    write_character_literals(program, report.target)
-    write_text_arguments(program, report.target)
+    if report.may_use(("char",)):
+        write_character_literals(program, report.target)
+    if report.may_use(("string",)):
+        write_text_arguments(program, report.target)
     respell_sized_types(program, report.target)
     if report.may_use(WARP_INTRINSICS):
         refuse_returning_cuda_warp_helpers(program, report.target, entry_point)
-    lower_metal_half_unpacks(program, report.target)
+    if report.may_use(METAL_HALF_UNPACKS):
+        lower_metal_half_unpacks(program, report.target)
     lower_render_target_samples(program, report.target)
     hoist_local_structs(program, report.target)
     declare_switch_locals_first(program)
@@ -129,7 +132,10 @@ def run(program, report, entry_point=None) -> None:
     lower_cooperative_vectors(program, report.target)
     lower_struct_methods(program, report.target)
     lower_descriptor_heaps(program, report.target, report.source)
-    pass_launch_sized_memory(program, report.target)
+    # CUDA and HIP rebuild the statement lists. Other targets only
+    # need this pass for arrays with a shared memory qualifier.
+    if report.target in {"cuda", "hip"} or report.may_use_part("shared", "workgroup"):
+        pass_launch_sized_memory(program, report.target)
     # Copying a host structure would otherwise make the binding pass load every
     # pointer, even one the kernel never reads.
     unread = keep_places_of_unread_pointers(program, report.target)
