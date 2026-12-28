@@ -782,7 +782,10 @@ jobs:
         run: >-
           python -m tools.pytest_required -q -rs --junitxml=frontend-smoke.xml
           tests/test_backend/test_CUDA/test_nvcc_smoke.py
+          'tests/test_backend/test_CUDA/test_bit_intrinsics.py::test_the_round_trip_compiles[cuda]'
+          'tests/test_backend/test_CUDA/test_block_votes.py::test_the_round_trip_compiles[cuda]'
           tests/test_backend/test_CUDA/test_parameter_defaults.py::test_the_cuda_round_trip_compiles_with_nvcc
+          'tests/test_backend/test_CUDA/test_pointer_math_import.py::test_the_round_trip_compiles[cuda]'
           tests/test_backend/test_CUDA/test_struct_methods.py::test_the_cuda_round_trip_compiles_with_nvcc
           'tests/test_backend/test_HIP/test_struct_methods.py::test_the_round_trip_compiles[cuda]'
           tests/test_translator/test_c_float_literals.py::test_cuda_output_compiles_with_nvcc
@@ -804,6 +807,9 @@ jobs:
         run: >-
           python -m tools.pytest_required -q -rs --junitxml=frontend-smoke.xml
           tests/test_backend/test_HIP/test_hipcc_smoke.py
+          'tests/test_backend/test_CUDA/test_bit_intrinsics.py::test_the_round_trip_compiles[hip]'
+          'tests/test_backend/test_CUDA/test_block_votes.py::test_the_round_trip_compiles[hip]'
+          'tests/test_backend/test_CUDA/test_pointer_math_import.py::test_the_round_trip_compiles[hip]'
           tests/test_backend/test_HIP/test_parameter_defaults.py::test_the_hip_round_trip_compiles_with_hipcc
           'tests/test_backend/test_HIP/test_struct_methods.py::test_the_round_trip_compiles[hip]'
           tests/test_translator/test_c_float_literals.py::test_hip_output_compiles_with_hipcc

@@ -129,8 +129,13 @@ def test_optional_frontends_compile_the_original_programs_and_round_trips():
         assert not setup.get("continue-on-error") and not check.get("continue-on-error")
         args = shlex.split(check["run"])
         assert args[:3] == ["python", "-m", "tools.pytest_required"]
+        language = {"nvcc": "cuda", "hipcc": "hip"}[compiler]
+        shared = {
+            f"CUDA/test_{name}.py::test_the_round_trip_compiles[{language}]"
+            for name in ("bit_intrinsics", "block_votes", "pointer_math_import")
+        }
         assert {arg for arg in args if arg.startswith("tests/test_backend/")} == {
-            f"tests/test_backend/test_{name}" for name in tests
+            f"tests/test_backend/test_{name}" for name in tests | shared
         }
         emitted = [arg for arg in args if arg.startswith("tests/test_translator/")]
         assert len(emitted) == len(set(emitted))
