@@ -911,6 +911,103 @@ def test_repository_gemm_shards_share_an_issue_across_platforms():
     assert "gemm-masked" in finding.title
 
 
+def test_upstream_blas_groups_share_a_translation_report_per_target():
+    path = ROOT / ".github/workflows/demo-project-testing.yml"
+    step = "Translate the upstream BLAS matrix kernels"
+    groups = (
+        "blas",
+        "blas-wide",
+        "blas-gather",
+        "blas-gather-blocks",
+        "blas-gather-quantized",
+        "blas-masked",
+    )
+    names = {
+        target: [f"MLX upstream op tests ({target}, {group})" for group in groups]
+        for target in ("opengl", "directx")
+    }
+    failed = [job(name, step=step) for entries in names.values() for name in entries]
+    scan = repeat(path, failed)
+    assert len(scan.findings) == 2
+    for target, members in names.items():
+        (finding,) = (f for f in scan.findings if members[0] in f.body)
+        assert target in finding.title
+        assert items_of(finding.body) == {text.digest(name, step) for name in members}
+        assert all(name in finding.body for name in members)
+        assert all(
+            name not in finding.body
+            for name in names["directx" if target == "opengl" else "opengl"]
+        )
+
+
+@pytest.fixture
+def target_groups(workflow):
+    workflow.write_text(workflow.read_text() + """
+jobs:
+  upstream:
+    name: Upstream (${{ matrix.target }}, ${{ matrix.group }})
+    strategy:
+      matrix:
+        target: [opengl, directx]
+        group: [blas, blas-wide, blas2, fft, torch-a, torch-b]
+    steps:
+      - name: Translate
+        if: startsWith(matrix.group, 'blas')
+      - name: Install Torch
+        if: startsWith(matrix.group, 'torch-')
+      - name: Run
+""")
+    return workflow
+
+
+def test_target_groups_only_combine_their_declared_shared_step(target_groups):
+    a, b = ("Upstream (opengl, blas)", "Upstream (opengl, blas-wide)")
+    failed = [job(a, step="Translate"), job(b, step="Translate")]
+    (finding,) = repeat(target_groups, failed).findings
+    assert len(items_of(finding.body)) == 2
+    for names, step in (
+        ((a, b), "Run"),
+        (("Upstream (opengl, blas2)", "Upstream (opengl, fft)"), "Translate"),
+        (("Upstream (opengl, torch-a)", "Upstream (opengl, torch-b)"), "Install Torch"),
+        (("Upstream (unknown, blas)", "Upstream (unknown, blas-wide)"), "Translate"),
+    ):
+        distinct = repeat(target_groups, [job(n, step=step) for n in names])
+        assert {f.key for f in distinct.findings} == {
+            f"run/nightly/{text.digest(n)}" for n in names
+        }
+    mixed = repeat(target_groups, failed, [job(a, step="Run"), failed[1]])
+    assert len(mixed.findings) == 2
+    assert any(f.key == f"run/nightly/{text.digest(a)}" for f in mixed.findings)
+
+
+def test_target_groups_recognize_old_and_step_marked_job_reports(target_groups):
+    a, b = ("Upstream (opengl, blas)", "Upstream (opengl, blas-wide)")
+    step = "Translate"
+    old = runs._finding(target_groups, a, step, "o/r", legacy=True)
+    current = runs._finding(target_groups, b, step, "o/r")
+    issues = [issue_from(shard_report(1, old)), issue_from(shard_report(2, current))]
+    scan = repeat(target_groups, [job(a, step=step), job(b, step=step)])
+    actions, waiting = engine.plan([scan], issues, new=0)
+    assert not waiting
+    edit, close = actions
+    assert (edit.kind, edit.number, close.reason, close.number) == (
+        "edit",
+        1,
+        "duplicate",
+        2,
+    )
+    state = engine.applied(
+        issues, [(action, action.number, action.number) for action in actions]
+    )
+    assert engine.plan([scan], state) == ([], 0)
+    passed = [job(a, "success", step), job(b, "success", "Run")]
+    green = scan_runs(target_groups, [run(4, "success")], {4: passed})
+    assert engine.plan([green], state) == ([], 0)
+    passed[1] = job(b, "success", step)
+    complete = scan_runs(target_groups, [run(5, "success")], {5: passed})
+    assert [a.number for a in engine.plan([complete], state)[0]] == [1]
+
+
 # --- Wording shared by every source
 
 

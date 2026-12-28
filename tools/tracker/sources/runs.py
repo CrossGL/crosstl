@@ -74,11 +74,40 @@ def previous_steps(key: str, body: str) -> frozenset[str] | None:
     return frozenset(text.digest(job[1], step) for step in steps)
 
 
-def _shards(path: Path) -> dict[str, tuple[str, str]]:
-    """Recognize declared numbered groups, without guessing from arbitrary numbers in a job name."""
+_Shards = dict[tuple[str, str], tuple[str, str]]
+
+
+def _target_shards(
+    identifier: str, name: str, groups: list, targets: list, steps: list
+) -> _Shards:
+    """A group-prefix condition identifies a shared step, never every failure of its jobs."""
+    shards = {}
+    names = [step.get("name") for step in steps]
+    for step in steps:
+        check = step.get("name")
+        condition = re.fullmatch(
+            r"startsWith\(matrix\.group, '([\w-]+)'\)", str(step.get("if"))
+        )
+        if not condition or not check or names.count(check) != 1:
+            continue
+        family = condition[1]
+        # Require an explicit base group and its named variants in this matrix.
+        members = [g for g in groups if g == family or str(g).startswith(f"{family}-")]
+        if family not in members or len(members) < 2:
+            continue
+        for target in targets:
+            for group in members:
+                job = f"{name} ({target}, {group})"
+                shards[job, check] = (identifier, f"{family} ({target})")
+    return shards
+
+
+def _shards(path: Path) -> _Shards:
+    """Map declared matrix jobs and shared steps to their reporting families."""
     suffix = " (${{ matrix.os }}, ${{ matrix.group }})"
+    target_suffix = " (${{ matrix.target }}, ${{ matrix.group }})"
     source = path.read_text(encoding="utf-8")
-    if suffix not in source:
+    if suffix not in source and target_suffix not in source:
         return {}
     # Only the planning action installs PyYAML. Triage and claim commands use the standard library.
     import yaml
@@ -87,10 +116,21 @@ def _shards(path: Path) -> dict[str, tuple[str, str]]:
     for identifier, spec in yaml.safe_load(source)["jobs"].items():
         name = spec.get("name", "")
         matrix = spec.get("strategy", {}).get("matrix", {})
-        if not name.endswith(suffix) or not isinstance(matrix, dict):
+        if not isinstance(matrix, dict) or not isinstance(matrix.get("group"), list):
             continue
-        groups, platforms = matrix.get("group"), matrix.get("os")
-        if not isinstance(groups, list) or not isinstance(platforms, list):
+        groups = matrix["group"]
+        if name.endswith(target_suffix) and isinstance(matrix.get("target"), list):
+            shards.update(
+                _target_shards(
+                    identifier,
+                    name.removesuffix(target_suffix),
+                    groups,
+                    matrix["target"],
+                    spec.get("steps", []),
+                )
+            )
+        platforms = matrix.get("os")
+        if not name.endswith(suffix) or not isinstance(platforms, list):
             continue
         families = defaultdict(list)
         for group in groups:
@@ -105,7 +145,7 @@ def _shards(path: Path) -> dict[str, tuple[str, str]]:
             for os in platforms:
                 for group in members:
                     job = f"{name.removesuffix(suffix)} ({os}, {group})"
-                    shards[job] = (identifier, family)
+                    shards[job, ""] = (identifier, family)
     return shards
 
 
@@ -119,6 +159,7 @@ def _finding(
     members: tuple[str, ...] = (),
     different_steps: tuple[str, ...] = (),
     legacy: bool = False,
+    previous: tuple[Finding, ...] = (),
 ) -> Finding:
     workflow = _title(path)
     history = (
@@ -190,10 +231,7 @@ def _finding(
         parent="epic/quality",
         milestone=MILESTONE,
         weight=10,
-        # Match the exact descriptions on shard reports filed before grouping.
-        previous=tuple(
-            _finding(path, name, step, repository, legacy=True) for name in members
-        ),
+        previous=previous,
     )
 
 
@@ -219,7 +257,7 @@ def _passed_steps(jobs: list[dict], passed: set[str]) -> set[str]:
 def _repeated(
     path: Path,
     failed: list[dict[str, str]],
-    shards: dict[str, tuple[str, str]],
+    shards: _Shards,
     repository: str,
 ) -> list[Finding]:
     findings = []
@@ -227,15 +265,22 @@ def _repeated(
     for name in sorted(set.intersection(*(set(batch) for batch in failed))):
         steps = {batch[name] for batch in failed}
         step = failed[0][name] if len(steps) == 1 else ""
-        if name not in shards:
+        shard = shards.get((name, "")) or shards.get((name, step))
+        if not shard:
             different = tuple(sorted(steps)) if not step and "" not in steps else ()
             findings.append(
                 _finding(path, name, step, repository, different_steps=different)
             )
         elif step:
-            matrix, family = shards[name]
+            matrix, family = shard
             groups[matrix, family, step].append(name)
     for (matrix, family, step), members in sorted(groups.items()):
+        previous = []
+        for name in members:
+            previous.append(_finding(path, name, step, repository, legacy=True))
+            if (name, step) in shards:
+                # Target groups may have individual reports from after step markers were introduced.
+                previous.append(_finding(path, name, step, repository))
         findings.append(
             _finding(
                 path,
@@ -244,6 +289,7 @@ def _repeated(
                 repository,
                 matrix=matrix,
                 members=tuple(members),
+                previous=tuple(previous),
             )
         )
     return findings
