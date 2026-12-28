@@ -39,7 +39,7 @@ from .c_reference_parameters import (
 from .cuda_subscripts import matrix_column_output_arguments
 from .generic_function_utils import generic_function_specialization_named
 
-__all__ = ["copied_output_call"]
+__all__ = ["copied_output_call", "with_fixed_indices"]
 
 
 def copied_output_call(codegen, name, arguments, render, parameter_type, argument_type):
@@ -82,7 +82,7 @@ def copied_output_call(codegen, name, arguments, render, parameter_type, argumen
     try:
         for index, position in enumerate(positions, start=first):
             parameter = parameters[position]
-            target = _with_fixed_indices(codegen, arguments[position], statements)
+            target = with_fixed_indices(codegen, arguments[position], statements)
             if target is None:
                 return None
             local = f"cgl_out_{index}"
@@ -157,31 +157,41 @@ def _copied_positions(codegen, parameters, arguments, parameter_type, argument_t
     return sorted(positions)
 
 
-def _with_fixed_indices(codegen, argument, statements):
+def with_fixed_indices(codegen, argument, statements):
     """``argument`` with each index held in a local, or ``None`` for an argument that is not a path of a variable."""
     if isinstance(argument, IdentifierNode):
         return argument
     if isinstance(argument, MemberAccessNode):
-        field, inner = _child(argument, "object_expr", "object")
+        fields = ("object_expr", "object")
     elif isinstance(argument, ArrayAccessNode):
-        field, inner = _child(argument, "array_expr", "array")
+        fields = ("array_expr", "array")
     else:
         return None
-    inner = _with_fixed_indices(codegen, inner, statements)
+    _field, inner = _child(argument, *fields)
+    inner = with_fixed_indices(codegen, inner, statements)
     if inner is None:
         return None
     fixed = copy.copy(argument)
-    setattr(fixed, field, inner)
+    _set_child(fixed, inner, *fields)
     if isinstance(argument, ArrayAccessNode):
-        field, index = _child(argument, "index_expr", "index")
+        fields = ("index_expr", "index")
+        _field, index = _child(argument, *fields)
         if not isinstance(index, LiteralNode):
             local = f"cgl_index_{getattr(codegen, '_output_index_index', 0)}"
             codegen._output_index_index = getattr(codegen, "_output_index_index", 0) + 1
             index_type = codegen.expression_result_type(index)
             statements.append(f"const auto {local} = {codegen.visit(index)}")
             codegen.register_variable_type(local, index_type or "int")
-            setattr(fixed, field, IdentifierNode(local))
+            _set_child(fixed, IdentifierNode(local), *fields)
     return fixed
+
+
+def _set_child(node, child, *names):
+    """Store ``child`` under each of its ``names``: a node keeps one child under several, and CUDA and HIP output
+    read different ones."""
+    for name in names:
+        if hasattr(node, name):
+            setattr(node, name, child)
 
 
 def _child(node, *names):
