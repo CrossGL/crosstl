@@ -92,6 +92,10 @@ The CUDA and HIP coverage jobs compile a translated GLSL shader with
 by name in the resulting module. These checks need the vendor compilers
 but no GPU. They do not measure device execution.
 
+Linux coverage uses Tint and Dawn on Vulkan to check WGSL subgroup
+election and workgroup arrays. It also checks that an inverted vote, a
+changed first lane and a write past the last lane all fail comparison.
+
 A gating workflow runs on every pull request and uses a planning job, not a
 `paths` filter, to skip work, so its `result` job always reports.
 

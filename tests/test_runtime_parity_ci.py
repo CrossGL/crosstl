@@ -16,6 +16,25 @@ def _step(job, name):
     return next(step for step in job["steps"] if step.get("name") == name)
 
 
+def test_linux_checks_the_webgpu_comparator_after_installing_its_tools():
+    path = WORKFLOW.with_name("coverage.yml")
+    job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["linux"]
+    check = _step(job, "Check WGSL validation and WebGPU readbacks")
+    for name in ("Install Mesa llvmpipe and lavapipe", "Install naga", "Activate Tint"):
+        assert job["steps"].index(_step(job, name)) < job["steps"].index(check)
+    assert not check.get("if") and not check.get("continue-on-error")
+    assert check["run"].startswith("python -m tools.pytest_required ")
+    assert {arg for arg in check["run"].split() if arg.startswith("tests/")} == {
+        f"tests/coverage/test_tint.py::{name}"
+        for name in (
+            "test_tint_requires_the_subgroups_directive",
+            "test_election_readback_catches_an_inverted_result",
+            "test_workgroup_readback_checks_the_first_lane_and_the_trailing_guard",
+            "test_all_wgsl_workgroup_array_probes_run_in_both_directions",
+        )
+    }
+
+
 def test_each_vendor_checks_the_symbols_in_its_own_module():
     path = WORKFLOW.with_name("coverage.yml")
     job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["compute"]

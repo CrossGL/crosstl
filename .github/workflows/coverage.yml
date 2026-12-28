@@ -174,6 +174,16 @@ jobs:
           printf '@compute @workgroup_size(1)\nfn main() {}\n' > "$RUNNER_TEMP/tint-check.wgsl"
           node tools/coverage/webgpu/tint.mjs "$RUNNER_TEMP/webgpu/node_modules/webgpu" "$RUNNER_TEMP/tint-check.wgsl"
 
+      # Exercise Dawn's readback checks with deliberate mismatches as well as the translated WGSL probes.
+      - name: Check WGSL validation and WebGPU readbacks
+        timeout-minutes: 3
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_tint.py::test_tint_requires_the_subgroups_directive
+          tests/coverage/test_tint.py::test_election_readback_catches_an_inverted_result
+          tests/coverage/test_tint.py::test_workgroup_readback_checks_the_first_lane_and_the_trailing_guard
+          tests/coverage/test_tint.py::test_all_wgsl_workgroup_array_probes_run_in_both_directions
+
       # The release tools/coverage/upstream.py reads Slang's standard library from.
       - name: Install slangc ${{ env.SLANG_VERSION }}
         uses: ./.github/actions/install-slangc
