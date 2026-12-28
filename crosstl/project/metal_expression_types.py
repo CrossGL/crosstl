@@ -18,6 +18,7 @@ import functools
 import re
 from typing import Any, Iterator, Mapping, NamedTuple
 
+from crosstl.backend.Metal.enum_declarations import enumerator_types
 from crosstl.backend.Metal.function_specialization import _normalize_metal_type_text
 from crosstl.backend.Metal.narrow_float_constants import metal_predefined_constant_type
 from crosstl.backend.Metal.operator_argument_types import (
@@ -104,7 +105,7 @@ class MetalSourceTypes:
 
     @property
     def constants(self) -> Mapping[str, str]:
-        """The type of each constant at program scope that has one type in the whole source."""
+        """The type of each constant and enumerator at program scope that has one type in the whole source."""
         if self._constants is None:
             found: dict[str, str] = {}
             conflicting = set()
@@ -119,9 +120,10 @@ class MetalSourceTypes:
                 if found.setdefault(match.group("name"), declared) != declared:
                     conflicting.add(match.group("name"))
             self._constants = {
-                name: declared
-                for name, declared in found.items()
-                if name not in conflicting
+                **enumerator_types(self.code),
+                **{
+                    n: declared for n, declared in found.items() if n not in conflicting
+                },
             }
         return self._constants
 

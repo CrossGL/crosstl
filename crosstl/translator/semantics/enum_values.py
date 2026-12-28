@@ -33,6 +33,7 @@ __all__ = [
     "integer_value",
     "lower_enum_values",
     "scalar_enum_names",
+    "scalar_enums",
 ]
 
 _CARRYING = frozenset({"cgl", "crossgl", ""})
@@ -147,11 +148,14 @@ def _is_scalar_enum(enum):
     )
 
 
+def scalar_enums(program) -> list:
+    """The program's named enums without payload variants: their values are integers, not aggregates."""
+    return [enum for enum in _enums(program) if enum.name and _is_scalar_enum(enum)]
+
+
 def scalar_enum_names(program) -> frozenset:
-    """The names of the program's enums without payload variants: their values are integers, not aggregates."""
-    return frozenset(
-        enum.name for enum in _enums(program) if enum.name and _is_scalar_enum(enum)
-    )
+    """The names of :func:`scalar_enums`."""
+    return frozenset(enum.name for enum in scalar_enums(program))
 
 
 def enumerator_names(program) -> frozenset:
