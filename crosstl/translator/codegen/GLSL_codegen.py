@@ -4697,15 +4697,9 @@ class GLSLCodeGen(
             if source_types is None:
                 return None
             with self.glsl_lexical_source_type_scope(source_types):
-                interval = self.glsl_checked_private_pointer_interval(
-                    expression, intervals, constants
+                return self.glsl_checked_private_pointer_interval(
+                    expression, intervals, constants, destination_type=destination_type
                 )
-                if interval is None and destination_type is not None:
-                    # Unsigned wrap is exact modulo the destination width.
-                    interval = self.glsl_congruent_storage_interval(
-                        expression, intervals, constants, destination_type
-                    )
-                return interval
 
         def checked_components(expression, vector_type, intervals):
             source_types = lexical_source_types(expression)

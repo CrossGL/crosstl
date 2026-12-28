@@ -238,15 +238,18 @@ def address_conversion(program, target, source):
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
-        conversions = [
-            (node, value)
-            for node in function_body_nodes(function)
-            for value, _ in (integer_conversion(node),)
-            if value is not None
-        ]
+        # Resolve casts only after seeing every declaration, including a
+        # later local that shadows an earlier pointer name.
+        conversions, declarations = [], []
+        for node in function_body_nodes(function):
+            if isinstance(node, A.VariableNode):
+                declarations.append(node)
+            value, _ = integer_conversion(node)
+            if value is not None:
+                conversions.append((node, value))
         if not conversions:
             continue
-        pointers = _pointer_names(function)
+        pointers = _pointer_names(function, declarations)
         for node, value in conversions:
             if _is_pointer(value, pointers, members):
                 return node
@@ -283,17 +286,16 @@ def _pointer_members(program):
     return pointers - others
 
 
-def _pointer_names(function):
+def _pointer_names(function, declarations):
     names, others = set(), set()
     for parameter in function.parameters or []:
         is_pointer = isinstance(parameter.param_type, A.PointerType) or (
             storage_buffer(parameter, "param_type") is not None
         )
         (names if is_pointer else others).add(parameter.name)
-    for node in function_body_nodes(function):
-        if isinstance(node, A.VariableNode):
-            is_pointer = isinstance(node.var_type, A.PointerType)
-            (names if is_pointer else others).add(node.name)
+    for node in declarations:
+        is_pointer = isinstance(node.var_type, A.PointerType)
+        (names if is_pointer else others).add(node.name)
     return names - others
 
 

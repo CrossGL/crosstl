@@ -131,6 +131,42 @@ def child_slot_list(node):
     return slots
 
 
+def child_values(node):
+    """Read the children of every slot now, before visiting any of them.
+
+    This is the snapshot for a walk that would immediately look up every
+    child. Walks that replace later siblings must keep using child_slot_list.
+    """
+    attributes = node.__dict__
+    plan = _FIELD_PLANS.get(tuple(attributes))
+    if plan is None:
+        plan = _field_plan(attributes)
+    children = []
+    kinds = A.FIELD_KINDS
+    seen = ()
+    for field in plan:
+        value = attributes[field]
+        kind = kinds.get(type(value))
+        if kind is None:
+            kind = A.field_kind(value)
+        if kind not in _SLOT_KINDS:
+            continue
+        key = id(value)
+        if key in seen:
+            continue
+        seen += (key,)
+        if kind == _NODE:
+            children.append(getattr(node, field))
+        elif kind == _LIST:
+            for index, item in enumerate(value):
+                if isinstance(item, A.ASTNode):
+                    children.append(value[index])
+        else:
+            for slot in _container_slots(field, kind, value):
+                children.append(get_child(node, *slot))
+    return children
+
+
 def child_slots(node):
     """Yield ``(field, key)`` once per distinct structural child; ``key`` is ``None`` for a direct attribute.
 
@@ -320,8 +356,7 @@ def iter_subtree_nodes(root):
             continue
         seen.add(id(node))
         yield node
-        for field, key in child_slot_list(node):
-            stack.append(get_child(node, field, key))
+        stack.extend(child_values(node))
 
 
 def pure_user_function_names(functions) -> frozenset:

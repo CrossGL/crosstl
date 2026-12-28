@@ -106,6 +106,9 @@ class WalkedProgram:
             if isinstance(node, FunctionNode) and node.body is not None
         }
         self._walks = {}
+        # Shared subtrees and parent links can make every body reach most of
+        # the program. Retain at most one more program's worth of references.
+        self._remaining = len(self._program)
 
     def walk(self, root: Any) -> Iterator[Any]:
         """Give each reader an independent iterator over the same node order."""
@@ -116,5 +119,11 @@ class WalkedProgram:
             # A specialized function or a replacement body can still change.
             return walk_ast_values(root)
         if key not in self._walks:
-            self._walks[key] = list(walk_ast_values(root))
+            if self._remaining <= 0:
+                return walk_ast_values(root)
+            nodes = list(walk_ast_values(root))
+            self._remaining -= len(nodes)
+            if self._remaining < 0:
+                return iter(nodes)
+            self._walks[key] = nodes
         return iter(self._walks[key])
