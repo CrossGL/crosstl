@@ -641,7 +641,7 @@ void main() {
 """,
     )
     geometry = _module(
-        tmp_path, "read.geom", vulkan_draw.capture_geometry(per_vertex_block=True)
+        tmp_path, "read.geom", vulkan_draw.capture_geometry(block_members=4)
     )
     fragment = _module(tmp_path, "read.frag", vulkan_draw.CAPTURE_FRAGMENT)
     job = vulkan_draw.stage(

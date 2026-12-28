@@ -2566,7 +2566,7 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     with tempfile.TemporaryDirectory(prefix="crosstl-coverage-execution-") as scratch:
         if draws:
             records, device, skipped = vulkan_fragments.run(
-                draws, runtimes, Path(scratch, "fragments")
+                draws, runtimes, Path(scratch, "draws")
             )
             used.add(device)
             for index, reason in skipped.items():
@@ -2742,15 +2742,20 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         and executable(r)
         and not (_webgpu(r) or _mixed_wgsl(r) or vulkan_fragments.accepts(r))
     }
-    # A draw cannot establish that compute ran, or vice versa.
+
+    # A vertex capture, a fragment draw and a compute dispatch use different
+    # pipelines. A result from one cannot prove that the others ran.
+    def path(r):
+        return _label(r), r.feature.stage if vulkan_fragments.accepts(r) else ""
+
     ran = {
-        (_label(r), vulkan_fragments.accepts(r))
+        path(r)
         for r in results
         if r.runtime and not (_label(r) in needs_naga and r.runtime.startswith(_WEBGPU))
     }
     skipped = set(unlowered(results))
     tried = {
-        (_label(r), vulkan_fragments.accepts(r))
+        path(r)
         for r in results
         if not r.reference
         and executable(r)

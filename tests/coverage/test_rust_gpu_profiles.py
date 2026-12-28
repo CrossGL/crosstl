@@ -163,16 +163,18 @@ def test_a_pair_cannot_reuse_a_verdict_for_a_different_profile(monkeypatch, tmp_
 
 @pytest.mark.parametrize("rejected", ["", "rustc", "spirv-val"])
 @pytest.mark.parametrize(
-    "profile, flags",
+    "stage, profile, flags",
     [
-        (rustgpu.FRAGMENT_CORE, []),
-        (rustgpu.FRAGMENT_PRIMITIVE, ["-Ctarget-feature=+Geometry"]),
-        (rustgpu.FRAGMENT_SAMPLE, ["-Ctarget-feature=+SampleRateShading"]),
-        (rustgpu.FRAGMENT_VIEWPORT, ["-Ctarget-feature=+MultiViewport"]),
+        ("vertex", rustgpu.VERTEX_CORE, []),
+        ("vertex", rustgpu.VERTEX_INDEX, ["-Ctarget-feature=+DrawParameters"]),
+        ("fragment", rustgpu.FRAGMENT_CORE, []),
+        ("fragment", rustgpu.FRAGMENT_PRIMITIVE, ["-Ctarget-feature=+Geometry"]),
+        ("fragment", rustgpu.FRAGMENT_SAMPLE, ["-Ctarget-feature=+SampleRateShading"]),
+        ("fragment", rustgpu.FRAGMENT_VIEWPORT, ["-Ctarget-feature=+MultiViewport"]),
     ],
 )
-def test_fragment_profile_limits_target_features_before_compiling_both_sides(
-    monkeypatch, rejected, profile, flags
+def test_draw_profile_limits_target_features_before_compiling_both_sides(
+    monkeypatch, rejected, stage, profile, flags
 ):
     calls = _capture(monkeypatch, rejected)
     monkeypatch.setattr(
@@ -191,8 +193,8 @@ def test_fragment_profile_limits_target_features_before_compiling_both_sides(
         lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="module"),
     )
     assert validators.toolchain("rust", profile) == ("rust-gpu", "spirv-val")
-    verdict = validators.validate("rust", "", "fragment", target=profile)
-    assembly, log = lowering.lower("rust", "", stage="fragment", rust_profile=profile)
+    verdict = validators.validate("rust", "", stage, target=profile)
+    assembly, log = lowering.lower("rust", "", stage=stage, rust_profile=profile)
     assert verdict.accepted == (not rejected)
     assert assembly == ("" if rejected else "module")
     assert log == verdict.log == (f"{rejected} failed" if rejected else "")
@@ -210,5 +212,7 @@ def test_fragment_profile_limits_target_features_before_compiling_both_sides(
     if rejected != "rustc":
         expected.append(["spirv-val", "--target-env", "vulkan1.1", "probe.spv"])
     assert calls == expected * 2
+    other = "fragment" if stage == "vertex" else "vertex"
+    assert not validators.validate("rust", "", other, target=profile).accepted
     assert not validators.validate("rust", "", "compute", target=profile).accepted
     assert calls == expected * 2

@@ -23,6 +23,16 @@ from pathlib import Path
 TARGET = "spirv-unknown-vulkan1.1"
 # With no optional target features, rust-gpu emits Shader and the Vulkan memory
 # model only. The draw worker checks support before using these modules.
+VERTEX_CORE = "vulkan1.1-vertex-core"
+# Rust emits BaseInstance or BaseVertex for relative OpenGL instance IDs
+# and DirectX vertex or instance IDs. Compile both halves with those capabilities.
+VERTEX_INDEX = "vulkan1.1-vertex-index"
+VERTEX_PROFILES = {
+    "vertex": VERTEX_CORE,
+    "vertex-index": VERTEX_INDEX,
+    "instance-index": VERTEX_INDEX,
+}
+VERTEX_FLAGS = {VERTEX_CORE: (), VERTEX_INDEX: ("-Ctarget-feature=+DrawParameters",)}
 FRAGMENT_CORE = "vulkan1.1-fragment-core"
 FRAGMENT_PRIMITIVE = "vulkan1.1-fragment-primitive"
 FRAGMENT_SAMPLE = "vulkan1.1-fragment-sample"
@@ -53,6 +63,8 @@ FRAGMENT_PROFILES["primitive-id"] = FRAGMENT_PRIMITIVE
 FRAGMENT_PROFILES["layer"] = FRAGMENT_PRIMITIVE
 FRAGMENT_PROFILES["viewport-index"] = FRAGMENT_VIEWPORT
 FRAGMENT_PROFILES["sample-index"] = FRAGMENT_SAMPLE
+DRAW_PROFILES = {**VERTEX_PROFILES, **FRAGMENT_PROFILES}
+DRAW_FLAGS = {**VERTEX_FLAGS, **FRAGMENT_FLAGS}
 # glam's to_euler selects pointers into a temporary vector inside the library. Optimize both probes
 # before validation to fold the constant axis selection. rust-gpu does not implement rustc's thin LTO.
 OPTIMIZED = "vulkan1.1-opt1"

@@ -31,7 +31,7 @@ def test_the_draw_profile_is_required_at_either_end_of_a_comparison(name):
         "sample-index": rustgpu.FRAGMENT_SAMPLE,
     }.get(name, rustgpu.FRAGMENT_CORE)
     assert native.target == profile
-    assert construct_feature("rust", "vertex").target == ""
+    assert construct_feature("rust", "vertex").target != profile
     row = Result(native, "input", "supported", sources=("native", "translation"))
     for match in (
         row,

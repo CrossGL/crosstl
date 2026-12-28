@@ -85,13 +85,17 @@ void main() {{
 # The geometry stage replaces each input point by a triangle covering
 # the scissor. Its flat output preserves the original clip coordinates,
 # without a perspective divide or any dependence on the point's location.
-def capture_geometry(*, per_vertex_block):
+def capture_geometry(*, block_members):
     """Match the built-in interface of the validated vertex module."""
-    # glslang declares a full gl_PerVertex, including unused members.
-    # A standalone Position needs only the single built-in (VUID 08746).
-    declaration = (
-        "" if per_vertex_block else "in gl_PerVertex { vec4 gl_Position; } gl_in[];"
-    )
+    # A block must match even its unused members (VUID 08746). GLSL 330
+    # predates CullDistance, while GLSL 450 includes it by default.
+    declaration = {
+        0: "in gl_PerVertex { vec4 gl_Position; } gl_in[];",
+        3: (
+            "in gl_PerVertex { vec4 gl_Position; float gl_PointSize; float gl_ClipDistance[1]; } gl_in[];"
+        ),
+        4: "",
+    }[block_members]
     return f"""#version 450
 layout(points) in;
 layout(triangle_strip, max_vertices = 3) out;
