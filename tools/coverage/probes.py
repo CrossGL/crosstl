@@ -27,6 +27,8 @@ from .model import (
     tuple_element,
 )
 from .objects import Receiver, Uniforms, local_object
+from .rust_rotations import EXPRESSIONS as ROTATIONS
+from .rust_rotations import kernel as rotation_kernel
 
 __all__ = ["DIALECTS", "NoSpelling", "Probe", "ProbeError", "build", "spell"]
 _BUFFERS = {"float": "fin", "int": "iin", "uint": "uin"}
@@ -557,6 +559,11 @@ def build(
     absent = dialect.absent(feature.stage)
     if absent:
         raise NoSpelling(absent)
+    if feature.language == "rust" and feature.name in ROTATIONS:
+        if crossgl and not feature.crossgl:
+            raise NoSpelling("no CrossGL rotation expression")
+        source, reads = rotation_kernel(feature, dialect, baseline)
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     # A probe variant can override the native spelling after feature discovery.
     # The execution-only counterpart is valid only for MAX's default call.
     if (
