@@ -2800,6 +2800,25 @@ reads the elements of the other lanes. The kernel requires subgroups of exactly
 32 lanes: the host has to ask for that width where the target can state it, and
 the shader does nothing on a device that runs it with another one.
 
+For native SPIR-V, select the target ``vulkan-khr-cooperative-matrix``.
+The project writes its assembly under ``vulkan/`` and records the requested
+profile in ``provenance.targetProfile``. Use separate invocations and output
+directories for different Vulkan profiles. Changing the profile invalidates a
+translation checkpoint.
+
+All invocations in a subgroup must reach each dynamic cooperative matrix
+instruction together. CrossTL checks enclosing branches, loop exits and the
+arguments at each call to a helper. A loop with a specialization constant
+bound and an induction variable can satisfy this rule. A break depending on
+``gl_LocalInvocationIndex`` can leave some lanes behind on the next iteration.
+
+When participation cannot be proved, translation stops with
+``project.translate.spirv-cooperative-matrix-unverified``. The diagnostic
+records the operation, ``uniformity`` and ``controllingExpression`` under
+``details.cooperativeMatrix``. Structural validation alone cannot detect this
+condition. A successful translation still requires the host to check that the
+device supports the requested matrix shapes, types and subgroup scope.
+
 Two optional target policies are available through project source options:
 
 .. code-block:: toml
