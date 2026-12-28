@@ -89,7 +89,8 @@ class RustRayQueryMixin:
         if not path.endswith(("::from_vec", "::from_u64")):
             return None
         owner, method = self.resolve_imported_module_path(path).rsplit("::", 1)
-        owner = self.imported_type_aliases.get(owner, owner)
+        if owner in self.imported_type_aliases:
+            owner = self.resolve_imported_module_path(self.imported_type_aliases[owner])
         if owner == "AccelerationStructure" and (
             owner in self.struct_member_types or owner in self.type_aliases
         ):

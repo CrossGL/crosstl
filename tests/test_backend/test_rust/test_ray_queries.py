@@ -197,6 +197,18 @@ def test_query_from_device_address(tmp_path, address, method, local):
     assert_generated_rust_smoke_compiles(code, tmp_path)
 
 
+def test_address_constructor_follows_the_aliased_type_to_its_module():
+    shader = (
+        "use {module} as rt;"
+        "use rt::AccelerationStructure as Scene;"
+        "fn f(x: u64) {{ let s = unsafe {{ Scene::from_u64(x) }}; }}"
+    )
+    native = parse_and_generate(shader.format(module="spirv_std::ray_tracing"))
+    other = parse_and_generate(shader.format(module="other::ray_tracing"))
+    assert "accelerationStructureEXT(x)" in native
+    assert "accelerationStructureEXT(" not in other
+
+
 def test_address_constructor_respects_imports_and_user_types():
     result = parse_and_generate(
         "use spirv_std::ray_tracing::AccelerationStructure as Scene;"
