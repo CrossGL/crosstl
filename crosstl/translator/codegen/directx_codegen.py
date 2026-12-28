@@ -1075,9 +1075,7 @@ class HLSLCodeGen(
         ast = lower_resource_aggregates(
             ast,
             storage_word_views=True,
-            workgroup_access_assertions=getattr(
-                self, "workgroup_access_assertions", ()
-            ),
+            workgroup_access_assertions=self.workgroup_access_assertions,
         )
         ast = lower_reference_aliases(ast, copy=not owned)
         ast = lower_private_vector_views(ast, "directx")

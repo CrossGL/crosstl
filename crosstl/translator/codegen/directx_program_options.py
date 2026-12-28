@@ -201,6 +201,8 @@ class DirectXProgramOptionMixin:
         self.cooperative_matrix_mma_profile = profile
         return self
 
+    workgroup_access_assertions = ()
+
     def set_workgroup_access_assertions(self, assertions):
         """Configure absolute shared-storage ranges for aggregate record copies."""
         self.workgroup_access_assertions = parse_workgroup_access_assertions(assertions)
