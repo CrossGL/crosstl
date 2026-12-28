@@ -222,8 +222,13 @@ expected mip dimensions. For sampling, each component must track a known change 
 between launches, with independent changes to the two textures of an array. Fetch coordinates
 and mip indices stay in bounds and projective coordinates have a nonzero divisor.
 
-These checks use one invocation per workgroup and exclude other loose uniforms and textures, shared
-memory and atomic counters. Graphics and WebGL probes retain their link verdicts.
+For 3D textures, layered 2D textures, cube maps, cube arrays and texel buffers, the host
+computes the expected nearest texel for each invocation. The cube probes exercise three faces
+without a tie for the major axis. Texel buffer coordinates cover all eight elements. Both the
+sampler and image paths query the active driver for each linked unit, including array elements.
+
+These checks exclude other loose uniforms, textures, shared memory and counters. Graphics and
+WebGL probes retain their link verdicts.
 Select this runtime directly with `--execute --runtimes opengles-llvmpipe`.
 
 The native OpenCL and GLSL ES checks for `short-circuit-logic` repeat six input pairs. They cover
