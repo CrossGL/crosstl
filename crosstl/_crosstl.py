@@ -508,7 +508,8 @@ def _target_program(
 
         target.kernel_entries = imported_kernel_entries(program)
         entry_points = [name for _, name in target.kernel_entries]
-    if word_views or needs_word_views(program, normalized_backend):
+    whole = not (entry_points or entry_point)
+    if word_views or needs_word_views(program, normalized_backend, whole):
         request_word_views(program)
     request_narrow_buffer_layout(program, narrow_buffer_layout, normalized_backend)
     keep_native_matrices(program, requested_backend)
