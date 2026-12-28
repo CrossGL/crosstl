@@ -30,7 +30,7 @@ from .slang_buffer_out_arguments import slang_buffer_out_argument_refusal
 from .slang_byte_address_words import slang_byte_address_atomic_call
 from .slang_constant_references import slang_constant_arguments
 from .slang_core_functions import generate_slang_core_function_call
-from .slang_device_memory import slang_device_memory_call
+from .slang_device_memory import slang_coherent_load, slang_device_memory_call
 from .slang_frexp_modf import generate_slang_frexp_modf_call
 from .slang_shader_clocks import generate_slang_shader_clock_call
 from .slang_texture_residency import (
@@ -128,6 +128,8 @@ class SlangCallExpressionMixin:
             )
             if clock_call is not None:
                 return clock_call
+        if getattr(node, "slang_coherent_vector", None):
+            return slang_coherent_load(self, node)
         ray_query_call = self.slang_ray_query_call_parts(node)
         if ray_query_call is not None:
             operation, query_expr, args = ray_query_call
