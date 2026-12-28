@@ -4,6 +4,9 @@ import numpy as np
 import pytest
 
 from tools.coverage import execution
+from tools.coverage.model import PAIR, Feature, Result
+
+from .execution_cases import fake_harness
 
 
 def module(element: str, *body: str) -> str:
@@ -51,6 +54,31 @@ def test_a_probe_that_writes_integers_keeps_every_word(element):
     # 0x80000000 is the smallest int, not a negative zero.
     texts = [module(element, LENGTH)] * 2
     assert execution.rounding(texts) is None
+
+
+@pytest.mark.parametrize("direction", ["input", PAIR])
+@pytest.mark.parametrize("element", ["%uint", "%pair", "%v3float"])
+def test_spirv_readback_uses_the_native_buffer_type(monkeypatch, direction, element):
+    # The translation cannot relax the comparison by changing the type it writes.
+    native = 'OpEntryPoint GLCompute %main "main"\n' + module(element, LENGTH)
+    translated = native.replace(
+        f"OpTypeRuntimeArray {element}", "OpTypeRuntimeArray %v3float"
+    )
+    monkeypatch.setattr(execution, "as_spirv", lambda language, source, **kw: source)
+    probe = Result(
+        Feature("spirv", "function", "probe", None),
+        direction,
+        "supported",
+        sources=(native, translated),
+        into="glsl" if direction == PAIR else "",
+    )
+    fake_harness(
+        monkeypatch, "preserved", 0xFFFFFFFE, "vulkan-lavapipe", native_word=0xFFFFFFFF
+    )
+    [result], used = execution.run([probe])
+    assert used == ["vulkan-lavapipe"]
+    assert result.runtime == "vulkan-lavapipe"
+    assert result.outcome == ("supported" if element == "%v3float" else "wrong")
 
 
 def words(*values):
