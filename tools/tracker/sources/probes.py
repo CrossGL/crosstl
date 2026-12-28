@@ -13,7 +13,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
-from tools.coverage import ir, linking
+from tools.coverage import ir, linking, validators
 from tools.coverage.report import execution_verdicts, link_verdicts
 
 from .. import coverage_revisions, text
@@ -31,6 +31,15 @@ _EXECUTION = re.compile(
     r"|the runtime compiles the translation only at a lower version.*)"
 )
 _TRANSLATED = re.compile(r"the translation did not run \((?:invalid|harness-error)\)")
+# A compiler can decline SPIR-V emission for an unsupported feature. Require an explicit
+# internal failure or invalid artifact before opening a checker issue from compilation alone.
+_INVALID_EMISSION = re.compile(
+    r"^(?:fatal error: generated SPIR-V is invalid\b"
+    r"|internal compiler error\b"
+    r"|error\[E99997\]: Slang compilation aborted due to an exception\b"
+    r"|entry point \S+ at compute is invalid:\s+expression \[\d+\] can't be introduced\b)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -160,7 +169,7 @@ def _finding(
     ]
     if matrix and first.runtime:
         intro.append(
-            "The reference ran, but the checker could not run the translated shader. "
+            "The reference compiled, but the checker could not compare the translated shader. "
             "Validate the emitted program with the same compiler and target environment."
         )
     if batched:
@@ -320,13 +329,19 @@ def _missing_checks(
             continue
         device, message = match.groups()
         if probe.source:
-            # _judge reports these only after a reference verdict. The native check, typed
-            # refusals, unavailable devices and confirmed execution failures have other owners.
+            # _judge requires a reference verdict. Earlier compilation failures have a
+            # separate diagnostic only if the reference produced SPIR-V.
             field = "runtime"
+            detail = reason.partition("\n")[2].strip()
+            compiler = validators.TOOLS.get(probe.language)
             actionable = (
                 _TRANSLATED.fullmatch(message)
-                and reason.partition("\n")[2].strip()
+                and detail
                 and "No second run repeats the kernel" not in reason
+            ) or (
+                compiler
+                and message == f"{compiler} writes no SPIR-V for the translation"
+                and _INVALID_EMISSION.match(detail)
             )
         elif linking.missing_verdict(message):
             field = "linked"
@@ -434,7 +449,7 @@ def rows(
 def matrix(
     report: dict, repository: str, *, diagnosed: set[tuple[str, ...]] | None = None
 ) -> Scan:
-    """Group missing toolchains by checker and post-reference validation gaps by target and runtime."""
+    """Group missing toolchains by checker and matrix validation gaps by target and runtime."""
     groups: dict[str, list[_Probe]] = defaultdict(list)
     observed = set()
     for cell in report.get("pairs", ()):

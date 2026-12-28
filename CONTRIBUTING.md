@@ -124,6 +124,9 @@ language and device, and missing matrix tools by toolchain. When a matrix
 reference runs but validation or the harness stops the translated shader,
 the tracker groups the affected routes by target and device. A matching
 diagnostic on the target's own probe stays with that probe's report.
+If only the translation fails to produce SPIR-V, the tracker checks for
+an internal compiler error or invalid generated code before reporting it.
+Reproduce the failure with the same compiler and target environment.
 
 A damaged native readback on OpenCL, GLSL ES or WebGPU also leaves the
 comparison unverified. The tracker distinguishes a failed readback from a

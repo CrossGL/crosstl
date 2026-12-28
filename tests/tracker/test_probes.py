@@ -305,6 +305,61 @@ def _runtime_cell(target, *features, source="spirv"):
 TRANSLATED = INVALID.replace("its native probe", "the translation")
 
 
+@pytest.mark.parametrize(
+    "target,compiler,diagnostic",
+    [
+        ("hlsl", "dxc", "fatal error: generated SPIR-V is invalid: AtomicExchange"),
+        ("hlsl", "dxc", "Internal Compiler error: incompatible type"),
+        (
+            "slang",
+            "slangc",
+            "error[E99997]: Slang compilation aborted due to an exception",
+        ),
+        (
+            "wgsl",
+            "naga",
+            "Entry point main at Compute is invalid:\n    Expression [14] can't be introduced - it's already in scope",
+        ),
+    ],
+)
+def test_translated_emission_failure_shares_the_device_checker_report(
+    target, compiler, diagnostic
+):
+    failure = f"on vulkan-lavapipe, {compiler} writes no SPIR-V for the translation\n{diagnostic}"
+    emitted = _runtime_cell(target, _supported("switch", unrun=[failure]))
+    invalid = _runtime_cell(
+        target, _supported("cross", unrun=[TRANSLATED]), source="glsl"
+    )
+    (finding,) = _matrix(emitted, invalid).findings
+    assert finding.key == f"pair-check/{target}/runtime/vulkan-lavapipe"
+    assert finding.weight == 2 and "reference compiled" in finding.body
+    assert diagnostic.splitlines()[0] in finding.body
+    assert "reference ran" not in finding.body
+    issue = _issue(finding)
+    restored = _runtime_cell(
+        target, _supported("cross", runtime="vulkan-lavapipe"), source="glsl"
+    )
+    assert _plan(_matrix(restored), issue) == []
+    complete = _runtime_cell(target, _supported("switch", runtime="vulkan-lavapipe"))
+    assert _plan(_matrix(restored, complete), issue)[0].kind == "close"
+
+
+def test_ambiguous_or_unsupported_emission_does_not_imply_a_translation_failure():
+    reasons = [
+        "dxc writes no SPIR-V for it",
+        "dxc writes no SPIR-V for the translation\nInternal compiler error: wrong tool",
+        "naga writes no SPIR-V for it\nInternal compiler error: reference failed",
+        "naga writes no SPIR-V for the translation\n",
+        "naga writes no SPIR-V for the translation\nspirv-dis timed out after 60 s",
+        "naga writes no SPIR-V for the translation\nEntry point main at Compute is invalid:\nUnsupported capability",
+    ]
+    features = [
+        _supported(str(i), unrun=[f"on vulkan-lavapipe, {message}"])
+        for i, message in enumerate(reasons)
+    ]
+    assert not _matrix(_runtime_cell("wgsl", *features)).findings
+
+
 def test_matrix_validation_needs_a_comparison_on_each_original_route_and_device():
     failing = _supported("shared-memory", unrun=[TRANSLATED, TRANSLATED])
     one = _runtime_cell("wgsl", failing)
