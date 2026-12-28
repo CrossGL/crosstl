@@ -128,13 +128,15 @@ class ByteWriteProbe(_BufferLayout):
     results: tuple[int, ...] = (0,)
     signed: tuple[int, ...] = ()
     output: bool = False
+    floats: tuple[float, ...] = ()
+    result_width: int = 1
     description = (
         "the results followed by the byte address buffer including both guards"
     )
 
     @property
     def threads(self) -> int:
-        return len(self.results)
+        return len(self.results) // self.result_width
 
     @property
     def out_count(self) -> int:
@@ -142,12 +144,12 @@ class ByteWriteProbe(_BufferLayout):
 
     @property
     def writable_inputs(self) -> tuple[int, ...]:
-        return (2,) if self.signed else (1,)
+        return (2,) if self.signed or self.floats else (1,)
 
     def slots(self, translated: bool) -> tuple[int, ...]:
-        # Signed min and max read iin before uin. The generated receiver
+        # Signed and float operands precede uin. The generated receiver
         # follows the result buffer. The source and its round trip keep u8.
-        result = 2 if self.signed else 1
+        (result,) = self.writable_inputs
         receiver = result + 1 if translated and self.output else 8
         return (*range(result), receiver, result)
 
@@ -155,8 +157,10 @@ class ByteWriteProbe(_BufferLayout):
         import numpy as np
 
         ints = (np.array(self.signed, np.int32),) if self.signed else ()
+        floats = (np.array(self.floats, np.float32),) if self.floats else ()
         return (
             *ints,
+            *floats,
             np.array(self.arguments, np.uint32),
             np.array([43, *self.before, 47], np.int32).view(np.uint32),
         )
@@ -194,6 +198,44 @@ _WRITES = {
     ),
     "InterlockedCompareStore": ByteWriteProbe(
         _COMPARE, (8, 17), (0x12345678, 17), (0, 0)
+    ),
+}
+
+# The two lanes operate on disjoint addresses. One compare must match and
+# one must miss, by a single bit of binary32 or by the upper 32 bits alone.
+_FLOAT_ORIGINALS = (0x3FC00000, 0x40100001)  # 1.5 and one ULP above 2.25
+_WIDE_ORIGINALS = (0x10203040, 0x11223344, 0x55667788, 0x22334455)
+_COMPARE_ORIGINALS = (16, 0, 0x12345678, 7)
+_WARP_EXCHANGES = {
+    "InterlockedExchangeFloat": ByteWriteProbe(
+        (4, 8),
+        _FLOAT_ORIGINALS,
+        (0x40100000, 0x40600000),
+        _FLOAT_ORIGINALS,
+        floats=(2.25, 3.5),
+    ),
+    "InterlockedCompareExchangeFloatBitwise": ByteWriteProbe(
+        (4, 8),
+        _FLOAT_ORIGINALS,
+        (0x40100000, 0x40100001),
+        _FLOAT_ORIGINALS,
+        floats=(1.5, 2.25, 3.5),
+    ),
+    # Two extra guard words align each 64-bit destination to eight bytes.
+    "InterlockedExchange64": ByteWriteProbe(
+        (8, 16),
+        (29, *_WIDE_ORIGINALS, 31),
+        (29, -13, -1, 17, 0, 31),
+        _WIDE_ORIGINALS,
+        signed=(-13, 17),
+        result_width=2,
+    ),
+    "InterlockedCompareExchange64": ByteWriteProbe(
+        (8, 16, 0x12345678, 0x31415926),
+        (29, *_COMPARE_ORIGINALS, 31),
+        (29, 0x12345678, 0, 0x12345678, 7, 31),
+        _COMPARE_ORIGINALS,
+        result_width=2,
     ),
 }
 
@@ -257,6 +299,12 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
         owner, _, method = name.partition(".")
         if owner == "RWByteAddressBuffer" and method in _WRITES:
             return replace(_WRITES[method], output=result.direction == "output")
+        if (
+            not via_spirv
+            and owner == "RWByteAddressBuffer"
+            and method in _WARP_EXCHANGES
+        ):
+            return replace(_WARP_EXCHANGES[method], output=result.direction == "output")
         if owner in _BYTE_SLOTS:
             slot = _BYTE_SLOTS[owner]
             target = 2 if result.direction == "output" else slot
