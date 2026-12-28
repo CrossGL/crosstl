@@ -204,6 +204,13 @@ owns one output word. The host checks every native update against a 32-bit calcu
 wraparound and both outcomes of compare-and-swap. These probes measure final values only and make
 no claim about contention, ordering or the previous value returned by an operation.
 
+Four signed atomic constructs each use a shared cell with a single invocation per workgroup.
+The host verifies the expression that combines the previous and final values, including both
+outcomes of compare-and-swap. The three atomic counter probes dispatch just one invocation in
+total per initial value. The worker reflects the active counter binding and size, then checks
+both the returned word and the final counter against a host calculation, including wraparound
+at zero and the maximum unsigned word. These probes do not measure synchronization.
+
 The eight unsigned image atomic functions also return the previous texel value. Each invocation
 owns one distinct interior texel in a fresh R32UI image. The host verifies the linked image unit,
 the uploaded data, every returned word and all image contents after the dispatch. A write to a

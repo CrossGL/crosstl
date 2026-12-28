@@ -7,13 +7,13 @@ import struct
 from dataclasses import replace
 from pathlib import Path
 
-from . import gles_atomics, gles_images, gles_samplers
+from . import gles_atomics, gles_counters, gles_images, gles_samplers
 from .model import Result
 
 RUNTIME = "opengles-llvmpipe"
 
 # The coverage templates bind scalar inputs, then a single output array. Only known probes
-# receive a std140 block or textures. Exclude other resources, synchronization and larger groups.
+# receive a std140 block, texture, counter or shared cell. Exclude synchronization and larger groups.
 # In particular, a barrier followed by a constant write cannot test ordering with a single lane.
 _EXTRA = re.compile(
     r"\b(uniform|shared|atomic\w*|subgroup\w*|sampler\w*|image\w*"
@@ -49,6 +49,14 @@ def _shape(source: str, kind: str) -> tuple[int, int]:
 def _extra_resources(source, feature, *, native=False):
     if feature in gles_atomics.OPERATIONS:
         source = gles_atomics.checked_header(source, feature, native=native)
+        if source is None:
+            return True
+    if feature in gles_atomics.SHARED or feature in gles_counters.PROBES:
+        shared = feature in gles_atomics.SHARED
+        if not gles_atomics.single_lane(source, shared=shared):
+            return True
+        remaining = gles_atomics.shared_remaining if shared else gles_counters.remaining
+        source = remaining(source, feature, native=native)
         if source is None:
             return True
     if feature in gles_images.PROBES:
@@ -229,6 +237,9 @@ def compare(
     if feature in gles_samplers.PROBES and driver is None:
         return {"unrun": "missing ES sampler context"}
     image = feature in gles_images.PROBES
+    counter = feature in gles_counters.PROBES
+    if counter and (driver is None or tuple(names) != ("fin",)):
+        return {"unrun": "missing ES counter context or input buffers"}
     if image and (driver is None or tuple(names) != gles_images.input_names(feature)):
         return {"unrun": "missing ES image context or input buffers"}
     # Attach to the GLES context the worker already made current. A standalone context would
@@ -236,12 +247,18 @@ def compare(
     role = "its native probe"
     try:
         context = moderngl.get_context()
-        if image:
-            if detail := gles_images.difference(context, driver, native, feature):
-                return {"unrun": f"native image probe failed the host check: {detail}"}
+        if image or counter:
+            check = gles_images.difference if image else gles_counters.difference
+            if detail := check(context, driver, native, feature):
+                kind = "image" if image else "counter"
+                return {"unrun": f"native {kind} probe failed the host check: {detail}"}
             role = "the translation"
-            detail = gles_images.difference(
-                context, driver, translated, feature, output=output
+            detail = (
+                gles_images.difference(
+                    context, driver, translated, feature, output=output
+                )
+                if image
+                else gles_counters.difference(context, driver, translated, feature)
             )
             return {"wrong": detail} if detail else {"matched": True}
         atomic = feature in gles_atomics.OPERATIONS
@@ -279,6 +296,15 @@ def compare(
                     return {
                         "unrun": (
                             "native conditional writes differ from the expected pattern"
+                        )
+                    }
+            elif feature in gles_atomics.SHARED:
+                values = np.frombuffer(inputs[0], dtype=np.int32, count=count)
+                expected = gles_atomics.shared_expected(feature, values)
+                if not np.array_equal(words.view(np.float32), expected):
+                    return {
+                        "unrun": (
+                            "native shared atomic results differ from the expected values"
                         )
                     }
             elif atomic:
