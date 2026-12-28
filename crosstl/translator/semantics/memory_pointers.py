@@ -122,6 +122,7 @@ __all__ = [
     "WORD_VIEWS",
     "has_struct_pointers",
     "index_struct_pointers",
+    "indexed_struct_program",
     "lower_memory_pointers",
 ]
 
@@ -2060,11 +2061,16 @@ def has_struct_pointers(program, placed=True) -> bool:
     return False
 
 
+def indexed_struct_program(program, target, source=""):
+    """A private copy with pointers written as indices, or ``None`` if there is no such rewrite."""
+    if not isinstance(program, A.ShaderNode) or not _mentions_pointers(program, True):
+        return None
+    return lowered_program(copy.deepcopy(program), target, source)
+
+
 def index_struct_pointers(program, target, source="") -> bool:
     """Write the pointers of ``program`` as indices for a target that keeps the others; whether it was possible."""
-    if not isinstance(program, A.ShaderNode) or not _mentions_pointers(program, True):
-        return False
-    lowered = lowered_program(copy.deepcopy(program), target, source)
+    lowered = indexed_struct_program(program, target, source)
     if lowered is None:
         return False
     vars(program).update(vars(lowered))

@@ -184,11 +184,9 @@ def _walk(node):
             continue
         seen.add(id(current))
         yield current
-        pending.extend(
-            value
-            for value in reversed(list(vars(current).values()))
-            if isinstance(value, (ASTNode, list, tuple))
-        )
+        for value in reversed(vars(current).values()):
+            if isinstance(value, (ASTNode, list, tuple)):
+                pending.append(value)
 
 
 def _replace(value, rewrite):
@@ -433,7 +431,7 @@ class _StructMethodLowering:
                 getattr(struct, "methods", None) or []
             )
             struct.methods = []
-        reachable = self.reachable(kept_by_owner)
+        reachable, without_calls = self.reachable(kept_by_owner)
         lowered = []
         for struct in self.records.values():
             kept = [
@@ -493,14 +491,15 @@ class _StructMethodLowering:
             offset += len(new)
             inserted[str(struct.name)] = new
         self.program.functions = functions
-        for function in functions:
-            self.rewrite_calls(function)
-        for kernel in getattr(self.program, "kernels", None) or []:
-            self.rewrite_calls(kernel)
+        # The reachability scan already saw the original functions and
+        # kernels. Newly lowered methods always need their own checks.
+        for function in [*functions, *(getattr(self.program, "kernels", None) or [])]:
+            if id(function) not in without_calls:
+                self.rewrite_calls(function)
         return inserted
 
     def reachable(self, kept_by_owner):
-        """``(owner, name)`` of every kept member function that a call of the program can reach.
+        """The reachable ``(owner, name)`` pairs and functions with no member calls to rewrite.
 
         A member function nothing calls is left out, as before, so that a body the import cannot carry is refused
         only when the program uses it. Calls are matched by name, which keeps every overload a call might select.
@@ -519,11 +518,13 @@ class _StructMethodLowering:
                 pending.append((owner, name))
 
         def scan(body, owner):
+            member_call = False
             for node in _walk(body):
                 if not isinstance(node, FunctionCallNode):
                     continue
                 callee = node.name
                 if isinstance(callee, MemberAccessNode):
+                    member_call = True
                     name = str(callee.member).partition("<")[0].strip()
                     if callee.object == "this" and owner is not None:
                         mark(owner, name)
@@ -532,12 +533,15 @@ class _StructMethodLowering:
                             mark(candidate, name)
                 elif isinstance(callee, str) and owner is not None:
                     mark(owner, callee)
+            return member_call
 
+        without_calls = set()
         for function in [
             *(getattr(self.program, "functions", None) or []),
             *(getattr(self.program, "kernels", None) or []),
         ]:
-            scan(getattr(function, "body", None), None)
+            if not scan(getattr(function, "body", None), None):
+                without_calls.add(id(function))
         for owner, functions in kept_by_owner.items():
             for function in functions:
                 if getattr(function, "struct_method_free_name", None):
@@ -548,7 +552,7 @@ class _StructMethodLowering:
             for function in kept_by_owner[owner]:
                 if str(function.name) == name:
                     scan(getattr(function, "body", None), owner)
-        return marked
+        return marked, without_calls
 
     def method_for(self, owner, function):
         """The lowered method of ``function``, which :meth:`run` registered under ``owner``."""
