@@ -3,7 +3,9 @@
 :data:`FLOAT_TEMPLATES` holds the methods in the form of :mod:`.glam_functions`, whose module docstring explains it:
 
 - ``cbrt`` scales subnormals up by 2^24 before the power and its result down by 2^8. The Newton correction
-  uses ``|x| / root² - root`` so the cube of a rounded-up root need never fit in a float.
+  uses ``|x| / root² - root`` so the cube of a rounded-up root need never fit in a float. Scaling the subnormal
+  fraction bits by 2^-125 yields |x| times 2^24 without a denormal arithmetic input.
+  Restore the sign from the original bits on devices that treat denormals as zero.
 - ``exp_m1`` and ``ln_1p`` keep their relative precision near zero, where ``exp(x) - 1`` and ``log(1 + x)`` cancel:
   ``exp_m1`` sums the Taylor series for ``|x| < 0.5``, and ``ln_1p`` the series of ``2 atanh(x / (2 + x))`` for
   ``|x| < 0.3``. The first terms left out are below half a unit in the last place. At ``|x| <= 2^-25``,
@@ -43,16 +45,18 @@ TUPLE(uint64_t, int16_t, int8_t) double_integer_decode(double x) {
   return TUPLE(uint64_t, int16_t, int8_t)(mantissa, int16_t(int(exponent) - 1075), int8_t(sign));
 }
 float float_cbrt(float x) {
+  uint bits = floatBitsToUint(x);
+  uint magnitude = bits & 0x7fffffffu;
+  if (magnitude == 0u || magnitude >= 0x7f800000u) { return x; }
   float size = abs(x);
-  if (!(size > 0.0) || isinf(x)) { return x; }
   float scale = 1.0;
-  if (size < 1.17549435e-38) {
-    size = size * 16777216.0;
+  if (magnitude < 0x00800000u) {
+    size = float(magnitude) * 2.3509887e-38;
     scale = 0.00390625;
   }
   float root = pow(size, 0.33333334);
   root = (root + (size / (root * root) - root) / 3.0) * scale;
-  return x < 0.0 ? -root : root;
+  return bits >= 0x80000000u ? -root : root;
 }
 float float_exp_m1(float x) {
   if (x == 0.0) { return x; }

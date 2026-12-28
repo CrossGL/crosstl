@@ -2,6 +2,7 @@
 
 import math
 import re
+import struct
 
 import pytest
 
@@ -163,17 +164,22 @@ def _evaluate(name, x):
     text = re.search(
         rf"float {name}\(float x\) {{\n(.*?)\n}}\n", FLOAT_TEMPLATES, re.S
     )[1]
-    text = re.sub(r"\bfloat ", "", text).replace("||", "or").replace("!(", "not (")
+    text = re.sub(r"\b(?:float|uint) ", "", text).replace("||", "or")
+    text = re.sub(r"\b(0x[0-9a-f]+|[0-9]+)u\b", r"\1", text)
     text = re.sub(r"if \((.*)\) { return (.*); }", r"if \1: return \2", text)
     text = re.sub(r"if \((.*)\) {", r"if \1:", text).replace("  }", "")
     text = re.sub(
-        r"return x < 0.0 \? -root : root", "return -root if x < 0.0 else root", text
+        r"return bits >= 0x80000000 \? -root : root",
+        "return -root if bits >= 0x80000000 else root",
+        text,
     )
     scope = {
         "pow": pow,
         "exp": math.exp,
         "log": math.log,
-        "isinf": math.isinf,
+        "floatBitsToUint": lambda value: struct.unpack("<I", struct.pack("<f", value))[
+            0
+        ],
         "abs": abs,
     }
     exec(f"def function(x):\n{text.replace(';', '')}", scope)  # noqa: S102
@@ -215,8 +221,10 @@ pub fn probe(
     roots = [
         (0, 0),
         (0x00000001, 0x26A14518),
+        (0x00000111, 0x2802C5D8),
         (0x007FFFFF, 0x2A7FFFFF),
         (0x00800000, 0x2A800000),
+        (0x00800001, 0x2A800000),
         (0x41000000, 0x40000000),
         (0x7F7FFFFE, 0x54CB2FF5),
         (0x7F7FFFFF, 0x54CB2FF5),
