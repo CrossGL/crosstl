@@ -297,7 +297,7 @@ def execute_vulkan(job):
 
 
 def execute_vulkan_draw(job):
-    """Draw the descriptor-free fragment fixture with a fresh readback."""
+    """Draw a descriptor-free vertex or fragment fixture with a fresh readback."""
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
     colors = job["colors"]
     depth = job.get("depth", False)
@@ -315,14 +315,34 @@ def execute_vulkan_draw(job):
             "A point draw requires a single color attachment without depth"
         )
     route = job.get("route", "")
-    if route not in ("", "layer", "viewport-index") or (
+    capture = job.get("capture")
+    parameters = job.get("draw_parameters", False)
+    if type(parameters) is not bool or (parameters and capture is None):
+        raise ValueError("Draw parameters require a vertex capture")
+    if capture is not None and (
+        not isinstance(capture, str)
+        or not capture
+        or route not in ("vertex", "instance")
+        or job.get("geometry_shader")
+    ):
+        raise ValueError(
+            "Vertex capture requires a geometry reader and a vertex or instance rate"
+        )
+    routes = (
+        ("vertex", "instance")
+        if capture is not None
+        else ("", "layer", "viewport-index")
+    )
+    if route not in routes or (
         route and (colors != 1 or point or depth or reader is not None)
     ):
         raise ValueError(
-            "A layer or viewport draw requires one single-sample color attachment"
+            "A vertex, layer or viewport draw requires one single-sample color attachment"
         )
     mode = "--draw" if colors == 1 else "--draw-mrt"
-    if route:
+    if capture is not None:
+        mode = "--capture-instances" if route == "instance" else "--capture-vertices"
+    elif route:
         mode = "--draw-layers" if route == "layer" else "--draw-viewports"
     elif reader is not None:
         if not isinstance(reader, str) or not reader or point or depth or colors != 1:
@@ -346,10 +366,14 @@ def execute_vulkan_draw(job):
     ]
     if reader is not None:
         args.append(reader)
+    if capture is not None:
+        args.append(capture)
     if job.get("vulkan_memory_model"):
         args.append("--vulkan-memory-model")
     if job.get("geometry_shader"):
         args.append("--geometry-shader")
+    if parameters:
+        args.append("--draw-parameters")
     identity = _run_vulkan(job, args)
     # The optional D32_SFLOAT plane follows the tightly packed RGBA32F image.
     layers = 2 if route == "layer" else 1

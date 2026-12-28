@@ -82,6 +82,42 @@ void main() {{
 """
 
 
+# The geometry stage replaces each input point by a triangle covering
+# the scissor. Its flat output preserves the original clip coordinates,
+# without a perspective divide or any dependence on the point's location.
+def capture_geometry(*, per_vertex_block):
+    """Match the built-in interface of the validated vertex module."""
+    # glslang declares a full gl_PerVertex, including unused members.
+    # A standalone Position needs only the single built-in (VUID 08746).
+    declaration = (
+        "" if per_vertex_block else "in gl_PerVertex { vec4 gl_Position; } gl_in[];"
+    )
+    return f"""#version 450
+layout(points) in;
+layout(triangle_strip, max_vertices = 3) out;
+{declaration}
+out gl_PerVertex {{ vec4 gl_Position; }};
+layout(location = 0) flat out vec4 captured;
+void main() {{
+    for (int i = 0; i < 3; ++i) {{
+        captured = gl_in[0].gl_Position;
+        gl_Position = vec4(i == 1 ? 3.0 : -1.0, i == 2 ? 3.0 : -1.0, 0.0, 1.0);
+        EmitVertex();
+    }}
+    EndPrimitive();
+}}
+"""
+
+
+CAPTURE_FRAGMENT = """#version 450
+layout(location = 0) flat in vec4 captured;
+layout(location = 0) out vec4 color;
+void main() {
+    color = captured;
+}
+"""
+
+
 # Load samples into distinct locations without an averaging resolve.
 SAMPLE_READER = """#version 450
 layout(input_attachment_index = 0, set = 0, binding = 0) uniform subpassInputMS image;
@@ -113,8 +149,10 @@ def stage(
     sample_reader=None,
     standard_samples=False,
     route="",
+    capture=None,
+    draw_parameters=False,
 ):
-    """Stage two validated modules for a fresh draw in the isolated Vulkan worker."""
+    """Stage validated modules. Entry names the vertex stage only for capture draws."""
     if runtime.adapter != "vulkan":
         raise ValueError("A Vulkan draw requires a Vulkan runtime")
     directory.mkdir(parents=True)
@@ -138,6 +176,8 @@ def stage(
                 sample_reader=str(sample_reader) if sample_reader is not None else None,
                 standard_samples=standard_samples,
                 route=route,
+                capture=str(capture) if capture is not None else None,
+                draw_parameters=draw_parameters,
             )
         )
     )

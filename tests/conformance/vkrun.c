@@ -5,6 +5,9 @@
 //   --draw-depth appends the 4x4 D32_SFLOAT depth attachment to a single color image.
 //   --draw-layers reads both layers of one color attachment, including the clear regions of each.
 //   --draw-viewports reads one color image split between two side-by-side viewports.
+// usage: vkrun <--capture-vertices|--capture-instances> <vertex.spv> <fragment.spv> <vertex-entry> <output> <geometry.spv> [--vulkan-memory-model] [--draw-parameters]
+//   Pass four vec4 positions to the vertex entry. Fixed geometry and fragment stages (entry main) forward
+//   each result to its own pixel in the second row. The remaining twelve pixels keep the clear color.
 // usage: vkrun --draw-samples <vertex.spv> <fragment.spv> <fragment-entry> <output> <extract.spv> [--vulkan-memory-model]
 //   Draw the same triangles at four samples per pixel. A second subpass reads each sample into a separate
 //   4x4 RGBA32F image. The output contains the four tightly packed images in sample-index order.
@@ -382,28 +385,34 @@ static SampleReader sample_reader(VkDevice dev, VkImageView image) {
   return reader;
 }
 
-typedef enum { DRAW_TILES, DRAW_POINT, DRAW_LAYERS, DRAW_VIEWPORTS } DrawRoute;
+typedef enum { DRAW_TILES, DRAW_POINT, DRAW_LAYERS, DRAW_VIEWPORTS, DRAW_VERTICES, DRAW_INSTANCES } DrawRoute;
 typedef struct {
   uint32_t colors;
   int depth;
   DrawRoute route;
   int multisample;
   VkPipelineLayout reader;
+  const char *capture;
 } DrawPass;
 
 static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const char *fragment, const char *entry,
                                     VkRenderPass render, VkRect2D area, DrawPass pass) {
-  VkPipelineShaderStageCreateInfo stages[2] = {0};
-  for (uint32_t i = 0; i < 2; ++i) {
+  const char *paths[] = {vertex_path, fragment, pass.capture};
+  const VkShaderStageFlagBits kinds[] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
+                                         VK_SHADER_STAGE_GEOMETRY_BIT};
+  const uint32_t count = pass.capture ? 3 : 2;
+  VkPipelineShaderStageCreateInfo stages[3] = {0};
+  for (uint32_t i = 0; i < count; ++i) {
     VkShaderModuleCreateInfo module = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    module.pCode = read_file(i ? fragment : vertex_path, &module.codeSize);
+    module.pCode = read_file(paths[i], &module.codeSize);
     if (!module.pCode || !module.codeSize || module.codeSize % 4) {
       printf("error invalid SPIR-V stage %u\n", i);
       exit(1);
     }
     stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
-    stages[i].pName = i ? entry : "main";
+    stages[i].stage = kinds[i];
+    stages[i].pName = kinds[i] == (pass.capture ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT)
+                         ? entry : "main";
     CHECK(vkCreateShaderModule(dev, &module, NULL, &stages[i].module));
     free((void *)module.pCode);
   }
@@ -419,7 +428,19 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
                                                  viewport, windows, scissors};
   VkPipelineVertexInputStateCreateInfo vertex = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
   VkPipelineInputAssemblyStateCreateInfo assembly = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-  assembly.topology = pass.route == DRAW_POINT ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  assembly.topology = (pass.route == DRAW_POINT || pass.capture) ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+                                                                : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  VkVertexInputBindingDescription binding = {0, 4 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
+  VkVertexInputAttributeDescription attribute = {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
+  const VkDynamicState scissor = VK_DYNAMIC_STATE_SCISSOR;
+  VkPipelineDynamicStateCreateInfo dynamic = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+                                              NULL, 0, 1, &scissor};
+  if (pass.capture) {
+    if (pass.route == DRAW_INSTANCES) binding.inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
+    vertex.vertexBindingDescriptionCount = vertex.vertexAttributeDescriptionCount = 1;
+    vertex.pVertexBindingDescriptions = &binding;
+    vertex.pVertexAttributeDescriptions = &attribute;
+  }
   VkPipelineRasterizationStateCreateInfo raster = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
   raster.frontFace = VK_FRONT_FACE_CLOCKWISE;
   raster.lineWidth = 1.0f;
@@ -446,7 +467,8 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
     CHECK(vkCreatePipelineLayout(dev, &layout, NULL, &pipeline.layout));
   }
   pipeline.renderPass = render;
-  pipeline.stageCount = 2;
+  pipeline.stageCount = count;
+  if (pass.capture) pipeline.pDynamicState = &dynamic;
   pipeline.pStages = stages;
   pipeline.pVertexInputState = &vertex;
   pipeline.pInputAssemblyState = &assembly;
@@ -484,10 +506,32 @@ static void require_draw_format(VkPhysicalDevice pd, VkFormat format, VkFormatFe
   }
 }
 
+// Vulkan primitive order is increasing vertex or instance number. With strict rasterization order,
+// no blending and a full triangle per input point, the last position in each draw reaches its pixel.
+// Vary only the count, so OpenGL and Vulkan start both indices at zero even for later instances.
+static void capture_positions(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, DrawRoute route) {
+  const float positions[4][4] = {
+      {-0.75f, 0.25f, 0.5f, 1.0f}, {0.125f, -0.375f, 0.75f, 1.5f},
+      {0.5f, 0.875f, 0.25f, 2.0f}, {-0.25f, -0.625f, 1.0f, 0.75f},
+  };
+  VkBuffer buffer;
+  host_buffer(pd, dev, sizeof(positions), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, positions, &buffer);
+  VkDeviceSize offset = 0;
+  vkCmdBindVertexBuffers(cb, 0, 1, &buffer, &offset);
+  for (uint32_t i = 0; i < 4; ++i) {
+    VkRect2D pixel = {{(int32_t)i, 1}, {1, 1}};
+    vkCmdSetScissor(cb, 0, 1, &pixel);
+    if (route == DRAW_INSTANCES)
+      vkCmdDraw(cb, 1, i + 1, 0, 0);
+    else
+      vkCmdDraw(cb, i + 1, 1, 0, 0);
+  }
+}
+
 // The multisample variant uses four single-sample outputs and one four-sample color input.
 static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi, const char *vertex_path,
                  const char *fragment, const char *entry, const char *output, uint32_t colors, int depth, DrawRoute route,
-                 const char *unpack) {
+                 const char *unpack, const char *capture) {
   const VkExtent3D extent = {4, 4, 1};
   const VkDeviceSize plane = sizeof(float) * extent.width * extent.height;
   const uint32_t outputs = unpack ? 4 : colors;
@@ -595,7 +639,7 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   VkFramebuffer frame;
   CHECK(vkCreateFramebuffer(dev, &fbi, NULL, &frame));
   VkRect2D area = {{0, 0}, {extent.width, extent.height}};
-  DrawPass probe = {colors, depth, route, unpack != NULL, VK_NULL_HANDLE};
+  DrawPass probe = {colors, depth, route, unpack != NULL, VK_NULL_HANDLE, capture};
   VkPipeline pipe = graphics_pipeline(dev, vertex_path, fragment, entry, render, area, probe);
   SampleReader reader = {0};
   VkPipeline reader_pipe = VK_NULL_HANDLE;
@@ -619,8 +663,12 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   VkRenderPassBeginInfo start = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, render, frame, area, count, clear};
   vkCmdBeginRenderPass(cb, &start, VK_SUBPASS_CONTENTS_INLINE);
   vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-  // The vertex fixture draws one four-pixel point or two quads with opposite winding.
-  vkCmdDraw(cb, route == DRAW_POINT ? 1 : 12, 1, 0, 0);
+  if (capture) {
+    capture_positions(pd, dev, cb, route);
+  } else {
+    // The vertex fixture draws one four-pixel point or two quads with opposite winding.
+    vkCmdDraw(cb, route == DRAW_POINT ? 1 : 12, 1, 0, 0);
+  }
   if (unpack) {
     vkCmdNextSubpass(cb, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, reader_pipe);
@@ -672,19 +720,25 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--draw-point")) route = DRAW_POINT;
   if (argc > 1 && !strcmp(argv[1], "--draw-layers")) route = DRAW_LAYERS;
   if (argc > 1 && !strcmp(argv[1], "--draw-viewports")) route = DRAW_VIEWPORTS;
+  if (argc > 1 && !strcmp(argv[1], "--capture-vertices")) route = DRAW_VERTICES;
+  if (argc > 1 && !strcmp(argv[1], "--capture-instances")) route = DRAW_INSTANCES;
+  const int capture = route == DRAW_VERTICES || route == DRAW_INSTANCES;
   const int standard_samples = argc > 1 && !strcmp(argv[1], "--draw-standard-samples");
   const int multisample = standard_samples || (argc > 1 && !strcmp(argv[1], "--draw-samples"));
   if (multisample || route != DRAW_TILES || depth || (argc > 1 && !strcmp(argv[1], "--draw"))) colors = 1;
   if (argc > 1 && !strcmp(argv[1], "--draw-mrt")) colors = 2;
-  const int geometry_shader = colors && argc >= 7 && !strcmp(argv[argc - 1], "--geometry-shader");
+  const int extra = capture || multisample;
+  const int draw_parameters = capture && argc >= 8 && !strcmp(argv[argc - 1], "--draw-parameters");
+  if (draw_parameters) --argc;
+  const int geometry_shader = !capture && colors && argc >= 7 && !strcmp(argv[argc - 1], "--geometry-shader");
   if (geometry_shader) --argc;
-  const int vulkan_memory_model = colors && argc == 7 + multisample && !strcmp(argv[argc - 1], "--vulkan-memory-model");
+  const int vulkan_memory_model = colors && argc == 7 + extra && !strcmp(argv[argc - 1], "--vulkan-memory-model");
   if (vulkan_memory_model) --argc;
-  if (colors ? (argc != 6 + multisample || !*argv[4] || !*argv[5] || (multisample && !*argv[6])) : argc < 7) {
+  if (colors ? (argc != 6 + extra || !*argv[4] || !*argv[5] || (extra && !*argv[6])) : argc < 7) {
     printf("error usage\n");
     return 1;
   }
-  const char *unpack = multisample ? argv[--argc] : NULL;
+  const char *extra_stage = extra ? argv[--argc] : NULL;
   const char *spv_path = argv[1], *entry = argv[2];
   uint32_t gx = 0, gy = 0, gz = 0;
   if (!colors) {
@@ -881,9 +935,21 @@ int main(int argc, char **argv) {
     }
   }
   // PrimitiveId and some Layer inputs require Geometry even without a geometry stage.
-  if (geometry_shader && !features.features.geometryShader) {
+  if ((geometry_shader || capture) && !features.features.geometryShader) {
     printf("unavailable the device has no geometry shader support\n");
     return VKRUN_UNAVAILABLE;
+  }
+  if (capture) {
+    if (draw_parameters && !f11.shaderDrawParameters) {
+      printf("unavailable the device lacks shader draw parameters\n");
+      return VKRUN_UNAVAILABLE;
+    }
+    VkFormatProperties format;
+    vkGetPhysicalDeviceFormatProperties(pd, VK_FORMAT_R32G32B32A32_SFLOAT, &format);
+    if (!(format.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT)) {
+      printf("unavailable the device lacks RGBA32F vertex attributes\n");
+      return VKRUN_UNAVAILABLE;
+    }
   }
   // Below API 1.2 the runner does not request VK_KHR_vulkan_memory_model.
   if (vulkan_memory_model && !f12.vulkanMemoryModel) {
@@ -914,7 +980,8 @@ int main(int argc, char **argv) {
   vkGetDeviceQueue(dev, qfi, 0, &q);
 
   if (colors) {
-    draw(pd, dev, q, qfi, argv[2], argv[3], argv[4], argv[5], colors, depth, route, unpack);
+    draw(pd, dev, q, qfi, argv[2], argv[3], argv[4], argv[5], colors, depth, route,
+         multisample ? extra_stage : NULL, capture ? extra_stage : NULL);
     return finish(pd, props, 0);
   }
   size_t spv_n = 0;
