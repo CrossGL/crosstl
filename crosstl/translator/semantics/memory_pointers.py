@@ -506,8 +506,10 @@ class PointerLowering:
             if None not in known.members:
                 self._point_at_several(instance, name, (known,), null=True)
             return self._null(known)
-        place = self.pointer(instance, value)
         info = instance.info
+        place = self._untyped(
+            instance, info.pointers[name], self.pointer(instance, value)
+        )
         if place is not None and (
             name in info.stepped or place.viewed and self.moves(info, name)
         ):
@@ -613,7 +615,8 @@ class PointerLowering:
         for index, kind in callee.kinds.items():
             place = self._argument_place(instance, kind, call.arguments[index])
             if kind == "pointer":
-                place = self._untyped(instance, callee, index, place)
+                pointee = callee.pointers[callee.parameters[index].name]
+                place = self._untyped(instance, pointee, place)
             given[index] = place
         bindings, types, places, holders = {}, {}, {}, {}
         for index, place in given.items():
@@ -646,9 +649,8 @@ class PointerLowering:
                         (("+", slot),)
                     )
 
-    def _untyped(self, instance, callee, index, place):
-        """``place`` as the ``void*`` the parameter is, to which C and C++ convert every pointer to data."""
-        pointee = callee.pointers[callee.parameters[index].name]
+    def _untyped(self, instance, pointee, place):
+        """C and C++ convert data pointers to ``void*`` in assignments as well as calls."""
         if place is None or getattr(pointee, "name", None) != "void":
             return place
         return self._converted_to(instance, place, pointee)
