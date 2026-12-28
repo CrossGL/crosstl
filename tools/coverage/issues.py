@@ -113,6 +113,8 @@ class _Plan:
     managed: dict[str, Issue]
     repository: str
     actions: list[Action] = field(default_factory=list)
+    # Features of open device bugs for which this publication gives no comparable verdict.
+    pending: dict[str, list[str]] = field(default_factory=dict)
 
     def ensure(
         self, key: str, title: str, body: str, labels: tuple[str, ...], comment: str
@@ -197,6 +199,86 @@ def tracking_key(row: dict) -> str:
 def _covered(body: str | None) -> list[str]:
     found = _FEATURES.search(body or "")
     return found.group(1).split(",") if found and found.group(1) else []
+
+
+def _device_check(detail: str) -> tuple[str, str] | None:
+    """The failed check and device in a raw diagnostic, including the original WebGPU wording."""
+    if not isinstance(detail, str):
+        return None
+    first = detail.partition("\n")[0]
+    match = re.match(
+        r"on ([a-z][a-z0-9-]*)(?: as SPIR-V from [^,]+)?, the translation ", first
+    )
+    if not match:
+        return None
+    if linking.found(first):
+        return "linked", match[1]
+    if execution.found(first) or first.startswith(
+        "on webgpu-vulkan, the translation computes different results:"
+    ):
+        return "runtime", match[1]
+    return None
+
+
+def _devices(value: str | None) -> set[str]:
+    return (
+        {name.strip() for name in value.split(",")} if isinstance(value, str) else set()
+    )
+
+
+def _observed(row: dict, feature: dict, check: tuple[str, str]) -> bool:
+    """A verdict on a second device cannot establish that the original failure disappeared."""
+    field, device = check
+    if device not in _devices(feature.get(field)):
+        return False
+    if feature.get("outcome") != "supported" and not (
+        feature.get("outcome") == "wrong"
+        and _device_check(feature.get("detail") or "") == check
+    ):
+        return False
+    if field == "linked":
+        return (
+            type(row.get("linked")) is int
+            and 0 < row["linked"] <= len(row["features"])
+            and device in _devices(row.get("linker"))
+        )
+    counts = row.get("executions")
+    count = counts.get(device) if isinstance(counts, dict) else None
+    failures = feature.get("runtime_failures", {})
+    unrun = feature.get("unrun", [])
+    return (
+        row.get("executes") is True
+        and type(row.get("executed")) is int
+        and type(count) is int
+        and 0 < count <= row["executed"] <= len(row["features"])
+        and device in _devices(row.get("runtime"))
+        and isinstance(failures, dict)
+        and device not in failures
+        and isinstance(unrun, list)
+        and all(isinstance(s, str) and not s.startswith(f"on {device},") for s in unrun)
+    )
+
+
+def _retain_unmeasured(plan: _Plan, row: dict) -> None:
+    """Keep open reports on this route until the affected probes have evidence on the same device."""
+    prefix = key("wrong", row["language"], row["direction"]) + "/"
+    features = {f["name"]: f for f in row["features"]}
+    for issue in plan.managed.values():
+        if issue.state != "open" or not issue.key.startswith(prefix):
+            continue
+        # The generated diagnostic preserves the original runtime id, unlike the normalized title.
+        body = (issue.body or "").replace("\r\n", "\n")
+        check = _device_check(body.partition("```text\n")[2])
+        if not check and " --execute --keep probes" not in body:
+            continue
+        names = _covered(body)
+        missing = [
+            name
+            for name in names
+            if not check or not _observed(row, features.get(name, {}), check)
+        ]
+        if missing or not names:
+            plan.pending[issue.key] = missing
 
 
 def bug_key(row: dict, text: str) -> str:
@@ -327,7 +409,14 @@ def bug_title(row: dict, text: str, features: list[dict]) -> str:
     return f"{_name(row)}: {summary}"
 
 
-def bug_body(row: dict, text: str, features: list[dict], repository: str) -> str:
+def bug_body(
+    row: dict,
+    text: str,
+    features: list[dict],
+    repository: str,
+    *,
+    pending: tuple[str, ...] = (),
+) -> str:
     """The bug issue body for the ``features`` of ``row`` whose cause is ``text``."""
     language, direction = row["language"], row["direction"]
     tool = TOOLS.get(language, language)
@@ -400,9 +489,11 @@ def bug_body(row: dict, text: str, features: list[dict], repository: str) -> str
         if count == 1
         else f"The coverage probes for {count} {_name(row)} features give a wrong result with the same diagnostic."
     )
+    names = [f["name"] for f in features]
+    unseen = sorted(set(pending).difference(names))
     lines = [
         MARKER.format(bug_key(row, text)),
-        FEATURES.format(",".join(f["name"] for f in features)),
+        FEATURES.format(",".join([*names, *unseen])),
         f"{subject} {what}",
         "",
         "```text",
@@ -414,6 +505,10 @@ def bug_body(row: dict, text: str, features: list[dict], repository: str) -> str
         shown = ", ".join(f"`{f['name']}`" for f in features[:LISTED])
         rest = f" and {count - LISTED} more" if count > LISTED else ""
         lines += [f"Affected features: {shown}{rest}.", ""]
+    if unseen:
+        shown = ", ".join(f"`{name}`" for name in unseen[:LISTED])
+        rest = f" and {len(unseen) - LISTED} more" if len(unseen) > LISTED else ""
+        lines += [f"Still awaiting the same device check for {shown}{rest}.", ""]
     lines += [
         "Reproduce it with:",
         "",
@@ -433,6 +528,11 @@ def bug_body(row: dict, text: str, features: list[dict], repository: str) -> str
 
 
 def _tracking(plan: _Plan, row: dict, bugs: dict[str, int]) -> None:
+    prefix = key("wrong", row["language"], row["direction"]) + "/"
+    if not (row["counts"]["refused"] or row["counts"]["wrong"]) and any(
+        issue_key.startswith(prefix) for issue_key in plan.pending
+    ):
+        return
     _track(
         plan,
         tracking_key(row),
@@ -561,7 +661,11 @@ def _stale(
     prefix = key("wrong", row["language"], row["direction"]) + "/"
     outcomes = {f["name"]: f["outcome"] for f in row["features"]}
     for issue in sorted(plan.managed.values(), key=lambda i: i.number):
-        if not issue.key.startswith(prefix) or issue.key in present:
+        if (
+            not issue.key.startswith(prefix)
+            or issue.key in present
+            or issue.key in plan.pending
+        ):
             continue
         covered = [n for n in _covered(issue.body) if n in outcomes]
         if "untested" not in (outcomes[n] for n in covered):
@@ -573,6 +677,8 @@ def _adopt(plan: _Plan, row: dict, causes: Causes) -> None:
 
     Its next edit rewrites the marker, so a cause that changes or merges with others keeps its oldest issue.
     """
+    # A compiler failure can hide an older execution failure without replacing it.
+    _retain_unmeasured(plan, row)
     for issue, _, failing in list(_stale(plan, row, causes)):
         if issue.state == "open" and len(failing) == 1:
             (new,) = failing
@@ -623,7 +729,13 @@ def _bugs(plan: _Plan, rows: list[tuple[dict, Causes]], new_bugs: int) -> None:
         plan.ensure(
             issue_key,
             bug_title(row, text, group),
-            bug_body(row, text, group, plan.repository),
+            bug_body(
+                row,
+                text,
+                group,
+                plan.repository,
+                pending=tuple(plan.pending.get(issue_key, ())),
+            ),
             bug_labels(row),
             "A probe fails this way again, so this issue is reopened.",
         )
