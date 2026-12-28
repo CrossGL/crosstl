@@ -57,3 +57,46 @@ def test_a_call_that_moves_no_whole_elements_is_refused(tmp_path, call):
     )
     with pytest.raises(Exception, match="mem(set|cpy)"):
         crosstl.translate(str(path), backend="opengl", format_output=False)
+
+
+BYTE_FIELD = """#include <stdint.h>
+#include <string.h>
+struct Record { uint16_t prefix; uint8_t bytes[4]; uint16_t tail; };
+extern "C" __global__ void run(const void* raw, uint32_t* dst) {
+    const Record* src = (const Record*)raw;
+    uint32_t value;
+    memcpy(&value, src[1].bytes, sizeof(value));
+    dst[0] = value;
+}
+"""
+
+
+@pytest.mark.parametrize("target", (*EVERY_TARGET, "slang"))
+@pytest.mark.parametrize("suffix", (".cu", ".hip"))
+def test_memcpy_reads_an_unaligned_byte_array_in_source_order(tmp_path, target, suffix):
+    # A word at byte 10 straddles the second record's two words.
+    words = [0, 0, 0x4567AAAA, 0xBBBB89AB]
+    buffers = [("I", words), ("I", [0, 0x12345678])]
+    src, dst = kernel_values(tmp_path, BYTE_FIELD, target, buffers, 1, suffix=suffix)
+    assert list(src) == words
+    assert list(dst) == [0x89AB4567, 0x12345678]
+
+
+@pytest.mark.parametrize("suffix", (".cu", ".hip"))
+@pytest.mark.parametrize(
+    "source",
+    [
+        BYTE_FIELD.replace("uint32_t value;", "int i = 0; uint32_t value;").replace(
+            "src[1]", "src[i++]"
+        ),
+        BYTE_FIELD.replace("bytes[4]", "bytes[3]"),
+        BYTE_FIELD.replace("sizeof(value)", "3"),
+    ],
+    ids=("side-effect", "too-short", "partial-word"),
+)
+def test_memcpy_does_not_expand_unsafe_byte_reads(tmp_path, suffix, source):
+    path = tmp_path / f"kernel{suffix}"
+    path.write_text(source)
+    cgl = crosstl.translate(str(path), backend="cgl", format_output=False)
+    assert "memcpy(" in cgl
+    assert cgl.count("i++") == source.count("i++")
