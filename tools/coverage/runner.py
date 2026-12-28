@@ -30,6 +30,7 @@ from . import (
 )
 from .features.spirv import is_core
 from .model import PAIR, Feature, Result, kept_folder
+from .opencl_compute import output_difference as opencl_output_difference
 from .semantic import identify, instructions, lower
 
 OUTPUT_BACKENDS = {
@@ -95,7 +96,26 @@ def _first_line(error: BaseException, scratch: str) -> str:
 SOURCE_OPTIONS = {"directx": {"enable_16bit_types": True}}
 
 
-def translate(source: str, suffix: str, backend: str, source_backend: str) -> str:
+def probe_options(feature: Feature) -> dict:
+    """Input bindings known to the host, independent of the target and its probe.
+
+    Metal's ordinary float and normalized image probes are identical shader
+    sources. A typed Direct3D UAV likewise leaves the pixel format to its view.
+    """
+    if (
+        feature.language in ("hlsl", "metal")
+        and feature.name == "integer-storage-image"
+    ):
+        return {"storage_image_formats": {"img": "r32ui"}}
+    # HLSL's normalized probe already carries [[vk::image_format("rgba8")]].
+    if feature.language == "metal" and feature.name == "unorm-storage-image":
+        return {"storage_image_formats": {"img": "rgba8"}}
+    return {}
+
+
+def translate(
+    source: str, suffix: str, backend: str, source_backend: str, **source_options
+) -> str:
     """Translate ``source`` with CrossTL, raising :class:`Refused` or :class:`Broken` on failure.
 
     A failure is a refusal only when it carries a stable diagnostic code, the rule the conformance harness uses
@@ -112,7 +132,11 @@ def translate(source: str, suffix: str, backend: str, source_backend: str) -> st
                 backend=backend,
                 source_backend=source_backend,
                 format_output=False,
-                source_options=SOURCE_OPTIONS.get(source_backend),
+                source_options={
+                    **SOURCE_OPTIONS.get(source_backend, {}),
+                    **source_options,
+                }
+                or None,
             )
         except Exception as error:  # noqa: BLE001 - every failure is classified
             code = getattr(error, "project_diagnostic_code", None)
@@ -150,9 +174,13 @@ def _keep(
 @functools.lru_cache(maxsize=None)
 def _checker(language: str, target: str) -> str:
     """The versions of the tools that check ``language`` for ``target``, and a digest of the code that runs them."""
-    versions = [
-        validators.version(tool) for tool in validators.toolchain(language, target)
-    ]
+    versions = []
+    for tool in validators.toolchain(language, target):
+        version = validators.version(tool)
+        if tool == "nvcc" and not version:
+            # A generic driver banner cannot identify the compiler behind a cached verdict.
+            return ""
+        versions.append(version)
     code = [
         Path(module.__file__).read_bytes() for module in (validators, rustgpu, tint)
     ]
@@ -166,12 +194,10 @@ def _checker(language: str, target: str) -> str:
 def _verdict(
     language: str, source: str, stage: str, entry: str, target: str
 ) -> validators.Verdict:
-    if not _verdicts:
+    if not _verdicts or not (checker := _checker(language, target)):
         return validators.validate(language, source, stage, entry, target)
     digest = hashlib.sha256(
-        "\0".join(
-            (language, target, stage, entry, _checker(language, target), source)
-        ).encode()
+        "\0".join((language, target, stage, entry, checker, source)).encode()
     ).hexdigest()
     path = Path(_verdicts, digest)
     try:
@@ -277,6 +303,16 @@ def _native_verdict(
     return feature, verdict
 
 
+def _row_probe(feature: Feature, language: str) -> probes.Probe:
+    """Build a direct input or output probe. Pairs and IR comparisons keep the original templates."""
+    if feature.language == "webgl" and language in ("webgl", "crossgl-es"):
+        from . import webgl
+
+        if color := webgl.projection(feature):
+            return probes.build(feature, language, fragment_color=color)
+    return probes.build(feature, language)
+
+
 def _native_rejection(feature: Feature, language: str) -> tuple[Feature, str]:
     """The feature as it is probed, and why the target rejects its own probe: an empty string when the target accepts
     the probe or the check cannot run."""
@@ -285,7 +321,7 @@ def _native_rejection(feature: Feature, language: str) -> tuple[Feature, str]:
     ):
         return feature, ""
     try:
-        native = probes.build(feature, language)
+        native = _row_probe(feature, language)
     except probes.ProbeError:
         return feature, ""
     _keep(feature, "output", language, "native" + native.suffix, native.source)
@@ -307,6 +343,17 @@ def _missing_validator(language: str, target: str) -> str:
     return f"{tool} is not installed"
 
 
+def _with_sources(result: Result, native: str, translated: str) -> Result:
+    if result.feature.language == "opencl" and (
+        detail := opencl_output_difference(native, translated)
+    ):
+        prefix = "after the round trip: " if result.direction == "input" else ""
+        return replace(
+            result, outcome="wrong", detail=f"{prefix}{entries.OUTPUT}\n{detail}"
+        )
+    return replace(result, sources=(native, translated))
+
+
 def run_output(feature: Feature, language: str) -> Result:
     driver, translated = None, ""
     semantic, _ = lower(feature)
@@ -318,7 +365,7 @@ def run_output(feature: Feature, language: str) -> Result:
 
     probe, refusal = None, ""
     try:
-        probe = probes.build(feature, CROSSGL_DIALECTS.get(language, "crossgl"))
+        probe = _row_probe(feature, CROSSGL_DIALECTS.get(language, "crossgl"))
     except probes.NoSpelling as error:
         refusal = str(error)
     except probes.ProbeError as error:
@@ -362,9 +409,9 @@ def run_output(feature: Feature, language: str) -> Result:
     comment = placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment))
-    lost = entries.missing(language, feature.stage, translated) or decorations.lost(
-        feature, language, translated
-    )
+    lost = entries.missing(
+        language, feature.stage, translated, probe=probe.source
+    ) or decorations.lost(feature, language, translated)
     if lost:
         return result("wrong", lost)
     if language == "spirv":
@@ -386,7 +433,7 @@ def run_output(feature: Feature, language: str) -> Result:
             native = (
                 spirv_input.build(feature)
                 if language == "spirv"
-                else probes.build(feature, language)
+                else _row_probe(feature, language)
             )
         except probes.ProbeError:
             return result("supported")
@@ -401,7 +448,7 @@ def run_output(feature: Feature, language: str) -> Result:
             )
             or linking.links(feature, language)
         ):
-            return replace(result("supported"), sources=(native.source, translated))
+            return _with_sources(result("supported"), native.source, translated)
     return result("supported")
 
 
@@ -463,7 +510,7 @@ def run_input(feature: Feature, language: str) -> Result:
         if language == "spirv":
             probe = spirv_input.build(feature)
         else:
-            probe = probes.build(feature, language)
+            probe = _row_probe(feature, language)
     except probes.ProbeError as error:
         return result("untested", str(error))
     _keep(feature, "input", language, "probe" + probe.suffix, probe.source)
@@ -476,7 +523,9 @@ def run_input(feature: Feature, language: str) -> Result:
             return result("untested", f"the probe itself is rejected: {native.log}")
     backend = INPUT_BACKENDS[language]
     try:
-        crossgl = translate(probe.source, probe.suffix, "cgl", backend)
+        crossgl = translate(
+            probe.source, probe.suffix, "cgl", backend, **probe_options(feature)
+        )
         _keep(feature, "input", language, "crossgl.cgl", crossgl)
         if entries.empty_import(crossgl):
             if comment := placeholders.placeholder(crossgl):
@@ -505,7 +554,7 @@ def run_input(feature: Feature, language: str) -> Result:
     comment = placeholders.placeholder(crossgl) or placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment, "after the round trip: "))
-    lost = entries.missing(language, feature.stage, translated)
+    lost = entries.missing(language, feature.stage, translated, probe=probe.source)
     if lost:
         return result("wrong", f"after the round trip: {lost}")
     lost = spirv_input.dropped(feature, translated) if language == "spirv" else ""
@@ -524,7 +573,7 @@ def run_input(feature: Feature, language: str) -> Result:
     if moved:
         return result("wrong", f"after the round trip: {moved}")
     if not driver and _runs(feature, language):
-        return replace(result("supported"), sources=(probe.source, translated))
+        return _with_sources(result("supported"), probe.source, translated)
     return result("supported")
 
 

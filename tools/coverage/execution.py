@@ -1,4 +1,4 @@
-"""Run supported compute probes on a device and compare what they compute with the native probe.
+"""Run supported probes on a device and compare their outputs with the native probe.
 
 A translation the reference tool accepts can still compute something else. Where Core's conformance harness
 (``tests/conformance``) has a runtime for a language, the native probe and CrossTL's translation run there on the
@@ -106,15 +106,16 @@ from . import (
     ray_addresses,
     tint,
     validators,
+    webgl,
 )
 from .model import Feature, Result, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .storage_probes import BufferProbe, buffer_probe
 from .storage_writes import expected as expected_storage_write
 
-# Row comparators with their own native host. Each decides which two-source compute probes
+# Row comparators with their own native host. Each decides which two-source probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
-_DIRECT = {"gles": gles_compute, "opencl": opencl_compute}
+_DIRECT = {"gles": gles_compute, "opencl": opencl_compute, "webgl": webgl}
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
 SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spvasm"}
@@ -236,6 +237,7 @@ _RUST_GPU_CHECKED = {
 }
 DIVERGED = "computes different results from the native probe"
 REBOUND = "binds other resources than the native probe"
+LOST_INVARIANCE = "drops the native position invariance guarantee"
 # How the detail of a matrix cell's failed run says that :func:`stands_in` chose its native probe.
 STAND_IN = "The native probe is the target's own probe of the construct"
 REJECTED = "is rejected by the runtime"
@@ -268,7 +270,7 @@ def failure(detail: str) -> str:
         return (
             REJECTED if reason.startswith("invalid WebGPU translation:") else DIVERGED
         )
-    said = (DIVERGED, REBOUND, *_BROKEN.values())
+    said = (DIVERGED, REBOUND, LOST_INVARIANCE, *_BROKEN.values())
     return next((text for text in said if f"the translation {text}" in first), "")
 
 
@@ -361,18 +363,19 @@ def _writes_floats(native: str, language: str = "spirv") -> bool:
 
 
 def executable(result: Result) -> bool:
-    """Whether ``result`` is a supported compute probe whose native probe declares inputs that :func:`inputs` fills,
-    and whose translation declares the same ordered inputs.
+    """Whether a native host can evaluate this row, or the compute harness can supply its input buffers.
+    WebGL 2 runs graphics probes on its own browser host.
 
     A translation matrix cell runs both modules as SPIR-V (:func:`runs_pair`), so :func:`_execute` compares the
     inputs the two modules bind there (:func:`bound_inputs`) instead of the names in the sources. A translation need
     not keep the probe's names: SPIR-V names a storage buffer after its variable, which glslang leaves unnamed.
     """
-    if (
-        result.outcome != "supported"
-        or len(result.sources) != 2
-        or result.feature.stage != "compute"
-        or ray_addresses.synthetic_address(result.feature)
+    if result.outcome != "supported" or len(result.sources) != 2:
+        return False
+    if result.feature.language == "webgl":
+        return not result.into and webgl.accepts(result)
+    if result.feature.stage != "compute" or ray_addresses.synthetic_address(
+        result.feature
     ):
         return False
     if not result.into and (host := _DIRECT.get(result.feature.language)):

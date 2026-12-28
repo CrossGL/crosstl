@@ -34,6 +34,7 @@ _VARIABLE = re.compile(
 )
 _CONSTEXPR_CONDITION = re.compile(r"if\s+constexpr\s*\(")
 _LABEL_END = re.compile(r"::|[?:;{}]")
+_NEXT_TOKEN = re.compile(r"\S")
 _DECLARED_TYPE = re.compile(r"([A-Za-z_]\w*)\s+$")
 _BEFORE_VALUES = frozenset({"return", "else", "do", "case"})
 _NAMES = re.compile(r"[A-Za-z_]\w*")
@@ -160,14 +161,17 @@ def fold_computed_calls(preprocessor, code):
         for name, candidates in functions.items()
         if any(map(computes_its_value, candidates))
     }
-    constants = _constant_contexts(preprocessor, code)
+    # Comments can sit inside a function header or a case label.
+    # Keep the original offsets for replacements and scope lookup.
+    masked = preprocessor._mask_comments_and_literals(code)
+    constants = _constant_contexts(preprocessor, masked)
     replacements = []
     for call in preprocessor._find_static_constexpr_calls(code, set(functions)):
         if call.name not in computing and not any(
             start <= call.span[0] < end for start, end in constants
         ):
             continue
-        if _is_declaration(code, *call.span):
+        if _is_declaration(masked, *call.span):
             continue
         value = preprocessor._evaluate_static_constexpr_call(
             call, functions, call.span[0]
@@ -179,7 +183,8 @@ def fold_computed_calls(preprocessor, code):
 
 def _is_declaration(code, start, end):
     """Whether ``code[start:end]`` declares or defines a function, ``constexpr short factor() {``, and calls none."""
-    following = code[end:].lstrip()[:1] if end < len(code) else ""
+    token = _NEXT_TOKEN.search(code, end)
+    following = token.group() if token else ""
     if following != ";":
         return following == "{"
     declared = _DECLARED_TYPE.search(code, max(0, start - 200), start)

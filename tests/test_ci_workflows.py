@@ -43,9 +43,17 @@ QUEUE_TESTED_WORKFLOWS = {
     "examples-test.yml": "python-versions",
 }
 RUN_GROUP = "${{ github.event.pull_request.number || github.run_id }}"
-# Jobs that a planner-gated workflow also skips for another reason: a dispatch that checks a published release
-# (examples-test.yml's release input) tests the package from PyPI, not the checkout's examples.
-ALSO_SKIPPED = {("examples-test.yml", "test-examples"): " && !inputs.release"}
+# Compiler smoke jobs exercise optional tools on the nightly and manual runs.
+# An examples release dispatch tests the package from PyPI.
+ALSO_SKIPPED = {
+    ("examples-test.yml", "test-examples"): " && !inputs.release",
+    (
+        "full-tests.yml",
+        "frontend-smoke",
+    ): (
+        " && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
+    ),
+}
 MAIN_PUSH_GROUP = (
     "${{ github.event.pull_request.number"
     " || (github.event_name == 'push' && github.ref)"
@@ -248,6 +256,23 @@ sys.exit({code})
     assert (result.returncode == 0) is success, result.stdout + result.stderr
 
 
+def test_webgl_browser_checks_use_the_restored_feature_catalog():
+    steps = _workflows()["coverage.yml"]["jobs"]["linux"]["steps"]
+    restore = next(
+        i
+        for i, step in enumerate(steps)
+        if step.get("uses") == "./.github/actions/coverage-sources"
+    )
+    check = next(
+        step
+        for step in steps
+        if "tests/coverage/test_webgl_readback.py" in step.get("run", "")
+    )
+    assert "tools.pytest_required" in check["run"]
+    assert steps.index(check) > restore
+    assert check["env"]["CROSSTL_COVERAGE_CACHE"] == "${{ runner.temp }}/coverage-cache"
+
+
 def test_linux_coverage_executes_slang_device_addresses_on_the_host():
     steps = _workflows()["coverage.yml"]["jobs"]["linux"]["steps"]
     check = next(
@@ -372,18 +397,17 @@ def test_pushes_to_main_skip_a_commit_the_merge_queue_already_passed(filename, p
     # legs, so it runs on every event.
     only_pushes = list(planner["steps"]) == [step]
     assert planner.get("if") == ("github.event_name == 'push'" if only_pushes else None)
-    condition = f"needs.{plan}.outputs.tested != 'true'"
-    if only_pushes:
-        condition = "${{ !cancelled() && " + condition + " }}"
     for name, job in jobs.items():
         if name in {plan, "result"}:
             continue
         needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
         assert plan in needs, (filename, name)
-        assert job["if"] == condition + ALSO_SKIPPED.get((filename, name), ""), (
-            filename,
-            name,
+        condition = f"needs.{plan}.outputs.tested != 'true'" + ALSO_SKIPPED.get(
+            (filename, name), ""
         )
+        if only_pushes:
+            condition = "${{ !cancelled() && " + condition + " }}"
+        assert job["if"] == condition, (filename, name)
 
 
 @pytest.mark.skipif(

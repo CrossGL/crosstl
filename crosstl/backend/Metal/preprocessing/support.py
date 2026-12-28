@@ -7,6 +7,7 @@ from dataclasses import (
     field,
 )
 from typing import (
+    Callable,
     Dict,
     FrozenSet,
     List,
@@ -535,6 +536,12 @@ class _MetalIntegralConstantBinding:
     def unresolved(self) -> bool:
         """Whether the name is a value that isn't known."""
         return self.value is None and not self.type_alias and not self.function
+
+
+_MetalIntegralConstantBindings = Dict[str, List[_MetalIntegralConstantBinding]]
+_MetalIntegralConstantSource = Union[
+    _MetalIntegralConstantBindings, Callable[[], _MetalIntegralConstantBindings]
+]
 
 
 @dataclass(frozen=True)

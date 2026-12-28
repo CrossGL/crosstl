@@ -170,14 +170,18 @@ def test_the_split_matrix_validates_metal_to_webgl_once_on_the_metal_host(
 
     monkeypatch.setattr(runner, "run", run)
     args = ["run", "--pairs", str(source), "--group-by-compiler", "--strict"]
-    monkeypatch.setattr(validators, "available", lambda language: language == "metal")
+    monkeypatch.setattr(
+        validators, "command", lambda tool: (tool,) if tool == "metal" else ()
+    )
     assert cli.main([*args, "--backend", "metal"]) == 2
     assert "webgl (glslangValidator)" in capsys.readouterr().err
     assert not checked
     reports = []
     for backend in ("webgl", "metal"):
-        installed = {"webgl", backend}
-        monkeypatch.setattr(validators, "available", installed.__contains__)
+        installed = {validators.TOOLS["webgl"], validators.TOOLS[backend]}
+        monkeypatch.setattr(
+            validators, "command", lambda tool: (tool,) if tool in installed else ()
+        )
         path = tmp_path / f"{backend}.json"
         assert cli.main([*args, "--backend", backend, "--output", str(path)]) == 0
         reports.append(report.load(path))

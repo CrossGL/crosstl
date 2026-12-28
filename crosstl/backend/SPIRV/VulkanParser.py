@@ -1059,7 +1059,7 @@ class VulkanParser(
             ):
                 continue
             if self.spirv_assembly_record_type(
-                result_id, opcode, operands, types, constants
+                result_id, opcode, operands, types, constants, constant_types
             ):
                 continue
             self.spirv_assembly_record_value(

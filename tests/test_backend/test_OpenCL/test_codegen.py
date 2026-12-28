@@ -1179,6 +1179,27 @@ def test_opencl_write_image_refuses_writes_imagestore_cannot_keep(source, reason
         generate_crossgl(source)
 
 
+@pytest.mark.parametrize(
+    ("element", "fetch", "texture"),
+    [("int4", "read_imagei", "itexture2D"), ("uint4", "read_imageui", "utexture2D")],
+)
+def test_opencl_integer_image_reads_in_a_helper_keep_their_type(
+    element, fetch, texture
+):
+    crossgl = generate_crossgl(f"""
+        {element} get(read_only image2d_t t) {{
+            return {fetch}(t, (int2)(1, 2));
+        }}
+        kernel void k(global {element}* outp, read_only image2d_t tex) {{
+            outp[0] = get(tex) + {fetch}(tex, (int2)(3, 4));
+        }}
+        """)
+    assert f"get({texture} t)" in crossgl
+    assert f"{texture} tex" in crossgl
+    assert "return texelFetch(t, vec2<i32>(1, 2), 0);" in crossgl
+    assert "texelFetch(tex, vec2<i32>(3, 4), 0)" in crossgl
+
+
 def test_opencl_read_imagef_lowers_to_texture_reads():
     crossgl = generate_crossgl("""
         __constant sampler_t smp = CLK_NORMALIZED_COORDS_TRUE |

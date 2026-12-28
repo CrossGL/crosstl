@@ -2285,6 +2285,93 @@ class TestHipCodeGen:
         assert "(lhs.x % rhs.x)" not in hip_code
         assert "(lhs.x % rhs)" not in hip_code
 
+    def test_vector_increments_use_component_helpers(self):
+        source_code = """
+        shader Steps {
+            compute {
+                void main(buffer vec4* items) {
+                    vec3 v = vec3(1.0, 2.0, 3.0);
+                    v++;
+                    vec3 before = v--;
+                    vec3 after = ++v;
+                    uvec2 u = uvec2(1, 2);
+                    --u;
+                    f16vec3 h = f16vec3(1.0, 2.0, 3.0);
+                    h++;
+                    int i = 0;
+                    items[i++]++;
+                    mat3 m = mat3(1.0);
+                    m[1]++;
+                    v.x++;
+                }
+            }
+        }
+        """
+
+        code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
+
+        assert (
+            "__device__ inline float3 cgl_float3_postinc(float3& value)\n{\n"
+            "    float3 previous = value;\n"
+            "    ++value.x;\n    ++value.y;\n    ++value.z;\n"
+            "    return previous;\n}"
+        ) in code
+        for statement in (
+            "    cgl_float3_postinc(v);",
+            "float3 before = cgl_float3_postdec(v);",
+            "float3 after = cgl_float3_preinc(v);",
+            "cgl_uint2_predec(u);",
+            "cgl_cgl_half3_postinc(h);",
+            "cgl_float4_postinc(items[i++]);",
+            # The column view writes to the matrix, where m.column(1) is a copy.
+            "cgl_float3_postinc_column(m[1]);",
+            "v.x++;",
+        ):
+            assert statement in code
+
+    def test_swizzle_increments_write_to_the_vector(self):
+        source_code = """
+        shader Steps {
+            compute {
+                void main(buffer vec4* items) {
+                    vec3 v = vec3(1.0, 2.0, 3.0);
+                    v.xy++;
+                    vec2 before = v.zx--;
+                    vec2 after = ++v.bg;
+                    v.zyx.xy++;
+                    v.zy.x++;
+                    int i = 0;
+                    items[i++].yz++;
+                    mat3 m = mat3(1.0);
+                    m[1].xy++;
+                }
+            }
+        }
+        """
+
+        code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
+
+        assert (
+            "__device__ inline float2 cgl_float3_postdec_zx(float3& value)\n{\n"
+            "    float2 previous = make_float2(value.z, value.x);\n"
+            "    --value.z;\n    --value.x;\n"
+            "    return previous;\n}"
+        ) in code
+        assert (
+            "    ++value.z;\n    ++value.y;\n"
+            "    return make_float2(value.z, value.y);\n}"
+        ) in code
+        for statement in (
+            "    cgl_float3_postinc_xy(v);",
+            "float2 before = cgl_float3_postdec_zx(v);",
+            "float2 after = cgl_float3_preinc_zy(v);",
+            "    cgl_float3_postinc_zy(v);",
+            "    v.z++;",
+            "cgl_float4_postinc_yz(items[i++]);",
+            "cgl_float3_postinc_column_xy(m[1]);",
+        ):
+            assert statement in code
+
     def test_half_abs_and_sign_compute_in_float(self):
         source_code = """
         shader Sign {
@@ -7547,6 +7634,36 @@ class TestHipCodeGen:
         assert "imageLoad(" not in hip_code
         assert "imageStore(" not in hip_code
 
+    def test_hip_cube_array_texels_compile_with_separate_layers_and_faces(
+        self, tmp_path
+    ):
+        source = """
+        shader Cube {
+            imageCubeArray colors;
+            iimageCubeArray signedValues;
+            uimageCubeArray counters;
+            compute {
+                @workgroup_size(1)
+                void main() {
+                    ivec4 fromCoord = ivec4(11, 13, 3, 7);
+                    ivec4 toCoord = ivec4(5, 9, 2, 1);
+                    vec4 color = imageLoad(colors, fromCoord);
+                    int delta = imageLoad(signedValues, fromCoord);
+                    uint count = imageLoad(counters, fromCoord);
+                    imageStore(colors, toCoord, color);
+                    imageStore(signedValues, toCoord, delta);
+                    imageStore(counters, toCoord, count);
+                }
+            }
+        }
+        """
+        code = HipCodeGen().generate(Parser(Lexer(source).tokens).parse())
+        assert "cgl_cube_array_load<int>(signedValues, fromCoord)" in code
+        assert "cgl_cube_array_store<int>(signedValues, toCoord, delta)" in code
+        assert "return __hipMapFrom<T>(texel);" in code
+        assert "__hipMapTo<float4::Native_vec_>(value)" in code
+        compile_hip_if_hipcc_available(code, tmp_path)
+
     def test_cube_array_image_ir_calls_emit_hip_surface_helpers_or_diagnostics(self):
         cube_array_ast = ShaderNode(
             "CubeArrayImages",
@@ -7627,29 +7744,25 @@ class TestHipCodeGen:
 
         assert "hipSurfaceObject_t cubeLayers;" in hip_code
         assert "hipSurfaceObject_t cubeCounters;" in hip_code
+        assert hip_code.count("__ockl_image_load_CMa(") == 1
+        assert hip_code.count("__ockl_image_store_CMa(") == 1
         assert (
-            "__device__ T cgl_surfCubemapLayeredread"
-            "(hipSurfaceObject_t surfObj, int x, int y, int face, int layer)"
+            hip_code.count("make_int4(coord.x, coord.y, coord.w, 0).data, coord.z") == 2
+        )
+        assert "_lod_CM(" not in hip_code
+        assert (
+            hip_code.count("coord.x * sizeof(T), coord.y, 6 * coord.w + coord.z") == 2
+        )
+        assert (
+            "float4 cubeLayer = cgl_cube_array_load<float4>(cubeLayers, coord);"
             in hip_code
         )
+        assert "cgl_cube_array_store<float4>(cubeLayers, coord, cubeLayer);" in hip_code
         assert (
-            "float4 cubeLayer = cgl_surfCubemapLayeredread<float4>"
-            "(cubeLayers, coord.x * sizeof(float4), coord.y, coord.z, "
-            "coord.w);" in hip_code
+            "unsigned int counter = cgl_cube_array_load<uint>(cubeCounters, coord);"
+            in hip_code
         )
-        assert (
-            "surfCubemapLayeredwrite(cubeLayer, cubeLayers, "
-            "coord.x * sizeof(float4), coord.y, coord.z, coord.w);" in hip_code
-        )
-        assert (
-            "unsigned int counter = cgl_surfCubemapLayeredread<uint>"
-            "(cubeCounters, coord.x * sizeof(uint), coord.y, coord.z, "
-            "coord.w);" in hip_code
-        )
-        assert (
-            "surfCubemapLayeredwrite(counter, cubeCounters, "
-            "coord.x * sizeof(uint), coord.y, coord.z, coord.w);" in hip_code
-        )
+        assert "cgl_cube_array_store<uint>(cubeCounters, coord, counter);" in hip_code
         assert (
             "float4 badLayer = /* unsupported HIP image resource call: "
             "imageLoad coordinate rank on imageCubeArray */ "

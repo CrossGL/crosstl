@@ -206,6 +206,29 @@ def binary32_fma_support(names):
     return code
 
 
+def binary32_halving_call(name, operand, *, negative):
+    """Apply the half factor's sign to the operand before rounding it once."""
+    flip = " ^ 2147483648u" if negative else ""
+    return f"asfloat({name}(asuint(float({operand})){flip}))"
+
+
+def binary32_halving_support(name, *, flush):
+    """Halving is an exponent decrement except in the two smallest exponent bins."""
+    # In both bins the magnitude word counts units of 2^-149, including
+    # the implicit leading one of a normal. An odd count lands on a tie.
+    tiny = "sign" if flush else "sign | ((magnitude + ((magnitude >> 1u) & 1u)) >> 1u)"
+    return f"""
+uint {name}(uint x) {{
+    uint sign = x & 2147483648u;
+    uint magnitude = x & 2147483647u;
+    if (magnitude > 2139095040u) {{ return 2143289344u; }}
+    if (magnitude == 2139095040u) {{ return x; }}
+    if (magnitude < 16777216u) {{ return {tiny}; }}
+    return x - 8388608u;
+}}
+"""
+
+
 def binary32_product_support(name, *, flush):
     """Render one binary32 RNE multiplication, avoiding the addend alignment of FMA.
 

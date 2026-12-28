@@ -44,6 +44,10 @@ from ..DirectX.hlsl_matrix_import import (
 from ..import_refusals import SlangImportRefused
 from ..matrix_component_writes import identifier_names, matrix_component_write
 from .slang_pointers import pointee
+from .slang_value_casts import (
+    UNSIGNED_BIT_QUERIES,
+    integer_result_type,
+)
 
 _MATRIX_SCALARS = ("float", "half", "float16_t", "double", "int", "uint", "bool")
 _MATRIX_TYPE = re.compile(r"(float16_t|float|half|double|int|uint|bool)([1-4])x([1-4])")
@@ -348,7 +352,7 @@ class SlangMatrixImportMixin:
         if members is not None and member in members:
             rank = self.matrix_struct_member_ranks.get(struct_type, {}).get(member, 0)
             return members[member], rank
-        swizzled = self.vector_swizzle_type(owner[0], member)
+        swizzled = self.vector_swizzle_type(self.resolve_type_alias(owner[0]), member)
         return None if swizzled is None else (swizzled, 0)
 
     def _element_value_type(self, expr):
@@ -383,6 +387,9 @@ class SlangMatrixImportMixin:
         if name in self.struct_member_types:
             return name, 0
         args = list(expr.args or [])
+        if name in UNSIGNED_BIT_QUERIES and len(args) == 1:
+            result = integer_result_type(self, args[0])
+            return (result, 0) if result else None
         if name in TRAVERSAL_QUERIES:
             arity, result = TRAVERSAL_QUERIES[name]
             if len(args) == arity:

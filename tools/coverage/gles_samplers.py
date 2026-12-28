@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from contextlib import ExitStack
 
-_FUNCTIONS = {
+FUNCTIONS = {
     "texelFetch",
     "texelFetchOffset",
     "textureSize",
@@ -23,7 +23,7 @@ _FUNCTIONS = {
 }
 _HELPERS = {"texture-in-helper", "texture-argument"}
 _ARRAYS = {"array-of-textures", "array-of-textures-loop-index"}
-PROBES = _FUNCTIONS | _HELPERS | _ARRAYS | {"sampled-texture"}
+PROBES = FUNCTIONS | _HELPERS | _ARRAYS | {"sampled-texture"}
 _GL_SAMPLER_2D = 0x8B5E
 _SIZE = (32, 16)
 _SHIFT = (65536, 262144)
@@ -61,10 +61,10 @@ def units(shader, feature: str, output: bool):
     """Require the linked sampler's type, name and units, including both array elements."""
     import moderngl
 
-    name = "u0" if feature in _FUNCTIONS else "tex"
+    name = "u0" if feature in FUNCTIONS else "tex"
     # The native probe and the round trip declare explicit texture units.
     # The independent CrossGL output probe allocates its first texture at zero.
-    start = 0 if output else (8 if feature in _FUNCTIONS else 3)
+    start = 0 if output else (8 if feature in FUNCTIONS else 3)
     expected = [start, start + 1] if feature in _ARRAYS else [start]
     if [key for key in shader if isinstance(shader[key], moderngl.Uniform)] != [name]:
         return None
@@ -121,7 +121,7 @@ def valid_reference(feature, raw, references, count):
     delta = sum(_SHIFT) if feature in _ARRAYS else _SHIFT[0]
     if feature in _HELPERS:
         delta *= 2
-    width = 4 if feature in _FUNCTIONS else 1
+    width = 4 if feature in FUNCTIONS else 1
     return (
         np.isfinite(first).all()
         and np.ptp(first[::width]) > 0

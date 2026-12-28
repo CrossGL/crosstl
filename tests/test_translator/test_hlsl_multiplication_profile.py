@@ -27,6 +27,7 @@ from tests.test_translator.test_metal_builtin_ownership import _compile
 from tests.test_translator.test_metal_multiplication_profile import _oracle
 
 SOURCE = (Path(__file__).parents[1] / "conformance/cases/h_denorm/src.hlsl").read_text()
+GENERAL_SOURCE = SOURCE.replace("0.5f", "0.75f")
 PROFILES = ["rne-flush", "rne-gradual"]
 GUARD = b"\x5c" * 128
 
@@ -77,7 +78,7 @@ def test_vector_products_and_compound_stores_survive_saved_crossgl(tmp_path, tar
 
 @pytest.mark.parametrize("profile", PROFILES)
 def test_scalar_product_omits_fma_and_unused_normalization(tmp_path, profile):
-    generated = _translate(tmp_path, profile=profile)
+    generated = _translate(tmp_path, GENERAL_SOURCE, profile=profile)
     assert "uint crosstl_hlsl_product_bits(uint a, uint b)" in generated
     assert "crosstl_hlsl_product_shift_jam" not in generated
     assert ("findMSB" in generated) == (profile == "rne-gradual")
@@ -100,15 +101,18 @@ def test_unrelated_products_are_unchanged(tmp_path):
 def test_product_helpers_reset_across_inputs():
     converter = HLSLToCrossGLConverter(binary32_multiplication_profile="rne-flush")
     for source, expected in (
-        (SOURCE, True),
-        ("float identity(float x) {return x;}", False),
+        (SOURCE, "halve"),
+        (GENERAL_SOURCE, "float"),
+        ("float identity(float x) {return x;}", None),
     ):
         tree = HLSLParser(HLSLLexer(source).tokenize()).parse()
-        assert ("crosstl_hlsl_product_float" in converter.generate(tree)) is expected
+        code = converter.generate(tree)
+        for name in ("float", "halve"):
+            assert (f"crosstl_hlsl_product_{name}(" in code) == (expected == name)
 
 
 def test_helpers_avoid_user_functions(tmp_path):
-    source = "float crosstl_hlsl_product_float(float x) {return x;}\n" + SOURCE
+    source = "float crosstl_hlsl_product_float(float x) {return x;}\n" + GENERAL_SOURCE
     assert "float crosstl_hlsl_product_float_(float a, float b)" in _translate(
         tmp_path, source
     )
@@ -221,3 +225,43 @@ def test_vector_products_execute_once_on_tiny_and_exceptional_values(tmp_path, p
         expected.extend(struct.pack("<III", result, result, len(values) // 4 + 1))
         values.extend(struct.pack("<II", a, b))
     _check(tmp_path, source, profile, bytes(values), bytes(expected))
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_halving_uses_no_general_multiplier(tmp_path, profile):
+    code = _translate(tmp_path, profile=profile)
+    assert "uint crosstl_hlsl_product_halve(uint x)" in code
+    assert "crosstl_hlsl_product_bits" not in code
+    assert "findMSB" not in code
+    mixed = SOURCE.replace("a[id.x] * 0.5f", "a[id.x] * 0.5f + a[id.x] * 0.5001f")
+    code = _translate(tmp_path, mixed, profile=profile)
+    assert "crosstl_hlsl_product_halve(" in code
+    assert "crosstl_hlsl_product_bits(" in code
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_signed_half_literals_execute_with_single_evaluation(tmp_path, profile):
+    source = SOURCE.replace(
+        "o[id.x] = a[id.x] * 0.5f;",
+        """
+    uint k = id.x;
+    uint slot = 4u * id.x;
+    o[slot] = a[k++] * .5f;
+    float x = a[id.x];
+    o[slot + 1u] = -0.5f * x;
+    x *= 0.5;
+    o[slot + 2u] = x;
+    o[slot + 3u] = float(k);
+    """,
+    )
+    code = _translate(tmp_path, source, profile=profile)
+    assert code.count("asfloat(crosstl_hlsl_product_halve(") == 3
+    assert code.count("k++") == 1
+    edges = [0, 1, 3, 0x7FFFFF, 0xFFFFFF, 0x3F800000, 0x7F800000, 0x7FC00001]
+    words = [sign | x for x in edges for sign in (0, 0x80000000)] * 4
+    expected = bytearray()
+    for index, word in enumerate(words):
+        positive = _oracle(word, 0x3F000000, profile == "rne-flush")
+        negative = _oracle(word, 0xBF000000, profile == "rne-flush")
+        expected.extend(struct.pack("<IIIf", positive, negative, positive, index + 1))
+    _check(tmp_path, source, profile, struct.pack("<64I", *words), bytes(expected))

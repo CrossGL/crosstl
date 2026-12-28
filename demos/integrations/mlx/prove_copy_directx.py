@@ -392,26 +392,35 @@ def _validate_conversion(artifact_path: Path) -> tuple[dict[str, Any], dict[str,
         generated,
     )
     _require(stores, "generated HLSL contains no selected copy store")
+    # StructuredBuffer<T> has two spellings for the same element read.
+    # Fix the binding and element type before accepting subscript syntax.
+    _require(
+        re.search(
+            r"\bStructuredBuffer\s*<\s*complex64_t\s*>\s+src\s*:\s*register\s*\(\s*t0\s*\)\s*;",
+            generated,
+        ),
+        "generated HLSL must bind the complex input as a StructuredBuffer at t0",
+    )
     safe_store = re.compile(
         rf"^\s*uint16_t\s*\(\s*{re.escape(helper)}\s*\(\s*float\s*\(\s*"
-        r"\(\s*src\s*\.\s*Load\s*\(\s*0\s*\)\s*\)\s*\.\s*real\s*"
+        r"\(\s*(?P<read>src\s*(?:\.\s*Load\s*\(\s*0\s*\)|\[\s*0\s*\]))\s*\)\s*\.\s*real\s*"
         r"\)\s*\)\s*\)\s*$"
     )
+    projections = set()
     for expression in stores:
+        match = safe_store.fullmatch(expression)
         _require(
-            safe_store.fullmatch(expression) is not None,
-            "generated HLSL copy store must project src.Load(0).real before "
+            match is not None,
+            "generated HLSL copy store must project the real part of src[0] before "
             "exact bfloat16 conversion",
         )
-        _require(
-            len(re.findall(r"\bsrc\s*\.\s*Load\s*\(\s*0\s*\)", expression)) == 1,
-            "generated HLSL must evaluate the source value once per copy store",
-        )
+        projections.add(re.sub(r"\s+", "", match["read"]) + ".real")
 
-    source_loads = re.findall(r"\bsrc\s*\.\s*Load\s*\(\s*0\s*\)", generated)
+    # Every other use, including a stray read at a different index, is an error.
+    source_mentions = re.findall(r"\bsrc\b", generated)
     helper_uses = re.findall(rf"\b{re.escape(helper)}\s*\(", generated)
     _require(
-        len(source_loads) == len(stores)
+        len(source_mentions) == len(stores) + 1
         and len(helper_uses) == len(stores) + len(helper_definitions),
         "generated HLSL must have one source evaluation and one conversion per store",
     )
@@ -440,7 +449,7 @@ def _validate_conversion(artifact_path: Path) -> tuple[dict[str, Any], dict[str,
     conversion = {
         "status": "passed",
         "sourceExpression": "static_cast<bfloat16_t>(src[0])",
-        "generatedProjection": "src.Load(0).real",
+        "generatedProjection": " or ".join(sorted(projections)),
         "conversionHelper": helper,
         "storeSiteCount": len(stores),
         "sourceValueEvaluationsPerStore": 1,
