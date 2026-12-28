@@ -3,7 +3,9 @@
 ``tests/conformance/cases/builtin_definitions`` executes the definitions; these tests pin the rewriting.
 """
 
+import math
 import re
+import struct
 
 import pytest
 
@@ -15,6 +17,7 @@ from crosstl.translator.semantics.builtin_definitions import (
     BuiltinDefinitionError,
 )
 from crosstl.translator.semantics.hub_types import is_pure_callee
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 BITS = """
 uint r; uint s; int g; int h;
@@ -217,3 +220,43 @@ def test_a_binary64_operand_of_lgamma_has_no_definition(tmp_path):
     source = program("double d = double(a.x); f[2].x = float(lgamma(d));")
     with pytest.raises(ValueError):
         translate(tmp_path, source, "opengl")
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_cube_root_keeps_small_halley_corrections(tmp_path, target):
+    source = """
+shader Roots {
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer float* fin;
+        buffer float* outp;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            outp[i] = cbrt(fin[i]);
+        }
+    }
+}
+"""
+    # The correction can be subnormal even for normal operands. Check both sides of every
+    # exponent transition, including the two thresholds where the helper rescales the input.
+    magnitudes = [0, 1, 0x111, 0x00900000, 0x7F7FFFFF, 0x7F800000, 0x7FC00042]
+    for exponent in range(1, 255):
+        edge = exponent << 23
+        magnitudes.extend((edge - 1, edge, edge + 1))
+    inputs = [x | sign for x in magnitudes for sign in (0, 0x80000000)]
+    guard = 0x13579BDF
+    buffers = [("I", inputs), ("I", [guard] * (len(inputs) + 1))]
+    before, words = kernel_values(
+        tmp_path, source, target, buffers, len(inputs), ".cgl"
+    )
+    assert list(before) == inputs and words[-1] == guard
+    for word, result in zip(inputs, words):
+        x = struct.unpack("<f", struct.pack("<I", word))[0]
+        if math.isnan(x):
+            assert math.isnan(struct.unpack("<f", struct.pack("<I", result))[0])
+        elif x == 0.0 or math.isinf(x):
+            assert result == word
+        else:
+            root = math.copysign(abs(x) ** (1 / 3), x)
+            expected = struct.unpack("<I", struct.pack("<f", root))[0]
+            assert abs(int(result) - expected) <= 2, hex(word)

@@ -12,8 +12,12 @@ Mesa's CPU driver over 500,000 random operands each, the largest errors in units
 positive operands, ``hypot`` 2, ``remainder`` 0, ``tanpi`` 5, ``asinpi`` 4, ``sinpi``, ``cospi``, ``acospi``,
 ``atanpi`` and ``atan2pi`` 3. OpenCL C 3.0 section 7.4 allows more for each.
 
-- ``cbrt`` divides the exponent by three in the bits and takes two Halley steps. ``hypot`` scales the operands by a
-  power of two, so that no square overflows or vanishes.
+- ``cbrt`` divides the exponent by three in the bits and takes two Halley steps. Below 2^-102 even a normal
+  operand can lose the difference between the cubed estimate and the input when a device flushes subnormal
+  results. Scale by 2^48 to keep the difference normal, then undo the factor of 2^16 on the root. For a
+  subnormal input, set the exponent to -78 and subtract 2^-78. The exact difference is the significand
+  times 2^-101, without an integer-to-float conversion.
+- ``hypot`` scales the operands by a power of two, so that no square overflows or vanishes.
 - ``expm1`` and the exponential in ``erfc`` reduce ``x = k ln 2 + r`` with ``ln 2`` in two parts. ``log1p`` keeps
   the rounding error of ``1 + x``.
 - ``erfc`` is ``exp(-x * x)`` times a polynomial over ``1 + 2x``. The exponentials of an exact and a small part of
@@ -456,9 +460,11 @@ SPECIAL_FUNCTIONS = {
     }}
     float a = uintBitsToFloat(bits);
     float scale = 1.0;
-    if (bits < 0x00800000u) {{
-        a = a * 16777216.0;
-        scale = 0.00390625;
+    if (bits < 0x0C800000u) {{
+        a = bits < 0x00800000u
+            ? uintBitsToFloat(bits | 0x18800000u) - uintBitsToFloat(0x18800000u)
+            : uintBitsToFloat(bits + 0x18000000u);
+        scale = 0.0000152587890625;
     }} else if (bits >= 0x7E000000u) {{
         a = a * 0.125;
         scale = 2.0;
