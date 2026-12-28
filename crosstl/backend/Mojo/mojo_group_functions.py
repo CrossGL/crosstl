@@ -20,12 +20,13 @@ no effect a program can observe and are left out.
 values of a whole block, as CrossGL's ``workgroupAdd`` and its relatives do. CrossGL has to know the size of that
 workgroup, which their ``block_size`` parameter gives.
 
-MAX's functions on NVIDIA's named and transaction barriers and on a cluster of blocks have no CrossGL function and are
-refused by name.
+MAX's named barriers and bulk-copy groups keep their operands for the Mojo target. Transaction barriers
+and cluster operations without a lowering are refused by name.
 """
 
 from __future__ import annotations
 
+from .mojo_sync_calls import SYNC_RULES
 from .mojo_value_types import scalar_and_width
 
 __all__ = ["GROUP_RULES", "GROUP_VALUES", "NO_EFFECT"]
@@ -364,9 +365,7 @@ _HARDWARE_BARRIER = (
 GROUP_RULES = {
     "fence": _constant("memoryBarrier()"),
     "lane_id": _constant(_LANE, "uint"),
-    "named_barrier": _refuse(
-        "it waits for a given number of the block's threads, and a CrossGL barrier waits for all of them"
-    ),
+    **SYNC_RULES,
     "s_waitcnt": _constant("memoryBarrier()"),
     "s_waitcnt_barrier": _constant("barrier()"),
     "schedule_barrier": _constant(NO_EFFECT),
@@ -400,15 +399,12 @@ GROUP_RULES = {
         name: _refuse(_HARDWARE_BARRIER)
         for name in (
             "async_copy_arrive",
-            "cp_async_bulk_commit_group",
-            "cp_async_bulk_wait_group",
             "mbarrier_arrive",
             "mbarrier_arrive_expect_tx_relaxed",
             "mbarrier_arrive_expect_tx_shared",
             "mbarrier_init",
             "mbarrier_test_wait",
             "mbarrier_try_wait_parity_shared",
-            "named_barrier_arrive",
             "umma_arrive_leader_cta",
             "umma_arrive_peer_cta",
         )

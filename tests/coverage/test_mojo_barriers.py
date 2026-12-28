@@ -14,10 +14,12 @@ SYNC_INIT = """
 from .sync import (
     AMDScheduleBarrierMask,
     async_copy_arrive,
+    cp_async_bulk_commit_group,
     cp_async_bulk_wait_group,
     mbarrier_arrive,
     mbarrier_init,
     named_barrier,
+    named_barrier_arrive,
     s_waitcnt_barrier,
     schedule_group_barrier,
 )
@@ -27,6 +29,14 @@ SYNC = """
 def named_barrier[
     num_threads: Int32,
 ](id: Int32 = 0):
+    pass
+
+
+def named_barrier_arrive[num_threads: Int32](id: Int32 = 0):
+    pass
+
+
+def cp_async_bulk_commit_group():
     pass
 
 
@@ -100,6 +110,34 @@ def test_compile_time_counts_are_given_values():
 def lines(feature, language):
     source = probes.build(feature, language).source
     return [line.strip() for line in source.splitlines()]
+
+
+@pytest.mark.parametrize("name", ["named_barrier", "named_barrier_arrive"])
+def test_all_threads_reach_the_named_barrier(name):
+    feature = sync_features()[name]
+    source = lines(feature, "crossgl")
+    assert f"{name}({THREADS}, 0);" in source
+    assert any(f"local_size_x = {THREADS}," in line for line in source)
+    assert not any("if (" in line for line in source)
+
+
+def test_bulk_wait_keeps_its_read_mode():
+    wait = sync_features()["cp_async_bulk_wait_group"]
+    assert "cp_async_bulk_wait_group(1, true);" in lines(wait, "crossgl")
+
+
+@pytest.mark.parametrize(
+    "name,old,new",
+    [
+        ("named_barrier", "id: Int32 = 0", "id: Int32 = 2"),
+        ("named_barrier_arrive", "id: Int32 = 0", "id: Int32 = 7"),
+        ("cp_async_bulk_wait_group", "read: Bool = True", "read: Bool = False"),
+    ],
+)
+def test_new_defaults_do_not_reuse_the_probe(name, old, new):
+    feature = sync_features(SYNC.replace(old, new))[name]
+    with pytest.raises(probes.NoSpelling, match="parameters or defaults"):
+        probes.build(feature, "crossgl")
 
 
 def test_mojo_allocates_the_barrier_in_shared_memory_and_crossgl_declares_it():

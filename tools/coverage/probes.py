@@ -667,7 +667,13 @@ def build(
             traced=builder.traced,
         )
         return Probe(language, source, dialect.entry, dialect.suffix)
-    if lanes.cooperative(feature):
+    if feature.language == "mojo" and feature.name in {
+        "named_barrier",
+        "named_barrier_arrive",
+    }:
+        # All participants must reach this barrier, even for a void probe.
+        extra["lanes"] = execution.THREADS
+    elif lanes.cooperative(feature):
         extra["lanes"] = execution.THREADS
         if lanes.divergent(feature):
             body = dialect.active(body, lanes.SKIPPED)

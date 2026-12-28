@@ -12,6 +12,7 @@ from ..ast import (
 from ..refusals import (
     MojoRefusal,
 )
+from ..semantics.mojo_sync import MOJO_SYNC_FUNCTIONS
 from ..semantics.sampler_states import is_sampler_constructor
 from .generic_function_utils import (
     generate_numeric_trait_method_call,
@@ -30,6 +31,7 @@ from .mojo_min_max import generate_mojo_min_max
 from .mojo_numeric_functions import (
     generate_mojo_numeric_function_call,
 )
+from .mojo_sync_calls import generate_mojo_sync_call
 from .mojo_tables import (
     MOJO_GENERIC_TEXTURE_BUILTINS,
     MOJO_IMAGE_ATOMIC_BUILTINS,
@@ -136,6 +138,9 @@ class MojoCallExpressionMixin:
                 self.mojo_identifier(func_name) if func_name is not None else callee
             )
             return f"{call_name}({args})"
+
+        if func_name in MOJO_SYNC_FUNCTIONS:
+            return generate_mojo_sync_call(self, func_name, expr.args)
 
         expr = self.mojo_common_type_call(func_name, expr)
         if func_name == "assert" and len(expr.args) == 1:
