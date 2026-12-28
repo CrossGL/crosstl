@@ -158,6 +158,7 @@ def prepare(
             case.constants is not None,
             input_count=len(case.input_buffers),
             slots=case.slots,
+            omitted_input=case.omitted_input,
         )
         if target == "spirv" and case.row_texture_source is not None:
             from . import vulkan_resources

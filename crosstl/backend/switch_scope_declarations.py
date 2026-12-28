@@ -302,18 +302,29 @@ def _nodes(root):
             stack.extend(reversed(vars(value).values()))
 
 
-def _holds_switch(root) -> bool:
-    return any(_kind(node) == "SwitchNode" for node in _nodes(root))
+def _may_share(root) -> bool:
+    """A declaration can reach a later label only from a non-final clause.
+
+    Use the same source order and declaration rules as the move itself. A switch
+    with only assignments need not trigger a full name and reference walk.
+    """
+    return any(
+        _declared_variable(statement) is not None
+        for node in _nodes(root)
+        if _kind(node) == "SwitchNode"
+        for clause in _clause_lists(node)[:-1]
+        for statement in clause
+    )
 
 
 def share_switch_declarations(ast) -> None:
     """Move each declaration that later clauses of its switch refer to in front of the switch."""
-    if not _holds_switch(ast):
+    if not _may_share(ast):
         return
     functions = [
         node
         for node in _nodes(ast)
-        if _kind(node) in _FUNCTION_KINDS and _holds_switch(node)
+        if _kind(node) in _FUNCTION_KINDS and _may_share(node)
     ]
     if not functions:
         return

@@ -5,6 +5,7 @@ import re
 import pytest
 
 import crosstl
+from crosstl.backend.OpenCL.images import OpenCLImageReadUnsupportedError
 from tools.coverage import validators
 
 VALIDATORS = {"directx": "hlsl", "opengl": "glsl", "vulkan": "spirv"}
@@ -72,14 +73,33 @@ def test_output_compiles(tmp_path, target, program):
 
 
 @pytest.mark.parametrize(
+    "operation", ("get_image_channel_order", "get_image_channel_data_type")
+)
+def test_image_format_queries_round_trip_only_to_opencl(tmp_path, operation):
+    path = tmp_path / "format.cl"
+    path.write_text(
+        f"kernel void k(global int* o, read_only image2d_t i) {{ o[0] = {operation}(i); }}"
+    )
+    crossgl = tmp_path / "format.cgl"
+    crossgl.write_text(crosstl.translate(str(path), backend="cgl", format_output=False))
+    assert f"{operation}(i)" in crossgl.read_text()
+    for source in (path, crossgl):
+        generated = crosstl.translate(
+            str(source), backend="opencl", format_output=False
+        )
+        assert f"{operation}(i)" in generated
+    for target in ("directx", "opengl", "vulkan", "metal"):
+        with pytest.raises(OpenCLImageReadUnsupportedError, match="host state"):
+            crosstl.translate(str(path), backend=target, format_output=False)
+
+
+@pytest.mark.parametrize(
     "body",
     [
-        "o[0] = get_image_channel_order(i);",
-        "o[0] = get_image_channel_data_type(i);",
         "o[0] = read_imagei(i, (int2)(0)).x + (int)read_imagef(i, (int2)(0)).x;",
         "o[0] = atomic_load_explicit(a, memory_order_acquire, memory_scope_work_group);",
     ],
-    ids=["order", "type", "mixed-elements", "acquire"],
+    ids=["mixed-elements", "acquire"],
 )
 def test_what_a_shader_cannot_express_is_refused(tmp_path, body):
     path = tmp_path / "refused.cl"

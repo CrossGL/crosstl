@@ -48,7 +48,7 @@ REDUCE_METAL_CONTRACT_PATH = (
     / "reduce.metal-roundtrip.json"
 )
 REDUCE_METAL_CONTRACT_SHA256 = (
-    "f607173e0ee78be7b00060b610abca9d2b9be30e057f70ea98df0d8ee92a1b73"
+    "9c51f9ebff6cc2a3f421d1122787146f23cf7bae2e7ccd907dffed2a5ab1d87c"
 )
 RESOURCE_ABI_FIELDS = ("name", "kind", "set", "binding", "access", "type")
 REDUCE_METAL_TYPE_NAMES = {

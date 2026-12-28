@@ -1961,13 +1961,13 @@ MLX_ARG_REDUCE_NATIVE_RUNTIME_EVIDENCE = {
         "opengl": {
             "argmin_float32": {
                 "sha256": (
-                    "5a517235076f7fb636727a26f98787df8bab87eccd1fc623f7b7e6439f88383a"
+                    "ca8b5b61a9b017dba05341e46279942fa3181e5e3a56ce7f299371446dffe964"
                 ),
                 "size_bytes": 8030,
             },
             "argmax_float32": {
                 "sha256": (
-                    "e39ef4311dee5d06fba17542fa53bb1d34d8c13a647dde2c5deac26f1d6f6d0b"
+                    "e0e93d6fed2eb6ca3696607b17f26bb966546d6c6b101e459bd91bc1b4e15b67"
                 ),
                 "size_bytes": 8036,
             },

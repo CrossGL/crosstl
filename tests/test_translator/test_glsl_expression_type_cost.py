@@ -136,3 +136,110 @@ def test_memoised_types_leave_the_output_unchanged(monkeypatch, form):
 def test_memoised_sum_leaves_the_output_unchanged(monkeypatch):
     source = _program(_sum(12))
     assert _generate(source) == _uncached_generation(monkeypatch, source)
+
+
+def test_mapped_numeric_types_keep_aliases_and_user_names_in_scope():
+    generator = GLSLCodeGen()
+    generator.current_type_aliases = {"Count": "const short &"}
+    signed = generator.glsl_value_type_info("Count")
+    assert signed["narrow"]["signed"] is True
+    assert signed["mapped"] == "int"
+    generator.current_type_aliases["Count"] = "volatile ushort"
+    other = generator.glsl_value_type_info("Count")
+    assert other["narrow"]["signed"] is False
+    assert other["mapped"] == "uint"
+    assert generator.map_type("uint") == "uint"
+    generator.current_generic_function_substitutions = {"uint": "vec<float, 2>"}
+    assert generator.map_type("uint") == "vec2"
+    generator.current_generic_function_substitutions = {}
+    generator.enum_type_names = {"uint"}
+    assert generator.map_type("uint") == "int"
+    generator.enum_type_names.clear()
+    generator.glsl_type_identifier_names["uint"] = "uint_record"
+    assert generator.map_type("uint") == "uint_record"
+
+
+def test_plain_numeric_types_skip_resource_and_matrix_resolution(monkeypatch):
+    generator = GLSLCodeGen()
+
+    def unexpected(*args):
+        pytest.fail("a mapped numeric type needs no resource or emulated matrix")
+
+    monkeypatch.setattr(generator, "canonical_resource_type", unexpected)
+    monkeypatch.setattr(generator, "glsl_emulated_matrix_mapped_type", unexpected)
+    for source, expected in [
+        ("float", "float"),
+        ("u32", "uint"),
+        ("bfloat16", "float"),
+        ("float3", "vec3"),
+    ]:
+        assert generator.map_type(source) == expected
+
+
+def test_an_unbounded_expression_needs_no_operand_range_checks(monkeypatch):
+    from crosstl.translator.ast import BinaryOpNode, IdentifierNode
+
+    generator = GLSLCodeGen()
+    expression = BinaryOpNode(IdentifierNode("i"), "+", IdentifierNode("j"))
+
+    def unnecessary(*args, **kwargs):
+        pytest.fail("an unbounded result cannot be used for a pointer offset")
+
+    monkeypatch.setattr(generator, "glsl_integer_type_domain", unnecessary)
+    for strict in (False, True):
+        assert (
+            generator.glsl_checked_private_pointer_interval(
+                expression, {}, {}, require_arithmetic_types=strict
+            )
+            is None
+        )
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_range_checks_still_reject_intermediate_overflow(monkeypatch, strict):
+    from crosstl.translator.ast import (
+        BinaryOpNode,
+        IdentifierNode,
+        LiteralNode,
+        PrimitiveType,
+    )
+
+    generator = GLSLCodeGen()
+    generator.local_variable_source_types = {"i": "int"}
+    one = LiteralNode(1, PrimitiveType("int"))
+    inner = BinaryOpNode(IdentifierNode("i"), "+", one)
+    expression = BinaryOpNode(inner, "-", one)
+    original = generator.glsl_private_pointer_interval
+    roots = []
+
+    def traced(node, *args, **kwargs):
+        if node is expression:
+            roots.append(node)
+        return original(node, *args, **kwargs)
+
+    monkeypatch.setattr(generator, "glsl_private_pointer_interval", traced)
+    for value, expected in [(3, (3, 3)), (2**31 - 1, None)]:
+        roots.clear()
+        assert (
+            generator.glsl_checked_private_pointer_interval(
+                expression, {"i": (value, value)}, {}, require_arithmetic_types=strict
+            )
+            == expected
+        )
+        assert roots == [expression]
+
+
+def test_interval_annotation_uses_the_scanned_functions_lexical_bindings(monkeypatch):
+    annotate = GLSLCodeGen.annotate_glsl_control_flow_intervals
+    reused = set()
+
+    def record(self, function, *, lexical=None):
+        if lexical is not None:
+            assert lexical == self.glsl_scalar_array_view_lexical_bindings(function)
+            reused.add(function.name)
+        return annotate(self, function, lexical=lexical)
+
+    monkeypatch.setattr(GLSLCodeGen, "annotate_glsl_control_flow_intervals", record)
+    source = _program("helper(z, data[i + 2u])")
+    assert "helper(" in _generate(source)
+    assert {"main", "helper"} <= reused

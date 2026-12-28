@@ -160,14 +160,49 @@ def test_a_read_is_tried_again_after_a_server_error_and_a_write_is_not(
     assert answers == ["POST"]
 
 
+def _job(number, **changes):
+    return {
+        "id": number,
+        "name": "Native parity",
+        "status": "completed",
+        "conclusion": "success",
+        **changes,
+    }
+
+
 def test_jobs_are_read_past_the_first_page():
     class Paged(FakeGitHub):
         def _api(self, method, path, payload=None):
             page = int(path.rsplit("=", 1)[1])
-            jobs = [{"id": page}] * (50 if page < 3 else 20)
+            start = 50 * (page - 1)
+            jobs = [_job(i + 1) for i in range(start, min(120, start + 50))]
             return {"total_count": 120, "jobs": jobs}
 
-    assert len(Paged().jobs(1)) == 120
+    assert [job["id"] for job in Paged().jobs(1)] == list(range(1, 121))
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        None,
+        {"total_count": 51, "jobs": []},
+        {"total_count": 51, "jobs": [_job(50)]},
+        {"total_count": 51, "jobs": [None]},
+        {"total_count": 51, "jobs": [_job(51, name="")]},
+        {"total_count": 51, "jobs": [_job(51), _job(52)]},
+        {"total_count": 51, "jobs": [_job(51, status="in_progress", conclusion=None)]},
+        {"total_count": 51, "jobs": [_job(51, run_id=9)]},
+        {"total_count": 52, "jobs": [_job(51), _job(52)]},
+        {"total_count": 50, "jobs": []},
+        {"jobs": [_job(51)]},
+    ],
+)
+def test_incomplete_job_pages_cannot_close_a_scheduled_report(last):
+    first = {"total_count": 51, "jobs": [_job(i + 1) for i in range(50)]}
+    path = "actions/runs/1/jobs?filter=latest&per_page=50&page="
+    github = FakeGitHub({path + "1": first, path + "2": last})
+    with pytest.raises(GitHubError, match="run 1"):
+        github.jobs(1)
 
 
 def test_a_workflow_that_cannot_be_read_does_not_stop_the_others(
@@ -194,6 +229,7 @@ def test_a_workflow_that_cannot_be_read_does_not_stop_the_others(
         coverage="",
         corpus="",
         conformance=False,
+        demo=None,
         fuzz="",
         runs=True,
         repository="o/r",
