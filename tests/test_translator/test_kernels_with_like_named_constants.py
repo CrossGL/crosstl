@@ -43,6 +43,7 @@ def translated(tmp_path, source, target):
     return crosstl.translate(str(path), backend=target, format_output=False)
 
 
+@pytest.mark.parametrize("target", ["vulkan", "wgsl"])
 @pytest.mark.parametrize(
     "source, constants",
     [
@@ -53,10 +54,20 @@ def translated(tmp_path, source, target):
     ],
     ids=["structures", "halves", "half-and-float", "shared"],
 )
-def test_the_second_kernel_reads_its_own_buffers(tmp_path, source, constants):
-    code = translated(tmp_path, source, "vulkan")
+def test_the_second_kernel_reads_its_own_buffers(tmp_path, source, constants, target):
+    code = translated(tmp_path, source, target)
+    name = "two"
+    if target == "wgsl":
+        from tools.coverage import execution, validators
+
+        if not (validators.available("wgsl") and validators.command("spirv-as")):
+            pytest.skip("needs the WGSL compiler and SPIR-V tools")
+        # WGSL assigns stage names in source order. The last kernel is
+        # always two, including the file with three kernels.
+        name = re.findall(r"@compute\s+@workgroup_size\([^)]+\)\s+fn (\w+)", code)[-1]
+        code = execution.as_spirv("wgsl", code)
     entries = re.findall(r"^\s*OpEntryPoint .*\n", code, re.M)
-    (second,) = (entry for entry in entries if '"two"' in entry)
+    (second,) = (entry for entry in entries if f'"{name}"' in entry)
     rest = "".join(entry for entry in entries if entry != second)
     code = code.replace("".join(entries), second + rest)
     # A uniform block takes 16 bytes at least.
@@ -71,4 +82,8 @@ def test_the_second_kernel_reads_its_own_buffers(tmp_path, source, constants):
 @pytest.mark.parametrize("source", [STRUCTURES, HALVES, HALF_AND_FLOAT, SHARED])
 @pytest.mark.parametrize("target", ["wgsl", "slang", "rust", "directx"])
 def test_other_targets_take_the_kernels(tmp_path, source, target):
-    assert "two" in translated(tmp_path, source, target)
+    code = translated(tmp_path, source, target)
+    if target == "wgsl":
+        assert code.count("@compute") == source.count("kernel void")
+    else:
+        assert "two" in code
