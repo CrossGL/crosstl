@@ -764,6 +764,33 @@ def test_strict_run_names_exactly_the_missing_lowering_tool(monkeypatch, capsys)
     )
 
 
+@pytest.mark.parametrize("pairs", [False, True])
+@pytest.mark.parametrize(
+    "language,missing",
+    [("wgsl", "naga"), ("wgsl", "tint"), ("spirv", "spirv-as"), ("spirv", "spirv-val")],
+)
+def test_strict_run_names_the_missing_validator_in_a_toolchain(
+    monkeypatch, tmp_path, capsys, pairs, language, missing
+):
+    from tools.coverage import __main__ as cli
+
+    monkeypatch.setattr(
+        validators, "command", lambda tool: () if tool == missing else (tool,)
+    )
+    argv = ["run", "--strict", "--backend", language]
+    if pairs:
+        rows = tmp_path / "rows.json"
+        report.write(_report(), rows)
+        argv.extend(["--pairs", str(rows)])
+    else:
+        argv.extend(["--direction", "output"])
+    assert cli.main(argv) == 2
+    expected = f"error: missing tools for {language} ({missing})"
+    if not pairs and missing == "naga":
+        expected += "; wgsl lowering to SPIR-V (naga)"
+    assert capsys.readouterr().err.strip() == expected
+
+
 @pytest.mark.parametrize("execution_only", [False, True])
 def test_only_a_static_hlsl_run_needs_the_shader_model_preview(
     monkeypatch, capsys, execution_only
@@ -772,9 +799,8 @@ def test_only_a_static_hlsl_run_needs_the_shader_model_preview(
 
     monkeypatch.setattr(
         validators,
-        "available",
-        lambda language, target="": language != "wgsl"
-        and target != validators.HLSL_PREVIEW,
+        "command",
+        lambda tool: () if tool in ("naga", "dxc-preview") else (tool,),
     )
     monkeypatch.setattr(lowering, "can_lower", lambda language: True)
     argv = ["run", "--strict", "--execute", "--backend", "hlsl", "--backend", "wgsl"]

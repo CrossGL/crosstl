@@ -44,6 +44,10 @@ class HipRecordSemanticMixin:
 
         right = self.visit(node.right)
         self.clear_lvalue_metadata_source(node.left)
+        if operator == "*=" and self.products is not None:
+            product = self.products.expression(node, left, right)
+            if product is not None:
+                return product
         return f"{left} {operator} {right}"
 
     def visit_BinaryOpNode(self, node):
@@ -54,6 +58,10 @@ class HipRecordSemanticMixin:
             return f"gl_GlobalInvocationID.{axis}"
         left = grouped_operand(self, node.left)
         right = grouped_operand(self, node.right)
+        if node.op == "*" and self.products is not None:
+            product = self.products.expression(node, left, right)
+            if product is not None:
+                return product
         return f"({left} {node.op} {right})"
 
     def visit_UnaryOpNode(self, node):

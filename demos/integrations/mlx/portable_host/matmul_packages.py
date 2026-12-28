@@ -124,6 +124,10 @@ class TranslatedEntryCache:
         """The pinned source an entry translates from."""
         return self.SOURCE
 
+    def translation_replay(self, entry, payload):
+        """A verified replay for the worker log, if the recipe provides one."""
+        return ""
+
     def translated_workgroup_size(self, entry, artifact):
         """The workgroup size the entry's template materialization recorded."""
         (execution,) = artifact["execution"]["entryPoints"]
@@ -248,8 +252,9 @@ class TranslatedEntryCache:
             payload = report.to_json()
             shutil.copytree(work, output / "translation")
             if payload["summary"]["failedCount"] or len(payload["artifacts"]) != 1:
+                replay = self.translation_replay(entry, payload)
                 raise ValueError(
-                    f"{self.LABEL} translation failed: {payload['diagnostics']}"
+                    f"{self.LABEL} translation failed: {replay}{payload['diagnostics']}"
                 )
             (artifact,) = payload["artifacts"]
             if artifact["entryPoint"]["source"] != self.source_entry(entry):

@@ -26,6 +26,7 @@ from ..common_ast import (
     BinaryOpNode,
     FunctionCallNode,
     MemberAccessNode,
+    MethodCallNode,
     UnaryOpNode,
     VariableNode,
 )
@@ -35,6 +36,8 @@ from .slang_type_names import split_arguments
 
 __all__ = [
     "SLANG_MARKER_FUNCTIONS",
+    "UNSIGNED_BIT_QUERIES",
+    "integer_result_type",
     "crossgl_slang_cast_call",
     "is_slang_marker_statement",
     "operand_type",
@@ -42,6 +45,8 @@ __all__ = [
 
 # The empty core-module functions that only silence a warning.
 SLANG_MARKER_FUNCTIONS = frozenset({"unused", "unmodified"})
+
+UNSIGNED_BIT_QUERIES = frozenset({"countbits", "firstbithigh", "firstbitlow"})
 
 _CAST_CALL = re.compile(r"^(bit_cast|reinterpret|floatCast)\s*<\s*(.+?)\s*>$")
 _SCALARS = {
@@ -139,12 +144,63 @@ def operand_type(codegen, expr):
     return codegen.expression_type(expr)
 
 
+def _loaded_type(codegen, operand):
+    """Result of a supported Slang buffer load, including Load2 through Load4."""
+    container = codegen.buffer_resource_expression_type(operand.object)
+    base = codegen.resource_type_base(container)
+    if base in codegen.BYTE_ADDRESS_BUFFER_RESOURCE_TYPES:
+        method = re.fullmatch(r"Load([234]?)", str(operand.method))
+        if method:
+            return "uint" + method.group(1)
+    if base in _ELEMENT_CONTAINERS and operand.method == "Load":
+        args = codegen.generic_type_arguments(container)
+        if len(args) == 1:
+            return args[0]
+    return None
+
+
+def integer_result_type(codegen, operand):
+    """The 32-bit integer type with one component for each operand component."""
+    typed = codegen.matrix_value_type(operand)
+    if typed is not None:
+        if typed[1]:
+            return None
+        kind = typed[0]
+    elif isinstance(operand, MethodCallNode):
+        kind = _loaded_type(codegen, operand)
+    elif isinstance(operand, FunctionCallNode):
+        name, qualified = codegen.canonical_function_call_name(operand.name)
+        if not qualified and name in codegen.user_function_names:
+            return None
+        if name in {"asuint", "asint", "reversebits"} and len(operand.args) == 1:
+            return integer_result_type(codegen, operand.args[0])
+        kind = name
+    else:
+        kind = operand_type(codegen, operand)
+    shape = slang_value_shape(codegen.resolve_type_alias(kind))
+    if shape is None:
+        return None
+    return "uint" if shape[1] == 1 else f"uint{shape[1]}"
+
+
 def crossgl_slang_cast_call(codegen, function_name, args, rendered_args):
-    """The CrossGL form of a ``bit_cast<T>``, ``reinterpret<T>`` or ``floatCast<T>`` call, else ``None``.
+    """The CrossGL form of a bit query or explicit Slang cast, else ``None``.
 
     ``codegen`` is the Slang importer, whose ``expression_type`` gives the operand's Slang type. A cast the importer
     cannot write exactly raises :class:`SlangImportRefused`.
     """
+    if function_name in UNSIGNED_BIT_QUERIES and len(args) == 1:
+        # CrossGL's bitCount/findLSB/findMSB return signed integers. The
+        # enclosing operator must see the unsigned result even before assignment.
+        result = integer_result_type(codegen, args[0])
+        if not result:
+            raise SlangImportRefused(
+                [
+                    f"Slang {function_name} requires a known scalar or vector operand width"
+                ]
+            )
+        intrinsic = codegen.function_map[function_name]
+        return f"{codegen.map_type(result)}({intrinsic}({rendered_args[0]}))"
     match = _CAST_CALL.fullmatch(str(function_name).strip())
     if match is None or len(args) != 1:
         return None

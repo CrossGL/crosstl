@@ -220,3 +220,53 @@ def test_a_partial_row_write_used_as_a_value_is_still_refused(
     )
     with pytest.raises(refusal, match="multi-component matrix swizzle"):
         translate(tmp_path, source, language, "cgl")
+
+
+@pytest.mark.parametrize(
+    ("statement", "block"),
+    [
+        (
+            "m[1]++;",
+            "{ vec4 cgl_matrix_value = vec4(1); m[0][1] += cgl_matrix_value.x; m[1][1] += cgl_matrix_value.y; "
+            "m[2][1] += cgl_matrix_value.z; m[3][1] += cgl_matrix_value.w; }",
+        ),
+        (
+            "--m[id.x].yx;",
+            "{ vec2 cgl_matrix_value = vec2(1); m[1][id.x] -= cgl_matrix_value.x; "
+            "m[0][id.x] -= cgl_matrix_value.y; }",
+        ),
+        (
+            "m._m00_m31++;",
+            "{ vec2 cgl_matrix_value = vec2(1); m[0][0] += cgl_matrix_value.x; "
+            "m[1][3] += cgl_matrix_value.y; }",
+        ),
+        (
+            # As a value, the step is the assignment m[1] += 1.
+            "float4 v = ++m[1];",
+            "vec4 v = cgl_hlsl_set_row_mat4(m, int(1), vec4(transpose(m)[1] + (1)));",
+        ),
+        ("m[1].x++;", "m[0][1]++;"),
+    ],
+)
+def test_a_step_of_a_row_writes_to_the_matrix(tmp_path, statement, block):
+    code = flat(translate(tmp_path, kernel("hlsl", statement), "hlsl", "cgl"))
+    assert block in code
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+def test_a_step_of_a_row_changes_the_matrix_in_cuda_and_hip(tmp_path, target):
+    code = flat(translate(tmp_path, kernel("hlsl", "m[1]++;"), "hlsl", target))
+    assert (
+        "m[0].y += cgl_matrix_value.x; m[1].y += cgl_matrix_value.y; "
+        "m[2].y += cgl_matrix_value.z; m[3].y += cgl_matrix_value.w;"
+    ) in code
+    assert "transpose(m)" not in code
+
+
+@pytest.mark.parametrize(
+    "statement",
+    ["float4 v = m[1]++;", "for (int i = 0; i < 2; m[i].xy--) { i++; }"],
+)
+def test_a_postfix_step_of_a_row_inside_an_expression_is_refused(tmp_path, statement):
+    with pytest.raises(DirectXImportRefused, match="postfix .* of a matrix row"):
+        translate(tmp_path, kernel("hlsl", statement), "hlsl", "cgl")

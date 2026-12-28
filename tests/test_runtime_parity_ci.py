@@ -84,6 +84,48 @@ def test_each_vendor_checks_the_symbols_in_its_own_module():
     )
 
 
+def test_optional_frontends_compile_the_original_programs_and_round_trips():
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["frontend-smoke"]
+    coverage = yaml.safe_load(
+        WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
+    )
+    vendors = coverage["jobs"]["compute"]["steps"]
+    assert job["runs-on"] == "ubuntu-24.04"
+    assert job["strategy"]["fail-fast"] is False
+    assert job["name"] == "Native frontend (${{ matrix.compiler }})"
+    verify = _step(job, "Verify the compiler")
+    assert verify["env"]["COMPILER"] == "${{ matrix.compiler }}"
+    assert 'command -v "$COMPILER"' in verify["run"]
+    assert '"$COMPILER" --version' in verify["run"]
+    assert not verify.get("continue-on-error")
+    expected = {
+        "nvcc": {
+            "CUDA/test_nvcc_smoke.py",
+            "CUDA/test_parameter_defaults.py::test_the_cuda_round_trip_compiles_with_nvcc",
+            "CUDA/test_struct_methods.py::test_the_cuda_round_trip_compiles_with_nvcc",
+            "HIP/test_struct_methods.py::test_the_round_trip_compiles[cuda]",
+        },
+    }
+    assert set(job["strategy"]["matrix"]["compiler"]) == set(expected)
+    for compiler, tests in expected.items():
+        install = next(
+            s for s in vendors if s.get("name", "").startswith(f"Install {compiler} ")
+        )
+        setup = _step(job, install["name"])
+        check = _step(job, f"Compile samples with {compiler}")
+        steps = job["steps"]
+        assert steps.index(setup) < steps.index(verify) < steps.index(check)
+        assert setup["uses"] == install["uses"]
+        assert setup.get("with") == install.get("with")
+        assert setup["if"] == check["if"] == f"matrix.compiler == '{compiler}'"
+        assert not setup.get("continue-on-error") and not check.get("continue-on-error")
+        args = shlex.split(check["run"])
+        assert args[:3] == ["python", "-m", "tools.pytest_required"]
+        assert {arg for arg in args if arg.startswith("tests/")} == {
+            f"tests/test_backend/test_{name}" for name in tests
+        }
+
+
 def test_directx_parity_runs_with_the_provisioned_windows_smoke_job():
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     parity = jobs["runtime-parity"]
@@ -200,7 +242,9 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
     job = workflow["jobs"]["linux"]
     check = _step(job, "Check texture, image and counter readbacks on Mesa")
     samplers = _step(job, "Check OpenCL C samplers on PoCL and lavapipe")
+    wgsl = _step(job, "Validate WGSL round trips and storage blocks")
     assert job["steps"].index(check) < job["steps"].index(samplers)
+    assert job["steps"].index(samplers) < job["steps"].index(wgsl)
     before = job["steps"][: job["steps"].index(check)]
     assert any(
         step.get("uses", "").startswith("actions/upload-artifact@")
@@ -223,12 +267,13 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
             step for step in before if step.get("uses") == f"./.github/actions/{action}"
         )
         assert provision.get("if", check["if"]) == check["if"]
-    for step in (check, samplers):
+    for step in (check, samplers, wgsl):
         assert (
             step["if"]
             == "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
         )
         assert not step.get("continue-on-error")
+    for step in (check, samplers):
         assert step["env"]["CROSSTL_CONFORMANCE_NATIVE"] == "1"
         assert step["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
     required = ["python", "-m", "tools.pytest_required", "-q", "-rs"]
@@ -244,4 +289,11 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
     assert samplers["run"].split() == [
         *required,
         "tests/conformance/test_opencl_sampling.py::test_translated_sampler_reads_match_pocl",
+    ]
+    assert wgsl["env"]["CROSSTL_REQUIRE_WGSL_VALIDATORS"] == "1"
+    assert wgsl["run"].split() == [
+        *required,
+        "tests/test_backend/test_WGSL/test_importer.py",
+        "tests/test_backend/test_WGSL/test_several_entries.py",
+        "tests/test_backend/test_WGSL/test_storage_blocks.py",
     ]

@@ -35,6 +35,10 @@ class CudaImportIntrinsicMixin:
 
         right = self.visit(node.right)
         self.register_warp_mask_assignment(node.left, left, operator, right)
+        if operator == "*=" and self.products is not None:
+            product = self.products.expression(node, left, right)
+            if product is not None:
+                return product
         return f"{left} {operator} {right}"
 
     def register_warp_mask_assignment(self, raw_left, output_left, operator, value):
@@ -51,6 +55,10 @@ class CudaImportIntrinsicMixin:
             return f"gl_GlobalInvocationID.{axis}"
         left = grouped_operand(self, node.left)
         right = grouped_operand(self, node.right)
+        if node.op == "*" and self.products is not None:
+            product = self.products.expression(node, left, right)
+            if product is not None:
+                return product
         return f"({left} {node.op} {right})"
 
     def visit_UnaryOpNode(self, node):
@@ -544,6 +552,8 @@ class CudaImportIntrinsicMixin:
             function_name in {"__fmul_rd", "__fmul_rn", "__fmul_ru", "__fmul_rz"}
             and len(args) == 2
         ):
+            if function_name == "__fmul_rn" and self.products is not None:
+                return self.products.call(*args)
             return f"({args[0]} * {args[1]})"
         if (
             function_name in {"__frcp_rd", "__frcp_rn", "__frcp_ru", "__frcp_rz"}

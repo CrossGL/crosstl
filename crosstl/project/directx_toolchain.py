@@ -226,8 +226,8 @@ def hlsl_requires_native_16bit_types(source: str) -> bool:
     return _HLSL_NATIVE_16_BIT_TYPE_RE.search(code) is not None
 
 
-def dxc_profile_for_source(profile: str, source: str) -> str:
-    """Raise a DXC profile to satisfy generated HLSL feature requirements."""
+def minimum_shader_model(source: str, stage: str = "lib") -> tuple[int, int] | None:
+    """Minimum model required by features of a stage or the complete library."""
 
     code = _mask_hlsl_comments_and_literals(source)
     minimum_profile = None
@@ -238,13 +238,20 @@ def dxc_profile_for_source(profile: str, source: str) -> str:
             minimum_profile or _DXC_EXACT_WAVE_SIZE_MINIMUM_PROFILE,
             _DXC_EXACT_WAVE_SIZE_MINIMUM_PROFILE,
         )
+    # A file can contain both vertex and fragment entries. Only vertex
+    # shaders and libraries can consume the draw parameters.
+    if stage in {"vs", "lib"} and _HLSL_DRAW_BASE_RE.search(code):
+        minimum_profile = max(minimum_profile or (0, 0), _DXC_DRAW_BASE_MINIMUM_PROFILE)
+    return minimum_profile
+
+
+def dxc_profile_for_source(profile: str, source: str) -> str:
+    """Raise a DXC profile to satisfy generated HLSL feature requirements."""
+
     match = _DXC_PROFILE_RE.fullmatch(str(profile or "").strip().lower())
     if match is None:
         return profile
-    # A file can contain both vertex and fragment entries. Only vertex
-    # shaders and libraries can consume the draw parameters.
-    if match.group("stage") in {"vs", "lib"} and _HLSL_DRAW_BASE_RE.search(code):
-        minimum_profile = max(minimum_profile or (0, 0), _DXC_DRAW_BASE_MINIMUM_PROFILE)
+    minimum_profile = minimum_shader_model(source, match.group("stage"))
     if minimum_profile is None:
         return profile
     version = int(match.group("major")), int(match.group("minor"))

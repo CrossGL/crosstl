@@ -58,7 +58,7 @@ def copied_output_call(codegen, name, arguments, render, parameter_type, argumen
     parameters = getattr(callee, "parameters", getattr(callee, "params", [])) or []
     composed = [
         (
-            _composed_swizzle(codegen, argument)
+            composed_swizzle(codegen, argument)
             if is_output_parameter(parameter)
             else argument
         )
@@ -102,7 +102,7 @@ def copied_output_call(codegen, name, arguments, render, parameter_type, argumen
     return f"[&]() {{ {' '.join(f'{statement};' for statement in statements)} }}()"
 
 
-def _composed_swizzle(codegen, argument):
+def composed_swizzle(codegen, argument):
     """``v.z`` for the swizzle ``v.zw.x`` of a swizzle, which names the components of ``v`` itself."""
     while isinstance(argument, MemberAccessNode):
         _field, inner = _child(argument, "object_expr", "object")

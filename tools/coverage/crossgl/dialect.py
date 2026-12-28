@@ -487,6 +487,9 @@ class CrossGLES(CrossGL):
         *inputs, (output, _) = buffers
         lines = ["shader Probe {"]
         lines += [f"    {line}" for line in parts.get("prelude", ())]
+        color = parts.get("fragment_color")
+        if color:
+            lines.append("    struct FragmentOutput { vec4 color; };")
         lines += ["    fragment {"]
         lines += [
             f"        uniform {kind} {name}[{UNIFORM_ARRAY_LENGTH}];"
@@ -494,11 +497,17 @@ class CrossGLES(CrossGL):
         ]
         lines += [f"        {line}" for line in parts.get("declarations", ())]
         lines += [
-            "        void main() {",
+            "        FragmentOutput main() {" if color else "        void main() {",
             f"            {output} outp[1];",
             "            uint i = 0u;",
         ]
         lines += [f"            {line}" for line in body]
+        if color:
+            lines += [
+                "            FragmentOutput result;",
+                f"            result.color = {color};",
+                "            return result;",
+            ]
         lines += ["        }", "    }", "}"]
         return "\n".join(lines) + "\n"
 

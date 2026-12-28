@@ -2354,6 +2354,28 @@ widths and unproven compound updates produce
 Matrix operations, overloaded operators, constant expressions, other
 arithmetic and intrinsic expansions keep their existing lowering.
 
+CUDA and HIP use the same option for runtime scalar products. Use a
+target-specific setting when the source build requires gradual underflow
+and the target may flush subnormals. For example, a CUDA build using
+``nvcc -ftz=false`` can retain tiny products on Direct3D with this setting.
+
+.. code-block:: toml
+
+   [project.source_options.cuda.target_options.directx]
+   binary32_multiplication_profile = "rne-gradual"
+
+Use ``hip`` instead of ``cuda`` for HIP input. Select ``"rne-flush"`` for
+builds that flush subnormal operands and products. Neither policy is
+inferred from the source file. Without an explicit setting the translator
+uses native multiplication and emits no extra product code.
+
+The CUDA and HIP policies cover scalar ``*`` after C++ arithmetic conversions,
+``__fmul_rn`` and ``*=`` on simple float variables with a side-effect-free
+right operand. Integer and double products, user-defined operators,
+explicit fused operations and directed rounding intrinsics keep their
+existing lowering. Unknown operand types and unproven compound updates
+produce ``project.translate.multiplication-profile-unsupported``.
+
 Reports, manifests and runtime packages retain ``binary32MultiplicationProfile``
 and validate it against resolved source, target and path-specific options.
 Saved CrossGL retains the implementation. This profile introduces an explicit

@@ -317,6 +317,7 @@ class CooperativeMatrixType(TypeNode):
         fragment_provenance: Optional[str] = None,
         fragment_mapping: Optional[str] = None,
         fragment_mapping_provenance: Optional[str] = None,
+        spirv_variant: Optional[str] = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -352,7 +353,15 @@ class CooperativeMatrixType(TypeNode):
         self._validate_fragment_contract()
 
         # Generic aliases keep legacy generators able to preserve the contract.
-        self.name = "CooperativeMatrix"
+        if spirv_variant not in (None, "KHR", "NV"):
+            raise CrossGLRefusal(
+                f"Unknown SPIR-V cooperative matrix variant {spirv_variant!r}"
+            )
+        if spirv_variant == "NV" and use != "unspecified":
+            raise CrossGLRefusal("SPIR-V NV cooperative matrices have no use operand")
+        self.spirv_variant = spirv_variant
+        prefix = f"spirv_{spirv_variant.lower()}::" if spirv_variant else ""
+        self.name = prefix + "CooperativeMatrix"
         self.generic_args = [element_type, rows, cols, scope, use, layout]
         fragment_contract = [
             self.fragment_layout or self.UNSPECIFIED_FRAGMENT_CONTRACT,
@@ -461,7 +470,7 @@ class CooperativeMatrixType(TypeNode):
             f"fragment_provenance={self.fragment_provenance!r}, "
             f"fragment_mapping={self.fragment_mapping!r}, "
             f"fragment_mapping_provenance="
-            f"{self.fragment_mapping_provenance!r})"
+            f"{self.fragment_mapping_provenance!r}, spirv_variant={self.spirv_variant!r})"
         )
 
 

@@ -3,7 +3,9 @@ import hashlib
 import json
 import re
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +18,7 @@ from demos.integrations.mlx.portable_host import (
     upstream_subtest_shards,
     upstream_test_seeds,
     verify,
+    verify_bitwise,
     verify_random,
     verify_scatter,
     verify_selection,
@@ -1228,6 +1231,61 @@ def _audited_host(audit, tmp_path):
         audit.args.output_dir / "native/native-modules",
     )
     return host
+
+
+def test_concurrent_dispatches_keep_their_own_identity_checks(
+    audit, tmp_path, monkeypatch
+):
+    host = _audited_host(audit, tmp_path)
+    path = host.trace
+    first, second = Event(), Event()
+    checked = event("gatherint32int32_2_1_int")
+    pending = event("vv_Equalint32")
+
+    def open_trace(*args, **kwargs):
+        if not first.is_set():
+            # Pause the first callback after its audit but before its append.
+            first.set()
+            assert second.wait(10)
+        return path.open(*args, **kwargs)
+
+    def write_second():
+        assert first.wait(10)
+        lock = getattr(host.trace_audit, "write_lock", None)
+        if lock is not None and lock.locked():
+            # The second dispatch has to wait for the first append. Without
+            # the lock it can append first, reversing the audit order.
+            second.set()
+        trace_records.write_trace(host, pending)
+        second.set()
+
+    host.trace = SimpleNamespace(open=open_trace)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        other = pool.submit(write_second)
+        trace_records.write_trace(host, checked)
+        other.result()
+
+    events = list(trace_records.TraceStream(path))
+    summary = host.trace_audit.summary()
+    assert events == [checked, pending]
+    lines = path.read_text(encoding="utf-8").encode()
+    assert summary["sha256"] == hashlib.sha256(lines).hexdigest()
+    assert summary["owners"] == [1, 0]
+    assert summary["identities"] == [False, True]
+    ops.audit_compact_trace(
+        audit.args, events, "metal", audit.indexes, audit.reductions, summary
+    )
+    assert audit.seen["native"] == ["vv_Equalint32"]
+
+    # The gather audit cannot stand in for the second dispatch's missing identity.
+    events[1]["artifact"] = {"sizeBytes": 3, "hash": {}, "packagePath": "out.metal"}
+    monkeypatch.setattr(
+        ops, "verify_native_identity", verify_bitwise.verify_native_identity
+    )
+    with pytest.raises(ValueError, match="identity is incomplete"):
+        ops.audit_compact_trace(
+            audit.args, events, "metal", audit.indexes, audit.reductions, summary
+        )
 
 
 def test_upstream_op_worker_audit_writes_only_compact_records(audit, tmp_path):

@@ -329,6 +329,7 @@ def test_directx_target_profile_aliases_are_target_only():
     assert codegen.target_profiles("directx") == (
         "directx-11",
         "directx-12",
+        "directx-12-draw-bases",
     )
     assert SOURCE_REGISTRY.get("dx11") is None
     assert SOURCE_REGISTRY.get("dx12") is None
@@ -337,7 +338,10 @@ def test_directx_target_profile_aliases_are_target_only():
 def test_vulkan_cooperative_matrix_target_profile_is_advertised_and_enabled():
     target_profile = "vulkan-khr-cooperative-matrix"
 
-    assert codegen.target_profiles("vulkan") == (target_profile,)
+    assert codegen.target_profiles("vulkan") == (
+        target_profile,
+        "vulkan-cooperative-matrix",
+    )
     assert codegen.normalize_backend_name(target_profile) == "vulkan"
 
     generator = codegen.get_codegen(target_profile)

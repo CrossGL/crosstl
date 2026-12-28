@@ -146,7 +146,9 @@ def _run(tmp_path, env, source, target, extension="comp"):
     memory += struct.pack("<6f", *floats[:6]) + struct.pack(
         "<2Ii8I", 1, 3, 1, *range(60, 68)
     )
-    contents = [memory, struct.pack("<12f", *floats), struct.pack("<8I", *([0] * 8))]
+    # The third address points into the output buffer. The for-loop in
+    # "steps" also writes its words 8, 9 and 10. Read those back too.
+    contents = [memory, struct.pack("<12f", *floats), bytes(12 * 4)]
     files = [tmp_path / f"{target}{index}.bin" for index in range(3)]
     for path, data in zip(files, contents):
         path.write_bytes(data)
@@ -184,6 +186,8 @@ def test_the_translation_reads_and_writes_what_glsl_does(tmp_path, name, target)
         pytest.skip("no host Vulkan runtime with vkrun")
     source = f"{HEADER}void main() {{ {BODIES[name]} }}\n"
     expected = _run(tmp_path, env, source, "reference")
+    if name == "steps":
+        assert expected[2][8:] == [0, 3, 6, 0]
     assert _run(tmp_path, env, source, target) == expected
     assert any(expected[2])
 

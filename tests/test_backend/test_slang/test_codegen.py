@@ -4373,12 +4373,13 @@ def test_bit_manipulation_intrinsics_lower_to_crossgl_builtins_and_round_trip():
 
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "uvec2 c = bitCount(a0);" in generated_code
-    assert "uvec2 hi = findMSB(a0);" in generated_code
-    assert "uvec2 lo = findLSB(a0);" in generated_code
+    assert "uvec2 c = uvec2(bitCount(a0));" in generated_code
+    assert "uvec2 hi = uvec2(findMSB(a0));" in generated_code
+    assert "uvec2 lo = uvec2(findLSB(a0));" in generated_code
     assert "ivec2 rev = bitfieldReverse(a0);" in generated_code
     assert (
-        "bitCount(i) + findMSB(i) + findLSB(i) + bitfieldReverse(i)" in generated_code
+        "uint(bitCount(i)) + uint(findMSB(i)) + uint(findLSB(i)) + bitfieldReverse(i)"
+        in generated_code
     )
     for slang_name in ("countbits(", "firstbithigh(", "firstbitlow(", "reversebits("):
         assert slang_name not in generated_code
