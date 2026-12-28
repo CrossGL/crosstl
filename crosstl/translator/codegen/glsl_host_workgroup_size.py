@@ -33,6 +33,7 @@ __all__ = [
     "glsl_host_workgroup_layout",
     "glsl_program_host_workgroup_size_ids",
     "glsl_workgroup_proof_local_size",
+    "widen_workgroup_size",
 ]
 
 
@@ -64,6 +65,26 @@ def glsl_program_host_workgroup_size_ids(generator) -> tuple[int, int, int]:
     ids = host_workgroup_size_ids(program)
     generator._glsl_host_workgroup_size_ids = (program, ids)
     return ids
+
+
+def widen_workgroup_size(generator, expression, rendered, destination):
+    """Zero-extend a uint containing a workgroup size without a specialization UConvert.
+
+    glslang makes gl_WorkGroupSize a specialization constant for local_size_*_id.
+    Before SPIR-V 1.4, OpSpecConstantOp UConvert requires Kernel or an extension.
+    The signed conversion is permitted in shaders. Mask off its sign extension
+    since expressions such as 0u - gl_WorkGroupSize.x can set the top bit.
+    The result remains a constant expression for constant operands.
+    """
+    if destination not in ("uint64_t", "int64_t") or "gl_WorkGroupSize" not in rendered:
+        return None
+    source = generator.glsl_value_type_info(
+        generator.glsl_source_expression_type(expression)
+    )
+    if source is None or source["mapped"] != "uint":
+        return None
+    mask = "0xFFFFFFFFul" if destination == "uint64_t" else "0xFFFFFFFFl"
+    return f"({destination}(int({rendered})) & {mask})"
 
 
 def glsl_workgroup_proof_local_size(config: Any):

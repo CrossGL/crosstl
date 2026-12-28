@@ -177,3 +177,110 @@ def test_software_subgroups_refuse_a_size_the_pipeline_specializes():
     with pytest.raises(OpenGLSoftwareSubgroupError) as raised:
         GLSLCodeGen(software_subgroup_width=32).generate(parse(SPECIALIZED_REDUCTION))
     assert raised.value.reason == "workgroup-size-specialized"
+
+
+WIDEN = """
+@compute
+@host_workgroup_size
+fn tally(@group(0) @binding(0) var<storage, read_write> outp: array<uint64_t>) {
+    if (gl_LocalInvocationIndex == 0u) {
+        outp[0] = uint64_t(gl_WorkGroupSize.x);
+        outp[1] = 2ul + gl_WorkGroupSize.y;
+        outp[2] = gl_WorkGroupSize.z;
+        outp[3] = uint64_t(0u - gl_WorkGroupSize.x);
+        outp[4] = uint64_t(int64_t(gl_WorkGroupSize.y | 0x80000000u));
+        outp[5] = uint64_t(gl_LocalInvocationID.x);
+        outp[6] = uint64_t(int(gl_WorkGroupSize.x) - 9);
+    }
+}
+"""
+
+
+def test_widening_an_unsigned_workgroup_size_keeps_its_low_word(tmp_path):
+    code = _translate(tmp_path, WIDEN, "opengl", "width.cgl")
+    assert "uint64_t(int(gl_WorkGroupSize.x)) & 0xFFFFFFFFul" in code
+    assert "uint64_t(int(gl_WorkGroupSize.y)) & 0xFFFFFFFFul" in code
+    assert "uint64_t(int(gl_WorkGroupSize.z)) & 0xFFFFFFFFul" in code
+    # An ordinary input needs no specialization workaround. A signed
+    # expression derived from the workgroup size must still sign-extend.
+    assert "outp[5] = uint64_t(gl_LocalInvocationID.x);" in code
+    assert "outp[6] = uint64_t((int(gl_WorkGroupSize.x) - 9));" in code
+
+
+def _validated_module(tmp_path, code, api, environment):
+    if not GLSLANG or not shutil.which("spirv-val"):
+        pytest.skip("glslangValidator and spirv-val are required")
+    binary = tmp_path / "workgroup.spv"
+    compiled = _glslang(tmp_path, code, "--target-env", api, "-o", str(binary))
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    subprocess.run(["spirv-val", "--target-env", environment, str(binary)], check=True)
+    return binary
+
+
+@pytest.mark.parametrize(
+    "api,environment", [("opengl", "opengl4.5"), ("vulkan1.1", "vulkan1.1")]
+)
+def test_widened_size_validates_before_spirv_1_4(tmp_path, api, environment):
+    code = _translate(tmp_path, WIDEN, "opengl", "width.cgl")
+    _validated_module(tmp_path, code, api, environment)
+    # CUDA reductions advance a 64-bit loop index by the launch block width.
+    source = """extern "C" __global__ void count(unsigned long long *out) {
+        unsigned long long at = threadIdx.x;
+        out[at] = at + blockDim.x;
+    }"""
+    code = _translate(tmp_path, source, "opengl", "count.cu")
+    _validated_module(tmp_path, code, api, environment)
+
+
+def test_signed_and_unsigned_workgroup_expressions_execute_after_specialization(
+    tmp_path,
+):
+    import struct
+
+    from .test_memory_views import _vulkan_runtime
+
+    if not shutil.which("spirv-opt"):
+        pytest.skip("spirv-opt is required to change workgroup defaults")
+    env = _vulkan_runtime()
+    if env is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    code = _translate(tmp_path, WIDEN, "opengl", "width.cgl")
+    module = _validated_module(tmp_path, code, "vulkan1.1", "vulkan1.1")
+    selected, output = tmp_path / "selected.spv", tmp_path / "result.bin"
+    ids = LAYOUT_IDS.search(code).groups()
+    for x, y, z in [(1, 1, 1), (4, 3, 2), (8, 4, 1)]:
+        defaults = " ".join(f"{index}:{value}" for index, value in zip(ids, (x, y, z)))
+        subprocess.run(
+            [
+                "spirv-opt",
+                "--set-spec-const-default-value",
+                defaults,
+                str(module),
+                "-o",
+                str(selected),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                env["CROSSTL_CONFORMANCE_VKRUN"],
+                str(selected),
+                "main",
+                "1",
+                "1",
+                "1",
+                f"0:out:{output}:56",
+            ],
+            check=True,
+            timeout=120,
+            env=env,
+        )
+        assert struct.unpack("<7Q", output.read_bytes()) == (
+            x,
+            y + 2,
+            z,
+            2**32 - x,
+            2**31 + y,
+            0,
+            2**64 + x - 9,
+        )
