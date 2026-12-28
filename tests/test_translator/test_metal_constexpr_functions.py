@@ -107,3 +107,32 @@ def test_crossgl_recursion_on_numbers_becomes_the_number(tmp_path, target):
     assert "log2i" not in code
     (written,) = run_code(tmp_path, VALUE_TARGETS[target], code, [("f", [0.0])], 1)
     assert written == [5.0]
+
+
+DECLARED = """#include <metal_stdlib>
+using namespace metal;
+constexpr int lanes();
+constexpr int steps();
+template <int B> constexpr int pack() { return B == 3 ? 8 : 32 / B; }
+// In this case the functions below are definitions, which no value replaces.
+constexpr int lanes() { return 3 > 2 ? 4 : 5; }
+constexpr int steps() { int n = 0; while (n < 3) n += 2; return n; }
+kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  /* if constexpr (lanes() > 3) */
+  int kind = int(o[0]);
+  switch (kind) { case lanes() > 3 ? 5 : lanes(): kind = pack<3>(); break; case steps(): kind = 1; }
+  o[0] = kind + 10 * steps();
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["metal", *VALUE_TARGETS])
+def test_a_function_keeps_its_definition_behind_a_comment(tmp_path, target):
+    path = tmp_path / "k.metal"
+    path.write_text(DECLARED)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    if target == "metal":
+        assert "int lanes()" in code
+        return
+    (written,) = run_code(tmp_path, VALUE_TARGETS[target], code, [("f", [5.0])], 1)
+    assert written == [48.0]
