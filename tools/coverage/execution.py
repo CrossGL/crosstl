@@ -110,6 +110,7 @@ from . import (
 from .model import Feature, Result, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .storage_probes import BufferProbe, buffer_probe
+from .storage_writes import expected as expected_storage_write
 
 # Row comparators with their own native host. Each decides which two-source compute probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
@@ -245,6 +246,7 @@ RUNTIME_FAILURES = frozenset({"timeout", "runtime-error"})
 _BROKEN = {
     "memory-corruption": "writes outside its output buffer or into its input buffer",
     "driver-rejected": REJECTED,
+    "diverged": DIVERGED,
 }
 # How much of the runtime's message for a rejected translation its diagnostic quotes, after the first line.
 _QUOTED_LINES = 6
@@ -936,6 +938,7 @@ def _case(
     slots=None,
     omitted_input=False,
     receiver: BufferProbe | None = None,
+    storage_write=None,
 ):
     import numpy as np
 
@@ -945,8 +948,19 @@ def _case(
         capture[identity] = np.array(output)
         if receiver and identity.endswith("-native"):
             return receiver.check_native(output)
+        if storage_write is not None and output[0] != 0:
+            return False, {
+                "reason": "the storage probe must also write zero to outp[0]"
+            }
         return True, {}
 
+    threads, out_count = THREADS, THREADS * WORDS
+    if receiver:
+        threads, out_count = receiver.threads, receiver.out_count
+    elif storage_write is not None:
+        # Write-only image templates store to a fixed texel. A second lane would race
+        # the first. Guard the output immediately after the one zero they also write.
+        threads = out_count = 1
     return Case(
         id=identity,
         cls="coverage",
@@ -954,10 +968,11 @@ def _case(
         rule="coverage probe",
         inputs=data,
         out_dtype=np.uint32,
-        threads=receiver.threads if receiver else THREADS,
+        threads=threads,
         group=group,
-        out_count=receiver.out_count if receiver else THREADS * WORDS,
+        out_count=out_count,
         writable_inputs=receiver.writable_inputs if receiver else (),
+        storage_write=storage_write,
         check=check,
         constants=constants,
         slots=slots,
@@ -1065,14 +1080,22 @@ def _execute(
     for index, result in chunk:
         omitted = ""
         receiver = buffer_probe(result, via_spirv=via_spirv)
+        names = input_buffers(result.sources[0])
         data = (
             receiver.inputs()
             if receiver
-            else tuple(
-                probe_inputs(result.feature, name)
-                for name in input_buffers(result.sources[0])
-            )
+            else tuple(probe_inputs(result.feature, name) for name in names)
         )
+        write = None
+        if runs_as in ("spirv", "glsl") and (
+            expected := expected_storage_write(result.feature)
+        ):
+            if names != ("fin",):
+                skipped[index] = (
+                    "its single-texel store requires a single float input buffer"
+                )
+                continue
+            data[0][0], write = expected
         if via_spirv:
             # A matrix cell's native HLSL probe runs with the memory layout Direct3D gives its buffers, which is
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that
@@ -1176,6 +1199,7 @@ def _execute(
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
                 receiver=receiver,
+                storage_write=write,
             )
             # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
             if (
@@ -1281,6 +1305,8 @@ def _judge(
     where = f"on {runtime}" + (
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""
     )
+    if translated["outcome"] == "interface-changed":
+        rebound = translated.get("message") or rebound
     stand_in = ""
     if result.reference:
         stand_in = f"\n{STAND_IN}, because no {result.feature.language} probe runs on this runtime."

@@ -1087,6 +1087,38 @@ def test_evaluation_detects_divergence_and_memory_corruption(tmp_path):
     )
 
 
+def test_storage_readback_is_required_in_addition_to_buffer_checks(tmp_path):
+    case = BY_ID["g_add_wrap"]
+    cell = runner.Cell(case, "spirv", "strict", tmp_path, {}, expected_storage=b"1234")
+    job = tmp_path / "execute.json"
+    expected = case.expected().astype(case.out_dtype).tobytes()
+    guard = np.full(runner.GUARD_WORDS, runner.CANARY, dtype=np.uint32).tobytes()
+    (tmp_path / "input.bin").write_bytes(case.inputs.tobytes())
+    output = tmp_path / "output.bin"
+    output.write_bytes(expected + guard)
+    storage = tmp_path / "storage.bin"
+
+    def evaluate():
+        return runner.evaluate(cell, job, len(expected), {"status": "executed"})
+
+    assert evaluate()["outcome"] == "harness-error"
+    for actual in (b"123x", b"123", b"12345"):
+        storage.write_bytes(actual)
+        record = evaluate()
+        assert record["outcome"] == "diverged"
+        assert "Storage resource differs at byte" in record["message"]
+        assert record["comparison"]["reason"] == record["message"]
+    storage.write_bytes(cell.expected_storage)
+    assert evaluate()["outcome"] == "preserved"
+    output.write_bytes(bytes(len(expected)) + guard)
+    assert evaluate()["outcome"] == "diverged"
+    output.write_bytes(expected + bytes(len(guard)))
+    assert evaluate()["outcome"] == "memory-corruption"
+    output.write_bytes(expected + guard)
+    (tmp_path / "input.bin").write_bytes(b"changed")
+    assert evaluate()["outcome"] == "memory-corruption"
+
+
 # ---------------------------------------------------------------------------------------------- scoreboard
 def record(outcome="preserved", runtime="vulkan-lavapipe", case="sample"):
     return dict(
