@@ -6,6 +6,7 @@ import re
 
 from .dialect import Buffer, Dialect, Handle, ProbeError
 from .model import STRING, Type
+from .rust_vector_options import READINGS
 
 # A 4x4 matrix's columns as arrays, from the 16 floats an array holds in column order, as glam's from_cols_array_2d
 # reads them and from_cols_array reads the flat array.
@@ -56,6 +57,7 @@ class Rust(Dialect):
     # Results no buffer element holds, read as a type one does: a float's category as its discriminant, and glam's
     # 16-byte aligned 3-vector as its plain one.
     _CONVERTED = {
+        **READINGS,
         "FpCategory": (Type("uint"), "({}) as u32"),
         "Vec3A": (Type("float", (3,)), "Vec3::from({})"),
         "Mat3A": (Type("float", (3, 3)), "Mat3::from({})"),

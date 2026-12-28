@@ -18,6 +18,8 @@ from dataclasses import replace
 
 from ..model import Feature, Param, Signature, Type
 from ..rust_spellings import PI, acos_approx, any_orthonormal, axis_angle
+from ..rust_vector_options import READINGS as CHECKED_READINGS
+from ..rust_vector_options import SPELLINGS as CHECKED_SPELLINGS
 from . import rust
 
 # Each family's types in the order a method takes the first that has it.
@@ -58,6 +60,7 @@ FAMILIES: tuple[tuple[tuple[str, Type], ...], ...] = (
 SOURCES = {name: f"rust-{name.lower()}" for family in FAMILIES for name, _ in family}
 # The CrossGL type of each glam type :func:`.rust.rust_type` keeps opaque.
 CROSSGL_TYPES = {
+    **{name: kind for name, (kind, _) in CHECKED_READINGS.items()},
     "Vec3A": Type("float", (3,)),
     "Mat3A": Type("float", (3, 3)),
     "Quat": Type("float", (4,)),
@@ -305,6 +308,7 @@ _SCALED_AXIS_LENGTH = "length({0}.xyz)"
 # CrossGL spellings, as the operations glam computes each method with. Each value is a CrossGL name or expression, or
 # the expression and the CrossGL operands it takes when they differ from the method's own, as for an array argument.
 SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
+    **CHECKED_SPELLINGS,
     # glam's two-dimensional rotations (src/f32/vec2.rs).
     "Vec2::from_angle": "vec2(cos({0}), sin({0}))",
     "Vec2::to_angle": "atan({0}.y, {0}.x)",
@@ -611,14 +615,7 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
 # Methods with no CrossGL spelling, and why.
 _OPTIONAL = "no CrossGL function returns an optional value"
 _UNSPELLED = {
-    "IVec3::checked_manhattan_distance": _OPTIONAL,
-    "IVec3::checked_add": _OPTIONAL,
-    "IVec3::checked_sub": _OPTIONAL,
     "IVec3::checked_mul": _OPTIONAL,
-    "IVec3::checked_div": _OPTIONAL,
-    "IVec3::checked_add_unsigned": _OPTIONAL,
-    "IVec3::checked_sub_unsigned": _OPTIONAL,
-    "UVec3::checked_add_signed": _OPTIONAL,
     "Mat4::try_inverse": _OPTIONAL,
     "BVec3::set": "no CrossGL function changes an element of a vector in place",
     "Mat4::set_row": "no CrossGL function changes a row of a matrix in place",

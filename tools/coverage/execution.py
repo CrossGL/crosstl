@@ -62,8 +62,9 @@ native probe runs as HLSL that calls ``frexp``, a translated word also matches w
 argument (:func:`mantissas`). rust-gpu sets the overflow flag of a signed add or subtract when its other operand is
 0, so its ``i32::saturating_add_unsigned`` and ``saturating_sub_unsigned``, and glam's vector methods that call them,
 saturate where the sum is exact. Where a Rust native probe calls one of them, a translated word also matches when it
-is the exact saturated sum or difference (:func:`saturations`), and one of a ``checked_add`` or ``checked_sub``, which
-the flag makes ``None``, when it is the exact one (:func:`checked_sums`). rust-gpu also lowers ``f32``'s ``cbrt``, ``exp_m1``,
+is the exact saturated sum or difference (:func:`saturations`). For checked vector sums the same flag turns a valid
+result into ``None``, so both the components and the tag must equal the exact checked result (:func:`checked_sums`).
+rust-gpu also lowers ``f32``'s ``cbrt``, ``exp_m1``,
 ``ln_1p`` and ``powi`` to less precise instructions that are undefined for a negative base, so a translated word matches
 there when it is the function's exact value within :data:`_FUNCTION_ERROR` (:func:`functions`). Any other word still
 differs.
@@ -94,6 +95,7 @@ from pathlib import Path
 
 from . import executed, lanes, lowering, tint, validators
 from .model import Feature, Result, Type
+from .rust_vector_options import is_checked_vector, seed_checked_inputs
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
 SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spvasm"}
@@ -455,6 +457,10 @@ def inputs(buffer: str, atomic: bool = False):
 
 def probe_inputs(feature: Feature, buffer: str):
     """The input shared by both shaders, within the operation's domain."""
+    if is_checked_vector(feature):
+        data = inputs(buffer)
+        seed_checked_inputs(buffer, data)
+        return data
     signature = feature.signature
     data = inputs(buffer, signature is not None and signature.atomic)
     if (
@@ -570,6 +576,7 @@ def checked_sums(feature: Feature):
 
     The probe reads its operands as the one of :func:`saturations` does, and the second one after the first when both
     are signed. It stores the sum, or 0 in every component where one of them overflows.
+    For checked three-vectors a fourth word distinguishes a valid zero sum from overflow.
     """
     import numpy as np
 
@@ -588,14 +595,16 @@ def checked_sums(feature: Feature):
         return None
     width = kinds[0].shape[0] if kinds[0].shape else 1
     elements = np.arange(THREADS)[:, None] + np.arange(width)[None, :]
-    lhs = inputs("iin")[elements].astype(np.int64)
+    lhs = probe_inputs(feature, "iin")[elements].astype(np.int64)
     signed = kinds[1].scalar == "int"
-    rhs = inputs("iin" if signed else "uin")[elements + width * signed]
+    rhs = probe_inputs(feature, "iin" if signed else "uin")[elements + width * signed]
     exact = lhs + sign * rhs.astype(np.int64)
     bounds = np.iinfo(np.int32)
     overflows = ((exact < bounds.min) | (exact > bounds.max)).any(axis=1)
     exact[overflows] = 0
     words = exact.astype(np.int32).view(np.uint32)
+    if width == 3 and is_checked_vector(feature):
+        return np.column_stack((words, (~overflows).astype(np.uint32))).reshape(-1)
     if width == 3:
         words = np.pad(words, ((0, 0), (0, 1)), constant_values=_UNWRITTEN)
     return words.reshape(-1)
@@ -686,6 +695,8 @@ def difference(
     exact=None,
     within: float | None = None,
     exact_within: float = 0.0,
+    *,
+    integer: bool = False,
 ) -> str:
     """How the output words ``translated`` differ from ``native``, or an empty string when they match.
 
@@ -693,8 +704,18 @@ def difference(
     the exact result writes at the start of the output (:func:`exact_words`); a translated word there also matches
     when it is the exact one, or a float at most ``exact_within`` times the exact one from it. ``within``, when given, is the relative distance of :func:`rounding` at which two floats
     still match; 0 lets only zeros of either sign match.
+
+    For checked integer vectors the exact result, if available, is required. All words are compared bitwise,
+    including integers whose bits would describe NaNs.
     """
     import numpy as np
+
+    if integer:
+        expected = native
+        if exact is not None:
+            expected = native.copy()
+            expected[: len(exact)] = exact
+        return _disagreement(expected, translated, expected != translated, exact)
 
     floats = (native.view(np.float32), translated.view(np.float32))
     differ = (native != translated) & ~(np.isnan(floats[0]) & np.isnan(floats[1]))
@@ -712,12 +733,21 @@ def difference(
         largest = np.fmax(np.fmax(np.abs(wide[0]), np.abs(wide[1])), _LARGEST_DOT)
         near = np.abs(wide[0] - wide[1]) <= within * largest
         differ &= ~near | (native == _UNWRITTEN) | (translated == _UNWRITTEN)
+    return _disagreement(native, translated, differ)
+
+
+def _disagreement(expected, translated, differ, exact=None) -> str:
+    import numpy as np
+
     if not differ.any():
         return ""
     word = int(np.argmax(differ))
+    checked = exact is not None and word < len(exact)
+    reference = "the exact checked result is" if checked else "the native probe writes"
+    detail = f"{DIVERGED}'s exact checked result" if checked else DIVERGED
     return (
-        f"{DIVERGED}\n{int(differ.sum())} output words differ. The first, word {word}, is "
-        f"{int(translated[word]):#010x}; the native probe writes {int(native[word]):#010x}."
+        f"{detail}\n{int(differ.sum())} output words differ. The first, word {word}, is "
+        f"{int(translated[word]):#010x}; {reference} {int(expected[word]):#010x}."
     )
 
 
@@ -1002,6 +1032,7 @@ def _judge(
         exact,
         within,
         _FUNCTION_ERROR if functions(result.feature) is not None else 0.0,
+        integer=is_checked_vector(result.feature),
     )
     if found:
         first, _, rest = found.partition("\n")
