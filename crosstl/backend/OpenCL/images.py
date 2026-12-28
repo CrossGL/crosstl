@@ -7,7 +7,13 @@ import re
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 
 from .conversions import format_conversion
-from .OpenCLAst import BinaryOpNode, FunctionCallNode, MemberAccessNode, UnaryOpNode
+from .OpenCLAst import (
+    BinaryOpNode,
+    FunctionCallNode,
+    MemberAccessNode,
+    TypeAliasNode,
+    UnaryOpNode,
+)
 
 
 class OpenCLImageWriteUnsupportedError(TranslationDiagnostic):
@@ -55,6 +61,96 @@ class OpenCLImageMixin:
         "image2d_array_msaa_depth_t",
     }
 
+    def collect_program_resource_hints(self, program, functions, textures, surfaces):
+        self._image_reads = {}
+        super().collect_program_resource_hints(program, functions, textures, surfaces)
+        # With no integer fetch every sampled image already has the default element type.
+        if (
+            len(functions) > 1
+            and self._uses_resource_calls
+            and not self.source_identifier_names.isdisjoint(
+                ("read_imagei", "read_imageui")
+            )
+        ):
+            self._link_image_parameters(program, functions)
+
+    def _image_parameters(self, program, functions):
+        """Image parameter names by function and argument position, including aliases declared at file scope."""
+        images = set(self.OPENCL_SAMPLED_IMAGE_TYPES)
+        for item in program.statements:
+            if (
+                isinstance(item, TypeAliasNode)
+                and self.strip_type_qualifiers(item.alias_type) in images
+            ):
+                images.add(item.name)
+        return {
+            function.name: {
+                i: self.opencl_parameter_name(param)
+                for i, param in enumerate(function.params or [])
+                if self.strip_type_qualifiers(self.opencl_parameter_type(param))
+                in images
+            }
+            for function in functions
+            if function.body is not None
+        }
+
+    def _link_image_parameters(self, program, functions):
+        """A helper's image and the argument passed to it have one element type, even across several calls."""
+        parameters = self._image_parameters(program, functions)
+        links, reads = {}, []
+        for function in functions:
+            names = parameters.get(function.name)
+            if not names:
+                continue
+            names = set(names.values())
+            for call in self.iter_opencl_function_calls(function.body):
+                if not isinstance(call.name, str):
+                    continue
+                args = call.args or []
+                if call.name in parameters:
+                    for i, formal in parameters[call.name].items():
+                        if i >= len(args):
+                            continue
+                        actual = self.get_resource_object_expression_name(args[i])
+                        if actual in names:
+                            left, right = (function.name, actual), (call.name, formal)
+                            links.setdefault(left, set()).add(right)
+                            links.setdefault(right, set()).add(left)
+                elif (
+                    args
+                    and call.name in self.OPENCL_IMAGE_READ_PREFIXES
+                    and not self.is_user_defined_function(call.name)
+                ):
+                    image = self.get_resource_object_expression_name(args[0])
+                    if image in names:
+                        reads.append(
+                            (
+                                (function.name, image),
+                                self.OPENCL_IMAGE_READ_PREFIXES[call.name],
+                            )
+                        )
+
+        # A helper may only forward or query the image, so propagate in both directions.
+        while reads:
+            key, kind = reads.pop()
+            if key not in links:
+                continue
+            function, name = key
+            hints = self._image_reads.setdefault(function, {})
+            if name not in hints:
+                hints[name] = kind
+                reads.extend((neighbour, kind) for neighbour in links[key])
+            elif hints[name] != kind:
+                raise OpenCLImageReadUnsupportedError(
+                    f"image {name} of {function} is read with more than one element type through helper calls"
+                )
+
+    def collect_resource_object_type_hints(self, node, declared_names=None):
+        hints = super().collect_resource_object_type_hints(node, declared_names)
+        if getattr(self, "_image_reads", None):
+            hints.update(self._image_reads.get(getattr(node, "name", None), {}))
+        return hints
+
     def opencl_image_write_prefix(self, func_name):
         if not isinstance(func_name, str) or self.is_user_defined_function(func_name):
             return None
@@ -71,7 +167,7 @@ class OpenCLImageMixin:
     def convert_hip_resource_object_base_type(self, hip_type, hint):
         if hint not in self.OPENCL_IMAGE_WRITE_PREFIXES.values():
             return super().convert_hip_resource_object_base_type(hip_type, hint)
-        hip_type = self.strip_type_qualifiers(hip_type)
+        hip_type = self.resolve_opencl_type_alias_chain(hip_type)
         image_type = self.OPENCL_SCALAR_TYPE_MAPPING.get(hip_type, "")
         if not image_type.startswith("image"):
             return None
