@@ -41,11 +41,17 @@ from .device_private_globals import _make_names_unique, _redeclares
 from .hub_types import BOOL, iter_functions, iter_structs, type_from_node
 from .memory_pointers import lowered_program
 from .memory_views import layout_rules
-from .narrow_storage import keeps_source_layout, reports_constant_layouts
+from .narrow_storage import (
+    NarrowBufferLayoutError,
+    keeps_source_layout,
+    reports_constant_layouts,
+)
 
 __all__ = ["TARGETS", "mark_narrow_references", "read_constant_block_bytes"]
 
 TARGETS = frozenset({"slang", "spirv", "vulkan", "wgsl"})
+# Targets whose own declaration of a constant block gives 8- and 16-bit values 32 bits.
+_WIDENING_TARGETS = frozenset({"spirv", "vulkan", "wgsl"})
 # The targets that read the arrays of a CUDA or HIP host from words.
 ARRAY_TARGETS = TARGETS | {"directx", "hlsl", "opengl", "glsl", "gles", "essl", "rust"}
 
@@ -212,9 +218,17 @@ def read_constant_block_bytes(program, target, source="", arguments=True) -> Non
         # Two words of a block have no form as a double. The generators read a table of doubles themselves.
         structs = {struct.name: struct for struct in iter_structs(program)}
         doubles = {m.name for m in members if _holds_double(m.member_type, structs)}
-        if not doubles or doubles == blocks:
-            return
-        blocks -= doubles
-        lowered = lowered_program(copy.deepcopy(program), target, source, blocks)
+        if doubles and doubles != blocks:
+            blocks -= doubles
+            lowered = lowered_program(copy.deepcopy(program), target, source, blocks)
     if lowered is not None:
         vars(program).update(vars(lowered))
+    elif target in _WIDENING_TARGETS and layout_rules(source) == "metal":
+        structs = {struct.name: struct for struct in iter_structs(program)}
+        for member in members:
+            if _is_narrow(member.member_type, structs):
+                raise NarrowBufferLayoutError(
+                    f"the constant argument '{member.name}' holds 8- or 16-bit values, which {target} output reads "
+                    "from words of 32 bits, and a pointer or a type of this program has no form on those words",
+                    target=target,
+                )

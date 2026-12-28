@@ -114,7 +114,7 @@ _BYTE_BOOL_SOURCES = frozenset({"metal", "cuda", "hip", "opencl", "mojo", "rust"
 
 
 class NarrowBufferLayoutError(TranslationDiagnostic):
-    """A ``narrow_buffer_layout`` that does not exist or that the target does not write."""
+    """A ``narrow_buffer_layout`` that does not exist, or narrow values that the target cannot write or read."""
 
     code = f"{CODE_PREFIX}narrow-buffer-layout-unsupported"
 

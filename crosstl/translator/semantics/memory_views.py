@@ -238,11 +238,12 @@ class ViewWords:
 
     # Layout -------------------------------------------------------------------------------------------------------
 
-    def shape(self, value_type):
+    def shape(self, value_type, stepped=True):
+        """The shape of ``value_type``, the type that a pointer has. ``stepped`` says that its elements are counted."""
         if getattr(value_type, "name", None) == "void":
             value_type = A.PrimitiveType("uint8")  # Only bytes are counted in it.
         scalar = type_from_node(value_type) or narrow_of(value_type)
-        if self.packed and scalar is not None and scalar.lanes == 3:
+        if stepped and self.packed and scalar is not None and scalar.lanes == 3:
             # ``float3*`` steps by 16 bytes and ``packed_float3*`` by 12.
             raise _ViewError("a pointer to vectors that may be packed")
         try:
@@ -317,7 +318,8 @@ class ViewWords:
         """The :class:`ViewLeaf` the place ``place`` of a view designates."""
         (kind, view), (_, start), *rest = place.path
         assert kind == VIEW
-        shape, terms, offset, swizzle = self.shape(view.type), [], 0, ""
+        stepped = bool(rest) and rest[0][0] == INDEX and not _is_zero(rest[0][1])
+        shape, terms, offset, swizzle = self.shape(view.type, stepped), [], 0, ""
         offset += _collect(start, 1, terms)
         for position, (step, value) in enumerate(rest):
             if swizzle:
@@ -672,6 +674,12 @@ def _word_text(root, kind, offset):
     return word if kind == "u" else f"{_TO_WORD[kind]}({word})"
 
 
+def _is_zero(terms):
+    """Whether the sum of the index ``terms`` is known to be 0."""
+    others = []
+    return _collect(terms, 1, others) == 0 and not others
+
+
 def _collect(terms, factor, collected):
     """Append the ``(factor, term)`` pairs of ``factor`` times the sum ``terms``; returns its constant part."""
     constant = 0
@@ -752,7 +760,7 @@ def _word_count(count, stride):
 def declare_block_words(block, views):
     """Declare the constant block ``block``, which holds one structure, as the words of the same bytes."""
     member = block.members[0]
-    size = views.stride(views.shape(member.member_type))
+    size = views.stride(views.shape(member.member_type, stepped=False))
     count = A.LiteralNode(-(-size // 16), A.PrimitiveType("int"))
     member.member_type = A.ArrayType(A.NamedType("uvec4"), count)
     member.attributes = [a for a in member.attributes or [] if a.name != "packed"]

@@ -148,6 +148,30 @@ def test_a_constant_matrix_whose_columns_are_narrow(tmp_path, target, matrix, fo
     ) == [*range(1, count + 1), 2 * rows]
 
 
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize(
+    "vector, form",
+    [
+        ("half3", "<3e2x"),
+        ("packed_ushort3", "<3H2x"),
+        ("uchar3", "<3B1x"),
+        ("packed_char3", "<3b1x"),
+    ],
+)
+def test_a_constant_vector_of_three_narrow_numbers(tmp_path, target, vector, form):
+    options = _source_layout(target) if target == "opengl" else {}
+    value = vector.replace("packed_", "")
+    assert _read(
+        tmp_path,
+        target,
+        f"float last({value} v) {{ return v.z; }}",
+        f"constant {vector}& v",
+        ["v.x", "v.y", "v[i + 2]", "last(v)"],
+        struct.pack(form, 5, 6, 7),
+        **options,
+    ) == [5, 6, 7, 7]
+
+
 ALIGNED = """struct alignas(16) Lobe { packed_float2 a; };
 struct S { packed_float2 a; Lobe lobe; float b; Lobe lobes[2]; };"""
 
