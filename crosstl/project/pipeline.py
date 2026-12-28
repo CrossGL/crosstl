@@ -1753,7 +1753,7 @@ SOFTWARE_SUBGROUP_APPLICABILITY_SOURCE_OPTION = "software_subgroup_applicability
 DISPATCH_REGION_SOURCE_OPTION = "dispatch_region"
 METAL_BOOLEAN_CONVERSION_OPTION = "binary32_boolean_conversion_profile"
 STORAGE_IMAGE_FORMATS_OPTION = "storage_image_formats"
-STORAGE_IMAGE_FORMAT_SOURCES = frozenset({"directx", "metal"})
+STORAGE_IMAGE_FORMAT_SOURCES = frozenset({"directx", "metal", "opencl"})
 COOPERATIVE_MATRIX_SOFTWARE_LOWERING_SOURCE_OPTION = (
     "cooperative_matrix_software_lowering"
 )
