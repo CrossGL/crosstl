@@ -248,7 +248,7 @@ def test_a_translation_to_glsl_writes_what_glsl_s_own_probe_writes(
 
 
 @pytest.mark.parametrize("name", ["subgroup-size", "subgroup-size-in-helper"])
-def test_only_cuda_numeric_warp_size_uses_a_fixed_width(name):
+def test_cuda_numeric_warp_size_uses_a_fixed_width(name):
     cuda = construct_feature("cuda", name)
     source = probes.build(cuda, "cuda").source
     assert source.count("warpSize") == 1
@@ -267,12 +267,13 @@ def test_only_cuda_numeric_warp_size_uses_a_fixed_width(name):
 @pytest.mark.parametrize(
     "name", ["subgroup-id", "subgroup-invocation-id", "num-subgroups"]
 )
-def test_cuda_grouping_probes_keep_their_target_builtins(name):
+@pytest.mark.parametrize("language", ["cuda", "opencl"])
+def test_grouping_probes_keep_their_target_builtins(name, language):
     for probe in (name, f"{name}-in-helper"):
-        cuda = construct_feature("cuda", probe)
+        feature = construct_feature(language, probe)
         glsl = construct_feature("glsl", probe)
         assert (
-            pairs.stand_in(cuda, "cuda", "glsl", glsl)
+            pairs.stand_in(feature, language, "glsl", glsl)
             == probes.build(glsl, "glsl").source
         )
 
@@ -299,3 +300,52 @@ def test_cuda_warp_size_checks_the_width_and_input_on_vulkan(target, name):
     for broken in (width, load):
         assert broken.outcome == "wrong", broken.unrun
         assert execution.DIVERGED in broken.detail
+
+
+@pytest.mark.parametrize("name", ["subgroup-size", "subgroup-size-in-helper"])
+def test_opencl_size_counts_the_work_items_in_the_required_group(name, monkeypatch):
+    opencl = construct_feature("opencl", name)
+    glsl = construct_feature("glsl", name)
+    probe = probes.build(opencl, "opencl")
+    assert probe.source.count("get_sub_group_size()") == 1
+    assert "reqd_work_group_size(1, 1, 1)" in probe.source
+    if name.endswith("-in-helper"):
+        assert "return (float)get_sub_group_size();" in probe.source
+        assert "outp[i] = fin[i] + builtin_value();" in probe.source
+    else:
+        assert "outp[i] = fin[i] + (float)get_sub_group_size();" in probe.source
+    reference = pairs.stand_in(opencl, "opencl", "glsl", glsl)
+    assert "outp[i] = fin[i] + 1.0;" in reference
+    assert "gl_SubgroupSize" not in reference
+    assert "one work-item" in judged(stood_in("opencl", name=name)).detail
+
+    # A larger workgroup can span several subgroups of device-dependent width.
+    larger = replace(
+        probe, source=probe.source.replace("size(1, 1, 1)", "size(8, 1, 1)")
+    )
+    monkeypatch.setattr(probes, "build", lambda *args: larger)
+    assert not pairs.stand_in(opencl, "opencl", "glsl", glsl)
+
+
+@pytest.mark.skipif(not _spirv_runtime(), reason="no Vulkan runtime")
+@pytest.mark.parametrize("target", ["glsl", "hlsl"])
+@pytest.mark.parametrize("name", ["subgroup-size", "subgroup-size-in-helper"])
+def test_opencl_subgroup_size_checks_the_width_and_load_on_vulkan(target, name):
+    if not (validators.available(target) and lowering.can_lower(target)):
+        pytest.skip(f"{target} SPIR-V compiler or spirv-dis is not installed")
+    opencl = construct_feature("opencl", name)
+    result = pairs.run_pair(opencl, "opencl", target, construct_feature(target, name))
+    assert (result.outcome, result.reference) == ("supported", target), result.detail
+    native, translated = result.sources
+
+    def changed(before, after):
+        assert translated.count(before) == 1
+        return replace(result, sources=(native, translated.replace(before, after)))
+
+    checks = [result, changed("min(", "1u + min("), changed("fin[i]", "0.0")]
+    (same, width, load), _ = execution.run(checks, workers=1)
+    assert same.outcome == "supported" and same.runtime, same.unrun
+    for broken in (width, load):
+        assert broken.outcome == "wrong", broken.unrun
+        assert execution.DIVERGED in broken.detail
+        assert "one work-item" in broken.detail
