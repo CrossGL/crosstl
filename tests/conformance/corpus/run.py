@@ -25,6 +25,7 @@ import os
 import platform
 import queue
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -117,6 +118,7 @@ class Worker:
             [sys.executable, "-m", self.module],
             cwd=REPOSITORY,
             env=environment,
+            start_new_session=os.name == "posix",
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -138,13 +140,24 @@ class Worker:
         lines.put(None)
 
     def stop(self):
-        if self.child and self.child.poll() is None:
+        if self.child is None:
+            return
+        if os.name == "posix":
+            # A timeout must stop the entry processes as well as the parent
+            # before its replacement can start writing the next artifact.
+            try:
+                os.killpg(self.child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        elif self.child.poll() is None:
             self.child.kill()
-            self.child.wait()
+        code = self.child.wait()
         self.child = None
+        return code
 
     def translate(self, job):
         if self.child is None or self.child.poll() is not None:
+            self.stop()
             self._start()
         self.child.stdin.write(json.dumps(job) + "\n")
         self.child.stdin.flush()
@@ -154,8 +167,7 @@ class Worker:
             self.stop()
             return {"status": "timeout", "seconds": float(self.timeout)}
         if line is None:
-            code = self.child.wait()
-            self.child = None
+            code = self.stop()
             return {
                 "status": "worker-crash",
                 "message": f"worker exited with status {code}",
@@ -184,11 +196,13 @@ def translate_all(jobs, workers, timeout, progress=None, journal=None):
     """
     results, lock = load_translations(journal), threading.Lock()
     artifacts = {job["id"]: Path(job["artifact"]) for job in jobs}
+    limits = {job["id"]: job.get("entryWorkers", 1) for job in jobs}
     # A recorded translation counts only while its artifacts are still on disk.
     results = {
         identity: entry
         for identity, entry in results.items()
         if identity in artifacts
+        and entry.get("entryWorkers", 1) == limits[identity]
         and (
             entry.get("status") != "translated"
             or all(
@@ -220,6 +234,8 @@ def translate_all(jobs, workers, timeout, progress=None, journal=None):
                 except queue.Empty:
                     return
                 result = worker.translate(job)
+                if "entryWorkers" in job:
+                    result["entryWorkers"] = job["entryWorkers"]
                 with lock:
                     results[job["id"]] = result
                     if handle is not None:
@@ -286,7 +302,7 @@ def classify(translation, verdict, artifact, target):
     }.get(verdict["verdict"], "harness-error")
 
 
-def translation_job(unit, target, output):
+def translation_job(unit, target, output, *, entry_workers=1):
     """The request of a worker process to translate ``unit`` for ``target`` into ``output``."""
     artifact = output / "artifacts" / unit.slice / f"{unit.path}{EXTENSIONS[target]}"
     return {
@@ -299,6 +315,11 @@ def translation_job(unit, target, output):
         "includeDirs": list(unit.include_dirs),
         "defines": unit.defines,
         "sourceOptions": unit.source_options,
+        **(
+            {"entryWorkers": entry_workers}
+            if target == "glsl" and entry_workers > 1
+            else {}
+        ),
     }
 
 
@@ -312,7 +333,17 @@ def first_errors(log, limit=5):
     return list(found)[:limit]
 
 
-def measure(units, targets, output, workers, timeout, progress=None, resume=False):
+def measure(
+    units,
+    targets,
+    output,
+    workers,
+    timeout,
+    progress=None,
+    resume=False,
+    *,
+    entry_workers=1,
+):
     """Translate, check and classify every (unit, target) cell; returns the cell records.
 
     Translation results are journalled in ``translations.jsonl``; ``resume`` keeps the ones already there.
@@ -323,7 +354,7 @@ def measure(units, targets, output, workers, timeout, progress=None, resume=Fals
     jobs, cells = [], {}
     for unit in units:
         for target in targets:
-            job = translation_job(unit, target, output)
+            job = translation_job(unit, target, output, entry_workers=entry_workers)
             cells[job["id"]] = (unit, target, Path(job["artifact"]))
             jobs.append(job)
     translations = translate_all(jobs, workers, timeout, progress, journal)
@@ -348,6 +379,7 @@ def measure(units, targets, output, workers, timeout, progress=None, resume=Fals
             "outcome": classify(translation, verdict, artifact, target),
             "seconds": translation.get("seconds"),
             "cpuSeconds": translation.get("cpuSeconds"),
+            "entryWorkers": translation.get("entryWorkers", 1),
             "markers": translation.get("markers"),
             "diagnosticCode": translation.get("diagnosticCode"),
             "exception": translation.get("exception"),
@@ -533,13 +565,26 @@ def time_again(records, units, output, budgets, timeout, worker=Worker):
     jobs = {}
     for cell, record in sorted(slow.items()):
         unit = found[cell.rsplit("|", 1)[0]]
-        jobs[cell] = translation_job(unit, record["target"], output / "again")
+        jobs[cell] = translation_job(
+            unit,
+            record["target"],
+            output / "again",
+            entry_workers=record.get("entryWorkers", 1),
+        )
     process = worker(timeout)
     try:
         # A new process imports the readers and generators during its first translation.
         process.translate(next(iter(jobs.values())))
         for cell, job in jobs.items():
             result = process.translate(job)
+            # An earlier refusal or a worker crash cannot improve a successful
+            # translation's time. Keep the original measurements in that case.
+            expected = "refused" if slow[cell]["outcome"] == "refused" else "translated"
+            if result.get("status") != expected or (
+                expected == "refused"
+                and result.get("diagnosticCode") != slow[cell].get("diagnosticCode")
+            ):
+                continue
             for field in ("seconds", "cpuSeconds"):
                 if result.get(field) is not None and slow[cell].get(field) is not None:
                     slow[cell][field] = min(slow[cell][field], result[field])
@@ -603,6 +648,12 @@ def parse_arguments(argv):
     parser.add_argument(
         "--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2)
     )
+    parser.add_argument(
+        "--entry-workers",
+        type=int,
+        default=1,
+        help="Maximum processes per multi-entry GLSL translation (POSIX, default 1)",
+    )
     parser.add_argument("--timeout", type=float)
     parser.add_argument(
         "--scoreboard", type=Path, default=SCOREBOARDS / f"{profile()}.json"
@@ -619,7 +670,12 @@ def parse_arguments(argv):
         action="store_true",
         help="Measure only; do not compare or check budgets",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.entry_workers < 1:
+        parser.error("--entry-workers must be a positive integer")
+    if args.entry_workers > 1 and os.name != "posix":
+        parser.error("parallel entry timing requires POSIX child CPU accounting")
+    return args
 
 
 def main(argv=None):
@@ -656,7 +712,14 @@ def main(argv=None):
             print(f"translated {done}/{total} cells", file=sys.stderr, flush=True)
 
     records = measure(
-        units, targets, args.output, args.workers, timeout, progress, args.resume
+        units,
+        targets,
+        args.output,
+        args.workers,
+        timeout,
+        progress,
+        args.resume,
+        entry_workers=args.entry_workers,
     )
     repeated = 0
     if not args.no_gate:
@@ -672,6 +735,7 @@ def main(argv=None):
         "platform": platform.platform(),
         "python": platform.python_version(),
         "workers": args.workers,
+        "entryWorkers": args.entry_workers,
         "timeoutSeconds": timeout,
         "units": len(units),
         "targets": targets,

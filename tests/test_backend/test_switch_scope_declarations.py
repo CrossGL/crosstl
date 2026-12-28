@@ -176,3 +176,29 @@ def test_a_switch_as_the_statement_of_an_if(tmp_path):
         "if (w > 0) switch (k) { case 1: int a; a = w; break; case 2: a = 3; r = a; }",
     )
     assert "if (w > 0) { int a; switch (k)" in output
+
+
+def test_assignment_only_switch_skips_name_collection(tmp_path, monkeypatch):
+    from crosstl.backend import switch_scope_declarations as scopes
+
+    def unexpected(_root):
+        pytest.fail(
+            "neither an assignment nor a final-clause declaration can be shared"
+        )
+
+    monkeypatch.setattr(scopes, "_names", unexpected)
+    output = _helper(
+        tmp_path,
+        "switch (k) { case 0: r = w; break; default: int a; a = 7; r = a; }",
+    )
+    assert "default: { int a; a = 7; r = a; }" in output
+
+
+def test_only_the_nested_switch_has_a_shared_declaration(tmp_path):
+    output = _helper(
+        tmp_path,
+        "switch (k) { case 0: r = 0; break; default:"
+        " switch (w) { default: int a; a = k; break; case 1: a = 5; r = a; } }",
+    )
+    assert "default: { int a; switch (w)" in output
+    assert "case 1: { a = 5; r = a; }" in output

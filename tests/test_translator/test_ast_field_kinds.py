@@ -6,6 +6,9 @@
 a walk's order, its handling of aliases, or which containers it enters.
 """
 
+import gc
+import weakref
+
 import pytest
 
 from crosstl.translator import ast as A
@@ -209,6 +212,59 @@ def test_declared_type_walk_children_keep_aliases_and_skip_sets():
         "v1",
         "f0",
     ]
+
+
+def test_single_type_walk_releases_child_lists_but_keeps_removed_nodes(monkeypatch):
+    root = A.ASTNode()
+    root.first = _leaf("a")
+    root.second = _leaf("b")
+    first = weakref.ref(root.first)
+    child_lists = []
+    collect = D._child_list
+
+    def observe(node):
+        children = _ListSubclass(collect(node))
+        child_lists.append(weakref.ref(children))
+        return children
+
+    monkeypatch.setattr(D, "_child_list", observe)
+    walk = D._nodes(root)
+    assert next(walk) is root
+    assert next(walk) is root.first
+    del root.first
+    assert next(walk) is root.second
+    gc.collect()
+    assert child_lists[0]() is None
+    # A rewriting pass may detach a visited node. Its id must not be reused while walking.
+    assert first() is not None
+    assert list(walk) == []
+
+
+def test_type_walk_reuses_shared_children_and_applies_skip_per_walk(monkeypatch):
+    root = A.ASTNode()
+    root.first = _leaf("a")
+    root.second = _leaf("b")
+    calls = []
+    collect = D._child_list
+
+    def count(node):
+        calls.append(node)
+        return collect(node)
+
+    monkeypatch.setattr(D, "_child_list", count)
+    with D.shared_child_lists():
+        assert list(D._nodes(root, {id(root.first)})) == [root, root.second]
+        assert list(D._nodes(root)) == [root, root.first, root.second]
+        assert calls == [root, root.second, root.first]
+        explicit = {}
+        assert list(D._nodes(root, children_of=explicit)) == [
+            root,
+            root.first,
+            root.second,
+        ]
+        assert explicit[id(root)] == [root.second, root.first]
+    root.first = _leaf("replacement")
+    assert list(D._nodes(root)) == [root, root.first, root.second]
 
 
 def _program_with_dead_helper():
