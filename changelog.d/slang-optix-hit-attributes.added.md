@@ -1,0 +1,1 @@
+DirectX output packs Slang `ReportHitOptix` arguments into DXR hit attributes, including an empty tuple or up to eight signed or unsigned 32-bit integers. It preserves the boolean result at the original call site and diagnoses unsafe packing.
