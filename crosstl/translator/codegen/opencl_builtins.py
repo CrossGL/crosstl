@@ -24,12 +24,14 @@ from ..semantics.opencl_intrinsics import (
     OPENCL_COMPARISONS,
     OPENCL_FUNCTIONS,
     OPENCL_MATH,
+    PACKED_DOTS,
     VECTOR_MEMORY,
     WORK_ITEM_QUERIES,
 )
 from .opencl_data_functions import lower_data_call
 from .opencl_extended_bits import BIT_FUNCTIONS, lower_bit_call
 from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
+from .opencl_integer_dot import integer_dot, is_byte_vector
 from .opencl_math import lower_math
 from .opencl_refusals import refuse
 from .opencl_types import BOOL, INT, SIZE_T, UINT, CLType, scalar_name, spell, value
@@ -448,6 +450,12 @@ def lower_builtin_call(gen, name, arguments):
             "1.0f", value("f", 32), t
         )
         return f"clamp({text}, {zero}, {one})", t
+    if (
+        name in PACKED_DOTS
+        or name == "dot_acc_sat"
+        or (name == "dot" and count == 2 and all(map(is_byte_vector, types)))
+    ):
+        return integer_dot(gen, name, texts, types)
     if name in ("length", "distance", "dot"):
         arity(1 if name == "length" else 2)
         text, t = _nary(gen, name, texts, types, floating=True)

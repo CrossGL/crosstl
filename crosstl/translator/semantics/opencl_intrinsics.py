@@ -69,12 +69,21 @@ EXTENDED_BITS = {
     "bitfield_extract_unsigned": 3,
     "bitfield_insert": 4,
 }
+# OpenCL C 6.15.3. The unpacked operands are char4 or uchar4. Packed
+# operands are uint words, with the signedness of their bytes in the name.
+PACKED_DOTS = {
+    f"{operation}_4x8packed_{signs}_{'uint' if signs == 'uu' else 'int'}": signs
+    for operation in ("dot", "dot_acc_sat")
+    for signs in ("ss", "su", "us", "uu")
+}
 OPENCL_FUNCTIONS = (
     frozenset(WORK_ITEM_QUERIES)
     | frozenset(OPENCL_MATH)
     | frozenset(VECTOR_MEMORY)
     | frozenset(DATA_FUNCTIONS)
     | frozenset(EXTENDED_BITS)
+    | frozenset(PACKED_DOTS)
+    | {"dot_acc_sat"}
     | OPENCL_COMPARISONS
     | {"bitselect", "select"}
 )
