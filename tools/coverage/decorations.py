@@ -26,7 +26,7 @@ import re
 
 from . import lowering, validators
 from .features.opencl import DEFAULT_ATOMICS
-from .model import Feature
+from .model import OPENCL_FENCE_ARGUMENTS, Feature
 from .templates import ABSENT, TEMPLATES
 
 _PATTERNS = {
@@ -345,11 +345,16 @@ def lost(feature: Feature, language: str, source: str, imported: str = "") -> st
     translation ``imported`` from another language is not checked for the anchors that language leaves to the host
     (:data:`HOSTED`) or has no built-in for (:data:`COMPUTED`).
     """
-    if feature.language == language == "opencl" and feature.name in DEFAULT_ATOMICS:
+    if feature.language == language == "opencl" and (
+        feature.name in DEFAULT_ATOMICS or feature.name == "atomic_work_item_fence"
+    ):
         # A readback can agree even after replacing a sequentially consistent operation
         # with a relaxed one. Require the native operation in this single-call probe.
         code = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', " ", source, flags=re.S)
-        if not re.search(rf"\b{re.escape(feature.name)}\s*\(", code):
+        call = rf"\b{re.escape(feature.name)}\s*\("
+        if feature.name == "atomic_work_item_fence":
+            call += r"\s*" + r"\s*,\s*".join(OPENCL_FENCE_ARGUMENTS) + r"\s*\)"
+        if not re.search(call, code):
             return f"{LOSES} OpenCL C {feature.name}"
     hosted = HOSTED.get(imported, frozenset()) if imported != language else frozenset()
     computed = COMPUTED.get(imported, frozenset())

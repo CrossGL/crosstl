@@ -157,6 +157,12 @@ OPENCL_ENUMERATIONS = {
     "clk_profiling_info": "CLK_PROFILING_COMMAND_EXEC_TIME",
     "kernel_enqueue_flags_t": "CLK_ENQUEUE_FLAGS_NO_WAIT",
 }
+# A relaxed work-item fence has no effect. Exercise acquire and release ordering instead.
+OPENCL_FENCE_ARGUMENTS = (
+    "CLK_LOCAL_MEM_FENCE",
+    "memory_order_acq_rel",
+    "memory_scope_work_group",
+)
 # The C11 atomic types of OpenCL C (OpenCL C 3.0, section 6.15.12.6), by the type of the value each holds. They are
 # kept as that type with the atomic type as ``opaque``; a probe passes the address of an element of an output buffer
 # of the atomic type.

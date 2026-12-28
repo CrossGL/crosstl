@@ -38,7 +38,15 @@ from .. import spellings
 from ..crossgl import DIALECT as CROSSGL
 from ..model import OPENCL_ATOMICS as ATOMIC_TYPES
 from ..model import OPENCL_ENUMERATIONS as ENUMERATIONS
-from ..model import STRING, VOID, Feature, Param, Signature, Type
+from ..model import (
+    OPENCL_FENCE_ARGUMENTS,
+    STRING,
+    VOID,
+    Feature,
+    Param,
+    Signature,
+    Type,
+)
 from ..objects import UNIFORMS
 
 # Vendor extensions, which the specification and the Khronos registry leave to their vendors.
@@ -807,6 +815,17 @@ def counterpart(feature: Feature, glsl_names: set[str]) -> Feature:
         if image:
             return image
     name = feature.name
+    if (
+        name == "atomic_work_item_fence"
+        and feature.signature
+        and tuple(p.type.opaque for p in feature.signature.params)
+        == ("cl_mem_fence_flags", "memory_order", "memory_scope")
+    ):
+        return replace(
+            feature,
+            crossgl=f"opencl_atomic_work_item_fence({', '.join(OPENCL_FENCE_ARGUMENTS)})",
+            counterpart=Signature(VOID, ()),
+        )
     if name in DEFAULT_ATOMICS:
         default = _default_atomic(feature)
         if default:

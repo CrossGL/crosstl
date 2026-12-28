@@ -80,6 +80,28 @@ PACKED_DOTS = {
 IMAGE_FORMAT_QUERIES = frozenset(
     {"get_image_channel_order", "get_image_channel_data_type"}
 )
+FENCE_FLAGS = frozenset(
+    {"CLK_LOCAL_MEM_FENCE", "CLK_GLOBAL_MEM_FENCE", "CLK_IMAGE_MEM_FENCE"}
+)
+MEMORY_ORDERS = frozenset(
+    {
+        f"memory_order_{order}"
+        for order in ("relaxed", "acquire", "release", "acq_rel", "seq_cst")
+    }
+)
+MEMORY_SCOPES = frozenset(
+    {
+        f"memory_scope_{scope}"
+        for scope in (
+            "work_item",
+            "work_group",
+            "sub_group",
+            "device",
+            "all_svm_devices",
+            "all_devices",
+        )
+    }
+)
 # C11 atomics whose non-explicit operation cannot use a relaxed CrossGL atomic.
 # The values are argument counts, including the object.
 DEFAULT_ATOMICS = {
@@ -107,5 +129,5 @@ OPENCL_FUNCTIONS = (
     | frozenset(PACKED_DOTS)
     | {"dot_acc_sat"}
     | OPENCL_COMPARISONS
-    | {"bitselect", "select", "opencl_printf"}
+    | {"bitselect", "select", "opencl_printf", "opencl_atomic_work_item_fence"}
 )

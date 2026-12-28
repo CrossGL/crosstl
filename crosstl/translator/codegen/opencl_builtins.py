@@ -34,7 +34,7 @@ from .opencl_extended_bits import BIT_FUNCTIONS, lower_bit_call
 from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
 from .opencl_integer_dot import integer_dot, is_byte_vector
 from .opencl_math import lower_math
-from .opencl_ordered_atomics import lower_default_atomic
+from .opencl_ordered_atomics import lower_default_atomic, lower_fence
 from .opencl_printf import lower_print
 from .opencl_refusals import refuse
 from .opencl_types import BOOL, INT, SIZE_T, UINT, CLType, scalar_name, spell, value
@@ -357,6 +357,8 @@ def lower_builtin_call(gen, name, arguments):
         return lower_math(gen, name, arguments)
     if name not in BUILTIN_FUNCTIONS:
         return None
+    if name == "opencl_atomic_work_item_fence":
+        return lower_fence(gen, arguments)
     if name in _BARRIERS:
         if arguments:
             refuse(f"function: {name} takes no arguments")

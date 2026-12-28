@@ -1273,8 +1273,18 @@ class OpenCLToCrossGLConverter(
         if func_name not in self.OPENCL_MEM_FENCE_FUNCTIONS or not args:
             return None
         if func_name == "atomic_work_item_fence":
-            # The memory order is dropped: the CrossGL fences are acquire-release
-            # fences and no target has a stronger one, so seq_cst lowers the same.
+            if (
+                self.normalize_target_safe_cgl
+                or getattr(self, "target", None) == "opencl"
+            ):
+                if self.is_user_defined_function(func_name):
+                    return None
+                if self.is_user_defined_function("opencl_atomic_work_item_fence"):
+                    raise OpenCLFenceScopeUnsupportedError(
+                        "opencl_atomic_work_item_fence is already declared"
+                    )
+                return f"opencl_atomic_work_item_fence({', '.join(self.visit(arg) for arg in args)})"
+            # The portable CrossGL fence uses acquire-release ordering.
             self.require_opencl_fence_scope(
                 func_name, args[2:], self.OPENCL_ATOMIC_DEVICE_SCOPES
             )

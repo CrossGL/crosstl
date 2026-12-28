@@ -1,10 +1,16 @@
-"""Keep the non-explicit C11 atomics on OpenCL C round trips.
+"""Keep C11 atomic operations and work-item fences on OpenCL C round trips.
 
 OpenCL C 6.15.12 specifies sequential consistency for the default operations.
 atomic_init instead initializes the object without an atomic store.
 """
 
-from ..semantics.opencl_intrinsics import DEFAULT_ATOMICS
+from .. import ast as A
+from ..semantics.opencl_intrinsics import (
+    DEFAULT_ATOMICS,
+    FENCE_FLAGS,
+    MEMORY_ORDERS,
+    MEMORY_SCOPES,
+)
 from .opencl_refusals import refuse
 from .opencl_types import BOOL, INT, CLType, spell
 
@@ -45,3 +51,33 @@ def lower_default_atomic(gen, name, arguments):
     elif arity == 3 or flag:
         result = BOOL
     return f"{operation}({', '.join(values)})", result
+
+
+def _constant(gen, node, allowed, kind):
+    if (
+        isinstance(node, A.IdentifierNode)
+        and node.name in allowed
+        and gen.lookup(node.name) is None
+    ):
+        return node.name
+    refuse(f"function: atomic_work_item_fence requires a named {kind}")
+
+
+def _fence_flags(gen, node):
+    if isinstance(node, A.BinaryOpNode) and node.operator == "|":
+        return _fence_flags(gen, node.left) + _fence_flags(gen, node.right)
+    return [_constant(gen, node, FENCE_FLAGS, "memory flag")]
+
+
+def lower_fence(gen, arguments):
+    """OpenCL C 6.15.12.5. Preserve the mask, order and scope even when no readback can observe them."""
+    if len(arguments) != 3:
+        refuse("function: atomic_work_item_fence takes 3 arguments")
+    flags = _fence_flags(gen, arguments[0])
+    order = _constant(gen, arguments[1], MEMORY_ORDERS, "memory order")
+    scope = _constant(gen, arguments[2], MEMORY_SCOPES, "memory scope")
+    if scope == "memory_scope_work_item" and set(flags) != {"CLK_IMAGE_MEM_FENCE"}:
+        refuse("function: work-item scope is defined only for an image fence")
+    return f"atomic_work_item_fence({' | '.join(flags)}, {order}, {scope})", CLType(
+        "void"
+    )

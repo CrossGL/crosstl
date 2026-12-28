@@ -7,7 +7,7 @@ import re
 from .dialect import Buffer, Dialect, Handle, ProbeError
 from .model import OPENCL_ATOMICS as ATOMIC_TYPES
 from .model import OPENCL_ENUMERATIONS as ENUMERATIONS
-from .model import STRING, Type
+from .model import OPENCL_FENCE_ARGUMENTS, STRING, Type
 
 # The OpenCL C handle types a built-in makes, and the call a probe makes one with. An event_t is zero where no copy
 # made it (OpenCL C 3.0, section 6.15.11); the others come from the device-side enqueue functions (section 6.15.16).
@@ -92,6 +92,11 @@ class OpenCL(Dialect):
         if kind.scalar == "float" and not kind.shape:
             return "0.0f"
         return super().literal(kind)
+
+    def call(self, name: str, arguments: list[str]) -> str:
+        if name == "atomic_work_item_fence" and len(arguments) == 3:
+            arguments = list(OPENCL_FENCE_ARGUMENTS)
+        return super().call(name, arguments)
 
     def constant(self, kind: Type) -> str:
         if kind.opaque in ENUMERATIONS:
