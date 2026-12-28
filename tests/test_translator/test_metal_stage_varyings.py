@@ -100,6 +100,34 @@ CROSSGL_MULTI_SLOT = """shader S {
 """
 
 
+RUST_CLIP_DISTANCE = """#![no_std]
+use spirv_std::glam::*;
+use spirv_std::spirv;
+
+#[spirv(vertex)]
+pub fn main(position: Vec4, #[spirv(position)] out_position: &mut Vec4,
+            #[spirv(clip_distance)] clip: &mut [f32; 1]) {
+    *out_position = position * 2.0;
+    clip[0] = position.x;
+}
+"""
+
+RUST_TWO_PLANES = """#![no_std]
+use spirv_std::glam::*;
+use spirv_std::spirv;
+
+#[spirv(vertex)]
+pub fn main(position: Vec4, #[spirv(position)] out_position: &mut Vec4,
+            #[spirv(clip_distance)] _crossglClip: &mut [f32; 2]) {
+    *out_position = position * 2.0;
+    _crossglClip[0] = position.x;
+    _crossglClip[1] = position.y;
+    if position.z > 0.0 { return; }
+    _crossglClip[0] = position.w;
+}
+"""
+
+
 def translate(tmp_path, name, source):
     path = tmp_path / name
     path.write_text(source)
@@ -200,6 +228,56 @@ def test_system_value_without_a_metal_builtin_is_refused(tmp_path):
         translate(tmp_path, "cull.hlsl", HLSL_CULL_DISTANCE)
 
 
+def test_rust_clip_distance_attaches_to_the_member_and_copies_the_element(tmp_path):
+    code = translate(tmp_path, "clip.rs", RUST_CLIP_DISTANCE)
+    assert "float clip [[clip_distance]][1];" in code
+    assert "float clip[1] = {};" in code
+    assert "_crossglOutput.clip[0] = clip[0];" in code
+    assert ".clip = clip;" not in code
+
+
+def test_rust_clip_distances_reach_both_vertex_returns(tmp_path):
+    code = translate(tmp_path, "planes.rs", RUST_TWO_PLANES)
+    assert "float _crossglClip [[clip_distance]][2];" in code
+    assert (
+        code.count(
+            "for (uint _crossglClip_1 = 0; _crossglClip_1 < 2; ++_crossglClip_1)"
+        )
+        == 2
+    )
+    copy = "_crossglOutput._crossglClip[_crossglClip_1] = _crossglClip[_crossglClip_1];"
+    assert code.count(copy) == 2
+    assert (
+        code.index(copy)
+        < code.index("_crossglClip[0] = position.w;")
+        < code.rindex(copy)
+    )
+
+
+@pytest.mark.parametrize(
+    "declaration, reason",
+    [
+        ("int clip[2] @gl_ClipDistance", "float or a float array"),
+        ("vec2 clip @gl_ClipDistance", "float or a float array"),
+        ("float clip[2] @SV_ClipDistance1", "semantic index 1"),
+        ("float clip[2] @gl_CullDistance", "no cull distance"),
+    ],
+)
+def test_metal_refuses_unrepresentable_distance_parameters(
+    tmp_path, declaration, reason
+):
+    source = """shader Clip {
+        vertex {
+            void main(vec4 position @location(0), out vec4 out_position @gl_Position, out DISTANCE) {
+                out_position = position;
+                clip[0] = 0;
+            }
+        }
+    }""".replace("DISTANCE", declaration)
+    with pytest.raises(MetalVaryingLinkError, match=reason):
+        translate(tmp_path, "invalid.cgl", source)
+
+
 def test_multi_slot_varyings_take_consecutive_keys(tmp_path):
     code = translate(tmp_path, "slots.cgl", CROSSGL_MULTI_SLOT)
     for struct in ("VOut", "FIn"):
@@ -229,6 +307,8 @@ NATIVE_SOURCES = {
     "b.vs.hlsl": HLSL_VERTEX,
     "b.ps.hlsl": HLSL_PIXEL,
     "sv.hlsl": HLSL_SYSTEM_VALUES,
+    "clip.rs": RUST_CLIP_DISTANCE,
+    "planes.rs": RUST_TWO_PLANES,
     "loose.cgl": CROSSGL_LOOSE_FRAGMENT,
     "slots.cgl": CROSSGL_MULTI_SLOT,
 }
