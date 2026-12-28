@@ -394,7 +394,18 @@ def test_a_spirv_probe_translated_to_glsl_computes_what_the_native_probe_compute
     assert execution.DIVERGED in diverged.detail
 
 
-def test_the_cli_measures_the_cells_a_report_defines(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("options", "selection"),
+    [
+        ([], None),
+        (["--execute"], "available"),
+        (["--execute", "--runtimes", "vulkan-moltenvk"], "vulkan-moltenvk"),
+        (["--execute", "--runtimes", "none"], "none"),
+    ],
+)
+def test_the_cli_measures_the_cells_a_report_defines(
+    monkeypatch, tmp_path, options, selection
+):
     source = tmp_path / "rows.json"
     report.write({**report.build([], [], []), "backends": rows()}, source)
     monkeypatch.setattr(
@@ -408,11 +419,28 @@ def test_the_cli_measures_the_cells_a_report_defines(monkeypatch, tmp_path):
         return [Result(job[0], PAIR, "supported", into=job[2]) for job in planned]
 
     monkeypatch.setattr(runner, "run", run)
+    requested = []
+
+    def execute(results, runtimes="available"):
+        requested.append(runtimes)
+        return results, []
+
+    monkeypatch.setattr(execution, "run", execute)
     output = tmp_path / "pairs.json"
     status = cli.main(
-        ["run", "--pairs", str(source), "--backend", "glsl", "--output", str(output)]
+        [
+            "run",
+            "--pairs",
+            str(source),
+            "--backend",
+            "glsl",
+            "--output",
+            str(output),
+            *options,
+        ]
     )
     assert status == 0
+    assert requested == ([] if selection is None else [selection])
     assert [(job[0].name, job[2]) for job in jobs] == [("mad", "glsl")]
     [cell] = report.load(output)["pairs"]
     assert (cell["source"], cell["target"], cell["score"]) == ("hlsl", "glsl", 100.0)
@@ -424,3 +452,20 @@ def test_the_cli_refuses_a_direction_with_pairs(tmp_path, capsys):
     )
     assert status == 2
     assert "no direction" in capsys.readouterr().err
+
+
+def test_pair_runtime_evidence_survives_the_stored_form():
+    mad, barrier, _ = _results()
+    reason = "on vulkan-lavapipe, its native probe did not run (invalid)\nexpected uint"
+    results = [
+        replace(mad, runtime="vulkan-lavapipe"),
+        replace(barrier, outcome="supported", detail="", unrun=reason),
+    ]
+    data = report.build(results, ["glsl"], [], execute=True, cells=[("hlsl", "glsl")])
+    (cell,) = report.loads(report.dumps(data))["pairs"]
+    skipped, ran = cell["features"]
+    assert cell["executed"] == 1
+    assert cell["executions"] == {"vulkan-lavapipe": 1}
+    assert ran["runtime"] == "vulkan-lavapipe" and "unrun" not in ran
+    assert skipped["unrun"] == [reason] and "runtime" not in skipped
+    assert cell["score"] == 100.0

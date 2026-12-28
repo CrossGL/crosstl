@@ -24,6 +24,7 @@ from crosstl.translator.codegen.cuda_surface_texels import (
     texel_type_surface_texel,
 )
 from crosstl.translator.codegen.lowering_refusals import LoweringRefused
+from crosstl.translator.refusals import CudaRefusal, HipRefusal
 
 BACKENDS = ["cuda", "hip"]
 READ = {"cuda": "surf2Dread", "hip": "cgl_surf2Dread"}
@@ -336,3 +337,126 @@ def test_surface_round_trip_r32ui_scalar_cast(
     assert "cgl_r32ui_element" not in out
     assert "surf2Dwrite(static_cast<unsigned int>(fin[i]), img," in out
     _compile(tmp_path, out, backend)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    ("image", "value", "element"),
+    [
+        ("image2D", "float", "float"),
+        ("image2D", "vec2", "float2"),
+        ("iimage2D", "ivec2", "int2"),
+        ("uimage2D", "uvec4", "uint4"),
+    ],
+)
+def test_unformatted_surface_uses_the_whole_load_destination(
+    tmp_path, backend, image, value, element
+):
+    code = _translate(
+        tmp_path, backend, f"uniform {image} img;", COPY.format(texel=value)
+    )
+    assert f"v = {READ[backend]}<{element}>(img, p.x * sizeof({element}), p.y);" in code
+    assert "surf2Dwrite(v, img," in code
+    assert code.count(f"* sizeof({element})") == 2
+    _compile(tmp_path, code, backend)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_unformatted_assignment_types_earlier_stores_and_preserves_swizzles(
+    tmp_path, backend
+):
+    body = """
+        float value = fin[i];
+        imageStore(img, p, value);
+        value = imageLoad(img, p);
+        outp[i] = value + imageLoad(img, p).x;
+    """
+    code = _translate(tmp_path, backend, "uniform image2D img;", body)
+    read = f"{READ[backend]}<float>(img, p.x * sizeof(float), p.y)"
+    assert "surf2Dwrite(value, img, p.x * sizeof(float), p.y);" in code
+    assert f"value = {read};" in code
+    assert f"cgl_texel_float_texel({read}).x" in code
+    _compile(tmp_path, code, backend)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_unformatted_nested_load_does_not_take_the_scalar_destination(
+    tmp_path, backend
+):
+    code = _translate(
+        tmp_path,
+        backend,
+        "uniform image2D img;",
+        "float v = imageLoad(img, p).x; outp[i] = v + dot(imageLoad(img, p), vec4(1.0));",
+    )
+    assert code.count(f"{READ[backend]}<float4>(img, p.x * sizeof(float4), p.y)") == 2
+    _compile(tmp_path, code, backend)
+
+
+@pytest.mark.parametrize(
+    ("backend", "refusal"), [("cuda", CudaRefusal), ("hip", HipRefusal)]
+)
+@pytest.mark.parametrize(
+    "body",
+    [
+        "float a = imageLoad(img, p); vec2 b = imageLoad(img, p);",
+        "vec3 v = imageLoad(img, p);",
+        "double v = imageLoad(img, p);",
+    ],
+)
+def test_ambiguous_surface_elements_need_an_explicit_format(
+    tmp_path, backend, refusal, body
+):
+    with pytest.raises(refusal, match="Declare its format or @texel type"):
+        _translate(tmp_path, backend, "uniform image2D img;", body)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_surface_element_survives_a_helper_parameter_of_the_same_name(
+    tmp_path, backend
+):
+    path = tmp_path / "shadow.cgl"
+    path.write_text("""
+        shader S {
+            uniform image2D img;
+            layout(rg32f) uniform image2D other;
+            vec4 readPixel(image2D img, ivec2 p) {
+                vec4 value = imageLoad(img, p);
+                return value;
+            }
+            compute {
+                layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+                buffer float* outp;
+                void main() {
+                    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+                    float v = imageLoad(img, p);
+                    outp[0] = v + readPixel(img, p).x + readPixel(other, p).x;
+                }
+            }
+        }
+    """)
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    scalar = f"{READ[backend]}<float>(img, p.x * sizeof(float), p.y)"
+    assert f"float v = {scalar};" in code
+    assert f"cgl_texel_float_texel({scalar})" in code
+    assert (
+        f"cgl_rg32f_texel({READ[backend]}<float2>(img, p.x * sizeof(float2), p.y))"
+        in code
+    )
+    _compile(tmp_path, code, backend)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_declared_surface_format_wins_over_mixed_destinations(tmp_path, backend):
+    code = _translate(
+        tmp_path,
+        backend,
+        "layout(r32f) uniform image2D img;",
+        "float a = imageLoad(img, p); vec4 b = imageLoad(img, p); imageStore(img, p, b + vec4(a));",
+    )
+    read = f"{READ[backend]}<float>(img, p.x * sizeof(float), p.y)"
+    assert f"float a = {read};" in code
+    assert f"float4 b = cgl_r32f_texel({read});" in code
+    assert "surf2Dwrite(cgl_r32f_element(" in code
+    assert "sizeof(float4)" not in code
+    _compile(tmp_path, code, backend)

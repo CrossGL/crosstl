@@ -39,7 +39,7 @@ from .scoped_walk import ScopedWalker, parameter_type, program_stages
 __all__ = ["DoubleLiterals", "round_suffixed_double_literals", "type_double_literals"]
 
 _DOUBLE_CONSTRUCTOR = re.compile(
-    r"double(?:[234](?:x[234])?)?|dvec[234]|dmat[234](?:x[234])?"
+    r"double(?:[234](?:x[234])?)?|dvec[234]|dmat[234](?:x[234])?|f64(?:vec[234])?|vec[234]<(?:f64|double)>"
 )
 _OPERATORS = {"+", "-", "*", "/", "%", "<", "<=", ">", ">=", "==", "!="}
 _SIGNS = {"+", "-"}

@@ -32,17 +32,19 @@ import re
 from contextlib import contextmanager
 
 from .. import ast as A
+from .binding_constants import SPECIALIZATION_INDEX_ATTRIBUTES
 from .builtin_input_reads import stage_entries
 from .hub_types import call_name, is_pure_callee, iter_functions
-from .rewrite import child_slot_list, clone, get_child, pure_user_function_names
+from .rewrite import child_slot_list, clone, get_child
 from .static_locals import zero_value
+from .uniform_functions import uniform_functions
 from .workgroup_uniform_load import FUNCTION as UNIFORM_LOAD
 from .workgroup_uniform_load import PREFIX as UNIFORM_LOAD_HELPER
 
-__all__ = ["TARGETS", "keep_barriers_in_step"]
+__all__ = ["SOFTWARE_SUBGROUPS", "TARGETS", "keep_barriers_in_step"]
 
 TARGETS = frozenset({"directx", "opencl", "opengl", "rust", "slang", "vulkan", "wgsl"})
-_SOFTWARE_SUBGROUPS = frozenset({"directx", "opengl"})
+SOFTWARE_SUBGROUPS = frozenset({"directx", "opengl"})
 FLAG = "still_running"
 IN_STEP = "in_step"
 
@@ -247,7 +249,7 @@ class _Program:
             ):
                 self.uniform.add(block.name)
                 self.uniform.update(member.name for member in block.members)
-        self.pure = self._uniform_functions(program)
+        self.pure = uniform_functions(program, self.uniform)
         self.held = {}
         self.added = []
         self.synchronizing = set()
@@ -260,28 +262,6 @@ class _Program:
             if found == self.synchronizing:
                 break
             self.synchronizing = found
-
-    def _uniform_functions(self, program):
-        """The pure functions whose result depends on their arguments and the uniform globals only."""
-        found = set()
-        for name in pure_user_function_names(list(iter_functions(program))):
-            for function in self.functions.get(name, []):
-                own = {parameter.name for parameter in function.parameters or []}
-                own |= {
-                    node.name
-                    for node in _nodes(function.body)
-                    if isinstance(node, A.VariableNode)
-                }
-                called = {
-                    call_name(node)
-                    for node in _nodes(function.body)
-                    if isinstance(node, A.FunctionCallNode)
-                }
-                if _names(function.body) - own - called - self.uniform:
-                    break
-            else:
-                found.add(name)
-        return found
 
     def written_arguments(self, call):
         """The arguments ``call`` may write."""
@@ -386,7 +366,8 @@ def _uniform_global(variable):
         bool(_qualifiers(variable) & {"const", "uniform"})
         and not _qualifiers(variable) & _SHARED
         or any(
-            attribute.name == "constant_id" for attribute in variable.attributes or []
+            attribute.name in SPECIALIZATION_INDEX_ATTRIBUTES
+            for attribute in variable.attributes or []
         )
         or _uniform_memory(variable.var_type)
     )
@@ -1059,11 +1040,7 @@ def keep_barriers_in_step(program, target) -> int:
     if not kernels:
         return 0
     facts = _Program(program, target)
-    if not any(
-        facts.synchronizes(function.body)
-        for overloads in facts.functions.values()
-        for function in overloads
-    ):
+    if not facts.synchronizing:
         return 0
     functions = workgroup_parameters(facts, kernels)
     changed = 0
@@ -1074,7 +1051,7 @@ def keep_barriers_in_step(program, target) -> int:
             or not _is_void(function)
             or not _returns(function.body)
             or not facts.synchronizes(function.body)
-            or (target in _SOFTWARE_SUBGROUPS and _uses_subgroups(facts, function))
+            or (target in SOFTWARE_SUBGROUPS and _uses_subgroups(facts, function))
         ):
             continue
         statements = _Exits(facts, function, uniform).rewrite()
@@ -1087,8 +1064,9 @@ def keep_barriers_in_step(program, target) -> int:
     return changed
 
 
-def _uniform_parameters(entry):
+def _uniform_parameters(facts, entry):
     """The parameters of a kernel that hold one value in the workgroup."""
+    unwritten = _unwritten_parameters(facts, entry)
     return {
         parameter.name
         for parameter in entry.parameters or []
@@ -1097,6 +1075,8 @@ def _uniform_parameters(entry):
             attribute.name in _UNIFORM_INPUTS
             for attribute in parameter.attributes or []
         )
+        # A number that the host passes; an input of the invocation has an attribute.
+        or (parameter.name in unwritten and not parameter.attributes)
     }
 
 
@@ -1106,26 +1086,39 @@ def workgroup_parameters(facts, kernels):
     Such a parameter of a helper gets an argument with one value in every call.
     """
     found = {
-        id(entry): (entry, _uniform_parameters(entry)) for _, entry, _, _ in kernels
+        id(entry): (entry, _uniform_parameters(facts, entry))
+        for _, entry, _, _ in kernels
     }
     for _, _, helpers, _ in kernels:
         for function in helpers:
-            known = _unwritten_parameters(facts, function)
-            found.setdefault(id(function), (function, known))
+            if id(function) not in found:
+                known = _unwritten_parameters(facts, function)
+                found[id(function)] = function, known
+    # Calls can only remove names from these sets. A module without candidates
+    # needs no propagation, even if every kernel contains a barrier.
+    if not any(known for _, known in found.values()):
+        return found
+    callers = [
+        (caller, uniform)
+        for caller, uniform in found.values()
+        if caller is not None and facts.synchronizes(caller.body)
+    ]
     changed = True
     while changed:
         changed = False
-        for caller, uniform in found.values():
-            if caller is None or not facts.synchronizes(caller.body):
-                continue
-            values = _Uniformity(facts, caller, uniform)
+        for caller, uniform in callers:
+            values = None
             for node in _nodes(caller.body):
                 if not isinstance(node, A.FunctionCallNode):
                     continue
                 for function in facts.functions.get(call_name(node), ()):
                     known = found.get(id(function), (None, ()))[1]
                     for parameter, argument in zip(function.parameters, node.arguments):
-                        if parameter.name in known and not values.value(argument):
+                        if parameter.name not in known:
+                            continue
+                        if values is None:
+                            values = _Uniformity(facts, caller, uniform)
+                        if not values.value(argument):
                             known.discard(parameter.name)
                             changed = True
     return found
@@ -1141,25 +1134,25 @@ def _is_number(declared):
 
 def _unwritten_parameters(facts, function):
     """The parameters of ``function`` that are plain values it never changes, where it reaches a barrier."""
-    if (
-        len(facts.functions.get(function.name, ())) != 1
-        or function.body is None
-        or not facts.synchronizes(function.body)
-    ):
+    if len(facts.functions.get(function.name, ())) != 1 or function.body is None:
         return set()
-    changed = {_root(_written(node)) for node in _nodes(function.body)}
-    for node in _nodes(function.body):
-        if isinstance(node, A.FunctionCallNode):
-            changed.update(map(_root, facts.written_arguments(node)))
-        elif isinstance(node, A.UnaryOpNode) and node.operator == "&":
-            changed.add(_root(node.operand))
-    return {
+    candidates = {
         parameter.name
         for parameter in function.parameters or []
         if _is_number(parameter.param_type)
         and "out" not in "".join(_qualifiers(parameter))
-        and parameter.name not in changed
     }
+    if not candidates or not facts.synchronizes(function.body):
+        return set()
+    for node in _nodes(function.body):
+        candidates.discard(_root(_written(node)))
+        if isinstance(node, A.FunctionCallNode):
+            candidates.difference_update(map(_root, facts.written_arguments(node)))
+        elif isinstance(node, A.UnaryOpNode) and node.operator == "&":
+            candidates.discard(_root(node.operand))
+        if not candidates:
+            break
+    return candidates
 
 
 def _function_lists(program):

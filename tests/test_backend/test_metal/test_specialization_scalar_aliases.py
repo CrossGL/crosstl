@@ -77,3 +77,34 @@ def test_alias_spelled_specializations_keep_their_bodies_in_spirv(tmp_path, sour
         for operand in re.findall(r"= OpIAdd %\w+ %\w+ (%\w+)", code)
     ]
     assert sorted(added) == ["2", "3", "5"], code
+
+
+@pytest.mark.parametrize(
+    "specialization, argument, limit",
+    [
+        ("int32_t", "int", 2147483647),
+        ("uint32_t", "uint", 4294967295),
+        ("int", "int32_t", 2147483647),
+    ],
+)
+def test_specialized_constant_in_a_materialized_functor(
+    tmp_path, specialization, argument, limit
+):
+    source = f"""
+template <typename T> struct Bounds {{}};
+template <> struct Bounds<{specialization}> {{
+    static constexpr constant {specialization} high = metal::numeric_limits<{specialization}>::max();
+}};
+template <typename T> struct Choose {{
+    static constexpr constant T init = Bounds<T>::high;
+    T operator()(T x, T y) thread {{ return x < y ? x : y; }}
+}};
+kernel void limiter(device {argument}* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {{
+    Choose<{argument}> op;
+    out[i] = op(out[i], out[i + 1]);
+}}
+"""
+    code = _translate(tmp_path, source, "metal")
+    initializer = next(line for line in code.splitlines() if " init = " in line)
+    assert str(limit) in initializer
+    assert "Bounds" not in initializer

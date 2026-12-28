@@ -21,7 +21,8 @@ What Slang cannot declare is refused through the generator's lowering refusals:
 
 - coherence at system or host scope (MSL ``coherent(system)``): Slang's coherence covers the device, and Vulkan has
   no wider coherence;
-- a coherent or volatile parameter: slangc allows neither modifier on a parameter (E31201);
+- a coherent or volatile resource that stays a parameter: slangc allows neither modifier on a parameter (E31201).
+  Numbered entry resources are declared at module scope and can keep their modifiers there.
 - a coherent or volatile resource passed to a function: slangc rejects an argument whose memory qualifiers the
   parameter lacks (E30048), and the parameter cannot declare them.
 
@@ -187,12 +188,14 @@ def slang_resource_memory_prefix(codegen, mapped_type, node):
 
 
 def slang_resource_parameter_memory_prefix(codegen, mapped_type, param):
-    """The memory modifiers of resource parameter ``param``: none, since Slang declares no coherent parameter.
+    """The memory modifiers of ``param`` at the scope where the Slang generator declares it.
 
     slangc rejects ``coherent``, ``globallycoherent`` and ``volatile`` on a parameter (E31201), and ``readonly``,
     ``writeonly`` and ``restrict`` on a buffer parameter (E31206). The last three only promise how the resource is
     used, so leaving them off keeps the parameter's behaviour; a coherent or volatile parameter is refused.
     """
+    if codegen.slang_entry_bindings.at_module_scope(param):
+        return slang_resource_memory_prefix(codegen, mapped_type, param)
     if param is None or _resource_kind(codegen.resource_base_type(mapped_type)) is None:
         return ""
     names = _declared_memory_qualifiers(param)

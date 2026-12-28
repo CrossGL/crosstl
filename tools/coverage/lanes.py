@@ -46,7 +46,11 @@ _WORKGROUP = re.compile(
     r"|workgroup(?:reduce|scaninclusive|scanexclusive)"
 )
 # Groups of operations that every invocation of the subgroup must call, by language.
-_UNIFORM = {"opencl": frozenset({"cl_khr_subgroups", "pipe"})}
+_UNIFORM = {
+    "opencl": frozenset({"cl_khr_subgroups", "pipe"}),
+    # MAX's warp shuffles, votes and lane matches use a full participation mask.
+    "mojo": frozenset({"warp"}),
+}
 # Those that read the value of a lane they name, in lower case and without underscores.
 _NAMED_LANE = re.compile(
     r"shuffle|shfl|broadcast(?!first)|readlaneat|readacross|quadswap|quadbroadcast(?!first)|quadread|rotate|permute"
@@ -70,17 +74,25 @@ def _workgroup(name: str) -> bool:
     return bool(_WORKGROUP.match(name.replace("_", "")))
 
 
+def _subgroup_query(feature: Feature) -> bool:
+    return (
+        feature.language == "opencl"
+        and feature.name.startswith("get_")
+        and "sub_group" in feature.name
+    )
+
+
 def cooperative(feature: Feature) -> bool:
     """Whether ``feature`` is a subgroup operation that returns a value, whose probe runs as one workgroup."""
     signature = feature.signature
     if feature.stage != "compute" or signature is None or signature.result == VOID:
         return False
-    return any(_operation(name) for name in _names(feature))
+    return _subgroup_query(feature) or any(_operation(name) for name in _names(feature))
 
 
 def divergent(feature: Feature) -> bool:
     """Whether the probe of the subgroup operation ``feature`` leaves the invocations :data:`SKIPPED` names inactive."""
-    if feature.group in _UNIFORM.get(feature.language, ()):
+    if _subgroup_query(feature) or feature.group in _UNIFORM.get(feature.language, ()):
         return False
     if any(_workgroup(name) for name in _names(feature)):
         return False

@@ -35,7 +35,8 @@ class HipControlFlowMixin:
     def parse_if_statement(self):
         self.consume("IF")
         self.skip_newlines()
-        if self.match("CONSTEXPR"):
+        is_constexpr = self.match("CONSTEXPR")
+        if is_constexpr:
             self.advance()
             self.skip_newlines()
         self.consume("LPAREN")
@@ -83,6 +84,7 @@ class HipControlFlowMixin:
                 else_body = self.parse_statement()
 
         statement = IfNode(condition, if_body, else_body)
+        statement.is_constexpr = is_constexpr
         if init is not None:
             return [*init, statement] if isinstance(init, list) else [init, statement]
         return statement

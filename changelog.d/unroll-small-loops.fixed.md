@@ -1,0 +1,1 @@
+HLSL and Slang output unrolls a loop that a Metal or CUDA program marks only while its copies stay small. Since 3.10.0 it unrolled all of them, which made MLX's matrix kernels up to five times larger in DXIL and slow to compile.

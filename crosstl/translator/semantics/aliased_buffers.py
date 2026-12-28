@@ -200,11 +200,24 @@ def _drop_unused(program, groups):
     return len(dropped)
 
 
+def _may_share_entry(group):
+    """Can any entry bind two buffers in this group, before looking at the functions it calls?"""
+    seen = set()
+    for variable in group:
+        owners = entry_argument_owners(variable)
+        if not owners or not seen.isdisjoint(owners):
+            return True  # A module buffer is visible to all entries.
+        seen.update(owners)
+    return False
+
+
 def _used_together(program, group):
     """The buffers of ``group`` that an entry point uses with another one of them.
 
     A buffer that is an argument of one kernel is not the buffer of that name that another kernel uses.
     """
+    if not _may_share_entry(group):
+        return []
     names = {variable.name for variable in group}
     bodies = {}
     for function in iter_functions(program):

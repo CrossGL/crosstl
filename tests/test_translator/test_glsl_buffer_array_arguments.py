@@ -3,7 +3,7 @@
 GLSL declares ``StructuredBuffer<float> bufs[2]`` as an array of blocks, so buffer ``k`` is ``bufs[k].data``. GLSL
 has no buffer-typed parameter and no unsized array parameter, so a helper taking a ``StructuredBuffer`` is copied to
 read the buffer it is given, as for a single buffer. A constant ``k`` names that buffer in the copy; a run-time ``k``
-is refused with a typed diagnostic (issue #3756).
+is a parameter of the copy.
 """
 
 import shutil
@@ -12,7 +12,10 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.diagnostics import TranslationDiagnostic
+from crosstl.translator import ast as A
+from crosstl.translator.lexer import Lexer
+from crosstl.translator.parser import Parser
+from crosstl.translator.semantics import buffer_array_arguments
 
 CONSTANT_ELEMENTS = """
 shader Probe {
@@ -57,6 +60,49 @@ shader Probe {
 """
 
 GLSL_TARGETS = ["opengl", "gles"]
+
+
+@pytest.mark.parametrize("order", ["buffer_first", "scalar_first"])
+def test_same_arity_overload_keeps_the_buffer_call_ambiguous(order):
+    overload = "float first(float x) { return x; }"
+    before = "compute {" if order == "buffer_first" else "float first("
+    source = RUNTIME_ELEMENT.replace(before, overload + "\n    " + before)
+    program = Parser(Lexer(source).get_tokens()).parse()
+
+    buffer_array_arguments.pass_buffer_array_indices(program, "opengl")
+
+    assert [fn.name for fn in program.functions] == ["first", "first"]
+
+
+def test_distinct_arity_can_specialize_without_shadowing_a_user_name():
+    source = RUNTIME_ELEMENT.replace(
+        "compute {", "float first(float x, float y) { return x + y; } compute {"
+    ).replace(
+        "outp[0] = first(bufs[k]);",
+        "float first_bufs = 2.0; outp[0] = first(bufs[k]) + first(1.0, first_bufs);",
+    )
+    program = Parser(Lexer(source).get_tokens()).parse()
+
+    buffer_array_arguments.pass_buffer_array_indices(program, "opengl")
+
+    assert "first_bufs_2" in {fn.name for fn in program.functions}
+    assert any(
+        fn.name == "first" and len(fn.parameters) == 2 for fn in program.functions
+    )
+
+
+def test_unused_buffer_helper_skips_whole_program_name_walks(monkeypatch):
+    source = RUNTIME_ELEMENT.replace("first(bufs[k])", "bufs[k][0]")
+    program = Parser(Lexer(source).get_tokens()).parse()
+
+    def unexpected(*args):
+        pytest.fail("no helper to copy or drop")
+
+    monkeypatch.setattr(buffer_array_arguments, "declared_names", unexpected)
+    monkeypatch.setattr(buffer_array_arguments, "read_names", unexpected)
+    monkeypatch.setattr(A.BlockNode, "walk", unexpected)
+    buffer_array_arguments.pass_buffer_array_indices(program, "opengl")
+    assert [fn.name for fn in program.functions] == ["first"]
 
 
 def _translate(tmp_path, name, source, target):
@@ -110,14 +156,12 @@ def test_hlsl_buffer_array_elements_read_and_write_through_helpers(tmp_path, tar
 
 
 @pytest.mark.parametrize("target", GLSL_TARGETS)
-def test_runtime_buffer_array_element_argument_is_refused(tmp_path, target):
-    with pytest.raises(TranslationDiagnostic) as raised:
-        _translate(tmp_path, "probe.cgl", RUNTIME_ELEMENT, target)
+def test_runtime_buffer_array_element_argument_passes_its_number(tmp_path, target):
+    code = _translate(tmp_path, "probe.cgl", RUNTIME_ELEMENT, target)
 
-    message = str(raised.value)
-    assert "project.translate.opengl-lowering-unsupported" in message
-    assert "structured-buffer array 'bufs' selected by a run-time index" in message
-    assert "'first.v'" in message
+    assert "first_bufs(k)" in code
+    assert "float first(" not in code
+    _validate(tmp_path, code)
 
 
 PACKED_ELEMENT = """

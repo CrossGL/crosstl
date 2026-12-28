@@ -8774,24 +8774,11 @@ def test_translate_project_reports_ambiguous_opengl_mapped_overload(tmp_path):
     assert payload["summary"]["translatedCount"] == 0
     assert payload["summary"]["failedCount"] == 1
     assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.opengl-mapped-overload-ambiguous": 1
+        "project.translate.overloaded-call-ambiguous": 1
     }
     diagnostic = payload["diagnostics"][0]
     assert diagnostic["target"] == "opengl"
-    assert diagnostic["missingCapabilities"] == ["opengl.mapped-overload-resolution"]
-    assert diagnostic["details"] == {
-        "mappedOverload": {
-            "argumentTypes": ["int"],
-            "candidates": [
-                "select(float) -> float",
-                "select(bfloat16_t) -> bfloat16_t",
-            ],
-            "function": "select",
-            "reason": "call-binding-ambiguous",
-        },
-        "sourcePath": "shaders/mapped_overload.cgl",
-        "targetArtifact": "translated/opengl/shaders/mapped_overload.glsl",
-    }
+    assert "select(float), select(bfloat16_t)" in diagnostic["message"]
 
 
 def test_translate_project_reports_unrepresentable_boolean_min_shapes(tmp_path):
@@ -21180,7 +21167,7 @@ def test_translate_project_rust_option_helpers_lower_to_opengl_compute(tmp_path)
     assert "struct Option_uint" in opengl_output
     assert "Option_uint collatz(uint n)" in opengl_output
     assert "uint value = item.value;" in opengl_output
-    assert "&& item.is_some)" in opengl_output
+    assert "if (item.is_some)" in opengl_output
     assert "Option<" not in opengl_output
     assert "Option::" not in opengl_output
     assert re.search(r"\bSome\s*\(", opengl_output) is None
@@ -21389,7 +21376,7 @@ def test_translate_project_rust_option_helpers_lower_to_directx_compute(tmp_path
     assert ".is_some = true;" in directx_output
     assert ".value = n;" in directx_output
     assert "uint value = item.value;" in directx_output
-    assert "&& item.is_some)" in directx_output
+    assert "if (item.is_some)" in directx_output
     assert "Option<" not in directx_output
     assert "Option::" not in directx_output
     assert re.search(r"\bSome\s*\(", directx_output) is None
@@ -21454,7 +21441,7 @@ def test_translate_project_rust_option_helpers_lower_to_wgsl_compute(tmp_path):
     assert "return Option_uint(false, 0u);" in wgsl_output
     assert "return Option_uint(true, n);" in wgsl_output
     assert "var value: u32 = item.value;" in wgsl_output
-    assert "&& item.is_some)" in wgsl_output
+    assert "if (item.is_some)" in wgsl_output
     assert "return 0u;" in wgsl_output
     assert "Option<" not in wgsl_output
     assert "Option::" not in wgsl_output
@@ -41489,27 +41476,33 @@ def test_metal_entry_scope_omits_unreachable_required_function_constant(
     assert runtime_artifact["hostInterface"]["specializationConstants"] == []
 
 
-def test_metal_directx_entry_scope_requires_reachable_function_constant(tmp_path):
-    _repo, missing_payload = _translate_entry_scoped_metal_specialization(
+def test_metal_directx_entry_scope_reads_reachable_function_constant(tmp_path):
+    repo, missing_payload = _translate_entry_scoped_metal_specialization(
         tmp_path,
         target="directx",
         entry_point="biased_float",
     )
 
-    assert missing_payload["summary"]["translatedCount"] == 0
-    assert missing_payload["summary"]["failedCount"] == 1
+    assert missing_payload["summary"]["translatedCount"] == 1
+    assert missing_payload["summary"]["failedCount"] == 0
     missing_artifact = missing_payload["artifacts"][0]
-    assert missing_artifact["status"] == "failed"
-    diagnostic = next(
-        diagnostic
-        for diagnostic in missing_payload["diagnostics"]
-        if diagnostic["code"] == "project.translate.specialization-value-required"
-    )
-    assert diagnostic["details"] == {
-        "name": "use_bias",
-        "id": 20,
-        "sourceType": "bool",
+    assert missing_artifact["specializationMaterialization"] == {
+        "status": "deferred",
+        "mode": "deferred",
+        "targetSupportsDeferredSpecialization": True,
+        "constantCount": 1,
+        "requiredCount": 1,
+        "overriddenCount": 0,
+        "concreteCount": 0,
+        "source": "shared-crossgl-specialization",
     }
+    constant = missing_artifact["specializationConstants"][0]
+    assert (constant["name"], constant["id"]) == ("use_bias", 20)
+    assert constant["status"] == "required"
+    generated = (repo / missing_artifact["path"]).read_text(encoding="utf-8")
+    assert "static const bool use_bias = (bool)(CROSSGL_SPECIALIZE_use_bias);" in (
+        generated
+    )
 
     repo, configured_payload = _translate_entry_scoped_metal_specialization(
         tmp_path,
@@ -42250,16 +42243,6 @@ def test_project_function_constant_deferred_metadata_distinguishes_required(
             {"mode": "not-an-int"},
             "directx",
             "project.translate.specialization-value-type-incompatible",
-            2,
-        ),
-        (
-            """shader MissingRequired {
-                bool enabled @function_constant(20);
-                fragment { vec4 main() @ gl_FragColor { return vec4(1.0); } }
-            }""",
-            {},
-            "directx",
-            "project.translate.specialization-value-required",
             2,
         ),
     ],
@@ -58955,13 +58938,13 @@ def test_translate_project_reports_non_bitcast_compile_time_global_contract(
     assert "resultType" not in diagnostic["details"]["compileTimeGlobal"]
 
 
-def test_translate_project_reports_unrepresentable_copysign_types(tmp_path):
+def test_translate_project_writes_copysign_of_doubles(tmp_path):
     repo = tmp_path / "repo"
     shader_dir = repo / "shaders"
     shader_dir.mkdir(parents=True)
     (shader_dir / "copysign.cgl").write_text(
         textwrap.dedent("""
-            shader UnsupportedCopySign {
+            shader WideCopySign {
                 compute {
                     double apply(double magnitude, double sign_source) {
                         return copysign(magnitude, sign_source);
@@ -58984,42 +58967,15 @@ def test_translate_project_reports_unrepresentable_copysign_types(tmp_path):
     report = translate_project(load_project_config(repo))
     payload = report.to_json()
 
-    assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 2
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.directx-copysign-unrepresentable": 1,
-        "project.translate.opengl-copysign-unrepresentable": 1,
-    }
-    diagnostics = {
-        diagnostic["target"]: diagnostic for diagnostic in payload["diagnostics"]
-    }
-    for target, target_profile in (
-        ("directx", "default"),
-        ("opengl", "glsl-460"),
+    assert payload["summary"]["translatedCount"] == 2
+    assert payload["summary"]["diagnosticsByCode"] == {}
+    for path in (
+        "translated/directx/shaders/copysign.hlsl",
+        "translated/opengl/shaders/copysign.glsl",
     ):
-        diagnostic = diagnostics[target]
-        assert diagnostic["location"]["file"] == "shaders/copysign.cgl"
-        assert diagnostic["missingCapabilities"] == [f"{target}.copysign-lowering"]
-        assert diagnostic["details"] == {
-            "mathIntrinsic": {
-                "operandTypes": ["double", "double"],
-                "operation": "copysign",
-                "reason": "unsupported-operand-type",
-                "targetProfile": target_profile,
-            },
-            "sourcePath": "shaders/copysign.cgl",
-            "targetArtifact": (
-                f"translated/{target}/shaders/copysign."
-                f"{'hlsl' if target == 'directx' else 'glsl'}"
-            ),
-        }
-
-    report_path = repo / "translated" / "report.json"
-    report.write_json(report_path)
-    validation = validate_project_report(report_path)
-    assert {diagnostic["code"] for diagnostic in validation["diagnostics"]}.isdisjoint(
-        {"project.validate.invalid-report"}
-    )
+        # Neither language has the function: the sign moves with the upper word.
+        code = (repo / path).read_text(encoding="utf-8")
+        assert re.search(r"0x7fffffffu|2147483647u", code, re.IGNORECASE), code
 
 
 @pytest.mark.parametrize(

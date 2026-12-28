@@ -58,6 +58,7 @@ SKIPPED_FIELDS = frozenset(
 
 # The field kinds that hold replaceable children: tuples, sets and plain values hold none.
 _SLOT_KINDS = frozenset({A.FIELD_NODE, A.FIELD_LIST, A.FIELD_STAGES, A.FIELD_DICT})
+_LEAF = A.FIELD_LEAF
 _NODE, _LIST, _STAGES, _DICT = A.FIELD_NODE, A.FIELD_LIST, A.FIELD_STAGES, A.FIELD_DICT
 
 # The fields a node with a given attribute layout (its attribute names, in order) may hold children in: every
@@ -88,7 +89,6 @@ def child_slot_list(node):
     slots = []
     if not plan:
         return slots
-    append = slots.append
     kinds = A.FIELD_KINDS
     node_type = A.ASTNode
     seen = ()
@@ -97,12 +97,15 @@ def child_slot_list(node):
         kind = kinds.get(type(value))
         if kind is None:
             kind = A.field_kind(value)
+        # Scalar metadata and literals need no alias check or container dispatch.
+        if kind == _LEAF:
+            continue
         if kind == _NODE:
             value_id = id(value)
             if value_id in seen:
                 continue
             seen += (value_id,)
-            append((field, None))
+            slots.append((field, None))
         elif kind == _LIST:
             value_id = id(value)
             if value_id in seen:
@@ -111,7 +114,7 @@ def child_slot_list(node):
             index = 0
             for item in value:
                 if isinstance(item, node_type):
-                    append((field, index))
+                    slots.append((field, index))
                 index += 1
         elif kind == _STAGES or kind == _DICT:
             value_id = id(value)
@@ -133,6 +136,10 @@ def child_slots(node):
     if plan is None:
         plan = _field_plan(attributes)
     if not plan:
+        return
+    # Most identifiers and literals have a single scalar field. There is nothing to snapshot
+    # for a leaf, but a field of the same name on another node can hold a child.
+    if len(plan) == 1 and A.FIELD_KINDS.get(type(attributes[plan[0]])) == A.FIELD_LEAF:
         return
     # The values are read first, as the attributes were: a replacement during the walk does not change them.
     values = [attributes[field] for field in plan]
@@ -273,17 +280,19 @@ def is_pure(expr, pure_functions=frozenset()) -> bool:
         )
     if isinstance(expr, A.UnaryOpNode):
         return expr.op not in ("++", "--") and is_pure(expr.operand, pure_functions)
-    if isinstance(expr, A.CastNode):
+    if isinstance(expr, (A.CastNode, A.PointerReinterpretNode)):
         return is_pure(expr.expression, pure_functions)
     if isinstance(expr, A.FunctionCallNode):
         name = call_name(expr)
-        return (is_pure_callee(name) or name in pure_functions) and all(
+        # ``buffer_load(b, i)`` reads an element as ``b[i]`` does.
+        repeatable = is_pure_callee(name) or name == "buffer_load"
+        return (repeatable or name in pure_functions) and all(
             is_pure(argument, pure_functions) for argument in expr.arguments or []
         )
     return False
 
 
-def _iter_subtree_nodes(root):
+def iter_subtree_nodes(root):
     """Yield every AST node under ``root`` once, in pre-order."""
     stack = [root]
     seen = set()
@@ -331,7 +340,7 @@ def pure_user_function_names(functions) -> frozenset:
         body = getattr(function, "body", None)
         if body is None:
             return False
-        for node in _iter_subtree_nodes(body):
+        for node in iter_subtree_nodes(body):
             if isinstance(node, A.AssignmentNode):
                 return False
             # ``discard`` ends the invocation, so a call that may discard cannot

@@ -70,6 +70,10 @@ class SlangFunctionPartsMixin:
                     parameter,
                     parameter_semantic,
                 ):
+                    # A value-returning signature would invalidate the original bare
+                    # returns. Slang can carry fragment outputs on out parameters.
+                    if self.contains_return_statement(body_statements):
+                        break
                     ret_type_name = self.slang_parameter_type_name(parameter)
                     ret_type = self.convert_type(ret_type_name)
                     semantic = parameter_semantic
@@ -372,6 +376,7 @@ class SlangFunctionPartsMixin:
                     hull_output_rewrite,
                     fragment_output_rewrite,
                     local_alias_declarations,
+                    not shader_type and ret_type != "void",
                 )
             finally:
                 self.leave_slang_precise_function(previous_precise_state)

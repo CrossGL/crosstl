@@ -28,7 +28,8 @@ An image without a format, as HLSL, Metal and OpenCL C declare them, becomes ``I
 four components. Reading and writing it needs the ``StorageImageReadWithoutFormat`` and
 ``StorageImageWriteWithoutFormat`` capabilities, as it does in the SPIR-V output.
 
-Everything else is refused with its reason: texel offsets (spirv-std's image operands have no ``Offset``), gathers
+Constant texel offsets for texture, level and gradient samples become SPIR-V ``ConstOffset`` operands, preserving
+the texel displacement at each sampled mip level. Other offset forms are refused, as are gathers
 with a depth reference or a component that is not a constant, multisampled storage and subpass reads, and resource
 arrays of more than one dimension.
 """
@@ -52,7 +53,14 @@ from ..ast import (
     PrimitiveType,
     VariableNode,
 )
+from ..semantics.non_uniform_indices import NON_UNIFORM_INDEX_FUNCTIONS
+from ..semantics.texture_operands import (
+    COMPARE_BIAS,
+    register_texture_operand_target,
+    split_compare_bias,
+)
 from .ast_walk import walk_ast_values
+from .rust_gpu_constants import fold_signed_int
 from .rust_gpu_ray_queries import is_acceleration_structure_type
 
 __all__ = [
@@ -68,6 +76,8 @@ __all__ = [
     "rust_gpu_image_parameter_type",
     "rust_gpu_image_result_type",
 ]
+
+register_texture_operand_target(COMPARE_BIAS, "rust")
 
 # The CrossGL sampler types: separate sampler state, which rust-gpu binds as ``&Sampler``.
 SAMPLER_TYPE_NAMES = frozenset(
@@ -133,7 +143,7 @@ _COMPARE_METHODS = {
     ),
 }
 # The calls that read an image's description and none of its texels.
-_QUERY_PREFIXES = ("textureSize", "textureQuery", "textureSamples")
+_QUERY_PREFIXES = ("textureSize", "textureQuery", "textureSamples", "imageSize")
 _IMAGE_ONLY_CALLS = frozenset(
     {
         "texelFetch",
@@ -148,12 +158,11 @@ _IMAGE_ONLY_CALLS = frozenset(
         "subpassLoad",
     }
 )
-# The CrossGL image built-ins with no spirv-std form: spirv-std's image operands have no Offset (sample_with.rs).
+# Offset positions include the sampler argument inserted for a combined image. Bias, if present, follows the offset.
+_SAMPLE_OFFSETS = {"textureOffset": 3, "textureLodOffset": 4, "textureGradOffset": 5}
 _OFFSET_CALLS = frozenset(
     {
-        "textureOffset",
-        "textureLodOffset",
-        "textureGradOffset",
+        *_SAMPLE_OFFSETS,
         "textureProjOffset",
         "textureProjLodOffset",
         "textureProjGradOffset",
@@ -241,7 +250,9 @@ def formatless_image_type(type_name):
     """The CrossGL image type of a storage image type with its format (``image2D`` for ``image2D<rgba32f>``)."""
     name = str(type_name or "")
     shape = image_shape(name) if "<" in name else None
-    return name.split("<", 1)[0] if shape is not None and shape.format else None
+    # Typed UAV imports use <unknown> for formatless storage. image_shape validates the
+    # type and normalizes this marker to None, but it still needs the base image name.
+    return name.split("<", 1)[0] if shape is not None and not shape.sampled else None
 
 
 # The format the HLSL and Slang importers spell for a typed UAV, whose declaration has none.
@@ -744,7 +755,26 @@ def _operand_shape(generator, expr):
     )
 
 
-def _image_operand(generator, expr):
+def _sampled_image_index(generator, index):
+    """Keep spirv-std's NonUniform decorations on the sampled image selected by this index."""
+    name = _callee_name(index)
+    if (
+        name in NON_UNIFORM_INDEX_FUNCTIONS
+        and len(index.arguments or []) == 1
+        and not generator.is_user_defined_function(name)
+    ):
+        # rust-gpu strips spirv-std's NonUniform decorations unless the module declares
+        # ShaderNonUniform. Scope the capability request to shaders using such a sample.
+        value = generator.generate_expression(index.arguments[0])
+        return (
+            '{ unsafe { asm!(r#"OpExtension "SPV_EXT_descriptor_indexing""#, '
+            '"OpCapability ShaderNonUniform", "OpCapability SampledImageArrayNonUniformIndexing"); } '
+            f"{value} }}"
+        )
+    return generator.generate_expression(index)
+
+
+def _image_operand(generator, expr, *, sampling=False):
     """``(image, shape, reference)``: the Rust expression of an image (or of an element of an image array), its
     shape, and an expression of a reference to it, or ``(None, None, None)``."""
     shape = _operand_shape(generator, expr)
@@ -754,7 +784,11 @@ def _image_operand(generator, expr):
         array_type = generator.expression_result_type(expr.array_expr)
         sizes = _array_parts(generator, array_type)[1]
         array = generator.generate_expression(expr.array_expr)
-        index = generator.generate_expression(expr.index_expr)
+        index = (
+            _sampled_image_index(generator, expr.index_expr)
+            if sampling
+            else generator.generate_expression(expr.index_expr)
+        )
         if sizes == [None]:
             element = f"unsafe {{ {array}.index(({index}) as usize) }}"
             return element, shape, element
@@ -806,8 +840,8 @@ _SHADOW_METHODS = {
 def _packed_shadow_call(generator, name, image, shape, sampler, arguments):
     """``texture``, ``textureLod`` or ``textureGrad`` of a shadow sampler, whose coordinate carries the depth
     reference: the third component for 1D, 1D-array and 2D shadow samplers, the fourth for 2D-array and cube
-    ones, and a separate operand for a cube-map array (GLSL 4.60 section 8.9.2). spirv-std has no biased
-    depth-reference sample, so ``texture`` with a bias is refused."""
+    ones, and a separate operand for a cube-map array (GLSL 4.60 section 8.9.2). The shadow sample pass
+    writes biased comparisons as ``textureCompare`` before generation."""
     if shape.dim == "cube" and shape.arrayed:
         if len(arguments) < 2:
             return None
@@ -857,14 +891,21 @@ def _sample_call(generator, name, image, shape, sampler, arguments):
 
 
 def _compare_call(generator, name, image, shape, sampler, arguments):
-    """A depth comparison: the coordinate, the reference, then the level or the gradients."""
+    """A depth comparison with an optional bias, explicit level or gradients."""
     method, count = _COMPARE_METHODS[name]
-    if not shape.depth or len(arguments) != count:
+    if not shape.depth or not arguments:
+        return None
+    extra, bias = split_compare_bias(name, arguments[1:])
+    if len(extra) + 1 != count:
         return None
     if "Proj" in name and (shape.arrayed or shape.dim not in {"1D", "2D"}):
         return None
-    operands = ", ".join(generator.generate_expression(arg) for arg in arguments)
-    return f"{image}.{method}({sampler}, {operands})"
+    operands = [generator.generate_expression(arg) for arg in [arguments[0], *extra]]
+    if bias is not None:
+        method += "_with"
+        value = generator.generate_expression(bias)
+        operands.append(f"spirv_std::image::sample_with::bias({value})")
+    return f"{image}.{method}({sampler}, {', '.join(operands)})"
 
 
 def _projective_call(generator, name, image, shape, sampler, arguments):
@@ -920,7 +961,7 @@ def _gather_call(generator, image, shape, sampler, arguments):
 
 
 def _sampled_call(generator, name, arguments):
-    image, shape, _reference = _image_operand(generator, arguments[0])
+    image, shape, _reference = _image_operand(generator, arguments[0], sampling=True)
     if image is None:
         return None
     if not shape.needs_sampler:
@@ -1093,7 +1134,11 @@ _INSTRUCTIONS = {
     ),
     "textureLod": (None, ("OpImageSampleExplicitLod", True, None, "Lod")),
     "textureGrad": (None, None, ("OpImageSampleExplicitLod", True, None, "Grad")),
-    "textureCompare": (None, ("OpImageSampleDrefImplicitLod", True, 0, "")),
+    "textureCompare": (
+        None,
+        ("OpImageSampleDrefImplicitLod", True, 0, ""),
+        ("OpImageSampleDrefImplicitLod", True, 0, "Bias"),
+    ),
     "textureCompareLod": (None, None, ("OpImageSampleDrefExplicitLod", True, 0, "Lod")),
     "textureCompareGrad": (
         None,
@@ -1128,8 +1173,42 @@ def _instruction_operands(generator, name, shape, rest):
     return instruction, needs_sampler, dref, operand, values
 
 
-def _instruction_call(generator, name, arguments):
-    """A read of a 1D-array image or a texel buffer, as the SPIR-V instruction itself (rust-gpu inline assembly)."""
+def _sample_offset(name, shape, arguments):
+    """Constant texel displacements along spatial axes only. An array layer is never offset."""
+    index = _SAMPLE_OFFSETS.get(name)
+    if index is None or index >= len(arguments) or shape.dim not in {"1D", "2D", "3D"}:
+        return None
+    if not shape.needs_sampler or shape.depth:
+        return None
+    node = arguments[index]
+    size = _COORDINATES[shape.dim]
+    components = [node]
+    if size > 1:
+        if _callee_name(node) != f"ivec{size}":
+            return None
+        components = node.arguments
+        if len(components) == 1:
+            components = components * size
+    values = [fold_signed_int(component) for component in components]
+    return values if len(values) == size and None not in values else None
+
+
+def _constant_offset(offset, loads, registers):
+    """ConstOffset requires a constant instruction. A load of a local Rust vector is not one."""
+    loads.append('"%i32 = OpTypeInt 32 1",')
+    for index, value in enumerate(offset):
+        loads.append(f'"%offset{index} = OpConstant %i32 {value}",')
+    if len(offset) == 1:
+        return "%offset0"
+    # rust-gpu rejects OpTypeVector in asm! Get the exact vector type from a typed reference.
+    registers.append(f"offset_type = in(reg) &IVec{len(offset)}::ZERO,")
+    ids = " ".join(f"%offset{i}" for i in range(len(offset)))
+    loads.append(f'"%offset = OpConstantComposite typeof*{{offset_type}} {ids}",')
+    return "%offset"
+
+
+def _instruction_call(generator, name, arguments, offset=None):
+    """An image operation missing from spirv-std, as the SPIR-V instruction itself."""
     _image, shape, reference = _image_operand(generator, arguments[0])
     rest = list(arguments[1:])
     sampler = None
@@ -1151,7 +1230,20 @@ def _instruction_call(generator, name, arguments):
     zero = "0.0f32" if dref is not None else f"{_GLAM_VECTORS[shape.scalar]}4::ZERO"
     names = ["coordinate"] + (["dref"] if dref is not None else [])
     names += {"": [], "Bias": ["bias"], "Lod": ["lod"], "Grad": ["dx", "dy"]}[operand]
-    lets = [f"let __{n} = {v};" for n, v in zip(names, values)]
+    # Inline assembly gives unsuffixed float literals no expected type, so Rust defaults to f64.
+    # Gradients omit the array layer. A fetch has no sampler and takes an integer level.
+    lets = []
+    for n, value in zip(names, values):
+        annotation = ""
+        if sampler is not None:
+            if n in {"dx", "dy"}:
+                annotation = f": {_float_vector(_COORDINATES[shape.dim])}"
+            elif n != "coordinate":
+                annotation = ": f32"
+            elif offset is not None:
+                width = _COORDINATES[shape.dim] + int(shape.arrayed)
+                annotation = f": {_float_vector(width)}"
+        lets.append(f"let __{n}{annotation} = {value};")
     loads = [f'"%{n} = OpLoad _ {{{n}}}",' for n in names]
     registers = [f"{n} = in(reg) &__{n}," for n in names]
     source = "%image"
@@ -1164,14 +1256,15 @@ def _instruction_call(generator, name, arguments):
         registers.append("sampler = in(reg) &__sampler,")
         source = "%sampled"
     tail = " ".join(f"%{n}" for n in names[1 : 2 if dref is not None else 1])
-    image_operands = f"{operand} " + " ".join(
-        f"%{n}" for n in names[1 + (dref is not None) :]
-    )
+    image_operands = [f"%{n}" for n in names[1 + (dref is not None) :]]
+    if offset is not None:
+        operand = f"{operand}|ConstOffset" if operand else "ConstOffset"
+        image_operands.append(_constant_offset(offset, loads, registers))
     instruction_text = f"%result = {instruction} typeof*{{result}} {source} %coordinate"
     if tail:
         instruction_text += f" {tail}"
     if operand:
-        instruction_text += f" {image_operands}"
+        instruction_text += f" {operand} " + " ".join(image_operands)
     lines = [
         '"%image = OpLoad _ {image}",',
         *loads,
@@ -1211,6 +1304,12 @@ def generate_rust_gpu_image_call(generator, name, arguments):
     if shape is None:
         return None
     if name in _OFFSET_CALLS:
+        offset = _sample_offset(name, shape, arguments)
+        if offset is not None:
+            arguments.pop(_SAMPLE_OFFSETS[name])
+            return _instruction_call(
+                generator, name.removesuffix("Offset"), arguments, offset
+            )
         return _refuse(
             generator,
             name,
@@ -1265,7 +1364,8 @@ _IMPORTS = (
     (re.compile(r"\bRuntimeArray<"), "use spirv_std::RuntimeArray;\n"),
     (
         re.compile(
-            r"\.(?:sample_depth_reference_with|sample_with_project_coordinate_with|fetch_with)\("
+            r"\.(?:sample_depth_reference(?:_with_project_coordinate)?_with|"
+            r"sample_with_project_coordinate_with|fetch_with)\("
         ),
         "use spirv_std::image::ImageWithMethods;\n",
     ),

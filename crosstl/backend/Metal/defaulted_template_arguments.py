@@ -109,3 +109,47 @@ def canonical_struct_template_arguments(
             break
         canonical = shorter
     return canonical
+
+
+class StructArgumentSpellings:
+    """Keep one concrete name for a primary template reached through a scalar typedef.
+
+    A later pass can expose a helper taking Box<half>* after the kernel already
+    materialized Box<Alias>*. Keep the first spelling and use only unambiguous
+    file-scope aliases. Local aliases are resolved at their own use sites.
+    """
+
+    def __init__(self, preprocessor, aliases, concrete_structs):
+        self.aliases = {
+            name: bindings[0]
+            for name, bindings in aliases.items()
+            if len(bindings) == 1
+            and bindings[0].scope_start == 0
+            and bindings[0].target in preprocessor._METAL_SCALAR_VECTOR_TYPES
+        }
+        self.spellings = {}
+        if self.aliases:
+            for name, (
+                source,
+                arguments,
+            ) in preprocessor._materialized_struct_specializations.items():
+                if name in concrete_structs:
+                    key = self._key(source, arguments)
+                    self.spellings.setdefault(key, arguments)
+
+    def _key(self, name, arguments):
+        return name, tuple(
+            self.aliases[arg].target if arg in self.aliases else arg
+            for arg in arguments
+        )
+
+    def preferred(self, template, arguments, position):
+        if not self.aliases or template.template_parameter_types:
+            return arguments
+        if any(
+            arg in self.aliases and self.aliases[arg].declaration_position > position
+            for arg in arguments
+        ):
+            return arguments
+        key = self._key(template.name, arguments)
+        return list(self.spellings.setdefault(key, tuple(arguments)))

@@ -146,6 +146,18 @@ def test_tessellation_probes_state_each_languages_domain_spacing_and_patch_value
         assert listed & names == names - missing, language
 
 
+def test_slang_patch_probes_check_the_hull_and_domain_through_hlsl():
+    for direction, stage in (("input", "evaluation"), ("output", "control")):
+        feature = construct_feature("slang", f"tessellation-patch-{direction}")
+        assert (feature.target, feature.stage) == ("hlsl", f"tessellation-{stage}")
+        probe = probes.build(feature, "slang")
+        assert probe.entry == "main"
+        assert "output.extra = patch[0].position;" in probe.source
+        if direction == "input":
+            assert "constants.extra * coord.y" in probe.source
+    assert not construct_feature("slang", "tessellation-level-input").target
+
+
 def test_hlsl_and_slang_domain_probes_carry_the_hull_a_pipeline_pairs_them_with():
     """HLSL states the partitioning and the output topology only on the hull shader, so each domain probe carries a
     hull with GLSL's defaults (integer partitioning, counter-clockwise triangles, lines for isolines) and the domain

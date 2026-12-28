@@ -122,3 +122,15 @@ def test_helpers_are_exact():
     assert constant_or_literal({}, "2") == "2"
     with pytest.raises(SpirvBuiltinUnsupportedError):
         builtin_variable_name({}, "WarpIDNV")
+
+
+@pytest.mark.parametrize("name", ["SMIDNV", "SMCountNV", "WarpIDNV", "WarpsPerSMNV"])
+def test_shader_sm_builtins_are_inputs_only(name):
+    converter = VulkanToCrossGLConverter()
+    assert converter.crossgl_builtin_attribute(name, "Input") == f"@gl_{name}"
+    with pytest.raises(SpirvBuiltinUnsupportedError):
+        converter.crossgl_builtin_attribute(name, "Output")
+    with pytest.raises(SpirvBuiltinUnsupportedError):
+        _parser().spirv_builtin_variable_name_from_qualifiers(
+            [("builtin", name)], storage_class="Output"
+        )

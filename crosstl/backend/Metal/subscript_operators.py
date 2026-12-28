@@ -8,7 +8,12 @@ the copy. The operator itself stays in the structure: a subscript that no object
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__all__ = ["SUBSCRIPT_METHOD", "VALUE_SUBSCRIPT_RE", "name_subscript_operators"]
+__all__ = [
+    "SUBSCRIPT_METHOD",
+    "VALUE_SUBSCRIPT_RE",
+    "drop_lowered_operators",
+    "name_subscript_operators",
+]
 
 SUBSCRIPT_METHOD = "crosstl_subscript"
 _OPERATOR_RE = re.compile(r"\boperator\s*\[\s*\]")
@@ -81,6 +86,18 @@ def name_subscript_operators(
         if copies or edits
         else code
     )
+
+
+def drop_lowered_operators(functions: Sequence[str], code: str) -> List[str]:
+    """``functions`` without the named operators that ``code`` has from an earlier round of member lowering.
+
+    The operator stays in its structure, so each round copies it again.
+    """
+    return [
+        function
+        for function in functions
+        if SUBSCRIPT_METHOD not in function or function.strip() not in code
+    ]
 
 
 def _named_copies(

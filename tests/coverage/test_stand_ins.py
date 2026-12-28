@@ -5,7 +5,16 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from tools.coverage import execution, lowering, pairs, publish, report, validators
+from tools.coverage import (
+    execution,
+    lowering,
+    pairs,
+    probes,
+    publish,
+    report,
+    runner,
+    validators,
+)
 from tools.coverage.model import PAIR, Feature, Param, Result, Signature, Type
 
 from .construct_grammar import construct_feature
@@ -47,6 +56,18 @@ def test_only_a_source_without_a_runtime_beside_the_target_has_a_stand_in():
     assert not execution.stands_in("glsl", "hlsl")
 
 
+@pytest.mark.parametrize("language", ["cuda", "hip", "metal", "mojo", "opencl"])
+@pytest.mark.parametrize("name", ["local-invocation-index", "num-subgroups-in-helper"])
+def test_a_compute_builtin_reads_the_same_input_as_its_stand_in(language, name):
+    feature = construct_feature(language, name)
+    native = pairs.stand_in(feature, language, "glsl", construct_feature("glsl", name))
+    source = probes.build(feature, language).source
+    assert (
+        execution.input_buffers(source) == execution.input_buffers(native) == ("fin",)
+    )
+    assert "fin[i] +" in source and "fin[i] +" in native
+
+
 def test_a_construct_is_compared_with_the_target_s_own_probe_of_it():
     metal, hlsl = (
         construct_feature(language, STRUCT) for language in ("metal", "hlsl")
@@ -62,6 +83,33 @@ def test_a_construct_is_compared_with_the_target_s_own_probe_of_it():
     plain = construct_feature("opencl", "struct-buffer")
     partner = construct_feature("hlsl", "struct-buffer")
     assert pairs.stand_in(plain, "opencl", "hlsl", partner)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "sampled-texture",
+        "texture-1d",
+        "texture-1d-array",
+        "texture-2d-array",
+        "texture-3d",
+        "texture-argument",
+        "texture-in-helper",
+    ],
+)
+def test_opencl_texture_probes_use_the_same_sampler_as_the_rust_stand_in(name):
+    feature = construct_feature("opencl", name)
+    probe = probes.build(feature, "opencl")
+    native = pairs.stand_in(feature, "opencl", "rust", construct_feature("rust", name))
+    translated = runner.translate(probe.source, probe.suffix, "rust", "opencl")
+    # The Vulkan harness binds nearest filtering and repeat addressing. A fixed OpenCL sampler
+    # would apply its own state instead, through explicit texel fetches in Rust output.
+    for source in (native, translated):
+        assert ": &Sampler" in source
+        if name == "texture-1d-array":
+            assert "OpSampledImage" in source
+        else:
+            assert ".sample_by_lod(" in source
 
 
 def test_a_function_has_no_stand_in():
@@ -150,6 +198,10 @@ def test_the_report_and_the_cell_s_page_say_what_ran():
     page = publish.cell_markdown(cell, data)
     assert "The compute probes of its language constructs also ran on a runtime" in page
     assert "compared with GLSL's own" in page
+    assert "1 on vulkan-lavapipe" in page
+    assert cell["features"][0]["runtime"] == "vulkan-lavapipe"
+    pending = {**cell, "executed": 0}
+    assert "also ran" not in publish.cell_markdown(pending, data)
     [other] = report.build([], ["metal"], [], cells=[("cuda", "metal")])["pairs"]
     assert not other["executes"]
 
@@ -169,17 +221,24 @@ def _spirv_runtime():
     reason="glslang or spirv-dis is not installed",
 )
 @pytest.mark.skipif(not _spirv_runtime(), reason="no Vulkan runtime")
-def test_a_metal_struct_translated_to_glsl_writes_what_glsl_s_own_probe_writes():
-    metal, glsl = (
-        construct_feature(language, STRUCT) for language in ("metal", "glsl")
-    )
-    result = pairs.run_pair(metal, "metal", "glsl", glsl)
+@pytest.mark.parametrize(
+    ("language", "name", "before", "after"),
+    [
+        ("metal", STRUCT, "  float b;", "  float pad;\n  float b;"),
+        ("mojo", "local-invocation-index", "outp[i] = ", "outp[i] = 1.0 + "),
+    ],
+)
+def test_a_translation_to_glsl_writes_what_glsl_s_own_probe_writes(
+    language, name, before, after
+):
+    source = construct_feature(language, name)
+    glsl = construct_feature("glsl", name)
+    result = pairs.run_pair(source, language, "glsl", glsl)
     assert (result.outcome, result.reference) == ("supported", "glsl"), result.detail
     native, translated = result.sources
-    # A member at another offset compiles, and only the run shows it.
-    assert translated.count("  float b;") == 1
-    moved = translated.replace("  float b;", "  float pad;\n  float b;")
-    other = replace(result, sources=(native, moved))
+    # Both a different member offset and an off-by-one index compile.
+    assert translated.count(before) == 1
+    other = replace(result, sources=(native, translated.replace(before, after)))
     (same, diverged), _ = execution.run([result, other], workers=1)
     assert same.outcome == "supported" and same.runtime, same.unrun
     assert diverged.outcome == "wrong"

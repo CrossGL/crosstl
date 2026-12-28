@@ -23,6 +23,7 @@ from ..ast import (
 )
 from .array_utils import split_array_type_suffix
 from .directx_values import (
+    DirectXMappedOverloadError,
     DirectXPrivatePointerParameterError,
     DirectXResourcePointerArrayError,
     DirectXResourcePointerParameterError,
@@ -1088,6 +1089,10 @@ class DirectXPointerParameterMixin:
                 resolved = self.resolve_hlsl_function_overload(
                     function_name, arguments, call_node=call
                 )
+            except DirectXMappedOverloadError:
+                # The arguments of a call in a generic function have no types yet. Where a function that is written
+                # has such a call, writing it raises the error.
+                resolved = None
             finally:
                 self.local_variable_types = previous_local_types
                 self.local_variable_source_types = previous_local_source_types

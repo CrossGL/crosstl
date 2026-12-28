@@ -10,7 +10,7 @@ import pytest
 
 from crosstl.translator import ast as A
 from crosstl.translator.semantics import declared_types as D
-from crosstl.translator.semantics.rewrite import StageSlot, child_slots
+from crosstl.translator.semantics.rewrite import StageSlot, child_slot_list, child_slots
 
 
 class _ListSubclass(list):
@@ -103,9 +103,23 @@ def test_walk_visits_the_nodes_child_nodes_yields():
     assert _names(walked[1:]) == _names(node.child_nodes())
 
 
-def test_child_slots_name_replaceable_slots_once_per_container():
+@pytest.mark.parametrize("slots", [child_slots, child_slot_list])
+def test_single_field_slots_follow_the_value_when_a_leaf_is_replaced(slots):
+    node = A.ASTNode()
+    node.value = 1
+    assert list(slots(node)) == []
+    node.value = _leaf("x")
+    assert list(slots(node)) == [("value", None)]
+    node.value = _ListSubclass(["skip", _leaf("y")])
+    assert list(slots(node)) == [("value", 1)]
+    node.value = None
+    assert list(slots(node)) == []
+
+
+@pytest.mark.parametrize("slots", [child_slots, child_slot_list])
+def test_child_slots_name_replaceable_slots_once_per_container(slots):
     node = _node_with_every_field_kind()
-    assert list(child_slots(node)) == [
+    assert list(slots(node)) == [
         ("first", None),
         ("items", 0),
         ("items", 2),
@@ -115,6 +129,24 @@ def test_child_slots_name_replaceable_slots_once_per_container():
         ("stages", StageSlot("vertex", 1)),
         ("stages", StageSlot("fragment", 0)),
     ]
+
+
+def test_slot_list_snapshots_mixed_fields_and_rechecks_a_new_leaf_type():
+    class Label:
+        pass
+
+    node = A.ASTNode()
+    node.label = Label()
+    node.items = [_leaf("a"), 1]
+    node.alias = node.items
+    node.last = _leaf("b")
+    before = child_slot_list(node)
+    assert A.FIELD_KINDS[Label] == A.FIELD_LEAF
+
+    node.label = node.last
+    node.items.reverse()
+    assert before == [("items", 0), ("last", None)]
+    assert child_slot_list(node) == [("label", None), ("items", 1)]
 
 
 def test_declared_type_walk_children_keep_aliases_and_skip_sets():

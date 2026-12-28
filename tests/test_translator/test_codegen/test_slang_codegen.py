@@ -454,6 +454,31 @@ def test_fragment_output_assignments_rewrite_to_slang_return_semantics():
     assert "gl_FragColor =" not in generated_code
 
 
+@pytest.mark.parametrize("tail", ["", "return;"])
+def test_fragment_out_parameters_keep_early_void_returns(tmp_path, tail):
+    code = """
+    shader Early {
+        fragment {
+            void main(vec2 uv @ TEXCOORD0, out vec4 color @ SV_Target0,
+                      out vec4 other @ SV_Target1) {
+                color = vec4(uv, 1.0, 1.0);
+                other = vec4(uv, 2.0, 1.0);
+                if (uv.x > 0.5) { return; }
+                other = color;
+                TAIL
+            }
+        }
+    }
+    """.replace("TAIL", tail)
+    generated = generate_code(parse_code(tokenize_code(code)))
+    assert "void main(" in generated
+    assert "out float4 color : SV_Target0" in generated
+    assert "out float4 other : SV_Target1" in generated
+    assert generated.index("return;") < generated.index("other = color;")
+    assert generated.count("return;") == 1 + bool(tail)
+    compile_generated_slang(generated, tmp_path, "fragment")
+
+
 def test_fragment_depth_assignment_rewrites_to_slang_return_semantic():
     code = """
     shader main {

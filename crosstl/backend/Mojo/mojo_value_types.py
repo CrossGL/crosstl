@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 
+from .mojo_generic_functions import parameters_of_result_type
 from .mojo_stack_allocations import shared_stack_allocation
 from .mojo_structure_methods import method_call, operator_type
 from .pointer_kernels import unsafe_pointer_arguments
@@ -166,6 +167,7 @@ class MojoValueTypes:
         self.value_type_scopes = []
         self.structure_members = {}
         self.function_result_types = {}
+        self.generic_result_parameters = {}
         for node in getattr(ast, "functions", None) or []:
             if type(node).__name__ == "StructNode":
                 self.structure_members[node.name] = {
@@ -179,6 +181,9 @@ class MojoValueTypes:
                     node.return_type
                     if node.name not in self.function_result_types
                     else None
+                )
+                self.generic_result_parameters[node.name] = parameters_of_result_type(
+                    node, self.structure_members
                 )
 
     def remember_value_type(self, name, type_name):
@@ -328,6 +333,17 @@ class MojoValueTypes:
     def _type_of_FunctionCallNode(self, node):
         if self.is_user_defined_function(node.name, len(node.args or [])):
             result = self.function_result_types.get(node.name)
+            generic = self.generic_result_parameters.get(node.name)
+            if result and generic:
+                kinds = [
+                    self.expression_type(argument)
+                    for index, argument in enumerate(node.args or [])
+                    if index in generic
+                ]
+                return next(
+                    (kind for kind in kinds if kind and kind not in _LITERAL_TYPES),
+                    None,
+                )
             return self.value_type_of(result) if result else None
         value = self.library_call_value(node)
         if value is not None:

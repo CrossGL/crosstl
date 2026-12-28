@@ -59,7 +59,10 @@ from .constrained_template_retention import (
     orphaned_specializations,
     removable_constrained_templates,
 )
-from .defaulted_template_arguments import canonical_struct_template_arguments
+from .defaulted_template_arguments import (
+    StructArgumentSpellings,
+    canonical_struct_template_arguments,
+)
 from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
@@ -418,6 +421,7 @@ class MetalPreprocessor(
         ] = {}
         self._materialized_function_names: Set[str] = set()
         self._materialized_function_templates: Set[Tuple[str, str]] = set()
+        self._materialized_function_namespaces: Dict[str, str] = {}
         # Static data members that were folded into their uses (elided_static_members.py).
         self._elided_static_members: Dict[Tuple[str, str], Tuple[Any, str, bool]] = {}
         # Concrete functions that are reachable although no entry point calls
@@ -510,6 +514,7 @@ class MetalPreprocessor(
         self._instantiated_aliases = InstantiatedAliasTypes(self, code)
         code = self._instantiated_aliases.expand(code)
         self._named_constant_types = NamedConstantTypes(self, code)
+        self._enumerator_values = enumerator_values(self, code)
         return code
 
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
@@ -530,6 +535,8 @@ class MetalPreprocessor(
         self._instantiated_template_member_calls.clear()
         self._materialized_function_names.clear()
         self._materialized_function_templates.clear()
+        self._materialized_function_namespaces.clear()
+        unreachable_caller_scope(self).instantiations.clear()
         self._elided_static_members.clear()
         self._explicit_template_function_names.clear()
         self._active_static_constexpr_functions.clear()
@@ -552,7 +559,6 @@ class MetalPreprocessor(
         processed = super().preprocess(code, file_path=file_path)
         processed = self.lower_library_spellings(processed)
         processed = self.lower_template_spellings(processed)
-        self._enumerator_values = enumerator_values(self, processed)
         if re.search(r"\b(?:fp|FP_CONTRACT)\b", processed):
             # Inspect active expanded tokens before materialization changes the
             # lexical scope of a directive or prunes its containing template.
@@ -1036,7 +1042,7 @@ class MetalPreprocessor(
                 self, call, (buffer_view, local_view, field_types), context
             )
             undeduced_positions = undeduced_argument_positions(
-                self, potential_candidates, call
+                self, potential_candidates, call, code
             )
             if any(
                 argument_type is None and position not in undeduced_positions
@@ -1856,6 +1862,16 @@ class MetalPreprocessor(
         type_alias_fallback_position: Optional[int] = None,
         implicit_receiver_contract: Optional[_MetalReceiverContract] = None,
     ) -> Optional[Tuple[int, str]]:
+        # Most identifiers cannot start a call. Keep comments before subscripts,
+        # which the nested receiver scan accepts along with whitespace.
+        j = ident_end
+        while j < len(code) and code[j].isspace():
+            j += 1
+        if not code.startswith(("(", "{", "<", "::", ".", "->", "[", "/*", "//"), j):
+            return None
+        if self._is_member_identifier_context(code, ident_start):
+            return None
+
         # `field_variable_types` / `field_structs_by_name` cover EVERY struct/union
         # type (including method-less data carriers) and are used only to resolve
         # `obj.member` / `obj.member[i]` call arguments; call REWRITING still uses
@@ -1894,17 +1910,6 @@ class MetalPreprocessor(
         )
         if nested_member_rewrite is not None:
             return nested_member_rewrite
-        # Member access on a previous object (`a.var.m(...)`) is not a struct
-        # variable we tracked; skip when the identifier is a member access.
-        if self._is_member_identifier_context(code, ident_start):
-            return None
-
-        j = ident_end
-        while j < len(code) and code[j].isspace():
-            j += 1
-        if j >= len(code):
-            return None
-
         conversion_type = ident
         conversion_open = j
         if ident == "static_cast" and code[j] == "<":
@@ -2173,6 +2178,10 @@ class MetalPreprocessor(
                 reason="temporary-functor-overload-unresolved",
                 detail="no concrete operator() overload matches the call arguments",
             )
+
+        # Only an instance, an indexed instance or a functor can still match.
+        if code[j] not in ".([" or (code[j] == "(" and not operator_call_structs):
+            return None
 
         # Prefer the lexically visible declaration over the legacy positioned
         # type map. If the current declaration cannot be resolved, it must shadow
@@ -2965,6 +2974,7 @@ class MetalPreprocessor(
             materialized += "\n"
         self._materialized_function_names.add(function_identifier)
         self._materialized_function_templates.add((template.namespace, template.source))
+        self._materialized_function_namespaces[function_identifier] = template.namespace
         return materialized
 
     def _find_explicit_template_function_calls(
@@ -3368,6 +3378,9 @@ class MetalPreprocessor(
             Tuple[_MetalTemplateStruct, Dict[str, str]],
         ] = {}
         discovered_materialized_structs: Dict[str, Dict[Tuple[str, ...], str]] = {}
+        spellings = StructArgumentSpellings(
+            self, partial_match_type_aliases, concrete_structs_by_name
+        )
         resume = 0
         for match in named_identifiers(code, struct_templates_by_name):
             i = match.start()
@@ -3826,6 +3839,9 @@ class MetalPreprocessor(
                     template_arguments,
                     discovered_materialized_structs,
                     alias_types,
+                )
+                template_arguments = spellings.preferred(
+                    primary_template, template_arguments, i
                 )
             span_start = self._scoped_identifier_start(code, i)
             instantiations.append(

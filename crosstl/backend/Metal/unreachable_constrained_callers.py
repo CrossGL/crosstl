@@ -23,8 +23,8 @@ Arguments typed by an earlier binding. In::
 
 ``a`` has a type only once ``max`` is bound to a concrete instantiation, so ``div`` cannot be bound in the same
 pass. Such a call is deferred, and its templates stay declared for the next round, which sees the instantiation's
-return type. Rounds repeat while they make progress. A round reuses the instantiations that earlier rounds
-appended, so a specialization is materialized once. A call that is still deferred when no further round makes
+return type. Rounds repeat while they make progress. A round reuses the instantiations that earlier rounds and
+earlier passes over the same program appended, so a specialization is materialized once. A call that is still deferred when no further round makes
 progress gets a final strict pass, which refuses it exactly as the single pass did.
 
 Calls in reachable bodies are always resolved fail-closed.
@@ -49,7 +49,7 @@ class UnreachableCallerScope:
         self.failure_offset: Optional[int] = None
         self.deferring = False
         self.deferred: List[int] = []
-        # Instantiations earlier rounds appended, by template and arguments, so a later round reuses them.
+        # Instantiations that the program holds already, by template and arguments, so a later round reuses them.
         self.instantiations: Dict[Tuple[str, str, Tuple[str, ...]], str] = {}
 
     def reusable_instantiation(
@@ -157,7 +157,6 @@ def materialize_with_unreachable_callers(
         # A nested pass keeps the outer pass's scope.
         return materialize(code)
     scope.active = True
-    scope.instantiations = {}
     try:
         for _ in range(MAX_ROUNDS):
             result, deferred = _soft_pass(preprocessor, scope, materialize, code, True)
@@ -170,4 +169,16 @@ def materialize_with_unreachable_callers(
         return _soft_pass(preprocessor, scope, materialize, code, False)[0]
     finally:
         scope.active = False
-        scope.instantiations = {}
+
+
+def constrained_instantiations(
+    preprocessor: Any,
+) -> Dict[str, List[Tuple[str, Tuple[str, ...]]]]:
+    """The template and arguments that each function appended by the constrained-call passes is an instance of."""
+
+    instances: Dict[str, List[Tuple[str, Tuple[str, ...]]]] = {}
+    for (template_name, _, arguments), name in unreachable_caller_scope(
+        preprocessor
+    ).instantiations.items():
+        instances.setdefault(name, []).append((template_name, arguments))
+    return instances

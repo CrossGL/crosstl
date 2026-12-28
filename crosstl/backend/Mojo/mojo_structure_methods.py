@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import copy
 
-from ..common_ast import FunctionNode, VariableNode
+from ..common_ast import BinaryOpNode, FunctionNode, VariableNode
 
 __all__ = [
     "collect_methods",
     "constructed_structure",
+    "item_assignment",
     "lower_structure_methods",
     "method_call",
     "method_names_used",
@@ -170,7 +171,10 @@ def collect_methods(program) -> dict[str, dict[str, list[FunctionNode]]]:
 def method_names_used(generator, node):
     """The functions of structures' methods that the expression ``node`` may call, whatever its receiver's type."""
     kind, names = _kind(node), ()
-    if kind == "MethodCallNode":
+    if kind == "AssignmentNode" and _kind(node.left) == "ArrayAccessNode":
+        operation = _BINARY.get(node.operator[:-1])
+        names = ("__setitem__", f"__i{operation}__", f"__{operation}__")
+    elif kind == "MethodCallNode":
         names = (node.method,)
     elif kind == "FunctionCallNode":
         own = generator.structure_methods.get(node.name, {}).get("__init__", ())
@@ -313,6 +317,38 @@ def constructed_structure(generator, node):
     )
 
 
+def _indices(node):
+    """The arguments that ``a[i]`` or ``a[i, j]`` gives ``__getitem__``."""
+    return (
+        list(node.index.elements) if _kind(node.index) == "TupleNode" else [node.index]
+    )
+
+
+def item_assignment(generator, node):
+    """The CrossGL call of ``__setitem__`` that ``a[i, j] = b`` or ``a[i] += b`` of a structure is, else ``None``."""
+    place = node.left
+    if _kind(place) != "ArrayAccessNode" or not generator.structure_methods:
+        return None
+    own = generator.structure_methods.get(generator.expression_type(place.array), {})
+    indices, value = _indices(place), node.right
+    function = _chosen(own.get("__setitem__"), len(indices) + 1)
+    if function is None:
+        return None
+    if node.operator != "=":
+        if any(
+            _kind(item) in ("FunctionCallNode", "MethodCallNode")
+            for index in indices
+            for item in _nodes(index)
+        ):
+            return generator.refuse_import(
+                "an operator that assigns to an item of a structure whose index calls a function, which the "
+                "importer would call twice",
+                placeholder="0",
+            )
+        value = BinaryOpNode(place, node.operator[:-1], value)
+    return _call_text(generator, function, [place.array], [*indices, value])
+
+
 def _operator(generator, node):
     """``(function, operands, negated)`` of the operator ``node`` of a structure, else ``None``."""
     methods = generator.structure_methods
@@ -328,8 +364,9 @@ def _operator(generator, node):
         function = method(node.operand, _UNARY[node.op], 0)
         return function and (function, [node.operand], False)
     if kind == "ArrayAccessNode":
-        function = method(node.array, "__getitem__", 1)
-        return function and (function, [node.array, node.index], False)
+        indices = _indices(node)
+        function = method(node.array, "__getitem__", len(indices))
+        return function and (function, [node.array, *indices], False)
     if kind != "BinaryOpNode":
         return None
     if node.op in _BINARY:

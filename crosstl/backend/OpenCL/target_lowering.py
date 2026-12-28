@@ -527,13 +527,22 @@ def _placed_as_in_std140(value_type):
     return str(getattr(value_type, "name", "")) in _SCALAR_TYPE_NAMES
 
 
-def _module_bindings(program):
-    """The numbers that the resources declared outside the kernels have. DirectX moves the clashing ones by itself."""
+def _module_bindings(program, target_backend):
+    """The numbers that the resources declared outside the kernels have.
+
+    DirectX moves the clashing ones by itself, and WGSL output writes a table with a value as a ``const``.
+    """
+    if target_backend == "directx":
+        return set()
     return {
         _parameter_binding(declaration)
         for declarations in (program.global_variables, program.cbuffers)
         for declaration in declarations or []
         if declaration.get_annotation(ENTRY_ARGUMENT_ANNOTATION) is None
+        and not (
+            target_backend in ("wgsl", "webgpu")
+            and getattr(declaration, "initial_value", None) is not None
+        )
     }
 
 
@@ -954,9 +963,7 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
             )
         return cgl_ast
 
-    module_bindings = (
-        set() if target_backend == "directx" else _module_bindings(cgl_ast)
-    )
+    module_bindings = _module_bindings(cgl_ast, target_backend)
     for function in target_functions:
         global_variables = []
         local_variables = []
@@ -980,6 +987,8 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
                 binding = _parameter_binding(parameter)
                 if binding is None:
                     binding = next_binding
+                    while binding in module_bindings:
+                        binding += 1
                 next_binding = max(next_binding, binding + 1)
                 global_variables.append(
                     _mark_directx_relocatable_binding(
@@ -1005,7 +1014,7 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
                 binding = _parameter_binding(parameter)
                 if binding is None:
                     binding = next_binding
-                    while binding in taken:
+                    while binding in taken or binding in module_bindings:
                         binding += 1
                 next_binding = max(next_binding, binding + 1)
                 global_variables.append(

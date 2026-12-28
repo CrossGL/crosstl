@@ -176,6 +176,7 @@ def test_image_methods_are_glsl_texture_functions_in_crossgl(features):
 
 def test_rust_gpu_enables_the_image_query_and_input_attachment_capabilities():
     assert {"ImageQuery", "InputAttachment"} <= set(rustgpu.CAPABILITIES)
+    assert "StorageImageMultisample" in rustgpu.CAPABILITIES
 
 
 @pytest.mark.skipif(

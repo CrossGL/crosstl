@@ -299,8 +299,13 @@ class RustTupleMixin:
                 ):
                     self.expect_type(argument, parameter_type)
         elif isinstance(node, StructInitializationNode):
+            struct_name = node.struct_name
+            if struct_name == "Self" and self.current_impl_type:
+                struct_name = self.normalize_receiver_type(
+                    "Self", self.current_impl_type
+                )
             for field_name, field_value in node.fields:
                 self.expect_type(
                     field_value,
-                    self.lookup_struct_member_type(node.struct_name, field_name),
+                    self.lookup_struct_member_type(struct_name, field_name),
                 )

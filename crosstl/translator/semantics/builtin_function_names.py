@@ -167,14 +167,14 @@ texCUBElod texCUBEproj transpose trunc unpack_s8s16 unpack_s8s32 unpack_u8u16 un
 
 # Free functions only Slang's core module declares (hlsl.meta.slang, Slang v2026.20): motion blur, NVIDIA's spheres and
 # linear swept spheres, OptiX's hit report, half-float atomics, cooperative vectors, descriptor-handle lookups, the
-# conversion to half and the debugger's break point.
+# conversion to half, derivative widths and the debugger's break point.
 SLANG_FUNCTION_NAMES = _names("""
 GetClusterID GetLssPositionsAndRadii GetSpherePositionAndRadius HitTriangleVertexPosition InterlockedAddF16Emulated
 InterlockedAddF16x2 IsLssHit IsSphereHit RayCurrentTime ReportHitOptix TraceMotionRay coopVecLoad coopVecLoadCoherent
 coopVecLoadGroupshared coopVecMatMul coopVecMatMulAdd coopVecMatMulAddPacked coopVecMatMulPacked
 coopVecOuterProductAccumulate coopVecReduceSumAccumulate debugBreak defaultGetDescriptorFromHandle f32tof16_
-getDescriptorFromDescriptorHeapEXT getDescriptorFromDynamicResourceHeap getDescriptorFromExplicitHeapIndex nonuniform
-usesNativeSpirvDescriptorHandle
+fwidth_coarse fwidth_fine getDescriptorFromDescriptorHeapEXT getDescriptorFromDynamicResourceHeap
+getDescriptorFromExplicitHeapIndex nonuniform usesNativeSpirvDescriptorHandle
 """)
 
 # Metal Shading Language 4.1 chapter 6 standard library functions, unqualified
@@ -356,16 +356,17 @@ CUDA_FUNCTION_NAMES = (
 # CrossGL operations the importers produce and the generators lower: atomics on CrossGL atomic values and fences, the
 # barrier family, sparse residency and sampler feedback writes, fine and coarse derivative widths, bit
 # reinterpretation of 64-bit values, debug output, fragment discard, ``inverseSqrt``, the ``sizeof`` and ``alignof``
-# operators (with ``metal_sizeof``, a size in the MSL layout, :mod:`.sizeof_values`), lambdas, Mojo's ``assert`` and
-# ``raise``, the constructor and helpers of the built-in ``Option<T>`` that the generators declare when a
-# program uses them, and the integer combinatorics functions that :mod:`.integer_math` lowers.
+# operators (with ``metal_sizeof``, a size in the MSL layout, :mod:`.sizeof_values`), lambdas, Mojo's ``assert``, ``raise``,
+# ``scalb`` and the two elements of ``divmod``, the constructor and helpers of the built-in ``Option<T>`` that a
+# program uses, and the integer combinatorics functions that :mod:`.integer_math` lowers.
 _CROSSGL_OPERATION_NAMES = _names("""
 atomicLoad atomicStore atomicCompareExchange atomicCompareExchangeWeak atomicThreadFence workgroupBarrier
 workgroupUniformLoad
 workgroupExecutionBarrier subgroupExecutionBarrier deviceMemoryBarrier allMemoryBarrier textureResidency
 textureResident textureGatherCompareOffsets textureSamplePosition write_sampler_feedback write_sampler_feedback_bias
 write_sampler_feedback_grad write_sampler_feedback_level fwidth_fine fwidth_coarse doubleBitsToLong longBitsToDouble
-printf discard inverseSqrt alignof lambda assert raise Some is_Some is_None unwrap_Some gcd lcm factorial comb perm
+printf discard inverseSqrt alignof lambda assert raise scalb divmodQuotient divmodRemainder
+Some is_Some is_None unwrap_Some gcd lcm factorial comb perm
 """) | frozenset(SIZEOF_LAYOUTS)
 
 # CrossGL's intrinsic functions: the wave, subgroup, ray tracing and mesh intrinsics the parser and
@@ -386,12 +387,12 @@ CROSSGL_FUNCTION_NAMES = (
 
 # Type templates a call constructs or converts to with explicit arguments: CrossGL's and MSL's ``vec<T, N>`` and
 # ``matrix<T, C, R>`` (MSL 4.1 sections 2.2 and 2.3), HLSL's ``vector<T, N>`` and ``matrix<T, R, C>``, Slang's
-# ``CoopVec<T, N>``, and the alias templates of MSL's ``metal_type_traits`` header
+# ``CoopVec<T, N>`` and ``DescriptorHandle<T>``, and the alias templates of MSL's ``metal_type_traits`` header
 # (``static_cast<remove_cv_t<U>>(x)``).
 TYPE_TEMPLATE_NAMES = _names("""
-CoopVec vec vector matrix add_const_t add_pointer_t common_type_t conditional_t enable_if_t make_scalar_t make_signed_t
-make_unsigned_t remove_addrspace_t remove_coherent_t remove_const_t remove_cv_t remove_extent_t remove_pointer_t
-remove_reference_t remove_volatile_t underlying_type_t
+CoopVec vec vector matrix add_const_t add_pointer_t common_type_t conditional_t enable_if_t
+make_scalar_t make_signed_t make_unsigned_t remove_addrspace_t remove_coherent_t remove_const_t remove_cv_t
+remove_extent_t remove_pointer_t remove_reference_t remove_volatile_t underlying_type_t
 """)
 
 BUILTIN_FUNCTION_NAMES = (

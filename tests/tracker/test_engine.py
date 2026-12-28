@@ -129,6 +129,41 @@ def test_an_issue_of_two_sources_is_closed_once_and_only_when_both_measured_it()
     assert engine.plan([sure, unsure], issues)[0] == []
 
 
+def test_a_partial_run_keeps_previous_items_and_shows_new_failures():
+    first = finding("a/one")
+    earlier = "in an absent shard"
+    body = first.body.replace(
+        items_marker(items_of(first.body)), items_marker([earlier, "fixed"])
+    )
+    repository = Repository([issue_for(first, 1, body=body)])
+    fresh = replace(first, body=first.body.replace("what fails", "a new failure"))
+    covered = frozenset({"a/one#item", "fixed"})
+    partial = scan(fresh, observed=covered)
+    (edit,) = engine.reconcile([partial], repository, apply=True, log=quiet)
+    assert (edit.kind, edit.number) == ("edit", 1)
+    assert "a new failure" in edit.body and earlier in edit.body
+    assert items_of(edit.body) == {"a/one#item", earlier}
+    assert engine.plan([partial], repository.issues) == ([], 0)
+    # No failure in a partial run does not clear the absent shard's failure.
+    assert engine.plan([scan(observed=covered)], repository.issues) == ([], 0)
+    complete = covered | {earlier}
+    (update,) = engine.plan([scan(fresh, observed=complete)], repository.issues)[0]
+    assert update.body == fresh.body
+    (close,) = engine.plan([scan(observed=complete)], repository.issues)[0]
+    assert close.kind == "close"
+
+
+def test_untested_items_survive_edits_even_when_other_scans_ran_them():
+    previous = "old|runtime"
+    issue = issue_for(finding("a/one"), 1, body=items_marker([previous]))
+    sure = scan(finding("a/one"), observed=frozenset({previous}))
+    unsure = scan(unmeasured=frozenset({previous}))
+    (edit,) = engine.plan([sure, unsure], [issue])[0]
+    assert items_of(edit.body) == {"a/one#item", previous}
+    assert engine.plan([scan(observed=frozenset())], [issue]) == ([], 0)
+    assert engine.plan([scan(), unsure], [issue]) == ([], 0)
+
+
 def test_ownership_is_by_whole_key_or_prefix_with_a_slash():
     owner = scan(owned=("matrix/gles", "matrix/gles/"))
     assert owner.owns("matrix/gles")
@@ -188,7 +223,10 @@ def test_copies_of_an_issue_are_closed_in_favour_of_the_oldest_open_one():
     found = finding("a/1")
     closed = issue_for(found, 1, state="closed", reason="duplicate")
     keep, copy = issue_for(found, 2), issue_for(found, 3)
+    # Missing measurements leave the whole source alone, including any duplicate reports.
+    assert engine.plan([scan(owned=("b/",))], [copy, keep]) == ([], 0)
     (action,) = engine.plan([scan(found)], [copy, closed, keep])[0]
+    assert action.duplicate_of == (keep.number, keep.id)
     assert (action.kind, action.number, action.reason, action.comment) == (
         "close",
         3,
@@ -256,3 +294,42 @@ def test_an_action_describes_itself_on_one_line():
     assert Action("link", "k", 5, "Title", parent="epic/metal").describe() == (
         "link      #5      under epic/metal"
     )
+
+
+def test_a_partial_update_caps_the_sample_text_and_keeps_every_item():
+    measured = {f"current/long project/case {i:05d}" for i in range(3000)}
+    missing = {f"earlier/long project/case {i:05d}" for i in range(3000)}
+    found = finding("a/1")
+    issue = issue_for(found, 1)
+    previous = replace(issue, body=items_marker(missing))
+    body = (
+        f"{MARKER.format(found.key)}\n{items_marker(measured)}\n"
+        + "affected input\n" * 4000
+        + "\n### Reproduce\n\nrun the original target"
+    )
+    current = replace(found, body=body)
+    (edit,) = engine.plan([scan(current, observed=frozenset(measured))], [previous])[0]
+    assert len(edit.body) <= 60_000
+    assert items_of(edit.body) == measured | missing
+    assert key_of(edit.body) == found.key
+    assert "### Reproduce" in edit.body
+
+
+def test_damaged_measurements_cannot_close_or_overwrite_a_report():
+    current = finding("a/1")
+    issue = replace(issue_for(current, 1), body="<!-- crosstl-tracker items=z1:bad -->")
+    for report in [scan(current), scan()]:
+        with pytest.warns(UserWarning, match="evidence is unreadable"):
+            assert engine.plan([report], [issue]) == ([], 0)
+
+
+def test_large_issue_marker_round_trip_is_exact_and_bounded(monkeypatch):
+    from tools.tracker import model
+
+    programs = {f"ours:src/folder {i}/name+µ.comp|metal" for i in range(5_000)}
+    marker = items_marker(programs)
+    assert len(marker) < 30_000
+    assert items_of(marker) == programs
+    monkeypatch.setattr(model, "_MAX_UNPACKED", 128)
+    with pytest.raises(ValueError, match="compressed issue items"):
+        items_of(marker)

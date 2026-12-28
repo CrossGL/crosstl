@@ -18,7 +18,7 @@ from tests.test_translator.test_metal_builtin_ownership import _compile
 
 OPTION = "binary32_trigonometric_accuracy_profile"
 FIELD = "binary32TrigonometricAccuracyProfile"
-TARGETS = ("directx", "opengl", "metal", "vulkan", "cuda", "hip", "slang")
+TARGETS = ("directx", "opengl", "metal", "vulkan", "cuda", "hip", "slang", "wgsl")
 SOURCE = """#include <metal_stdlib>
 using namespace metal;
 float2 twiddle(int k, int length) {
@@ -61,9 +61,9 @@ def test_fast_and_default_calls_use_the_precise_helpers(tmp_path, target):
 
 
 def test_a_target_without_precise_evaluation_is_refused(tmp_path):
-    """WGSL refuses ``precise::sin`` too: it can't keep the helper's operations from being reordered."""
+    """Mojo refuses ``precise::sin`` too: it can't keep the helper's operations from being reordered."""
     with pytest.raises(PreciseEvaluationUnsupportedError):
-        _translate(tmp_path, SOURCE.replace("NAMESPACE", "fast"), "wgsl")
+        _translate(tmp_path, SOURCE.replace("NAMESPACE", "fast"), "mojo")
 
 
 @pytest.mark.parametrize("target", ("directx", "opengl", "metal"))

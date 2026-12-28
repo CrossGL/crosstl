@@ -81,6 +81,8 @@ class Case:
     note: str = ""
     lang: str = ""
     src: Path | None = None
+    # Native SPIR-V whose one-dimensional textures the translation binds as single-row images.
+    row_texture_source: Path | None = None
 
     @property
     def input_buffers(self):
@@ -2920,13 +2922,14 @@ def compare(case: Case, got: bytes):
         # ULP distance on the monotone integer line (sign-magnitude -> two's complement ordering)
         a = np.where(a < 0, -(a & 0x7FFFFFFF), a)
         b = np.where(b < 0, -(b & 0x7FFFFFFF), b)
+        # Infinity is one encoding past the largest finite value. Only finite pairs have a ULP tolerance.
+        finite = np.isfinite(a32) & np.isfinite(b32)
         both_nan = np.isnan(a32) & np.isnan(b32)
-        bad = (np.abs(a - b) > k) & ~both_nan
-        bad |= np.isnan(a32) != np.isnan(b32)
-    if sign:  # a zero result must carry the oracle's sign bit
+        bad = np.where(finite, np.abs(a - b) > k, (a32 != b32) & ~both_nan)
+    if sign:  # A required signed zero must be exact, including its sign.
         a32, b32 = arr.astype(np.float32), want.astype(np.float32)
         zero = b32 == 0
-        bad |= zero & (np.signbit(a32) != np.signbit(b32))
+        bad |= zero & (a32.view(np.uint32) != b32.view(np.uint32))
     bad = np.nonzero(bad)[0]
     detail = {"mismatches": int(bad.size), "n": int(want.size)}
     if bad.size:

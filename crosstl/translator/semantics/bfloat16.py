@@ -23,7 +23,7 @@ from .half import HALF, HalfLegalizer
 from .half import widened as widened_half
 from .rewrite import call
 
-__all__ = ["Bfloat16UnsupportedError", "legalize_bfloat16"]
+__all__ = ["Bfloat16UnsupportedError", "bfloat16_type", "legalize_bfloat16"]
 
 _TARGETS = {
     "wgsl": "WGSL has no bfloat16 type (WGSL section 6.2)",
@@ -56,7 +56,7 @@ def _from_name(name):
     return HALF.with_lanes(int(match.group(1) or match.group(2))) if match else None
 
 
-def _type_of(node):
+def bfloat16_type(node):
     """The bfloat16 value type a type node denotes, through references, as :func:`.half.half_of` gives it."""
     if isinstance(node, str):
         return _from_name(node)
@@ -65,11 +65,11 @@ def _type_of(node):
     ):
         return _from_name(node.name)
     if isinstance(node, A.VectorType):
-        element = _type_of(node.element_type)
+        element = bfloat16_type(node.element_type)
         if element is not None and str(node.size).isdigit():
             return element.with_lanes(int(node.size))
     if isinstance(node, A.ReferenceType):
-        return _type_of(node.referenced_type)
+        return bfloat16_type(node.referenced_type)
     return None
 
 
@@ -89,7 +89,7 @@ def _nothing(*_arguments, **_options):
 class _Legalizer(HalfLegalizer):
     """:class:`HalfLegalizer` for bfloat16. A real ``half`` operand makes a binary32 operation."""
 
-    type_of = staticmethod(_type_of)
+    type_of = staticmethod(bfloat16_type)
     type_from_name = staticmethod(_from_name)
     round_value = staticmethod(_rounded)
     FROM_BITS = re.compile(rf"(?:as_type|bitcast)<{_NAME}>")
@@ -114,7 +114,7 @@ class _Legalizer(HalfLegalizer):
 
     @staticmethod
     def widen(node):
-        return widened_half(node, _type_of, _nothing)
+        return widened_half(node, bfloat16_type, _nothing)
 
     def refuse(self, what, reason_code, node=None):
         raise Bfloat16UnsupportedError(
@@ -165,7 +165,7 @@ def _mentions(program, legalizer):
 
 def _named_in(node):
     return isinstance(node, A.TypeNode) and any(
-        _type_of(part) is not None
+        bfloat16_type(part) is not None
         for part in node.walk()
         if isinstance(part, A.TypeNode)
     )
@@ -173,7 +173,7 @@ def _named_in(node):
 
 def _spelled(node, word):
     """``node`` with each bfloat16 type in it replaced by ``word`` (or its vector)."""
-    value = _type_of(node) if not isinstance(node, A.ReferenceType) else None
+    value = bfloat16_type(node) if not isinstance(node, A.ReferenceType) else None
     if value is not None:
         scalar = A.PrimitiveType(word)
         return scalar if value.lanes == 1 else A.VectorType(scalar, value.lanes)

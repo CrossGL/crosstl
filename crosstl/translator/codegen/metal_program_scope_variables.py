@@ -16,6 +16,7 @@ from .image_access_contracts import (
     record_explicit_image_metadata,
 )
 from .metal_narrow_storage_views import native_width_global_type
+from .metal_runtime_texture_arrays import check_direct_resource_array
 
 
 class MetalProgramScopeVariableMixin:
@@ -386,6 +387,7 @@ class MetalProgramScopeVariableMixin:
             var_name,
             node,
         )
+        check_direct_resource_array(node, "texture", binding, resource_count)
         self.texture_variables.append((node, binding, mapped_type, array_size))
         self.texture_variable_types[node.name] = mapped_type
         self.texture_variable_raw_types[node.name] = self.resource_base_type(vtype)
@@ -423,6 +425,7 @@ class MetalProgramScopeVariableMixin:
             var_name,
             node,
         )
+        check_direct_resource_array(node, "sampler", binding, resource_count)
         self.sampler_variables.append((node, binding, array_size))
 
     def declare_metal_value_variable(

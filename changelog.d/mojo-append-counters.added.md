@@ -1,0 +1,1 @@
+Mojo kernels now accept HLSL structured buffer counters and append operations. Bind one writable UInt32 counter pointer per counted buffer and pass the append capacity in elements. Full buffers discard the write and still increment the counter.

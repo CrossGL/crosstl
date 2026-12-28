@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 from ..ast import ReferenceType
 from ..semantics.opaque_structs import _is_opaque
+from .binding_ranges import BindingRanges
 from .entry_resources import EntryResources, separate_entry_resources
 from .spirv_argument_tables import ARGUMENT_TABLE_ORDER
 
@@ -144,12 +145,12 @@ class SlangEntryBindings:
             ):
                 if node.name not in by_name:
                     descriptor_set = codegen.explicit_slang_resource_set(node)[0] or 0
-                    used = codegen.slang_used_vk_bindings.get(descriptor_set, [])
+                    used = codegen.slang_used_vk_bindings.setdefault(
+                        descriptor_set, BindingRanges()
+                    )
                     while any(
-                        start <= slot
-                        and (end is None or slot <= end)
-                        and self.resources.meet(node.name, name)
-                        for start, end, name in used
+                        self.resources.meet(node.name, name)
+                        for _start, _end, name in used.overlapping(slot, slot)
                     ):
                         slot += 1
                     codegen.reserve_slang_vk_binding_range(

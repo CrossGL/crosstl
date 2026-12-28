@@ -47,6 +47,7 @@ from crosstl.backend.Metal.auto_placeholders import (
     is_auto_placeholder,
 )
 from crosstl.backend.Metal.bool_dispatch_callbacks import expand_bool_dispatch_callbacks
+from crosstl.backend.Metal.call_result_types import is_library_name
 from crosstl.backend.Metal.class_scope_calls import (
     class_scope_definitions,
     definitions_with_calls,
@@ -54,6 +55,7 @@ from crosstl.backend.Metal.class_scope_calls import (
 )
 from crosstl.backend.Metal.concrete_qualified_aliases import (
     resolve_concrete_qualified_type_aliases,
+    resolve_instance_qualified_type_aliases,
 )
 from crosstl.backend.Metal.declarator_lists import declarator_statements
 from crosstl.backend.Metal.defaulted_template_arguments import (
@@ -76,6 +78,8 @@ from crosstl.backend.Metal.function_specialization import (
 from crosstl.backend.Metal.integral_constant_tags import (
     concretize_integral_constant_tags,
 )
+from crosstl.backend.Metal.library_call_visibility import LibraryCallVisibility
+from crosstl.backend.Metal.library_overload_choice import chooses_library_overload
 from crosstl.backend.Metal.local_lambdas import lift_local_lambdas
 from crosstl.backend.Metal.matrix_template_types import spell_matrix_templates
 from crosstl.backend.Metal.member_lowering_layers import (
@@ -108,6 +112,9 @@ from crosstl.backend.Metal.text_scanners import (
     mask_comments_and_literals,
 )
 from crosstl.backend.Metal.texture_type_defaults import without_default_texture_access
+from crosstl.backend.Metal.unreachable_constrained_callers import (
+    constrained_instantiations,
+)
 from crosstl.backend.Metal.unreferenced_constrained_templates import names_library
 from crosstl.backend.Metal.unused_specialization_members import (
     prune_unreferenced_specialization_members,
@@ -130,6 +137,7 @@ from crosstl.project.directx_toolchain import (
     dxc_library_command_tool,
     dxc_long_path_command,
     dxc_profile_for_source,
+    dxc_specialization_check_arguments,
     hlsl_requires_native_16bit_types,
 )
 from crosstl.project.dispatch_contracts import (
@@ -157,6 +165,10 @@ from crosstl.project.host_reflection import (
     empty_host_interface_record,
     host_interface_record,
     reflect_target_host_interface,
+)
+from crosstl.project.linked_sources import (
+    linked_source_hashes,
+    resolved_linked_sources,
 )
 from crosstl.project.metal_declaration_scopes import (
     DeclarationScan,
@@ -193,6 +205,7 @@ from crosstl.project.translation_checkpoint import (
 )
 from crosstl.project.unused_template_callers import (
     remove_unused_callers_of_dropped_templates,
+    templates_called_by_structures,
 )
 from crosstl.project.workgroup_linearization import (
     linearize_compute_workgroups,
@@ -280,6 +293,12 @@ from crosstl.translator.semantics.declared_identifiers import (
 from crosstl.translator.semantics.immediate_parameters import (
     recording_helper_specializations,
 )
+from crosstl.translator.semantics.linked_programs import (
+    LINKED_SOURCES_OPTION,
+    LinkedSource,
+    link_sources,
+    split_linked_sources,
+)
 from crosstl.translator.semantics.narrow_storage import (
     check_narrow_buffer_layout,
     kept_source_bytes,
@@ -290,6 +309,7 @@ from crosstl.translator.semantics.word_view_fallback import (
     generate_or_view_words,
     request_word_views,
 )
+from crosstl.translator.source_import import imported_crossgl
 from crosstl.translator.source_registry import (
     SOURCE_REGISTRY,
     SourceSpec,
@@ -3732,6 +3752,11 @@ def _as_source_pattern_options(
                 except ValueError as exc:
                     raise ValueError(f"{source_path}.{per_source_name}: {exc}") from exc
                 continue
+            if per_source_name == LINKED_SOURCES_OPTION:
+                normalized_pattern_options[per_source_name] = _as_str_list(
+                    per_source_value, field_name=f"{source_path}.{per_source_name}"
+                )
+                continue
             if isinstance(per_source_value, bool):
                 normalized_pattern_options[per_source_name] = per_source_value
             elif isinstance(per_source_value, int):
@@ -3815,6 +3840,11 @@ def _as_source_option_table(
                 raise ValueError(
                     f"{_mapping_key_path(option_path, name)}: {exc}"
                 ) from exc
+            continue
+        if name == LINKED_SOURCES_OPTION:
+            normalized_options[name] = _as_str_list(
+                option_value, field_name=_mapping_key_path(option_path, name)
+            )
             continue
         if isinstance(option_value, bool):
             normalized_options[name] = option_value
@@ -6327,6 +6357,7 @@ FRONTEND_EXCLUDED_SOURCE_OPTIONS = frozenset(
         DIRECTX_GROUPSHARED_BOOL_STORAGE_SOURCE_OPTION,
         INDEX_RANGES_SOURCE_OPTION,
         NARROW_BUFFER_LAYOUT_SOURCE_OPTION,
+        LINKED_SOURCES_OPTION,
         METAL_TEMPLATE_SPECIALIZATION_LIMIT_SOURCE_OPTION,
         METAL_TEMPLATE_MATERIALIZATION_WORK_LIMIT_SOURCE_OPTION,
     }
@@ -11427,6 +11458,18 @@ def _project_translation_checkpoint_identity(
         "validate": validate,
         "runToolchains": run_toolchains,
     }
+    linked = linked_source_hashes(
+        scan.config.root,
+        [
+            _source_options_for_unit(
+                scan.config, unit.source_backend, unit.relative_path, target=target
+            )
+            for unit in scan.units
+            for target in targets
+        ],
+    )
+    if linked:
+        invocation["linkedSources"] = linked
     if job_timeout_seconds is not None:
         invocation["jobTimeoutSeconds"] = job_timeout_seconds
     return {
@@ -14808,6 +14851,71 @@ class _MetalTemplateAliasReference:
     relocated_fallback: bool = False
 
 
+def _calls_with_other_types(
+    preprocessor: Any,
+    source: str,
+    function_name: str,
+    templates_by_name: Mapping[str, Any],
+    parameters: Mapping[str, str],
+) -> set[str]:
+    """The templates that ``function_name`` calls with an argument of another type than ``parameters`` give by name.
+
+    ``T(ceil_div(i, 2))`` of a ``uint i`` calls ``ceil_div<uint>``, whatever the ``T`` of the caller is.
+    """
+    found: set[str] = set()
+    template_spans = preprocessor._find_template_declaration_spans(source)
+    cache = _MetalMaterializationTypeEnvironmentCache()
+    for function in preprocessor._find_non_template_function_definitions(
+        source, template_spans
+    ):
+        if function.name != function_name:
+            continue
+        calls = _plain_template_helper_call_sites(
+            preprocessor,
+            source,
+            templates_by_name,
+            template_spans,
+            [function.body_span],
+        )
+        if not calls:
+            continue
+        environment = _metal_function_type_environment(
+            preprocessor, source, function, {}, cache=cache
+        )
+        for name, arguments, span, explicit_arguments in calls:
+            if explicit_arguments or name in found:
+                continue
+            visible = _metal_call_type_environment(
+                preprocessor,
+                source,
+                function,
+                span[0],
+                {},
+                environment,
+                cache=cache,
+                work_budget=None,
+                include_struct_members=False,
+            )
+            declared = _metal_function_parameter_declarations(
+                preprocessor, _metal_template_header(templates_by_name[name])
+            )
+            for argument, (type_text, _name, _variadic) in zip(arguments, declared):
+                assumed = _metal_template_scalar_type(
+                    parameters.get(_strip_metal_type_qualifiers(type_text), "")
+                )
+                given = _metal_template_scalar_type(
+                    _metal_expression_type(preprocessor, argument, visible, {}) or ""
+                )
+                if (
+                    assumed is not None
+                    and given is not None
+                    and assumed != given
+                    and re.fullmatch(r"\d+", argument.strip()) is None
+                ):
+                    found.add(name)
+    return found
+
+
 def _materialize_inherited_source_template_helpers(
     *,
     preprocessor: Any,
@@ -14848,6 +14956,19 @@ def _materialize_inherited_source_template_helpers(
     ] = {}
     seen_records: set[tuple[str, str, tuple[tuple[str, str], ...]]] = set()
     active: set[tuple[str, tuple[str, ...]]] = set()
+
+    library_calls = LibraryCallVisibility(
+        preprocessor, materialized, list(templates_by_name.values())
+    )
+
+    def helper_calls(caller: Any) -> list[str]:
+        return sorted(
+            name
+            for name in _plain_template_function_call_names(
+                preprocessor, caller, template_names, library_extensions
+            )
+            if not library_calls.means_library_in(name, caller)
+        )
 
     def ensure_helper(
         name: str,
@@ -14926,26 +15047,6 @@ def _materialize_inherited_source_template_helpers(
             else None
         )
         child_replacements: dict[str, str] = {}
-        for child_name in (
-            sorted(
-                _plain_template_function_call_names(
-                    preprocessor,
-                    template,
-                    template_names,
-                    library_extensions,
-                )
-            )
-            if explicit_specialization is None
-            else ()
-        ):
-            child_materialized_name = ensure_helper(
-                child_name,
-                parameters,
-                parameter_sources,
-            )
-            if child_materialized_name is not None:
-                child_replacements[child_name] = child_materialized_name
-
         if explicit_specialization is not None:
             source = (
                 preprocessor._materialize_explicit_template_function_specialization(
@@ -14960,6 +15061,28 @@ def _materialize_inherited_source_template_helpers(
                 materialized_name,
                 host_name=None,
             )
+        other_types: set[str] | None = None
+        for child_name in (
+            helper_calls(template) if explicit_specialization is None else ()
+        ):
+            if other_types is None:
+                other_types = _calls_with_other_types(
+                    preprocessor,
+                    source,
+                    materialized_name,
+                    templates_by_name,
+                    parameters,
+                )
+            if child_name in other_types:
+                continue
+            child_materialized_name = ensure_helper(
+                child_name,
+                parameters,
+                parameter_sources,
+            )
+            if child_materialized_name is not None:
+                child_replacements[child_name] = child_materialized_name
+
         if child_replacements:
             replacements = _plain_template_call_replacements(
                 preprocessor,
@@ -15008,14 +15131,21 @@ def _materialize_inherited_source_template_helpers(
     call_replacements: list[tuple[int, int, str]] = []
     for context in source_contexts:
         replacements_by_name: dict[str, str] = {}
-        for helper_name in sorted(
-            _plain_template_function_call_names(
+        helper_names = helper_calls(context.template)
+        other_types = (
+            _calls_with_other_types(
                 preprocessor,
-                context.template,
-                template_names,
-                library_extensions,
+                materialized,
+                context.materialized_name,
+                templates_by_name,
+                context.parameters,
             )
-        ):
+            if helper_names
+            else set()
+        )
+        for helper_name in helper_names:
+            if helper_name in other_types:
+                continue
             materialized_name = ensure_helper(
                 helper_name,
                 context.parameters,
@@ -15235,6 +15365,11 @@ def _metal_find_implicit_template_function_calls(
     known_return_types = dict(return_types or {})
     # Deduction compares an argument's trailing defaulted template arguments with the declared defaults.
     template_structs_by_name: dict[str, Any] | None = None
+    library_calls = LibraryCallVisibility(
+        preprocessor,
+        source,
+        list(templates_by_name.values()),
+    )
     for function in functions:
         if (
             included is not None
@@ -15247,6 +15382,7 @@ def _metal_find_implicit_template_function_calls(
             templates_by_name,
             excluded_spans,
             [function.body_span],
+            library_calls,
         )
         if not any(
             not explicit_template_arguments
@@ -16663,7 +16799,9 @@ def _metal_function_return_type(
     match = re.search(rf"\b{re.escape(function_name)}\s*$", before_params)
     if match is None:
         return None
-    return_type = _strip_metal_attribute_blocks(before_params[: match.start()])
+    # The first function of a namespace follows the brace that opens it: ``namespace lib { inline float2 mul(...)``.
+    declared = before_params[: match.start()].rpartition("{")[2]
+    return_type = _strip_metal_attribute_blocks(declared)
     return_type = _strip_metal_type_qualifiers(return_type)
     return return_type or None
 
@@ -16686,6 +16824,8 @@ def _metal_concrete_function_materializations(
     keys_by_function_name: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
     for key, materialized_name in materialized_names.items():
         keys_by_function_name.setdefault(materialized_name, []).append(key)
+    for name, keys in constrained_instantiations(preprocessor).items():
+        keys_by_function_name.setdefault(name, []).extend(keys)
     if not keys_by_function_name:
         return {}
 
@@ -17949,6 +18089,7 @@ def _metal_template_reference_names(
     excluded_spans: Sequence[tuple[int, int]],
     included_spans: Sequence[tuple[int, int]],
     library_extensions: Collection[str] = frozenset(),
+    library_calls: LibraryCallVisibility | None = None,
 ) -> set[str]:
     """``library_extensions``: templates that the program itself declares in ``::metal``."""
     references: set[str] = set()
@@ -18013,6 +18154,7 @@ def _metal_template_reference_names(
                     ident in library_extensions
                     or not _GLOBAL_METAL_QUALIFIER.search(source, max(0, i - 40), i)
                 )
+                and not (library_calls and library_calls.means_library(ident, i))
             ):
                 references.add(ident)
             i += consumed
@@ -18051,6 +18193,7 @@ def _reachable_metal_template_function_names(
             for span in reachable_function_spans
         ],
         library_extensions,
+        LibraryCallVisibility(preprocessor, source, templates),
     )
     if not required:
         return set()
@@ -18085,6 +18228,7 @@ def _plain_template_helper_call_sites(
     templates_by_name: Mapping[str, Any],
     excluded_spans: Sequence[tuple[int, int]],
     included_spans: Sequence[tuple[int, int]],
+    library_calls: LibraryCallVisibility | None = None,
 ) -> list[_PlainTemplateHelperCallSite]:
     """Return helper name, call arguments, replacement span, and explicit type args."""
     calls: list[_PlainTemplateHelperCallSite] = []
@@ -18130,6 +18274,9 @@ def _plain_template_helper_call_sites(
                         i += consumed
                         continue
                     name = qualified_name
+                elif library_calls and library_calls.means_library(ident, i):
+                    i += consumed
+                    continue
                 else:
                     name = ident
                 j = i + consumed
@@ -18178,6 +18325,30 @@ def _plain_template_helper_call_sites(
                 excluded.next_start(i + 1, scan_end),
             )
     return calls
+
+
+def _template_calls_in_arguments(
+    preprocessor: Any,
+    source: str,
+    templates_by_name: Mapping[str, Any],
+    excluded_spans: Sequence[tuple[int, int]],
+    name_end: int,
+    library_calls: LibraryCallVisibility | None = None,
+) -> list[_PlainTemplateHelperCallSite]:
+    """The calls in the arguments of the call whose name ends at ``name_end``.
+
+    The types of ``mix(at<Pad>(x), at<Pad>(y), t)`` are known once ``at<Pad>`` is a function.
+    """
+    opening = source.index("(", name_end)
+    closing = preprocessor._find_matching_delimiter(source, opening, "(", ")")
+    return _plain_template_helper_call_sites(
+        preprocessor,
+        source,
+        templates_by_name,
+        excluded_spans,
+        [(opening + 1, closing)],
+        library_calls,
+    )
 
 
 def _infer_plain_template_helper_arguments(
@@ -18333,6 +18504,8 @@ def _infer_plain_template_helper_arguments(
         ]
         for parameter, values in explicit_variadic_bindings.items()
     }
+    # A list in braces deduces nothing: the other arguments of ``within({x, y}, size)`` choose its type.
+    untyped_arguments: list[tuple[str, str]] = []
     argument_index = 0
     for parameter_index, (expected_type, _name, variadic) in enumerate(
         parameter_declarations
@@ -18366,16 +18539,9 @@ def _infer_plain_template_helper_arguments(
         expected_clean = _strip_metal_type_qualifiers(expected_type)
         explicit_expected_type = explicit_parameter_bindings.get(expected_clean)
         if not actual_type:
-            contextual_expected_type = preprocessor._replace_identifiers(
-                explicit_expected_type or expected_type,
-                bindings,
+            untyped_arguments.append(
+                (argument, explicit_expected_type or expected_type)
             )
-            contextual_match = contextual_initializer_list_compatible(
-                argument,
-                contextual_expected_type,
-            )
-            if contextual_match is False:
-                return None
             continue
         if (
             decay_local_array_arguments
@@ -18412,6 +18578,14 @@ def _infer_plain_template_helper_arguments(
             for resolved in (str, resolve_type)
         ):
             return None
+    if any(
+        contextual_initializer_list_compatible(
+            argument, preprocessor._replace_identifiers(expected_type, bindings)
+        )
+        is False
+        for argument, expected_type in untyped_arguments
+    ):
+        return None
 
     defaults = _metal_template_parameter_defaults(
         preprocessor,
@@ -18458,6 +18632,47 @@ def _infer_plain_template_helper_arguments(
     if missing:
         return None
     return _template_argument_values_from_parameters(preprocessor, template, bindings)
+
+
+def _with_typed_constants(
+    preprocessor: Any,
+    name: str,
+    call_arguments: Sequence[str],
+    type_environment: Mapping[str, str],
+    return_types: Mapping[str, str],
+    static_values: Mapping[str, str],
+) -> list[str] | None:
+    """The arguments of a call of ``name`` with its integer constants in the type of the others, or ``None``.
+
+    With ``template <uint N>``, the ``N`` of ``ceil_div(rows, N)`` is a ``uint``. An instance has ``1`` there, which
+    reads as an ``int``, so that the two arguments would give ``T`` two types.
+    """
+    if is_library_name(name):
+        return None
+    constants = [
+        re.fullmatch(r"\d+", str(static_values.get(argument.strip(), argument)).strip())
+        is not None
+        for argument in call_arguments
+    ]
+    types = {
+        _metal_template_scalar_type(
+            _metal_expression_type(
+                preprocessor, argument, type_environment, return_types
+            )
+            or ""
+        )
+        for argument, constant in zip(call_arguments, constants)
+        if not constant
+    }
+    if not any(constants) or len(types) != 1:
+        return None
+    (scalar,) = types
+    if scalar not in {"uint", "ushort", "short", "long", "ulong", "uchar", "char"}:
+        return None
+    return [
+        f"{scalar}({argument.strip()})" if constant else argument
+        for argument, constant in zip(call_arguments, constants)
+    ]
 
 
 def _infer_plain_template_helper_matches(
@@ -18612,6 +18827,28 @@ def _infer_plain_template_helper_matches(
             _metal_template_header(template),
         )
         matches.append((template, arguments, parameter_declarations))
+    if not matches and candidate_templates:
+        typed_arguments = _with_typed_constants(
+            preprocessor,
+            candidate_templates[0].name,
+            call_arguments,
+            type_environment,
+            return_types,
+            static_values or {},
+        )
+        if typed_arguments is not None:
+            return _infer_plain_template_helper_matches(
+                preprocessor,
+                candidate_templates,
+                typed_arguments,
+                type_environment,
+                return_types,
+                explicit_template_arguments,
+                template_structs_by_name,
+                static_values,
+                template_argument_alias_contexts,
+                decay_local_array_arguments,
+            )
     if len(matches) > 1 and template_argument_alias_contexts:
         argument_types = [
             _metal_expression_type(
@@ -18628,6 +18865,38 @@ def _infer_plain_template_helper_matches(
             template_argument_alias_contexts[-1][2],
         )
     return matches
+
+
+def _metal_call_chooses_library_overload(
+    preprocessor: Any,
+    source: str,
+    name: str,
+    templates: Sequence[Any],
+    call_arguments: Sequence[str],
+    type_environment: Mapping[str, str],
+    return_types: Mapping[str, str],
+) -> bool:
+    return chooses_library_overload(
+        name,
+        [
+            _metal_expression_type(
+                preprocessor, argument, type_environment, return_types
+            )
+            for argument in call_arguments
+        ],
+        [
+            [
+                type_text
+                for type_text, _name, _variadic in (
+                    _metal_function_parameter_declarations(
+                        preprocessor, _metal_template_header(template)
+                    )
+                )
+            ]
+            for template in templates
+        ],
+        {structure.name for structure in preprocessor._find_template_structs(source)},
+    )
 
 
 def _metal_reachable_function_return_types(
@@ -18719,7 +18988,7 @@ def _materialize_plain_template_helper_calls(
     materialized_names = dict(known_materializations or {})
     specialization_records: list[dict[str, Any]] = []
     materialized_template_names = {key[0] for key in materialized_names}
-    working = source
+    working = resolve_instance_qualified_type_aliases(preprocessor, source)
     template_structs_by_name: dict[str, Any] = {}
     if include_struct_members:
         for declaration in preprocessor._find_template_structs(source):
@@ -18765,6 +19034,7 @@ def _materialize_plain_template_helper_calls(
         for template in templates:
             for name in (template.name, *_qualified_template_names(template)):
                 templates_by_name.setdefault(name, []).append(template)
+        library_calls = LibraryCallVisibility(preprocessor, working, templates)
         template_spans = preprocessor._find_template_declaration_spans(working)
         reachable_function_spans = preprocessor._reachable_function_spans(
             working,
@@ -19046,6 +19316,13 @@ def _materialize_plain_template_helper_calls(
                             decay_local_array_arguments=decay_local_array_arguments,
                         )
                         if len(inferred_matches) != 1:
+                            child_calls += _template_calls_in_arguments(
+                                preprocessor,
+                                materialized,
+                                templates_by_name,
+                                materialized_template_spans,
+                                child_span[1],
+                            )
                             if (
                                 inferred_matches
                                 or child_name not in concrete_function_names
@@ -19090,6 +19367,7 @@ def _materialize_plain_template_helper_calls(
                 templates_by_name,
                 template_spans,
                 [function.body_span],
+                library_calls,
             )
             if not calls:
                 continue
@@ -19132,7 +19410,31 @@ def _materialize_plain_template_helper_calls(
                     decay_local_array_arguments=decay_local_array_arguments,
                 )
                 if len(inferred_matches) != 1:
-                    if inferred_matches or function_name not in concrete_function_names:
+                    calls += _template_calls_in_arguments(
+                        preprocessor,
+                        working,
+                        templates_by_name,
+                        template_spans,
+                        span[1],
+                        library_calls,
+                    )
+                    if (
+                        not inferred_matches
+                        and not template_arguments
+                        and _metal_call_chooses_library_overload(
+                            preprocessor,
+                            working,
+                            function_name,
+                            candidate_templates,
+                            call_arguments,
+                            call_type_environment,
+                            return_types,
+                        )
+                    ):
+                        materialized_template_names.add(function_name)
+                    elif (
+                        inferred_matches or function_name not in concrete_function_names
+                    ):
                         unresolved_template_names.add(function_name)
                     continue
                 template, arguments, parameter_declarations = inferred_matches[0]
@@ -22269,7 +22571,9 @@ def _metal_dispatch_bool_callbacks_defer_to_frontend(
     )
 
 
-METAL_MATERIALIZATION_CACHE_LIMIT = 8
+# A project translates every entry point for one target before it starts on the next one.
+METAL_MATERIALIZATION_CACHE_LIMIT = 256
+METAL_MATERIALIZATION_CACHE_TEXT_LIMIT = 64 * 1024 * 1024
 # Dispatch and target-lowering options are applied after materialization. They
 # are withheld from it, so a reuse key over the remaining options covers every
 # option materialization can read. Its returned frontend options omit them too.
@@ -22319,6 +22623,20 @@ def _metal_materialization_text_token(text: str) -> list[str]:
     return ["text", digest]
 
 
+def _metal_materialization_target_class(
+    target: str, source_options: Mapping[str, Any]
+) -> str:
+    """What the instantiated text takes from its target, so that targets with equal text share one result.
+
+    Only results without diagnostics are kept, and nothing else in them names the target.
+    """
+    if source_options.get(TEMPLATE_VARIANTS_SOURCE_OPTION):
+        # A manifest can list the variants of one target.
+        return f"target:{target}"
+    decays = target in _METAL_ARRAY_DECAY_TEMPLATE_TARGETS
+    return "arrays-decay" if decays else "arrays-stay"
+
+
 def _metal_materialization_cache_key(
     *,
     unit: ProjectTranslationUnit,
@@ -22345,7 +22663,7 @@ def _metal_materialization_cache_key(
         payload = [
             ["unit", _metal_materialization_text_token(unit_payload)],
             ["path", _metal_materialization_cache_token(os.fspath(unit.path))],
-            ["target", _metal_materialization_cache_token(target)],
+            ["target", _metal_materialization_target_class(target, source_options)],
             ["variant", _metal_materialization_cache_token(variant)],
             ["entryPoint", _metal_materialization_cache_token(entry_point)],
             ["source", _metal_materialization_text_token(source)],
@@ -22406,8 +22724,28 @@ def _retain_metal_materialization(
     with _metal_materialization_cache_lock:
         _metal_materialization_cache[key] = copy.deepcopy(result)
         _metal_materialization_cache.move_to_end(key)
-        while len(_metal_materialization_cache) > METAL_MATERIALIZATION_CACHE_LIMIT:
-            _metal_materialization_cache.popitem(last=False)
+        text_size = sum(
+            len(kept.text) for kept in _metal_materialization_cache.values()
+        )
+        while _metal_materialization_cache and (
+            len(_metal_materialization_cache) > METAL_MATERIALIZATION_CACHE_LIMIT
+            or text_size > METAL_MATERIALIZATION_CACHE_TEXT_LIMIT
+        ):
+            _key, dropped = _metal_materialization_cache.popitem(last=False)
+            text_size -= len(dropped.text)
+
+
+def _is_plain_metal_function(preprocessor, source: str, name: str | None) -> bool:
+    """Whether ``name`` is a function of ``source`` outside of templates, which needs no instantiation of a kernel."""
+    if name is None:
+        return False
+    templates = preprocessor._find_template_declaration_spans(source)
+    return any(
+        definition.name == name
+        for definition in preprocessor._find_non_template_function_definitions(
+            source, templates
+        )
+    )
 
 
 def _project_template_materialization_for_artifact(
@@ -22623,15 +22961,17 @@ def _project_template_materialization_for_artifact(
     all_source_instantiations = preprocessor._find_project_template_instantiations(
         preprocessed
     )
-    source_instantiations = (
-        all_source_instantiations
-        if entry_point is None
-        else [
-            instantiation
-            for instantiation in all_source_instantiations
-            if instantiation.host_name == entry_point
-        ]
-    )
+    source_instantiations = [
+        instantiation
+        for instantiation in all_source_instantiations
+        if instantiation.host_name == entry_point
+    ]
+    if not source_instantiations and not _is_plain_metal_function(
+        preprocessor, preprocessed, entry_point
+    ):
+        # The whole source, or an entry that this source does not define: every one of them stays.
+        entry_point = None
+        source_instantiations = all_source_instantiations
     # A concrete functor is materialized below or, in a source without function templates, when the unit is parsed.
     # Diagnose any residue after specialization, not before it has run.
     unsupported_type_records = unresolved_type_records
@@ -23036,6 +23376,16 @@ def _project_template_materialization_for_artifact(
         templates_by_name=template_lookup,
         source_contexts=source_instantiation_contexts,
         existing_materialized_names={
+            # A helper with a name of its own, already written for a call with constraints.
+            **{
+                preprocessor._template_specialization_key(
+                    template_name, list(arguments)
+                ): materialized_name
+                for materialized_name, keys in constrained_instantiations(
+                    preprocessor
+                ).items()
+                for template_name, arguments in keys
+            },
             **source_instantiation_materialized_names,
             **call_site_materialized_names,
             **{
@@ -23048,6 +23398,11 @@ def _project_template_materialization_for_artifact(
     )
     materialized = inherited_materialization.text
     specializations.extend(inherited_materialization.specializations)
+    materialized = (
+        preprocessor._materialize_inferred_constrained_template_function_calls(
+            materialized
+        )
+    )
     concrete_materializations = _metal_concrete_function_materializations(
         preprocessor,
         materialized,
@@ -23055,12 +23410,6 @@ def _project_template_materialization_for_artifact(
             **source_instantiation_materialized_names,
             **call_site_materialized_names,
         },
-    )
-
-    materialized = (
-        preprocessor._materialize_inferred_constrained_template_function_calls(
-            materialized
-        )
     )
     (
         materialized,
@@ -23175,6 +23524,9 @@ def _project_template_materialization_for_artifact(
         *explicit_template_names,
         *inferred_plain_template_names,
     } - qualified_call_names
+    structure_call_names = templates_called_by_structures(
+        preprocessor, materialized, remaining_templates
+    )
     for template in remaining_templates:
         if _metal_template_is_struct_member(
             preprocessor,
@@ -23188,6 +23540,14 @@ def _project_template_materialization_for_artifact(
             # stripped or reported as unresolved template materializations (e.g. the
             # spurious `complex64_t<T>` / `operator<T>` records from MLX complex.h
             # and the binary-op functors).
+            continue
+        if template.name in structure_call_names and (
+            template.name in explicitly_materialized_names
+            or current_reachable_function_spans
+            and template.name not in reachable_template_names
+        ):
+            # A structure made concrete by the passes below brings the calls of its members in.
+            deferred_constexpr_template_names.add(template.name)
             continue
         if template.name in explicitly_materialized_names:
             body_start = preprocessor._find_next_top_level_char(
@@ -23493,6 +23853,17 @@ def _project_template_materialization_for_artifact(
     materialized = preprocessor._fold_proven_explicit_static_constexpr_calls(
         materialized
     )
+    if any(
+        template.name in structure_call_names and template.template_constraints
+        for template in remaining_templates
+    ):
+        # The members of structures that became concrete name their constrained templates now, as
+        # ``init = zero<float2>()`` does, where ``zero`` has an ``enable_if_t`` parameter.
+        materialized = (
+            preprocessor._materialize_inferred_constrained_template_function_calls(
+                materialized
+            )
+        )
     late_known_materializations = {
         **_metal_concrete_function_materializations(
             preprocessor,
@@ -23505,30 +23876,40 @@ def _project_template_materialization_for_artifact(
         ),
         **post_member_materialized_names,
     }
-    (
-        materialized,
-        late_helper_specializations,
-        late_materialized_template_names,
-        _late_materialized_names,
-    ) = _materialize_plain_template_helper_calls(
-        preprocessor,
-        materialized,
-        work_budget=explicit_work_budget,
-        include_struct_members=True,
-        decay_local_array_arguments=target in _METAL_ARRAY_DECAY_TEMPLATE_TARGETS,
-        known_materializations=late_known_materializations,
-    )
-    specializations.extend(late_helper_specializations)
-    if late_helper_specializations:
+    late_materialized_template_names: set[str] = set()
+    while True:
+        (
+            materialized,
+            late_helper_specializations,
+            late_template_names,
+            late_materialized_names,
+        ) = _materialize_plain_template_helper_calls(
+            preprocessor,
+            materialized,
+            work_budget=explicit_work_budget,
+            include_struct_members=True,
+            decay_local_array_arguments=target in _METAL_ARRAY_DECAY_TEMPLATE_TARGETS,
+            known_materializations=late_known_materializations,
+        )
+        specializations.extend(late_helper_specializations)
+        late_materialized_template_names |= set(late_template_names)
+        if not late_helper_specializations:
+            break
         # A late helper body can still spell struct template-ids
         # (``device S<uchar>*``, ``Op op;``). Bind them to concrete structs and
-        # lower the members those structs bring, such as a functor call.
+        # lower the members those structs bring, such as a functor call. A
+        # member that arrives this way may call a template helper of its own,
+        # as ``Pad::source(x)`` in ``near<Pad, T>`` does, so look again then.
+        with_late_helpers = materialized
         materialized = _lower_metal_struct_members_with_generated_aliases(
             preprocessor,
             materialized,
             work_budget=explicit_work_budget,
             prematerialize=True,
         )
+        if materialized == with_late_helpers:
+            break
+        late_known_materializations.update(late_materialized_names)
     removable_template_names = {
         *deferred_constexpr_template_names,
         *late_materialized_template_names,
@@ -23551,9 +23932,11 @@ def _project_template_materialization_for_artifact(
     # can name a helper specialization nothing materialized (`get_twiddle<float>` in a dead `write_strided`).
     # Drop those members, as direct preprocessing does, before the residue scanners below.
     materialized = prune_unreferenced_specialization_members(preprocessor, materialized)
+    with_unused_callers = materialized
     materialized = remove_unused_callers_of_dropped_templates(
         preprocessor, materialized, source_template_function_names
     )
+    dropped_unused_callers = materialized != with_unused_callers
 
     # Missing-argument records gathered before late member lowering are only
     # provisional.  Drop one when every reachable call for that helper was
@@ -23655,6 +24038,8 @@ def _project_template_materialization_for_artifact(
         and not preprocessor._materialized_struct_specializations
         and not unsupported
         and not stripped_diagnostic_helpers
+        and len(source_instantiations) == len(all_source_instantiations)
+        and not dropped_unused_callers
     ):
         return None
     # The source is parsed without preprocessing, so the materialized return-type enablers are folded to the
@@ -23725,8 +24110,12 @@ def materialize_metal_source_for_target(
     include_paths: Sequence[str] = (),
     defines: Mapping[str, str] | None = None,
     source_options: Mapping[str, Any] | None = None,
+    entry_point: str | None = None,
 ) -> ProjectTemplateMaterializedSource | None:
-    """Materialize reachable Metal specializations for a direct translation."""
+    """Materialize reachable Metal specializations for a direct translation.
+
+    ``entry_point`` leaves out what only other kernels need, which a file of hundreds of instantiations is mostly.
+    """
 
     normalized_target = normalize_backend_name(target) or target.strip().lower()
     if normalized_target in {"cgl", "crossgl", "metal"}:
@@ -23758,6 +24147,7 @@ def materialize_metal_source_for_target(
         include_paths=tuple(include_paths),
         source_options=options,
         source=source,
+        entry_point=entry_point,
         fail_closed=True,
     )
     if materialized is not None and materialized.blocked:
@@ -26885,27 +27275,6 @@ def _resolved_project_specialization_constants(
                     )
                 )
                 record["status"] = "invalid-default"
-        elif not deferred:
-            diagnostics.append(
-                _specialization_diagnostic(
-                    declaration,
-                    unit,
-                    target,
-                    variant,
-                    code="project.translate.specialization-value-required",
-                    message=(
-                        f"Target {target} cannot defer required specialization "
-                        f"constant '{declaration.name}' (id {declaration.constant_id}); "
-                        "configure a concrete value by source name or numeric id."
-                    ),
-                    details={
-                        "name": declaration.name,
-                        "id": declaration.constant_id,
-                        "sourceType": declaration.source_type,
-                    },
-                )
-            )
-            record["status"] = "missing-required"
         elif declaration.has_default:
             record["status"] = "defaulted"
             record["valueProvenance"] = {
@@ -26913,10 +27282,14 @@ def _resolved_project_specialization_constants(
                 "path": f"{unit.relative_path}:{declaration.location.line}",
             }
         else:
+            # Every target has a form for a value that only the host knows: a macro in HLSL, an override in WGSL,
+            # a parameter or a module variable elsewhere.
+            record["deferred"] = True
             record["status"] = "required"
             record["valueProvenance"] = {"kind": "runtime-override-required"}
         records.append(record)
 
+    deferred = deferred or any(record["deferred"] for record in records)
     status = "deferred" if deferred else "concrete"
     if any(diagnostic.severity == "error" for diagnostic in diagnostics):
         status = "failed"
@@ -26930,6 +27303,8 @@ def _resolved_project_specialization_constants(
         "concreteCount": sum("concreteValue" in record for record in records),
         "source": "shared-crossgl-specialization",
     }
+    if target not in DEFERRED_SPECIALIZATION_TARGETS and metadata["concreteCount"]:
+        metadata["mode"] = "concrete-crossgl-variant"
     if any(record.get("frozen") for record in records):
         metadata["mode"] = "concrete-crossgl-variant"
         if status != "failed" and not any(record["deferred"] for record in records):
@@ -27172,9 +27547,14 @@ def _materialize_crossgl_specialization_constants(
 
 def _entry_scoped_specialization_names(
     unit: ProjectTranslationUnit,
+    source: str,
     source_ast: Any,
     entry_point: str,
     target: str,
+    *,
+    input_path: Path,
+    include_paths: Sequence[str],
+    defines: Mapping[str, str],
     source_options: Mapping[str, Any],
 ) -> set[str] | None:
     try:
@@ -27189,12 +27569,23 @@ def _entry_scoped_specialization_names(
                 or cgl_spec is None
             ):
                 return None
-            reverse_codegen = source_spec.create_reverse_codegen(
-                _reachability_source_options(source_options)
+            read = functools.partial(
+                imported_crossgl,
+                source_spec,
+                source,
+                file_path=str(input_path),
+                include_paths=include_paths,
+                defines=defines,
             )
-            if reverse_codegen is None:
+            try:
+                # The artifact is written from the same text, which is therefore read only once.
+                intermediate = read(source_options=source_options, ast=source_ast)
+            except Exception:  # noqa: BLE001
+                intermediate = read(
+                    source_options=_reachability_source_options(source_options)
+                )
+            if intermediate is None:
                 return None
-            intermediate = reverse_codegen.generate(source_ast)
             crossgl_ast = cgl_spec.parse(
                 intermediate,
             )
@@ -27323,7 +27714,15 @@ def _project_specialization_metadata_for_input(
     )
     if entry_point is not None:
         reachable_names = _entry_scoped_specialization_names(
-            unit, ast, entry_point, target, source_options
+            unit,
+            source,
+            ast,
+            entry_point,
+            target,
+            input_path=input_path,
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
         )
         if reachable_names is None and declarations:
             declarations = []
@@ -27559,6 +27958,7 @@ def _crossgl_ast_for_project_target(
     entry_point: str | None = None,
     word_views: bool = False,
     narrow_buffer_layout: str = "widened",
+    imported_only: bool = False,
 ) -> Any:
     register_default_sources()
     source_spec = SOURCE_REGISTRY.get(source_backend)
@@ -27585,26 +27985,19 @@ def _crossgl_ast_for_project_target(
                 source = materialized.text
                 parser_defines = materialized.defines
                 parser_options = _frontend_source_options(materialized.source_options)
-        source_ast = source_spec.parse(
+        intermediate = imported_crossgl(
+            source_spec,
             source,
             file_path=str(input_path),
             include_paths=include_paths,
             defines=parser_defines,
             source_options=parser_options,
+            target=normalize_backend_name(target) or target,
         )
-        lower_default_arguments(source_ast)
-        if source_spec.reverse_codegen_factory is None:
+        if intermediate is None:
             raise ValueError(
                 f"Reverse translation not supported for source backend {source_backend}"
             )
-        reverse_codegen = source_spec.create_reverse_codegen(parser_options)
-        if reverse_codegen is None:
-            raise ValueError(
-                f"Reverse translation not supported for source backend {source_backend}"
-            )
-        if source_backend == "slang":
-            reverse_codegen.target = normalize_backend_name(target) or target
-        intermediate = reverse_codegen.generate(source_ast)
 
     ast = cgl_spec.parse(
         intermediate,
@@ -27612,6 +28005,11 @@ def _crossgl_ast_for_project_target(
     ast.annotations["dispatch_region_intermediate_hash"] = hashlib.sha256(
         intermediate.encode("utf-8")
     ).hexdigest()
+    if imported_only:
+        return ast
+    link_sources(
+        ast, input_path, split_linked_sources(source_options)[0], target, load=None
+    )
     ast = fold_frozen_specialization_branches(ast, frozen_constants)
     if word_views:
         request_word_views(ast)
@@ -29966,6 +30364,35 @@ def _translate_project_impl(
                             **translation_source_options,
                             METAL_KEEP_TARGET_CONSTANT_LAYOUTS_SOURCE_OPTION: True,
                         }
+                    linked_sources = [
+                        LinkedSource(
+                            linked_path,
+                            functools.partial(
+                                _crossgl_ast_for_project_target,
+                                input_path=Path(linked_path),
+                                source_backend=unit.source_backend,
+                                original_source_backend=unit.source_backend,
+                                target=target,
+                                include_paths=include_paths,
+                                defines=defines,
+                                source_options={
+                                    **source_options,
+                                    METAL_KEEP_TARGET_CONSTANT_LAYOUTS_SOURCE_OPTION: (
+                                        True
+                                    ),
+                                },
+                                imported_only=True,
+                            ),
+                        )
+                        for linked_path in resolved_linked_sources(
+                            config.root, source_options, unit.path
+                        )
+                    ]
+                    if linked_sources:
+                        translation_source_options = {
+                            **translation_source_options,
+                            LINKED_SOURCES_OPTION: linked_sources,
+                        }
                     (
                         specialization_constants,
                         specialization_materialization,
@@ -30075,7 +30502,11 @@ def _translate_project_impl(
                         translation_defines = (
                             defines if unit.source_backend in {"cgl", "crossgl"} else {}
                         )
-                        translation_source_options = {}
+                        translation_source_options = (
+                            {LINKED_SOURCES_OPTION: linked_sources}
+                            if linked_sources
+                            else {}
+                        )
                     translate_kwargs: dict[str, Any] = {
                         "backend": target,
                         "save_shader": str(output_path),
@@ -50713,7 +51144,7 @@ def _artifact_identity(record: Mapping[str, Any]) -> ArtifactIdentity | None:
 
 
 def _expected_artifact_identity(
-    root_path: Path,
+    resolved_root: Path | PureWindowsPath,
     project_output_path: Path,
     source: str,
     target: str,
@@ -50735,10 +51166,20 @@ def _expected_artifact_identity(
     )
     if normalized_target == "webgl" and stage in WEBGL_PROJECT_GLSLANG_STAGE_BY_LABEL:
         expected_relative = _webgl_stage_relative_path(expected_relative, stage)
-    expected_path = (output_base / expected_relative).resolve()
-    if not _is_relative_to(expected_path, root_path):
+    # A parallel publisher may replace this file between two resolutions. Use
+    # one snapshot for containment and naming. If NTFS reported the old handle
+    # under its delete-pending directory, resolve the original path once more.
+    path = output_base / expected_relative
+    resolved = _resolved_comparison_path(path)
+    if isinstance(resolved, PureWindowsPath) and resolved.is_relative_to(
+        PureWindowsPath(resolved.anchor, "$Extend", "$Deleted")
+    ):
+        resolved = _resolved_comparison_path(path)
+    try:
+        relative = resolved.relative_to(resolved_root)
+    except ValueError:
         return None
-    return source, normalized_target, _relpath(expected_path, root_path), variant
+    return source, normalized_target, relative.as_posix(), variant
 
 
 def _artifact_variant_identity(record: Mapping[str, Any]) -> str | None:
@@ -50837,6 +51278,7 @@ def _expected_artifact_identities(
     ) = None,
 ) -> set[ArtifactIdentity]:
     expected_identities = set()
+    resolved_root = _resolved_comparison_path(root_path)
     for unit in units:
         source = (
             unit.relative_path
@@ -50863,7 +51305,7 @@ def _expected_artifact_identities(
                         artifacts, source, target, variant
                     ):
                         identity = _expected_artifact_identity(
-                            root_path,
+                            resolved_root,
                             project_output_path,
                             source,
                             target,
@@ -58882,6 +59324,7 @@ def _directx_dxc_smoke_commands(
     compiler_arguments = (
         *dxc_compiler_arguments_for_source(source),
         *dxc_host_workgroup_size_check_arguments(source),
+        *dxc_specialization_check_arguments(source),
     )
     entry_profiles = _directx_dxc_entry_profiles(artifact_path, artifact=artifact)
     if entry_profiles is None:

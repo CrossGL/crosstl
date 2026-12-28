@@ -23,6 +23,7 @@ from ..ast import (
     WaveOpNode,
 )
 from ..refusals import HipRefusal
+from ..semantics.constant_table_arguments import constant_array_parameters
 from ..semantics.declared_types import declared_type_names
 from ..semantics.double_literals import type_double_literals
 from ..semantics.structured_buffer_counters import (
@@ -37,6 +38,7 @@ from .comma_expressions import (
     is_comma_expression,
 )
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
+from .cpp_keyword_names import rename_cpp_keyword_names
 from .cuda_componentwise_math import componentwise_math_result_type
 from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
@@ -267,6 +269,7 @@ class HipCodeGen(
         self.function_return_types = {}
         self.function_parameters_by_name = {}
         self.value_array_struct_names = frozenset()
+        self.constant_array_parameters = frozenset()
         self.helper_functions = {}
         self.volatile_memory_names = set()
         self.query_resource_names = set()
@@ -343,7 +346,7 @@ class HipCodeGen(
         # A user function named like a device library function would redefine it or make its calls ambiguous.
         node = rename_cuda_library_functions(node)
         # A program-scope value is declared in the global namespace, where C++ reserves names that start with ``_``.
-        node = rename_reserved_program_names(node)
+        node = rename_reserved_program_names(rename_cpp_keyword_names(node))
         # GLSL's lessThan, equal, not and the other relational built-ins are the componentwise operators.
         lower_relational_builtins(node)
         # An unsuffixed literal takes the type its context requires, and C++ needs no ``f`` where that is ``double``.
@@ -371,6 +374,7 @@ class HipCodeGen(
             node, self.type_name_string
         )
         self.value_array_struct_names = collect_struct_names(node)
+        self.constant_array_parameters = constant_array_parameters(node)
         self.helper_functions = {}
         self.volatile_memory_names = set()
         # File-scope constants already folded, by name (cuda_constant_folding).
@@ -406,27 +410,7 @@ class HipCodeGen(
             }
         )
         self.reject_unsupported_generic_functions(node)
-        (
-            self.query_resource_names,
-            self.query_metadata_function_params,
-        ) = self.collect_resource_query_requirements(node)
-        (
-            self.structured_buffer_length_names,
-            self.structured_buffer_length_function_params,
-        ) = self.collect_structured_buffer_length_requirements(node)
-        self.query_functions_by_name = {
-            getattr(func, "name", None): func
-            for func in self.query_collect_functions(node)
-        }
-        self.query_functions_by_name = {
-            name: func for name, func in self.query_functions_by_name.items() if name
-        }
-        function_names = [
-            getattr(func, "name", None) for func in self.query_collect_functions(node)
-        ]
-        self.overloaded_function_names = {
-            name for name in function_names if name and function_names.count(name) > 1
-        }
+        self.prepare_resource_query_metadata(node)
         self.reserve_explicit_hip_resource_bindings(node)
 
         self.add_includes()

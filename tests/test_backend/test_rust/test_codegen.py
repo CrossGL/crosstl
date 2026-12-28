@@ -1356,11 +1356,11 @@ def test_rust_gpu_image_macro_types_drive_resource_parameters():
     """
     result = parse_and_generate(code)
 
-    assert "typedef sampler2D Image2d;" in result
+    assert "typedef texture2D Image2d;" in result
     assert "fragment main_fs {" in result
-    assert "Image2d sampled_tex @ set(2) @ binding(5);" in result
+    assert "texture2D sampled_tex @ set(2) @ binding(5);" in result
     assert "image2D storage_tex @ rgba16f @ set(3) @ binding(1);" in result
-    assert "sampler2D direct_tex @ set(4) @ binding(2);" in result
+    assert "texture2D direct_tex @ set(4) @ binding(2);" in result
 
 
 def test_rust_gpu_typed_buffer_resource_parameters_codegen_from_upstream():
@@ -1470,12 +1470,12 @@ def test_rust_gpu_image_query_and_fetch_methods_codegen_from_upstream_compiletes
 
     result = parse_and_generate(code)
 
-    assert "sampler2D sampled_image @ set(0) @ binding(0)" in result
+    assert "texture2D sampled_image @ set(0) @ binding(0)" in result
     assert "image2D storage_image @ set(0) @ binding(1)" in result
     assert "sampler2DMS ms_image @ set(0) @ binding(2)" in result
-    assert "let texel = texelFetch(sampled_image, ivec2(0, 1), 0);" in result
-    assert "let sampled = texture(sampled_image, sampler_, vec2(0.0, 1.0));" in result
-    assert "let stored = imageLoad(storage_image, ivec2(0, 1));" in result
+    assert "vec4 texel = texelFetch(sampled_image, ivec2(0, 1), 0);" in result
+    assert "vec4 sampled = texture(sampled_image, sampler_, vec2(0.0, 1.0));" in result
+    assert "vec4 stored = imageLoad(storage_image, ivec2(0, 1));" in result
     assert "imageStore(storage_image, uvec2(0, 1), stored);" in result
     assert "size_out = textureSize(sampled_image, 0);" in result
     assert "storage_size_out = imageSize(storage_image);" in result
@@ -1511,7 +1511,7 @@ def test_rust_gpu_image_query_lod_method_codegen_from_upstream_compiletest():
 
     result = parse_and_generate(code)
 
-    assert "sampler2D image @ set(0) @ binding(0)" in result
+    assert "texture2D image @ set(0) @ binding(0)" in result
     assert "sampler sampler_ @ set(0) @ binding(1)" in result
     assert "output = textureQueryLod(image, sampler_, vec2(0.0, 1.0));" in result
     assert ".query_lod(" not in result
@@ -1538,8 +1538,8 @@ def test_rust_gpu_fetch_with_lod_method_codegen_from_upstream_compiletest():
 
     result = parse_and_generate(code)
 
-    assert "sampler2D image @ set(0) @ binding(0)" in result
-    assert "let texel = texelFetch(image, ivec2(0, 1), 0);" in result
+    assert "texture2D image @ set(0) @ binding(0)" in result
+    assert "vec4 texel = texelFetch(image, ivec2(0, 1), 0);" in result
     assert "output = texel;" in result
     assert ".fetch_with_lod(" not in result
     crosstl.translator.parse(result)
@@ -1566,7 +1566,7 @@ def test_rust_gpu_image_gather_method_codegen_from_spirv_std_api():
 
     result = parse_and_generate(code)
 
-    assert "sampler2D tex @ set(0) @ binding(0)" in result
+    assert "texture2D tex @ set(0) @ binding(0)" in result
     assert "sampler sampler_ @ set(0) @ binding(1)" in result
     assert "gathered = textureGather(tex, sampler_, uv, 2);" in result
     assert ".gather(" not in result
@@ -1601,7 +1601,7 @@ def test_rust_gpu_gather_with_offset_codegen_from_spirv_std_api():
 
     result = parse_and_generate(code)
 
-    assert "sampler2D tex @ set(0) @ binding(0)" in result
+    assert "texture2D tex @ set(0) @ binding(0)" in result
     assert "sampler sampler_ @ set(0) @ binding(1)" in result
     assert "gathered = textureGatherOffset(tex, sampler_, uv, offset, 2);" in result
     assert ".gather_with(" not in result
@@ -1631,7 +1631,7 @@ def test_rust_gpu_vector_splat_codegen_from_image_components_compiletest():
 
     result = parse_and_generate(code)
 
-    assert "sampler2D image1 @ set(0) @ binding(0)" in result
+    assert "texture2D image1 @ set(0) @ binding(0)" in result
     # components=1: rust-gpu's fetch returns the f32 texel, CrossGL's texelFetch the vec4 one.
     assert "float t1 = texelFetch(image1, coords, 0).x;" in result
     assert "output = vec4(t1);" in result
@@ -1769,9 +1769,9 @@ def test_rust_gpu_sample_with_and_depth_project_methods_codegen_from_upstream():
 
     result = parse_and_generate(code)
 
-    assert "sampler2D color_image @ set(0) @ binding(0)" in result
-    assert "sampler2D projected_image @ set(0) @ binding(1)" in result
-    assert "sampler2D depth_image @ set(0) @ binding(2)" in result
+    assert "texture2D color_image @ set(0) @ binding(0)" in result
+    assert "texture2D projected_image @ set(0) @ binding(1)" in result
+    assert "texture2D depth_image @ set(0) @ binding(2)" in result
     assert "lod_color = textureLod(color_image, sampler_, uv, 0.0);" in result
     assert "grad_color = textureGrad(color_image, sampler_, uv, uv, uv);" in result
     assert "biased_color = texture(color_image, sampler_, uv, 0.25);" in result
@@ -1872,7 +1872,7 @@ def test_rust_gpu_glam_vec3a_constructor_codegen_from_depth_sample_compiletest()
 
     result = parse_and_generate(code)
 
-    assert "sampler2DArray image_array @ set(0) @ binding(0)" in result
+    assert "texture2DArray image_array @ set(0) @ binding(0)" in result
     assert "vec3 v3 = vec3(0.0, 0.0, 1.0);" in result
     assert "output = textureCompare(image_array, sampler_, v3, 1.0);" in result
     assert "glam_Vec3A" not in result
@@ -1947,7 +1947,7 @@ def test_rust_gpu_runtime_descriptor_array_image_type_codegen_from_upstream():
     result = parse_and_generate(code)
 
     assert "sampler sampler_ @ set(0) @ binding(0)" in result
-    assert "sampler2D slice[] @ set(0) @ binding(1)" in result
+    assert "texture2D slice[] @ set(0) @ binding(1)" in result
     assert "vec4 output" in result
     assert "RuntimeArray<Image!(" not in result
     crosstl.translator.parse(result)
@@ -2266,7 +2266,7 @@ def test_rust_gpu_subgroup_composite_primitive_name_binding_codegen_reparse():
     assert "uvec3 inv_id_3d @ gl_LocalInvocationID" in result
     assert "RWStructuredBuffer<uint> output @ set(0) @ binding(0)" in result
     assert "bool bool_ = disassembly(my_struct);" in result
-    assert "output[0] = u32::from(bool_);" in result
+    assert "output[0] = uint(bool_);" in result
     assert "AssignmentNode" not in result
     assert "let bool = " not in result
     crosstl.translator.parse(result)
@@ -5447,7 +5447,7 @@ def test_tuple_pattern_if_let_expression_initializer_conversion():
         assert "LetPatternConditionNode" not in result
         assert "auto _rust_match_tuple_0;" in result
         assert "if (is_Some(def_location))" in result
-        assert "_rust_match_tuple_0 = (def_location.0, def_location.1,);" in result
+        assert "_rust_match_tuple_0 = (def_location_.0, def_location_.1,);" in result
         assert (
             "_rust_match_tuple_0 = (unknown_file_metadata(cx), UNKNOWN_LINE_NUMBER,);"
             in result
@@ -9414,9 +9414,9 @@ def test_let_else_shadowing_conversion():
         binding_index = result.index("value;", subject_index)
         assert subject_index < binding_index
         assert "if (!(_rust_match_subject_0.is_some))" in result
-        assert "value = _rust_match_subject_0.value;" in result
+        assert "int value_ = _rust_match_subject_0.value;" in result
         assert "return 0;" in result
-        assert "return value;" in result
+        assert "return value_;" in result
     except Exception as e:
         pytest.fail(f"Let else shadowing conversion failed: {e}")
 
@@ -10759,7 +10759,7 @@ def test_nested_try_expression_conversion():
         result = parse_and_generate(code)
 
         assert "Result_int_int _rust_try_subject_0 = value;" in result
-        assert "wrapped = Ok(_rust_try_value_0);" in result
+        assert "wrapped = Result_int_int(true, _rust_try_value_0, 0);" in result
         assert "Result_int_int _rust_try_subject_1 = value;" in result
         assert "receiver.store(_rust_try_value_1);" in result
         assert "return wrapped;" in result
@@ -11150,7 +11150,9 @@ def test_spirv_specialization_and_workgroup_attribute_codegen_from_dev_guide():
 
     assert "const uint x_u64_lo @ constant_id(100) = 0u;" in result
     assert "const uint x_u64_hi @ constant_id(101) = 0u;" in result
-    assert "let x_u64 = ((uint64_t(x_u64_hi) << 32) | uint64_t(x_u64_lo));" in result
+    assert (
+        "uint64_t x_u64 = ((uint64_t(x_u64_hi) << 32) | uint64_t(x_u64_lo));" in result
+    )
     assert "compute shared_" in result
     assert "shared vec4 tile[4];" in result
     assert "void main() @numthreads(32, 1, 1)" in result

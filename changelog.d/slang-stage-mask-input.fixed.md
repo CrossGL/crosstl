@@ -1,0 +1,1 @@
+- Slang reads a single signed or unsigned SPIR-V fragment sample-mask word through `SV_Coverage`, keeping the declared array type for helpers.

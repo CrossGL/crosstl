@@ -202,7 +202,8 @@ def fold_concrete_conditional_types(preprocessor: Any, code: str) -> str:
     """``code`` with the selections outside templates whose condition is a number, as ``conditional_t<0 == 2, uint, T>``.
 
     The members of a class template instance spell the selection that the template declares. The parameters and results
-    of its functions have to name the type for overload resolution. Enumerators in the condition are read as numbers.
+    of its functions have to name the type for overload resolution. Enumerators in the condition are read as numbers, and
+    type traits of concrete types as their values.
     """
     if "conditional" not in code:
         return code
@@ -210,9 +211,14 @@ def fold_concrete_conditional_types(preprocessor: Any, code: str) -> str:
     ignored = preprocessor._find_comment_and_literal_spans(code)
 
     def evaluate(condition: str) -> Tuple[bool, Optional[int]]:
-        return preprocessor._evaluate_static_integral_expression(
-            with_enumerator_values(condition, preprocessor._enumerator_values)
-        )
+        condition = with_enumerator_values(condition, preprocessor._enumerator_values)
+        folded = preprocessor._evaluate_static_integral_expression(condition)
+        if folded[0]:
+            return folded
+        try:
+            return True, int(preprocessor._evaluate_boolean_constraint(condition, {}))
+        except preprocessor._UnrecognizedConstraint:
+            return folded
 
     aliases = AliasTemplateTypes(preprocessor, code)
     edits = []

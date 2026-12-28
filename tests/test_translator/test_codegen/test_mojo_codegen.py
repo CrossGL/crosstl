@@ -61,11 +61,11 @@ from crosstl.translator.parser import Parser
 from crosstl.translator.refusals import MojoRefusal
 
 # A Mojo kernel receives an HLSL structured or byte-address buffer only as a pointer argument
-# (mojo_buffer_objects): every other place of a buffer object, and an append or consume buffer, is refused.
+# (mojo_buffer_objects). Consume buffers and buffer objects in other positions are refused.
 MOJO_BUFFER_OBJECT_PLACES = (
     r"Mojo receives an HLSL \w+ only as a kernel argument declared outside a function"
 )
-MOJO_APPEND_CONSUME_BUFFER = r"Mojo has no append or consume buffer"
+MOJO_CONSUME_BUFFER = r"Unsupported ConsumeStructuredBuffer"
 
 
 def tokenize_code(code: str) -> List:
@@ -2625,7 +2625,7 @@ def test_direct_buffer_op_nodes_emit_mojo_pointer_code_without_ast_repr():
         raw=("RWByteAddressBuffer", None),
     )
     codegen.mojo_buffer_length_names = {"values"}
-    codegen.declare_mojo_buffer_length_argument("values", {})
+    codegen.declare_mojo_buffer_companions("values", {})
     values = IdentifierNode("values")
     output = IdentifierNode("output")
     raw = IdentifierNode("raw")
@@ -13078,13 +13078,13 @@ def test_unsupported_buffer_counter_and_byte_address_atomic_methods_are_diagnost
         generate_code(parse_code(tokenize_code(invalid_readonly_atomic)))
 
     invalid_counter = """
-    RWStructuredBuffer<int> values;
+    RWByteAddressBuffer values;
 
     uint invalidCounter() {
         return values.IncrementCounter();
     }
     """
-    with pytest.raises(ValueError, match="buffer counter method IncrementCounter"):
+    with pytest.raises(ValueError, match="IncrementCounter.*RWByteAddressBuffer"):
         generate_code(parse_code(tokenize_code(invalid_counter)))
 
     invalid_readonly_counter = """
@@ -15882,8 +15882,17 @@ def test_invalid_structured_buffer_member_methods_are_rejected_for_mojo_codegen(
         return values.Load(index);
     }
     """
-    with pytest.raises(ValueError, match=MOJO_APPEND_CONSUME_BUFFER):
+    with pytest.raises(
+        ValueError, match="buffer_load.*append-only AppendStructuredBuffer"
+    ):
         generate_code(parse_code(tokenize_code(invalid_member_load)))
+
+    invalid_index = """
+    AppendStructuredBuffer<int> values;
+    int invalidIndex(uint index) { return values[index]; }
+    """
+    with pytest.raises(ValueError, match="index an append-only AppendStructuredBuffer"):
+        generate_code(parse_code(tokenize_code(invalid_index)))
 
     invalid_free_load = """
     ConsumeStructuredBuffer<int> values;
@@ -15892,7 +15901,7 @@ def test_invalid_structured_buffer_member_methods_are_rejected_for_mojo_codegen(
         return buffer_load(values, index);
     }
     """
-    with pytest.raises(ValueError, match=MOJO_APPEND_CONSUME_BUFFER):
+    with pytest.raises(ValueError, match=MOJO_CONSUME_BUFFER):
         generate_code(parse_code(tokenize_code(invalid_free_load)))
 
     invalid_append = """
@@ -15916,16 +15925,16 @@ def test_invalid_structured_buffer_member_methods_are_rejected_for_mojo_codegen(
         generate_code(parse_code(tokenize_code(invalid_consume)))
 
 
-def test_unsupported_buffer_counter_methods_are_rejected_for_mojo_codegen():
-    invalid_increment = """
+def test_buffer_counter_methods_require_read_write_structured_buffers():
+    increment = """
     RWStructuredBuffer<int> values;
 
-    uint invalidIncrement() {
+    uint reserve() {
         return values.IncrementCounter();
     }
     """
-    with pytest.raises(ValueError, match="buffer counter method IncrementCounter"):
-        generate_code(parse_code(tokenize_code(invalid_increment)))
+    code = generate_code(parse_code(tokenize_code(increment)))
+    assert "Atomic[UInt32].fetch_add(valuesCounter, UInt32(1))" in code
 
     invalid_decrement = """
     AppendStructuredBuffer<int> values;
@@ -15934,8 +15943,15 @@ def test_unsupported_buffer_counter_methods_are_rejected_for_mojo_codegen():
         return values.DecrementCounter();
     }
     """
-    with pytest.raises(ValueError, match=MOJO_APPEND_CONSUME_BUFFER):
+    with pytest.raises(ValueError, match="DecrementCounter.*AppendStructuredBuffer"):
         generate_code(parse_code(tokenize_code(invalid_decrement)))
+
+    readonly_append = """
+    readonly AppendStructuredBuffer<int> values;
+    void invalidAppend() { values.Append(1); }
+    """
+    with pytest.raises(ValueError, match="Append.*values.*readonly"):
+        generate_code(parse_code(tokenize_code(readonly_append)))
 
     readonly_increment = """
     readonly RWStructuredBuffer<int> values;
@@ -22291,7 +22307,7 @@ def main():
                 return float(consumed.Consume());
             }
             """,
-            MOJO_APPEND_CONSUME_BUFFER,
+            MOJO_CONSUME_BUFFER,
         ),
         (
             """
@@ -22534,7 +22550,7 @@ def main():
                 };
             }
             """,
-            MOJO_APPEND_CONSUME_BUFFER,
+            MOJO_CONSUME_BUFFER,
         ),
     ],
 )
@@ -22731,7 +22747,7 @@ def main():
                 assigned = ScalarBox(consumed.Consume());
             }
             """,
-            MOJO_APPEND_CONSUME_BUFFER,
+            MOJO_CONSUME_BUFFER,
         ),
     ],
 )
@@ -22976,7 +22992,7 @@ def main():
                 };
             }
             """,
-            MOJO_APPEND_CONSUME_BUFFER,
+            MOJO_CONSUME_BUFFER,
         ),
     ],
 )
@@ -27356,7 +27372,7 @@ def test_separate_texture_and_sampler_objects_for_mojo():
 def test_buffer_block_with_structured_buffer_resource():
     codegen = _mojo_buffer_object_codegen(particles=("StructuredBuffer", "float"))
     codegen.mojo_buffer_length_names = {"particles"}
-    codegen.declare_mojo_buffer_length_argument("particles", {})
+    codegen.declare_mojo_buffer_companions("particles", {})
     buf = IdentifierNode("particles")
     idx = VariableNode("idx", PrimitiveType("uint"))
     count = VariableNode("count", PrimitiveType("uint"))

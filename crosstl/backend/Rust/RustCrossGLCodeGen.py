@@ -4,10 +4,12 @@ import re
 from contextlib import contextmanager
 
 from ..import_refusals import ImportRefusalMixin, RustImportRefused
+from .block_items import declare_block_items_first
 from .buffer_layouts import RustBufferLayoutMixin
 from .calls import RustCallMixin
 from .closure_calls import inline_closure_calls
 from .closures import RustClosureMixin
+from .constant_functions import evaluate_constant_calls, evaluate_repeat_counts
 from .control_flow import RustControlFlowMixin
 from .core_constants import RustCoreConstantMixin
 from .core_functions import RustCoreFunctionMixin
@@ -40,6 +42,9 @@ from .import_tables import (
     RUST_TYPE_MAP,
     TRANSPARENT_BLOCK_NODE_TYPES,
 )
+from .index_impls import RustIndexImplMixin
+from .into_conversions import write_into_as_from
+from .iterator_calls import expand_iterator_calls
 from .literal_locals import RustLiteralLocalMixin
 from .literal_widths import RustLiteralWidthMixin
 from .loop_control import RustLoopControlMixin
@@ -55,9 +60,12 @@ from .RustAst import *
 from .RustLexer import *
 from .RustParser import *
 from .slice_byte_buffers import RustSliceByteBufferMixin
+from .slice_lookups import expand_slice_lookups
 from .spirv_arch_calls import RustSpirvArchCallMixin
 from .stage_interfaces import RustStageInterfaceMixin
 from .struct_updates import lower_struct_updates
+from .structure_instances import instantiate_structures
+from .trait_defaults import provide_trait_items
 from .try_operator import RustTryOperatorMixin
 from .tuple_values import RustTupleMixin
 from .type_mapping import RustTypeMappingMixin
@@ -72,6 +80,7 @@ class RustToCrossGLConverter(
     RustImageTexelMixin,
     RustValueTypeMixin,
     RustDefaultValueMixin,
+    RustIndexImplMixin,
     RustOperatorImplMixin,
     RustOperatorSpellingMixin,
     RustEnumMixin,
@@ -232,8 +241,16 @@ class RustToCrossGLConverter(
         "read",
         "write",
     }
-    RESOURCE_TYPE_PREFIXES = (
+    SAMPLED_TYPE_PREFIXES = (
         "sampler",
+        "isampler",
+        "usampler",
+        "texture",
+        "itexture",
+        "utexture",
+    )
+    RESOURCE_TYPE_PREFIXES = (
+        *SAMPLED_TYPE_PREFIXES,
         "subpassInput",
         "isubpassInput",
         "usubpassInput",
@@ -434,9 +451,20 @@ class RustToCrossGLConverter(
         def parse(source):
             return RustParser(RustLexer(source).tokenize()).parse()
 
+        def parsed_expression(text):
+            return RustParser(RustLexer(text).tokenize()).parse_expression()
+
+        declare_block_items_first(ast)
+        evaluate_constant_calls(ast, parsed_expression)
         add_image_aliases(ast, program_words(ast), parse)
         add_affine_types(ast, parse)
+        provide_trait_items(ast)
+        instantiate_structures(ast)
+        evaluate_repeat_counts(ast, parsed_expression)
+        write_into_as_from(ast)
         inline_closure_calls(ast)
+        expand_slice_lookups(ast)
+        expand_iterator_calls(ast)
         separate_pattern_names(ast)
         lower_struct_updates(ast, parse, self.refuse_import)
         place_workgroup_helpers(
@@ -481,6 +509,7 @@ class RustToCrossGLConverter(
             self.impl_associated_function_names,
         ) = self.collect_impl_method_name_sets()
         self.collect_operator_impls(ast)
+        self.collect_index_impls(ast)
         self.value_type_scopes = [{}]
         self.closure_helper_counter = 0
         self.closure_helper_names = set()
@@ -822,7 +851,7 @@ class RustToCrossGLConverter(
             else:
                 param_types.append((name, param_type))
             if shader_type is not None and self.declare_entry_resource_parameter(
-                param, param_type, name, semantic
+                param, param_type, name, semantic, shader_type
             ):
                 continue
             declaration = self.format_typed_declarator(param_type, name)
@@ -994,10 +1023,25 @@ class RustToCrossGLConverter(
         if hidden is not None:
             self.block_local_names[-1].add(hidden)
 
-    def local_alias(self, name):
+    def declare_hiding_alias(self, name, value):
+        """The CrossGL name of the binding ``name``, which hides a name that ``value`` reads: C would read the new one."""
+        words = set(re.findall(r"(?<![\w.])[A-Za-z_]\w*", value))
+        if not self.local_aliasing_enabled() or not isinstance(name, str):
+            return name
+        if name not in words:
+            if self.resolve_name_alias(name) != name:
+                self.current_name_alias_scope()[name] = name
+            return name
+        alias = self.local_alias(name, words)
+        self.current_name_alias_scope()[name] = alias
+        self.block_local_names[-1].add(alias)
+        return alias
+
+    def local_alias(self, name, taken=()):
         """A CrossGL name for the local ``name`` that nothing in the function has."""
         forbidden = set(self.local_binding_name_scopes[-1])
         forbidden.discard(name)
+        forbidden.update(taken)
         for scope in self.name_alias_scopes:
             forbidden.update(scope.values())
 

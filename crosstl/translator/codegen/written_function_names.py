@@ -37,6 +37,7 @@ from ..semantics.builtin_function_names import (
     CUDA_FUNCTION_NAMES,
     HLSL_INTRINSIC_FUNCTION_NAMES,
     METAL_LIBRARY_FUNCTION_NAMES,
+    RESERVED_NAME_PREFIX,
 )
 from ..semantics.hlsl_ray_payloads import PAYLOAD_STAGES
 from ..semantics.sampler_states import SAMPLER_STATE_CALL_ARGUMENTS
@@ -101,7 +102,13 @@ HLSL_PAYLOAD_ACCESS_QUALIFIER = re.compile(
 # Comments, string and character literals and C++11 attributes (``[[buffer(0)]]``, ``[[texture(1)]]``), blanked
 # before the output is searched: an attribute argument list is not a call.
 _NON_CODE = re.compile(
-    r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|\[\[.*?\]\]", re.S
+    r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|\[\[.*?\]\]"
+    r"|\b__attribute__[ \t]*\(\((?:[^()]|\([^()]*\))*\)\)",
+    re.S,
+)
+_INTERNAL_HELPER_PREFIXES = ("__cgl_", "__crossgl_")
+_VALUE_DECLARATION = re.compile(
+    r"\b([A-Za-z_]\w*)(?:<[^;{}()]*>)?[&*]*[ \t]+([A-Za-z_]\w*)[ \t]*(?=[,)=])"
 )
 _PREPROCESSOR_LINE = re.compile(r"^[ \t]*#[^\n]*", re.M)
 _DEFINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)", re.M)
@@ -232,19 +239,44 @@ def _declared_names(text, names):
             line_start = body.rfind("\n", 0, name_start) + 1
             if _is_declaration_prefix(body[line_start:name_start]):
                 declared.add(name)
+    if len(declared) < len(names):
+        for match in _VALUE_DECLARATION.finditer(body):
+            prefix_word, name = match.group(1), match.group(2)
+            if name in names and prefix_word not in _STATEMENT_WORDS:
+                declared.add(name)
     return declared
 
 
+def _is_refused_callee(name, callable_names, refuse_reserved):
+    if name in callable_names:
+        return False
+    if name in BUILTIN_FUNCTION_NAMES:
+        return True
+    return (
+        refuse_reserved
+        and name.startswith(RESERVED_NAME_PREFIX)
+        and not name.startswith(_INTERNAL_HELPER_PREFIXES)
+    )
+
+
 def written_foreign_call_names(
-    code, callable_names, non_calls=(), templated_callable_names=()
+    code,
+    callable_names,
+    non_calls=(),
+    templated_callable_names=(),
+    *,
+    refuse_reserved=False,
 ):
-    """The built-in functions ``code`` calls unqualified that neither the target nor the program defines, sorted.
+    """The built-in (and optionally reserved-name) functions ``code`` calls unqualified that neither the target nor
+    the program defines, sorted.
 
     ``callable_names`` is the set of built-in functions the target defines, ``templated_callable_names`` the additional
     built-in function templates the target defines only with explicit template arguments, and ``non_calls`` the
-    patterns of the target's syntax that read as a call but are not one. A call in a comment, a string literal, a
-    preprocessor line or an attribute, a method or qualified call (``tex.Sample(...)``, ``metal::fast::sin(...)``) and
-    a call to a function, macro or type the output declares is not a call to a foreign built-in function.
+    patterns of the target's syntax that read as a call but are not one. When ``refuse_reserved`` is true, any
+    unqualified call to an undeclared ``__``-prefixed identifier outside ``callable_names`` is reported as well,
+    catching calls that :mod:`~crosstl.translator.semantics.declared_functions` left for target lowering. A call in a
+    comment, a string literal, a preprocessor line or an attribute, a method or qualified call (``tex.Sample(...)``,
+    ``metal::fast::sin(...)``) and a call to a function, macro or type the output declares is not refused.
     """
     if not isinstance(code, str) or "(" not in code:
         return []
@@ -254,13 +286,19 @@ def written_foreign_call_names(
             continue
         text = pattern.sub(_blank, text)
     body = _PREPROCESSOR_LINE.sub("", text) if "#" in text else text
-    called = (set(_PLAIN_CALL.findall(body)) & BUILTIN_FUNCTION_NAMES) - callable_names
+    plain_names = set(_PLAIN_CALL.findall(body))
+    if not refuse_reserved:
+        called = (plain_names & BUILTIN_FUNCTION_NAMES) - callable_names
+    else:
+        called = {
+            name
+            for name in plain_names
+            if _is_refused_callee(name, callable_names, refuse_reserved)
+        }
     if ">" in body:
         for _, name in _iter_templated_calls(body):
-            if (
-                name in BUILTIN_FUNCTION_NAMES
-                and name not in callable_names
-                and name not in templated_callable_names
+            if name not in templated_callable_names and _is_refused_callee(
+                name, callable_names, refuse_reserved
             ):
                 called.add(name)
     if not called:
@@ -274,15 +312,30 @@ def refuse_written_foreign_calls(
     target_label,
     non_calls=(),
     templated_callable_names=(),
+    *,
+    refuse_reserved=False,
 ):
-    """Refuse, in the rendering in progress, each foreign built-in function the rendered ``code`` still calls."""
+    """Refuse, in the rendering in progress, each foreign or undeclared reserved-name function ``code`` still calls."""
     for name in written_foreign_call_names(
-        code, callable_names, non_calls, templated_callable_names
+        code,
+        callable_names,
+        non_calls,
+        templated_callable_names,
+        refuse_reserved=refuse_reserved,
     ):
+        if name in BUILTIN_FUNCTION_NAMES:
+            detail = (
+                f"call to '{name}', a built-in function of another shading language that {target_label} does not "
+                "define and the program does not declare"
+            )
+        else:
+            detail = (
+                f"call to '{name}', an undeclared reserved-name function that {target_label} does not "
+                "define and the program does not declare"
+            )
         refuse_unsupported(
             target_label,
             "function",
-            f"call to '{name}', a built-in function of another shading language that {target_label} does not "
-            "define and the program does not declare",
+            detail,
             name,
         )

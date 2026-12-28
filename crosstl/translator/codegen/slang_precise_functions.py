@@ -16,10 +16,12 @@ guarantee.
 
 from __future__ import annotations
 
+import copy
 import re
 
 from ..ast import (
     ArrayAccessNode,
+    AssignmentNode,
     BinaryOpNode,
     FunctionCallNode,
     IdentifierNode,
@@ -29,6 +31,10 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .slang_wave_shuffles import as_type_target
+
+# Functions that read the bits of a floating-point value.
+_BIT_READS = frozenset({"asuint", "asint", "floatBitsToUint", "floatBitsToInt"})
 
 _SCALAR = (
     r"(?:bool|int|uint|dword|half|float|double|min16float|min10float|min16int|min16uint|"
@@ -300,6 +306,36 @@ class SlangPreciseFunctionMixin:
             "a condition whose type has no precise Slang local",
             "crossglPreciseCondition",
         )
+
+    def slang_precise_bit_cast(self, node):
+        """``node``, or a call that reads the bits of a value a precise local holds.
+
+        slangc carries ``precise`` backward through arithmetic, but not through a bit cast.
+        """
+        if not self.current_slang_precise_function:
+            return node
+        name = getattr(node, "function", None) or getattr(node, "name", None)
+        name = getattr(name, "name", name)
+        arguments = getattr(node, "arguments", None) or []
+        if (
+            len(arguments) != 1
+            or name in self.user_function_names
+            or not (name in _BIT_READS or as_type_target(name))
+            or not isinstance(arguments[0], (BinaryOpNode, UnaryOpNode, TernaryOpNode))
+        ):
+            return node
+        value = arguments[0]
+        mapped = self.slang_precise_expression_type(value)
+        mapped = None if mapped is None else self.map_type(mapped)
+        if not self.slang_precise_value_type(mapped):
+            self.refuse_slang_precise("the bits of a value of unknown type")
+        held = self.unique_expression_temp_name("crossglPreciseValue")
+        self.slang_precise_captures.append((mapped, held))
+        self.current_slang_precise_locals |= {held}
+        self.local_variable_types[held] = mapped
+        call = copy.copy(node)
+        call.arguments = call.args = [AssignmentNode(IdentifierNode(held), value, "=")]
+        return call
 
     def slang_precise_capture_declarations(self, indent):
         """The declarations of the captures the current precise function has used, in first-use order."""

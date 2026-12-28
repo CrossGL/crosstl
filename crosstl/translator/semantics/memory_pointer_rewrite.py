@@ -131,10 +131,12 @@ class InstanceWriter(AddressWriter, ViewWriter):
         name = parameter.name
         binding = self.instance.bindings.get(name)
         if binding is None:
+            # Every instance has parameters of its own: a later pass renames them one function at a time.
+            own = copy.copy(parameter)
             if name in self.renames:
-                parameter = copy.copy(parameter)
-                parameter.name = self.renames[name]
-            return [parameter]
+                own.name = self.renames[name]
+            own.annotations = dict(parameter.annotations or {})
+            return [own]
         declared = []
         value_type = self.instance.types[name]
         if binding.kind in ("buffer", "view"):
@@ -143,6 +145,8 @@ class InstanceWriter(AddressWriter, ViewWriter):
             declared.append(A.ParameterNode(name, buffer, attributes=layout))
         elif binding.kind not in ("global", NULL) and binding.root in ("", name):
             qualifiers = [] if binding.constant else ["inout"]
+            if binding.kind == "shared" and self.instance.places[name].viewed:
+                value_type = self._memory(self.instance.places[name])
             declared.append(A.ParameterNode(name, value_type, qualifiers=qualifiers))
         qualifiers = ["inout"] if binding.moved else []
         for terms in [] if binding.indices else self.instance.places[name].indices:

@@ -143,10 +143,13 @@ BOOL = value("b", 1)
 FLOAT = value("f", 32)
 INT = value("i", 32)
 UINT = value("u", 32)
+# Preserve the device ABI in declarations. Use the widest possible size_t
+# for conversions to fixed-width CrossGL types so a 64-bit ID is never cut short.
+SIZE_T = CLType("value", HubType("u", 64), name="size_t")
 SAMPLER = CLType("sampler")
 # CrossGL's texture and image types: the kind of the lanes a read gives, the declaration and the dimensions.
 _IMAGE_NAME = re.compile(
-    r"([iu]?)(texture|sampler|image)(1D|2D|3D|1DArray|2DArray|Buffer)"
+    r"([iu]?)(texture|sampler|image)(1D|2D|3D|1DArray|2DArray|Buffer|2DMS|2DMSArray)"
 )
 _IMAGE_DIMENSIONS = {
     "1D": "1d",
@@ -155,6 +158,8 @@ _IMAGE_DIMENSIONS = {
     "1DArray": "1d_array",
     "2DArray": "2d_array",
     "Buffer": "1d_buffer",
+    "2DMS": "2d_msaa",
+    "2DMSArray": "2d_array_msaa",
 }
 
 
@@ -169,12 +174,16 @@ def image_type(name: str):
     if match is None:
         return None
     kind, form, dimensions = match.groups()
+    multisampled = dimensions in ("2DMS", "2DMSArray")
+    if multisampled and form == "image":
+        # OpenCL C's shared multisample images are read-only.
+        return None
     return CLType(
         "image",
         value=HubType(kind or "f", 32, 4),
         name=_IMAGE_DIMENSIONS[dimensions],
         space=None if form == "image" else "__read_only",
-        combined=form == "sampler" and dimensions != "Buffer",
+        combined=form == "sampler" and dimensions != "Buffer" and not multisampled,
     )
 
 
@@ -197,6 +206,8 @@ def spell(t: CLType) -> str:
         return t.name
     if t.kind == "matrix":
         return f"cgl_{scalar_name(t.element)}{t.size}x{t.element.lanes}"
+    if t.kind == "value" and t.name == "size_t":
+        return "size_t"
     if t.kind == "value" and t.packed:
         return f"cgl_packed_{scalar_name(t)}{t.value.lanes}"
     if t.kind == "value":
@@ -317,6 +328,8 @@ def convert_type(node, structs, constants) -> CLType:
         if getattr(node, "generic_args", None):
             refuse(f"type: the generic structure {name} has no OpenCL C spelling")
         return CLType("struct", name=name)
+    if name == "size_t":
+        return SIZE_T
     image = image_type(str(name)) if name else None
     if image is not None:
         return image

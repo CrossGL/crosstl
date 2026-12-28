@@ -1,0 +1,3 @@
+- Metal: a member such as `static constexpr constant T init = zero<T>(0)` of a structure template may call a template with `enable_if_t` constraints.
+- Metal: `typename Op::pair_t` of a structure template's instance chooses the overload that takes a pair.
+- Metal: a helper that calls templates with constraints is no longer written twice.

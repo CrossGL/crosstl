@@ -3,8 +3,8 @@
 A cell ``A -> B`` holds the features of A's input row that B can express too: those whose semantic feature, the key
 the CrossGL IR row groups output features by (:func:`.ir.groups`), is also the key of a feature of B's output row. A
 feature of A without such a partner is outside the cell, as an :data:`.templates.ABSENT` construct is outside a row,
-and so is one whose probe runs in a stage B lacks (:func:`outside`). The cells ``A -> A`` and OpenCL C to HLSL are
-the input rows themselves (:data:`.model.ROUND_TRIPS`), so the matrix measures only the other cells.
+and so is one whose probe runs in a stage B lacks (:func:`outside`). The cells ``A -> A`` are the input rows
+themselves, so the matrix measures only the other cells.
 
 A cell's feature is measured as a user translates a file: CrossTL translates A's native probe to B in one call,
 ``crosstl.translate(probe, backend=B)``, which imports it to CrossGL and generates B. The translation is judged by
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import datetime
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 
@@ -41,7 +42,7 @@ from . import (
     spirv_input,
     validators,
 )
-from .model import MATRIX_AGE_HOURS, PAIR, ROUND_TRIPS, Feature, Result, Score, Type
+from .model import MATRIX_AGE_HOURS, PAIR, Feature, Result, Score, Type
 
 DIRECTION = PAIR
 MAX_AGE = datetime.timedelta(hours=MATRIX_AGE_HOURS)
@@ -104,14 +105,14 @@ def _offered(backends: list[dict], direction: str) -> list[dict]:
 
 def is_row(source: str, target: str) -> bool:
     """Whether the cell ``source -> target`` is ``source``'s input row rather than a cell of its own."""
-    return target == ROUND_TRIPS.get(source, source)
+    return target == source
 
 
 def keys(backends: list[dict]) -> dict[tuple[str, str, str], str]:
     """The semantic key of each feature of the offered rows, by ``(language, category, name)``.
 
     An output row's features take the keys :func:`.ir.groups` gives them, and the language's input row lists the
-    same features. A language with only an input row, as OpenCL C, has no semantic ids: its constructs take the
+    same features. A language with only an input row in an older report has no semantic ids: its constructs take the
     construct's own id (:func:`.constructs.semantic_id`), and a function takes the key of the output functions that
     CrossGL spells the same way when they are one semantic feature. Its other features are keys of their own.
     """
@@ -340,6 +341,28 @@ def _scored(features: list[dict]) -> dict:
     }
 
 
+def _recount(cell: dict, features: list[dict]) -> dict:
+    """Keep only executions for probes that survived reconciliation.
+
+    Older matrices counted executions without recording which probes ran. Their totals are still useful until
+    the cell changes. Once a probe leaves the cell we can no longer tell how many of the others actually ran.
+    """
+    if not cell.get("executed") or features == cell["features"]:
+        return cell
+    kept = {
+        k: v for k, v in cell.items() if k not in ("runtime", "executions", "executed")
+    }
+    if sum(bool(f.get("runtime")) for f in cell["features"]) != cell["executed"]:
+        return kept
+    # A pair has at most one runtime. Both sides run on the same device.
+    runs = Counter(f["runtime"] for f in features if f.get("runtime"))
+    if runs:
+        kept.update(
+            runtime=", ".join(sorted(runs)), executions=dict(sorted(runs.items()))
+        )
+    return {**kept, "executed": sum(runs.values())}
+
+
 def reconcile(report: dict, previous: dict | None = None) -> dict:
     """``report`` with a translation matrix that agrees with its rows, stamped with where the matrix was measured.
 
@@ -382,12 +405,18 @@ def reconcile(report: dict, previous: dict | None = None) -> dict:
             reason = untested.get((source, *entry))
             if reason is not None and feature["outcome"] != "untested":
                 feature = {
-                    **feature,
+                    **{
+                        k: v
+                        for k, v in feature.items()
+                        if k not in ("runtime", "unrun", "runtime_failures")
+                    },
                     "outcome": "untested",
                     "detail": _untested_in_row(source, reason),
                 }
             features.append(feature)
-        kept.append({**cell, **_scored(features), "features": features})
+        kept.append(
+            {**_recount(cell, features), **_scored(features), "features": features}
+        )
     return {**report, "pairs": kept, "matrix": stamp}
 
 

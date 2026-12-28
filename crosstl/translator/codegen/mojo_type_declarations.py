@@ -79,6 +79,7 @@ class MojoTypeDeclarationMixin:
             )
             local_aliases[variant.name] = alias_name
             local_values[variant.name] = resolved_value
+            self.enum_constant_types[alias_name] = enum_type
             code += f"comptime {alias_name} = {value_text}\n"
 
             literal_value = resolved_value

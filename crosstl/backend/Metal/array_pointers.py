@@ -309,8 +309,8 @@ class _FunctionRows:
             if isinstance(nodes, list):
                 nodes[:] = result
                 result = nodes
-            self.done[id(nodes)] = result
-        return self.done[id(nodes)]
+            self.done[id(nodes)] = (nodes, result)
+        return self.done[id(nodes)][1]
 
     def statement(self, node):
         if isinstance(node, BinaryOpNode) and node.op == ",":
@@ -397,7 +397,7 @@ class _FunctionRows:
 
     def container(self, node):
         if id(node) in self.done:
-            return self.done[id(node)]
+            return self.done[id(node)][1]
         if isinstance(node, dict):
             for name, value in node.items():
                 node[name] = self.value(value)
@@ -407,7 +407,7 @@ class _FunctionRows:
             result = node
         else:
             result = tuple(self.value(value) for value in node)
-        self.done[id(node)] = result
+        self.done[id(node)] = (node, result)
         return result
 
     def rewrite(self, node):

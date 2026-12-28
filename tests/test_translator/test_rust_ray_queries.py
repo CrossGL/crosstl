@@ -302,18 +302,78 @@ def test_a_column_of_an_object_to_world_matrix_is_a_value(tmp_path):
     assert_generated_rust_smoke_compiles(code, tmp_path)
 
 
+def test_a_query_transform_can_be_indexed_dynamically(tmp_path):
+    source = _kernel(
+        "RayQuery<RAY_FLAG_NONE> q; outp[i] = q.CommittedObjectToWorld()[i].x;"
+    )
+    code = _translate(source, tmp_path)
+    assert code.count("q.get_committed_intersection_object_to_world()") == 1
+    assert (
+        "Mat4x3::from_cols(m.x_axis, m.y_axis, m.z_axis, m.w_axis) }.col(i as usize).x"
+        in _flat(code)
+    )
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+@pytest.mark.parametrize("inverse", [False, True])
+def test_hlsl_transform_queries_preserve_dxr_rows_and_intersections(tmp_path, inverse):
+    source = """
+RaytracingAccelerationStructure scene : register(t1);
+RWStructuredBuffer<float4> values : register(u0);
+[numthreads(1, 1, 1)] void main() {
+    RayQuery<RAY_FLAG_NONE> q;
+    RayDesc ray;
+    ray.Origin = float3(0.0, 0.0, 0.0);
+    ray.TMin = 0;
+    ray.Direction = float3(0, 0, 1);
+    ray.TMax = 9;
+    q.TraceRayInline(scene, 0, 255, ray);
+    while (q.Proceed()) {
+        float3x4 candidate = q.CandidateObjectToWorld3x4();
+        values[0] = candidate[2];
+    }
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+        float4x3 committed = q.CommittedObjectToWorld4x3();
+        values[1].xyz = committed[3];
+    }
+}
+"""
+    if inverse:
+        source = source.replace("ObjectToWorld", "WorldToObject")
+    code = _translate(source, tmp_path, "query.hlsl")
+    lines = [
+        line.strip()
+        for line in code.splitlines()
+        if "Mat4x3::from_cols(m.x_axis," in line
+    ]
+    assert len(lines) == 2
+    candidate, committed = lines
+    assert "candidate: Mat4x3" in candidate and ".transpose()" not in candidate
+    assert "committed: Mat3x4" in committed and committed.endswith(".transpose();")
+    if inverse:
+        assert code.count("OpRayQueryGetIntersectionWorldToObjectKHR") == 2
+        assert "%intersection = OpConstant %u32 0" in candidate
+        assert "%intersection = OpConstant %u32 1" in committed
+    else:
+        assert candidate.count("q.get_candidate_intersection_object_to_world()") == 1
+        assert committed.count("q.get_committed_intersection_object_to_world()") == 1
+    assert "(candidate).transpose().z_axis" in code
+    assert "(committed).transpose().w_axis" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
 REFUSALS = [
     pytest.param(
-        "RayQuery<RAY_FLAG_NONE> q; outp[i] = q.CommittedObjectToWorld()[i].x;",
+        "RayQuery<RAY_FLAG_NONE> q; outp[i] = q.CommittedObjectToWorld()[4].x;",
         "",
-        r"only a column of an object-to-world matrix at a literal index is a value",
-        id="object-to-world-computed-column",
+        r"index 4 is past the last of the 4 components",
+        id="object-to-world-out-of-bounds",
     ),
     pytest.param(
-        "RayQuery<RAY_FLAG_NONE> q; mat3x4 m = q.CommittedObjectToWorld4x3(); outp[i] = m[0].x;",
+        "RayQuery<RAY_FLAG_NONE> q; outp[i] = q.CommittedObjectToWorld(1u)[0].x;",
         "",
-        r"ray query: 'CommittedObjectToWorld4x3' returns a 4x3 or 3x4 matrix, and glam has no non-square",
-        id="object-to-world",
+        r"ray query: 'CommittedObjectToWorld' takes 0 arguments, got 1",
+        id="object-to-world-column-arity",
     ),
     pytest.param(
         "RayQuery<RAY_FLAG_NONE> q; q.TraceRayInline(scene, 0u, 0xFFu, 1.0); outp[i] = 0.0;",

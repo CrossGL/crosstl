@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 from dataclasses import replace
@@ -74,6 +75,56 @@ def test_bit_comparison_preserves_zero_sign_and_nan_class():
     assert not compare(case, actual.tobytes())[0]
     actual[index] = np.nan
     assert not compare(case, actual.tobytes())[0]
+
+
+@pytest.mark.parametrize(
+    "name", ["x_integer_powers", "m_precise_pow", "c_special_functions"]
+)
+def test_an_ulp_bound_cannot_turn_infinity_into_a_finite_result(name):
+    case = BY_ID[name]
+    expected = case.expected().astype(case.out_dtype)
+    actual = expected.copy()
+    infinite = np.isinf(expected)
+    assert infinite.any()
+    actual[infinite] = np.copysign(np.finfo(actual.dtype).max, expected[infinite])
+    ok, detail = compare(case, actual.tobytes())
+    assert not ok
+    assert detail["mismatches"] == int(infinite.sum())
+    assert detail["first_index"] == int(np.flatnonzero(infinite)[0])
+
+
+def test_ulp_comparison_preserves_infinity_sign_and_nan_class():
+    largest = np.finfo(np.float32).max
+    expected = np.array([largest, -largest, np.inf, -np.inf, np.nan], np.float32)
+    case = replace(
+        BY_ID["x_integer_powers"], oracle=lambda _: expected, out_count=len(expected)
+    )
+    actual = expected.copy()
+    actual[:2] = np.nextafter(expected[:2], np.float32(0.0))
+    actual.view(np.uint32)[4] ^= 1  # A different NaN payload is still a NaN.
+    assert compare(case, actual.tobytes())[0]
+    actual[:] = [np.inf, -np.inf, -np.inf, np.inf, np.inf]
+    ok, detail = compare(case, actual.tobytes())
+    assert not ok and detail["mismatches"] == len(expected)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["m_atan2", "x_integer_powers", "u_sinf_range", "x_portable_pi", "u_atan2f_zero"],
+)
+def test_signed_zeros_are_exact_within_an_ulp_bound(name):
+    case = BY_ID[name]
+    expected = case.expected().astype(case.out_dtype)
+    zero = expected == 0
+    assert zero.any()
+    # Flip the sign, or keep the sign and move one ULP to the smallest subnormal.
+    for change in (0x80000000, 1):
+        actual = expected.copy()
+        actual.view(np.uint32)[zero] ^= change
+        ok, detail = compare(case, actual.tobytes())
+        assert not ok
+        assert detail["mismatches"] == int(zero.sum())
+        assert detail["first_index"] == int(np.flatnonzero(zero)[0])
 
 
 def test_heldout_generation_is_deterministic_and_does_not_mutate_fixtures(tmp_path):
@@ -807,6 +858,61 @@ def test_runtime_registry_covers_two_vulkan_implementations_and_each_target():
         by_target.setdefault(runtime.target, []).append(runtime.id)
     assert set(by_target) == set(validators.TARGETS)
     assert len(by_target["spirv"]) >= 2
+
+
+def test_linux_lavapipe_follows_vulkan_manifest_precedence(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtimes.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(runtimes.glob, "glob", lambda _: [])
+    custom = tmp_path / "drivers"
+    custom.mkdir()
+    (custom / "bad.json").write_text("{")
+    (custom / "empty.json").write_text('{"ICD": null}')
+    (custom / "lvp_icd.json").write_text(
+        '{"ICD": {"library_path": "libvulkan_intel.so"}}'
+    )
+    manifest = custom / "mesa.json"
+    manifest.write_text('{"ICD": {"library_path": "/opt/mesa/libvulkan_lvp.so.1"}}')
+    legacy = tmp_path / "old.json"
+    legacy.write_text('{"ICD": {"library_path": "libvulkan_lvp.so"}}')
+    monkeypatch.setenv("VK_ICD_FILENAMES", str(legacy))
+    monkeypatch.setenv(
+        "VK_DRIVER_FILES", os.pathsep.join([str(tmp_path / "absent"), str(custom)])
+    )
+    assert runtimes._host_lavapipe_icd() == manifest
+    monkeypatch.setenv("VK_DRIVER_FILES", str(custom / "lvp_icd.json"))
+    assert runtimes._host_lavapipe_icd() is None
+    monkeypatch.delenv("VK_DRIVER_FILES")
+    assert runtimes._host_lavapipe_icd() == legacy
+    monkeypatch.setattr(runtimes.platform, "system", lambda: "Darwin")
+    assert runtimes._host_lavapipe_icd() is None
+
+
+def test_lavapipe_keeps_host_discovery_and_checks_driver_identity(
+    tmp_path, monkeypatch
+):
+    manifest = tmp_path / "lvp_icd.x86_64.json"
+    monkeypatch.setattr(runtimes.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(runtimes.glob, "glob", lambda _: [str(manifest)])
+    monkeypatch.setenv("VK_DRIVER_FILES", str(tmp_path / "missing.json"))
+    assert runtimes._host_lavapipe_icd() == manifest
+    manifest.write_text('{"ICD": {"library_path": "libvulkan_lvp.so"}}')
+    monkeypatch.setenv("VK_DRIVER_FILES", str(manifest))
+    monkeypatch.setenv("CROSSTL_CONFORMANCE_MESA", "host")
+    monkeypatch.setattr(
+        runtimes, "vkrun", lambda: toolchains.Tool("vkrun", ("vkrun",), "1")
+    )
+
+    def probe(env):
+        assert (
+            dict(env)["VK_DRIVER_FILES"]
+            == dict(env)["VK_ICD_FILENAMES"]
+            == str(manifest)
+        )
+        return "unexpected driver", ""
+
+    monkeypatch.setattr(runtimes, "_probe_vulkan", probe)
+    found = runtimes._vulkan(runtimes.RUNTIMES["vulkan-lavapipe"])
+    assert not found.available and "unexpected driver" in found.reason
 
 
 def test_unavailable_runtime_reports_every_job(tmp_path):

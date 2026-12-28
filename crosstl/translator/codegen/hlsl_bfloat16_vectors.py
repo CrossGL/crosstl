@@ -14,6 +14,8 @@ that a vector payload cannot express exactly raises
 
 import re
 
+from .bfloat_constants import bfloat16_constant_bits
+
 _QUALIFIERS = re.compile(
     r"^(?:(?:const|constant|device|thread|threadgroup|volatile)\s+)+"
 )
@@ -137,6 +139,19 @@ class HLSLBfloat16Vectors:
         if self.is_hlsl_bfloat16_type(vtype):
             return 1
         return self.hlsl_bfloat16_vector_lanes(vtype)
+
+    def hlsl_bfloat16_constant_vector(self, expr, expected_type):
+        """The bits of a bfloat16 vector constant, or ``None`` for another type or a value that is not constant."""
+        lanes = self.hlsl_bfloat16_vector_lanes(expected_type)
+        values = getattr(expr, "arguments", None) or getattr(expr, "elements", None)
+        if lanes is None or not isinstance(values, list):
+            return None
+        numbers = [self.hlsl_bfloat16_constant_numeric_value(value) for value in values]
+        if None in numbers or len(numbers) not in (1, lanes):
+            return None
+        bits = [f"0x{bfloat16_constant_bits(number):04x}u" for number in numbers]
+        bits *= lanes // len(bits)
+        return f"{self.map_type(expected_type)}({', '.join(bits)})"
 
     def hlsl_bfloat16_vector_payload_type(self, vtype):
         lanes = self.hlsl_bfloat16_vector_lanes(vtype)

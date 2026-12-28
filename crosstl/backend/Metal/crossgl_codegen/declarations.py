@@ -27,6 +27,7 @@ from ..MetalAst import (
 )
 from ..MetalLexer import MetalLexer
 from ..MetalParser import MetalParser
+from ..node_table import NodeTable
 from ..preprocessor import DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
 from ..scoped_enumerators import scoped_enumerator_values
 from ..scoped_member_types import refuse_undeclared_scoped_member_type
@@ -107,8 +108,8 @@ class MetalDeclarationMixin:
         )
         self.comparison_sampler_ids = collect_comparison_sampler_ids(ast)
         self.struct_member_types = {}
-        self.resolved_struct_member_types = {}
-        self.resolved_struct_member_qualifiers = {}
+        self.resolved_struct_member_types = NodeTable()
+        self.resolved_struct_member_qualifiers = NodeTable()
         self.struct_declarations = {}
         self.struct_name_map = {}
         self.ambiguous_struct_names = set()
@@ -261,7 +262,7 @@ class MetalDeclarationMixin:
 
     def effective_metal_variable_type(self, var):
         metal_type = self.resolved_struct_member_types.get(
-            id(var), getattr(var, "vtype", None)
+            var, getattr(var, "vtype", None)
         )
         if not self.is_metal_auto_declaration_type(metal_type):
             return metal_type
@@ -409,6 +410,9 @@ class MetalDeclarationMixin:
         if self.structured_buffer_pointer_type(var):
             return ""
 
+        if self.standard_array_of_pointers(var):
+            # The pointers' own type names the memory they point into, not where the array itself is.
+            return ""
         qualifiers = self.effective_declaration_qualifiers(var)
         address_spaces = []
         for qualifier in (
@@ -427,7 +431,7 @@ class MetalDeclarationMixin:
         qualifiers = [
             str(qualifier).lower() for qualifier in getattr(var, "qualifiers", []) or []
         ]
-        qualifiers.extend(self.resolved_struct_member_qualifiers.get(id(var), ()))
+        qualifiers.extend(self.resolved_struct_member_qualifiers.get(var, ()))
         metal_type = str(getattr(var, "vtype", "") or "").strip()
         while metal_type.endswith(("*", "&")):
             metal_type = metal_type[:-1].strip()
@@ -641,6 +645,10 @@ class MetalDeclarationMixin:
                 else (mapped_type, "")
             )
             type_str = f"{element_base}{type_array_suffix}{element_suffix}"
+            pointers, dimensions = split_array_type_suffix(type_str)
+            if dimensions and pointers.rstrip().endswith("*"):
+                # ``array<device T*, N> p`` declares what ``device T* p[N]`` does.
+                type_str, name_array_suffix = pointers, dimensions
         address_space = self.address_space_qualifier_prefix(var)
         qualifiers = set(self.effective_declaration_qualifiers(var))
         alias_name = str(getattr(var, "vtype", ""))
@@ -675,7 +683,7 @@ class MetalDeclarationMixin:
             )
         }
         pointee_qualifier_names.update(
-            self.resolved_struct_member_qualifiers.get(id(var), ())
+            self.resolved_struct_member_qualifiers.get(var, ())
         )
         pointee_qualifier_names.update(self.alias_pointer_pointee_qualifiers(var))
         if self.is_metal_auto_declaration_type(getattr(var, "vtype", None)):
@@ -731,6 +739,7 @@ class MetalDeclarationMixin:
             )
             and lowered_buffer_type is None
             and address_space.strip() != "constant"
+            and not self.standard_array_of_pointers(var)
             else ""
         )
         semantic = (
@@ -971,6 +980,8 @@ class MetalDeclarationMixin:
             return f"inout {declaration}"
         if is_reference and is_readonly_reference:
             declaration = re.sub(r"(?<=\S)&(?=\s)", "", declaration, count=1)
+            if self.standard_array_of_pointers(var):
+                return declaration  # ``const`` elements would point to other types than the argument's.
             return f"in {declaration}"
         if self.writable_c_array_parameter(var, semantic_context):
             return f"inout {declaration}"
@@ -1022,7 +1033,8 @@ class MetalDeclarationMixin:
 
         raw_type = str(getattr(var, "vtype", "")).strip()
         if raw_type.endswith("*"):
-            return False
+            # ``device T* p[2]`` is a pointer to the caller's pointers; ``const`` ones cannot be replaced.
+            return "const" not in (getattr(var, "indirection_qualifiers", None) or ())
 
         qualifiers = {
             str(qualifier).lower() for qualifier in getattr(var, "qualifiers", []) or []

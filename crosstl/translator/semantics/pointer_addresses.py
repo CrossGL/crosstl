@@ -16,6 +16,8 @@ its uses is such an expression. :func:`refuse_addresses` refuses every other use
 
 from __future__ import annotations
 
+import itertools
+
 from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
@@ -23,7 +25,13 @@ from .hub_types import call_name, type_from_node
 from .memory_places import INDEX, NULL, literal_int, storage_buffer
 from .rewrite import call
 
-__all__ = ["AddressWriter", "address_conversion", "byte_terms", "refuse_addresses"]
+__all__ = [
+    "AddressWriter",
+    "address_conversion",
+    "byte_terms",
+    "integer_conversion",
+    "refuse_addresses",
+]
 
 # The outputs without addresses, by the name a refusal gives them.
 _LANGUAGES = {
@@ -35,8 +43,11 @@ _LANGUAGES = {
     "wgsl": "WGSL",
 }
 _ALIGNMENT = 16
-_INTEGER_TYPES = frozenset(
-    {"int", "uint", "int64", "uint64", "int64_t", "uint64_t", "long", "ulong"}
+_INTEGER_TYPES = {"i32", "i64", "u32", "u64"} | frozenset(
+    f"{sign}{size}"
+    for sign, size in itertools.product(
+        ("", "u"), ("int", "int32_t", "int64", "int64_t", "long")
+    )
 )
 _KEEPS_LOW_BITS = frozenset({"|", "&", "^", "+", "-"})
 
@@ -52,7 +63,7 @@ def _is_integer(value_type, sizes=(32, 64)):
     return scalar is not None and scalar.kind in "iu" and scalar.bits in sizes
 
 
-def _conversion(node):
+def integer_conversion(node):
     """``(value, type)`` of a conversion to an integer of 32 or 64 bits, or ``(None, None)``."""
     value = kind = None
     if isinstance(node, A.CastNode):
@@ -66,7 +77,7 @@ def _conversion(node):
 
 def _constant(node):
     """The value of an integer literal, which another pass may have converted to 64 bits."""
-    value, _ = _conversion(node)
+    value, _ = integer_conversion(node)
     return literal_int(node if value is None else value)
 
 
@@ -113,7 +124,7 @@ class AddressWriter:
 
     def _place_of(self, node):
         """The memory whose address the cast ``node`` takes, or ``None``."""
-        value, _ = _conversion(node)
+        value, _ = integer_conversion(node)
         return None if value is None else self.lowering.pointer(self.instance, value)
 
     def _reads_address(self, node):
@@ -121,7 +132,7 @@ class AddressWriter:
             return self._reads_address(node.left) or self._reads_address(node.right)
         if isinstance(node, A.IdentifierNode):
             return self._holds_address(node.name)
-        value, _ = _conversion(node)
+        value, _ = integer_conversion(node)
         return value is not None and (
             self._place_of(node) is not None or self._reads_address(value)
         )
@@ -159,7 +170,7 @@ class AddressWriter:
             kept = isinstance(parent, A.BinaryOpNode) and (
                 parent.operator in _KEEPS_LOW_BITS
             )
-            if not kept and _conversion(parent)[0] is not part:
+            if not kept and integer_conversion(parent)[0] is not part:
                 return False
             part, parent = parent, self.info.parents.get(id(parent))
         return False
@@ -173,14 +184,14 @@ class AddressWriter:
             return A.BinaryOpNode(
                 self._low(node.left), node.operator, self._low(node.right)
             )
-        value, _ = _conversion(node)
+        value, _ = integer_conversion(node)
         if value is not None:
             return self._low(value)
         return _uint(self.node(node))
 
     def _address_type(self, node):
         """The type C gives ``node``: the one of the widest address in it."""
-        value, kind = _conversion(node)
+        value, kind = integer_conversion(node)
         if value is not None:
             return kind
         if isinstance(node, A.BinaryOpNode):
@@ -201,7 +212,7 @@ class AddressWriter:
         parent = self.info.parents.get(id(node))
         if isinstance(parent, A.VariableNode):
             return _is_integer(parent.var_type, (32,))
-        if _conversion(parent)[0] is node:
+        if integer_conversion(parent)[0] is node:
             return True
         if isinstance(parent, A.BinaryOpNode) and parent.operator in ("==", "!="):
             other = parent.right if parent.left is node else parent.left
@@ -230,7 +241,7 @@ def address_conversion(program, target, source):
         conversions = [
             (node, value)
             for node in function_body_nodes(function)
-            for value, _ in (_conversion(node),)
+            for value, _ in (integer_conversion(node),)
             if value is not None
         ]
         if not conversions:

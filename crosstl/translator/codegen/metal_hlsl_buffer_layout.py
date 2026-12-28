@@ -85,6 +85,7 @@ METAL_SCALAR_STORAGE = {
     "long": ("long", 8),
     "ulong": ("ulong", 8),
     "float16": ("half", 2),
+    "bfloat16": ("bfloat", 2),
     "int16": ("short", 2),
     "uint16": ("ushort", 2),
     "int8": ("char", 1),
@@ -98,10 +99,16 @@ METAL_ELEMENT_SUFFIXES = {1: ".x", 2: ".xy", 3: ".xyz", 4: ""}
 # The Metal type map spells 64-bit integer scalars with their fixed-width
 # names; the layout tables use the Metal ``long``/``ulong`` keywords, which
 # name the same types.
-METAL_SCALAR_ALIASES = {"int64_t": "long", "uint64_t": "ulong"}
+METAL_SCALAR_ALIASES = {
+    "int64_t": "long",
+    "uint64_t": "ulong",
+    "bfloat": "bfloat16",
+    "bfloat16": "bfloat16",
+}
 # The layout tables' names of Metal's 8- and 16-bit scalars.
 METAL_NARROW_SCALARS = {
     "half": "float16",
+    "bfloat": "bfloat16",
     "short": "int16",
     "ushort": "uint16",
     "char": "int8",
@@ -118,6 +125,7 @@ METAL_SCALAR_MEMBER_TYPES = {
     "long": "int64_t",
     "ulong": "uint64_t",
     "float16": "half",
+    "bfloat16": "bfloat",
     "int16": "short",
     "uint16": "ushort",
     "int8": "char",
@@ -315,7 +323,7 @@ class MetalHlslBufferLayouts:
         if metal_type in METAL_SCALAR_ALIASES:
             return scalar_type(METAL_SCALAR_ALIASES[metal_type])
         scalar_match = re.fullmatch(
-            r"(bool|int|uint|float|double|long|ulong|half|short|ushort|char|uchar)([234])?",
+            r"(bool|int|uint|float|double|long|ulong|half|bfloat|short|ushort|char|uchar)([234])?",
             metal_type,
         )
         if scalar_match is not None:

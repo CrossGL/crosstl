@@ -55,9 +55,6 @@ PAIR = "pair"
 # How many hours old the published translation matrix may get before a push to main starts a run that measures it
 # again: GitHub starts the nightly run hours late (:func:`.pairs.due`).
 MATRIX_AGE_HOURS = 6
-# The language an imported probe is emitted to and validated in when CrossTL has no generator for its own: HLSL, the
-# target whose output row covers the most of what OpenCL C kernels call.
-ROUND_TRIPS = {"opencl": "hlsl"}
 # The ray-tracing stages a probe can run in, each with the name HLSL's ``[shader(...)]`` attribute and slangc's
 # ``-stage`` give it. A ray-tracing intrinsic is probed in a closest-hit shader, which allows most of them, unless only
 # one other stage has it (DirectX Raytracing functional specification, "Intrinsics", and HLSL shader execution
@@ -259,11 +256,13 @@ class Param:
     argument the language requires to be a constant expression, ``address``, a pointer to a local value that the
     function reads and may write, ``elements``, a pointer to the first element of a local array of the type's
     ``count`` elements, which the function reads or writes, ``pointer``, a pointer to device memory, which the probe
-    declares as a uniform, ``workgroup``, a variable the compute workgroup shares, ``workgroup address`` and
+    declares as a uniform, ``word reference``, a CrossGL buffer reference to a four-byte aligned integer,
+    ``workgroup``, a variable the compute workgroup shares, ``workgroup address`` and
     ``constant address``, a pointer to such a variable or to one in constant memory, ``buffer``, a runtime-sized
     array, for which the probe passes its input buffer of the parameter's type, ``condition``, a constant the
     compiler checks, for which the probe passes true, or ``mutable``, a receiver the method changes in place, which
-    the probe stores after the call.
+    the probe stores after the call. A subgroup operation takes a fixed ``cluster`` size and a uniform rotation
+    ``delta``. A ``first lane`` operand selects the lane at index zero.
     """
 
     type: Type
@@ -355,6 +354,8 @@ class Result:
     unrun: str = ""
     # The OpenGL or OpenGL ES context :mod:`.linking` linked the native probe and the translation in, when it did.
     linked: str = ""
+    # Runtime and status when the native probe ran but executing the translation failed.
+    runtime_failures: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.outcome not in OUTCOMES:

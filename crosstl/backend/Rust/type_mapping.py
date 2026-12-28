@@ -82,6 +82,11 @@ class RustTypeMappingMixin:
                 f"{self.normalize_array_suffix_for_crossgl(array_suffix)}"
             )
 
+        image_type = self.entry_alias_target(rust_type)
+        if image_type != rust_type and str(image_type).startswith("Image!("):
+            # What reads the image needs its element type, which an alias would hide.
+            return self.map_type(image_type)
+
         resolved_alias = self.resolve_type_alias(rust_type)
         if resolved_alias is not None:
             return resolved_alias
@@ -579,6 +584,7 @@ class RustTypeMappingMixin:
         return self.map_type(element_type)
 
     def map_sampled_image_generic_type(self, image_type):
+        image_type = self.entry_alias_target(image_type)
         image_config = self.parse_image_macro_type(image_type)
         if image_config is not None:
             suffix = self.image_macro_dimension_suffix(image_config)
@@ -625,9 +631,15 @@ class RustTypeMappingMixin:
             return None
 
         if image_config["sampled"] is True:
-            prefix = self.image_macro_sampler_prefix(image_config)
+            # Image! and its Sampler are separate descriptors. SampledImage<Image!(...)>
+            # combines them. A texel buffer or multisampled image takes no sampler, and
+            # CrossGL has no separate rectangle texture type.
             if image_config["depth"] is True:
-                return f"{prefix}{suffix}Shadow"
+                return f"sampler{suffix}Shadow"
+            separate = not image_config["multisampled"] and image_config[
+                "dimension"
+            ].lower() not in {"buffer", "rect"}
+            prefix = self.image_macro_sampler_prefix(image_config, separate=separate)
             return f"{prefix}{suffix}"
 
         prefix = self.image_macro_storage_prefix(image_config)
@@ -732,16 +744,12 @@ class RustTypeMappingMixin:
             subpass_type += "Array"
         return subpass_type
 
-    def image_macro_sampler_prefix(self, config):
+    def image_macro_sampler_prefix(self, config, *, separate=False):
         if config["depth"] is True:
             return "sampler"
-
         family = self.image_macro_numeric_family(config)
-        if family == "u":
-            return "usampler"
-        if family == "i":
-            return "isampler"
-        return "sampler"
+        prefix = family if family in ("u", "i") else ""
+        return prefix + ("texture" if separate else "sampler")
 
     def image_macro_storage_prefix(self, config):
         family = self.image_macro_numeric_family(config)
@@ -1150,11 +1158,17 @@ class RustTypeMappingMixin:
         return None
 
     def normalize_array_suffix_for_crossgl(self, array_suffix):
-        return re.sub(
+        array_suffix = re.sub(
             r"\s*as\s+[ui](?:8|16|32|64|128|size)\b",
             "",
             array_suffix,
         )
+        return re.sub(r"\b[A-Za-z_]\w*", self._length_name, array_suffix)
+
+    def _length_name(self, word):
+        """The CrossGL name of a constant in an array length: a block can have its own ``N``."""
+        alias = self.resolve_name_alias(word.group())
+        return alias if alias.isidentifier() else word.group()
 
     def format_typed_declarator(self, type_name, name):
         mapped_type = self.map_type(type_name)

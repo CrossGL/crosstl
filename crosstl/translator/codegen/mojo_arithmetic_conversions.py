@@ -28,12 +28,24 @@ __all__ = [
     "MojoArithmeticConversionMixin",
     "common_scalar_dtype",
     "is_literal",
+    "is_untyped",
     "mojo_dtype_type_name",
     "mojo_scalar_kind",
 ]
 
 # Functions of ``std.math`` whose parameters have one type, as the overload that C chooses for mixed arguments has.
-_COMMON_TYPE_FUNCTIONS = frozenset({"atan2", "copysign", "fma", "hypot", "pow"})
+_COMMON_TYPE_FUNCTIONS = frozenset(
+    {
+        "atan2",
+        "copysign",
+        "divmodQuotient",
+        "divmodRemainder",
+        "fma",
+        "hypot",
+        "pow",
+        "scalb",
+    }
+)
 # Functions with an overload per type, which take a call of literals alone, ``sqrt(2.0)``, for one of ``Float64``.
 _OVERLOADED_FUNCTIONS = _COMMON_TYPE_FUNCTIONS | frozenset("""
     abs acos acosh asin asinh atan atanh cbrt ceil cos cosh exp exp2 expm1 fabs floor inversesqrt lerp log log10
@@ -66,12 +78,12 @@ _DTYPE_TYPE_NAMES = {
 }
 
 
-def _is_untyped(node):
+def is_untyped(node):
     """Whether Mojo writes ``node`` as a literal, whose type its use decides: ``2.0``, ``-1.0`` or ``2.0 * 0.5``."""
     if isinstance(node, BinaryOpNode):
-        return _is_untyped(node.left) and _is_untyped(node.right)
+        return is_untyped(node.left) and is_untyped(node.right)
     if isinstance(node, UnaryOpNode):
-        return node.operator in ("-", "+") and _is_untyped(node.operand)
+        return node.operator in ("-", "+") and is_untyped(node.operand)
     return is_literal(node)
 
 
@@ -159,7 +171,7 @@ class MojoArithmeticConversionMixin:
         if (
             func_name in _OVERLOADED_FUNCTIONS
             and expr.arguments
-            and all(_is_untyped(argument) for argument in expr.arguments)
+            and all(is_untyped(argument) for argument in expr.arguments)
             and not self.is_user_defined_function(func_name)
         ):
             dtype = mojo_scalar_kind(self, self.expression_result_type(expr))

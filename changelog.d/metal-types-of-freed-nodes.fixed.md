@@ -1,0 +1,2 @@
+- Metal: a local of a structure type no longer gets the type of a member of another structure. It happened in some runs and not in others, for example in the constructors of MLX's `complex_t<half>`.
+- Metal: a tuple in a function with pointers to arrays never gets the rewritten form of another one.

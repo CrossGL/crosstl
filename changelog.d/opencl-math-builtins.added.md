@@ -1,0 +1,1 @@
+OpenCL C output now preserves explicit native, reduced-accuracy and fast math operations, integer powers and roots, magnitude comparisons, NaN payloads, four-lane cross products and secondary math results.

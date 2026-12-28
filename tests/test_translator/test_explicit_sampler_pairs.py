@@ -13,10 +13,12 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator import parse
 from crosstl.translator.artifact_contracts import (
     COMBINED_SAMPLER_PREFIX,
     artifact_contract_headers,
 )
+from crosstl.translator.codegen import sampler_pairs
 from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
 from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
 
@@ -89,6 +91,53 @@ fragment float4 fragment_main(float2 uv [[user(locn0)]],
   return albedo.sample(pointSampler, uv) + albedo.sample(linearSampler, uv);
 }
 """
+
+
+def test_sampler_analysis_only_checks_declarations_without_textures(monkeypatch):
+    program = parse("""
+    shader Arithmetic {
+        float twice(float x) { return x + x; }
+        float four(float y) { return twice(twice(y)); }
+    }
+    """)
+    walks = []
+    original = sampler_pairs._walk
+
+    def count_walk(root):
+        walks.append(root)
+        return original(root)
+
+    monkeypatch.setattr(sampler_pairs, "_walk", count_walk)
+    result = sampler_pairs.canonicalize_separate_textures(
+        program, "Metal", depth_for_compares=True
+    )
+    assert result is program
+    # The declaration check still covers locals, members and results. No second
+    # name survey or per-function scan is needed to discover sampling calls.
+    assert not walks or walks == [program]
+
+
+def test_member_texture_is_retyped_without_a_bound_texture():
+    program = parse("shader S { struct Payload { texture2D tex; } }")
+    result = sampler_pairs.canonicalize_separate_textures(program, "Metal")
+    assert result.structs[0].members[0].member_type.name == "sampler2D"
+    assert program.structs[0].members[0].member_type.name == "texture2D"
+
+
+def test_combined_sampler_name_avoids_shadowing_a_local():
+    program = parse("""
+    shader S {
+        texture2D albedo;
+        sampler point;
+        sampler linear;
+        vec4 filtered(vec2 uv) {
+            vec4 albedo_linear = texture(albedo, point, uv);
+            return albedo_linear + texture(albedo, linear, uv);
+        }
+    }
+    """)
+    _, pairs = sampler_pairs.lower_combined_sampler_pairs(program, "OpenGL")
+    assert [pair["uniform"] for pair in pairs] == ["albedo", "albedo_linear_2"]
 
 
 def _translate(tmp_path, source, suffix, backend):

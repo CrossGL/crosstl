@@ -233,6 +233,12 @@ COMPUTED = {
     "cuda": _FLATTENED | {"BuiltIn.SubgroupLocalInvocationId", "BuiltIn.SubgroupSize"},
     "hip": _FLATTENED,
 }
+# The Mojo probes flatten thread_idx with block_dim and divide the block size by WARP_SIZE, rounding up.
+# Unlike a folded constant, each calculation still needs a built-in that we can check.
+_MOJO_INPUTS = {
+    "BuiltIn.LocalInvocationIndex": "BuiltIn.LocalInvocationId",
+    "BuiltIn.NumSubgroups": "BuiltIn.SubgroupSize",
+}
 # How :func:`lost` begins, which the bug issue for a translation that drops an anchor recognizes.
 LOSES = "the translation loses"
 # The anchor of the device-global probe (:mod:`.templates.memory`), whose ``float acc[64]`` every invocation shares.
@@ -241,15 +247,26 @@ LOSES = "the translation loses"
 # computes what the probe computes. Compiled to SPIR-V, such a copy is a Private, Function or Workgroup variable of the
 # array's type. CUDA and HIP compile to no SPIR-V here, and keep the shared array when they declare it ``__device__``
 # at program scope: a local array compiles too, and a program-scope one without ``__device__`` lives on the host.
+# A validated OpenCL C translation must keep the program-scope array too. A kernel argument of
+# the same name would change the host interface and transfer ownership of the storage to the caller.
 SHARED = "StorageClass.CrossWorkgroup"
 _COPIES = r"=\s*OpVariable\s+%_ptr_(?:Private|Function|Workgroup)__arr_float_u?int_64(?:_\d+)?\s"
 _DEVICE = r"^[ \t]*(?:static[ \t]+)?__device__[ \t][^;{}()]*\bacc[ \t]*\["
-_SHARED_SOURCE = {"cuda": _DEVICE, "hip": _DEVICE}
+_SHARED_SOURCE = {
+    "cuda": _DEVICE,
+    "hip": _DEVICE,
+    "opencl": (
+        r"^[ \t]*(?:static[ \t]+)?(?:__)?global\s+float\s+(?:cgl_device_4_main_)?acc"
+        r"\s*\[\s*64\s*\]\s*(?:;|=)"
+    ),
+}
 
 _ESSL_300 = re.compile(r"\A(\s*#version\s+)300(\s+es\b)")
 
 
-def _wanted(feature: Feature, language: str) -> list[tuple[str, str]]:
+def _wanted(
+    feature: Feature, language: str, imported: str = ""
+) -> list[tuple[str, str]]:
     """The anchors of a graphics or compute ``feature`` that the compiled ``language`` shows, as ``(anchor,
     pattern)`` pairs."""
     if feature.category not in ("graphics", "compute", "resource"):
@@ -268,11 +285,15 @@ def _wanted(feature: Feature, language: str) -> list[tuple[str, str]]:
         kind, _, name = anchor.partition(".")
         if anchor in FOLDED or (kind not in kinds and anchor not in _OPERANDS):
             continue
+        operand = _MOJO_INPUTS.get(anchor) if imported == "mojo" else None
         if language == "metal":
             air = AIR_INPUTS if feature.name.endswith("-input") else {}
             attribute = air.get(anchor, AIR.get(anchor))
             if attribute:
-                wanted.append((anchor, rf'!"{re.escape(attribute)}"'))
+                pattern = rf'!"{re.escape(attribute)}"'
+                if operand:
+                    pattern += rf'|!"{re.escape(AIR[operand])}"'
+                wanted.append((anchor, pattern))
             elif anchor in AIR_PATTERNS:
                 wanted.append((anchor, AIR_PATTERNS[anchor]))
             elif anchor in AIR_TEXTURES:
@@ -281,6 +302,8 @@ def _wanted(feature: Feature, language: str) -> list[tuple[str, str]]:
                 wanted.append((anchor, rf"{prefix}%struct\._{texture}_t\b"))
         else:
             spelled = re.escape(name)
+            if operand:
+                spelled = f"(?:{spelled}|{operand.removeprefix('BuiltIn.')})"
             if name in _ALIASES:
                 spelled = f"(?:{spelled}|{_ALIASES[name]})"
             pattern = _OPERANDS.get(anchor)
@@ -325,7 +348,7 @@ def lost(feature: Feature, language: str, source: str, imported: str = "") -> st
     computed = COMPUTED.get(imported, frozenset())
     wanted = [
         (anchor, pattern)
-        for anchor, pattern in _wanted(feature, language)
+        for anchor, pattern in _wanted(feature, language, imported)
         if anchor.partition(".")[0] not in hosted and anchor not in computed
     ]
     declared = SOURCE.get(language, {})

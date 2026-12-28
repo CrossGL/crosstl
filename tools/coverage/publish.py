@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 from . import chart, execution, ir, trend
 from .causes import cause, diagnostic, grouped, headline
-from .model import MATRIX_AGE_HOURS, OUTCOMES, ROUND_TRIPS
+from .model import MATRIX_AGE_HOURS, OUTCOMES
 from .report import site
 
 # One row per language and direction per run; 400 runs is more than a year of nightly runs plus pushes to main.
@@ -386,8 +386,8 @@ def _matrix(report: dict, repository: str) -> list[str]:
         "other language is compile-only.",
         "",
         "Rows are source languages and columns are target languages. Each score links to the cell's gaps. A score "
-        "in italics is the source's input row, which translates back into the source language (OpenCL C into "
-        "HLSL), `none` marks two languages that share no feature, and an empty cell was not measured. The Coverage "
+        "in italics is the source's input row, which translates back into the source language. "
+        "`none` marks two languages that share no feature, and an empty cell was not measured. The Coverage "
         "workflow measures the matrix nightly and whenever a push to main finds it more than "
         f"{MATRIX_AGE_HOURS} hours old; this one was measured on "
         f"{_stamp(stamp.get('commit', ''), stamp.get('date', ''), repository)}.",
@@ -399,7 +399,7 @@ def _matrix(report: dict, repository: str) -> list[str]:
         entries = []
         for target in targets:
             cell = cells.get((source, target))
-            if target == ROUND_TRIPS.get(source, source):
+            if source == target:
                 entries.append(f"*{chart.percent(inputs[source])}*")
             elif cell is None:
                 entries.append("")
@@ -418,10 +418,19 @@ def cell_markdown(cell: dict, report: dict, repository: str = "CrossGL/crosstl")
     counts = cell["counts"]
     if not cell.get("executes"):
         executes = "It is compile-only"
-    elif execution.stands_in(cell["source"], cell["target"]):
-        executes = f"The compute probes of its language constructs also ran on a runtime, compared with {target}'s own"
+    elif "executed" not in cell:
+        executes = "This report has no execution count for this pair"
+    elif not cell["executed"]:
+        executes = "No compute probe returned a runtime verdict"
     else:
-        executes = "Its compute probes also ran on a runtime"
+        count = _executed_cell({**cell, "language": cell["source"]})
+        if execution.stands_in(cell["source"], cell["target"]):
+            executes = (
+                f"The compute probes of its language constructs also ran on a runtime ({count}), "
+                f"compared with {target}'s own probes"
+            )
+        else:
+            executes = f"The harness recorded compute probe verdicts ({count})"
     lines = [
         f"# CrossTL translation matrix: {source} to {target}",
         "",

@@ -105,17 +105,44 @@ work on one language or area. [`epic`](https://github.com/CrossGL/crosstl/labels
 lists them, and `.github/roadmap.yml` defines them.
 
 Most issues are filed by the Issue tracker workflow, from the coverage tables,
-real programs, the conformance suite, fuzzing and failing scheduled jobs. To
-see what it would file or close, without changing anything:
+real programs, the conformance suite, fuzzing and failing scheduled jobs.
+It groups translation failures by cause, including those affecting only one
+feature. A refused operation that the CrossGL IR cannot express shares its
+output issue with the affected backend. A wrong result in a translation pair
+gets its own issue even if the source or target row refuses the operation.
+
+An untested native probe can also point to a problem with the test itself.
+The tracker groups rejected probes by language, missing comparisons by
+language and device, and missing matrix tools by toolchain. Reproduce a
+probe with the command in its issue and check the reference compiler or
+runtime first. An output that compiles still needs its own runtime check
+before an execution gap can close.
+
+To preview coverage issue changes, fetch the index together with the feature
+files it names. The tracker files up to 25 new issues per run in priority
+order. Additional findings wait for the next run.
 
 ```bash
-git fetch origin coverage && git show FETCH_HEAD:coverage.json > coverage.json
-GH_TOKEN=$(gh auth token) python -m tools.tracker file --coverage coverage.json
+git fetch origin coverage
+report=$(mktemp -d)
+git archive FETCH_HEAD coverage.json features | tar -x -C "$report"
+python -m tools.tracker file --coverage "$report/coverage.json"
 ```
 
 Adding `--apply` makes the changes, so leave it out. If an automated issue
 describes something a target can never do, a maintainer adds `limitation` and
 closes it, and it is not filed again.
+
+For corpus issues, the checker, translation and timing are separate
+measurements. A missing validator or failed harness leaves shader issues
+open until the affected checks run again. The latency report lists every
+slow target for each program, including time spent diagnosing unsupported
+inputs. To inspect one downloaded `results.jsonl` file locally, run
+
+```bash
+python -m tools.tracker file --corpus results.jsonl --show corpus-check/
+python -m tools.tracker file --corpus results.jsonl --show latency/
+```
 
 ## Pull requests
 

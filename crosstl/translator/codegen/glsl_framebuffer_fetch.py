@@ -64,7 +64,7 @@ def write_framebuffer_fetch(codegen, ast, code):
     inputs = (getattr(ast, "annotations", None) or {}).get(ANNOTATION)
     if not inputs or not isinstance(code, str):
         return code
-    embedded = bool(re.match(r"\s*#version \d+ es\b", code))
+    embedded = bool(re.search(r"^#version \d+ es\b", code, re.M))
     outputs = _outputs(code)
     fetched, sampled = [], []
     for texture, location in inputs.items():
@@ -135,5 +135,6 @@ def write_framebuffer_fetch(codegen, ast, code):
             *sampled,
             "#endif",
         ]
-    version, _newline, rest = code.partition("\n")
-    return "\n".join([version, *note, *prelude, rest])
+    # A comment for the host may stand before the version, which stays the first directive.
+    version = re.search(r"^#version[^\n]*\n", code, re.M).end()
+    return code[:version] + "\n".join([*note, *prelude, code[version:]])

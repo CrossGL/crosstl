@@ -139,7 +139,7 @@ def test_a_loop_variable_hides_a_local_of_its_name():
     assert loop[1] == loop[3] != loop[2]
 
 
-@pytest.mark.parametrize("adapter", ["windows(2)", "iter().map(|x| x * 2.0)"])
+@pytest.mark.parametrize("adapter", ["windows(2)", "iter().flat_map(|x| f(x))"])
 def test_other_adapters_are_refused(adapter):
     with pytest.raises(RustImportRefused, match=adapter.split("(")[-2].split(".")[-1]):
         body(f"for x in s.{adapter} {{ acc += 1.0; }}")

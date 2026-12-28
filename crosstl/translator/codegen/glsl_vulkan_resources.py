@@ -65,6 +65,7 @@ from ..ast import (
     FunctionCallNode,
     IdentifierNode,
 )
+from ..semantics.opengl_nonuniform_elements import INFERRED_TEXTURE_LENGTH
 from .array_utils import format_c_style_array_declaration
 from .glsl_spirv_varying_locations import spirv_location_macro_definition
 from .glsl_vulkan_descriptor_sets import descriptor_binding_macro_definition
@@ -239,7 +240,11 @@ class VulkanResourceForms:
 
     @staticmethod
     def _is_runtime_array(codegen, type_node):
-        if not isinstance(type_node, ArrayType) or type_node.size is not None:
+        if not isinstance(type_node, ArrayType):
+            return False
+        if type_node.size is not None and not type_node.annotations.get(
+            INFERRED_TEXTURE_LENGTH
+        ):
             return False
         element = type_node.element_type
         if isinstance(element, ArrayType):

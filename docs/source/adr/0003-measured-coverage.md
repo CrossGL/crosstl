@@ -25,7 +25,7 @@ say how far each backend is from complete, which is the question users and contr
 
 Output is CrossGL to the target through `crosstl.translate(..., backend=...)`. Input is native source to CrossGL
 through the source importers. The first languages are GLSL, HLSL, Metal, SPIR-V and WGSL; CUDA, HIP, Slang, Rust,
-Mojo and OpenCL C input follow. A direction without output or input probes, such as OpenCL C output, is reported as "not measured" rather than 0 %.
+Mojo and OpenCL C follow. A direction without probes is reported as "not measured".
 
 ### 2. Feature lists come from pinned upstream sources
 
@@ -58,19 +58,32 @@ It translates the probe and validates the result with `glslangValidator` (GLSL),
 compiling to SPIR-V, or to HLSL that DXC checks for a function SPIR-V lacks or slangc cannot write as valid SPIR-V,
 or to CUDA that nvcc checks for a function SPIR-V and HLSL lack (Slang), the Mojo compiler with MAX's GPU package (Mojo),
 rustc with the rust-gpu backend (Rust) or clang for its SPIR target (OpenCL C); none of them needs a GPU to compile.
-Input probes are validated by emitting the imported CrossGL back to the source language. CrossTL has no OpenCL C
-generator, so an OpenCL C probe is emitted as HLSL, the target whose output row covers the most built-ins, and checked
-by DXC.
+Input probes are validated by emitting the imported CrossGL back to the source language. Clang 18 checks OpenCL C 3.0 for SPIR
+on both the native round trip and the separate CrossGL output probes. Older reports checked OpenCL C input by
+translating to HLSL. The OpenCL C to HLSL cell now measures that translation separately with DXC.
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
 at slot n: `tools/coverage/execution.py` gives the native probe and CrossTL's translation the same inputs through the
 harness's `run_suite`, and a translation that binds other resources or writes other results is `wrong`. SPIR-V names are
 debug information that a producer may drop, so a SPIR-V probe's inputs are its storage buffers in binding order, known
-by the scalar type of each runtime array. The runtime harness is not duplicated. HLSL, Slang, WGSL and Rust have no
-runtime on the coverage hosts, so both probes are compiled to SPIR-V by the language's reference compiler (DXC, slangc,
-naga or rust-gpu) and run on lavapipe; a probe that compiler cannot lower, whose SPIR-V declares a 16-bit float
+by the scalar type of each runtime array. For HLSL, Slang, WGSL and Rust the harness normally
+compiles both probes to SPIR-V with the language's reference compiler (DXC, slangc,
+naga or rust-gpu) and runs both on lavapipe. A probe that compiler cannot lower, whose SPIR-V declares a 16-bit float
 (lavapipe skips rounding through it), or whose SPIR-V leaves out an input the probe never reads (rust-gpu does), keeps
-its validation result. llvmpipe's OpenGL lacks extensions such as the explicit arithmetic types, so when it rejects a
+its validation result.
+
+naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
+translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
+WGSL programs but emits SPIR-V with an invalid `ArrayStride` decoration (`VUID-StandaloneSpirv-None-10684`).
+These probes retain both WGSL checks.
+
+With `--execute` and the default runtime selection, Dawn runs the native and translated WGSL for these probes
+on one Vulkan adapter. It checks the elected lanes and the untouched inactive lanes for `subgroupElect`. The
+workgroup probes each run 64 one-invocation workgroups, with identical input words in both runs. The comparison
+checks every output word and a guard after the last one. A missing adapter leaves the probe compile-only.
+Translation matrix cells still test the SPIR-V emitted by each compiler.
+
+llvmpipe's OpenGL lacks extensions such as the explicit arithmetic types, so when it rejects a
 native GLSL probe, or a 4.60 translation it can only compile as 4.50, both run again as the SPIR-V glslang writes for
 them on lavapipe. CI executes the Metal rows on the macOS job, the GLSL, SPIR-V, HLSL, Slang and WGSL rows on Mesa's
 llvmpipe and lavapipe in the Linux job, and the Rust rows on lavapipe in the Rust job. The chart and `COVERAGE.md`
@@ -87,6 +100,21 @@ The remainder is the one exception. CrossGL's `fmod` is the exact remainder of C
 table gives SPIR-V's `OpFRem` the error inherited from `x - y * trunc(x / y)`, which lavapipe computes. So where the
 native probe of an `fmod` runs as SPIR-V that uses `OpFRem`, a translated word also matches when it is the exact
 remainder of the probe's arguments.
+
+A separate OpenCL C device test checks one-dimensional dispatch, global invocation IDs and two typed global buffers.
+With PyOpenCL and a device that supports kernel compilation (such as PoCL), run
+`CROSSTL_COVERAGE_CLANG=clang-18 python -m pytest tests/coverage/test_opencl_readback.py`. It checks the entry point
+and required work-group size, then compares two work-groups' output and both untouched guard words to a NumPy
+reference. The Linux Coverage job requires this check on PoCL. It also translates every native OpenCL C probe
+to HLSL for DXC, including operations without a partner in the HLSL output row. These compatibility tests do
+not contribute to the language scores or matrix. To reproduce them on Linux x86-64 after measuring the OpenCL C
+rows, install `pyopencl==2026.1.5` and `pocl-binary-distribution==7.2` alongside pytest and NumPy, put DXC on
+`PATH`, then run
+
+```sh
+CROSSTL_COVERAGE_CLANG=clang-18 CROSSTL_COVERAGE_CHECK_OPENCL=1 python -m pytest -qs \
+    tests/coverage/test_opencl_readback.py tests/coverage/test_opencl_hlsl.py
+```
 
 Each probe ends in one outcome: `supported` (translates, validates and, when executed, matches), `refused` (CrossTL
 raises a typed diagnostic), `wrong` (invalid or divergent output, or output with a comment saying CrossTL wrote a

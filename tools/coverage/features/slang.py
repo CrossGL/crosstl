@@ -39,6 +39,7 @@ from ..model import (
     tuple_of,
 )
 from .common import pick, split
+from .hlsl import immediate_arguments
 from .hlsl import stage_of as direct3d_stage
 from .slang_meta import HEAD, Declaration, declarations
 
@@ -255,14 +256,33 @@ def signature(declaration: Declaration) -> Signature | None:
         return None
     generics = _generics(declaration.generics)
     result = match.group("arrow") or match.group("result")
+    # Slang's hlsl.meta.slang declares NonUniformResourceIndex over arithmetic T, but
+    # deprecates non-integer resource indices. Probe the uint index that HLSL takes.
+    if (
+        declaration.name == "NonUniformResourceIndex"
+        and "".join(declaration.generics.split()) == f"{result}:__BuiltinArithmeticType"
+    ):
+        generics[result] = "uint"
+    # ReportHit accepts an unconstrained attribute type in Slang. Use the same
+    # two-component barycentric record as the DirectX intersection probe.
+    if declaration.name == "ReportHit" and declaration.generics.isidentifier():
+        generics[declaration.generics] = "udt"
     params = [p for p in split(match.group("params")) if p.strip()]
     if any("..." in p for p in params):
         return None
     # A parameter pack (``expand each T``) is probed with no elements.
     params = [p for p in params if p.split()[0] != "expand"]
-    return Signature(
-        slang_type(result, generics), tuple(_parameter(p, generics) for p in params)
-    )
+    kind = slang_type(result, generics)
+    # Slang's hlsl.meta.slang declares workgroupUniformLoad<T>(__ref T v).
+    # It returns v and takes its workgroup address on WGSL. The ordinary
+    # __ref probe would pass an output buffer and drop the returned value.
+    if (
+        declaration.name == "workgroupUniformLoad"
+        and len(params) == 1
+        and params[0].split()[:2] == ["__ref", result]
+    ):
+        return Signature(kind, (Param(kind, "workgroup"),))
+    return Signature(kind, tuple(_parameter(p, generics) for p in params))
 
 
 def stage(declaration: Declaration) -> str:
@@ -442,6 +462,23 @@ def unprobed_generic(declaration: Declaration) -> str:
     return ""
 
 
+# core.meta.slang's aligned pointer accesses. A CrossGL buffer reference promises the alignment
+# of its block, so reading or writing its member emits the corresponding Slang aligned operation.
+_INT = Type("int")
+_POINTER = Param(_INT, "pointer")
+_WORD = Param(_INT, "word reference")
+_ALIGNED_ACCESS = {
+    ("loadAligned<4>", Signature(_INT, (_POINTER,))): (
+        "{0}.value",
+        Signature(_INT, (_WORD,)),
+    ),
+    ("storeAligned<4>", Signature(VOID, (_POINTER, Param(_INT)))): (
+        "{0}.value = {1}",
+        Signature(VOID, (_WORD, Param(_INT))),
+    ),
+}
+
+
 def parse(
     core: str, hlsl: str, glsl_names: set[str] | frozenset[str] = frozenset()
 ) -> list[Feature]:
@@ -479,6 +516,8 @@ def parse(
         source = next((d for s, d in candidates if s == chosen), declared[0][1])
         if chosen and (unprobed := unprobed_generic(source)):
             chosen, note = None, unprobed
+        if declared[0][0] == "hlsl":
+            chosen = immediate_arguments(name, chosen)
         spelled = explicit(source, chosen) if chosen else ""
         crossgl = spellings.spelling("slang", name, glsl_names)
         # CrossGL calls a function it has no name of its own for by Slang's name, and one it names differently, as
@@ -486,6 +525,7 @@ def parse(
         # result. An expression spelling already says what it computes.
         if spelled.startswith(f"{name}<") and not spellings.is_expression(crossgl):
             crossgl += spelled[len(name) :]
+        crossgl, counterpart = _ALIGNED_ACCESS.get((spelled, chosen), (crossgl, None))
         features.append(
             Feature(
                 "slang",
@@ -497,6 +537,7 @@ def parse(
                 stage=stage,
                 note=note,
                 spelling=spelled,
+                counterpart=counterpart,
                 target=target if chosen else "",
             )
         )

@@ -19,7 +19,6 @@ from ..ast import (
 )
 from ..refusals import MetalRefusal
 from ..semantics.byte_address_buffers import lower_byte_address_buffers
-from ..semantics.constant_buffers import lower_constant_buffer_resources
 from ..semantics.declared_types import declared_type_names
 from ..semantics.narrowing_constructors import select_narrowing_constructor_components
 from ..semantics.structured_buffer_counters import (
@@ -65,7 +64,10 @@ from .metal_library_functions import rename_msl_library_functions
 from .metal_namespace_names import rename_metal_namespace_names
 from .metal_post_tessellation import lower_metal_post_tessellation
 from .metal_reported_hits import lower_metal_reported_hits
-from .metal_runtime_texture_arrays import lower_runtime_texture_arrays
+from .metal_runtime_texture_arrays import (
+    MetalResourceArrayOverflow,
+    lower_runtime_texture_arrays,
+)
 from .metal_safe_math import metal_safe_math_requested
 from .metal_shadowed_storage import rename_metal_shadowing_declarations
 from .metal_specialization_constants import (
@@ -80,7 +82,10 @@ from .metal_stage_input_builtins import (
 from .metal_string_literals import read_only_character_pointers
 from .metal_tessellation_control import lower_metal_tessellation_control
 from .metal_typed_buffers import lower_metal_typed_buffers
-from .metal_unbounded_arrays import lower_unbounded_resource_arrays
+from .metal_unbounded_arrays import (
+    lower_metal_constant_buffers,
+    lower_unbounded_resource_arrays,
+)
 from .metal_union_abi import NATIVE_UNION_ABIS, verify_foreign_union_layout
 from .metal_vertex_input_builtins import refuse_unbound_metal_vertex_inputs
 from .pointer_reinterpret import (
@@ -360,7 +365,7 @@ class MetalProgramEntryMixin:
         lower_relational_builtins(ast)
         widen_const_views(ast)
         select_narrowing_constructor_components(ast)
-        self.unbounded_resource_arrays = frozenset()
+        self.indirect_resource_arrays = frozenset()
         while True:
             try:
                 output = self.refusals.run(
@@ -369,11 +374,14 @@ class MetalProgramEntryMixin:
                 return read_only_character_pointers(
                     merge_adjacent_metal_barriers(output)
                 )
-            except ResourceArrayIndexUnboundedError as error:
-                # An argument buffer holds the array, whose length the host then decides, where its uses allow it.
-                if error.array is None or error.array in self.unbounded_resource_arrays:
+            except (
+                ResourceArrayIndexUnboundedError,
+                MetalResourceArrayOverflow,
+            ) as error:
+                # Retry with an argument buffer when the direct array has no bound or exceeds its table.
+                if error.array is None or error.array in self.indirect_resource_arrays:
                     raise
-                self.unbounded_resource_arrays |= {error.array}
+                self.indirect_resource_arrays |= {error.array}
 
     def render_checked_program(self, ast, target_stage=None):
         """Render the program and refuse the types the Metal language does not have."""
@@ -388,7 +396,9 @@ class MetalProgramEntryMixin:
             refuse_written_foreign_types(
                 output, self.written_foreign_type_names, "Metal"
             )
-            refuse_written_foreign_calls(output, METAL_CALLABLE_FUNCTION_NAMES, "Metal")
+            refuse_written_foreign_calls(
+                output, METAL_CALLABLE_FUNCTION_NAMES, "Metal", refuse_reserved=True
+            )
             refuse_written_generic_pointers(output, self.refuse_lowering, "Metal")
         finally:
             self.written_foreign_type_names = None
@@ -409,19 +419,13 @@ class MetalProgramEntryMixin:
         target_stage = requested_stage_name(target_stage)
         ast = fold_workgroup_size_extents(ast, "Metal", self.refuse_lowering)
         ast = canonicalize_rasterizer_ordered_types(ast)
-        ast = lower_constant_buffer_resources(
-            ast,
-            lambda name: self.refuse_lowering(
-                f"array of constant buffers '{name}': Metal binds an array of buffers only through an "
-                "argument buffer"
-            ),
-        )
+        ast = lower_metal_constant_buffers(ast, self.refuse_lowering)
         ast = lower_byte_address_buffers(ast, self.refuse_lowering)
         ast = lower_metal_typed_buffers(ast, self.refuse_lowering)
         ast = materialize_structured_buffer_counters(ast, self.refuse_lowering)
         ast = declare_metal_buffer_sizes(ast)
-        ast = lower_runtime_texture_arrays(ast)
-        ast = lower_unbounded_resource_arrays(ast, self.unbounded_resource_arrays)
+        ast = lower_runtime_texture_arrays(ast, self.indirect_resource_arrays)
+        ast = lower_unbounded_resource_arrays(ast, self.indirect_resource_arrays)
         ast = canonicalize_separate_textures(ast, "Metal", depth_for_compares=True)
         ast = bind_combined_samplers(ast)
         validate_pointer_reinterpretation_target(ast, "metal")

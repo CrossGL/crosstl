@@ -6,6 +6,7 @@ from ...pointer_elements import pointed_element
 from ..barrier_import import metal_barrier_statements
 from ..bit_scan_import import lower_scan as lower_bit_scan
 from ..bit_scan_import import scan_function as bit_scan_function
+from ..constant_bit_builtins import BIT_BUILTIN_WIDTHS, import_bit_builtin
 from ..MetalAst import (
     ArrayAccessNode,
     AssignmentNode,
@@ -159,6 +160,8 @@ class MetalSynchronizationMixin:
 
     def metal_bit_scan_expression(self, name, args, is_main):
         """MSL ``clz``/``ctz`` as a CrossGL ``findMSB``/``findLSB`` expression, or ``None`` for other calls."""
+        if name in BIT_BUILTIN_WIDTHS and len(args) == 1:
+            return import_bit_builtin(name, self.generate_expression(args[0], is_main))
         function = bit_scan_function(name, self.user_function_names)
         if function is None or len(args) != 1:
             return None

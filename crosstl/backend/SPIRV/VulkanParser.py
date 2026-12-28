@@ -28,6 +28,7 @@ from .image_formats import crossgl_image_format  # noqa: F401
 from .import_exact_lookups import builtin_variable_name  # noqa: F401
 from .import_exact_lookups import constant_or_literal  # noqa: F401
 from .import_exact_lookups import keyword_safe_identifier  # noqa: F401
+from .import_exact_lookups import STORAGE_BUILTINS
 from .local_names import function_local_names, module_scope_names
 from .parsing.access_chain_expressions import VulkanAccessChainMixin
 from .parsing.assembly_declarations import VulkanAssemblyDeclarationMixin
@@ -253,10 +254,7 @@ class VulkanParser(
         "WorkgroupSize": "gl_WorkGroupSize",
         **BUILTIN_VARIABLE_NAMES,
     }
-    SPIRV_STORAGE_BUILTIN_VARIABLE_NAMES = {
-        ("SampleMask", "Input"): "gl_SampleMaskIn",
-        ("SampleMask", "Output"): "gl_SampleMask",
-    }
+    SPIRV_STORAGE_BUILTIN_VARIABLE_NAMES = STORAGE_BUILTINS
     SPIRV_SPEC_CONSTANT_BINARY_OPS = {
         "BitwiseAnd": "&",
         "BitwiseOr": "|",

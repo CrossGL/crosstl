@@ -28,7 +28,7 @@ import re
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .bfloat16 import _type_of as bfloat16_type
+from .bfloat16 import bfloat16_type
 from .helpers import HELPER_MARK
 from .hub_types import (
     HubType,

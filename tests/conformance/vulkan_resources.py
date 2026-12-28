@@ -269,6 +269,36 @@ def _descriptor(name, pointee, defined):
     raise InterfaceChanged(f"The Vulkan harness binds no {opcode or pointee} ({name})")
 
 
+def buffer_bindings(text: str) -> dict[tuple[int, int], str]:
+    """Map each distinct (descriptor set, binding) to the buffer mode vkrun needs."""
+    defined, decorated = _definitions(text), _decorations(text)
+    storage = set(re.findall(r"OpDecorate\s+(%\S+)\s+BufferBlock\b", text))
+    result = {}
+    for name, (opcode, operands) in defined.items():
+        if opcode != "OpVariable" or operands[1:2] not in (
+            ["Uniform"],
+            ["StorageBuffer"],
+        ):
+            continue
+        decoration = decorated.get(name, {})
+        if set(decoration) != {"DescriptorSet", "Binding"}:
+            raise InterfaceChanged(
+                f"The SPIR-V buffer {name} has no descriptor set and binding"
+            )
+        slot = decoration["DescriptorSet"], decoration["Binding"]
+        pointer, words = defined.get(operands[0], ("", []))
+        if pointer != "OpTypePointer" or len(words) != 2:
+            raise InterfaceChanged(f"The SPIR-V buffer {name} has no pointer type")
+        # Before SPIR-V 1.3 a storage buffer is Uniform with a BufferBlock decoration.
+        uniform = operands[1] == "Uniform" and words[1] not in storage
+        # Slang can give a ByteAddressBuffer several typed storage views, all
+        # referring to the same binding. A single descriptor backs every view.
+        mode = "uniform" if uniform else "inout"
+        if result.setdefault(slot, mode) != mode:
+            raise InterfaceChanged(f"Incompatible SPIR-V buffers use descriptor {slot}")
+    return result
+
+
 def declarations(text: str) -> list[dict]:
     """The descriptor records of the ``UniformConstant`` variables of the SPIR-V assembly ``text``.
 
@@ -310,6 +340,36 @@ def declarations(text: str) -> list[dict]:
             record["ordinal"] = ordinals[family]
             ordinals[family] += record["count"]
     return records
+
+
+def bind_texture_rows(records: list[dict], source: str) -> None:
+    """Give widened 1D array and depth textures the width and texels of the source image.
+
+    WGSL uses a 2D image of height one for these shapes. Match by the same ordinal that determines the texels,
+    since a translation can change descriptor bindings. Keep the translated image and view types.
+    """
+
+    def key(record):
+        return (
+            _FAMILY[record["type"]],
+            record["ordinal"],
+            record["format"],
+            record["count"],
+        )
+
+    rows = {
+        key(record): record["dimension"]
+        for record in declarations(source)
+        if record.get("dimension") == "1DArray"
+        or (
+            record.get("dimension") == "1D" and record["format"] == glsl_resources.DEPTH
+        )
+    }
+    for record in records:
+        if record.get("dimension") in ("2D", "2DArray"):
+            original = rows.get(key(record))
+            if original and record["dimension"] == original.replace("1D", "2D"):
+                record["texel_dimension"] = original
 
 
 def ordered(text: str) -> bool:
@@ -362,6 +422,9 @@ def manifest(records: list[dict], directory: Path) -> Path:
             )
             continue
         image_type, view_type, extent, layers = _SHAPES[record["dimension"]]
+        if "texel_dimension" in record:
+            record = dict(record, dimension=record["texel_dimension"])
+            extent = _SHAPES[record["dimension"]][2]
         multisampled = "MS" in record["dimension"]
         path = directory / f"resource{index}.bin"
         if not multisampled:

@@ -3,8 +3,9 @@
 CUDA emits every floating multiply of a precisely evaluated function as ``__fmul_rn``, ``__dmul_rn`` or
 ``__hmul_rn``, which nvcc never merges into a multiply-add. HIP starts the function, and each vector helper it calls,
 with ``#pragma clang fp contract(off)``. Rust writes each operation as a SPIR-V instruction with the ``NoContraction``
-decoration (crosstl/translator/codegen/rust_precise_arithmetic.py). WGSL and Mojo cannot keep the evaluation order and
-refuse.
+decoration (crosstl/translator/codegen/rust_precise_arithmetic.py). WGSL passes the result of each operation through an
+integer operation (crosstl/translator/codegen/wgsl_precise_arithmetic.py). Mojo cannot keep the evaluation order and
+refuses.
 """
 
 import re
@@ -87,6 +88,15 @@ fn k(
     var i: i32 = gl_GlobalInvocationID.x;
     var j: i32 = i;
     o[j++] *= a[i];
+}
+"""
+
+VECTOR_KERNEL = """@compute
+@precise
+@workgroup_size(64, 1, 1)
+fn k(@group(0) @binding(0) var<storage, read_write> a: array<vec4<f32>>) {
+    var i: i32 = gl_GlobalInvocationID.x;
+    a[i] = a[i] * 2.0f + a[i + 1] / a[i + 2];
 }
 """
 
@@ -210,7 +220,6 @@ def test_hip_function_that_is_not_precise_is_unchanged(tmp_path):
 @pytest.mark.parametrize(
     ("backend", "label", "reason"),
     [
-        ("wgsl", "WGSL", "WGSL section 15.7.5"),
         ("mojo", "Mojo", "no control over floating-point contraction"),
     ],
 )
@@ -268,10 +277,45 @@ def test_rust_refuses_a_precise_operation_without_a_decorated_instruction(
     assert caught.value.missing_capabilities == ("rust.precise-evaluation",)
 
 
-def test_precise_local_is_refused_on_wgsl(tmp_path):
+@pytest.mark.parametrize("source", [SCALAR_KERNEL, HALF_KERNEL, VECTOR_KERNEL])
+def test_wgsl_guards_every_precise_operation(tmp_path, source):
+    wgsl = translate(tmp_path, source, "wgsl")
+    guard = re.compile(r"fn cgl_precise_\w+\(.*?\n\}\n", re.DOTALL)
+    assert guard.search(wgsl)
+    for function in guard.findall(wgsl):
+        # The result's bits pass an integer operation that leaves them as they are.
+        assert "((odd * odd) & " in function
+        assert len(re.findall(r"left(?:\))? [-+*/] ", function)) == 1
+    rest = guard.sub("", wgsl)
+    # The index of an element is the only other sum, and it counts.
+    assert not re.findall(r"[^/\n] [-+*/] (?![12]\)?\])", rest), rest
+    if lowering.can_lower("wgsl"):
+        assert execution.as_spirv("wgsl", wgsl)
+
+
+def test_a_precise_local_guards_its_function_in_wgsl(tmp_path):
+    wgsl = translate(tmp_path, PRECISE_LOCAL_SHADER, "wgsl")
+    assert re.search(
+        r"var x: f32 = cgl_precise_add_\w+\(cgl_precise_mul_\w+\(y, y\), 1.0\);", wgsl
+    )
+    assert "return ((a * b) + 1.0);" in wgsl
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "var m: mat2 = mat2(1.0f); o[i] = (m * m)[0].x;",
+        "o[i] = a[i] % 2.0f;",
+        "o[i] = a[i]; o[i]++;",
+        "a[i++] *= 2.0f;",
+    ],
+)
+def test_wgsl_refuses_a_precise_operation_it_cannot_guard(tmp_path, statement):
+    source = SCALAR_KERNEL.replace("o[i] = a[i] * a[i] - acc;", statement)
     with pytest.raises(PreciseEvaluationUnsupportedError) as caught:
-        translate(tmp_path, PRECISE_LOCAL_SHADER, "wgsl")
-    assert caught.value.constructs == ("function main",)
+        translate(tmp_path, source, "wgsl")
+    assert caught.value.missing_capabilities == ("wgsl.precise-evaluation",)
+    assert "WGSL section 15.7.5" in str(caught.value)
 
 
 def test_nvcc_emits_no_multiply_add_for_a_precise_function(tmp_path):

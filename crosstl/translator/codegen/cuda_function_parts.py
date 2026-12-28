@@ -94,7 +94,10 @@ class CudaFunctionPartsMixin:
             elif param_name in value_array_copies:
                 incoming = value_array_copies[param_name]
                 self.register_variable_type(param_name, declaration_type, param)
-                params.append(self.format_typed_declarator(declaration_type, incoming))
+                declarator = self.format_typed_declarator(declaration_type, incoming)
+                if (node.name, param_name) in self.constant_array_parameters:
+                    declarator = f"const {declarator.removeprefix('const ')}"
+                params.append(declarator)
                 value_array_copy_statements.extend(
                     value_array_copy_lines(
                         self.format_typed_declarator(declaration_type, param_name),
@@ -111,6 +114,8 @@ class CudaFunctionPartsMixin:
                     declarator = reference_declarator(
                         declarator, param_name, is_pointer_parameter(param)
                     )
+                elif (node.name, param_name) in self.constant_array_parameters:
+                    declarator = f"const {declarator.removeprefix('const ')}"
                 declarator = self.apply_restrict_qualifier_to_declaration(
                     declarator, param_name, param
                 )

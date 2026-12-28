@@ -7,7 +7,7 @@ slangc reject, or refused it. ``let k = 3; float a[k * 2];`` failed on HLSL, GLS
 written as a plain variable.
 
 :func:`fold_local_extents` replaces each such size by its value for every target. A size that names program constants
-only keeps its spelling, except for SPIR-V and Mojo output, which need the number. The evaluation is the one of
+only keeps its spelling, except for SPIR-V, Mojo and Rust output, which need the number. The evaluation is the one of
 constant initializers (:mod:`.constant_calls`): a size that depends on anything else, such as a specialization
 constant or a parameter, is left to the generators. Structure members are the business of :mod:`.constant_extents`.
 """
@@ -29,7 +29,7 @@ __all__ = ["fold_local_extents"]
 
 _CARRYING = frozenset({"cgl", "crossgl"})
 # Targets whose generators need the number for every size.
-_NUMBER_TARGETS = frozenset({"vulkan", "spirv", "mojo"})
+_NUMBER_TARGETS = frozenset({"vulkan", "spirv", "mojo", "rust"})
 _CONSTANT_QUALIFIERS = frozenset({"const", "constexpr"})
 _LARGEST_EXTENT = 2**31 - 1
 

@@ -16,6 +16,7 @@ from ..semantics.aliased_buffers import aliased_memory
 from .enum_utils import generic_type_parts
 from .precise_dataflow import declaration_is_precise
 from .spirv_conservative_depth import record_depth_layout
+from .spirv_entry_resources import spirv_entry_scope, spirv_entry_scopes_meet
 from .spirv_hlsl_registers import (
     reserve_exact_binding,
     reserve_hlsl_descriptor_slots,
@@ -313,6 +314,16 @@ class SpirvGlobalDeclarationMixin:
                 # One half of a combined image sampler whose other half holds the same slot.
                 self.used_resource_bindings.add(key)
                 return key
+            scope = spirv_entry_scope(node)
+            claims = self.binding_occupants.get(key)
+            if claims and not any(
+                spirv_entry_scopes_meet(claimed, scope)
+                for _half, _id, claimed in claims
+            ):
+                # Every other declaration at this slot belongs to entries that never see this one.
+                claims.append((None, id(node), scope))
+                self.used_resource_bindings.add(key)
+                return key
             if key in self.used_resource_bindings or (
                 allow_binding_reassignment and key in self.reserved_resource_bindings
             ):
@@ -325,6 +336,9 @@ class SpirvGlobalDeclarationMixin:
                     f"binding {explicit_binding}"
                 )
             self.used_resource_bindings.add(key)
+            if scope is not None and key not in self.binding_occupants:
+                # A declaration of one stage: entries outside its scope may bind something else here.
+                self.binding_occupants[key] = [(None, id(node), scope)]
             return descriptor_set, explicit_binding
 
         memory = aliased_memory(node)

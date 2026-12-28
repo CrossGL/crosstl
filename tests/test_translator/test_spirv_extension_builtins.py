@@ -285,3 +285,26 @@ def test_draw_parameter_outside_the_vertex_stage_is_refused(tmp_path):
     source = FRAGMENT_INPUT.replace("TYPE", "int").replace("NAME", "gl_BaseVertex")
     with pytest.raises(BuiltinValueUnsupportedError, match=r"input of vertex"):
         _translate(tmp_path, source.replace("READ", ""))
+
+
+@pytest.mark.parametrize("template", [FRAGMENT_INPUT, COMPUTE_INPUT])
+@pytest.mark.parametrize(
+    "name, type_name, builtin, capability, extension", ANY_STAGE_BUILTINS
+)
+def test_any_stage_inputs_survive_spirv_import_without_debug_names(
+    tmp_path, template, name, type_name, builtin, capability, extension
+):
+    original = _translate(tmp_path, _source(template, name, type_name, ""))
+    # BuiltIn is authoritative even for a module stripped of every OpName.
+    assembly = re.sub(r"(?m)^\s*OpName .*?$", "", original)
+    path = tmp_path / "probe.spvasm"
+    path.write_text(assembly)
+    _validate(tmp_path, assembly)
+    converted = crosstl.translate(str(path), backend="cgl", format_output=False)
+    assert f"@{name}" in converted
+    assert f"@builtin({builtin})" not in converted
+    rebuilt = crosstl.translate(str(path), backend="vulkan", format_output=False)
+    _builtin_variable_has_no_location(rebuilt, builtin)
+    assert f"OpCapability {capability}" in rebuilt
+    assert f'OpExtension "{extension}"' in rebuilt
+    _validate(tmp_path, rebuilt)

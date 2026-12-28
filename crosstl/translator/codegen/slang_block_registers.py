@@ -40,7 +40,7 @@ class SlangBlockRegisters(HlslGlslBlockRegisters):
         self.loaders = {}
         self._names_by_function = None
 
-    def generate_hlsl_cbuffer_member_declaration(self, member):
+    def hlsl_block_global_declaration(self, member):
         """The declaration of the ``static`` global that holds ``member``."""
         type_name = self.codegen.convert_type_node_to_string(member.member_type)
         self.codegen.variable_types[member.name] = type_name

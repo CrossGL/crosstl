@@ -31,6 +31,7 @@ from .directx_values import (
     DirectXMeshOutputCountsError,
     DirectXWorkgroupPointerError,
 )
+from .hlsl_groupshared_bytes import byte_arrays_in_16_bits, declared_in_16_bits
 from .stage_utils import (
     collect_stage_local_variables,
     normalize_stage_name,
@@ -1166,6 +1167,10 @@ class DirectXMeshDispatchMixin:
         self.hlsl_hoisted_groupshared_scope_names_by_declaration = (
             scope_names_by_declaration
         )
+        # Pointers need the size of an array that a constant at file scope gives. Its declaration keeps the name.
+        self.collect_directx_integer_globals(
+            self.global_resource_declaration_nodes(ast, target_stage)
+        )
         global_aliases = {}
         for node in emitted_stage_groupshared:
             name = getattr(node, "name", None)
@@ -1391,6 +1396,7 @@ class DirectXMeshDispatchMixin:
             if self.hlsl_hoisted_groupshared_function_names_by_declaration.get(id(node))
             not in self.hlsl_omitted_function_names
         )
+        self.hlsl_narrow_byte_arrays = byte_arrays_in_16_bits(self, declarations)
         return declarations
 
     def generate_hlsl_hoisted_groupshared_declaration(self, node, alias):
@@ -1415,6 +1421,8 @@ class DirectXMeshDispatchMixin:
             base_type, array_suffix = split_array_type_suffix(str(mapped_type))
             if self.groupshared_bool_storage == "uint" and base_type.strip() == "bool":
                 mapped_type = f"uint{array_suffix}"
+            elif id(node) in self.hlsl_narrow_byte_arrays:
+                mapped_type = declared_in_16_bits(vtype, mapped_type)
         declaration = format_c_style_array_declaration(mapped_type, name)
         declaration = f"{self.local_variable_qualifier(node)}{declaration}"
         return f"{declaration};\n"

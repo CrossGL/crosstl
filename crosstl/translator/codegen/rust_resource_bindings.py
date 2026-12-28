@@ -80,12 +80,11 @@ def _parameter_names(function):
 def _used_names(function):
     """The names ``function`` refers to that are not its parameters, counting a name a local shadows as used.
 
-    A helper function a semantic pass added reads only the workgroup memory a pass added for it, whatever its locals
-    are called.
+    A generated helper only captures the workgroup memory its pass identifies, whatever its locals are called.
     """
     names = referenced_identifier_names(getattr(function, "body", None))
     if is_helper(function):
-        return frozenset(helper_resource_names(names))
+        return frozenset(helper_resource_names(function, names))
     return names - _parameter_names(function)
 
 

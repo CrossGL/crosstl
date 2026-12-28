@@ -25,6 +25,26 @@ ADD = method("IVec3::saturating_add_unsigned", INT3, INT3, UINT3)
 SUB = method("IVec3::saturating_sub_unsigned", INT3, INT3, UINT3)
 
 
+@pytest.mark.parametrize("name", ["saturating_div", "wrapping_div"])
+def test_integer_division_probes_never_trap_on_a_zero_divisor(name):
+    feature = method(f"IVec3::{name}", INT3, INT3, INT3)
+    source = probes.build(feature, "rust").source
+    assert "let a1: IVec3 = IVec3::new(iin[i + 3], iin[i + 4], iin[i + 5]);" in source
+    data = execution.probe_inputs(feature, "iin")
+    assert all(data[i + j] != 0 for i in range(execution.THREADS) for j in (3, 4, 5))
+    if name == "saturating_div":
+        assert (data[0], data[3]) == (INT_MIN, -1)
+        assert data[1] == 0
+    assert np.array_equal(data, execution.probe_inputs(feature, "iin"))
+
+
+def test_checked_integer_division_still_gets_zero_divisors():
+    checked = method("IVec3::checked_div", INT3, INT3, INT3)
+    data = execution.probe_inputs(checked, "iin")
+    assert np.array_equal(data, execution.inputs("iin"))
+    assert 0 in data[3 : execution.THREADS + 5]
+
+
 def test_the_rust_probe_reads_both_operands_from_i_and_stores_a_4_vector():
     source = probes.build(ADD, "rust").source
     assert "let a0: IVec3 = IVec3::new(iin[i + 0], iin[i + 1], iin[i + 2]);" in source

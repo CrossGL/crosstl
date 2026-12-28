@@ -19,6 +19,7 @@ from ..standard_constants import standard_math_constant
 from .buffer_length_arguments import BUFFER_DIMENSIONS
 from .generic_pointer_spaces import is_null_pointer
 from .opencl_builtins import (
+    SUBGROUP_MASKS,
     WORK_ITEM_VALUES,
     common_type,
     convert,
@@ -26,6 +27,7 @@ from .opencl_builtins import (
     mask,
     work_item_read,
 )
+from .opencl_conversions import CONVERSION_PREFIXES, explicit_conversion
 from .opencl_device_memory import opencl_device_memory_call
 from .opencl_layouts import flat_element, pack, slot_element, unpack
 from .opencl_matrices import matrix_from_name
@@ -40,6 +42,7 @@ from .opencl_types import (
     declaration,
     lane,
     spell,
+    value,
 )
 
 __all__ = ["Symbol", "OpenCLExpressionMixin"]
@@ -48,6 +51,7 @@ _SWIZZLE_SETS = ("xyzw", "rgba", "stpq")
 _ARITHMETIC = {"+", "-", "*", "/", "%"}
 _BITWISE = {"&", "|", "^"}
 _SHIFTS = {"<<", ">>"}
+_INT = value("i", 32)
 _RELATIONAL = {"<", ">", "<=", ">="}
 _EQUALITY = {"==", "!="}
 # The operators on pointers, for which an array stands for the address of its first element.
@@ -286,6 +290,12 @@ class OpenCLExpressionMixin:
             t = common_type([lt, rt])
             text = f"({convert(left, lt, t)} {op} {convert(right, rt, t)})"
             return (mask(text, t) if t.is_vector else text), BOOL.with_lanes(t.lanes)
+        if op in _SHIFTS or (op in _ARITHMETIC and lt.is_bool and rt.is_bool):
+            # A scalar truth value takes part in arithmetic as the int 0 or 1.
+            if lt.is_bool and lt.is_scalar:
+                left, lt = convert(left, lt, _INT), _INT
+            if rt.is_bool and rt.is_scalar:
+                right, rt = convert(right, rt, _INT), _INT
         if op in _SHIFTS:
             if not (lt.is_integer and rt.is_integer):
                 refuse(f"operator: {op} takes integer operands")
@@ -511,6 +521,7 @@ class OpenCLExpressionMixin:
             isinstance(base_node, A.IdentifierNode)
             and self.lookup(base_node.name) is None
             and self.work_item_builtin(base_node.name) is not None
+            and self.work_item_builtin(base_node.name) not in SUBGROUP_MASKS
         ):
             return self.work_item(self.work_item_builtin(base_node.name), node.member)
         text, t = self.stored_member(node)
@@ -626,6 +637,8 @@ class OpenCLExpressionMixin:
             return self.user_call(name, arguments, node)
         if name in self.structs:
             return self._struct_constructor(name, arguments)
+        if name.startswith(CONVERSION_PREFIXES):
+            return explicit_conversion(self, name, arguments)
         matrix = matrix_from_name(name)
         if matrix is not None:
             return self.matrix_constructor(matrix, arguments)

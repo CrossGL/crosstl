@@ -185,3 +185,33 @@ def test_crossgl_resources_keep_their_texture_index(tmp_path):
 def test_crossgl_resources_of_one_stage_at_one_index_are_refused(tmp_path):
     with pytest.raises(ArgumentTableOverlapError):
         _translate(tmp_path, CROSSGL_GLOBALS.format(detail=4), suffix=".cgl")
+
+
+NEIGHBOURING_ARRAYS = """#include <metal_stdlib>
+using namespace metal;
+struct Row { float4 a; uint b; };
+kernel void run(device float* o [[buffer(0)]], constant array<ulong2, 4>& four [[buffer(1)]],
+                constant array<Row, 3>& rows [[buffer(2)]], constant float (&factors)[4] [[buffer(3)]],
+                array<texture2d<float>, 2> pair [[texture(0)]], uint i [[thread_position_in_grid]]) {
+    o[i] = float(four[i].x) + rows[i].a.y * factors[i] + pair[1].read(uint2(i)).x;
+}
+"""
+
+
+def test_a_buffer_that_holds_an_array_takes_one_index(tmp_path):
+    source = tmp_path / "arrays.metal"
+    source.write_text(NEIGHBOURING_ARRAYS)
+    code = crosstl.translate(str(source), "vulkan", source_backend="metal")
+    bindings = re.findall(r"OpDecorate %\w+ Binding (\d+)", code)
+    assert sorted(bindings) == ["0", "1", "2", "3", "4"]
+
+
+def test_an_array_of_textures_still_takes_an_index_for_each(tmp_path):
+    source = tmp_path / "arrays.metal"
+    source.write_text(
+        NEIGHBOURING_ARRAYS.replace(
+            "uint i [[", "texture2d<float> next [[texture(1)]], uint i [["
+        ).replace("pair[1]", "next")
+    )
+    with pytest.raises(ArgumentTableOverlapError, match="texture index 1"):
+        crosstl.translate(str(source), "vulkan", source_backend="metal")

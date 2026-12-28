@@ -12,6 +12,7 @@ from ..MetalAst import (
 )
 from ..name_patterns import any_name
 from ..nested_template_structs import is_unusable_nested_template_struct, usable_structs
+from ..node_table import NodeTable
 from .support import (
     MetalStaticConstantResolutionError,
     MetalTemplateArgumentResolutionError,
@@ -170,8 +171,8 @@ class MetalStructDeclarationMixin:
 
     def collect_struct_member_types(self, structs):
         member_types = {}
-        self.resolved_struct_member_types = {}
-        self.resolved_struct_member_qualifiers = {}
+        self.resolved_struct_member_types = NodeTable()
+        self.resolved_struct_member_qualifiers = NodeTable()
         for struct_node in structs or []:
             struct_name = getattr(struct_node, "name", None)
             if not struct_name:
@@ -191,7 +192,7 @@ class MetalStructDeclarationMixin:
         declared_type = self.resolve_struct_member_base_type(struct_node, member)
         if declared_type is None:
             return None
-        self.resolved_struct_member_types[id(member)] = declared_type
+        self.resolved_struct_member_types[member] = declared_type
         array_suffix = "".join(
             "[]" if size is None else f"[{self.format_array_extent(size)}]"
             for size in getattr(member, "array_sizes", []) or []
@@ -238,7 +239,7 @@ class MetalStructDeclarationMixin:
                     [struct_node],
                 )
             target, qualifiers = resolved
-            self.resolved_struct_member_qualifiers[id(member)] = qualifiers
+            self.resolved_struct_member_qualifiers[member] = qualifiers
             declared_type = f"{target}{suffix}"
 
         if alias_names and not getattr(struct_node, "template_parameters", None):

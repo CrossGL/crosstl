@@ -25,7 +25,7 @@ from . import (
     validators,
 )
 from .features.spirv import is_core
-from .model import PAIR, ROUND_TRIPS, Feature, Result, kept_folder
+from .model import PAIR, Feature, Result, kept_folder
 from .semantic import identify, instructions, lower
 
 OUTPUT_BACKENDS = {
@@ -37,6 +37,7 @@ OUTPUT_BACKENDS = {
     "hlsl": "directx",
     "metal": "metal",
     "mojo": "mojo",
+    "opencl": "opencl",
     "rust": "rust",
     "slang": "slang",
     "spirv": "vulkan",
@@ -229,6 +230,19 @@ def _native_verdict(
     Otherwise the verdict for the usual target stands.
     """
     verdict = _validated(language, source, feature.stage, entry, feature.target)
+    # naga 30 lacks subgroupElect. Only the original WGSL reference can use Tint on its own, and only
+    # for that diagnostic. Generated WGSL must still pass both compilers, even on this round trip.
+    if (
+        language == "wgsl"
+        and feature.name == "subgroupElect"
+        and not verdict.accepted
+        and verdict.log
+        == "error: no definition in scope for identifier: `subgroupElect`"
+        and tint.command()
+    ):
+        with tempfile.TemporaryDirectory(prefix="crosstl-tint-") as scratch:
+            Path(scratch, "probe.wgsl").write_text(source, encoding="utf-8")
+            return feature, validators.run([*tint.command(), "probe.wgsl"], scratch)
     fallback = FALLBACK_TARGETS.get(language, "")
     if (
         verdict.accepted
@@ -422,19 +436,10 @@ def run_input(feature: Feature, language: str) -> Result:
     if not native.accepted:
         return result("untested", f"the probe itself is rejected: {native.log}")
     backend = INPUT_BACKENDS[language]
-    emitted = ROUND_TRIPS.get(language, language)
-    crossgl = ""
     try:
-        # A language CrossTL cannot generate goes through CrossTL's own pipeline to the emitted language, which
-        # imports the probe to CrossGL and, for OpenCL C, lowers its kernel parameters for the target in one call.
-        if emitted == language:
-            crossgl = translate(probe.source, probe.suffix, "cgl", backend)
-            _keep(feature, "input", language, "crossgl.cgl", crossgl)
-            translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS[language], "cgl")
-        else:
-            translated = translate(
-                probe.source, probe.suffix, OUTPUT_BACKENDS[emitted], backend
-            )
+        crossgl = translate(probe.source, probe.suffix, "cgl", backend)
+        _keep(feature, "input", language, "crossgl.cgl", crossgl)
+        translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS[language], "cgl")
     except Refused as error:
         return result("refused", str(error))
     except Broken as error:
@@ -443,10 +448,10 @@ def run_input(feature: Feature, language: str) -> Result:
         feature,
         "input",
         language,
-        "translated" + validators.suffix(emitted, feature.stage),
+        "translated" + validators.suffix(language, feature.stage),
         translated,
     )
-    verdict = _validated(emitted, translated, feature.stage, "", feature.target)
+    verdict = _validated(language, translated, feature.stage, "", feature.target)
     if not verdict.accepted:
         return result("wrong", f"after the round trip: {verdict.log}")
     # A placeholder in the CrossGL import is gone from the translation back, which writes only its neutral value.
@@ -456,19 +461,19 @@ def run_input(feature: Feature, language: str) -> Result:
     lost = spirv_input.dropped(feature, translated) if language == "spirv" else ""
     if lost and not _encodes_otherwise(feature):
         return result("wrong", lost)
-    lost = decorations.lost(feature, emitted, translated, imported=language)
+    lost = decorations.lost(feature, language, translated, imported=language)
     if lost:
         return result("wrong", f"after the round trip: {lost}")
     # A graphics probe never runs, so a Metal round trip that moves a binding, a vertex attribute or a stage value
     # still validates; its entry points must keep the interface of the probe's (tools/coverage/metal_reflection.py).
     moved = (
         metal_reflection.round_trip_difference(probe.source, translated)
-        if language == emitted == "metal"
+        if language == "metal"
         else ""
     )
     if moved:
         return result("wrong", f"after the round trip: {moved}")
-    if emitted == language and _runs(feature, language):
+    if _runs(feature, language):
         return replace(result("supported"), sources=(probe.source, translated))
     return result("supported")
 

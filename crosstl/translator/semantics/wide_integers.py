@@ -460,14 +460,23 @@ class WideLegalizer:
 
     def elements(self, literal, declared):
         element = element_type_node(declared) if declared is not None else None
-        for slot in list(child_slots(literal)):
+        fields = self.scope.structs.get(str(getattr(declared, "name", "")))
+        slots = list(child_slots(literal))
+        fields = list(fields.values()) if fields and len(slots) <= len(fields) else []
+        for place, slot in enumerate(slots):
             child = get_child(literal, *slot)
+            if fields:
+                element = fields[place]
             if isinstance(child, A.ArrayLiteralNode):
                 self.elements(child, element)
                 continue
             set_child(literal, *slot, self.take(child, type_from_node(element)))
 
     def assignment(self, node):
+        if isinstance(node.value, A.ArrayLiteralNode):
+            self.elements(node.value, self.scope.node_type(node.target))
+            set_child(node, "target", None, self.visit(node.target))
+            return node
         target_type = self.scope.infer(node.target)
         value_type = self.scope.infer(node.value)
         if not _is_wide(target_type) and not _is_wide(value_type):
@@ -514,13 +523,22 @@ class WideLegalizer:
             self.scope.pop()
             return node
         if isinstance(node, A.VariableNode):
+            known = self.scope.infer(node.initial_value)
+            if getattr(node.var_type, "name", None) == "auto" and _is_wide(known):
+                # ``auto n = ulong(address) % 4``, whose value an earlier pass has written with integers.
+                if known.lanes == 1:
+                    node.var_type = A.NamedType(
+                        "int64" if known.kind == "i" else "uint64"
+                    )
             self.initializer(node, "var_type", "initial_value")
             self.scope.declare(node.name, node.var_type)
             return node
         if isinstance(node, A.AssignmentNode):
             return self.assignment(node)
         if isinstance(node, A.ReturnNode):
-            if node.value is not None:
+            if isinstance(node.value, A.ArrayLiteralNode):
+                self.elements(node.value, self.return_type)
+            elif node.value is not None:
                 expected = type_from_node(self.return_type)
                 set_child(node, "value", None, self.take(node.value, expected))
             return node
@@ -622,6 +640,20 @@ class WideLegalizer:
             return _pair(value)
         return node
 
+    def step_value(self, node, lanes):
+        """The value of ``x++`` as ``(x = x + 1) - 1``, and of ``++x`` as ``(x = x + 1)``."""
+        postfix = getattr(node, "is_postfix", False)
+        if postfix and lanes > 1:
+            self.refuse(f"the value of '{node.op}' on a 64-bit integer vector", node)
+        operator = _STEPS[node.op]
+        one = A.LiteralNode(1, A.PrimitiveType("int"))
+        step = A.AssignmentNode(node.operand, one, operator + "=")
+        step.source_location = node.source_location
+        value = self.assignment(step)
+        if not postfix:
+            return value
+        return self.helper("sub" if operator == "+" else "add", value, _pair(1))
+
     def unary(self, node):
         known = self.scope.infer(node.operand)
         if not _is_wide(known):
@@ -629,7 +661,7 @@ class WideLegalizer:
             return node
         lanes = known.lanes
         if node.op in _STEPS:
-            self.refuse(f"the value of '{node.op}' on a 64-bit integer", node)
+            return self.step_value(node, lanes)
         operand = self.visit(node.operand)
         value = _constant(operand)
         if node.op == "!":

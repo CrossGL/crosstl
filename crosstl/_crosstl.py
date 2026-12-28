@@ -39,6 +39,7 @@ from .translator.semantics import (
     apply_rule_carrying,
     generate_refusing_undeclared_identifiers,
 )
+from .translator.semantics.linked_programs import link_sources, split_linked_sources
 from .translator.semantics.narrow_storage import LAYOUTS as NARROW_BUFFER_LAYOUTS
 from .translator.semantics.narrow_storage import (
     check_narrow_buffer_layout,
@@ -49,9 +50,11 @@ from .translator.semantics.subgroup_matrices import keep_native_matrices
 from .translator.semantics.word_view_fallback import (
     generate_or_view_words,
     import_or_view_words,
+    needs_word_views,
     request_word_views,
 )
 from .translator.semantics.written_stage_inputs import copy_written_uniform_arguments
+from .translator.source_import import imported_crossgl
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
     SOURCE_REGISTRY,
@@ -294,6 +297,12 @@ class _TargetProgram:
     index_ranges: str = "assumed"
 
 
+def _linked_source_backend(path, file_path, source_backend):
+    """The language of a linked file: that of the file it is linked with, or the one its own suffix names."""
+    same = os.path.splitext(path)[1] == os.path.splitext(file_path)[1]
+    return source_backend if same else None
+
+
 def _target_program(
     file_path,
     backend,
@@ -306,10 +315,12 @@ def _target_program(
     entry_points=None,
     word_views=False,
     narrow_buffer_layout="widened",
+    imported_only=False,
 ):
     """Read, import and lower the source once, for the artifact of ``entry_point`` or those of ``entry_points``.
 
     ``word_views`` writes reinterpreted pointers on 32-bit words (:mod:`.translator.semantics.word_view_fallback`).
+    ``imported_only`` leaves the CrossGL program as imported, to copy functions from it into another program.
     """
     file_path = os.fspath(file_path)
     if not isinstance(file_path, str):
@@ -342,6 +353,7 @@ def _target_program(
         )
 
     shader_code = _read_shader_source(file_path, source_spec.name)
+    linked_sources, source_options = split_linked_sources(source_options)
 
     if entry_point is not None and normalized_backend in {"cgl", "crossgl"}:
         selected_entry_point = _validated_entry_point(entry_point)
@@ -376,28 +388,31 @@ def _target_program(
             include_paths=include_paths or (),
             defines=defines,
             source_options=source_options,
+            entry_point=None if len(entry_points or ()) > 1 else entry_point,
         )
         if materialized_source is not None:
             shader_code = materialized_source.text
             defines = materialized_source.defines
             source_options = materialized_source.source_options
 
-    ast = source_spec.parse(
-        shader_code,
-        file_path=file_path,
-        include_paths=include_paths,
-        defines=defines,
-        source_options=source_options,
-    )
+    def parsed():
+        return source_spec.parse(
+            shader_code,
+            file_path=file_path,
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
+        )
 
     target = _TargetProgram(requested_backend, normalized_backend)
     if source_spec.name == "cgl":
+        program = parsed()
         if normalized_backend in ["cgl", "crossgl"]:
             target.code = shader_code
             return target
-        program = ast
     else:
         if normalized_backend in ["cgl", "crossgl"]:
+            ast = parsed()
             codegen = source_spec.create_reverse_codegen(source_options)
             if codegen is None:
                 raise ValueError(f"Reverse translation not supported for: {file_path}")
@@ -421,16 +436,20 @@ def _target_program(
                 validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
             target.code = generated_code
             return target
-        reverse_codegen = source_spec.create_reverse_codegen(source_options)
-        if reverse_codegen is None:
+        # Translate to CrossGL first, then to target backend
+        intermediate_code = imported_crossgl(
+            source_spec,
+            shader_code,
+            file_path=file_path,
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
+            target=normalized_backend,
+        )
+        if intermediate_code is None:
             raise ValueError(
                 f"Unsupported translation scenario: {file_path} to {backend}"
             )
-        if source_spec.name == "slang":
-            reverse_codegen.target = normalized_backend
-        # Translate to CrossGL first, then to target backend
-        lower_default_arguments(ast)
-        intermediate_code = reverse_codegen.generate(ast)
         cgl_spec = SOURCE_REGISTRY.get("cgl")
         if not cgl_spec:
             raise ValueError("CrossGL parser not available for intermediate step")
@@ -451,7 +470,26 @@ def _target_program(
         if source_spec.name == "hip" and normalized_backend == "directx":
             cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
         program = cgl_ast
-    if word_views:
+    if imported_only:
+        target.program = program
+        return target
+    link_sources(
+        program,
+        file_path,
+        linked_sources,
+        normalized_backend,
+        lambda path: _target_program(
+            path,
+            backend,
+            _linked_source_backend(path, file_path, source_spec.name),
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
+            entry_point=None,
+            imported_only=True,
+        ).program,
+    )
+    if word_views or needs_word_views(program, normalized_backend):
         request_word_views(program)
     request_narrow_buffer_layout(program, narrow_buffer_layout, normalized_backend)
     keep_native_matrices(program, requested_backend)

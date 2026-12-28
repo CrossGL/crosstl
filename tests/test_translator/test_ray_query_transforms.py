@@ -6,7 +6,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.semantics.ray_queries import RayQueryUnsupportedError
 
 GLSL = """#version 460
 #extension GL_EXT_ray_query : require
@@ -81,15 +80,15 @@ def test_a_4x3_matrix_is_the_transpose_in_glsl_and_spirv(tmp_path):
     assert text.count("OpTranspose") == 2
 
 
-def test_directx_refuses_the_vertex_positions_of_a_hit(tmp_path):
+def test_directx_reads_the_vertex_positions_of_a_hit_one_by_one(tmp_path):
     source = GLSL.replace(
         "BODY",
         "vec3 p[3]; rayQueryGetIntersectionTriangleVertexPositionsEXT(q, true, p); values[0].xyz = p[1];",
     )
-    with pytest.raises(
-        RayQueryUnsupportedError, match="CommittedTriangleVertexPositions"
-    ):
-        _translate(tmp_path, "comp", source, "directx")
+    text = _translate(tmp_path, "comp", source, "directx")
+    for corner in range(3):
+        read = f"p[{corner}] = q.CommittedTriangleObjectPositions().p{corner};"
+        assert read in text
 
 
 @pytest.mark.parametrize("suffix", SOURCES)

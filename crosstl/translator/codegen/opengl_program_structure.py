@@ -1307,9 +1307,11 @@ class OpenGLProgramStructureMixin:
         try:
             self.float_atomic_storage = FloatAtomicStorage(self, discover=True)
             code = self._generate_program(ast, target_stage)
-            roots = self.float_atomic_storage.roots
-            if roots:
-                self.float_atomic_storage = FloatAtomicStorage(self, roots=roots)
+            found = self.float_atomic_storage
+            if found.roots:
+                self.float_atomic_storage = FloatAtomicStorage(
+                    self, roots=found.roots, doubles=found.doubles
+                )
                 code = self._generate_program(ast, target_stage)
                 self.float_atomic_storage.verify()
         finally:
@@ -1373,6 +1375,7 @@ class OpenGLProgramStructureMixin:
         spelled and the rendering calls (:mod:`.glsl_builtin_functions`), so the identifier no longer hides it.
         """
         self.glsl_vulkan_resource_exclusions = frozenset()
+        self.placed_buffer_arrays = {}
         while True:
             reset_glsl_call_helpers(self)
             self.float_atomic_storage.restart()
@@ -1383,6 +1386,8 @@ class OpenGLProgramStructureMixin:
                 continue
             unwrapped = self.glsl_vulkan_resources.unwrapped(code)
             if not unwrapped:
+                if self.unbounded_resource_arrays.place_buffers(self, code):
+                    continue
                 return self.unbounded_resource_arrays.finish(
                     self, ast, target_stage, code
                 )

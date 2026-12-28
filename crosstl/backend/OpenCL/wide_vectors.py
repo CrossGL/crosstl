@@ -284,7 +284,9 @@ class _Expansion:
 
     def padding(self, node, place, gap):
         """A member of ``gap`` bytes, when there is a gap that the target would not leave itself."""
-        wide = any(self.wide(str(m.vtype).split("[")[0]) for m in node.members)
+        wide = any(
+            self.wide(str(getattr(m, "vtype", "")).split("[")[0]) for m in node.members
+        )
         if gap < 4 or gap % 4 or not wide:
             return []
         (record,) = _parsed(

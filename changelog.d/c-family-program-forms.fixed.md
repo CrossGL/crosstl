@@ -1,0 +1,1 @@
+Kernels that use one argument name for different types, bfloat16 kernel arguments in Metal, CUDA functions called with a computed template argument, brace lists of structures with 64-bit members in WGSL, double arguments of functions such as `fmin` and `hypot`, variables called `loop`, and OpenCL C structures that hold a union translate now.

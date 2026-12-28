@@ -30,12 +30,17 @@ from .double_literals import DoubleLiterals
 from .hub_types import HubType, call_name
 from .rewrite import call, child_slot_list, get_child, set_child
 
-__all__ = ["write_double_constants"]
+__all__ = [
+    "ARITHMETIC",
+    "DOUBLE_LITERAL_SOURCES",
+    "literal_value",
+    "write_double_constants",
+]
 
 # Sources whose unsuffixed literal is a ``double``, and the ones that compute with literals alone in 64 bits.
-_DOUBLE_LITERAL_SOURCES = frozenset({"cuda", "hip", "opencl"})
-_WIDE_LITERAL_SOURCES = _DOUBLE_LITERAL_SOURCES | {"directx", "hlsl", "mojo", "rust"}
-_ARITHMETIC = {
+DOUBLE_LITERAL_SOURCES = frozenset({"cuda", "hip", "opencl"})
+_WIDE_LITERAL_SOURCES = DOUBLE_LITERAL_SOURCES | {"directx", "hlsl", "mojo", "rust"}
+ARITHMETIC = {
     "+": operator.add,
     "-": operator.sub,
     "*": operator.mul,
@@ -48,7 +53,7 @@ _FUNCTIONS = frozenset(
 )
 
 
-def _constant(expr):
+def literal_value(expr):
     """The binary64 value of arithmetic on literals, or ``None``; a suffixed literal makes it ``float`` arithmetic."""
     if isinstance(expr, A.LiteralNode):
         value = expr.value
@@ -57,15 +62,15 @@ def _constant(expr):
         suffixed = expr.get_annotation(A.FLOAT_LITERAL_SUFFIX) is not None
         return None if suffixed else value
     if isinstance(expr, A.UnaryOpNode) and expr.op in ("+", "-"):
-        value = _constant(expr.operand)
+        value = literal_value(expr.operand)
         return value if value is None or expr.op == "+" else -value
-    if isinstance(expr, A.BinaryOpNode) and expr.op in _ARITHMETIC:
-        left, right = _constant(expr.left), _constant(expr.right)
+    if isinstance(expr, A.BinaryOpNode) and expr.op in ARITHMETIC:
+        left, right = literal_value(expr.left), literal_value(expr.right)
         # Arithmetic on two integers is integer arithmetic.
         if None in (left, right) or isinstance(left, int) and isinstance(right, int):
             return None
         try:
-            value = _ARITHMETIC[expr.op](float(left), float(right))
+            value = ARITHMETIC[expr.op](float(left), float(right))
         except (OverflowError, ZeroDivisionError):
             return None
         return value if math.isfinite(value) else None
@@ -82,7 +87,7 @@ class _DoubleConstants(DoubleLiterals):
     def __init__(self, program, source, target):
         super().__init__(program)
         self.folds = source in _WIDE_LITERAL_SOURCES
-        self.literals_are_doubles = source in _DOUBLE_LITERAL_SOURCES
+        self.literals_are_doubles = source in DOUBLE_LITERAL_SOURCES
         self.types_arms = target in ("directx", "vulkan")
         self.replacements = {}
 
@@ -94,19 +99,21 @@ class _DoubleConstants(DoubleLiterals):
 
     def double(self, expr):
         """``expr``, a constant, converted to ``double``."""
-        value = _constant(expr)
+        value = literal_value(expr)
         converted = call("double", [self.literal(float(value), expr)])
         converted.source_location = expr.source_location
         converted.annotations["cgl_rule_type"] = HubType("f", 64)
         self.replacements[id(expr)] = converted
 
     def is_float_constant(self, expr):
-        return isinstance(_constant(expr), float) and id(expr) not in self.replacements
+        return (
+            isinstance(literal_value(expr), float) and id(expr) not in self.replacements
+        )
 
     def widen(self, expr):
         if expr is None or id(expr) in self.replacements:
             return
-        value = _constant(expr)
+        value = literal_value(expr)
         if value is not None:
             if self.folds and isinstance(value, float) and _is_arithmetic(expr):
                 self.replacements[id(expr)] = self.literal(value, expr)
@@ -115,7 +122,7 @@ class _DoubleConstants(DoubleLiterals):
         elif isinstance(expr, A.TernaryOpNode):
             self.widen_arms(expr)
         elif self.literals_are_doubles and not self.is_double(expr):
-            if isinstance(expr, A.BinaryOpNode) and expr.op in _ARITHMETIC:
+            if isinstance(expr, A.BinaryOpNode) and expr.op in ARITHMETIC:
                 self.widen_operands((expr.left, expr.right))
             elif (
                 isinstance(expr, A.FunctionCallNode)

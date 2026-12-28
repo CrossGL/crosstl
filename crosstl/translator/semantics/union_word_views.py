@@ -191,7 +191,7 @@ def _vector_layout(width, lanes, packed, abi):
 class _Unions:
     """The decomposition plans of the program's ``@union_layout`` structures."""
 
-    def __init__(self, program):
+    def __init__(self, program, plans=True):
         self.aliases = resolve_program_alias_types(program)
         self.structs = {
             node.name: node
@@ -204,7 +204,7 @@ class _Unions:
                 if getattr(member, "name", None):
                     self.owners.setdefault(member.name, set()).add(struct.name)
         self.plans = {}
-        for struct in self.structs.values():
+        for struct in self.structs.values() if plans else ():
             self._plan_union(struct)
 
     def _plan_union(self, struct):

@@ -1,0 +1,1 @@
+Rust and Mojo output now store a buffer of structures such as `struct { float3 a; float b; uchar c; }` from CUDA, HIP, Metal and HLSL as 32-bit words when the target cannot reproduce the structure's layout and it holds 8-, 16- or 64-bit values. Such programs were refused.

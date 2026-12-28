@@ -15,7 +15,8 @@ moves such a read into a function that compares the index, and repeats a stateme
     else { b[0].total += n; }
 
 An index past the end selects element 0. A statement that uses the value of a write,
-``x = atomicAdd(b[i].total, 1)``, is repeated as a whole. Refused are an array without a size, a use of a whole block,
+``x = atomicAdd(b[i].total, 1)``, is repeated as a whole. An array of uniform blocks without
+a size gets one from :mod:`webgl_unsized_arrays`. Refused are an array of storage blocks without a size, a use of a whole block,
 and such a write in the header of a loop or in a condition.
 """
 
@@ -29,6 +30,7 @@ from .hub_types import call_name, element_type_node, iter_functions
 from .non_uniform_indices import without_non_uniform_qualifier
 from .rewrite import call, child_slot_list, clone, get_child, set_child
 from .webgl_sampler_arrays import ConstantIndexWalker
+from .webgl_unsized_arrays import size_uniform_block_arrays
 
 __all__ = [
     "BlockArrayIndexError",
@@ -67,6 +69,7 @@ class BlockArrayIndexError(TranslationDiagnostic):
 def select_block_array_elements(program, target) -> None:
     """Give every index into a block array of ``program`` a constant value, for the GLSL ES targets."""
     if str(target or "").lower() in _TARGETS:
+        size_uniform_block_arrays(program)
         write_block_array_elements(program, target)
 
 
@@ -176,10 +179,14 @@ class _BlockArrays(ConstantIndexWalker):
             return None
         size = getattr(declared.size, "value", declared.size)
         if not isinstance(size, int) or isinstance(size, bool):
-            self.refuse(array, "is an array of blocks without a size")
+            size = self.unsized(array)
         if self.is_constant_index(access.index_expr):
             return None
         return array, size, uniform or held, storage
+
+    def unsized(self, array):
+        """The number of elements of the ``array`` that the program declares without one."""
+        self.refuse(array, "is an array of blocks without a size")
 
     def base(self, expr):
         """The nodes from the innermost access in ``expr``, a run-time element of a block array, out to ``expr``."""

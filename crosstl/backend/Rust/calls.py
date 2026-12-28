@@ -13,6 +13,10 @@ from .RustAst import (
     TupleNode,
 )
 
+# ``<Type as Trait>::item``, where the type is a plain name.
+_NUMBERS = frozenset("u8 u16 u32 u64 i8 i16 i32 i64 f16 f32 f64 usize isize".split())
+_QUALIFIED_PATH = re.compile(r"<\s*(\w+) as .+>::(\w+)$")
+
 
 class RustCallMixin:
     """Call members of ``RustToCrossGLConverter``."""
@@ -26,6 +30,8 @@ class RustCallMixin:
         receiver_type=None,
         receiver_node=None,
     ):
+        if receiver_type is not None and self.lookup_value_type(obj) is None:
+            self.add_value_type(obj, receiver_type)
         impl_call = self.format_user_impl_method_call(method_name, obj, args)
         if impl_call is not None:
             return impl_call
@@ -510,7 +516,7 @@ class RustCallMixin:
         args,
         mapped_resource_type,
     ):
-        if not mapped_resource_type.startswith("sampler"):
+        if not mapped_resource_type.startswith(self.SAMPLED_TYPE_PREFIXES):
             return None
 
         base_intrinsic = self.RUST_GPU_SAMPLE_WITH_METHOD_MAP.get(method_name)
@@ -538,7 +544,7 @@ class RustCallMixin:
     ):
         if method_name != "gather_with" or len(args) != 4:
             return None
-        if not mapped_resource_type.startswith("sampler"):
+        if not mapped_resource_type.startswith(self.SAMPLED_TYPE_PREFIXES):
             return None
 
         parsed_operand = self.parse_rust_gpu_sample_with_operand(args[-1])
@@ -559,12 +565,13 @@ class RustCallMixin:
         args,
         mapped_resource_type,
     ):
-        if not mapped_resource_type.startswith("sampler"):
+        if not mapped_resource_type.startswith(self.SAMPLED_TYPE_PREFIXES):
             return None
         if method_name == "fetch" and len(args) == 1:
             # OpImageFetch without an operand reads level 0, which a multisampled image and a texel buffer lack.
-            levels = "MS" not in mapped_resource_type and not (
-                mapped_resource_type.startswith("samplerBuffer")
+            levels = (
+                "MS" not in mapped_resource_type
+                and not mapped_resource_type.endswith("Buffer")
             )
             return (
                 f"texelFetch({', '.join([obj, args[0], *(['0'] if levels else [])])})"
@@ -611,8 +618,7 @@ class RustCallMixin:
 
     def rust_gpu_sample_with_intrinsic(self, base_intrinsic, operand_name):
         if operand_name == "bias":
-            if base_intrinsic.startswith("textureCompare"):
-                return None
+            # Compare forms also take the bias last, after the reference.
             return base_intrinsic
         if operand_name == "lod":
             return f"{base_intrinsic}Lod"
@@ -649,33 +655,21 @@ class RustCallMixin:
             return "imageLoad"
         if method_name == "write":
             return "imageStore"
+        sampled = mapped_resource_type.startswith(self.SAMPLED_TYPE_PREFIXES)
         if method_name == "fetch":
-            if mapped_resource_type.startswith("sampler"):
-                return "texelFetch"
-            return "imageLoad"
+            return "texelFetch" if sampled else "imageLoad"
         if method_name == "fetch_with_lod":
-            if mapped_resource_type.startswith("sampler"):
-                return "texelFetch"
-            return None
-        mapped_sample = self.RUST_GPU_SAMPLE_METHOD_MAP.get(method_name)
-        if mapped_sample is not None and mapped_resource_type.startswith("sampler"):
-            return mapped_sample
+            return "texelFetch" if sampled else None
         if method_name in {"query_size", "query_size_lod"}:
-            if mapped_resource_type.startswith("sampler"):
-                return "textureSize"
-            return "imageSize"
-        if method_name == "query_levels":
-            if mapped_resource_type.startswith("sampler"):
-                return "textureQueryLevels"
-            return None
-        if method_name == "query_lod":
-            if mapped_resource_type.startswith("sampler"):
-                return "textureQueryLod"
-            return None
+            return "textureSize" if sampled else "imageSize"
         if method_name == "query_samples":
-            if mapped_resource_type.startswith("sampler"):
-                return "textureSamples"
-            return "imageSamples"
+            return "textureSamples" if sampled else "imageSamples"
+        if sampled:
+            if method_name == "query_levels":
+                return "textureQueryLevels"
+            if method_name == "query_lod":
+                return "textureQueryLod"
+            return self.RUST_GPU_SAMPLE_METHOD_MAP.get(method_name)
         return None
 
     def map_resource_receiver_type(self, receiver_type, seen=None):
@@ -858,30 +852,43 @@ class RustCallMixin:
         if receiver_type is None:
             return None
 
-        for signature in self.impl_method_signatures.values():
-            method = signature["methods"].get(method_name)
-            if method is None:
-                continue
-            if not self.method_has_self_parameter(method):
-                continue
-
+        implementations = [
+            (signature, method)
+            for signature in self.impl_method_signatures.values()
+            if (method := signature["methods"].get(method_name)) is not None
+            and self.method_has_self_parameter(method)
+        ]
+        for signature, method in implementations:
             substitutions = self.match_impl_receiver_type(
                 signature["struct_name"],
                 receiver_type,
                 signature["generic_names"],
             )
-            if substitutions is None:
-                continue
+            if substitutions is not None:
+                break
+        else:
+            # The type of a number or a vector is known by its CrossGL name, which ``u32`` shares with ``usize``.
+            named = [
+                (signature, method)
+                for signature, method in implementations
+                if self.names_number_type(signature["struct_name"], receiver_type)
+            ]
+            if len(named) != 1:
+                return None
+            ((signature, method),), substitutions = named, {}
 
-            return {
-                "receiver_type": receiver_type,
-                "call_prefix": signature["call_prefix"],
-                "generic_names": signature["generic_names"],
-                "method": method,
-                "substitutions": substitutions,
-            }
+        return {
+            "receiver_type": receiver_type,
+            "call_prefix": signature["call_prefix"],
+            "generic_names": signature["generic_names"],
+            "method": method,
+            "substitutions": substitutions,
+        }
 
-        return None
+    def names_number_type(self, rust_type, crossgl_type):
+        """Whether ``rust_type`` is a number, vector or matrix type that CrossGL calls ``crossgl_type``."""
+        mapped = self.map_type(rust_type)
+        return mapped != rust_type and mapped == self.map_type(crossgl_type)
 
     def lookup_impl_associated_function_match(self, function_name):
         parsed = self.parse_associated_function_path(function_name)
@@ -924,6 +931,8 @@ class RustCallMixin:
             return None
 
         function_name = self.normalize_associated_type_path(function_name)
+        if function_name.startswith("Self::") and self.current_impl_type:
+            function_name = self.current_impl_type + function_name[4:]
         type_name, method_name = function_name.rsplit("::", 1)
         method_name, method_type_args = self.split_function_type_arguments(method_name)
         if not type_name or not method_name:
@@ -933,6 +942,9 @@ class RustCallMixin:
     def normalize_associated_type_path(self, type_name):
         if not isinstance(type_name, str):
             return type_name
+        qualified = _QUALIFIED_PATH.match(type_name)
+        if qualified is not None:
+            type_name = f"{qualified[1]}::{qualified[2]}"
         return type_name.replace("::<", "<")
 
     def match_associated_impl_type(self, pattern_type, call_type, generic_names):
@@ -1063,6 +1075,9 @@ class RustCallMixin:
             )
 
         if constructor_name == "from":
+            if len(args) == 1 and type_name in _NUMBERS:
+                # ``From`` converts a number or a ``bool`` exactly, as the cast does.
+                return f"{mapped_type}({args[0]})"
             return self.format_vector_from_constructor_call(
                 mapped_type,
                 args,
@@ -1223,6 +1238,8 @@ class RustCallMixin:
         value = self.normalize_associated_type_path(value)
         if "::" not in value:
             return None
+        if value.startswith("Self::") and self.current_impl_type:
+            value = self.current_impl_type + value[4:]
 
         direct = self.associated_consts.get(value)
         if direct is not None:

@@ -2,7 +2,15 @@
 
 import pytest
 
-from tools.coverage import execution, features, probes, runner, validators
+from tools.coverage import (
+    crossgl,
+    execution,
+    features,
+    probes,
+    runner,
+    templates,
+    validators,
+)
 from tools.coverage.model import Feature, Param, Signature, Type
 from tools.coverage.upstream import UpstreamError
 
@@ -92,20 +100,21 @@ def test_the_output_row_runs_a_counterpart_probe_only_when_it_reads_alike(
     assert levels.outcome == "supported" and levels.sources == ()
 
 
-@pytest.mark.parametrize(
-    "name", ["local-invocation-id", "subgroup-size", "workgroup-size"]
-)
-def test_a_compute_construct_that_reads_nothing_declares_an_unread_input(name):
-    feature = _metal(name)
-    for language in ("metal", "crossgl"):
-        source = probes.build(feature, language).source
-        assert execution.input_buffers(source) == ("fin",), language
-
-
-def test_a_construct_in_a_language_the_harness_cannot_run_declares_no_input():
-    feature = FEATURES["cuda", "local-invocation-id"]
-    assert not execution.runs("cuda")
-    assert execution.input_buffers(probes.build(feature, "cuda").source) == ()
+@pytest.mark.parametrize(("language", "inputs"), [("metal", ("fin",)), ("cuda", ())])
+def test_a_construct_that_reads_nothing_declares_an_input_only_for_execution(
+    monkeypatch, language, inputs
+):
+    # The real compute built-ins read fin[i]. Use a constant store to exercise
+    # the fallback for constructs that don't read a buffer.
+    feature = FEATURES[language, "local-invocation-id"]
+    constant = templates.Template("outp[i] = 1.0;")
+    monkeypatch.setitem(templates.TEMPLATES[language], feature.name, constant)
+    monkeypatch.setitem(crossgl.CONSTRUCTS, feature.name, constant)
+    assert execution.runs(language) == bool(inputs)
+    for dialect in (language, "crossgl"):
+        source = probes.build(feature, dialect).source
+        assert "outp[i] = 1.0;" in source
+        assert execution.input_buffers(source) == inputs, dialect
 
 
 @pytest.mark.skipif(

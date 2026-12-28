@@ -8,7 +8,8 @@
 
 The names are HLSL's. The hint never changes what the loop computes: DXC rejects ``[unroll]`` on a loop whose number of
 turns it cannot tell, and ``[unroll(4)]`` ends a longer loop after four turns, so HLSL and Slang output write
-``[unroll]``, and only for a loop that counts between two constants. GLSL, WGSL and the other targets have no spelling
+``[unroll]``, and only for a loop that counts between two constants and stays small
+(:mod:`.semantics.unroll_sizes`). GLSL, WGSL and the other targets have no spelling
 for the hint in the language itself, and leave it out.
 """
 
@@ -21,6 +22,7 @@ from . import ast as A
 
 __all__ = [
     "LOOP_CONTROL_NAMES",
+    "LOOP_TURNS",
     "loop_attribute",
     "loop_control",
     "loop_hint",
@@ -30,11 +32,14 @@ __all__ = [
     "source_loop_attribute",
     "pragma_loop_attribute",
     "spirv_loop_control",
+    "turn_count",
     "words_loop_attribute",
     "writes_loop_control",
 ]
 
 LOOP_CONTROL_NAMES = frozenset({"unroll", "loop"})
+# Where a loop keeps the number of turns that semantics/unroll_sizes.py counted.
+LOOP_TURNS = "loop_turns"
 _COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
 _CLANG = re.compile(
     r"clang\s+loop\b.*?\b(unroll|unroll_count)\s*\(\s*(\w+)\s*\)", re.DOTALL
@@ -127,42 +132,52 @@ def loop_control(node):
     return None
 
 
-def _has_known_turns(node, number):
-    """Whether ``node`` is ``for (int i = 0; i < 8; i++)``, or alike, with a body that leaves ``i`` alone."""
+def turn_count(node, number, may_write=None):
+    """The turns of ``for (int i = 0; i < 8; i++)``, or alike, with a body that leaves ``i`` alone, else ``None``.
+
+    ``may_write(node, name)`` tells whether ``node`` may change ``i``; without it, every call that takes ``i`` may.
+    """
+    may_write = may_write or _may_write
     if not isinstance(node, A.ForNode):
-        return False
+        return None
     init = node.init[0] if isinstance(node.init, list) and node.init else node.init
     condition, update = node.condition, node.update
     if not isinstance(init, A.VariableNode) or number(init.initial_value) is None:
-        return False
+        return None
     if (
         not isinstance(condition, A.BinaryOpNode)
         or condition.operator not in ("<", "<=", ">", ">=")
         or getattr(condition.left, "name", None) != init.name
         or number(condition.right) is None
     ):
-        return False
+        return None
     update = getattr(update, "expression", update)
     if isinstance(update, A.UnaryOpNode):
         rises, step = update.operator == "++", 1
         changed = update.operand
         if update.operator not in ("++", "--"):
-            return False
+            return None
     elif isinstance(update, A.AssignmentNode) and update.operator in ("+=", "-="):
         step = number(update.value)
         if step is None or step <= 0:
-            return False
+            return None
         rises, changed = update.operator == "+=", update.target
     else:
-        return False
+        return None
     if getattr(changed, "name", None) != init.name:
-        return False
+        return None
     if rises != condition.operator.startswith("<"):
-        return False
-    distance = abs(number(condition.right) - number(init.initial_value))
-    if distance > _MOST_TURNS * step:
-        return False
-    return not any(_may_write(item, init.name) for item in _nodes(node.body))
+        return None
+    distance = number(condition.right) - number(init.initial_value)
+    distance = max(distance if rises else -distance, 0) + condition.operator.endswith(
+        "="
+    )
+    turns = -(-distance // step)
+    if turns > _MOST_TURNS or any(
+        may_write(item, init.name) for item in _nodes(node.body)
+    ):
+        return None
+    return turns
 
 
 def _nodes(body):
@@ -197,7 +212,10 @@ def loop_hint(node, target, number=None):
     if target in ("directx", "slang"):
         if kind == "loop":
             return "[loop]"
-        return "[unroll]" if _has_known_turns(node, number) else None
+        turns = node.annotations.get(LOOP_TURNS)
+        if turns is None:
+            turns = turn_count(node, number)
+        return None if turns is None else "[unroll]"
     if target == "cuda":
         if kind == "loop":
             return "#pragma unroll 1"

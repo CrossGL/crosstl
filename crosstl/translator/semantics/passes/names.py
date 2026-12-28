@@ -8,10 +8,14 @@ from __future__ import annotations
 
 from ...workgroup_operations import WORKGROUP_COLLECTIVES
 from .. import declared_types
+from ..array_pointer_parameters import point_array_parameters
 from ..atomic_counter_buffers import lower_atomic_counters
+from ..atomic_subtraction import add_negated_floats
 from ..bit_reinterpretations import lower_bit_reinterpretations
 from ..block_matrix_orders import distribute_block_matrix_orders
 from ..block_parameters import specialize_block_parameters
+from ..buffer_array_arguments import pass_buffer_array_indices
+from ..buffer_array_pointers import index_buffer_array_pointers
 from ..component_addresses import write_component_subscripts
 from ..cooperative_vectors import lower_cooperative_vectors
 from ..declared_functions import refuse_undeclared_functions
@@ -19,6 +23,7 @@ from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
 from ..descriptor_heaps import lower_descriptor_heaps
 from ..device_pointers import write_pointers_as_references
+from ..double_atomics import exchange_doubles
 from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
 from ..function_shadows import rename_function_shadows
@@ -34,6 +39,7 @@ from ..library_type_names import rename_library_type_names
 from ..local_structs import hoist_local_structs
 from ..matrix_array_lists import assign_matrix_lists
 from ..metal_half_unpacks import lower_metal_half_unpacks
+from ..narrow_float_atomics import add_narrow_floats_in_words
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import rename_overloaded_functions
 from ..pointer_places import point_into_arrays
@@ -50,14 +56,20 @@ from ..shared_pointer_offsets import select_shared_elements
 from ..sized_type_names import respell_sized_types
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
+from ..stepped_writes import split_stepped_writes
 from ..struct_declarations import refuse_conflicting_structs
 from ..struct_methods import lower_struct_methods
-from ..subgroup_matrices import SUBGROUP_MATRIX_NODES, lower_subgroup_matrices
+from ..subgroup_matrices import (
+    SUBGROUP_MATRIX_NODES,
+    follow_matrix_pointers,
+    lower_subgroup_matrices,
+)
 from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
 from ..template_assertions import resolve_template_assertions
 from ..text_literals import write_character_literals, write_text_arguments
 from ..tuple_fields import refuse_tuple_fields
+from ..typed_template_calls import instantiate_typed_calls
 from ..unread_pointer_members import keep_places_of_unread_pointers
 from ..unsized_parameters import resolve_unsized_parameters
 from ..untyped_declarations import type_untyped_declarations
@@ -116,14 +128,28 @@ def run(program, report, entry_point=None) -> None:
     lower_struct_methods(program, report.target)
     lower_descriptor_heaps(program, report.target, report.source)
     pass_launch_sized_memory(program, report.target)
-    bind_host_pointers(program, report.target)
-    keep_places_of_unread_pointers(program, report.target)
+    # Copying a host structure would otherwise make the binding pass load every
+    # pointer, even one the kernel never reads.
+    unread = keep_places_of_unread_pointers(program, report.target)
+    bind_host_pointers(program, report.target, unread)
     write_component_subscripts(program, report.target)
+    point_array_parameters(program, report.target)
     select_shared_elements(program, report.target)
     point_into_arrays(program)
+    split_stepped_writes(program, report.target)
+    if report.may_use_part("atomicsub"):
+        add_negated_floats(program, report.target)
+    if report.may_use_part("atomic"):
+        exchange_doubles(program, report.target)
+    index_buffer_array_pointers(program, report.target)
+    pass_buffer_array_indices(program, report.target)
+    if report.may_use_part("atomicadd"):
+        add_narrow_floats_in_words(program, report.target)
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)
     assign_matrix_lists(program)
+    if report.may_use(SUBGROUP_MATRIX_NODES):
+        follow_matrix_pointers(program, report.target)
     lower_lane_matrices(program, report.target)
     if report.may_use(SUBGROUP_MATRIX_NODES):
         lower_subgroup_matrices(program, report.target)
@@ -157,6 +183,12 @@ def run(program, report, entry_point=None) -> None:
         resolve_external_functions(program, report.target, entry_point)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)
+    instantiate_typed_calls(
+        program,
+        report.source,
+        report.target,
+        uses_types=report.may_use_part("half", "f16", "float16", "double", "f64"),
+    )
     resolve_unsized_parameters(program, report.target)
     rename_overloaded_functions(program, report.target)
     lower_void_casts(program, report.target)

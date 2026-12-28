@@ -12,6 +12,7 @@ import re
 __all__ = [
     "BUILTIN_SCALAR_SPELLINGS",
     "canonical_builtin_type",
+    "canonical_vector_types",
     "one_word_integer_types",
 ]
 
@@ -67,19 +68,22 @@ def one_word_integer_types(text: str) -> str:
     )
 
 
-def canonical_builtin_type(text: str) -> str:
-    """``text`` with built-in vector types, and ``text`` itself when it is a built-in scalar, spelled the short way."""
+def _short_scalar(name: str) -> str:
+    return BUILTIN_SCALAR_SPELLINGS[name] if name in BUILTIN_SCALAR_SPELLINGS else name
 
-    def scalar(name: str) -> str:
-        return (
-            BUILTIN_SCALAR_SPELLINGS[name] if name in BUILTIN_SCALAR_SPELLINGS else name
-        )
+
+def canonical_vector_types(text: str) -> str:
+    """``text`` with built-in vector types spelled the short way, ``float2`` for ``vec<float, 2>``."""
 
     def vector(match: re.Match) -> str:
-        element = scalar(match.group("element"))
+        element = _short_scalar(match.group("element"))
         if element not in _VECTOR_ELEMENTS:
             return match.group()
         return f"{element}{match.group('width')}"
 
-    text = _VECTOR_RE.sub(vector, text)
-    return scalar(text)
+    return _VECTOR_RE.sub(vector, text)
+
+
+def canonical_builtin_type(text: str) -> str:
+    """``text`` with built-in vector types, and ``text`` itself when it is a built-in scalar, spelled the short way."""
+    return _short_scalar(canonical_vector_types(text))

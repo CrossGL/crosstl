@@ -235,9 +235,12 @@ def test_buffer_memory_qualifiers_reach_spirv_glsl_and_metal(tmp_path, suffix):
     assert "restrict buffer otherBuffer" not in glsl
     metal = _flat(_translate(tmp_path, QUALIFIERS, suffix, "metal"))
     assert "volatile device float* flags" in metal
-    if suffix == ".cu":
-        # CUDA kernels reach Metal through the target lowering of kernel parameters, which keeps @restrict.
-        assert "device float* __restrict outp" in metal
+    # Both kernels keep @restrict in Metal: CUDA through the target lowering of kernel parameters, HIP
+    # through the array storage parameter declaration. An unqualified buffer promises nothing.
+    assert "const device float* __restrict fin" in metal
+    assert "device float* __restrict outp" in metal
+    assert "device float* __restrict other" not in metal
+    assert "device float* other" in metal
 
 
 @pytest.mark.parametrize("suffix", SUFFIXES)

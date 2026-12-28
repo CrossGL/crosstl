@@ -134,8 +134,11 @@ def resource_kinds(node):
         kinds.add("buffer")
     if constant_buffer(getattr(node, "var_type", None)) is not None:
         kinds.add("uniform")
-    if not kinds and image_kind(getattr(node, "var_type", None)):
-        kinds.add("image")
+    # A uniform texture or sampler is still an opaque image argument, never a by-value uniform.
+    if (not kinds or kinds == {"uniform"}) and image_kind(
+        getattr(node, "var_type", None)
+    ):
+        return ["image"]
     return sorted(kinds)
 
 

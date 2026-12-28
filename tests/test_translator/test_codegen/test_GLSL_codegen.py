@@ -494,9 +494,9 @@ def test_glsl_clang_trailing_zero_metal_proxy_validates_natively(tmp_path):
     )
 
     assert "__builtin_ctz" not in generated
-    assert "crossgl_ctz_uint(dynamic32)" in generated
+    assert "int(findLSB(uint(dynamic32)))" in generated
     assert "crossgl_ctz_uint64_t(dynamic64)" in generated
-    assert "crossgl_ctz_uint(8u)" in generated
+    assert "((index * 4u) + 3u)] = 3;" in generated
     assert_glsl_compute_validates_if_available(
         generated,
         tmp_path,

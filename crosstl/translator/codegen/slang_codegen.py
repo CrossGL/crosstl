@@ -113,7 +113,10 @@ from .slang_buffer_block_types import SlangBufferBlockTypesMixin
 from .slang_builtin_input_members import lower_slang_builtin_input_members
 from .slang_byte_address_words import SlangThreeComponentAccess
 from .slang_call_expressions import SlangCallExpressionMixin
-from .slang_compute_derivative_groups import validate_slang_compute_derivative_group
+from .slang_compute_derivative_groups import (
+    SLANG_DERIVATIVE_BUILTINS,
+    validate_slang_compute_derivative_group,
+)
 from .slang_conservative_depth import slang_conservative_depth_semantic
 from .slang_control_flow import SlangControlFlowMixin
 from .slang_cull_distance import (
@@ -268,7 +271,7 @@ class SlangCodeGen(
         "/": 10,
         "%": 10,
     }
-    ASSOCIATIVE_BINARY_OPS = {"+", "*", "&&", "||", "&", "|", "^"}
+    ASSOCIATIVE_BINARY_OPS = {"&&", "||", "&", "|", "^"}
     SLANG_WAVE_INTRINSIC_ARITIES = {
         "WaveGetLaneCount": 0,
         "WaveGetLaneIndex": 0,
@@ -1700,19 +1703,10 @@ class SlangCodeGen(
         if not isinstance(func_name, str) or func_name in self.user_function_names:
             return None
 
-        if func_name in {
+        if func_name in SLANG_DERIVATIVE_BUILTINS or func_name in {
             "fract",
             "bitfieldReverse",
             "reversebits",
-            "dFdx",
-            "dFdy",
-            "dFdxCoarse",
-            "dFdxFine",
-            "dFdyCoarse",
-            "dFdyFine",
-            "fwidth",
-            "fwidthCoarse",
-            "fwidthFine",
             "inversesqrt",
             "inverseSqrt",
         }:

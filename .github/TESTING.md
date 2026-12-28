@@ -24,9 +24,13 @@ touches Metal or Direct3D.
   supported Python version (3.11 through 3.15) once: the Complete Test Suite
   runs every test on Python 3.11, and the translator and backend workflows run
   their whole suites on the other versions. It also runs the MLX smoke job.
-  The full MLX native, parity, corpus and host tier runs in the queue only
-  when the group changes `demos/integrations/mlx/**` or the MLX workflow, as
-  for pushes to `main`. A pull request merges only when this run passes.
+  A group that changes the translator, its HLSL, GLSL or Metal support or the
+  tests also runs the translator's native checks on Direct3D, Metal and Mesa:
+  the tests that skip unless a `CROSTL_REQUIRE_*` or `CROSTL_RUN_*` variable is
+  set (`demos/integrations/mlx/ci_native.py`). The full MLX native, parity,
+  corpus and host tier runs in the queue only when the group changes
+  `demos/integrations/mlx/**` or the MLX workflow, as for pushes to `main`. A
+  pull request merges only when this run passes.
 - **Scoped tests.** A test marked `mlx_model` reads only the files under
   `demos/integrations/mlx/`. On pull requests and in the merge queue the
   Complete Test Suite deselects it when the change touches no file there and
@@ -46,6 +50,10 @@ touches Metal or Direct3D.
   run also measures the translation matrix; because GitHub starts it hours
   late, a push to `main` that finds the published matrix more than six hours
   old starts a manual coverage run, which measures it as well.
+  A late matrix can update the published cells while keeping newer rows.
+  If a branch read or revision comparison fails, the existing publication
+  stays in place. Each issue job checks that its report is still published
+  before reconciling any issues.
 
 A maintainer can request the merge-queue tier on a pull request before
 queueing it. The `ci:full` label applies from the next push, and
@@ -71,6 +79,14 @@ The merge queue requires:
 - `Lint result`
 - `MLX validation result`
 
+The Complete Test Suite runs the Windows parity tests in the Direct3D 12
+smoke job after installing DXC. The adapter tests check the verification
+pipeline. The smoke test also translates, compiles and reads back three
+shaders. CI sets `CROSSTL_REQUIRE_DIRECTX_SMOKE=1` so an unavailable
+device fails that job. For the adapter and device selections that require
+every case to run, `python -m tools.pytest_required` accepts pytest's
+arguments and fails if a selected case skips.
+
 A gating workflow runs on every pull request and uses a planning job, not a
 `paths` filter, to skip work, so its `result` job always reports.
 
@@ -92,7 +108,7 @@ Push a commit without the marker instead. When the branch is behind `main`,
 | `examples-test.yml` | Every example translated to each backend its category supports (`examples/test.py`); a backend may refuse only the pairs listed in its `EXPECTED_REJECTIONS` |
 | `coverage.yml` | Backend coverage, published to the [`coverage` branch](https://github.com/CrossGL/crosstl/blob/coverage/COVERAGE.md); `coverage-comment.yml` then comments a pull request's change against `main`. Its Windows job runs the HLSL compute probes on Direct3D 12 WARP, on pushes to `main`, nightly, and on pull requests that change the coverage engine, HLSL's front end or generator modules, or the files the D3D12 runtime executes with, but never in the merge queue (`tools/coverage/legs.py`) |
 | `lint.yml` | The pinned hooks in `.pre-commit-config.yaml`, except the local test hooks, on the files a change touches, and on every file when it changes the hooks |
-| `demo-project-testing.yml` | The MLX port: smoke tier on pull requests, full native, parity, corpus and host tier on `main` and nightly |
+| `demo-project-testing.yml` | The MLX port: smoke tier on pull requests, native checks of the translator in the merge queue, full native, parity, corpus and host tier on `main` and nightly |
 | `computesharp.yml` | The ComputeSharp port: the upstream tests on Direct3D WARP on Windows as the baseline, and the translated tests on Metal on macOS and on Mesa OpenGL on Linux; its plan job skips the port's jobs when a change cannot affect it, and it ends in one `ComputeSharp validation result` check |
 | `conformance.yml` | Differential execution of `tests/conformance`; Linux on pull requests, all three platforms on `main` and nightly |
 | `corpus.yml` | The pinned third-party corpus in `tests/conformance/corpus` |
@@ -109,6 +125,101 @@ Push a commit without the marker instead. When the branch is behind `main`,
 
 The workflow files and their header comments describe each job's steps,
 toolchain pins and timeouts.
+
+### Issue tracker measurements
+
+The daily tracker reads the published coverage branch and the newest
+completed scheduled or manual run on `main` with usable artifacts for each
+of Corpus and Fuzz. A run that failed its checks can still supply results.
+`tools.tracker.artifacts` downloads each candidate separately so a partial
+download cannot mix revisions. The job summary records the runs and commits.
+
+Coverage also records why an original probe could not be checked. To see
+these findings without contacting the issue API, run
+`python -m tools.tracker file --coverage published/coverage.json --show probe/`
+with the published feature files beside the index. Use `--show pair-check/`
+for missing tools in the translation matrix. CI checks the row and matrix
+revisions separately against `GITHUB_SHA`. An older snapshot, an unmeasured
+direction or a different device cannot resolve a missing check. Reserved
+instructions, alternate encodings, nonrepeatable kernels and explicit
+extension limitations stay outside the reports.
+
+Conformance also runs on pushes to `main`. The tracker reads the latest
+run's `translated/results.jsonl` files across all platforms. A new case can
+fail before it enters a committed scoreboard, even if the run passed its
+regression checks. Each case has one issue across targets and compiler
+settings. A failure of the untranslated source gives context when the inputs
+match. It cannot open an issue by itself. A typed refusal is a regression
+if the same cell previously translated successfully.
+
+To preview a downloaded run, put its `conformance-ci-*` artifacts in
+`measured/conformance` and run
+`python -m tools.tracker file --conformance measured/conformance --show conformance/`.
+Omit the directory to inspect the committed scores alone.
+
+The same run's `conformance-ci-determinism` artifact records each translation
+under three hash seeds. The inputs include repository examples, demos, test
+fixtures, conformance cases and fuzz seeds. The tracker groups unstable
+output, changing diagnostics and changes between success and failure by
+target. Repeated crashes share one report per exception and raising function.
+Stable typed refusals and deliberate parser rejections are expected. Two
+surviving seeds can reveal a difference after a worker fails. Closing an
+earlier report requires a result for every affected translation under the
+same seeds.
+
+To preview just those issues locally, run
+
+```bash
+mkdir -p measured/conformance
+python -m tests.conformance.determinism --seeds 0,1,4242 --backends all --report measured/conformance/determinism.json
+python -m tools.tracker file --conformance measured/conformance --show determinism/
+```
+
+If a source is missing or unreadable, CI warns and skips that source.
+An issue covering several inputs keeps earlier failures until a run measures
+them again. The remaining sources can still report new problems. The
+`tools.tracker file` command fails on malformed inputs by default. CI passes
+`--allow-partial` to process the independent sources together. Pull requests
+run a read-only preview.
+
+The same workers record the input size, SHA-256 digest and CPU milliseconds
+for each stable translation in `translation-times.json`. A crash or unstable
+result cannot clear a timing report. Timing excludes time descheduled on a shared runner
+or spent waiting for external formatters. A fixture needs at least ten CPU
+seconds under every seed to be reported. Resolving it requires every seed
+to be below that limit. A missing measurement or a single slow seed cannot
+resolve it. The tracker groups findings by input language under
+`fixture-latency/`, preserving the original path, byte count and slow targets.
+Add `--timings measured/conformance/translation-times.json` to the command
+above and use `--show fixture-latency/` to preview these issues.
+
+### Previously supported fixture routes
+
+`tests/conformance/fixture-support.jsonl` records the source SHA-256 and
+targets that have produced output for each supported repository shader.
+When a source includes local headers, a second digest identifies the
+checked-in files reached through quoted includes. Missing, unresolved or
+out-of-tree headers cannot establish a regression or resolve an earlier one.
+The tracker reports a typed refusal only when the measured bytes match both
+the baseline and the current checkout, and every main-branch seed agrees.
+Existing refusals and changed fixtures cannot produce a regression issue.
+An unstable result or crash is handled separately and cannot resolve one.
+
+To review a full, downloaded `conformance-ci-determinism` artifact and
+record newly supported routes, use
+
+```bash
+python -m tools.tracker file --conformance measured/conformance --show fixture-refusal/
+python -m tools.tracker.fixtures measured/conformance/conformance-ci-determinism --update
+git diff -- tests/conformance/fixture-support.jsonl
+```
+
+The refresh reads the existing results. It requires all current sources,
+targets and main-branch seeds. An incomplete report, crash or unstable
+translation leaves the file alone.
+Review and commit the updated baseline alongside the relevant change.
+It keeps one row per path and retains every previous success for unchanged
+source bytes, even when the current translation refuses the input.
 
 ## Platforms
 

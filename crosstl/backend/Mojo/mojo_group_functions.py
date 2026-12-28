@@ -3,7 +3,7 @@
 A warp (``max.gpu.primitives.warp``, ``max/mojo/max/gpu/primitives/warp.mojo`` of Mojo 1.2) is a CrossGL subgroup:
 
 - ``lane_id()`` is the lane's index in it, ``warp_id()`` the warp's index in its block and ``WARP_SIZE`` its number of
-  lanes. ``sm_id()`` names the processor the block runs on, which CrossGL does not give a program.
+  lanes. ``sm_id()`` reads NVIDIA's streaming multiprocessor index through ``gl_SMIDNV``.
 - ``sum``, ``max``, ``min``, ``prefix_sum``, their ``lane_group_*`` forms and ``reduce`` combine the lanes of the warp,
   as the ``WaveActive*``, ``WaveClustered*`` and ``WavePrefix*`` functions do. A reduction by a function of the
   program is imported when that function returns the sum, product, minimum or maximum of its two parameters.
@@ -241,12 +241,41 @@ def _match_any(converter, call):
     return _mask(converter, call, f"WaveMatch({bits})", "mask_type", 0)
 
 
+# MAX 26.7, max/gpu/primitives/warp.mojo: match_all compares two votes at
+# the requested mask width. For uint32, a disagreement in the upper word
+# of an AMD wave64 cannot affect the result. Keep the key in a parameter so
+# producing it (including any side effects) happens just once.
+_MATCH_ALL = """    uint {name}(uint bits) {{
+        uint first = WaveReadLaneFirst(bits);
+        uint matched = WaveActiveBallot(bits == first).x;
+        uint active = WaveActiveBallot(true).x;
+        return matched == active ? active : 0u;
+    }}
+"""
+
+
 def _match_all(converter, call):
     bits = _bits(converter, call)
     if bits is None:
         return converter.refuse_library_call(call, "its operand is not a 32-bit scalar")
-    text, kind = _mask(converter, call, "WaveActiveBallot(true)", "mask_type", 0)
-    return (f"(WaveActiveAllEqual({bits}) ? {text} : 0u)" if kind else text), kind
+    if converter.compile_time_dtype(call.parameter(0, "mask_type")) != "uint":
+        return converter.refuse_library_call(call, "its mask_type is not DType.uint32")
+    functions = ["WaveReadLaneFirst", "WaveActiveBallot"]
+    if converter.declared_value_type(call.argument(0, "value")) == "float":
+        if converter.is_scoped_value_name("floatBitsToUint"):
+            return converter.refuse_library_call(call, "a local hides floatBitsToUint")
+        functions.append("floatBitsToUint")
+    if any(converter.is_user_defined_function(name) for name in functions):
+        return converter.refuse_library_call(
+            call, "a function of the program hides a lane operation"
+        )
+    stem = "mojo_match_all"
+    while converter.is_user_defined_function(stem) or converter.is_scoped_value_name(
+        stem
+    ):
+        stem += "_"
+    name = converter.library_function(stem, lambda name: _MATCH_ALL.format(name=name))
+    return f"{name}(uint({bits}))", "uint"
 
 
 def _block(function):
@@ -301,6 +330,18 @@ def _block(function):
     return rule
 
 
+def _sm_id(converter, call):
+    """MAX returns the register as an Int. Preserve signed arithmetic on that value."""
+    if (
+        call.arguments
+        or call.named_arguments
+        or call.parameters
+        or call.named_parameters
+    ):
+        return converter.refuse_library_call(call, "sm_id takes no arguments")
+    return "int(gl_SMIDNV)", "int"
+
+
 def _constant(text, kind=None):
     def rule(converter, call):
         if any(not converter.repeatable(node) for node in call.arguments):
@@ -330,7 +371,7 @@ GROUP_RULES = {
     "s_waitcnt_barrier": _constant("barrier()"),
     "schedule_barrier": _constant(NO_EFFECT),
     "schedule_group_barrier": _constant(NO_EFFECT),
-    "sm_id": _refuse("CrossGL does not say which processor a block runs on"),
+    "sm_id": _sm_id,
     "syncwarp": _constant("subgroupBarrier()"),
     "warp_id": _constant("gl_SubgroupID", "uint"),
     "warp.broadcast": _broadcast,

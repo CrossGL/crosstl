@@ -38,6 +38,7 @@ from .crossgl_codegen.statements import CudaImportStatementMixin
 from .crossgl_codegen.types import CudaImportTypeMixin
 from .CudaAst import (
     ArrayAccessNode,
+    BinaryOpNode,
     CastNode,
     FunctionCallNode,
     KernelLaunchNode,
@@ -62,6 +63,7 @@ from .host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from .keyword_renames import source_identifier_names
 from .lambda_functions import lower_lambdas
 from .library_functions import define_library_functions
+from .local_memory_spaces import drop_block_scope_externs
 from .memory_calls import lower_memory_calls
 from .minifloats import lower_minifloats
 from .numeric_limits import resolve_numeric_limits
@@ -74,6 +76,7 @@ from .single_precision_calls import (
     SINGLE_PRECISION_NAMES,
     narrow_single_precision_arguments,
 )
+from .standard_functions import name_standard_functions
 from .static_functions import hoist_static_functions
 from .static_local_memory import hoist_static_locals
 from .static_members import hoist_static_members
@@ -81,10 +84,12 @@ from .std_arrays import ARRAY_WORDS, lower_std_arrays
 from .struct_methods import lower_struct_methods
 from .structured_bindings import lower_structured_bindings
 from .surface_formats import (
+    SURFACE_READS,
     SurfaceAccessMixin,
     SurfaceElementKey,
     declared_variable_types,
     is_address_of,
+    normalize_surface_type,
     surface_value_type,
 )
 from .template_instances import TypeReader, instantiate_templates
@@ -354,7 +359,11 @@ class CudaToCrossGLConverter(
             ast_node
         )
         drop_generated_matrix_functions(self, ast_node.functions)
+        name_standard_functions(ast_node)
         separate_local_types(ast_node)
+        if "decltype" in source_identifier_names(ast_node):
+            # A lambda expression takes the types of what it captures along.
+            DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)
         lower_lambdas(ast_node, TypeReader(ast_node))
         lower_std_arrays(ast_node, TypeReader(ast_node))
         instantiate_templates(ast_node, self.parsed_functions)
@@ -404,6 +413,7 @@ class CudaToCrossGLConverter(
             source_identifier_names(ast_node),
             variables=ast_node.global_variables,
         )
+        drop_block_scope_externs(ast_node, "CUDA", self.refuse_import)
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]
         self.packed_argument_scopes = []
@@ -418,6 +428,8 @@ class CudaToCrossGLConverter(
             self.collect_global_declared_variable_types(ast_node)
         )
         self.surface_struct_members = self.collect_struct_member_types(ast_node)
+        if not self.source_identifier_names.isdisjoint(SURFACE_READS):
+            self.lower_surface_read_destinations(ast_node)
         self.global_resource_object_type_hints = (
             self.collect_global_resource_object_type_hints(ast_node)
         )
@@ -484,6 +496,42 @@ class CudaToCrossGLConverter(
             return [self.visit(item) for item in node]
         else:
             return str(node)
+
+    def lower_surface_read_destinations(self, program):
+        """Write a read into a typed pointer as a read into the address of its first element.
+
+        The pointer overload and the value overload with a boundary mode have the same arity.
+        Resolve the destination before collecting resource hints so both the declaration and the
+        access use the second operand as the surface.
+        """
+        for function in [*program.functions, *program.kernels]:
+            variable_types = None
+            for call in self.walk_ast_values(function.body):
+                operands = self.surface_call_operands(call)
+                if operands is None:
+                    continue
+                name, pointer, value, template = operands
+                if name not in SURFACE_READS or value is not None:
+                    continue
+                if isinstance(pointer, BinaryOpNode) and pointer.op == "+":
+                    destination = ArrayAccessNode(pointer.left, pointer.right)
+                else:
+                    destination = ArrayAccessNode(pointer, "0")
+                if variable_types is None:
+                    variable_types = {
+                        **self.global_surface_variable_types,
+                        **declared_variable_types(function),
+                    }
+                element = surface_value_type(
+                    destination, variable_types.get, self.surface_member_type
+                )
+                if element is None:
+                    continue
+                if template and normalize_surface_type(template) != element:
+                    self.refuse_import(
+                        f"CUDA {name}<{template}> cannot read into a pointer to {element}"
+                    )
+                call.args[0] = UnaryOpNode("&", destination)
 
     def collect_resource_object_type_hints(self, node, declared_names=None):
         hints = {}
@@ -1433,6 +1481,9 @@ class CudaToCrossGLConverter(
         divided = self.divide_surface_byte_offset(raw_offset, element_size, None)
         if divided is not None:
             return divided[0]
+        if element_size == 1 and raw_offset is not None:
+            # Every byte offset is already a texel coordinate.
+            return self.visit(raw_offset)
         offset = self.visit(raw_offset) if raw_offset is not None else "?"
         return self.refuse_import(
             f"CUDA {base_name} x byte offset {offset} is not provably a multiple of the "

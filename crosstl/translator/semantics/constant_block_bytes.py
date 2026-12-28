@@ -25,6 +25,7 @@ import copy
 
 from .. import ast as A
 from ..codegen.glsl_block_layout import declared_buffer_layout
+from .bfloat16 import bfloat16_type
 from .constant_reference_layouts import (
     is_constant_reference,
     is_stage_entry,
@@ -44,6 +45,8 @@ def _is_narrow(value_type, structs, active=()):
     """Whether a value of ``value_type`` has a scalar that takes one or two bytes in Metal's memory."""
     if isinstance(value_type, A.ArrayType):
         return _is_narrow(value_type.element_type, structs, active)
+    if bfloat16_type(value_type) is not None:
+        return True
     scalar = type_from_node(value_type)
     if scalar is not None:
         return scalar.kind == "b" or scalar.bits < 32

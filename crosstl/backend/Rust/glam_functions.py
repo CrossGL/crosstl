@@ -25,6 +25,7 @@ import re
 from typing import NamedTuple
 
 from .core_functions import FLOAT_TEMPLATES
+from .integer_methods import integer_texts
 from .tuple_names import tuple_struct_name, variant_struct_name
 
 __all__ = [
@@ -847,6 +848,8 @@ def glam_functions():
             text = _TOKEN.sub(lambda match, names=names: names[match[1]], text)
             for function in _parse(text):
                 functions[function.name] = function
+    for text in integer_texts():
+        functions.update((function.name, function) for function in _parse(text))
     return _without_missing_operations(functions)
 
 

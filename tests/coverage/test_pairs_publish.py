@@ -189,6 +189,7 @@ def _published():
         {**row, "score": 75.0, "counts": {**row["counts"], "supported": 3, "wrong": 1}}
         for row in _rows()
     ]
+    rows.append(_row("opencl", "output", ("fma", "supported", FMA)))
     rows.append(
         {
             **_row("opencl", "input", ("fma", "supported", {})),
@@ -206,11 +207,11 @@ def test_coverage_md_has_the_translation_matrix():
     section = text.split("## Translation matrix", 1)[1].split("## Trend", 1)[0]
     assert "measured on commit [`ccccccc`]" in section
     table = [line for line in section.splitlines() if line.startswith("|")]
-    assert table[0] == "| Source \\ Target | GLSL | HLSL |"
+    assert table[0] == "| Source \\ Target | GLSL | HLSL | OpenCL C |"
     # The HLSL row: a measured cell links to its page, and HLSL to HLSL is the input row, in italics.
-    assert table[2] == "| HLSL | [50.0 %](pairs/hlsl-to-glsl.md) | *75.0 %* |"
-    # OpenCL C shares no feature with GLSL here, and its input row is its translation into HLSL.
-    assert table[3] == "| OpenCL C | none | *50.0 %* |"
+    assert table[2] == "| HLSL | [50.0 %](pairs/hlsl-to-glsl.md) | *75.0 %* |  |"
+    # A missing OpenCL C to HLSL measurement stays blank. The input score belongs on the diagonal.
+    assert table[3] == "| OpenCL C | none |  | *50.0 %* |"
 
 
 def test_each_cell_has_a_page_with_its_gaps_and_no_bug_link():
@@ -241,6 +242,49 @@ def _write(path, data):
     for name, text in report.site(data).items():
         (path.parent / name).parent.mkdir(parents=True, exist_ok=True)
         (path.parent / name).write_text(text)
+
+
+def test_an_empty_matrix_cannot_replace_the_last_measurement(tmp_path):
+    previous = tmp_path / "previous" / "coverage.json"
+    _write(previous, _published())
+    current = tmp_path / "current" / "coverage.json"
+    _write(current, {**_published(), "commit": "e" * 40, "pairs": []})
+    site = tmp_path / "site"
+    args = [
+        "publish",
+        str(current),
+        "--previous",
+        str(previous),
+        "--output-dir",
+        str(site),
+    ]
+    assert cli.main(args) == 0
+    kept = report.load(site / "coverage.json")
+    assert kept["commit"] == "e" * 40 and kept["pairs"]
+    assert kept["matrix"] == _published()["matrix"]
+
+
+def test_a_full_matrix_can_repair_a_missing_split_file(tmp_path):
+    previous = tmp_path / "previous" / "coverage.json"
+    _write(previous, _published())
+    (previous.parent / "features" / "pairs" / "hlsl-to-glsl.json").unlink()
+    current = tmp_path / "current" / "coverage.json"
+    _write(current, _published())
+    site = tmp_path / "site"
+    assert (
+        cli.main(
+            [
+                "publish",
+                str(current),
+                "--previous",
+                str(previous),
+                "--output-dir",
+                str(site),
+            ]
+        )
+        == 0
+    )
+    assert report.load(site / "coverage.json")["pairs"]
 
 
 def test_publish_keeps_the_previous_matrix_for_a_report_without_one(tmp_path):
@@ -341,6 +385,32 @@ def test_every_leg_measures_the_matrix_only_in_the_nightly_and_manual_runs(leg):
     assert f"coverage-pairs-{name}.json" in upload["with"]["path"].splitlines()
     rows = next(s for s in steps if s.get("name") == "Measure coverage")
     assert 0 < rows["timeout-minutes"] < _workflow()["jobs"][leg]["timeout-minutes"]
+    if leg == "linux":
+        for step in (rows, measure):
+            assert "--backend opencl" in step["run"]
+            assert step["env"]["CROSSTL_COVERAGE_CLANG"] == "clang-18"
+
+
+def test_linux_checks_opencl_readback_and_dxc_beyond_the_scored_matrix():
+    steps = _workflow()["jobs"]["linux"]["steps"]
+    install = next(s for s in steps if s.get("name") == "Install CrossTL")
+    assert (
+        "pyopencl==" in install["run"]
+        and "pocl-binary-distribution==" in install["run"]
+    )
+    check = next(
+        s
+        for s in steps
+        if s.get("name") == "Check OpenCL C execution and HLSL compatibility"
+    )
+    assert "if" not in check
+    assert check["env"]["CROSSTL_COVERAGE_CLANG"] == "clang-18"
+    assert check["env"]["CROSSTL_COVERAGE_CHECK_OPENCL"] == "1"
+    pattern = "tests/coverage/test_opencl*.py"
+    assert pattern in check["run"]
+    selected = {path.name for path in REPO.glob(pattern)}
+    assert {"test_opencl_readback.py", "test_opencl_hlsl.py"} <= selected
+    assert "[0-9]+ skipped" in check["run"]
 
 
 @pytest.mark.parametrize("leg", ["linux", "compute"])
@@ -466,3 +536,60 @@ def test_the_published_wording_names_the_matrix_age_limit(text):
     source = (REPO / f"tools/coverage/{text}.py").read_text(encoding="utf-8")
     assert "whenever a push to main finds it more than" in source
     assert "{MATRIX_AGE_HOURS} hours old" in source
+
+
+def test_reconcile_recounts_only_the_probes_that_still_have_verdicts():
+    data = _measured(sqrt_input="untested")
+    cell = data["pairs"][0]
+    device = "vulkan-lavapipe"
+    cell.update(executed=3, executions={device: 3}, runtime=device)
+    for feature in cell["features"]:
+        feature.update(outcome="supported", runtime=device)
+    (kept,) = pairs.reconcile(data)["pairs"]
+    assert kept["executed"] == 1
+    assert kept["executions"] == {device: 1}
+    assert kept["features"][0]["runtime"] == device
+    assert "runtime" not in kept["features"][1]
+    assert "1 on vulkan-lavapipe" in publish.cell_markdown(kept, data)
+    assert cell["executed"] == 3
+
+
+def test_reconcile_drops_stale_reasons_and_runtimes_and_shows_skips():
+    data = _measured(sqrt_input="untested")
+    cell = data["pairs"][0]
+    device = "vulkan-lavapipe"
+    cell.update(executed=1, executions={device: 1}, runtime=device)
+    mad, sqrt, gone = cell["features"]
+    mad["unrun"] = [
+        f"on {device}, its native probe did not run (invalid)\ncompiler details"
+    ]
+    sqrt.update(
+        outcome="supported",
+        unrun=["stale reason"],
+        runtime_failures={device: "timeout"},
+    )
+    gone["runtime"] = device
+    (kept,) = pairs.reconcile(data)["pairs"]
+    assert kept["executed"] == 0
+    assert "executions" not in kept and "runtime" not in kept
+    assert "unrun" not in kept["features"][1]
+    assert "runtime_failures" not in kept["features"][1]
+    page = publish.cell_markdown(kept, data)
+    assert "No compute probe returned a runtime verdict" in page
+    assert "did not run (invalid)" in page and "`mad`" in page
+    assert "stale reason" not in page and "compiler details" not in page
+
+
+def test_old_cell_execution_totals_remain_valid_only_for_unchanged_members():
+    data = _measured()
+    cell = data["pairs"][0]
+    gone = cell["features"].pop()
+    cell.update(
+        executed=1, runtime="vulkan-lavapipe", executions={"vulkan-lavapipe": 1}
+    )
+    (kept,) = pairs.reconcile(data)["pairs"]
+    assert kept["executed"] == 1
+    cell["features"].append(gone)
+    (kept,) = pairs.reconcile(data)["pairs"]
+    assert not {"executed", "runtime", "executions"}.intersection(kept)
+    assert "no execution count" in publish.cell_markdown(kept, data)

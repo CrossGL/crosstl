@@ -42,8 +42,9 @@ binding is the output. A probe whose call takes no argument declares one input i
 also declares one uniform or constant buffer, the harness fills it with :data:`CONSTANTS` for both probes, so the
 translation must declare that block too. Probes with different ordered inputs keep their validation result, and so does
 one that reads a clock or queries a ray query, because two runs of it need not agree.
-Integer inputs are small and non-negative, so no probe shifts, extracts or inserts bits outside what every language
-defines. An atomic operation works on the output element, which starts as the harness's fill word, and none of those
+Integer inputs are small and non-negative, except for the signed overflow case of Rust saturating division.
+No probe shifts, extracts or inserts bits outside what every language defines. An atomic operation works on the
+output element, which starts as the harness's fill word, and none of those
 inputs equals it or lies beyond it, so a compare-exchange with swapped arguments would write the same words as a right
 one. Its inputs therefore hold a few chosen words too (:data:`_ATOMIC_WORDS`).
 
@@ -91,7 +92,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import executed, lanes, lowering, validators
+from . import executed, lanes, lowering, tint, validators
 from .model import Feature, Result, Type
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
@@ -112,6 +113,7 @@ WORDS = 16
 SPAN = 48
 _INPUT = re.compile(r"\b(fin|iin|uin)\b")
 _SPIRV_ENTRY = re.compile(r"^\s*OpEntryPoint\b", re.M)
+_IMAGE_1D = re.compile(r"\bOpTypeImage\s+%\S+\s+1D\b")
 _BINDING = re.compile(r"^\s*OpDecorate (%\S+) Binding (\d+)\s*$", re.M)
 # The input each scalar type of a SPIR-V storage buffer gets.
 _SCALAR_INPUTS = {
@@ -150,6 +152,8 @@ _DRAW_PARAMETERS = re.compile(r"\b(gl_DrawID|gl_BaseVertex|gl_BaseInstance)\b")
 # rounds through a 16-bit float writes its unrounded input there. Probes whose SPIR-V declares a 16-bit float keep
 # their validation result on every Vulkan runtime, so a verdict does not depend on the runtime that ran it.
 _FLOAT16 = re.compile(r"\bOpTypeFloat 16\b")
+# VK_KHR_shader_abort reports a fault to the host. No buffer readback can compare its messages.
+_ABORT = re.compile(r"^\s*OpAbortKHR\b", re.MULTILINE)
 # Two runs of a probe need not agree when it reads a clock, or queries a ray query: the harness binds no acceleration
 # structure, so the query is never initialized and SPV_KHR_ray_query leaves what it returns undefined. Such probes
 # keep their validation result.
@@ -204,6 +208,9 @@ REBOUND = "binds other resources than the native probe"
 # How the detail of a matrix cell's failed run says that :func:`stands_in` chose its native probe.
 STAND_IN = "The native probe is the target's own probe of the construct"
 REJECTED = "is rejected by the runtime"
+# An execution failure leaves the compiler verdict intact. Validation can time out as well, so only
+# record these statuses when they come from the execution worker after a successful native run.
+RUNTIME_FAILURES = frozenset({"timeout", "runtime-error"})
 # Harness outcomes of a translation that ran, or failed to, where its native probe ran.
 _BROKEN = {
     "memory-corruption": "writes outside its output buffer or into its input buffer",
@@ -445,6 +452,25 @@ def inputs(buffer: str, atomic: bool = False):
         for element, word in _ATOMIC_WORDS.items():
             if buffer != "fin" or word == _UNWRITTEN:
                 words[element::8] = word
+    return data
+
+
+def probe_inputs(feature: Feature, buffer: str):
+    """The input shared by both shaders, within the operation's domain."""
+    signature = feature.signature
+    data = inputs(buffer, signature is not None and signature.atomic)
+    if (
+        buffer == "iin"
+        and feature.language == "rust"
+        and feature.name in ("IVec3::saturating_div", "IVec3::wrapping_div")
+    ):
+        # Both methods panic on division by zero. Invocation i reads its dividend at i..i+2
+        # and divisor at i+3..i+5. Adjacent invocations share those words.
+        divisors = data[3 : THREADS + 5]
+        divisors[divisors == 0] = 1
+        if feature.name == "IVec3::saturating_div":
+            # Exercise the one quotient that saturates, a zero dividend and a negative quotient.
+            data[:6] = (-(1 << 31), 0, -11, -1, 3, 2)
     return data
 
 
@@ -789,9 +815,10 @@ def _execute(
     # Each case's Vulkan environment, by the case's identity.
     environments = {}
     for index, result in chunk:
-        signature = result.feature.signature
-        atomic = signature is not None and signature.atomic
-        data = tuple(inputs(name, atomic) for name in input_buffers(result.sources[0]))
+        data = tuple(
+            probe_inputs(result.feature, name)
+            for name in input_buffers(result.sources[0])
+        )
         if via_spirv:
             # A matrix cell's native HLSL probe runs with the memory layout Direct3D gives its buffers, which is
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that
@@ -826,6 +853,11 @@ def _execute(
             texts = [runnable(language, source) for source in result.sources]
             if texts[1] != result.sources[1]:
                 lowered.add(index)
+        if runs_as == "spirv" and any(_ABORT.search(text) for text in texts):
+            skipped[index] = (
+                "OpAbortKHR terminates shader execution with a message to the host"
+            )
+            continue
         if runs_as == "spirv" and any(_FLOAT16.search(text) for text in texts):
             skipped[index] = "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
             continue
@@ -851,9 +883,15 @@ def _execute(
         group = THREADS if lanes.cooperative(result.feature) else 1
         for role, path, text in zip(("native", "translated"), paths, texts):
             identity = f"{index:05d}-{role}"
-            cases.append(
-                _case(identity, path, runs_as, data, constants, outputs, group)
-            )
+            case = _case(identity, path, runs_as, data, constants, outputs, group)
+            # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
+            if (
+                role == "translated"
+                and result.into == "wgsl"
+                and _IMAGE_1D.search(texts[0])
+            ):
+                case.row_texture_source = paths[0]
+            cases.append(case)
             environments[identity] = validators.spirv_environment(
                 [text] if via_spirv else []
             )
@@ -953,7 +991,18 @@ def _judge(
         detail += stand_in
         return replace(result, outcome="wrong", detail=detail, runtime=runtime)
     if translated["outcome"] != "preserved":
-        return replace(result, unrun=_unran("the translation", translated))
+        status = translated["outcome"]
+        failed = (
+            status in RUNTIME_FAILURES
+            and translated.get("runtime") == runtime
+            and (native.get("execution") or {}).get("status") == "executed"
+            and (translated.get("execution") or {}).get("status") == status
+        )
+        return replace(
+            result,
+            unrun=_unran("the translation", translated),
+            runtime_failures={runtime: status} if failed else {},
+        )
     found = difference(
         outputs[f"{index:05d}-native"],
         outputs[f"{index:05d}-translated"],
@@ -1027,6 +1076,55 @@ def _pass(
     return found, available[0][0].id, skipped
 
 
+# naga 30 writes ArrayStride on these Workgroup arrays, which spirv-val rejects under
+# VUID-StandaloneSpirv-None-10684. Both WGSL programs still have to pass naga and Tint.
+_WGSL_WORKGROUP_ARRAYS = frozenset(
+    {
+        "barrier-in-loop",
+        "shared-2d-array",
+        "shared-memory",
+        "shared-memory-in-helper",
+        "shared-struct-array",
+        "shared-vector-array",
+        "specialization-array-size",
+    }
+)
+
+
+def _webgpu(result: Result) -> bool:
+    """Only same-language WGSL rows. Matrix cells measure the SPIR-V each compiler emits."""
+    feature = result.feature
+    if result.into or feature.language != "wgsl":
+        return False
+    return feature.name == "subgroupElect" or (
+        feature.category == "compute"
+        and feature.name in _WGSL_WORKGROUP_ARRAYS
+        and len(input_buffers(result.sources[0])) == 1
+    )
+
+
+def _run_webgpu(result: Result) -> Result:
+    runtime = "webgpu-vulkan"
+    words = None
+    if result.feature.name != "subgroupElect":
+        # Every workgroup probe reads one scalar at i. Send its bits without rounding a
+        # negative float or changing a signed word in the JSON transport.
+        (name,) = input_buffers(result.sources[0])
+        values = probe_inputs(result.feature, name)
+        words = values[:THREADS].view("uint32").tolist()
+    matches, detail = tint.compare(result.sources, words)
+    if matches is None:
+        return replace(result, unrun=f"on {runtime}, {detail}")
+    if matches:
+        return replace(result, runtime=runtime)
+    return replace(
+        result,
+        runtime=runtime,
+        outcome="wrong",
+        detail=f"on {runtime}, the translation computes different results: {detail}",
+    )
+
+
 def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     """Execute every :func:`executable` result where a runtime is available; return the results and the runtimes.
 
@@ -1041,6 +1139,11 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     used = set()
     for index, result in enumerate(results):
         if not _attempted(result) or not executable(result):
+            continue
+        # Keep direct WebGPU comparisons out of the SPIR-V harness's execution cache.
+        if runtimes == "available" and _webgpu(result):
+            results[index] = _run_webgpu(result)
+            used.add(results[index].runtime)
             continue
         again = kept.lookup(result, languages(result)) if kept else None
         if again:
@@ -1159,7 +1262,15 @@ def idle(results: list[Result]) -> list[str]:
     the caller reports it on its own. Neither is one whose probes another language's stand in for: each of its
     translations may bind its buffers elsewhere and stay unrun, and the target's row shows a missing runtime.
     """
-    ran = {_label(r) for r in results if r.runtime}
+    # A WebGPU readback alone cannot establish that the ordinary WGSL runtime is available.
+    needs_naga = any(
+        _label(r) == "wgsl" and executable(r) and not _webgpu(r) for r in results
+    )
+    ran = {
+        _label(r)
+        for r in results
+        if r.runtime and not (needs_naga and r.runtime == "webgpu-vulkan")
+    }
     skipped = set(unlowered(results))
     tried = {
         _label(r)

@@ -168,3 +168,22 @@ def test_programs_without_attachment_reads_do_not_change(tmp_path):
     source = SINGLE_PASS.replace(", GBuffer pixel) {", ") {\n    GBuffer pixel = {};")
     code = _translate(tmp_path, source)
     assert "CROSSGL_COLOR" not in code and EXTENSION not in code
+
+
+@pytest.mark.parametrize("backend", ["opengl", "gles"])
+def test_the_version_stays_first_after_a_sampler_record(tmp_path, backend):
+    source = (
+        HEADER
+        + """fragment float4 shade(Varyings in [[stage_in]], float4 below [[color(0)]],
+                      depth2d<float> map [[texture(0)]]) {
+    constexpr sampler s(compare_func::less, filter::linear, address::clamp_to_edge);
+    return below * map.sample_compare(s, in.position.xy, 0.5);
+}
+"""
+    )
+    code = _translate(tmp_path, source, backend)
+    assert "// crosstl-fixed-samplers:" in code
+    assert code.index("#version") < code.index("#extension")
+    if backend == "opengl":
+        # glslang has no framebuffer fetch in GLSL ES either.
+        _glslang(tmp_path, code)

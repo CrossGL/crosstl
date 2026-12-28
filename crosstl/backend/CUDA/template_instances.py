@@ -1,6 +1,6 @@
 """Concrete functions for the CUDA and HIP templates that CrossGL's generic functions cannot stand for.
 
-An importer writes a device function template as a CrossGL generic function (:mod:`.function_templates`). Nine kinds
+An importer writes a device function template as a CrossGL generic function (:mod:`.function_templates`). Ten kinds
 of template have no such form, and a program that used one was refused:
 
 * a kernel template, ``template <typename T> __global__ void scale(T* d)``: CrossGL has no generic entry point. The
@@ -9,6 +9,7 @@ of template have no such form, and a program that used one was refused:
 * a template with explicit specializations, ``template <> constexpr uint32_t limit<uint32_t>()`` ([temp.expl.spec]);
 * a template that takes a function, ``template <int N, load_t load>``, or a value parameter with a default;
 * a template that names a limit of its parameter, ``std::numeric_limits<T>::max()``;
+* a template that asks a type trait about its parameter, which :mod:`.type_traits` answers;
 * a template that sizes an array by a constant it computes from a value parameter, ``constexpr int n = rows(N);``;
 * a template that calls one of those with its own parameters, and one whose argument is an 8-bit floating-point type,
   which :mod:`.minifloats` rewrites by its uses;
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import copy
 import re
+from dataclasses import replace
 
 from ..common_ast import (
     ArrayAccessNode,
@@ -45,6 +47,7 @@ from ..common_ast import (
 )
 from .arithmetic_types import (
     arithmetic_type,
+    component_type,
     function_type,
     literal_type,
     promoted_type,
@@ -65,6 +68,7 @@ from .parameter_packs import expanded, pack_length
 from .record_templates import RecordTemplates, is_record_template, strip_declarator
 from .record_types import walk
 from .std_array_types import array_parts, extents_spelling
+from .type_traits import fold_traits, has_types, keep_chosen_branches, names_traits
 
 __all__ = ["TypeReader", "explicit_instantiation_name", "instantiate_templates"]
 
@@ -230,6 +234,7 @@ class _Instances:
         self.requested = list(getattr(program, "explicit_instantiations", None) or [])
         for item in self.functions:
             if template_parameters(item):
+                self.name_parameters(item)
                 if item.body is not None or item.name not in self.templates:
                     self.templates.setdefault(item.name, []).append(item)
         for item in self.functions:
@@ -246,6 +251,21 @@ class _Instances:
         self.records = RecordTemplates(program, self)
         self.members = MemberTemplates(self)
         self.needed = self.needed_templates()
+
+    @staticmethod
+    def name_parameters(function):
+        """Name the parameters that only a condition has, ``typename = std::enable_if_t<...>``."""
+        function.template_parameters = [
+            (
+                item
+                if item.name or item.default is None
+                else replace(item, name=f"unnamed_parameter_{index}")
+            )
+            for index, item in enumerate(template_parameters(function))
+        ]
+
+    def asks_traits(self, function):
+        return names_traits(function, template_parameters(function))
 
     def needed_templates(self):
         """The names of the templates that CrossGL's generic functions cannot stand for."""
@@ -264,6 +284,7 @@ class _Instances:
                 needed.add(name)
             elif any(
                 self.reads_limits(function)
+                or self.asks_traits(function)
                 or self.sizes_by_constants(function)
                 or self.asks_for_sizes(function)
                 or takes_sized_arrays(function)
@@ -576,9 +597,13 @@ class _Instances:
             (item, bound)
             for item in candidates
             for bound in [self.bind(item, given, arguments, caller)]
-            if bound is not None
+            if bound is not None and self.is_viable(item, bound)
         ]
-        if len(found) != 1 or (len(candidates) != 1 and not self.records.active):
+        if len(found) != 1 or (
+            len(candidates) != 1
+            and not self.records.active
+            and not any(map(self.asks_traits, candidates))
+        ):
             return None
         template, bound = found[0]
         key = (name, len(template.params or []), tuple(map(self.canonical, bound)))
@@ -591,7 +616,12 @@ class _Instances:
         special = self.specialization(name, bound)
         if special is None and template.body is None:
             return None
-        spelled = re.sub(r"\W+", "_", "_".join([name, *bound])).strip("_")
+        told = [
+            value
+            for item, value in zip(template_parameters(template), bound)
+            if not item.name.startswith("unnamed_parameter_")
+        ]
+        spelled = re.sub(r"\W+", "_", "_".join([name, *told])).strip("_")
         if re.match(r"operator\s*\W", name):
             # Operators are found by the types of their operands.
             spelled = name
@@ -609,6 +639,9 @@ class _Instances:
             clone.qualifiers = [*(clone.qualifiers or []), "inline"]
         names = [item.name for item in template_parameters(template)]
         _substitute(clone, dict(zip(names, bound)))
+        if self.asks_traits(template):
+            fold_traits(clone, self.canonical, self.constants)
+            keep_chosen_branches(clone, self.constants)
         self.records.rewrite(clone.params)
         if self.parsed is not None:
             DeducedTypes(self.types, self.parsed).rewrite(clone)
@@ -620,23 +653,41 @@ class _Instances:
         self.pending.append(clone)
         return spelled
 
+    def is_viable(self, template, bound):
+        """Whether the declaration of ``template`` has a type for every ``std::enable_if`` ([temp.deduct]p8)."""
+        parameters = template_parameters(template)
+        values = {item.name: text for item, text in zip(parameters, bound)}
+        texts = [str(template.return_type), *(str(item.kind) for item in parameters)]
+        texts += [str(item.default) for item in parameters if item.default is not None]
+        texts += [_parameter(item)[1] for item in template.params or []]
+        return has_types(
+            [_replace_words(text, values) for text in texts],
+            self.canonical,
+            self.constants,
+        )
+
     def expansions(self, name, given, arguments):
         """The templates ``name`` with a parameter pack, written for as many elements as a call gives."""
         made = []
         for item in filter(_has_pack, self.templates[name]):
-            count = pack_length(item, given, arguments)
-            if count is None or self.parsed is None:
-                continue
-            key = id(item), count
-            if key not in self.expanded:
-                self.expanded[key] = expanded(item, count, self.parsed)
-                if self.expanded[key] is not None:
-                    self.instances[id(self.expanded[key])] = self.instances.setdefault(
-                        id(item), []
-                    )
-            if self.expanded[key] is not None:
-                made.append(self.expanded[key])
+            for written in self.written_out(item, given, arguments):
+                self.instances.setdefault(
+                    id(written), self.instances.setdefault(id(item), [])
+                )
+                made.append(written)
         return made
+
+    def written_out(self, item, given, arguments):
+        """The template ``item`` alone, or where it has a parameter pack what stands for it in a call, if anything."""
+        if not _has_pack(item):
+            return [item]
+        count = pack_length(item, given, arguments)
+        if count is None or self.parsed is None:
+            return []
+        key = id(item), count
+        if key not in self.expanded:
+            self.expanded[key] = expanded(item, count, self.parsed)
+        return [self.expanded[key]] if self.expanded[key] is not None else []
 
     def specialization(self, name, bound):
         wanted = list(map(self.canonical, bound))
@@ -651,7 +702,7 @@ class _Instances:
             if text not in self.aliases:
                 break
             text = self.aliases[text]
-        text = " ".join(text.split())
+        text = re.sub(r"\s*::\s*", "::", " ".join(text.split()))
         canonical = _CANONICAL.get(text)
         return text if canonical is None else canonical
 
@@ -693,7 +744,7 @@ class _Instances:
                 types |= set(pairs)
                 continue
             name, value = self.deduce(declared, argument, caller)
-            if name is not None and name not in bound and value is not None:
+            if name in types and name not in bound and value is not None:
                 if self.canonical(deduced.setdefault(name, value)) != self.canonical(
                     value
                 ):
@@ -797,6 +848,10 @@ def _array_arguments(declared, given):
 
 
 # The macros of <math.h>.
+# The OpenCL C parser keeps the address space in front of a type, in the spelling of CUDA.
+_OPENCL_SPACES = frozenset(
+    ("__global__", "__shared__", "__constant__", "__private__", "__device__")
+)
 _DOUBLE_CONSTANTS = frozenset(
     "M_E M_LOG2E M_LOG10E M_LN2 M_LN10 M_PI M_PI_2 M_PI_4 M_1_PI M_2_PI M_2_SQRTPI M_SQRT2 M_SQRT1_2".split()
 )
@@ -884,7 +939,10 @@ class TypeReader:
             return _pointee(array) or self.method_result(array, "operator[]", 1)
         if isinstance(node, MemberAccessNode):
             owner = _type_words(self.type_of(node.object, caller) or "")
-            return self.members.get(owner[0] if owner else "", {}).get(str(node.member))
+            name = owner[0] if owner else ""
+            if name in self.members:
+                return self.members[name].get(str(node.member))
+            return component_type(name, str(node.member)) if len(owner) == 1 else None
         if isinstance(node, TernaryOpNode):
             return self.type_of(node.true_expr, caller)
         if isinstance(node, FunctionCallNode):
@@ -1041,7 +1099,10 @@ class TypeReader:
 def _type_words(text):
     text = re.sub(r"(&&|[*&])", r" \1 ", str(text))
     skipped = ("const", "volatile", "__restrict__", "__restrict", "restrict")
-    return [word for word in text.split() if word not in skipped]
+    words = [word for word in text.split() if word not in skipped]
+    while len(words) > 1 and words[0] in _OPENCL_SPACES and words[1] not in "*&&":
+        del words[0]
+    return words
 
 
 def _record_words(text):

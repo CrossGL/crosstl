@@ -77,6 +77,131 @@ def test_read_write_surface_reaches_every_target(
     assert "surf2D" not in code
 
 
+POINTER = """{include}extern "C" __global__ void probe({element}* __restrict__ values, {surface} img, int x) {{
+    {body}
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    ("element", "read", "declaration", "assignment"),
+    [
+        (
+            "unsigned char",
+            "surf1Dread(values, img, x);",
+            "r8ui) uimage1D",
+            "values[0] = u8(imageLoad(img, x).x);",
+        ),
+        (
+            "unsigned short",
+            "surf2Dread(values, img, x * 2, 1);",
+            "r16ui) uimage2D",
+            "values[0] = u16(imageLoad(img, vec2<i32>(x, 1)).x);",
+        ),
+        (
+            "float",
+            "surf2Dread(values, img, x * sizeof(float), 1);",
+            "r32f) image2D",
+            "values[0] = imageLoad(img, vec2<i32>(x, 1)).x;",
+        ),
+        (
+            "float2",
+            "surf3Dread<float2>(values, img, x * 8, 1, 2);",
+            "rg32f) image3D",
+            "values[0] = imageLoad(img, vec3<i32>(x, 1, 2)).xy;",
+        ),
+        (
+            "float4",
+            "surf2DLayeredread(values + x, img, x * 16, 1, 2, cudaBoundaryModeTrap);",
+            "rgba32f) image2DArray",
+            "values[x] = imageLoad(img, vec3<i32>(x, 1, 2));",
+        ),
+    ],
+)
+def test_cuda_read_into_pointer(tmp_path, element, read, declaration, assignment):
+    code = _import(tmp_path, "cu", POINTER, element=element, body=read)
+
+    assert f"@format({declaration} img" in code
+    assert assignment in code
+
+
+@pytest.mark.parametrize("suffix", sorted(LANGUAGES))
+def test_read_into_element_of_restricted_pointer(tmp_path, suffix):
+    code = _import(
+        tmp_path,
+        suffix,
+        POINTER,
+        element="float",
+        body="surf2Dread(&values[x], img, x * 4, 0);",
+    )
+
+    assert "values[x] = imageLoad(img, vec2<i32>(x, 0)).x;" in code
+
+
+def test_cuda_returning_read_with_mode_has_same_arity_as_pointer_read(tmp_path):
+    code = _import(
+        tmp_path,
+        "cu",
+        POINTER,
+        element="float",
+        body="""surf2Dread(values, img, x * 4, 0);
+    values[1] = surf2Dread<float>(img, x * 4, 1);
+    values[2] = surf2Dread<float>(img, x * 4, 2, cudaBoundaryModeClamp);""",
+    )
+
+    assert "values[0] = imageLoad(img, vec2<i32>(x, 0)).x;" in code
+    assert "values[1] = imageLoad(img, vec2<i32>(x, 1)).x;" in code
+    assert "values[2] = imageLoad(img, clamp(vec2<i32>(x, 2)," in code
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (
+            "surf2Dread(values, img, x * 8, 1);",
+            "not provably a multiple of the 16-byte",
+        ),
+        (
+            "surf2Dread<float>(values, img, x * 4, 1);",
+            "cannot read into a pointer to float4",
+        ),
+    ],
+)
+def test_cuda_pointer_read_checks_element_size(tmp_path, body, reason):
+    with pytest.raises(CudaImportRefused, match=reason) as error:
+        _import(tmp_path, "cu", POINTER, element="float4", body=body)
+    assert "x byte offset img" not in str(error.value)
+
+
+def test_cuda_read_into_offset_pointer_evaluates_index_once(tmp_path):
+    code = _import(
+        tmp_path,
+        "cu",
+        POINTER,
+        element="float",
+        body="surf2Dread(values + x++, img, 0, 1);",
+    )
+
+    assert "values[(x++)] = imageLoad(img, vec2<i32>(0, 1)).x;" in code
+    assert code.count("x++") == 1
+
+
+def test_named_device_function_keeps_its_pointer(tmp_path):
+    code = _import(
+        tmp_path,
+        "cu",
+        """__device__ void surf2Dread(float* dest, int i, int x, int y) {{
+    dest[0] = i + x + y;
+}}
+extern "C" __global__ void probe(float* values, int x) {{
+    surf2Dread(values, 1, x, 0);
+}}""",
+    )
+
+    assert "surf2Dread(values, 1, x, 0);" in code
+    assert "imageLoad" not in code
+
+
 ELEMENT = """{include}extern "C" __global__ void probe(float* outp, {surface} img, int x) {{
     {element} v;
     surf2Dread(&v, img, x * sizeof({element}), 0);

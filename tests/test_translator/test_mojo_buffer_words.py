@@ -11,9 +11,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.semantics.structured_layouts import (
-    StructuredLayoutUnsupportedError,
-)
 from tools.coverage import validators
 
 HLSL = """
@@ -72,6 +69,20 @@ def main() raises:
         print(bitcast[DType.float32](first[i]))
     for i in range({second}):
         print(bitcast[DType.float32](second[i]))
+"""
+
+DOUBLE_HOST = """
+
+def main() raises:
+    var words = alloc[UInt32](12)
+    for i in range(12):
+        words[i] = 0
+    words[7] = 0x40020000
+    words[11] = bitcast[DType.uint32](Float32(7.5))
+    var results = alloc[Float32](2)
+    compute_main(words.unsafe_origin_cast[MutAnyOrigin](), results.unsafe_origin_cast[MutAnyOrigin]())
+    print(results[0])
+    print(results[1])
 """
 
 
@@ -143,13 +154,24 @@ void main() { results[0] = mul(items[1].m, items[1].v); }
     assert "results: UnsafePointer[SIMD[DType.float32, 4], MutAnyOrigin]" in code
 
 
-def test_a_differing_element_without_a_word_form_is_refused(tmp_path):
+def test_a_differing_element_with_a_double_is_stored_as_words(tmp_path):
     source = """
 struct M { double a; float3 b; float c; };
 StructuredBuffer<M> items : register(t0);
 RWStructuredBuffer<float> results : register(u0);
 [numthreads(1, 1, 1)]
-void main() { results[0] = items[1].c; }
+void main() { results[0] = items[1].c; results[1] = (float)items[1].a; }
 """
-    with pytest.raises(StructuredLayoutUnsupportedError, match="and Mojo, and holds"):
-        _translate(tmp_path, "p.hlsl", source)
+    code = _translate(tmp_path, "p.hlsl", source)
+    # Mojo aligns float3 to 16 bytes, HLSL to 4: the second element starts at byte 24, or word 6.
+    assert "items: UnsafePointer[UInt32, MutAnyOrigin]" in code
+    mojo = validators.command("mojo")
+    if not mojo:
+        pytest.skip("Mojo is not installed")
+    path = tmp_path / "host.mojo"
+    path.write_text(code + DOUBLE_HOST)
+    result = subprocess.run(
+        [*mojo, "run", str(path)], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert [float(line) for line in result.stdout.split()] == [7.5, 2.25]

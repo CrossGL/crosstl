@@ -6,6 +6,7 @@ from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
     BinaryOpNode,
+    ExpressionStatementNode,
     FunctionCallNode,
     IdentifierNode,
     LiteralNode,
@@ -1268,30 +1269,32 @@ class SpirvStorageBufferAccessMixin:
                     return match_node
         return None
 
-    def validate_skipped_storage_buffer_call_arguments(
-        self, function_node, call_args, match, call_node=None
-    ):
+    def inline_storage_buffer_call_bindings(self, function_node, call_args, match):
         if match is None:
+            yield from self.storage_buffer_effective_call_bindings(
+                function_node, call_args
+            )
             return
 
-        arguments = list(call_args or [])
-        function_name = getattr(function_node, "name", "unknown")
-        for argument_index in match["skipped_arg_indices"]:
-            argument = arguments[argument_index]
-            if self.side_effect_free_call_argument(argument):
-                continue
-            source_location = getattr(argument, "source_location", None) or getattr(
-                call_node, "source_location", None
-            )
-            raise UnsupportedSPIRVFeatureError(
-                "side-effectful-skipped-storage-buffer-call-argument",
-                "SPIR-V ordered argument alignment cannot omit side-effectful "
-                f"argument {argument_index + 1} from call to '{function_name}'",
-                missing_capabilities=(
-                    "spirv.storage_buffer_call_argument_alignment_side_effect",
-                ),
-                source_location=source_location,
-            )
+        # The caller evaluates each yielded binding before requesting the next.
+        # Interleave unbound effects in that same order, before entering the callee.
+        bindings = iter(match["bindings"])
+        skipped = set(match["skipped_arg_indices"])
+        for index, arg in enumerate(call_args):
+            if index not in skipped:
+                yield next(bindings)
+            elif not self.side_effect_free_call_argument(arg):
+                self.process_statement(ExpressionStatementNode(arg))
+                if self.current_block_has_terminator():
+                    raise UnsupportedSPIRVFeatureError(
+                        "side-effectful-skipped-storage-buffer-call-argument",
+                        f"argument {index + 1} terminates the block before "
+                        f"the call to '{function_node.name}'",
+                        missing_capabilities=(
+                            "spirv.storage_buffer_call_argument_alignment_side_effect",
+                        ),
+                        source_location=getattr(arg, "source_location", None),
+                    )
 
     def inline_storage_buffer_function_call(
         self, function_node, call_args, call_node=None
@@ -1319,9 +1322,6 @@ class SpirvStorageBufferAccessMixin:
 
         match, rejection_reason = self.storage_buffer_candidate_call_match(
             function_node, call_args
-        )
-        self.validate_skipped_storage_buffer_call_arguments(
-            function_node, call_args, match, call_node
         )
         if match is None:
             parameters, effective_call_args = (
@@ -1367,7 +1367,7 @@ class SpirvStorageBufferAccessMixin:
             generic_type_substitutions = {}
         prepared_bindings = self.prepare_pointer_preserving_inline_bindings(
             function_node,
-            call_args,
+            self.inline_storage_buffer_call_bindings(function_node, call_args, match),
             generic_type_substitutions,
         )
         if prepared_bindings is None:

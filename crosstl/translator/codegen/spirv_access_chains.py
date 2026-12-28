@@ -8,6 +8,7 @@ from typing import (
 
 from .generic_function_utils import generic_function_parameters
 from .spirv_matrix_constructors import matrix_array_element_from_scalar
+from .spirv_sample_masks import load_sample_mask_value
 from .spirv_specialization_conversions import specialization_constituent
 from .spirv_tessellation_levels import load_tessellation_level_value
 from .spirv_uniform_block_arrays import require_non_uniform_block_array_indexing
@@ -234,16 +235,7 @@ class SpirvAccessChainMixin:
                 )
             return self.load_from_variable(variable_id, result_type)
 
-        variable_type = self.pointer_pointee_type(variable_id)
-        array_info = self.array_type_info_from_type(variable_type)
-        result_array = self.array_type_info_from_type(result_type)
-        if array_info is None or result_array is not None:
-            return self.load_from_variable(variable_id, result_type)
-
-        element_type, _ = array_info
-        loaded = self.load_from_variable(variable_id, variable_type)
-        scalar = self.composite_extract(loaded, element_type, 0)
-        return self.convert_value_to_type(scalar, result_type)
+        return load_sample_mask_value(self, variable_id, result_type)
 
     def convert_value_to_type(
         self,

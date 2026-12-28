@@ -29,6 +29,7 @@ from .RustAst import (
     UnaryOpNode,
     VectorConstructorNode,
 )
+from .spirv_image_asm import spirv_image_read
 
 
 class RustExpressionResultMixin:
@@ -259,7 +260,7 @@ class RustExpressionResultMixin:
                 f"{success_indent_str}}}\n"
             )
 
-        code += self.generate_nested_pattern_match(
+        code += self.generate_scoped_pattern_match(
             subject,
             matches_node.pattern,
             indent,
@@ -492,7 +493,9 @@ class RustExpressionResultMixin:
         code += f"{indent_str}switch ({expression}) {{\n"
 
         for arm in match_node.arms:
-            code += self.generate_match_case_label(arm.pattern, indent + 1)
+            # A match is exhaustive: with ``default`` for the last arm, every path has a value.
+            pattern = "_" if arm is match_node.arms[-1] else arm.pattern
+            code += self.generate_match_case_label(pattern, indent + 1)
             code += self.generate_result_branch(
                 arm.body,
                 indent + 2,
@@ -613,6 +616,14 @@ class RustExpressionResultMixin:
         if isinstance(expression, BreakNode):
             return self.generate_break_statement(expression, indent, loop_contexts)
         if isinstance(expression, FunctionCallNode):
+            if result_target is None and expression.name in (
+                "asm!",
+                "core::arch::asm!",
+                "std::arch::asm!",
+            ):
+                read = spirv_image_read(self, expression)
+                if read is not None:
+                    return f"{indent_str}{read};\n"
             trace = self.ray_trace_statement(expression, indent_str)
             if trace is None:
                 trace = self.ray_query_initialize_statement(expression, indent_str)

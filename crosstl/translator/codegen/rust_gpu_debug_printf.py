@@ -25,13 +25,13 @@ _FLOAT_CONVERSIONS = frozenset("aAeEfFgG")
 _CONVERSION = re.compile(r"%(?:%|(\d+(?:\.\d*)?)?(v[234])?(lu|lx|ul|.)?)", re.DOTALL)
 # Rust type of a conversion -> CrossGL scalar types that print as it unchanged, and those that convert with ``as``.
 _SCALARS = {
-    "i32": ({"int"}, {"uint"}),
-    "u32": ({"uint"}, {"int"}),
+    "i32": ({"int", "i32"}, {"uint", "u32"}),
+    "u32": ({"uint", "u32"}, {"int", "i32"}),
     "u64": (
         {"uint64_t", "u64", "ulong", "uint64"},
         {"int64_t", "i64", "long", "int64"},
     ),
-    "f32": ({"float"}, set()),
+    "f32": ({"float", "f32"}, set()),
 }
 _VECTOR_COMPONENTS = {"i32": "int", "u32": "uint", "f32": "float"}
 _GLAM_VECTORS = {"int": "IVec", "uint": "UVec", "float": "Vec"}

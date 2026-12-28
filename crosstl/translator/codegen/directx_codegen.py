@@ -97,7 +97,7 @@ from .directx_pointer_arguments import DirectXPointerArgumentMixin
 from .directx_pointer_assignments import DirectXPointerAssignmentMixin
 from .directx_pointer_parameters import DirectXPointerParameterMixin
 from .directx_pointer_storage_views import DirectXPointerStorageViewMixin
-from .directx_pointer_variants import DirectXPointerVariantMixin
+from .directx_pointer_variants import TASK_STAGES, DirectXPointerVariantMixin
 from .directx_precise_helpers import DirectXPreciseHelperMixin
 from .directx_private_word_views import DirectXPrivateWordViewMixin
 from .directx_program_options import DirectXProgramOptionMixin
@@ -239,7 +239,7 @@ from .hlsl_expression_type_scope import (
 )
 from .hlsl_extension_builtins import (
     HLSL_GLSL_SYSTEM_VALUES,
-    hlsl_builtin_input_parameter,
+    hlsl_builtin_parameter,
     hlsl_stage_builtin_read,
 )
 from .hlsl_function_body_scans import HlslFunctionBodyScans
@@ -4553,7 +4553,7 @@ class HLSLCodeGen(
             semantic = self.semantic_from_node(p)
             if semantic is None:
                 semantic = default_vertex_parameter_semantics.get(id(p))
-            builtin_input = hlsl_builtin_input_parameter(
+            builtin = hlsl_builtin_parameter(
                 self,
                 p,
                 param_type,
@@ -4561,11 +4561,13 @@ class HLSLCodeGen(
                 effective_shader_type,
                 emitted_param_names,
             )
-            if builtin_input is not None:
-                declaration, prologue = builtin_input
+            if builtin is not None:
+                declaration, prologue, epilogue = builtin
                 if declaration is not None:
                     params.append(declaration)
                 parameter_prologue_statements.append(prologue)
+                if epilogue is not None:
+                    parameter_epilogue_statements.append(epilogue)
                 continue
             dispatch_thread_id_bridge = None
             if effective_shader_type == "compute":
@@ -4752,6 +4754,8 @@ class HLSLCodeGen(
                 if name and param_type:
                     self.current_identifier_aliases[builtin_name] = name
                     self.local_variable_types[name] = param_type
+        elif effective_shader_type in TASK_STAGES:
+            self.name_hlsl_task_workgroup_count()
         elif effective_shader_type == "compute":
             params_str = self.bind_hlsl_compute_builtin_parameters(
                 func, execution_config, param_names, params_str
@@ -5903,9 +5907,7 @@ class HLSLCodeGen(
                 return false_type
             if true_type == false_type:
                 return true_type
-            if true_type == "float" or false_type == "float":
-                return "float"
-            return true_type or false_type
+            return self.hlsl_scalar_selection_type(expr, true_type, false_type)
         if isinstance(expr, AssignmentNode):
             target = getattr(expr, "target", getattr(expr, "left", None))
             return self.expression_result_type(target)

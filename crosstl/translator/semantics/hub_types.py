@@ -160,6 +160,7 @@ SAME_AS_ARGUMENTS = frozenset(
         "max",
         "clamp",
         "abs",
+        "fabs",
         "sign",
         "mix",
         "lerp",
@@ -227,6 +228,12 @@ _SAME_AS_FIRST = frozenset(
         for name in ("ddx", "ddy")
         for detail in ("", "_fine", "_coarse")
     }
+)
+# The C library's functions (C17 7.12), POSIX scalb and Mojo's divmod elements keep the floating-point type.
+# The importers write the conversions from integer operands first.
+_C_FLOAT_FUNCTIONS = frozenset(
+    "cbrt erf erfc expm1 fmax fmin hypot lgamma log1p logb nearbyint remainder rint "
+    "scalb tgamma divmodQuotient divmodRemainder".split()
 )
 # GLSL's vector relations, which give a ``bool`` per component, and its bit counts, which give an ``int``.
 _VECTOR_RELATIONS = frozenset(
@@ -390,6 +397,16 @@ _WAVE_OPERATIONS_OF_THEIR_VALUE = frozenset(
     "WavePrefixSum WavePrefixProduct WaveReadLaneAt WaveReadLaneFirst WaveShuffleDown WaveShuffleUp WaveShuffleXor "
     "WaveShuffleAndFillUp QuadReadLaneAt QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal".split()
 )
+
+# CUDA's warp functions that give another lane's value, their second argument.
+_WARP_MOVES = frozenset(
+    {"__shfl_sync", "__shfl_up_sync", "__shfl_down_sync", "__shfl_xor_sync"}
+)
+_WAVE_RESULTS = {
+    "WaveActiveBallot": HubType("u", 32, 4),
+    "WaveActiveCountBits": HubType("u", 32, 1),
+    "WavePrefixCountBits": HubType("u", 32, 1),
+}
 
 
 class TypeScope:
@@ -571,7 +588,7 @@ class TypeScope:
             arguments = expr.arguments or []
             if expr.operation in _WAVE_OPERATIONS_OF_THEIR_VALUE and arguments:
                 return self.infer(arguments[0])
-            return None
+            return _WAVE_RESULTS.get(expr.operation)
         if isinstance(expr, A.AssignmentNode):
             return self.infer(expr.target)
         return None
@@ -725,6 +742,13 @@ class TypeScope:
             for argument in arguments[1:]:
                 result = arithmetic_result(result, self.infer(argument))
             return result
+        if name in _WARP_MOVES and name not in self.functions and len(arguments) > 1:
+            return self.infer(arguments[1])
+        if name in _C_FLOAT_FUNCTIONS and name not in self.functions and arguments:
+            result = first
+            for argument in arguments[1:]:
+                result = arithmetic_result(result, self.infer(argument))
+            return result if result is not None and result.kind == "f" else None
         if name.startswith("textureCompare") and name not in self.functions:
             # A depth comparison returns how much of the footprint passed.
             return FLOAT32

@@ -202,7 +202,10 @@ def test_atomics_take_the_address_of_buffer_and_workgroup_values(tmp_path):
             "        buffer int* counts;\n        shared uint total;",
         ),
     )
-    assert "atomic_add(&counts[i], 2)" in code
+    assert (
+        "atomic_fetch_add_explicit((volatile __global atomic_int*)&counts[i], 2, "
+        "memory_order_relaxed, memory_scope_device)" in code
+    )
     assert "atomic_cmpxchg(&total, 0u, 3u)" in code
     _compiles(tmp_path, code)
 

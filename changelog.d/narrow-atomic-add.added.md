@@ -1,0 +1,1 @@
+CUDA's `atomicAdd` on `__half` and `__nv_bfloat16` translates to every target, through an exchange of the 32-bit word around the element where the target adds no 16-bit floats. CUDA and HIP output also add doubles atomically. Refused, or HLSL that did not compile, before.

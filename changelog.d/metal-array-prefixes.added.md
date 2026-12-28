@@ -1,0 +1,1 @@
+- Metal: `reinterpret_cast<constant array<T, 3>&>(strides)` of a longer array, as an argument of a helper, translates. The helper is written once more for the longer array.

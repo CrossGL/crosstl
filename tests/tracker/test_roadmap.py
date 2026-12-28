@@ -54,6 +54,8 @@ def test_every_language_and_backend_label_has_an_epic(plan):
 @pytest.mark.parametrize(
     "key,parents,milestone",
     [
+        ("probe/rust/validator", ("epic/rust",), "Every feature"),
+        ("pair-check/metal", ("epic/quality",), "Every language pair"),
         ("tracking/webgl/output", ("epic/glsl",), "Every feature"),
         ("tracking/crossgl/ir", ("epic/crossgl",), "Every feature"),
         ("wrong/rust/input/1", ("tracking/rust/input", "epic/rust"), "Every feature"),

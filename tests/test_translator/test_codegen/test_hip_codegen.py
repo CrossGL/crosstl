@@ -11169,7 +11169,7 @@ class TestHipCodeGen:
         assert (
             "uint2 vectorOld = /* unsupported HIP structured buffer atomic: "
             "atomicAdd on RWStructuredBuffer<uint2> requires supported scalar "
-            "int/uint/i64/u64/float target */ make_uint2(0u, 0u);" in hip_code
+            "int/uint/i64/u64/float/double target */ make_uint2(0u, 0u);" in hip_code
         )
         assert (
             "unsigned int badAdd = /* unsupported HIP structured buffer atomic: "
@@ -11303,7 +11303,7 @@ class TestHipCodeGen:
         )
         assert (
             "uint2 badVector = /* unsupported HIP atomic: atomicAdd_system on "
-            "uint2 requires supported scalar int/uint/i64/u64/float target */ "
+            "uint2 requires supported scalar int/uint/i64/u64/float/double target */ "
             "make_uint2(0u, 0u);" in hip_code
         )
         assert "_system(outp[" not in hip_code
