@@ -14,7 +14,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from .. import text
-from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
+from ..model import LABEL, MARKER, Finding, Scan, items_marker, items_of, make_key
 
 MILESTONE = "Same results"
 SCOREBOARDS = Path("tests/conformance/scoreboards")
@@ -404,6 +404,32 @@ def _measurement(
     if outcome == "regressed":
         item = "support/" + item
     return item, outcome
+
+
+def remaining_inputs(body: str, pending: frozenset[str]) -> str | None:
+    """Two inputs for the same cell cannot both appear in one results file."""
+
+    def cells(items: frozenset[str]) -> set[str]:
+        # The marker may also include the family size, input hash or support prefix.
+        return {
+            part for item in items for part in item.split("/") if "|translated|" in part
+        }
+
+    previous = items_of(body)
+    if not cells(previous - pending) & cells(pending):
+        return None
+    marker = items_marker(previous)
+    if body.count(marker) != 1:
+        return None
+    remaining = items_marker(pending)
+    note = (
+        "A later run cleared some of the failures below. Other inputs for the same case"
+        " still need verification."
+    )
+    if note not in body:
+        remaining += "\n\n" + note
+    updated = body.replace(marker, remaining, 1)
+    return updated if len(updated) <= text.BODY_LIMIT else None
 
 
 def scan(

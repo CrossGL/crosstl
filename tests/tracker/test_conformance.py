@@ -248,6 +248,35 @@ def test_updating_a_scoreboard_cannot_restore_a_refused_translation():
         assert [a.kind for a in actions] == ["close", "close"]
 
 
+@pytest.mark.parametrize("first", [0, 1])
+def test_different_versions_of_one_cell_can_recover_in_separate_runs(first):
+    original, replacement = result("preserved"), result(
+        "preserved", inputSHA256="d" * 64
+    )
+    board = baseline(original)
+    issues = created(scan(result("refused"), board=board))
+    changed = scan(dict(replacement, outcome="invalid"), board=board)
+    actions, _ = engine.plan([changed], issues)
+    issues = engine.applied(issues, [(a, a.number, a.number) for a in actions])
+    assert all(len(items_of(i.body)) == 2 for i in issues)
+    unrelated = scan(result("preserved", inputSHA256="e" * 64), board=board)
+    assert engine.plan([unrelated], issues) == ([], 0)
+
+    inputs = (original, replacement)
+    one = scan(inputs[first], board=board)
+    actions, _ = engine.plan([one], issues)
+    assert [a.kind for a in actions] == ["edit", "edit"]
+    for a in actions:
+        assert len(items_of(a.body)) == 1
+        assert not items_of(a.body) & one.observed
+    issues = engine.applied(issues, [(a, a.number, a.number) for a in actions])
+    assert engine.plan([one], issues) == ([], 0)
+    assert engine.plan([unrelated], issues) == ([], 0)
+    second = scan(inputs[1 - first], board=board)
+    actions, _ = engine.plan([second], issues)
+    assert [a.kind for a in actions] == ["close", "close"]
+
+
 def test_reference_results_supply_context_without_creating_or_clearing_issues():
     translated = result("diverged", case="m_fixed_width_functions", language="metal")
     native = dict(translated, route="reference")

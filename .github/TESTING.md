@@ -209,7 +209,8 @@ match. It cannot open an issue by itself. A typed refusal is a regression
 only if the same cell previously translated successfully with matching
 shader, input and specialization constant hashes. A changed case can still
 reveal a new failure. Clearing a live failure requires a fresh measurement
-of the original inputs.
+of the original inputs. If multiple versions of one case fail, the tracker
+can confirm their recoveries in separate runs.
 
 To preview a downloaded run, put its `conformance-ci-*` artifacts in
 `measured/conformance` and run
