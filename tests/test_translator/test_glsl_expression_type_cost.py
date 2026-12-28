@@ -136,3 +136,41 @@ def test_memoised_types_leave_the_output_unchanged(monkeypatch, form):
 def test_memoised_sum_leaves_the_output_unchanged(monkeypatch):
     source = _program(_sum(12))
     assert _generate(source) == _uncached_generation(monkeypatch, source)
+
+
+def test_mapped_numeric_types_keep_aliases_and_user_names_in_scope():
+    generator = GLSLCodeGen()
+    generator.current_type_aliases = {"Count": "const short &"}
+    signed = generator.glsl_value_type_info("Count")
+    assert signed["narrow"]["signed"] is True
+    assert signed["mapped"] == "int"
+    generator.current_type_aliases["Count"] = "volatile ushort"
+    other = generator.glsl_value_type_info("Count")
+    assert other["narrow"]["signed"] is False
+    assert other["mapped"] == "uint"
+    assert generator.map_type("uint") == "uint"
+    generator.current_generic_function_substitutions = {"uint": "vec<float, 2>"}
+    assert generator.map_type("uint") == "vec2"
+    generator.current_generic_function_substitutions = {}
+    generator.enum_type_names = {"uint"}
+    assert generator.map_type("uint") == "int"
+    generator.enum_type_names.clear()
+    generator.glsl_type_identifier_names["uint"] = "uint_record"
+    assert generator.map_type("uint") == "uint_record"
+
+
+def test_plain_numeric_types_skip_resource_and_matrix_resolution(monkeypatch):
+    generator = GLSLCodeGen()
+
+    def unexpected(*args):
+        pytest.fail("a mapped numeric type needs no resource or emulated matrix")
+
+    monkeypatch.setattr(generator, "canonical_resource_type", unexpected)
+    monkeypatch.setattr(generator, "glsl_emulated_matrix_mapped_type", unexpected)
+    for source, expected in [
+        ("float", "float"),
+        ("u32", "uint"),
+        ("bfloat16", "float"),
+        ("float3", "vec3"),
+    ]:
+        assert generator.map_type(source) == expected
