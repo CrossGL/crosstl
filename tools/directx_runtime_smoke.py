@@ -198,6 +198,9 @@ def _probe_runtime(runtime: DirectXComputeRuntime, work_dir: Path) -> bool:
         )
 
     detail = availability.reason or "No usable Direct3D 12 adapter exists."
+    if os.environ.get("CROSSTL_REQUIRE_DIRECTX_SMOKE") == "1":
+        _write_summary("unavailable", detail)
+        raise RuntimeError(f"Direct3D 12 device required for readback: {detail}")
     print(f"DIRECTX_RUNTIME_SMOKE_SKIPPED: {detail}")
     _write_summary("skipped", detail)
     return False

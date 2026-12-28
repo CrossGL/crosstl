@@ -19,11 +19,43 @@ import re
 
 from .. import ast as A
 from ..semantics.hub_types import HubType, type_from_name
-from ..semantics.opencl_intrinsics import OPENCL_MATH
+from ..semantics.opencl_intrinsics import (
+    DATA_FUNCTIONS,
+    DEFAULT_ATOMICS,
+    ENQUEUE_FUNCTIONS,
+    EVENT_FUNCTIONS,
+    OPENCL_COMPARISONS,
+    OPENCL_FUNCTIONS,
+    OPENCL_MATH,
+    PACKED_DOTS,
+    PIPE_FUNCTIONS,
+    POINTER_FUNCTIONS,
+    VECTOR_MEMORY,
+    WORK_ITEM_QUERIES,
+)
+from .opencl_data_functions import lower_data_call
+from .opencl_enqueue import lower_enqueue
+from .opencl_extended_bits import BIT_FUNCTIONS, lower_bit_call
 from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
+from .opencl_integer_dot import integer_dot, is_byte_vector
 from .opencl_math import lower_math
+from .opencl_ordered_atomics import lower_default_atomic, lower_fence
+from .opencl_pipes import lower_pipe_function
+from .opencl_pointer_functions import lower_event_function, lower_pointer_function
+from .opencl_printf import lower_print
 from .opencl_refusals import refuse
-from .opencl_types import BOOL, INT, UINT, CLType, scalar_name, spell, value
+from .opencl_types import (
+    BOOL,
+    INT,
+    QUEUE,
+    SIZE_T,
+    UINT,
+    CLType,
+    scalar_name,
+    spell,
+    value,
+)
+from .opencl_vector_memory import lower_vector_memory
 
 __all__ = [
     "SUBGROUP_MASKS",
@@ -84,7 +116,7 @@ _FLOAT_NARY = {
     "step": ("step", 2),
     "smoothstep": ("smoothstep", 3),
     "fma": ("fma", 3),
-    "mad": ("fma", 3),
+    "mad": ("mad", 3),
     "fmin": ("fmin", 2),
     "fmax": ("fmax", 2),
     "fdim": ("fdim", 2),
@@ -180,7 +212,8 @@ _BARRIERS = {
 }
 BUILTIN_FUNCTIONS = frozenset(
     {
-        *OPENCL_MATH,
+        *OPENCL_FUNCTIONS,
+        *BIT_FUNCTIONS,
         *_FLOAT_UNARY,
         *_FLOAT_NARY,
         *_GENERIC_NARY,
@@ -243,6 +276,13 @@ def common_type(types, floating=False) -> CLType:
         widest = max(t.value.bits for t in values if t.value.kind in "iu")
         if widest > bits:
             kind, bits = "i", widest
+        elif (
+            bits == 64
+            and lanes == 1
+            and all(t.value.bits <= 32 or t == SIZE_T for t in values)
+        ):
+            # Arithmetic on size_t and narrower integers keeps the device width.
+            return SIZE_T
     return CLType("value", HubType(kind, bits, lanes))
 
 
@@ -250,8 +290,13 @@ def convert(text: str, source: CLType, target: CLType) -> str:
     """``text`` (of type ``source``) converted to ``target`` as GLSL's constructors and implicit conversions do."""
     if source == target:
         return text
-    if target.kind == "struct" and source == target:
-        return text
+    if (
+        (target.kind == "event" or target == QUEUE)
+        and source.is_scalar
+        and source.is_integer
+        and re.fullmatch(r"0[ulUL]*", text)
+    ):
+        return "0"
     if not (source.is_value and target.is_value):
         refuse(
             f"conversion: a {source.kind} value does not convert to a {target.kind} value in OpenCL C"
@@ -321,17 +366,35 @@ def lower_builtin_call(gen, name, arguments):
 
     ``arguments`` holds the argument nodes; ``gen`` renders them and keeps the helpers a lowering needs.
     """
+    if name in {"printf", "debugPrintfEXT", "opencl_printf"}:
+        return lower_print(gen, name, arguments)
     cast = _BIT_CAST.fullmatch(name)
     if cast is not None:
         return _bit_cast(gen, cast[1], arguments)
+    if name in DATA_FUNCTIONS:
+        return lower_data_call(gen, name, arguments)
+    if name in EVENT_FUNCTIONS or name == "event_t":
+        return lower_event_function(gen, name, arguments)
+    if name in ENQUEUE_FUNCTIONS:
+        return lower_enqueue(gen, name, arguments)
+    if name in PIPE_FUNCTIONS:
+        return lower_pipe_function(gen, name, arguments)
+    if name in POINTER_FUNCTIONS:
+        return lower_pointer_function(gen, name, arguments)
+    if name in VECTOR_MEMORY:
+        return lower_vector_memory(gen, name, arguments)
     if name in OPENCL_MATH and not (name == "fract" and len(arguments) == 1):
         return lower_math(gen, name, arguments)
     if name not in BUILTIN_FUNCTIONS:
         return None
+    if name == "opencl_atomic_work_item_fence":
+        return lower_fence(gen, arguments)
     if name in _BARRIERS:
         if arguments:
             refuse(f"function: {name} takes no arguments")
         return _BARRIERS[name], CLType("void")
+    if name.startswith("opencl_") and name[7:] in DEFAULT_ATOMICS:
+        return lower_default_atomic(gen, name, arguments)
     if name in _ATOMICS:
         return _atomic(gen, name, arguments)
     if name in ("atomicLoad", "atomicStore"):
@@ -349,6 +412,14 @@ def lower_builtin_call(gen, name, arguments):
         if count != expected:
             refuse(f"function: {name} takes {expected} arguments, not {count}")
 
+    if name in BIT_FUNCTIONS:
+        return lower_bit_call(gen, name, texts, types)
+    if name in WORK_ITEM_QUERIES:
+        arity(WORK_ITEM_QUERIES[name])
+        if types and not (types[0].is_scalar and types[0].is_integer):
+            refuse(f"function: {name} takes a scalar integer dimension")
+        result = UINT if name == "get_work_dim" else SIZE_T
+        return f"{name}({', '.join(texts)})", result
     if name == "atan":
         if count == 2:
             return _nary(gen, "atan2", texts, types, floating=True)
@@ -418,6 +489,12 @@ def lower_builtin_call(gen, name, arguments):
             "1.0f", value("f", 32), t
         )
         return f"clamp({text}, {zero}, {one})", t
+    if (
+        name in PACKED_DOTS
+        or name == "dot_acc_sat"
+        or (name == "dot" and count == 2 and all(map(is_byte_vector, types)))
+    ):
+        return integer_dot(gen, name, texts, types)
     if name in ("length", "distance", "dot"):
         arity(1 if name == "length" else 2)
         text, t = _nary(gen, name, texts, types, floating=True)
@@ -431,11 +508,28 @@ def lower_builtin_call(gen, name, arguments):
         ):
             refuse("function: cross takes matching 3- or 4-lane vectors")
         return text, t
+    if name in OPENCL_COMPARISONS:
+        arity(2)
+        t = types[0]
+        if not t.is_float or t != types[1]:
+            refuse(f"function: {name} takes matching floating-point operands")
+        # The scalar overload returns 0 or 1. Each vector lane is zero or all bits set.
+        result = value("i", t.value.bits, t.lanes) if t.is_vector else INT
+        return f"{name}({texts[0]}, {texts[1]})", result
+    if name in ("bitselect", "select"):
+        arity(3)
+        return _masked_selection(name, texts, types)
     if name in ("any", "all", "not"):
         arity(1)
         t = types[0]
+        if name != "not" and t.is_integer and t.value.kind == "i":
+            # Scalar any/all are deprecated in OpenCL C 3.0. Read the same sign bit.
+            if t.is_scalar:
+                return f"({texts[0]} < 0)", INT
+            return f"{name}({texts[0]})", INT
         if not t.is_bool:
-            refuse(f"function: {name} takes a bool operand")
+            kind = "bool" if name == "not" else "bool or signed integer"
+            refuse(f"function: {name} takes a {kind} operand")
         if name == "not":
             return f"(!{texts[0]})", t
         return (f"({name}({texts[0]}) != 0)" if t.is_vector else texts[0]), BOOL
@@ -483,16 +577,49 @@ def _buffer_access(gen, name, arguments):
     return text, CLType("void")
 
 
-def _select(texts, types):
-    """``mix(x, y, a)`` with a ``bool`` selector: ``y`` in the components where ``a`` is true."""
+def _masked_selection(name, texts, types):
+    """OpenCL C uses a bit mask for bitselect and a component mask for select."""
+    a, b, mask_type = types
+    if name == "select" and mask_type.is_bool:
+        return _select(texts, types, name)
+    if not a.is_value or a.is_bool or a != b:
+        refuse(f"function: {name} takes two matching numeric values")
+    if name == "bitselect":
+        if mask_type != a:
+            refuse("function: bitselect requires all three operands to match")
+    elif not (
+        mask_type.is_integer
+        and mask_type.lanes == a.lanes
+        and mask_type.value.bits == a.value.bits
+    ):
+        refuse("function: select requires an integer mask of matching width and shape")
+    elif mask_type.is_vector:
+        # When the shared selection pass could not infer the type, it did not
+        # normalize the CrossGL condition. Nonzero lanes mean true. An imported
+        # OpenCL select has already made its sign-bit test explicit.
+        flags = BOOL.with_lanes(a.lanes)
+        condition = convert(texts[2], mask_type, flags)
+        return _select([*texts[:2], condition], [a, b, flags], name)
+    return f"{name}({', '.join(texts)})", a
+
+
+def _select(texts, types, name="mix"):
+    """Boolean mix and select use the second value in lanes where the condition holds."""
     t = common_type(types[:2])
     selector = types[2]
-    if selector.lanes != t.lanes:
-        refuse("function: mix takes a selector with the components of its operands")
+    if selector.lanes != t.lanes and not (name == "select" and selector.is_scalar):
+        refuse(f"function: {name} takes a selector with the components of its operands")
     x, y = (convert(text, source, t) for text, source in zip(texts[:2], types[:2]))
     if t.is_scalar:
-        return f"({texts[2]} ? {y} : {x})", t
-    chosen = texts[2]
+        if name == "mix":
+            return f"({texts[2]} ? {y} : {x})", t
+        # Use the function form to evaluate both alternatives even for scalar conditions.
+        width = INT if t.is_bool else value("i", t.value.bits)
+        chosen = convert(texts[2], selector, width)
+        if t.is_bool:
+            return f"(select((int)({x}), (int)({y}), {chosen}) != 0)", BOOL
+        return f"select({x}, {y}, {chosen})", t
+    chosen = convert(texts[2], selector, BOOL.with_lanes(t.lanes))
     if not t.is_bool and t.value.bits != 32:
         width = {8: "char", 16: "short", 64: "long"}[t.value.bits]
         chosen = f"convert_{width}{t.lanes}({chosen})"

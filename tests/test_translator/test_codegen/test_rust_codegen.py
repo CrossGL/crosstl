@@ -20341,6 +20341,52 @@ def test_rust_generic_operator_function_emits_copy_bound_and_compiles(tmp_path):
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
+def test_mojo_generic_result_uses_each_callers_argument_type(tmp_path):
+    source = tmp_path / "twice.mojo"
+    source.write_text(
+        """
+from max.gpu import global_idx
+
+def twice(x: SIMD) -> type_of(x):
+    return x + x
+
+def probe(values: UnsafePointer[Float32, MutAnyOrigin]):
+    var i: Int = global_idx.x
+    var f = values[i]
+    var v = SIMD[DType.float32, 2](f, 1.0)
+    var vector = twice(v)
+    var scalar = twice(f)
+    values[i] = vector[1] + scalar
+""",
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(source), backend="rust", format_output=False)
+    assert "let mut vector: Vec2 = twice(v);" in code
+    assert "let mut scalar: f32 = twice(f);" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+def test_rust_generic_call_substitutes_nested_result_in_caller_scope(tmp_path):
+    source = """
+    shader Wrapper {
+        struct Boxed<T> {
+            value: T;
+        }
+        generic<A, B> fn wrap(a: A, b: B) -> Boxed<B> {
+            return Boxed { value: b };
+        }
+        generic<U> fn inner(x: U) -> U {
+            var item = wrap(1, x);
+            return item.value;
+        }
+    }
+    """
+    code = generate_code(parse_code(tokenize_code(source)))
+
+    assert "let mut item: Boxed<U> = wrap(1, x);" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
 def test_rust_generic_uninitialized_local_array_emits_default_bound_and_compiles(
     tmp_path,
 ):

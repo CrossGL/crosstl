@@ -17,18 +17,24 @@ from .client import GitHub
 class Source:
     name: str
     pattern: str
-    results: str
+    results: tuple[str, ...]
     events: tuple[str, ...] = ("schedule", "workflow_dispatch")
 
 
 SOURCES = (
-    Source("corpus", "corpus-*", "results.jsonl"),
-    Source("fuzz", "fuzz-findings", "summary.json"),
+    Source("corpus", "corpus-*", ("results.jsonl",)),
+    Source("fuzz", "fuzz-findings", ("summary.json",)),
+    Source(
+        "demo",
+        "open-source-porting-demo-reports-*",
+        ("*-native.json",),
+        ("push", "workflow_dispatch"),
+    ),
     # Conformance runs all three platforms on pushes to main as well as overnight.
     Source(
         "conformance",
         "conformance-ci-*",
-        "translated/results.jsonl",
+        ("translated/results.jsonl", "determinism.json", "translation-times.json"),
         ("push", "schedule", "workflow_dispatch"),
     ),
 )
@@ -45,19 +51,23 @@ def _fresh(candidates: list[dict]) -> list[dict]:
 
 def _warn_missing_profiles(source: Source, folder: Path, run: int) -> None:
     """Report missing native legs, while leaving every file in this run available for inspection."""
-    if source.name == "fuzz":
+    if source.name not in ("corpus", "conformance"):
         return
     suite = Path("tests/conformance")
-    result = "translated/results.jsonl"
+    results = ("translated/results.jsonl",)
     if source.name == "corpus":
         suite /= "corpus"
-        result = "results.jsonl"
-    if (folder / result).is_file():
+        # The upload includes toolchains.md from the parent of CORPUS_OUT, so GitHub keeps the corpus directory.
+        results = ("corpus/results.jsonl", "results.jsonl")
+    if any((folder / result).is_file() for result in results):
         return  # A flat, manually downloaded artifact does not identify its profile.
     missing = []
     for board in sorted((suite / "scoreboards").glob("ci-*.json")):
-        path = folder / f"{source.name}-{board.stem}" / result
-        if not path.is_file() or not path.stat().st_size:
+        leg = folder / f"{source.name}-{board.stem}"
+        if not any(
+            (leg / result).is_file() and (leg / result).stat().st_size
+            for result in results
+        ):
             missing.append(board.stem)
     if missing:
         profiles = ", ".join(missing)
@@ -92,7 +102,9 @@ def newest(source: Source, github: GitHub, output: Path) -> None:
             if not github.download(run["id"], source.pattern, folder):
                 continue
             if not any(
-                p.is_file() and p.stat().st_size for p in folder.rglob(source.results)
+                p.is_file() and p.stat().st_size
+                for path in source.results
+                for p in folder.rglob(path)
             ):
                 continue
             _warn_missing_profiles(source, folder, run["id"])
@@ -101,7 +113,7 @@ def newest(source: Source, github: GitHub, output: Path) -> None:
             print(f"{workflow} run {run['id']} at {run['head_sha']}")
             return
     print(
-        f"::warning::No usable {source.results} found for {workflow}. Its issues are unchanged."
+        f"::warning::No usable {' or '.join(source.results)} found for {workflow}. Its issues are unchanged."
     )
 
 

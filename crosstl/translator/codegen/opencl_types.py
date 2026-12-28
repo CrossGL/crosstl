@@ -69,7 +69,9 @@ _FOLDED = {
 
 @dataclass(frozen=True)
 class CLType:
-    """An OpenCL C type: ``kind`` is ``void``, ``value``, ``struct``, ``array`` or ``pointer``.
+    """An OpenCL C type: ``kind`` is ``void``, ``value``, ``struct``, ``array``, ``pointer`` or an opaque object.
+
+    A ``pipe`` carries its packet type in ``element`` and its access qualifier in ``space``.
 
     ``value`` is the scalar or vector of a ``value`` type; ``name`` is a structure's name; ``element`` is the element
     of an array or the pointee of a pointer; ``size`` is an array's length (``None`` when it is runtime-sized); and
@@ -130,6 +132,12 @@ class CLType:
 
 
 VOID = CLType("void")
+EVENT = CLType("event")
+RESERVE_ID = CLType("reservation")
+QUEUE = CLType("queue_t")
+CLK_EVENT = CLType("clk_event_t")
+NDRANGE = CLType("ndrange_t")
+ENQUEUE_TYPES = {t.kind: t for t in (QUEUE, CLK_EVENT, NDRANGE)}
 NULL = CLType(
     "null"
 )  # The value of a null pointer, which a pointer of any type can have.
@@ -143,6 +151,9 @@ BOOL = value("b", 1)
 FLOAT = value("f", 32)
 INT = value("i", 32)
 UINT = value("u", 32)
+# Preserve the device ABI in declarations. Use the widest possible size_t
+# for conversions to fixed-width CrossGL types so a 64-bit ID is never cut short.
+SIZE_T = CLType("value", HubType("u", 64), name="size_t")
 SAMPLER = CLType("sampler")
 # CrossGL's texture and image types: the kind of the lanes a read gives, the declaration and the dimensions.
 _IMAGE_NAME = re.compile(
@@ -199,10 +210,20 @@ def spell(t: CLType) -> str:
     """The OpenCL C spelling of a value or structure type (arrays and pointers are spelled by :func:`declaration`)."""
     if t.kind == "void":
         return "void"
+    if t.kind == "event":
+        return "event_t"
+    if t.kind in ENQUEUE_TYPES:
+        return t.kind
+    if t.kind == "reservation":
+        return "reserve_id_t"
+    if t.kind == "pipe":
+        return f"{t.space} pipe {spell(t.element)}"
     if t.kind == "struct":
         return t.name
     if t.kind == "matrix":
         return f"cgl_{scalar_name(t.element)}{t.size}x{t.element.lanes}"
+    if t.kind == "value" and t.name == "size_t":
+        return "size_t"
     if t.kind == "value" and t.packed:
         return f"cgl_packed_{scalar_name(t)}{t.value.lanes}"
     if t.kind == "value":
@@ -287,6 +308,13 @@ def literal_int(node, constants) -> int | None:
     return None
 
 
+def _element_type(node, structs, constants):
+    t = convert_type(node, structs, constants)
+    if t.kind == "pipe":
+        refuse("type: a pipe cannot be the element of an array or pointer")
+    return t
+
+
 def convert_type(node, structs, constants) -> CLType:
     """The :class:`CLType` a CrossGL ``TypeNode`` denotes, or a refusal naming it."""
     if node is None:
@@ -294,7 +322,7 @@ def convert_type(node, structs, constants) -> CLType:
     if isinstance(node, A.PrimitiveType) and node.name == "void":
         return VOID
     if isinstance(node, A.ArrayType):
-        element = convert_type(node.element_type, structs, constants)
+        element = _element_type(node.element_type, structs, constants)
         if node.size is None:
             return CLType("array", element=element, size=None)
         size = literal_int(node.size, constants)
@@ -304,10 +332,10 @@ def convert_type(node, structs, constants) -> CLType:
             )
         return CLType("array", element=element, size=size)
     if isinstance(node, A.PointerType):
-        element = convert_type(node.pointee_type, structs, constants)
+        element = _element_type(node.pointee_type, structs, constants)
         return CLType("pointer", element=element, space="", const=not node.is_mutable)
     if isinstance(node, A.NamedType) and node.name == "ptr" and node.generic_args:
-        element = convert_type(node.generic_args[-1], structs, constants)
+        element = _element_type(node.generic_args[-1], structs, constants)
         return CLType("pointer", element=element, space="")
     if isinstance(node, A.MatrixType):
         element = convert_type(node.element_type, structs, constants)
@@ -323,6 +351,27 @@ def convert_type(node, structs, constants) -> CLType:
         if getattr(node, "generic_args", None):
             refuse(f"type: the generic structure {name} has no OpenCL C spelling")
         return CLType("struct", name=name)
+    if name == "event_t":
+        return EVENT
+    if name in ENQUEUE_TYPES:
+        if getattr(node, "generic_args", None):
+            refuse(f"type: {name} cannot take type arguments")
+        return ENQUEUE_TYPES[name]
+    if name == "reserve_id_t":
+        if getattr(node, "generic_args", None):
+            refuse("type: reserve_id_t cannot take type arguments")
+        return RESERVE_ID
+    if name in ("opencl_read_pipe", "opencl_write_pipe"):
+        args = getattr(node, "generic_args", None)
+        if not args or len(args) != 1:
+            refuse(f"type: {name} needs one packet type")
+        packet = convert_type(args[0], structs, constants)
+        if not (packet.is_integer or packet.is_float or packet.kind == "struct"):
+            refuse(f"type: {name} needs a numeric or structure packet type")
+        access = "read_only" if name == "opencl_read_pipe" else "write_only"
+        return CLType("pipe", element=packet, space=access)
+    if name == "size_t":
+        return SIZE_T
     image = image_type(str(name)) if name else None
     if image is not None:
         return image

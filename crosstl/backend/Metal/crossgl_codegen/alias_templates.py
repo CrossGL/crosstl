@@ -15,6 +15,7 @@ from ..partial_struct_specializations import (
     partial_specialization_for_owner,
 )
 from ..preprocessor import MetalPreprocessor
+from ..scalar_type_identity import canonical_scalar_type_spelling
 from ..template_text import substitute_template_identifiers
 from ..using_declared_library_names import using_declared_alias_targets
 from .support import (
@@ -837,7 +838,9 @@ class MetalAliasTemplateMixin:
             text = " ".join([*binding[1], binding[0]])
         elif context is None:
             text = self.resolve_local_type_aliases(text)
-        return self.canonical_alias_argument(text)
+        # Canonicalize before removing spaces so multi-word scalar types
+        # still resolve to the same specialization as their fixed-width aliases.
+        return self.canonical_alias_argument(canonical_scalar_type_spelling(text))
 
     def struct_templates_for_dependent_owner(self, owner):
         instance = self.alias_template_instance_parts(owner)

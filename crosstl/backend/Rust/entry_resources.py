@@ -3,7 +3,8 @@
 rust-gpu declares every resource of a shader as a parameter of its entry point. CrossGL declares them as variables
 of the program, as GLSL, HLSL and Metal programs do, and the generators bind declarations; they do not take a
 texture, a uniform block or workgroup memory as a parameter of a stage's ``main``. The importer therefore declares
-these parameters beside the stage and leaves the built-in inputs and storage buffers in the parameter list:
+these parameters beside the stage. Storage buffers normally stay on the entry point. Geometry stages with
+explicit layouts declare them alongside other stage resources so they cannot be mistaken for stream parameters:
 
 - ``#[spirv(workgroup)] tile: &mut [f32; 64]`` is workgroup memory, ``shared float tile[64];`` in the stage;
 - a ``descriptor_set``/``binding`` image, sampler, acceleration structure or subpass input
@@ -121,16 +122,22 @@ class RustEntryResourceMixin:
         )
         return rust_type if self.is_sized_storage_value(rust_type) else None
 
-    def declare_entry_resource_parameter(self, param, param_type, name, semantic):
+    def declare_entry_resource_parameter(
+        self, param, param_type, name, semantic, shader_type
+    ):
         """Declare the resource parameter ``param`` of an entry point beside its stage; ``False`` keeps it a parameter.
 
         ``param_type`` is its CrossGL type, ``name`` the CrossGL name the body uses and ``semantic`` the
         ``@ set(..) @ binding(..)`` attributes the importer writes for it.
         """
         args = self.spirv_attribute_args(param)
-        if not args or "storage_buffer" in args:
+        if not args or ("storage_buffer" in args and shader_type != "geometry"):
             return False
         declarator = self.format_typed_declarator(param_type, name)
+        if "storage_buffer" in args:
+            layout = self.storage_buffer_layout(param, param_type)
+            self.entry_stage_declarations.append(f"{declarator}{semantic}{layout};")
+            return True
         if "workgroup" in args:
             self.entry_stage_declarations.append(f"shared {declarator};")
             self.entry_workgroup_names.add(name)

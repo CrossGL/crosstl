@@ -146,6 +146,15 @@ def test_plan_inputs_cover_pull_requests(name):
     checkout = workflow["jobs"]["legs"]["steps"][0]
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"]["fetch-depth"] == 0, "the plan diffs against the base"
+    assert checkout["with"]["sparse-checkout-cone-mode"] is False
+    paths = [
+        "/tests/__init__.py",
+        "/tests/conformance/__init__.py",
+        "/tests/conformance/ci_plan.py",
+    ]
+    if name == "corpus.yml":
+        paths.append("/tests/conformance/corpus/manifest.json")
+    assert checkout["with"]["sparse-checkout"].splitlines() == paths
     assert f"--workflow {name[:-4]}" in plan_step(workflow)["run"]
 
 
@@ -262,6 +271,15 @@ def test_determinism_job_compares_hash_seeds_on_every_tier():
         "${{ " + pull_request + " && 'cgl,metal,directx,opengl,vulkan' || 'all' }}"
     )
     assert step["env"]["SEEDS"] == "${{ " + pull_request + " && '0,1' || '0,1,4242' }}"
+    assert "--report determinism.json" in step["run"]
+    upload = next(s for s in job["steps"] if "upload-artifact" in s.get("uses", ""))
+    assert upload["if"] == "${{ !cancelled() && github.event_name != 'pull_request' }}"
+    assert upload["with"]["name"] == "conformance-ci-determinism"
+    assert "--timings translation-times.json" in step["run"]
+    assert upload["with"]["path"].splitlines() == [
+        "determinism.json",
+        "translation-times.json",
+    ]
 
 
 # The plan.

@@ -29,6 +29,53 @@ def method(owner, name, result, *params):
     )
 
 
+def dimensions_query(owner, width):
+    return Feature(
+        "hlsl",
+        "method",
+        f"{owner}.GetDimensions",
+        Signature(VOID, (Param(Type("uint"), "out"),) * width),
+        group=owner,
+        crossgl="GetDimensions",
+        spelling="GetDimensions",
+    )
+
+
+@pytest.mark.parametrize(
+    ("owner", "width"),
+    [
+        ("Buffer", 1),
+        ("StructuredBuffer", 2),
+        ("Texture3D", 3),
+        ("RWTexture2DMSArray", 4),
+    ],
+)
+@pytest.mark.parametrize(
+    ("language", "vector"), [("hlsl", "uint"), ("crossgl", "uvec")]
+)
+def test_get_dimensions_stores_every_output_in_declaration_order(
+    owner, width, language, vector
+):
+    query = dimensions_query(owner, width)
+    probe = probes.build(query, language)
+    values = ", ".join(f"a{i}" for i in range(width))
+    call = f"obj.GetDimensions({values});"
+    result = values if width == 1 else f"{vector}{width}({values})"
+    assert probe.source.count(call) == 1
+    assert probe.source.index(call) < probe.source.index(f"outp[i] = {result};")
+    assert call not in probes.build(query, language, baseline=True).source
+
+
+@pytest.mark.skipif(
+    not lowering.can_lower("hlsl"), reason="dxc or spirv-dis is not installed"
+)
+def test_get_dimensions_keeps_the_native_buffer_query_live():
+    probe = probes.build(dimensions_query("Buffer", 1), "hlsl")
+    assembly, log = lowering.lower("hlsl", probe.source, probe.entry)
+    assert assembly, log
+    assert "OpImageQuerySize" in assembly
+
+
 def test_64_bit_integers_are_read_through_32_bit_buffers_in_hlsl():
     exchange = method(
         "RWByteAddressBuffer",
@@ -429,3 +476,34 @@ def test_a_counterpart_stands_in_for_a_signature_only_in_the_crossgl_probe():
     assert "vec3 r = frexp(a0, a1);" in source
     with pytest.raises(probes.ProbeError, match="no signature"):
         probes.build(feature, "wgsl")
+
+
+def test_hlsl_normalized_storage_probe_keeps_its_format_through_crossgl():
+    from .construct_grammar import construct_feature
+
+    feature = construct_feature("hlsl", "unorm-storage-image")
+    source = probes.build(feature, "hlsl").source
+    assert "RWTexture2D<unorm float4> img : register(u3);" in source
+    imported = runner.translate(source, ".hlsl", "cgl", "directx")
+    assert "@ format(rgba8)" in imported
+    translated = runner.translate(imported, ".cgl", "directx", "cgl")
+    assert '[[vk::image_format("rgba8")]]' in translated
+    assert "RWTexture2D<unorm float4>" in translated
+
+
+@pytest.mark.parametrize("language", ["hlsl", "slang"])
+def test_normalized_storage_probe_compiles_to_a_vulkan_rgba8_image(language):
+    from .construct_grammar import construct_feature
+
+    if not lowering.can_lower(language):
+        pytest.skip(f"no {language} compiler or spirv-dis")
+    feature = construct_feature(language, "unorm-storage-image")
+    source = probes.build(feature, language).source
+    verdict = validators.validate(language, source)
+    assert verdict.accepted, verdict.log
+    assert "ignored" not in verdict.log
+    assembly, log = lowering.lower(language, source, keep_bindings=True)
+    assert assembly, log
+    [image] = vulkan_resources.declarations(assembly)
+    assert image["type"] == vulkan_resources.STORAGE_IMAGE
+    assert image["format"] == "rgba8"

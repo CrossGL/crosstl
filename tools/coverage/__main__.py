@@ -7,7 +7,8 @@ differs from the published one. ``tools`` lists the reference tool of every lang
 you can tell before a local run which rows it will report as untested.
 
 ``run --pairs REPORT`` measures the translation matrix (:mod:`.pairs`) instead of rows: the cells that the rows of
-``REPORT``, a merged report, define, for each ``--backend`` as the target. ``merge`` adds such reports' cells to the
+``REPORT``, a merged report, define, for each ``--backend`` as the target. CI adds ``--group-by-compiler`` to check
+Metal to WebGL on the host that can compile both shaders. ``merge`` adds such reports' cells to the
 rows. ``publish --previous`` keeps the previously published matrix when the report has none, and ``publish --matrix``
 puts a report's matrix in place of the one another report holds, so that a nightly run that finishes after a push
 published newer rows still publishes the matrix it measured. ``matrix-due REPORT`` prints ``due=true`` when the
@@ -41,7 +42,7 @@ from . import (
     upstream,
     validators,
 )
-from .model import DIRECTIONS
+from .model import DIRECTIONS, Result
 from .upstream import UpstreamError
 
 LANGUAGES = sorted(features.PARSERS)
@@ -65,6 +66,11 @@ def _parser() -> argparse.ArgumentParser:
         "every row, defines the cells",
     )
     run.add_argument(
+        "--group-by-compiler",
+        action="store_true",
+        help="with --pairs, measure Metal to WebGL with the Metal job, which has both compilers",
+    )
+    run.add_argument(
         "--feature",
         action="append",
         help="measure only the feature with this upstream name; repeatable",
@@ -85,14 +91,14 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--execute",
         action="store_true",
-        help="also run supported compute probes on the conformance harness's runtimes and compare them with the "
+        help="also run supported compute probes on available runtimes and compare them with the "
         "native probe, and link supported GLSL, GLSL ES and WebGL probes in an OpenGL or OpenGL ES context",
     )
     run.add_argument(
         "--runtimes",
         default="available",
-        help="with --execute, the conformance harness's runtimes to run probes on: available (the default), or a "
-        "comma-separated list of runtime ids, each of which must then be available",
+        help="with --execute, use available (the default) or a comma-separated list of runtime ids "
+        "such as opengles-llvmpipe, each of which must then be available",
     )
     run.add_argument(
         "--execution-only",
@@ -200,6 +206,27 @@ def _lowering_gaps(language: str) -> list[str]:
     return [tool for tool in tools if not validators.command(tool)]
 
 
+def _feature_line(result: Result, execute: bool) -> str:
+    """Show which checks returned a verdict on this probe when replaying a single feature."""
+    route = f"to {result.into}" if result.into else result.direction
+    line = f"{result.feature.language} {route} {result.feature.name} {result.outcome}"
+    detail = result.detail
+    if execute:
+        checks = []
+        if result.runtime:
+            checks.append(f"runtime {result.runtime}")
+            if result.reference:
+                checks.append(f"{result.reference} reference")
+        if result.linked:
+            checks.append(f"link check {result.linked}")
+        if result.outcome == "supported" and not result.runtime:
+            checks.append("no readback" if result.linked else "compile only")
+        if checks:
+            line += f" [{', '.join(checks)}]"
+        detail = detail or result.unrun
+    return f"{line}: {detail}" if detail else line
+
+
 def _run_pairs(args: argparse.Namespace) -> int:
     """``run --pairs``: measure the cells of the translation matrix into each requested backend."""
     if args.direction:
@@ -211,9 +238,14 @@ def _run_pairs(args: argparse.Namespace) -> int:
         print(f"error: cannot read {args.pairs}: {error}", file=sys.stderr)
         return 2
     targets = [t for t in args.backend or LANGUAGES if t in runner.OUTPUT_BACKENDS]
+    hosts = pairs.COMPILER_HOSTS if args.group_by_compiler else {}
+    checked = targets.copy()
+    for (_, target), host in hosts.items():
+        if host in targets and target not in checked:
+            checked.append(target)
     missing = [
         f"{target} ({validators.TOOLS[target]})"
-        for target in targets
+        for target in checked
         if not validators.available(target)
     ]
     if args.strict and missing:
@@ -222,11 +254,13 @@ def _run_pairs(args: argparse.Namespace) -> int:
     catalog = functools.cache(
         lambda language: features.load(language, offline=args.offline)
     )
-    measured = pairs.plan(rows["backends"], targets, catalog, args.feature or ())
+    measured = pairs.plan(
+        rows["backends"], targets, catalog, args.feature or (), hosts=hosts
+    )
     results = runner.run(measured.jobs, args.jobs or None, keep=args.keep)
     results += measured.results
     if args.execute:
-        results, used = execution.run(results)
+        results, used = execution.run(results, args.runtimes)
         executed = sum(1 for r in results if r.runtime)
         print(f"executed {executed} translations on {', '.join(used) or 'no runtime'}")
         unlowered = execution.unlowered(results)
@@ -239,16 +273,13 @@ def _run_pairs(args: argparse.Namespace) -> int:
             print(f"error: no executable {', '.join(idle)} probe ran", file=sys.stderr)
             return 2
     data = report.build(
-        results, targets, [], execute=args.execute, cells=measured.cells
+        results, checked, [], execute=args.execute, cells=measured.cells
     )
     report.write(data, args.output)
     print(report.summary(data))
     if args.feature:
         for result in results:
-            detail = f": {result.detail}" if result.detail else ""
-            print(
-                f"{result.feature.language} to {result.into} {result.feature.name} {result.outcome}{detail}"
-            )
+            print(_feature_line(result, args.execute))
     print(f"wrote {args.output}")
     return 0
 
@@ -262,6 +293,9 @@ def _run(args: argparse.Namespace) -> int:
         return 2
     if args.pairs:
         return _run_pairs(args)
+    if args.group_by_compiler:
+        print("error: --group-by-compiler needs --pairs", file=sys.stderr)
+        return 2
     languages = args.backend or LANGUAGES
     directions = [args.direction] if args.direction else list(DIRECTIONS)
     missing = [
@@ -346,10 +380,7 @@ def _run(args: argparse.Namespace) -> int:
     print(report.summary(data))
     if args.feature:
         for result in results:
-            detail = f": {result.detail}" if result.detail else ""
-            print(
-                f"{result.feature.language} {result.direction} {result.feature.name} {result.outcome}{detail}"
-            )
+            print(_feature_line(result, args.execute))
     print(f"wrote {args.output}")
     if args.keep:
         print(f"kept the probes and their translations in {args.keep}")
@@ -384,10 +415,16 @@ def _publish(args: argparse.Namespace) -> int:
         data = pairs.reconcile(rows, measured)
     elif args.previous and args.previous.is_file():
         try:
-            data = pairs.reconcile(data, report.load(args.previous))
+            if data.get("pairs"):
+                # A full new measurement can repair a damaged previous publication.
+                data = pairs.reconcile(data)
+            else:
+                rows = {k: v for k, v in data.items() if k not in ("pairs", "matrix")}
+                data = pairs.reconcile(rows, report.load(args.previous))
         except (OSError, ValueError, KeyError) as error:
-            # Losing the carried matrix for one run is better than not publishing the rows.
-            print(f"warning: cannot read {args.previous}: {error}", file=sys.stderr)
+            # Replacing the branch here would discard the previous matrix and its measurement history.
+            print(f"error: cannot read {args.previous}: {error}", file=sys.stderr)
+            return 2
     try:
         paths = publish.write_site(data, args.output_dir, previous, args.repository)
     except ValueError as error:

@@ -1,0 +1,1 @@
+Check CrossGL source text with `crosstl.check(source)` without generating a shader. Checking and translation share diagnostics for undeclared names and incompatible vector widths in assignments, initializers, returns and arguments.

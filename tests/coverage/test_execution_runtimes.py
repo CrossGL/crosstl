@@ -8,7 +8,7 @@ import pytest
 from tests.conformance import runner as harness
 from tests.conformance import runtimes
 from tools.coverage import execution, lanes, lowering, probes, validators
-from tools.coverage.model import Feature, Result, Signature, Type
+from tools.coverage.model import VOID, Feature, Result, Signature, Type
 
 from .execution_cases import CALLS, NATIVE, SIN, fake_harness, hlsl_result
 
@@ -237,6 +237,41 @@ def test_slang_probes_run_in_the_environment_of_the_spirv_slangc_writes(
     assert result.runtime == hlsl.runtime == "vulkan-lavapipe"
 
 
+@pytest.mark.parametrize("direction", ["input", "output"])
+@pytest.mark.parametrize("written, expected", [(0, "supported"), (1, "wrong")])
+def test_native_spirv_probe_and_translation_keep_their_own_versions(
+    monkeypatch, direction, written, expected
+):
+    environments = []
+    fake_harness(monkeypatch, "preserved", written, "vulkan-lavapipe", environments)
+    # The SPIR-V pointer probes come from slangc, while CrossGL writes SPIR-V 1.0.
+    native = "; SPIR-V\n; Version: 1.5\n; reads fin\n"
+    translated = "; SPIR-V\n; Version: 1.0\n; reads fin\n"
+    probe = Result(
+        Feature("spirv", "type", "pointer-local", None),
+        direction,
+        "supported",
+        sources=(native, translated),
+    )
+    [result], used = execution.run([probe], workers=1)
+    assert environments == ["vulkan1.1", "vulkan1.2"]
+    assert result.outcome == expected
+    assert used == ["vulkan-lavapipe"]
+
+
+def test_local_size_id_requires_maintenance4_for_modern_spirv():
+    mode = "   OpExecutionModeId %main LocalSizeId %size %one %one\n"
+    module = "; SPIR-V\n; Version: 1.5\n"
+    assert execution._assembly_environment("spirv", module + mode) == "vulkan1.3"
+    assert execution._assembly_environment("spirv", module + ";" + mode) == "vulkan1.2"
+    assert (
+        execution._assembly_environment("spirv", module + 'OpName %foo "LocalSizeId"')
+        == "vulkan1.2"
+    )
+    assert execution._assembly_environment("spirv", mode) == "vulkan1.1"
+    assert execution._assembly_environment("glsl", module + mode) == "vulkan1.1"
+
+
 def _sine(language: str) -> Feature:
     # Rust's sine is a method of the Float trait; the other languages call a function.
     name, spelling = ("Float::sin", ".sin") if language == "rust" else ("sin", "")
@@ -313,6 +348,34 @@ def test_a_probe_that_reads_a_clock_or_a_ray_query_keeps_its_validation_result(
         monkeypatch.setattr(execution, "as_spirv", lambda language, text, **_: source)
         probe = Result(feature, "input", "supported", sources=(source, source))
         assert execution.run([probe])[0][0].outcome == outcome
+
+
+@pytest.mark.parametrize("aborts", ["native", "translated"])
+def test_shader_abort_is_validated_without_submitting_the_shader(monkeypatch, aborts):
+    fake_harness(monkeypatch, "preserved", 1, "vulkan-lavapipe")
+    monkeypatch.setattr(lowering, "can_lower", lambda language: True)
+    monkeypatch.setattr(
+        harness,
+        "run_suite",
+        lambda *_args, **_kwargs: pytest.fail("submitted an abort shader"),
+    )
+
+    def assembly(language, text, **_):
+        return (
+            "  OpAbortKHR %message %value\n"
+            if text.startswith(aborts)
+            else "OpReturn\n"
+        )
+
+    monkeypatch.setattr(execution, "as_spirv", assembly)
+    feature = Feature("slang", "function", "abort", Signature(VOID, ()))
+    probe = Result(
+        feature, "input", "supported", sources=("native fin", "translated fin")
+    )
+    (result,), _ = execution.run([probe])
+    assert result.outcome == "supported"
+    assert not result.runtime
+    assert "OpAbortKHR" in result.unrun
 
 
 @pytest.mark.parametrize("language", sorted(execution.VIA_SPIRV))

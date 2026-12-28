@@ -43,7 +43,7 @@ from .declared_types import (
     _uninstantiated_templates,
     entry_dropped_function_ids,
 )
-from .opencl_intrinsics import OPENCL_MATH
+from .opencl_intrinsics import OPENCL_FUNCTIONS
 from .spirv_instructions import is_spirv_operation_name
 
 __all__ = [
@@ -232,6 +232,10 @@ def undeclared_function_calls(program, target=None, entry_point=None):
     entry reaches, which it does not write (:func:`~.declared_types.entry_dropped_function_ids`).
     """
     declared = declared_function_names(program)
+    if target == "slang":
+        # These names belong to Slang's core module only. Other outputs
+        # require a user declaration or a lowering to their own operations.
+        declared |= {"Tuple", "makeTuple", "concat", "getStringHash"}
     calls = []
     skip = entry_dropped_function_ids(program, entry_point)
     if str(target or "").lower() not in GENERIC_WRITING_TARGETS:
@@ -250,7 +254,10 @@ def undeclared_function_calls(program, target=None, entry_point=None):
             continue
         if name in BUILTIN_FUNCTION_NAMES or name in BUILTIN_TYPE_NAMES:
             continue
-        if target == "opencl" and name in OPENCL_MATH:
+        if target == "rust" and name == "demote_to_helper_invocation":
+            # spirv-std exposes demotion separately from fragment termination.
+            continue
+        if target == "opencl" and name in OPENCL_FUNCTIONS:
             continue
         if name.startswith(RESERVED_NAME_PREFIX):
             continue

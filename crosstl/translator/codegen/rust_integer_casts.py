@@ -16,6 +16,10 @@ _WIDTHS = {
 
 def integer_cast(text, source, target):
     """``text``, an operand of the scalar type ``source``, converted to ``target``."""
+    if source == "f16" and target in _WIDTHS:
+        # rust-gpu implements Rust's saturating float-to-integer casts only for
+        # f32 and f64. Widening a half to f32 is exact, even for subnormals.
+        return f"(({text} as f32) as {target})"
     if (
         source in _WIDTHS
         and target in _WIDTHS

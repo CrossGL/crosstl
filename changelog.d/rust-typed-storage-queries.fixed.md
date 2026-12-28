@@ -1,0 +1,1 @@
+Translate HLSL and Slang typed storage texel buffers to Rust even when the source format is unspecified. Preserve the buffer length and both the width and layer count of 1D storage texture arrays in size queries.

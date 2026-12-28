@@ -102,9 +102,8 @@ def _request(root, target):
 def test_binary16_alias_aggregates_compile(tmp_path, target):
     request, _ = _request(tmp_path, target)
     generated = request.artifact_path.read_text()
-    # Each pointer of the structure is an index into its memory.
-    assert "tile[uint(self_dst)] = " in generated
-    assert "values[uint(" in generated
+    assert "crosstl_resource_ref_float16" in generated
+    assert "crosstl_workgroup_tile" in generated
     _compile(generated, target, tmp_path)
 
 

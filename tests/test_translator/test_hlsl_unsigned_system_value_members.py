@@ -99,3 +99,57 @@ def test_int_stencil_export_member_is_uint(tmp_path):
             text=True,
         )
         assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_signed_stencil_parameter_exports_uint_on_each_exit(tmp_path):
+    path = tmp_path / "shader.cgl"
+    path.write_text("""
+        shader Probe {
+            fragment {
+                void main(vec2 uv @ location(0), out vec4 color @ gl_FragColor,
+                          out int stencil @ gl_FragStencilRefEXT) {
+                    color = vec4(uv, 0.0, 1.0);
+                    int stencil_unsigned = int(uv.x * 255.0);
+                    stencil = stencil_unsigned - 127;
+                    if (stencil < 0) {
+                        stencil = -stencil;
+                        return;
+                    }
+                    stencil = stencil + 1;
+                }
+            }
+        }
+        """)
+    hlsl = crosstl.translate(str(path), backend="directx", format_output=False)
+    match = re.search(r"out uint (\w+)\s*:\s*SV_StencilRef", hlsl)
+    assert match and match[1] != "stencil_unsigned", hlsl
+    assert "int stencil;" in hlsl
+    export = f"{match[1]} = uint(stencil);"
+    assert hlsl.count(export) == 2, hlsl
+    assert hlsl.index(export) < hlsl.index("return;") < hlsl.rindex(export)
+    if shutil.which("dxc"):
+        output = tmp_path / "stencil.hlsl"
+        output.write_text(hlsl)
+        result = subprocess.run(
+            ["dxc", "-T", "ps_6_0", "-E", "PSMain", str(output)],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_unsigned_stencil_parameter_stays_direct(tmp_path):
+    path = tmp_path / "shader.cgl"
+    path.write_text("""
+        shader Probe {
+            fragment {
+                void main(out uint stencil @ gl_FragStencilRefEXT) {
+                    stencil = 1u;
+                }
+            }
+        }
+        """)
+    hlsl = crosstl.translate(str(path), backend="directx", format_output=False)
+    assert re.search(r"out uint stencil\s*:\s*SV_StencilRef", hlsl)
+    assert "uint(stencil)" not in hlsl

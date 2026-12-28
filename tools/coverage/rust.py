@@ -6,6 +6,7 @@ import re
 
 from .dialect import Buffer, Dialect, Handle, ProbeError
 from .model import STRING, Type
+from .rust_vector_options import READINGS
 
 # A 4x4 matrix's columns as arrays, from the 16 floats an array holds in column order, as glam's from_cols_array_2d
 # reads them and from_cols_array reads the flat array.
@@ -56,6 +57,7 @@ class Rust(Dialect):
     # Results no buffer element holds, read as a type one does: a float's category as its discriminant, and glam's
     # 16-byte aligned 3-vector as its plain one.
     _CONVERTED = {
+        **READINGS,
         "FpCategory": (Type("uint"), "({}) as u32"),
         "Vec3A": (Type("float", (3,)), "Vec3::from({})"),
         "Mat3A": (Type("float", (3, 3)), "Mat3::from({})"),
@@ -270,6 +272,10 @@ class Rust(Dialect):
     def declare_mutable(self, kind: Type, name: str, value: str) -> str:
         return f"let mut {name}: {self.type(kind)} = {value};"
 
+    def shared_pointer(self, kind: Type, name: str, value: str) -> Handle:
+        declaration = f"#[spirv(workgroup)] {name}: &mut {self.type(kind)}"
+        return Handle(name, (f"*{name} = {value};",), (declaration,))
+
     def retain(self, kind: Type, name: str, statement: str) -> list[str]:
         # rust-gpu removes values nothing uses. A baseline that only declared a boolean argument would lose the
         # comparison that makes it, and the comparison would then join the id of every call that takes one, as
@@ -301,8 +307,8 @@ class Rust(Dialect):
     def to_int(self, condition: str) -> str:
         return f"if {condition} {{ 1 }} else {{ 0 }}"
 
-    def part(self, matrix: str) -> str:
-        return f"{matrix}.x_axis"
+    def part(self, matrix: str, index: int = 0) -> str:
+        return f"{matrix}.{'xyzw'[index]}_axis"
 
     def buffer_element(self, kind: Type, atomic: bool) -> str:
         # A storage buffer of 3-vectors needs a 16-byte stride, which glam's 12-byte vectors lack.

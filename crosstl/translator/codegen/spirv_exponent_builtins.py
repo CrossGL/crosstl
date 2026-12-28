@@ -28,8 +28,6 @@ OUTPUT_OPERAND_FUNCTIONS = {"frexp": "FrexpStruct", "modf": "ModfStruct"}
 FLOAT_COMPONENTS = {"float", "double", "half", "float16"}
 INTEGER_COMPONENTS = {"int", "uint"}
 
-_TEMPORARY_PREFIX = "_crosstl_output_operand_"
-
 
 def _component_and_count(codegen, value_type):
     vector = codegen.vector_component_type_and_count(value_type.type.base_type)
@@ -51,22 +49,18 @@ def _int_type(codegen, count):
 
 def _result_struct(codegen, function_name, value_type, second_type):
     name = f"_{function_name}_result_{value_type.type.base_type}"
-    if name in codegen.struct_types:
-        return codegen.struct_types[name]
+    members = [(value_type, "value"), (second_type, "second")]
     return codegen.register_struct_type(
-        name, [(value_type, "value"), (second_type, "second")]
+        codegen.unique_struct_type_name(name, members), members
     )
 
 
-def _store_through_assignment(codegen, target, value, value_type):
-    """Store ``value`` to the CrossGL l-value ``target`` with the conversions an assignment applies."""
-    codegen.output_operand_temporaries = (
-        getattr(codegen, "output_operand_temporaries", 0) + 1
-    )
-    name = f"{_TEMPORARY_PREFIX}{codegen.output_operand_temporaries}"
-    temporary = codegen.create_variable(value_type, "Function")
-    codegen.store_to_variable(temporary, value)
-    codegen.local_variables[name] = temporary
+def _store_through_assignment(codegen, target, value):
+    """Store an extracted member with the conversions an ordinary assignment applies."""
+    # Bind the SSA value directly. Its fresh SPIR-V id cannot be a CrossGL identifier,
+    # even when the output operand itself has a name used by the generator.
+    name = f"%{value.id}"
+    codegen.local_variables[name] = value
     try:
         codegen.process_assignment(AssignmentNode(target, IdentifierNode(name)))
     finally:
@@ -101,7 +95,7 @@ def spirv_output_operand_call(codegen, function_name, arguments):
     )
     first = codegen.composite_extract(result, value_type, 0)
     second = codegen.composite_extract(result, second_type, 1)
-    _store_through_assignment(codegen, arguments[1], second, second_type)
+    _store_through_assignment(codegen, arguments[1], second)
     return first
 
 

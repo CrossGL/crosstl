@@ -90,6 +90,27 @@ def test_scalb_defines_the_floating_exponent_operation_per_component(tmp_path, t
     assert not re.search(r"\bscalb\(", generated)
 
 
+@pytest.mark.parametrize(
+    "target",
+    ["opengl", "directx", "metal", "cuda", "hip", "opencl", "wgsl", "slang", "rust"],
+)
+def test_divmod_shares_the_same_pair_computation_per_component(tmp_path, target):
+    body = "f[2] = divmodQuotient(a, b) + divmodRemainder(a, b);"
+    generated = translate(tmp_path, program(body), target)
+    assert f"{PREFIX}divmod_pair" in generated
+    for name in ("divmodQuotient", "divmodRemainder"):
+        assert f"{PREFIX}{name}_f32_v4" in generated
+        assert not re.search(rf"\b{name}\(", generated)
+
+
+def test_a_user_function_wins_over_a_divmod_projection(tmp_path):
+    own = "float divmodQuotient(float a, float b) { return a + b; }"
+    body = "f[2] = vec4(divmodQuotient(a.x, b.x));"
+    generated = translate(tmp_path, program(body, own), "opengl")
+    assert "divmodQuotient(" in generated
+    assert f"{PREFIX}divmod" not in generated
+
+
 def test_mojo_defines_vector_relations(tmp_path):
     body = "if (any(lessThan(a, b)) && !all(equal(a, b))) { f[2] = mix(a, b, not(greaterThan(a, b))); }"
     generated = translate(tmp_path, program(body), "mojo")

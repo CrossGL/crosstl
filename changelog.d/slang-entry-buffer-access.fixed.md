@@ -1,0 +1,1 @@
+- Slang output keeps coherent and volatile access on numbered entry buffers declared at module scope, including Metal kernel parameters.

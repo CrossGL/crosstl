@@ -1,0 +1,1 @@
+- GLSL `fwidthFine` and `fwidthCoarse` now keep their derivative modes in Slang output, including the compute workgroup size checks.

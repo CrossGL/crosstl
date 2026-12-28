@@ -6,11 +6,14 @@
 a walk's order, its handling of aliases, or which containers it enters.
 """
 
+import gc
+import weakref
+
 import pytest
 
 from crosstl.translator import ast as A
 from crosstl.translator.semantics import declared_types as D
-from crosstl.translator.semantics.rewrite import StageSlot, child_slots
+from crosstl.translator.semantics.rewrite import StageSlot, child_slot_list, child_slots
 
 
 class _ListSubclass(list):
@@ -103,21 +106,23 @@ def test_walk_visits_the_nodes_child_nodes_yields():
     assert _names(walked[1:]) == _names(node.child_nodes())
 
 
-def test_single_field_slots_follow_the_value_when_a_leaf_is_replaced():
+@pytest.mark.parametrize("slots", [child_slots, child_slot_list])
+def test_single_field_slots_follow_the_value_when_a_leaf_is_replaced(slots):
     node = A.ASTNode()
     node.value = 1
-    assert list(child_slots(node)) == []
+    assert list(slots(node)) == []
     node.value = _leaf("x")
-    assert list(child_slots(node)) == [("value", None)]
+    assert list(slots(node)) == [("value", None)]
     node.value = _ListSubclass(["skip", _leaf("y")])
-    assert list(child_slots(node)) == [("value", 1)]
+    assert list(slots(node)) == [("value", 1)]
     node.value = None
-    assert list(child_slots(node)) == []
+    assert list(slots(node)) == []
 
 
-def test_child_slots_name_replaceable_slots_once_per_container():
+@pytest.mark.parametrize("slots", [child_slots, child_slot_list])
+def test_child_slots_name_replaceable_slots_once_per_container(slots):
     node = _node_with_every_field_kind()
-    assert list(child_slots(node)) == [
+    assert list(slots(node)) == [
         ("first", None),
         ("items", 0),
         ("items", 2),
@@ -127,6 +132,53 @@ def test_child_slots_name_replaceable_slots_once_per_container():
         ("stages", StageSlot("vertex", 1)),
         ("stages", StageSlot("fragment", 0)),
     ]
+
+
+def test_slot_list_snapshots_mixed_fields_and_rechecks_a_new_leaf_type():
+    class Label:
+        pass
+
+    node = A.ASTNode()
+    node.label = Label()
+    node.items = [_leaf("a"), 1]
+    node.alias = node.items
+    node.last = _leaf("b")
+    before = child_slot_list(node)
+    assert A.FIELD_KINDS[Label] == A.FIELD_LEAF
+
+    node.label = node.last
+    node.items.reverse()
+    assert before == [("items", 0), ("last", None)]
+    assert child_slot_list(node) == [("label", None), ("items", 1)]
+
+
+@pytest.mark.parametrize("slots", [child_slots, child_slot_list])
+def test_alias_checks_distinguish_equal_containers_and_late_aliases(slots):
+    node = A.ASTNode()
+    child = _leaf("x")
+    node.a = [child]
+    node.b = [child]
+    node.c = [child]
+    node.d = [child]
+    node.alias_c = node.c
+    node.alias_b = node.b
+    node.alias_a = node.a
+    node.alias_d = node.d
+    assert list(slots(node)) == [("a", 0), ("b", 0), ("c", 0), ("d", 0)]
+
+
+def test_child_slots_keep_original_fields_but_visit_live_list_items():
+    node = A.ASTNode()
+    node.first = _leaf("first")
+    node.items = [_leaf("old"), None]
+    node.last = _leaf("last")
+    slots = child_slots(node)
+    assert next(slots) == ("first", None)
+    node.last = node.first
+    node.extra = _leaf("extra")
+    node.items[0] = None
+    node.items[1] = _leaf("new")
+    assert list(slots) == [("items", 1), ("last", None)]
 
 
 def test_declared_type_walk_children_keep_aliases_and_skip_sets():
@@ -160,6 +212,59 @@ def test_declared_type_walk_children_keep_aliases_and_skip_sets():
         "v1",
         "f0",
     ]
+
+
+def test_single_type_walk_releases_child_lists_but_keeps_removed_nodes(monkeypatch):
+    root = A.ASTNode()
+    root.first = _leaf("a")
+    root.second = _leaf("b")
+    first = weakref.ref(root.first)
+    child_lists = []
+    collect = D._child_list
+
+    def observe(node):
+        children = _ListSubclass(collect(node))
+        child_lists.append(weakref.ref(children))
+        return children
+
+    monkeypatch.setattr(D, "_child_list", observe)
+    walk = D._nodes(root)
+    assert next(walk) is root
+    assert next(walk) is root.first
+    del root.first
+    assert next(walk) is root.second
+    gc.collect()
+    assert child_lists[0]() is None
+    # A rewriting pass may detach a visited node. Its id must not be reused while walking.
+    assert first() is not None
+    assert list(walk) == []
+
+
+def test_type_walk_reuses_shared_children_and_applies_skip_per_walk(monkeypatch):
+    root = A.ASTNode()
+    root.first = _leaf("a")
+    root.second = _leaf("b")
+    calls = []
+    collect = D._child_list
+
+    def count(node):
+        calls.append(node)
+        return collect(node)
+
+    monkeypatch.setattr(D, "_child_list", count)
+    with D.shared_child_lists():
+        assert list(D._nodes(root, {id(root.first)})) == [root, root.second]
+        assert list(D._nodes(root)) == [root, root.first, root.second]
+        assert calls == [root, root.second, root.first]
+        explicit = {}
+        assert list(D._nodes(root, children_of=explicit)) == [
+            root,
+            root.first,
+            root.second,
+        ]
+        assert explicit[id(root)] == [root.second, root.first]
+    root.first = _leaf("replacement")
+    assert list(D._nodes(root)) == [root, root.first, root.second]
 
 
 def _program_with_dead_helper():

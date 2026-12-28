@@ -53,7 +53,8 @@ _NAN_DTYPES = {
     "double": "DType.float64",
 }
 
-_BINARY_FLOAT = frozenset({"nextafter", "scalb"})
+_DIVMOD_PART = {"divmodQuotient": 0, "divmodRemainder": 1}
+_BINARY_FLOAT = frozenset({"nextafter", "scalb", *_DIVMOD_PART})
 _SAME_NAME = frozenset({"isnan", "isinf", "isfinite"})
 _FLOAT_RENAMES = {"rcp": "recip", "tgamma": "gamma"}
 _BIT_COUNTS = {"clz": "count_leading_zeros", "ctz": "count_trailing_zeros"}
@@ -140,6 +141,10 @@ def _binary_float(generator, func_name, args, dtypes):
         y = f"{generator.map_type(x_type)}({y})"
     elif generator.vector_type_info(x_type) != generator.vector_type_info(y_type):
         return _refuse(func_name, dtypes)
+    if func_name in _DIVMOD_PART:
+        if generator.is_user_defined_function("divmod"):
+            raise MojoRefusal("a program function hides std.math.divmod")
+        return f"divmod({x}, {y})[{_DIVMOD_PART[func_name]}]"
     return f"{func_name}({x}, {y})"
 
 

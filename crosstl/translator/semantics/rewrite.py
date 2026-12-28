@@ -58,6 +58,7 @@ SKIPPED_FIELDS = frozenset(
 
 # The field kinds that hold replaceable children: tuples, sets and plain values hold none.
 _SLOT_KINDS = frozenset({A.FIELD_NODE, A.FIELD_LIST, A.FIELD_STAGES, A.FIELD_DICT})
+_LEAF = A.FIELD_LEAF
 _NODE, _LIST, _STAGES, _DICT = A.FIELD_NODE, A.FIELD_LIST, A.FIELD_STAGES, A.FIELD_DICT
 
 # The fields a node with a given attribute layout (its attribute names, in order) may hold children in: every
@@ -86,38 +87,46 @@ def child_slot_list(node):
     if plan is None:
         plan = _field_plan(attributes)
     slots = []
-    if not plan:
+    if not plan or (
+        len(plan) == 1 and A.FIELD_KINDS.get(type(attributes[plan[0]])) == _LEAF
+    ):
         return slots
-    append = slots.append
     kinds = A.FIELD_KINDS
     node_type = A.ASTNode
+    # Most nodes have at most two distinct children, often under several names.
+    # Compare those by identity without building tuples of ids.
+    first = second = None
     seen = ()
     for field in plan:
         value = attributes[field]
         kind = kinds.get(type(value))
         if kind is None:
             kind = A.field_kind(value)
+        # Scalar metadata and literals need no alias check or container dispatch.
+        if kind not in _SLOT_KINDS:
+            continue
+        if first is None:
+            first = value
+        elif value is first:
+            continue
+        elif second is None:
+            second = value
+        elif value is second:
+            continue
+        else:
+            value_id = id(value)
+            if value_id in seen:
+                continue
+            seen += (value_id,)
         if kind == _NODE:
-            value_id = id(value)
-            if value_id in seen:
-                continue
-            seen += (value_id,)
-            append((field, None))
+            slots.append((field, None))
         elif kind == _LIST:
-            value_id = id(value)
-            if value_id in seen:
-                continue
-            seen += (value_id,)
             index = 0
             for item in value:
                 if isinstance(item, node_type):
-                    append((field, index))
+                    slots.append((field, index))
                 index += 1
-        elif kind == _STAGES or kind == _DICT:
-            value_id = id(value)
-            if value_id in seen:
-                continue
-            seen += (value_id,)
+        else:
             slots.extend(_container_slots(field, kind, value))
     return slots
 
@@ -136,23 +145,35 @@ def child_slots(node):
         return
     # Most identifiers and literals have a single scalar field. There is nothing to snapshot
     # for a leaf, but a field of the same name on another node can hold a child.
-    if len(plan) == 1 and A.FIELD_KINDS.get(type(attributes[plan[0]])) == A.FIELD_LEAF:
+    if len(plan) == 1 and A.FIELD_KINDS.get(type(attributes[plan[0]])) == _LEAF:
         return
-    # The values are read first, as the attributes were: a replacement during the walk does not change them.
-    values = [attributes[field] for field in plan]
+    # Snapshot field references together before yielding. Items in each list remain live.
+    snapshot = attributes.copy()
     kinds = A.FIELD_KINDS
     node_type = A.ASTNode
+    # Keep the same identity checks as child_slot_list on this streaming path.
+    first = second = None
     seen = ()
-    for field, value in zip(plan, values):
+    for field in plan:
+        value = snapshot[field]
         kind = kinds.get(type(value))
         if kind is None:
             kind = A.field_kind(value)
         if kind not in _SLOT_KINDS:
             continue
-        value_id = id(value)
-        if value_id in seen:
+        if first is None:
+            first = value
+        elif value is first:
             continue
-        seen += (value_id,)
+        elif second is None:
+            second = value
+        elif value is second:
+            continue
+        else:
+            value_id = id(value)
+            if value_id in seen:
+                continue
+            seen += (value_id,)
         if kind == _NODE:
             yield field, None
         elif kind == _LIST:

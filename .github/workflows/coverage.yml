@@ -22,6 +22,7 @@ name: Coverage
 #
 # The nightly run and a manual run also measure the translation matrix (tools/coverage/pairs.py): each leg translates
 # the native probes of every source language straight to its own languages, as the published rows define the cells.
+# Metal to WebGL runs on macOS so xcrun can check the uniform-shaped source before glslang checks the translation.
 # The publish job writes the matrix to coverage.json (its features in features/pairs/<source>-to-<target>.json), to
 # COVERAGE.md and to one pairs/<source>-to-<target>.md page of gaps per cell; a push to main keeps the last matrix.
 # GitHub starts the nightly run hours late, so a push that publishes a matrix older than MATRIX_AGE_HOURS
@@ -174,12 +175,36 @@ jobs:
           printf '@compute @workgroup_size(1)\nfn main() {}\n' > "$RUNNER_TEMP/tint-check.wgsl"
           node tools/coverage/webgpu/tint.mjs "$RUNNER_TEMP/webgpu/node_modules/webgpu" "$RUNNER_TEMP/tint-check.wgsl"
 
+      # Exercise Dawn's readback checks with deliberate mismatches as well as the translated WGSL probes.
+      - name: Check WGSL validation and WebGPU readbacks
+        timeout-minutes: 3
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/coverage/test_tint.py::test_tint_requires_the_subgroups_directive
+          tests/coverage/test_tint.py::test_election_readback_catches_an_inverted_result
+          tests/coverage/test_tint.py::test_workgroup_readback_checks_the_first_lane_and_the_trailing_guard
+          tests/coverage/test_tint.py::test_all_wgsl_workgroup_array_probes_run_in_both_directions
+
       # The release tools/coverage/upstream.py reads Slang's standard library from.
       - name: Install slangc ${{ env.SLANG_VERSION }}
         uses: ./.github/actions/install-slangc
         with:
           version: ${{ env.SLANG_VERSION }}
           sha256: ${{ env.SLANG_SHA256 }}
+
+      # Exercise each compiler's buffer bindings and use cosine in place of sine to test the comparator.
+      - name: Check SPIR-V interfaces and readbacks on lavapipe
+        timeout-minutes: 3
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+        run: >-
+          python -m tools.pytest_required -q -rs
+          'tests/coverage/test_execution_runtimes.py::test_the_native_probe_runs_as_the_spirv_its_compiler_writes[hlsl]'
+          'tests/coverage/test_execution_runtimes.py::test_the_native_probe_runs_as_the_spirv_its_compiler_writes[slang]'
+          'tests/coverage/test_execution_runtimes.py::test_the_native_probe_runs_as_the_spirv_its_compiler_writes[wgsl]'
+          'tests/coverage/test_execution_runtimes.py::test_the_reference_compiler_keeps_the_harness_interface[hlsl]'
+          'tests/coverage/test_execution_runtimes.py::test_the_reference_compiler_keeps_the_harness_interface[slang]'
+          'tests/coverage/test_execution_runtimes.py::test_the_reference_compiler_keeps_the_harness_interface[wgsl]'
 
       # slangc writes CUDA source for the Slang functions only CUDA has, and nvcc compiles it.
       - name: Install nvcc 13.0
@@ -218,6 +243,15 @@ jobs:
           python -m tools.coverage run --strict --execute --jobs 4 \
             --backend glsl --backend gles --backend webgl --backend hlsl --backend spirv --backend wgsl \
             --backend slang --backend opencl --output coverage-linux.json
+
+      # These Slang probes receive a device address in a uniform buffer, beyond the ordinary two-buffer runner.
+      - name: Check Slang aligned device accesses on lavapipe
+        timeout-minutes: 3
+        env:
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
+          CROSSTL_COVERAGE_CHECK_SLANG_ADDRESSES: "1"
+          CROSSTL_CONFORMANCE_MESA: host
+        run: python -m pytest -q --tb=short tests/coverage/test_slang_device_addresses.py
 
       # The rows are compile-only. Separately run every OpenCL C device check on PoCL and retain the full direct
       # OpenCL C to HLSL check, including input features with no matching feature in the HLSL output row.
@@ -260,14 +294,20 @@ jobs:
         run: |
           set -euo pipefail
           published="$RUNNER_TEMP/published"
-          if ! { git fetch --quiet --depth=1 origin coverage && mkdir -p "$published" \
-            && git archive FETCH_HEAD | tar -x -C "$published"; }; then
+          if ! git fetch --quiet --depth=1 origin coverage; then
+            branch="$(git ls-remote --heads origin refs/heads/coverage)"
+            if [ -n "$branch" ]; then
+              echo "::error::Could not fetch the published matrix inputs."
+              exit 1
+            fi
             echo "No published coverage defines the cells yet."
             exit 0
           fi
+          mkdir -p "$published"
+          git archive FETCH_HEAD | tar -x -C "$published"
           python -m tools.coverage run --pairs "$published/coverage.json" --strict --execute --jobs 4 \
             --backend glsl --backend gles --backend webgl --backend hlsl --backend spirv --backend wgsl \
-            --backend slang --backend opencl --output coverage-pairs-linux.json
+            --backend slang --backend opencl --group-by-compiler --output coverage-pairs-linux.json
 
       - name: Keep verdicts
         if: github.ref == 'refs/heads/main'
@@ -335,6 +375,18 @@ jobs:
           packages: hipcc=5.7.1-3 libamdhip64-dev=5.7.1-3
           recommends: "false"
 
+      # The host looks up the translated kernel and its buffers by name. Check those names in the compiled
+      # PTX or AMD code object with the vendor compiler already installed for this leg. No device is needed.
+      - name: Check compiled kernel and buffer names
+        if: matrix.backend == 'cuda' || matrix.backend == 'hip'
+        timeout-minutes: 3
+        env:
+          BACKEND: ${{ matrix.backend }}
+        run: |
+          python -m pip install pytest==9.2.0
+          python -m tools.pytest_required -q -rs \
+            "tests/test_translator/test_cuda_hip_native_runtime.py::test_the_vendor_compiler_keeps_the_names_that_the_host_needs[$BACKEND]"
+
       # The Mojo compiler and MAX's GPU package, at the release tools/coverage/upstream.py reads Mojo's standard library
       # from. They live in their own environment, and the wheels are pinned by digest.
       - name: Install mojo 1.2.0
@@ -379,9 +431,8 @@ jobs:
           BACKEND: ${{ matrix.backend }}
         run: python -m tools.coverage run --strict --jobs 4 --backend "$BACKEND" --output "coverage-$BACKEND.json"
 
-      # A spirv-to-X cell's SPIR-V probe is compiled from a GLSL probe, or an HLSL one for a construct GLSL cannot
-      # spell, and disassembled (tools/coverage/spirv_input.py). The nightly run installs those compilers after the
-      # rows, which do not use them.
+      # tools/coverage/spirv_input.py lowers GLSL, HLSL or Slang to SPIR-V for these cells.
+      # Pointer arithmetic and pointer locals require slangc. The rows do not need these compilers.
       - name: Install pinned glslang and SPIRV-Tools for the matrix
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         uses: ./.github/actions/install-shader-validators
@@ -391,6 +442,13 @@ jobs:
         uses: ./.github/actions/install-linux-dxc
         with:
           pinned: "true"
+
+      - name: Install slangc ${{ env.SLANG_VERSION }} for the matrix
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/install-slangc
+        with:
+          version: ${{ env.SLANG_VERSION }}
+          sha256: ${{ env.SLANG_SHA256 }}
 
       # The nightly run also measures the translation matrix into this leg's languages (tools/coverage/pairs.py). The
       # rows of the published report define its cells, and the report job reconciles them with this run's rows.
@@ -403,11 +461,17 @@ jobs:
         run: |
           set -euo pipefail
           published="$RUNNER_TEMP/published"
-          if ! { git fetch --quiet --depth=1 origin coverage && mkdir -p "$published" \
-            && git archive FETCH_HEAD | tar -x -C "$published"; }; then
+          if ! git fetch --quiet --depth=1 origin coverage; then
+            branch="$(git ls-remote --heads origin refs/heads/coverage)"
+            if [ -n "$branch" ]; then
+              echo "::error::Could not fetch the published matrix inputs."
+              exit 1
+            fi
             echo "No published coverage defines the cells yet."
             exit 0
           fi
+          mkdir -p "$published"
+          git archive FETCH_HEAD | tar -x -C "$published"
           python -m tools.coverage run --pairs "$published/coverage.json" --strict --jobs 4 --backend "$BACKEND" \
             --output "coverage-pairs-$BACKEND.json"
 
@@ -522,11 +586,17 @@ jobs:
         run: |
           set -euo pipefail
           published="$RUNNER_TEMP/published"
-          if ! { git fetch --quiet --depth=1 origin coverage && mkdir -p "$published" \
-            && git archive FETCH_HEAD | tar -x -C "$published"; }; then
+          if ! git fetch --quiet --depth=1 origin coverage; then
+            branch="$(git ls-remote --heads origin refs/heads/coverage)"
+            if [ -n "$branch" ]; then
+              echo "::error::Could not fetch the published matrix inputs."
+              exit 1
+            fi
             echo "No published coverage defines the cells yet."
             exit 0
           fi
+          mkdir -p "$published"
+          git archive FETCH_HEAD | tar -x -C "$published"
           python -m tools.coverage run --pairs "$published/coverage.json" --strict --execute --jobs 4 --backend rust \
             --output coverage-pairs-rust.json
 
@@ -591,13 +661,19 @@ jobs:
         run: |
           set -euo pipefail
           published="$RUNNER_TEMP/published"
-          if ! { git fetch --quiet --depth=1 origin coverage && mkdir -p "$published" \
-            && git archive FETCH_HEAD | tar -x -C "$published"; }; then
+          if ! git fetch --quiet --depth=1 origin coverage; then
+            branch="$(git ls-remote --heads origin refs/heads/coverage)"
+            if [ -n "$branch" ]; then
+              echo "::error::Could not fetch the published matrix inputs."
+              exit 1
+            fi
             echo "No published coverage defines the cells yet."
             exit 0
           fi
+          mkdir -p "$published"
+          git archive FETCH_HEAD | tar -x -C "$published"
           python -m tools.coverage run --pairs "$published/coverage.json" --strict --jobs 3 --backend metal \
-            --output coverage-pairs-metal.json
+            --group-by-compiler --output coverage-pairs-metal.json
 
       - uses: actions/upload-artifact@v7
         with:
@@ -692,6 +768,7 @@ jobs:
       cancel-in-progress: false
     outputs:
       published: ${{ steps.published.outputs.publish }}
+      revision: ${{ steps.replace.outputs.revision }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -712,35 +789,63 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          incoming="$(python -c 'import json; print(json.load(open("coverage.json"))["commit"])')"
+          if [ "$incoming" != "$GITHUB_SHA" ]; then
+            echo "::error::The incoming coverage was measured at another revision."
+            exit 1
+          fi
           if ! git fetch --quiet --depth=1 origin coverage; then
-            echo "No coverage branch yet; this run creates it."
+            # Only a successful ref lookup can distinguish a first publication from an unavailable branch.
+            branch="$(git ls-remote --heads origin refs/heads/coverage)"
+            if [ -n "$branch" ]; then
+              echo "::error::Could not fetch the existing coverage branch."
+              exit 1
+            fi
+            echo "No coverage branch yet. This run creates it."
             echo "publish=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git show FETCH_HEAD:history.csv > previous-history.csv || true
-          # The published report and its feature files, whose translation matrix a run that measured none keeps.
+          base="$(git rev-parse FETCH_HEAD)"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/previous"
-          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/previous" || true
-          published="$(git show FETCH_HEAD:coverage.json | python -c 'import json, sys; print(json.load(sys.stdin)["commit"])' || true)"
-          status=ahead
-          if [ -n "$published" ] && [ "$published" != "$GITHUB_SHA" ]; then
-            status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$published...$GITHUB_SHA" --jq .status || echo ahead)"
+          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/previous"
+          cp "$RUNNER_TEMP/previous/history.csv" previous-history.csv
+          index="$RUNNER_TEMP/previous/coverage.json"
+          published="$(python -c 'import json, sys; print(json.load(sys.stdin)["commit"])' < "$index")"
+          if ! [[ "$published" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The published coverage has no valid row revision."
+            exit 1
           fi
-          # A run that finishes after a run for a newer commit must not replace the newer data.
-          if [ "$status" != behind ]; then
+          status=ahead
+          if [ "$published" != "$GITHUB_SHA" ]; then
+            status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$published...$GITHUB_SHA" --jq .status)"
+          fi
+          if [ "$status" = ahead ]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          if [ "$status" != behind ]; then
+            echo "::error::Could not order the measured and published coverage revisions."
+            exit 1
           fi
           echo "The coverage branch already holds $published, which is newer than $GITHUB_SHA."
           # The nightly matrix takes longer than a push's rows, so on a busy main a push publishes newer rows first.
           # Those rows stay, and the matrix this run measured replaces the one they carry if that one is older.
           measured="$(python -c 'import json; print("pairs" in json.load(open("coverage.json")))')"
-          carried="$(git show FETCH_HEAD:coverage.json | python -c 'import json, sys; print(json.load(sys.stdin).get("matrix", {}).get("commit", ""))' || true)"
+          carried="$(python -c 'import json, sys; d = json.load(sys.stdin); print(d.get("matrix", d)["commit"] if d.get("pairs") else "")' < "$index")"
           newer=ahead
           if [ "$measured" != True ] || [ "$carried" = "$GITHUB_SHA" ]; then
             newer=no
           elif [ -n "$carried" ]; then
-            newer="$(gh api "repos/$GITHUB_REPOSITORY/compare/$carried...$GITHUB_SHA" --jq .status || echo ahead)"
+            if ! [[ "$carried" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::The published matrix has no valid revision."
+              exit 1
+            fi
+            newer="$(gh api "repos/$GITHUB_REPOSITORY/compare/$carried...$GITHUB_SHA" --jq .status)"
+            if [ "$newer" != ahead ] && [ "$newer" != behind ]; then
+              echo "::error::Could not order the measured and published matrix revisions."
+              exit 1
+            fi
           fi
           if [ "$newer" = ahead ]; then
             echo "This run's translation matrix replaces the one measured at ${carried:-no commit}."
@@ -777,9 +882,11 @@ jobs:
           retention-days: 7
 
       - name: Replace the coverage branch
+        id: replace
         if: steps.published.outputs.publish != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE: ${{ steps.published.outputs.base }}
         working-directory: ${{ runner.temp }}/site
         run: |
           set -euo pipefail
@@ -789,8 +896,11 @@ jobs:
           git add coverage.json features coverage.svg COVERAGE.md history.csv trend.svg languages
           if [ -d pairs ]; then git add pairs; fi
           git commit --quiet -m "Coverage for ${GITHUB_SHA::12}"
-          # The branch is one commit by design, so each publication replaces it.
-          git push --quiet --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:coverage
+          # Replace only the snapshot read above. An empty lease creates the branch only if it is still absent.
+          git push --quiet --force-with-lease="refs/heads/coverage:$BASE" \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/coverage
+          revision="$(git rev-parse HEAD)"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
           echo "Published https://github.com/${GITHUB_REPOSITORY}/blob/coverage/COVERAGE.md" >> "$GITHUB_STEP_SUMMARY"
 
   issues:
@@ -826,8 +936,19 @@ jobs:
       - name: Update the tracking and bug issues
         env:
           GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.publish.outputs.revision }}
         run: |
           set -euo pipefail
+          # A newer publication can finish while this job waits in the issue queue.
+          if ! [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The publication did not identify its coverage commit."
+            exit 1
+          fi
+          current="$(git ls-remote --exit-code --heads origin refs/heads/coverage | cut -f1)"
+          if [ "$current" != "$REVISION" ]; then
+            echo "A later publication superseded this report. Leaving issue reconciliation to that run."
+            exit 0
+          fi
           python -m tools.coverage issues published/coverage.json --repository "$GITHUB_REPOSITORY" | tee changes.txt
           {
             echo "### Issue changes"

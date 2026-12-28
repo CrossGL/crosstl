@@ -260,6 +260,8 @@ COUNTERPARTS = {
     # atomicLoad and atomicStore, and its max and min return nothing. Atomic.fetch_sub takes an Atomic value, where
     # CrossGL's atomicAdd, which it is of the negated operand (:data:`OTHER_NAMES`), takes the buffer element.
     "mojo": {
+        # The Mojo probe stores element zero of the pair.
+        "divmod": "float divmodQuotient(float, float)",
         "frexp": "float frexp(float, out int)",
         "modf": "float modf(float, out float)",
         # The probe supplies addition, shuffle_xor and a full warp in both cases.
@@ -580,6 +582,12 @@ OTHER_NAMES = {
         "warp.broadcast": "subgroupBroadcast({0}, 0u)",
         "warp.vote": "subgroupBallot({0}).x",
         "warp.match_any": "__match_any_sync(4294967295u, {0})",
+        # MAX compares bit patterns. For the uint32 probe, both the agreement
+        # test and the returned mask use only the low word of the ballots.
+        "warp.match_all": (
+            "(subgroupBallot(floatBitsToUint({0}) == subgroupBroadcastFirst(floatBitsToUint({0}))).x "
+            "== subgroupBallot(true).x ? subgroupBallot(true).x : 0u)"
+        ),
         "syncwarp": "subgroupBarrier",
         # MAX's block functions (max/gpu/primitives/block.mojo) are CrossGL's workgroup collectives over the one
         # workgroup whose block_size the probe names: sum, max and min give every thread the reduction (broadcast is

@@ -10,10 +10,12 @@ from ..refusals import (
 )
 from .array_utils import (
     format_c_style_array_declaration,
+    split_array_type_suffix,
 )
 from .image_access_contracts import (
     record_explicit_image_metadata,
 )
+from .metal_array_copies import metal_array_extent
 from .metal_buffer_handle_values import metal_buffer_handle_pointer_type
 from .metal_entry_return import (
     metal_entry_return_semantic_key,
@@ -36,6 +38,25 @@ from .metal_varyings import (
 from .stage_utils import (
     requests_early_fragment_tests,
 )
+
+
+def _fragment_word_output(semantic, mapped_type):
+    """Preserve the body-local declaration and export one uint for the Metal attribute."""
+    if semantic not in {"stencil", "sample_mask"}:
+        return {}
+    base, suffix = split_array_type_suffix(mapped_type)
+    base, suffix = base.strip(), suffix.replace(" ", "")
+    if base not in {"int", "uint"} or (
+        suffix and (semantic != "sample_mask" or suffix != "[1]")
+    ):
+        raise MetalRefusal(
+            f"Metal fragment output [[{semantic}]] requires one 32-bit integer word, got {mapped_type}"
+        )
+    return {
+        "field_type": "uint",
+        "mask_array": bool(suffix),
+        "unsigned_cast": base == "int",
+    }
 
 
 class MetalFunctionPartsMixin:
@@ -142,6 +163,32 @@ class MetalFunctionPartsMixin:
                 )
                 self.local_variable_types[name] = self.type_name_string(raw_type)
         return unsupported_metal_ray_function_table_parameter_diagnostics
+
+    def metal_stage_output_parameter(
+        self, parameter, raw_type, mapped_type, semantic, shader_type
+    ):
+        """Describe an output's local declaration and its field in the return structure."""
+        output = {
+            "name": parameter.name,
+            "raw_type": raw_type,
+            "mapped_type": mapped_type,
+            "semantic": semantic,
+            "attribute": self.metal_stage_output_parameter_attribute(
+                parameter, shader_type
+            ),
+        }
+        if shader_type == "fragment":
+            output.update(
+                _fragment_word_output(
+                    self.canonical_metal_semantic(semantic), mapped_type
+                )
+            )
+        elif (
+            shader_type == "vertex"
+            and self.canonical_metal_semantic(semantic) == "clip_distance"
+        ):
+            output["clip_count"] = metal_array_extent(mapped_type)
+        return output
 
     def metal_function_parameter_declarations(
         self,
@@ -281,15 +328,9 @@ class MetalFunctionPartsMixin:
             semantic = self.semantic_from_node(p)
             if self.is_graphics_stage_output_parameter(p, shader_type):
                 stage_output_parameters.append(
-                    {
-                        "name": p.name,
-                        "raw_type": raw_param_type,
-                        "mapped_type": param_type,
-                        "semantic": semantic,
-                        "attribute": self.metal_stage_output_parameter_attribute(
-                            p, shader_type
-                        ),
-                    }
+                    self.metal_stage_output_parameter(
+                        p, raw_param_type, param_type, semantic, shader_type
+                    )
                 )
                 continue
             if self.is_metal_mesh_payload_parameter(shader_type, p):

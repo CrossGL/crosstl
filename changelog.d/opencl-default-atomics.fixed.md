@@ -1,0 +1,1 @@
+OpenCL C round trips now keep sequential consistency for the default atomic operations. They also preserve atomic initialization, flag types and the expected value written back by a failed compare and exchange.

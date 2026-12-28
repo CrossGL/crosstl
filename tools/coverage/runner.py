@@ -14,7 +14,9 @@ from pathlib import Path
 
 from . import (
     decorations,
+    entries,
     execution,
+    gles_extensions,
     linking,
     metal_reflection,
     placeholders,
@@ -281,11 +283,13 @@ def _runs(feature: Feature, language: str) -> bool:
 
 
 def run_output(feature: Feature, language: str) -> Result:
+    driver, translated = None, ""
     semantic, _ = lower(feature)
 
     def result(outcome: str, detail: str = "") -> Result:
         tool = validators.TOOLS[language] if outcome in ("supported", "wrong") else ""
-        return Result(feature, "output", outcome, detail, tool, semantic)
+        verdict = Result(feature, "output", outcome, detail, tool, semantic)
+        return driver.judge(verdict, translated) if driver else verdict
 
     probe, refusal = None, ""
     try:
@@ -300,7 +304,9 @@ def run_output(feature: Feature, language: str) -> Result:
     # has no spelling for it: the target lacks the feature, so a refusal would not be a gap of CrossTL's.
     probed, rejected = _native_rejection(feature, language)
     if rejected:
-        return result("untested", f"the probe itself is rejected: {rejected}")
+        driver = gles_extensions.retry(feature, language, rejected)
+        if not driver:
+            return result("untested", f"the probe itself is rejected: {rejected}")
     if probe is None:
         return result("refused", refusal)
     # The semantic id stays the one :func:`.semantic.lower` found for the usual target.
@@ -327,19 +333,22 @@ def run_output(feature: Feature, language: str) -> Result:
         )
         return result("untested", f"{tool} is not installed")
     verdict = _validated(language, translated, feature.stage, "", feature.target)
-    if not verdict.accepted:
+    if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
         return result("wrong", verdict.log)
     comment = placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment))
-    lost = decorations.lost(feature, language, translated)
+    lost = entries.missing(language, feature.stage, translated) or decorations.lost(
+        feature, language, translated
+    )
     if lost:
         return result("wrong", lost)
-    ignored = (
-        spirv_input.ignores_nan(feature, translated) if language == "spirv" else ""
-    )
-    if ignored:
-        return result("wrong", ignored)
+    if language == "spirv":
+        missing = spirv_input.missing_struct_result(
+            feature, translated
+        ) or spirv_input.ignores_nan(feature, translated)
+        if missing:
+            return result("wrong", missing)
     # A graphics probe never runs; its Metal must keep the native probe's interface (tools/coverage/metal_reflection.py).
     moved = (
         metal_reflection.output_difference(feature, translated)
@@ -348,7 +357,7 @@ def run_output(feature: Feature, language: str) -> Result:
     )
     if moved:
         return result("wrong", moved)
-    if _runs(feature, language):
+    if not driver and _runs(feature, language):
         try:
             native = (
                 spirv_input.build(feature)
@@ -415,9 +424,12 @@ def _encodes_otherwise(feature: Feature) -> bool:
 
 
 def run_input(feature: Feature, language: str) -> Result:
+    driver, translated = None, ""
+
     def result(outcome: str, detail: str = "") -> Result:
         tool = validators.TOOLS[language] if outcome in ("supported", "wrong") else ""
-        return Result(feature, "input", outcome, detail, tool)
+        verdict = Result(feature, "input", outcome, detail, tool)
+        return driver.judge(verdict, translated) if driver else verdict
 
     try:
         if language == "spirv":
@@ -434,11 +446,19 @@ def run_input(feature: Feature, language: str) -> Result:
         return result("untested", f"{tool} is not installed")
     feature, native = _native_verdict(feature, language, probe.source, probe.entry)
     if not native.accepted:
-        return result("untested", f"the probe itself is rejected: {native.log}")
+        driver = gles_extensions.retry(feature, language, native.log)
+        if not driver:
+            return result("untested", f"the probe itself is rejected: {native.log}")
     backend = INPUT_BACKENDS[language]
     try:
         crossgl = translate(probe.source, probe.suffix, "cgl", backend)
         _keep(feature, "input", language, "crossgl.cgl", crossgl)
+        if entries.empty_import(crossgl):
+            if comment := placeholders.placeholder(crossgl):
+                return result(
+                    "wrong", placeholders.detail(comment, "after the round trip: ")
+                )
+            return result("wrong", entries.EMPTY_IMPORT)
         translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS[language], "cgl")
     except Refused as error:
         return result("refused", str(error))
@@ -452,12 +472,15 @@ def run_input(feature: Feature, language: str) -> Result:
         translated,
     )
     verdict = _validated(language, translated, feature.stage, "", feature.target)
-    if not verdict.accepted:
+    if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
         return result("wrong", f"after the round trip: {verdict.log}")
     # A placeholder in the CrossGL import is gone from the translation back, which writes only its neutral value.
     comment = placeholders.placeholder(crossgl) or placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment, "after the round trip: "))
+    lost = entries.missing(language, feature.stage, translated)
+    if lost:
+        return result("wrong", f"after the round trip: {lost}")
     lost = spirv_input.dropped(feature, translated) if language == "spirv" else ""
     if lost and not _encodes_otherwise(feature):
         return result("wrong", lost)
@@ -473,7 +496,7 @@ def run_input(feature: Feature, language: str) -> Result:
     )
     if moved:
         return result("wrong", f"after the round trip: {moved}")
-    if _runs(feature, language):
+    if not driver and _runs(feature, language):
         return replace(result("supported"), sources=(probe.source, translated))
     return result("supported")
 

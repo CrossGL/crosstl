@@ -368,16 +368,60 @@ def _vulkan_runtime():
     return None
 
 
-def _uniform_bindings(assembly):
-    """The bindings of the uniform buffers of ``assembly``."""
-    storage = set(re.findall(r"OpDecorate (%\S+) BufferBlock", assembly))
-    pointed = dict(re.findall(r"(%\S+) = OpTypePointer Uniform (%\S+)", assembly))
-    variables = dict(re.findall(r"(%\S+) = OpVariable (%\S+) Uniform\b", assembly))
-    return {
-        int(binding)
-        for name, binding in re.findall(r"OpDecorate (%\S+) Binding (\d+)", assembly)
-        if name in variables and pointed.get(variables[name]) not in storage
-    }
+def _buffer_arguments(assembly, files):
+    """Bind fixture buffers in descriptor order, including gaps left by source constants."""
+    slots = vulkan_resources.buffer_bindings(assembly)
+    if len(slots) < len(files) and "OpTypeImage" not in assembly:
+        # A compiler may have removed an unused input. Keep its place in a dense fixture.
+        for i in range(len(files)):
+            slots.setdefault((0, i), "inout")
+    assert len(slots) == len(
+        files
+    ), f"Cannot match {len(files)} buffers to {sorted(slots)}"
+    return [
+        f"{group}.{binding}:{mode}:{path}"
+        for ((group, binding), mode), path in zip(sorted(slots.items()), files)
+    ]
+
+
+def test_fixture_buffers_follow_the_spirv_slots_and_modes():
+    assembly = """
+OpDecorate %table DescriptorSet 2
+OpDecorate %table Binding 4
+OpDecorate %weights DescriptorSet 0
+OpDecorate %weights Binding 4
+OpDecorate %params DescriptorSet 0
+OpDecorate %params Binding 1
+%s = OpTypePointer StorageBuffer %B
+%u = OpTypePointer Uniform %C
+%table = OpVariable %s StorageBuffer
+%weights = OpVariable %s StorageBuffer
+%params = OpVariable %u Uniform
+"""
+    assert _buffer_arguments(assembly, ["constants", "input", "output"]) == [
+        "0.1:uniform:constants",
+        "0.4:inout:input",
+        "2.4:inout:output",
+    ]
+    with pytest.raises(AssertionError, match="Cannot match"):
+        _buffer_arguments(assembly, ["a", "b"])
+
+
+def test_a_folded_constant_can_leave_the_first_buffer_binding_empty():
+    assembly = """
+OpDecorate %out DescriptorSet 0
+OpDecorate %out Binding 1
+%p = OpTypePointer StorageBuffer %B
+%out = OpVariable %p StorageBuffer
+"""
+    assert _buffer_arguments(assembly, ["out"]) == ["0.1:inout:out"]
+    # A dense fixture may also include an unused input removed by the compiler.
+    assert _buffer_arguments(assembly, ["in", "out"]) == [
+        "0.0:inout:in",
+        "0.1:inout:out",
+    ]
+    with pytest.raises(AssertionError, match="Cannot match"):
+        _buffer_arguments(assembly.replace("Binding 1", "Binding 7"), ["in", "out"])
 
 
 def _run(tmp_path, env, assembly, buffers, groups=1):
@@ -389,25 +433,17 @@ def _run(tmp_path, env, assembly, buffers, groups=1):
     for path, (kind, values) in zip(files, buffers):
         path.write_bytes(struct.pack(f"<{len(values)}{kind}", *values))
     entry = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly).group(1)
-    images, slots, uniforms = [], range(len(files)), _uniform_bindings(assembly)
+    images = []
     if "OpTypeImage" in assembly:
-        # Every resource of WGSL output has a binding of its own, so that images move the buffers.
         records = vulkan_resources.declarations(assembly)
         images = [f"res:{vulkan_resources.manifest(records, tmp_path)}"]
-        bindings = {
-            int(b) for b in re.findall(r"OpDecorate %\S+ Binding (\d+)", assembly)
-        }
-        slots = sorted(bindings - {record["binding"] for record in records})
     ran = subprocess.run(
         [
             env["CROSSTL_CONFORMANCE_VKRUN"],
             str(binary),
             entry,
             *(str(groups), "1", "1"),
-            *(
-                f"{slot}:{'uniform' if slot in uniforms else 'inout'}:{path}"
-                for slot, path in zip(slots, files)
-            ),
+            *_buffer_arguments(assembly, files),
             *images,
         ],
         capture_output=True,
