@@ -200,7 +200,7 @@ WGSL = {
     **storage.WGSL,
     **samplers.WGSL,
     "global-constant": Template("outp[i] = fin[i] * SCALE;", "const SCALE: f32 = 2.0;"),
-    "runtime-array-length": Template("outp[i] = f32(arrayLength(&outp));"),
+    "runtime-array-length": Template("outp[i] = f32(arrayLength(&fin));"),
     "half": Template(
         "let v = f16(fin[i]);\noutp[i] = f32(v * v);", prelude="enable f16;"
     ),
