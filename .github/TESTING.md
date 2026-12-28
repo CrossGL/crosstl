@@ -51,6 +51,10 @@ touches Metal or Direct3D.
   late, a push to `main` that finds the published matrix more than six hours
   old starts a manual coverage run, which measures it as well.
   A late matrix can update the published cells while keeping newer rows.
+  The Linux and Metal jobs use `--group-by-compiler` to measure the Metal
+  to WebGL cell on macOS. Xcode checks the Metal fragment probes that read
+  uniforms. The same pinned glslang release checks the WebGL translations
+  on both hosts. Linux keeps the direct WebGL rows and their driver checks.
   If a branch read or revision comparison fails, the existing publication
   stays in place. Each issue job checks that its report is still published
   before reconciling any issues.
@@ -87,6 +91,18 @@ device fails that job. For the adapter and device selections that require
 every case to run, `python -m tools.pytest_required` accepts pytest's
 arguments and fails if a selected case skips.
 
+The CUDA and HIP coverage jobs compile a translated GLSL shader with
+`nvcc` or `hipcc` and check that the host can find the kernel and buffers
+by name in the resulting module. These checks need the vendor compilers
+but no GPU. They do not measure device execution.
+
+Linux coverage uses Tint and Dawn on Vulkan to check WGSL subgroup
+election and workgroup arrays. It also checks that an inverted vote, a
+changed first lane and a write past the last lane all fail comparison.
+For the HLSL, Slang and WGSL routes through SPIR-V, Linux coverage
+checks buffer bindings and workgroup sizes, and runs shaders on
+lavapipe to verify that replacing sine with cosine changes the result.
+
 A gating workflow runs on every pull request and uses a planning job, not a
 `paths` filter, to skip work, so its `result` job always reports.
 
@@ -107,7 +123,7 @@ Push a commit without the marker instead. When the branch is behind `main`,
 | `full-tests.yml` | The whole suite, split by test id into twelve shards (`tools/pytest_shard.py`), less the scoped tests a pull request or merge group cannot affect (`tools/pytest_scope.py`); shader validators; runtime parity with Mesa OpenGL and Vulkan on Linux, Metal on macOS and Direct3D on Windows; native compiler smoke tests |
 | `examples-test.yml` | Every example translated to each backend its category supports (`examples/test.py`); a backend may refuse only the pairs listed in its `EXPECTED_REJECTIONS` |
 | `coverage.yml` | Backend coverage, published to the [`coverage` branch](https://github.com/CrossGL/crosstl/blob/coverage/COVERAGE.md); `coverage-comment.yml` then comments a pull request's change against `main`. Its Windows job runs the HLSL compute probes on Direct3D 12 WARP, on pushes to `main`, nightly, and on pull requests that change the coverage engine, HLSL's front end or generator modules, or the files the D3D12 runtime executes with, but never in the merge queue (`tools/coverage/legs.py`) |
-| `lint.yml` | The pinned hooks in `.pre-commit-config.yaml`, except the local test hooks, on the files a change touches, and on every file when it changes the hooks |
+| `lint.yml` | The pinned hooks in `.pre-commit-config.yaml`, except the local test hooks, on changed files in pull requests and the merge queue. Hook configuration changes, weekly runs and manual runs check the entire tree |
 | `demo-project-testing.yml` | The MLX port: smoke tier on pull requests, native checks of the translator in the merge queue, full native, parity, corpus and host tier on `main` and nightly |
 | `computesharp.yml` | The ComputeSharp port: the upstream tests on Direct3D WARP on Windows as the baseline, and the translated tests on Metal on macOS and on Mesa OpenGL on Linux; its plan job skips the port's jobs when a change cannot affect it, and it ends in one `ComputeSharp validation result` check |
 | `conformance.yml` | Differential execution of `tests/conformance`; Linux on pull requests, all three platforms on `main` and nightly |
@@ -174,6 +190,17 @@ mkdir -p measured/conformance
 python -m tests.conformance.determinism --seeds 0,1,4242 --backends all --report measured/conformance/determinism.json
 python -m tools.tracker file --conformance measured/conformance --show determinism/
 ```
+
+The daily tracker also reads the latest open-source porting demo reports
+from a push to `main` or a manual run. To inspect the native checks, run
+`python -m tools.tracker file --demo measured/demo --show demo/` against the
+collected artifacts. Missing or rejected outputs share one report per
+backend. Each file needs a successful native check before its report can
+close. The full project checks share one report for translation errors,
+validation failures, invalid generated CrossGL and stale output references.
+A full successful rerun of each affected case resolves that report.
+A different revision can supply evidence only if the translator,
+demo files, workflow and project configuration have matching Git objects.
 
 If a source is missing or unreadable, CI warns and skips that source.
 An issue covering several inputs keeps earlier failures until a run measures

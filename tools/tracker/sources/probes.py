@@ -7,15 +7,15 @@ use a probe. Resolve each item only when a later report actually measures that d
 
 from __future__ import annotations
 
-import os
 import re
 import shlex
 from collections import defaultdict
 from dataclasses import dataclass, replace
 
 from tools.coverage import ir, linking
+from tools.coverage.report import execution_verdicts, link_verdicts
 
-from .. import text
+from .. import coverage_revisions, text
 from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 
 _RUNTIME = re.compile(r"on ([a-z][a-z0-9-]*), (.+)")
@@ -28,12 +28,6 @@ _EXECUTION = re.compile(
     r"|its native probe did not run \((?:timeout|runtime-error)\)"
     r"|the harness recorded no run of .+|.+ writes? no SPIR-V for it"
     r"|the runtime compiles the translation only at a lower version.*)"
-)
-_LINKING = (
-    "the driver stopped while linking",
-    "the driver compiles the translation only at a lower version",
-    linking.DRIVER,
-    linking.UNLINKED,
 )
 
 
@@ -81,7 +75,7 @@ class _Probe:
         return f"{route} {text.code(text.short(self.name))}"
 
 
-def _batches(items: set[str]) -> dict[str, str]:
+def _batches(items: set[str] | frozenset[str]) -> dict[str, str]:
     """An exceptional checker outage can affect thousands of probes. Keep the exact inventory per route."""
     routes = defaultdict(list)
     for item in items:
@@ -93,6 +87,20 @@ def _batches(items: set[str]) -> dict[str, str]:
     }
 
 
+def inventory_marker(
+    items: set[str], observed: set[str] | frozenset[str]
+) -> tuple[str, bool]:
+    """Record individual gaps when possible, otherwise require complete evidence for each affected route."""
+    marker = items_marker(items)
+    if len(marker) > 24_000:
+        marker = items_marker(text.digest(item) for item in items)
+    batched = len(marker) > 45_000
+    if batched:
+        expected = _batches(observed | items)
+        marker = items_marker(expected[route] for route in _batches(items))
+    return marker, batched
+
+
 def _finding(
     key: str,
     probes: list[_Probe],
@@ -102,13 +110,7 @@ def _finding(
 ) -> Finding:
     probes.sort(key=lambda p: p.item)
     items = {p.item for p in probes}
-    marker = items_marker(items)
-    if len(marker) > 24_000:
-        marker = items_marker(text.digest(item) for item in items)
-    batched = len(marker) > 45_000
-    if batched:
-        expected = _batches(observed | items)
-        marker = items_marker(expected[route] for route in _batches(items))
+    marker, batched = inventory_marker(items, observed)
     first = probes[0]
     matrix = bool(first.source)
     if matrix:
@@ -225,40 +227,30 @@ def _devices(value: str) -> set[str]:
     return {device.strip() for device in value.split(",")} - {""}
 
 
-def _checked(row: dict, field: str, device: str) -> bool:
-    """A feature's device name alone cannot establish a successful measurement."""
-    if field == "linked":
-        count = row.get("linked")
-        return (
-            type(count) is int
-            and count > 0
-            and device in _devices(row.get("linker", ""))
-        )
-    count = (row.get("executions") or {}).get(device)
-    total = row.get("executed")
-    return (
-        row.get("executes") is True
-        and type(total) is int
-        and type(count) is int
-        and 0 < count <= total
-    )
-
-
-def _checks(
-    row: dict, feature: dict, probe: _Probe, groups: dict, observed: set
-) -> None:
+def _missing_checks(feature: dict, probe: _Probe, groups: dict) -> None:
     """A missing verdict on one runtime can coexist with a measured result on another."""
+    reasons = feature.get("unrun", [])
+    if (
+        not isinstance(reasons, list)
+        or not all(isinstance(reason, str) for reason in reasons)
+        or not isinstance(feature.get("runtime_failures", {}), dict)
+        or any(
+            not isinstance(feature.get(field, ""), str)
+            for field in ("runtime", "linked")
+        )
+    ):
+        return
     devices = {
         field: _devices(feature.get(field, "")) for field in ("runtime", "linked")
     }
     blocked = {("runtime", device) for device in feature.get("runtime_failures", {})}
     missing = {}
-    for reason in sorted(set(feature.get("unrun", ()))):
+    for reason in sorted(set(reasons)):
         match = _RUNTIME.match(reason)
         if not match:
             continue
         device, message = match.groups()
-        if any(phrase in message for phrase in _LINKING):
+        if linking.missing_verdict(message):
             field = "linked"
             actionable = not re.search(
                 r"extension .+ unsupported in \w+ shader", reason
@@ -270,26 +262,18 @@ def _checks(
                 and "No second run repeats the kernel" not in reason
             )
         # Conflicting fields do not establish either a missing check or a recovery.
-        if device in devices[field]:
-            blocked.add((field, device))
-        elif (
-            (field, device) not in blocked
+        if (
+            device not in devices[field]
+            and (field, device) not in blocked
             and actionable
-            and feature["outcome"] == "supported"
         ):
             missing.setdefault((field, device), reason)
-    for field, names in devices.items():
-        for device in names:
-            if (field, device) in blocked:
-                continue
-            if _checked(row, field, device):
-                observed.add(replace(probe, runtime=device, check=field).item)
     for (field, device), reason in missing.items():
         key = make_key("probe", probe.language, field, device)
         groups[key].append(replace(probe, reason=reason, runtime=device, check=field))
 
 
-def _observations(items: set[str]) -> frozenset[str]:
+def observations(items: set[str] | frozenset[str]) -> frozenset[str]:
     """Match the earlier issue's marker even after a large outage shrinks to just one failing probe."""
     return frozenset(
         items | {text.digest(item) for item in items} | set(_batches(items).values())
@@ -313,6 +297,22 @@ def rows(report: dict, repository: str) -> Scan:
             continue
         if not row.get("offered"):
             continue
+        # Even a mismatch proves the checker ran. Require the same counters as the translation bug trackers.
+        for field, verdicts in (
+            ("runtime", execution_verdicts),
+            ("linked", link_verdicts),
+        ):
+            for feature, device in verdicts(row):
+                probe = _Probe(
+                    language,
+                    direction,
+                    feature["name"],
+                    feature["category"],
+                    "",
+                    runtime=device,
+                    check=field,
+                )
+                observed.add(probe.item)
         for feature in row.get("features", ()):
             name = feature["name"]
             detail = feature.get("detail") or ""
@@ -325,8 +325,8 @@ def rows(report: dict, repository: str) -> Scan:
                 continue
             if feature["outcome"] in _MEASURED:
                 observed.add(probe.item)
-                if feature["outcome"] != "refused":
-                    _checks(row, feature, probe, groups, observed)
+                if feature["outcome"] == "supported" and feature.get("unrun"):
+                    _missing_checks(feature, probe, groups)
     return Scan(
         "native probe checks",
         [
@@ -336,7 +336,7 @@ def rows(report: dict, repository: str) -> Scan:
         ("probe/",),
         "Every affected native probe now has a verdict from its checker.",
         commit=report.get("commit") or "",
-        observed=_observations(observed),
+        observed=observations(observed),
     )
 
 
@@ -370,18 +370,14 @@ def matrix(report: dict, repository: str) -> Scan:
         ("pair-check/",),
         "Every affected language pair now has a verdict for these probes.",
         commit=(report.get("matrix", report) or {}).get("commit") or "",
-        observed=_observations(observed),
+        observed=observations(observed),
     )
 
 
-def scan(report: dict, repository: str) -> list[Scan]:
-    """The published matrix can be older than its rows. CI only acts on checks of this revision."""
-    revision = os.environ.get("GITHUB_SHA")
-    scans = []
-    for source, stamp in ((rows, report), (matrix, report.get("matrix", report))):
-        commit = (stamp or {}).get("commit") or ""
-        if re.fullmatch("[0-9a-f]{40}", commit) and (
-            not revision or commit == revision
-        ):
-            scans.append(source(report, repository))
-    return scans
+def scan(report: dict, repository: str, *, published: bool = False) -> list[Scan]:
+    """Published reports have independent revisions verified together by the daily tracker."""
+    sources = {"backends": rows, "pairs": matrix}
+    return [
+        sources[name](report, repository)
+        for name, _ in coverage_revisions.sections(report, published=published)
+    ]

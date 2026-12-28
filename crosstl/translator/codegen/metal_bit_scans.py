@@ -16,7 +16,12 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["BIT_SCAN_FUNCTIONS", "emit_metal_bit_scan_helpers", "metal_bit_scan_call"]
+__all__ = [
+    "BIT_SCAN_FUNCTIONS",
+    "emit_metal_bit_scan_helpers",
+    "metal_bit_scan_call",
+    "metal_bit_scan_types",
+]
 
 BIT_SCAN_FUNCTIONS = frozenset({"findMSB", "findLSB"})
 
@@ -33,6 +38,14 @@ def _metal_operand_type(type_name):
     if match:
         return ("int" if match.group(1) == "i" else "uint") + match.group(2)
     return None
+
+
+def metal_bit_scan_types(codegen, argument_type):
+    """The helper parameter and its signed result, with one index per input lane."""
+    operand = _metal_operand_type(
+        codegen.map_type(argument_type)
+    ) or _metal_operand_type(argument_type)
+    return (operand, operand.removeprefix("u")) if operand else (None, None)
 
 
 def _helper_body(name, operand, result):
@@ -54,15 +67,12 @@ def metal_bit_scan_call(codegen, name, args):
     if len(args or ()) != 1:
         return codegen.refuse_lowering(f"{name}: it takes one integer operand", "0")
     argument_type = codegen.expression_result_type(args[0])
-    operand = _metal_operand_type(
-        codegen.map_type(argument_type)
-    ) or _metal_operand_type(argument_type)
+    operand, result = metal_bit_scan_types(codegen, argument_type)
     if operand is None:
         return codegen.refuse_lowering(
             f"{name}: the operand ({argument_type}) is not a 32-bit int or uint scalar or vector",
             "0",
         )
-    result = "int" + operand.removeprefix("uint").removeprefix("int")
     helper = f"crosstl_{name}_{operand}"
     helpers = codegen.__dict__.setdefault("metal_bit_scan_helpers", {})
     helpers.setdefault(

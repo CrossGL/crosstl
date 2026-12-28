@@ -450,9 +450,15 @@ bool ReportHitOptix(float tHit, uint hitKind, expand each T attribs);
         Param(Type("uint")),
     )
     assert probes.build(features["printf"], "slang").source.count('printf("");') == 1
+    for language in ("slang", "crossgl"):
+        assert (
+            'getStringHash("CrossGL")' in probes.build(
+                features["getStringHash"], language
+            ).source
+        )
 
 
-def test_slang_type_packs_hold_one_int_and_tuples_are_read_through_their_first_member():
+def test_slang_type_packs_hold_one_int_and_concat_keeps_both_members():
     text = """
 //@public:
 __intrinsic_op($(kIROp_MakeTuple))
@@ -471,7 +477,14 @@ Tuple<T, U> concat<each T, each U>(Tuple<T> t, Tuple<U> u)
     assert concat.params == (Param(tuple_of("int", 1)), Param(tuple_of("int", 1)))
     native = probes.build(features["concat"], "slang").source
     assert "Tuple<int> a0 = Tuple<int>(iin[i + 0u]);" in native
-    assert "int r = concat(a0, a1)._0;" in native
+    for language, pair in (("slang", "int2"), ("crossgl", "ivec2")):
+        source = probes.build(features["concat"], language).source
+        assert source.count("concat(") == 1
+        assert "Tuple<int, int> joined = concat(a0, a1);" in source
+        assert f"{pair} r = {pair}(joined._0, joined._1);" in source
+        baseline = probes.build(features["concat"], language, baseline=True).source
+        assert "concat(" not in baseline
+        assert f"{pair} r = {pair}(a0._0, a1._0);" in baseline
     crossgl = probes.build(features["makeTuple"], "crossgl").source
     assert "int r = makeTuple(a0)._0;" in crossgl
 

@@ -4645,9 +4645,9 @@ class GLSLCodeGen(
         self.validate_glsl_function_call_graph()
         return finish_glsl_program_requirements(self, code)
 
-    def annotate_glsl_control_flow_intervals(self, function):
+    def annotate_glsl_control_flow_intervals(self, function, *, lexical=None):
         constants = self.initial_literal_int_constants(function)
-        lexical = self.glsl_scalar_array_view_lexical_bindings(function)
+        lexical = lexical or self.glsl_scalar_array_view_lexical_bindings(function)
         replay_depth = 0
         replay_budget = 4096
         replay_intervals = {}
@@ -8955,6 +8955,8 @@ class GLSLCodeGen(
         body = getattr(func, "body", [])
         self.current_glsl_resource_function_call_semantic_locations = (
             self.glsl_resource_function_call_semantic_locations(func)
+            if self.glsl_resource_function_semantic_call_plans
+            else {}
         )
         for copy_type, copy_name, input_name in precise_parameter_copies:
             declaration = format_c_style_array_declaration(copy_type, copy_name)

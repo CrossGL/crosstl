@@ -44,7 +44,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # Keep merge bases available for the three-dot diff. The selector
+          # reads file names from Git and needs only its own source on disk.
           fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /demos/integrations/computesharp/ci_plan.py
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:

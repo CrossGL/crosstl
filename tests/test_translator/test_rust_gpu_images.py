@@ -601,3 +601,32 @@ void main(uint3 id : SV_DispatchThreadID) {
     assert "tex.query_size::<UVec2>().as_ivec2().y" in flat
     assert "UVec4::new(count, width, layers, id.x)" in flat
     assert_generated_rust_smoke_compiles(code, tmp_path)
+
+
+@pytest.mark.parametrize("prefix, scalar", [("", "f32"), ("i", "i32"), ("u", "u32")])
+def test_uniform_subpass_input_is_a_typed_image_with_a_constant_coordinate(
+    tmp_path, prefix, scalar
+):
+    source = f"""
+shader Probe {{
+    struct FragmentOutput {{ vec4 color; }}
+    fragment {{
+        buffer {prefix}vec4* values;
+        layout(input_attachment_index = 3, set = 2, binding = 5) uniform {prefix}subpassInput __subpass_result;
+        FragmentOutput main() {{
+            FragmentOutput output;
+            values[0] = subpassLoad(__subpass_result);
+            output.color = vec4(0.0);
+            return output;
+        }}
+    }}
+}}
+"""
+    code = _translate(source, tmp_path)
+    assert "input_attachment_index = 3, descriptor_set = 2, binding = 5" in code
+    assert f"__subpass_result: &Image!(subpass, type={scalar}, sampled=false)" in code
+    assert "let mut __subpass_result_ =" in code
+    assert "image = in(reg) __subpass_result," in code
+    assert code.count("OpImageRead") == 1
+    assert "OpConstantNull typeof*{coord}" in code
+    assert_generated_rust_smoke_compiles(code, tmp_path)

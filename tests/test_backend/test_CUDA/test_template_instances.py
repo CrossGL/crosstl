@@ -124,3 +124,31 @@ template __global__ void fold<Op::Mul>(float*);
     code = _translate(tmp_path, source, "hlsl")
     assert "apply_Op_Mul(d[0], d[1])" in code
     _check("hlsl", code)
+
+
+def test_substitution_builds_one_matcher_per_instance(monkeypatch):
+    from crosstl.backend.common_ast import MemberAccessNode
+    from crosstl.backend.CUDA import template_instances
+
+    patterns = []
+    compile_parameters = template_instances._parameter_pattern
+
+    def compile_once(bound):
+        patterns.append(tuple(bound))
+        return compile_parameters(bound)
+
+    monkeypatch.setattr(template_instances, "_parameter_pattern", compile_once)
+    for ty, count in (("float", "4"), ("unsigned int", "8")):
+        field = MemberAccessNode("T", "N")
+        values = [field, "T", "T[N]", "N + N", "T2", "N_", '"T[N]"']
+        template_instances._substitute(values, {"T": ty, "N": count})
+        assert values[1:] == [
+            ty,
+            f"{ty}[{count}]",
+            f"{count} + {count}",
+            "T2",
+            "N_",
+            '"T[N]"',
+        ]
+        assert field.member == "N"
+    assert patterns == [("T", "N"), ("T", "N")]

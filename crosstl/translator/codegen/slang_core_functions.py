@@ -134,12 +134,65 @@ def _integer_median3_helper(codegen, slang_type):
     return name
 
 
+_TYPED_HANDLE_LOOKUPS = frozenset(
+    {
+        "defaultGetDescriptorFromHandle",
+        "getDescriptorFromDynamicResourceHeap",
+    }
+)
+
+
+def _is_typed_descriptor_handle_operand(codegen, argument) -> bool:
+    """Whether ``argument`` carries a typed ``DescriptorHandle<T>`` rather than raw handle words."""
+    func = getattr(argument, "function", None)
+    callee = (
+        getattr(func, "name", func)
+        if func is not None
+        else getattr(argument, "name", None)
+    )
+    if isinstance(callee, str) and getattr(argument, "args", None) is not None:
+        base = callee.split("<", 1)[0].strip()
+        if (
+            base == "DescriptorHandle"
+            and "<" in callee
+            and callee.rstrip().endswith(">")
+        ):
+            return True
+        if base == "nonuniform" and len(argument.args) == 1:
+            return _is_typed_descriptor_handle_operand(codegen, argument.args[0])
+    slang_type = _slang_type(codegen, argument)
+    if slang_type is None:
+        return True
+    base = slang_type.split("<", 1)[0].strip()
+    return base == "DescriptorHandle" or slang_type.endswith(".Handle")
+
+
 def generate_slang_core_function_call(codegen, callee, arguments):
     """Slang source of a call to a core-module function that needs more than its name, or ``None``.
 
     ``callee`` is a built-in the program does not declare. Refuses a call with the wrong number of operands and a
     three-operand minimum, maximum or median whose operand type is unknown.
     """
+    base_callee = callee.split("<", 1)[0].strip() if isinstance(callee, str) else ""
+    if base_callee in _TYPED_HANDLE_LOOKUPS:
+        if base_callee == "getDescriptorFromDynamicResourceHeap":
+            if len(arguments) != 2:
+                return codegen.refuse_lowering(
+                    f"Slang {base_callee}: requires 2 arguments, got {len(arguments)}",
+                    f"{base_callee}()",
+                )
+        elif not (1 <= len(arguments) <= 2):
+            return codegen.refuse_lowering(
+                f"Slang {base_callee}: requires 1 or 2 arguments, got {len(arguments)}",
+                f"{base_callee}()",
+            )
+        if not _is_typed_descriptor_handle_operand(codegen, arguments[0]):
+            found = _slang_type(codegen, arguments[0]) or "untyped value"
+            return codegen.refuse_lowering(
+                f"Slang {base_callee}: requires a typed DescriptorHandle<T> argument, got '{found}'",
+                f"{base_callee}()",
+            )
+        return None
     if callee == "ClusterID" and not arguments:
         # HLSL's function returns uint.
         return "uint(GetClusterID())"

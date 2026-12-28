@@ -12,7 +12,7 @@ spelling and each CrossGL image built-in to the spirv-std method that issues the
 - ``texelFetch``, ``textureSize``, ``textureQueryLevels`` and ``textureSamples`` read the image alone:
   ``t.fetch_with_lod(P, lod)``, ``t.query_size_lod::<UVec2>(lod).as_ivec2()``;
 - ``imageLoad``, ``imageStore``, ``imageSize`` and ``subpassLoad`` read and write storage images and input
-  attachments: ``t.read(P)``, ``unsafe { t.write(P, v) }``, ``t.read_subpass(IVec2::ZERO)``.
+  attachments via ``t.read(P)``, ``unsafe { t.write(P, v) }`` and a constant-coordinate ``OpImageRead``.
 
 spirv-std's combined image-sampler type (``SampledImage``) has only ``sample``, ``sample_by_lod`` and the size
 queries, so a CrossGL combined sampler (``sampler2D t`` read without an explicit sampler) is split, as the HLSL and
@@ -1051,8 +1051,25 @@ def _narrowed_texel(generator, argument, value, shape):
     return f"({value}).x" if count == 1 else f"({value}).{_LANES[:count]}()"
 
 
+def _subpass_read(shape, reference):
+    """Vulkan VUID-StandaloneSpirv-SubpassData-04660 requires a constant zero coordinate.
+    spirv-std loads even IVec2::ZERO through a pointer until rustc optimizes the call.
+    """
+    result, coord = "__subpass_result", "__subpass_coord"
+    while result in reference or coord in reference:
+        result, coord = result + "_", coord + "_"
+    vector = _GLAM_VECTORS[shape.scalar] + "4"
+    return (
+        f"{{ let {coord} = IVec2::ZERO; let mut {result} = {vector}::ZERO; unsafe {{ asm!("
+        '"%image = OpLoad _ {image}", "%zero = OpConstantNull typeof*{coord}", '
+        '"%value = OpImageRead typeof*{result} %image %zero", "OpStore {result} %value", '
+        f"image = in(reg) {reference}, coord = in(reg) &{coord}, result = in(reg) &mut {result},"
+        f") }}; {result} }}"
+    )
+
+
 def _image_only_call(generator, name, arguments):
-    image, shape, _reference = _image_operand(generator, arguments[0])
+    image, shape, reference = _image_operand(generator, arguments[0])
     if image is None:
         return None
     rest = list(arguments[1:])
@@ -1101,7 +1118,7 @@ def _image_only_call(generator, name, arguments):
         call = _storage_call(generator, name, image, shape, rest, generated)
     elif name == "subpassLoad" and shape.dim == "subpass" and not rest:
         if not shape.multisampled:
-            call = f"{image}.read_subpass(IVec2::ZERO)"
+            call = _subpass_read(shape, reference)
     if call is None:
         return _refuse(
             generator,

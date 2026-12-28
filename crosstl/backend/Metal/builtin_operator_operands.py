@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from .MetalAst import InitializerListNode
 
-__all__ = ("operands_have_no_class_type",)
+__all__ = ("builtin_integer_result", "operands_have_no_class_type")
 
 
 def _declared_aggregate(codegen, type_text) -> bool:
@@ -26,6 +26,44 @@ def _declared_aggregate(codegen, type_text) -> bool:
         or name in codegen.metal_enum_arithmetic_types
         or name in codegen.type_alias_enum_declarations
     )
+
+
+def _plain_integer(codegen, name):
+    if not isinstance(name, str):
+        return None
+    info = codegen.metal_scalar_arithmetic_types.get(name)
+    if info is None or info[0] != "integer":
+        return None
+    if (
+        name in codegen.local_type_alias_names
+        or name in codegen.scalar_alias_names
+        or name in codegen.type_aliases
+        or _declared_aggregate(codegen, name)
+    ):
+        return None
+    return info
+
+
+def builtin_integer_result(codegen, operator, left_type, right_type):
+    """Apply the usual arithmetic conversions to two known built-in integers.
+
+    After operator selection, these operations on unaliased scalar integers
+    need no pointer, vector, matrix or class conversion checks. Shifts promote
+    the left operand separately and comparisons have a boolean result.
+    """
+    if (
+        operator not in {"+", "-", "*", "/", "%", "&", "|", "^"}
+        or codegen.template_type_bindings
+        or codegen.template_value_bindings
+    ):
+        return None
+    left = _plain_integer(codegen, left_type)
+    if left is None:
+        return None
+    right = _plain_integer(codegen, right_type)
+    if right is None:
+        return None
+    return codegen.metal_common_integer_type(left, right)
 
 
 def _builtin_descriptor(descriptor) -> bool:

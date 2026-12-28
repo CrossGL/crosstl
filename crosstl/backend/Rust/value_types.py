@@ -742,6 +742,8 @@ class RustValueTypeMixin:
             return packing[1]
 
         if "::" in function_name:
+            if self.acceleration_address_type(function_name) is not None:
+                return "accelerationStructureEXT"
             library_type = self.infer_glam_library_associated_type(function_name, args)
             if library_type is not None:
                 return library_type

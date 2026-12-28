@@ -1,0 +1,1 @@
+OpenCL C translations keep pipe access qualifiers, packet types and work-group or sub-group reservations through CrossGL. OpenCL output checks packet pointers and reservation arguments before generating code.
