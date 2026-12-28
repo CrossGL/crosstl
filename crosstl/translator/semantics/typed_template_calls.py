@@ -30,15 +30,16 @@ from .hub_types import HubType, type_from_node
 from .narrow_generic_calls import (
     NarrowGenericCalls,
     _Binding,
+    _binding_from_value,
     _is_narrow,
     explicit_call_parts,
 )
 from .overloaded_functions import (
     _EXACT,
     _argument_type,
+    _Enumeration,
     _rank,
     _signature,
-    enumeration_of,
     enumeration_types,
     separates_overloads,
 )
@@ -235,10 +236,18 @@ class _Instances(NarrowGenericCalls):
     def _argument_binding(self, argument):
         if isinstance(literal_value(argument), float):
             return None
-        enumeration = enumeration_of(argument, self.legalizer.scope)
-        if enumeration is not None:
-            return self._type_binding(A.NamedType(enumeration))
-        return super()._argument_binding(argument)
+        scope = self.legalizer.scope
+        if not scope.enumerations[0]:
+            return super()._argument_binding(argument)
+        known = _argument_type(argument, scope)
+        if isinstance(known, _Enumeration):
+            return self._type_binding(A.NamedType(str(known)))
+        binding = super()._argument_binding(argument)
+        if binding is None and isinstance(known, HubType):
+            # An operator promoted an enumerator whose declared type has
+            # no HubType of its own.
+            return _binding_from_value(known)
+        return binding
 
     def _bindings(self, primary, node, explicit):
         """Also binds a value parameter to the number a call names for it, as in ``power<T, 2>(x)``."""
