@@ -149,9 +149,13 @@ def _keep(
 @functools.lru_cache(maxsize=None)
 def _checker(language: str, target: str) -> str:
     """The versions of the tools that check ``language`` for ``target``, and a digest of the code that runs them."""
-    versions = [
-        validators.version(tool) for tool in validators.toolchain(language, target)
-    ]
+    versions = []
+    for tool in validators.toolchain(language, target):
+        version = validators.version(tool)
+        if tool == "nvcc" and not version:
+            # A generic driver banner cannot identify the compiler behind a cached verdict.
+            return ""
+        versions.append(version)
     code = [
         Path(module.__file__).read_bytes() for module in (validators, rustgpu, tint)
     ]
@@ -165,12 +169,10 @@ def _checker(language: str, target: str) -> str:
 def _verdict(
     language: str, source: str, stage: str, entry: str, target: str
 ) -> validators.Verdict:
-    if not _verdicts:
+    if not _verdicts or not (checker := _checker(language, target)):
         return validators.validate(language, source, stage, entry, target)
     digest = hashlib.sha256(
-        "\0".join(
-            (language, target, stage, entry, _checker(language, target), source)
-        ).encode()
+        "\0".join((language, target, stage, entry, checker, source)).encode()
     ).hexdigest()
     path = Path(_verdicts, digest)
     try:
