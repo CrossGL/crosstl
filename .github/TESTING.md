@@ -51,6 +51,10 @@ touches Metal or Direct3D.
   late, a push to `main` that finds the published matrix more than six hours
   old starts a manual coverage run, which measures it as well.
   A late matrix can update the published cells while keeping newer rows.
+  The Linux and Metal jobs use `--group-by-compiler` to measure the Metal
+  to WebGL cell on macOS. Xcode checks the Metal fragment probes that read
+  uniforms. The same pinned glslang release checks the WebGL translations
+  on both hosts. Linux keeps the direct WebGL rows and their driver checks.
   If a branch read or revision comparison fails, the existing publication
   stays in place. Each issue job checks that its report is still published
   before reconciling any issues.

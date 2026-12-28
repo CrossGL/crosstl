@@ -7,7 +7,8 @@ differs from the published one. ``tools`` lists the reference tool of every lang
 you can tell before a local run which rows it will report as untested.
 
 ``run --pairs REPORT`` measures the translation matrix (:mod:`.pairs`) instead of rows: the cells that the rows of
-``REPORT``, a merged report, define, for each ``--backend`` as the target. ``merge`` adds such reports' cells to the
+``REPORT``, a merged report, define, for each ``--backend`` as the target. CI adds ``--group-by-compiler`` to check
+Metal to WebGL on the host that can compile both shaders. ``merge`` adds such reports' cells to the
 rows. ``publish --previous`` keeps the previously published matrix when the report has none, and ``publish --matrix``
 puts a report's matrix in place of the one another report holds, so that a nightly run that finishes after a push
 published newer rows still publishes the matrix it measured. ``matrix-due REPORT`` prints ``due=true`` when the
@@ -63,6 +64,11 @@ def _parser() -> argparse.ArgumentParser:
         metavar="REPORT",
         help="measure the translation matrix cells into each --backend instead of rows; REPORT, a merged report of "
         "every row, defines the cells",
+    )
+    run.add_argument(
+        "--group-by-compiler",
+        action="store_true",
+        help="with --pairs, measure Metal to WebGL with the Metal job, which has both compilers",
     )
     run.add_argument(
         "--feature",
@@ -211,9 +217,14 @@ def _run_pairs(args: argparse.Namespace) -> int:
         print(f"error: cannot read {args.pairs}: {error}", file=sys.stderr)
         return 2
     targets = [t for t in args.backend or LANGUAGES if t in runner.OUTPUT_BACKENDS]
+    hosts = pairs.COMPILER_HOSTS if args.group_by_compiler else {}
+    checked = targets.copy()
+    for (_, target), host in hosts.items():
+        if host in targets and target not in checked:
+            checked.append(target)
     missing = [
         f"{target} ({validators.TOOLS[target]})"
-        for target in targets
+        for target in checked
         if not validators.available(target)
     ]
     if args.strict and missing:
@@ -222,7 +233,9 @@ def _run_pairs(args: argparse.Namespace) -> int:
     catalog = functools.cache(
         lambda language: features.load(language, offline=args.offline)
     )
-    measured = pairs.plan(rows["backends"], targets, catalog, args.feature or ())
+    measured = pairs.plan(
+        rows["backends"], targets, catalog, args.feature or (), hosts=hosts
+    )
     results = runner.run(measured.jobs, args.jobs or None, keep=args.keep)
     results += measured.results
     if args.execute:
@@ -239,7 +252,7 @@ def _run_pairs(args: argparse.Namespace) -> int:
             print(f"error: no executable {', '.join(idle)} probe ran", file=sys.stderr)
             return 2
     data = report.build(
-        results, targets, [], execute=args.execute, cells=measured.cells
+        results, checked, [], execute=args.execute, cells=measured.cells
     )
     report.write(data, args.output)
     print(report.summary(data))
@@ -262,6 +275,9 @@ def _run(args: argparse.Namespace) -> int:
         return 2
     if args.pairs:
         return _run_pairs(args)
+    if args.group_by_compiler:
+        print("error: --group-by-compiler needs --pairs", file=sys.stderr)
+        return 2
     languages = args.backend or LANGUAGES
     directions = [args.direction] if args.direction else list(DIRECTIONS)
     missing = [
