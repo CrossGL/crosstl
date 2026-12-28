@@ -174,6 +174,34 @@ def _finding(
     missing_ir: set[str],
     observed: set[str],
 ) -> Finding:
+    """A new probe or lowering can fix construction and native validation failures alone."""
+    finding = _report(key, probes, repository, missing_ir, observed)
+    independent = [
+        p
+        for p in probes
+        if not _PARAMETER.fullmatch(p.reason) and not p.invalid_reference()
+    ]
+    if len(independent) == len(probes):
+        return finding
+    # Regenerate the inventory, reproduction, labels and weight together for stale reports.
+    return replace(
+        finding,
+        recheck_after=("tools/coverage/",),
+        independent=(
+            _report(key, independent, repository, missing_ir, observed)
+            if independent
+            else None
+        ),
+    )
+
+
+def _report(
+    key: str,
+    probes: list[_Probe],
+    repository: str,
+    missing_ir: set[str],
+    observed: set[str],
+) -> Finding:
     probes.sort(key=lambda p: p.item)
     items = {p.item for p in probes}
     marker, batched = inventory_marker(items, observed)
@@ -324,10 +352,6 @@ def _finding(
             "effort:medium",
         ),
         weight=len(probes),
-        # Changes to the probe or its lowering can resolve a reference-only gap.
-        recheck_after=(
-            ("tools/coverage/",) if construction + len(invalid) == len(probes) else ()
-        ),
     )
 
 

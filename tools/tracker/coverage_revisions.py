@@ -91,19 +91,15 @@ def for_checkout(scans: list[Scan], github: GitHub, revision: str) -> list[Scan]
             f"Measured at [`{measured[:12]}`](https://github.com/{github.repository}/commit/{measured}). "
             "Later changes may affect this result. Reproduce it on `main` before starting a fix.\n\n"
         )
-        current.append(
-            replace(
-                source,
-                create_only=True,
-                findings=[
-                    replace(f, body=note + f.body)
-                    for f in source.findings
-                    if not f.recheck_after
-                    or (
-                        paths is not None
-                        and not any(p.startswith(f.recheck_after) for p in paths)
-                    )
-                ],
-            )
-        )
+        historical = []
+        for finding in source.findings:
+            if finding.recheck_after and (
+                paths is None
+                or any(path.startswith(finding.recheck_after) for path in paths)
+            ):
+                if finding.independent is None:
+                    continue
+                finding = finding.independent
+            historical.append(replace(finding, body=note + finding.body))
+        current.append(replace(source, create_only=True, findings=historical))
     return current

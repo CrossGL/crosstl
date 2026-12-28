@@ -167,6 +167,64 @@ def test_probe_builder_changes_require_an_updated_measurement(daily, paths, expe
     assert not any(a.key == key for a in engine.plan(scans, applied([created]))[0])
 
 
+def test_stale_groups_keep_independent_probe_and_translation_failures(daily):
+    data = report(ROWS, ROWS, "supported")
+    data["backends"] = [
+        backend_row(
+            "opencl",
+            "output",
+            [
+                feature_entry(
+                    "copy", "untested", detail="no probe for parameters of type event_t"
+                ),
+                feature_entry(
+                    "cos",
+                    "untested",
+                    detail="the probe itself is rejected: invalid identifier",
+                ),
+            ],
+        )
+    ]
+    device = "vulkan-lavapipe"
+
+    def missing(source, target, name, role):
+        reason = (
+            f"on {device}, {role} did not run (invalid)\nerror: line 36: invalid layout"
+        )
+        feature = feature_entry(name, "supported", "compute") | {"unrun": [reason]}
+        return backend_row(source, "input", [feature]) | {
+            "source": source,
+            "target": target,
+            "executes": True,
+            "executed": 0,
+            "executions": {},
+        }
+
+    data["pairs"] = [
+        missing("wgsl", "glsl", "shared-memory", "its native probe"),
+        missing("hlsl", "wgsl", "barrier-in-loop", "the translation"),
+    ]
+    current = daily(data | {"commit": HEAD, "matrix": {"commit": HEAD}}, History({}))
+    actions, waiting = engine.plan(current, [])
+    assert not waiting and len(actions) == 2
+    assert all(len(items_of(a.body)) == 2 for a in actions)
+    for paths in (["tools/coverage/execution.py"], [f"docs/{n}" for n in range(300)]):
+        older = daily(data, History({ROWS: changed(ROWS, *paths)}))
+        kept, waiting = engine.plan(older, [])
+        assert not waiting
+        assert {a.key: items_of(a.body) for a in kept} == {
+            "probe/opencl/validator": {"opencl/output/function/cos"},
+            f"pair-check/wgsl/runtime/{device}": {
+                f"runtime/{device}/hlsl/wgsl/compute/barrier-in-loop"
+            },
+        }
+        assert all(
+            "event_t" not in a.body and "shared-memory" not in a.body for a in kept
+        )
+        assert all(f"/commit/{ROWS}" in a.body for a in kept)
+        assert engine.plan(older, applied(actions)) == ([], 0)
+
+
 @pytest.mark.parametrize(
     "answer",
     [

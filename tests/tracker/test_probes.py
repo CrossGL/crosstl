@@ -392,7 +392,9 @@ def test_invalid_reference_spirv_follows_the_source_checker_across_targets():
     emitted = _runtime_cell("wgsl", _supported("tile", unrun=[TRANSLATED]))
     (combined,) = _matrix(emitted, *cells).findings
     assert combined.key == finding.key and combined.weight == 3
-    assert not combined.recheck_after
+    assert combined.recheck_after and combined.independent
+    assert combined.independent.weight == 1
+    assert combined.independent == _matrix(emitted).findings[0]
     commands = [
         line for line in combined.body.splitlines() if line.startswith("python ")
     ]
