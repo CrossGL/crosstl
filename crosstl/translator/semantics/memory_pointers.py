@@ -1245,6 +1245,73 @@ def _reads_a_sum(node):
     )
 
 
+def _uses_a_choice(program, target):
+    """Whether ``program`` uses one of several pointers to buffers or tables where it chooses it.
+
+    ``(i > 0 ? a : b)[n]`` reads or writes an element of one, and ``sum(i > 0 ? a : b, 4)`` passes one to a function.
+    HLSL output itself writes ``(i > 0 ? a : a + 1)[n]``, whose pointers are into one buffer.
+    """
+    fewest = 2 if target == "directx" else 1
+    shared = {
+        variable.name
+        for variable in program.global_variables or []
+        if storage_buffer(variable, "var_type")
+        or isinstance(variable.var_type, A.ArrayType)
+    }
+    pointed = {}
+    for function in program_function_nodes(program):
+        pointed.setdefault(function.name, set()).update(
+            index
+            for index, parameter in enumerate(function.parameters or [])
+            if memory_parameter_kind(parameter, True)
+        )
+    for function in program_function_nodes(program):
+        if not isinstance(getattr(function, "body", None), A.BlockNode):
+            continue
+        memories = None
+        for node in function_body_nodes(function):
+            for chosen in _chosen_pointers(node, pointed):
+                if memories is None:
+                    memories = shared.union(
+                        parameter.name
+                        for parameter in function.parameters or []
+                        if memory_parameter_kind(parameter, True)
+                    )
+                if len(memories & _pointed_names(chosen)) >= fewest:
+                    return True
+    return False
+
+
+def _chosen_pointers(node, pointed):
+    """The conditional expressions that ``node`` indexes, dereferences or passes for a pointer.
+
+    ``pointed`` has the positions of the pointer parameters of each function.
+    """
+    if isinstance(node, A.ArrayAccessNode):
+        used = [node.array_expr]
+    elif isinstance(node, A.UnaryOpNode) and node.operator == "*":
+        used = [node.operand]
+    elif isinstance(node, A.FunctionCallNode):
+        positions = pointed.get(call_name(node), ())
+        used = [
+            argument
+            for index, argument in enumerate(node.arguments or [])
+            if index in positions
+        ]
+    else:
+        return []
+    return [value for value in used if isinstance(value, A.TernaryOpNode)]
+
+
+def _pointed_names(node):
+    """The variables that the pointer ``node``, a choice or a sum, can point into."""
+    if isinstance(node, A.TernaryOpNode):
+        return _pointed_names(node.true_expr) | _pointed_names(node.false_expr)
+    if isinstance(node, A.BinaryOpNode):
+        return _pointed_names(node.left) | _pointed_names(node.right)
+    return {node.name} if isinstance(node, A.IdentifierNode) else set()
+
+
 def _mentions_pointers(program, structured_parameters):
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
@@ -2123,7 +2190,9 @@ def lower_memory_pointers(program, target, source="") -> None:
         )
         pointers = moved or _mentions_pointers(program, target not in _PASSES_BUFFERS)
         if target in _ON_REQUEST:
-            needed = _writes_shared_references(program)
+            needed = _writes_shared_references(program) or _uses_a_choice(
+                program, target
+            )
         else:
             needed = (
                 opened
@@ -2134,6 +2203,7 @@ def lower_memory_pointers(program, target, source="") -> None:
                     for node in program.walk()
                 )
                 or _passes_null_pointers(program)
+                or _uses_a_choice(program, target)
                 or (pointers and not views_only)
                 or floats_need_words(program, target, source)
             )
