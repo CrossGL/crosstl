@@ -14,7 +14,13 @@ from __future__ import annotations
 import re
 
 from ...translator.codegen.array_utils import evaluate_literal_int_expression
-from .MetalAst import CastNode, MemberAccessNode, VariableNode
+from .MetalAst import (
+    AssignmentNode,
+    BinaryOpNode,
+    CastNode,
+    MemberAccessNode,
+    VariableNode,
+)
 
 __all__ = [
     "BitFieldUnits",
@@ -24,6 +30,7 @@ __all__ = [
     "parse_bit_field_width",
     "promote_bit_fields",
     "promote_selected_bit_fields",
+    "promoted_bit_field_update",
     "storage_members",
     "with_bit_fields",
 ]
@@ -154,6 +161,28 @@ def promote_selected_bit_fields(codegen, node):
         }
         if len(types) > 1:
             promote_bit_fields(codegen, node, "true_expr", "false_expr")
+
+
+def promoted_bit_field_update(codegen, node):
+    """``p.kind /= n`` as ``p.kind = p.kind / n``, or ``None`` when CrossGL's update has the value of C++.
+
+    The other operators have the same low bits for ``uint`` and ``int``. A place that may not be evaluated twice keeps
+    its update.
+    """
+    if (
+        not codegen.bit_fields
+        or node.operator not in {"/=", "%="}
+        or not codegen.metal_side_effect_free_lvalue_part(node.left)
+    ):
+        return None
+    value = BinaryOpNode(node.left, node.operator[:-1], node.right)
+    promote_bit_fields(codegen, value, "left")
+    if value.left is node.left:
+        return None
+    value.source_location = getattr(node, "source_location", None)
+    update = AssignmentNode(node.left, value, "=")
+    update.source_location = value.source_location
+    return update
 
 
 def _promoted_type(codegen, member):
