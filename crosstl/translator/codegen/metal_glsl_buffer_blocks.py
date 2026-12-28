@@ -700,7 +700,9 @@ class MetalGLSLBufferBlockMixin:
             f"({buffer_name} + {offset}))"
         )
 
-    def metal_scalar_store(self, component_type, buffer_name, offset, value, memory=""):
+    def metal_scalar_store(
+        self, component_type, buffer_name, offset, value, memory="", *, op="="
+    ):
         if component_type == "bool":
             return (
                 f"(*reinterpret_cast<{memory}device uint*>"
@@ -709,7 +711,7 @@ class MetalGLSLBufferBlockMixin:
         component_type = metal_buffer_component_type(component_type)
         return (
             f"(*reinterpret_cast<{memory}device {component_type}*>"
-            f"({buffer_name} + {offset})) = {value}"
+            f"({buffer_name} + {offset})) {op} {value}"
         )
 
     def metal_buffer_load(self, buffer_name, offset, access):
@@ -1120,6 +1122,16 @@ class MetalGLSLBufferBlockMixin:
             return self.metal_aggregate_load(buffer, offset, access)
         return self.metal_buffer_load(buffer, offset, access)
 
+    def metal_store_offset(self, target, offset, lines):
+        """Keep a subscript shared by several component writes in a single local."""
+        if self.metal_expression_is_side_effect_free(target):
+            return offset
+        name = self.unique_metal_generated_name(
+            self.next_metal_temp_variable("buffer_offset"), self.local_variable_types
+        )
+        lines.append(f"const auto {name} = {offset}")
+        return name
+
     def generate_glsl_buffer_block_store(self, target, rhs, op):
         component_store = metal_buffer_component_store(self, target, rhs, op)
         if component_store is not None:
@@ -1144,6 +1156,17 @@ class MetalGLSLBufferBlockMixin:
                 f"{access['buffer']} is a readonly block, and a readonly device "
                 "buffer cannot be written",
             )
+        lines = []
+        if (
+            access.get("members")
+            or access.get("matrix_columns")
+            or access["components"] > 1
+        ):
+            offset = self.metal_store_offset(target, offset, lines)
+        lines.append(self.metal_block_store_at(target, access, offset, rhs, op))
+        return "\n".join(lines)
+
+    def metal_block_store_at(self, target, access, offset, rhs, op):
         if access.get("members"):
             if op != "=":
                 raise BufferBlockUnsupportedError(
@@ -1167,6 +1190,19 @@ class MetalGLSLBufferBlockMixin:
             )
             if binary_op is None:
                 return self.metal_buffer_compound_store_diagnostic(op, access)
+            if access[
+                "components"
+            ] == 1 and not self.metal_expression_is_side_effect_free(target):
+                # A scalar already has an addressable lvalue. Native compound
+                # assignment evaluates its address once and yields the new value.
+                return self.metal_scalar_store(
+                    access["component_type"],
+                    access["buffer"],
+                    offset,
+                    f"({rhs})",
+                    access.get("memory", ""),
+                    op=op,
+                )
             current = self.metal_buffer_load(access["buffer"], offset, access)
             rhs = f"({current} {binary_op} {rhs})"
 

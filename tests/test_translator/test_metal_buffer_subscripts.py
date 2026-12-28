@@ -1,10 +1,11 @@
-"""A byte-addressed Metal load must evaluate the original buffer subscript once."""
+"""A byte-addressed Metal load or store must evaluate the original buffer subscript once."""
 
 import struct
 
 import pytest
 
 import crosstl
+from crosstl.translator.refusals import MetalRefusal
 
 from .test_bit_functions import _run_metal
 
@@ -93,3 +94,59 @@ def test_conditional_buffer_index_on_the_metal_gpu(tmp_path, first, expected):
     # std430 arrays of uvec3 have four words per element. The last result is the final index.
     words = struct.pack("<12I", first, 6, 7, 0, 8, 9, 10, 0, 11, 12, 13, 0)
     assert _run_metal(metal, (words,), 4, "I") == expected
+
+
+def _write(statement):
+    return f"""#version 450
+layout(local_size_x=1) in;
+layout(std430, binding=0) readonly buffer Input {{ uvec3 src[]; }};
+layout(std430, binding=1) buffer Output {{ uvec4 dst[]; }};
+void main() {{
+    uint i = 0u;
+    dst[0] = uvec4(1u, 2u, 3u, 4u);
+    {statement}
+    dst[1] = uvec4(i);
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "dst[i++] = uvec4(src[0], 12u);",
+        "dst[i++] += uvec4(src[0], 12u);",
+        "dst[i++].yz = src[0].xy;",
+        "dst[i++].zy += src[0].xy;",
+    ],
+)
+def test_expanded_stores_reuse_a_single_byte_offset(tmp_path, statement):
+    metal = _translate(tmp_path, _write(statement))
+    assert metal.count("i++") == 1
+    assert "const auto __crossgl_buffer_offset_" in metal
+
+
+def test_ordinary_stores_keep_direct_byte_offsets(tmp_path):
+    metal = _translate(tmp_path, _write("dst[i] += uvec4(src[0], 12u);"))
+    assert "__crossgl_buffer_offset" not in metal
+    assert "output + (i * 16 + 12)" in metal
+
+
+def test_scalar_update_can_still_be_used_as_a_value(tmp_path):
+    source = _write("dst[2].x = (dst[i++].z += src[0].x);")
+    metal = _translate(tmp_path, source)
+    assert metal.count("i++") == 1
+    assert " += " in metal
+
+
+def test_expanded_store_cannot_be_embedded_in_an_expression(tmp_path):
+    source = _write("dst[2] = (dst[i++] = uvec4(src[0], 12u));")
+    with pytest.raises(
+        MetalRefusal, match="assignment cannot be used as an expression"
+    ):
+        _translate(tmp_path, source)
+
+
+def test_compound_store_address_on_the_metal_gpu(tmp_path):
+    metal = _translate(tmp_path, _write("dst[i++] += uvec4(src[0], 12u);"))
+    words = struct.pack("<4I", 5, 6, 7, 0)
+    assert _run_metal(metal, (words,), 8, "I") == (6, 8, 10, 16, 1, 1, 1, 1)
