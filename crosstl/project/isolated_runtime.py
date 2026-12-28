@@ -173,7 +173,12 @@ class IsolatedComputeRuntime:
                 self._worker = _Worker()
             return self._worker.exchange(request, self.timeout_seconds)
         except _WorkerFailure as failure:
-            self.close()
+            try:
+                self.close()
+            except (OSError, subprocess.SubprocessError) as exc:
+                # Retain the reason and stack of the operation that failed, even
+                # when the worker's directory or a process handle is still busy.
+                failure.details["cleanupError"] = f"{type(exc).__name__}: {exc}"
             message = {
                 "operation-timeout": (
                     f"The {self.name} runtime did not finish {details['operation']} within "
@@ -367,12 +372,18 @@ def _keep_records(state: Any, records: dict[str, Any]) -> None:
 def _end_group(process: subprocess.Popen) -> None:
     """End a process that nobody has waited for yet, and the processes it started."""
     if sys.platform == "win32":
-        subprocess.run(
-            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-            capture_output=True,
-            check=False,
-            timeout=15,
-        )
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True,
+                check=False,
+                timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError):
+            # Even when the process tree utility fails, reap our own worker.
+            process.kill()
+            process.wait()
+            raise
         process.kill()
         return
     try:
