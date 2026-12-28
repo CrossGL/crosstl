@@ -391,6 +391,28 @@ def test_every_leg_measures_the_matrix_only_in_the_nightly_and_manual_runs(leg):
             assert step["env"]["CROSSTL_COVERAGE_CLANG"] == "clang-18"
 
 
+@pytest.mark.parametrize("leg", ["compute", "rust"])
+def test_spirv_matrix_fallback_compilers_are_available_after_the_rows(leg):
+    steps = _workflow()["jobs"][leg]["steps"]
+    rows = next(s for s in steps if s.get("name") == "Measure coverage")
+    measure = next(
+        s for s in steps if s.get("name") == "Measure the translation matrix"
+    )
+    for action in ("install-linux-dxc", "install-slangc"):
+        (install,) = (
+            s for s in steps if s.get("uses") == f"./.github/actions/{action}"
+        )
+        assert steps.index(rows) < steps.index(install) < steps.index(measure)
+        assert install["if"] == measure["if"]
+        if action == "install-slangc":
+            assert install["with"] == {
+                "version": "${{ env.SLANG_VERSION }}",
+                "sha256": "${{ env.SLANG_SHA256 }}",
+            }
+        else:
+            assert install["with"]["pinned"] == "true"
+
+
 def test_linux_checks_opencl_readback_and_dxc_beyond_the_scored_matrix():
     steps = _workflow()["jobs"]["linux"]["steps"]
     install = next(s for s in steps if s.get("name") == "Install CrossTL")
