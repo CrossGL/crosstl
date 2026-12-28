@@ -245,3 +245,31 @@ def test_device_issue_with_an_old_body_or_missing_evidence_stays_on_the_original
         + " --execute --keep probes"
     )
     assert engine.plan([complete], [replace(old, body=missing)]) == ([], 0)
+
+
+def test_stand_in_replay_selects_the_actual_webgpu_device():
+    feature = feature_entry(
+        "shared-memory",
+        "wrong",
+        detail=f"on webgpu-vulkan, the translation {execution.DIVERGED}\n{execution.STAND_IN}.",
+    )
+    pair = backend_row("cuda", "output", [feature]) | {
+        "source": "cuda",
+        "target": "wgsl",
+    }
+    measured = coverage.matrix(coverage_report() | {"pairs": [pair]}, "o/r")
+    [issue] = [f for f in measured.findings if f.key == "construct/cuda/shared-memory"]
+    assert (
+        "--backend wgsl --pairs published/coverage.json --feature shared-memory --runtimes webgpu-vulkan --execute"
+        in issue.body
+    )
+    assert items_of(issue.body) == {"runtime/webgpu-vulkan/cuda/wgsl/shared-memory"}
+
+
+def test_malformed_device_identifier_does_not_produce_a_replay_command():
+    malformed = feature_entry(
+        "sqrt",
+        "wrong",
+        detail=f"on unknown runtime, the translation {execution.DIVERGED}",
+    )
+    assert coverage._device_replay("hlsl", "wgsl", malformed) == []

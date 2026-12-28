@@ -284,6 +284,7 @@ def test_matrix_runtime_issues_replay_the_device_check(
     assert replay[replay.index("--backend") + 1] == "spirv"
     assert replay[replay.index("--pairs") + 1] == "published/coverage.json"
     assert replay[replay.index("--feature") + 1] == name
+    assert replay[replay.index("--runtimes") + 1] == "vulkan-lavapipe"
     assert replay[replay.index("--output") + 1] == "replay.json"
     # Strict mode could discard the report when a different source has an idle probe of the same name.
     assert "--strict" not in replay and "--direction" not in replay

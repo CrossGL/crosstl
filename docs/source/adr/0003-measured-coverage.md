@@ -101,9 +101,17 @@ WGSL probe as their reference. Both WGSL programs run on Dawn. This checks the t
 the construct's reference and says nothing about execution on the source device. These probes have one
 scalar input and one output per invocation. When the source leaves workgroup dimensions to the host, the
 host sets each generated size override to one, as it does for naga. Shader-defined values remain intact.
-This comparison excludes specialization constants and subgroup-size probes. Pairs with two different shader
-languages still compare their compilers' SPIR-V. Selecting `--runtimes vulkan-lavapipe` explicitly preserves
-the SPIR-V path and its validation diagnostics for the WGSL references too.
+This comparison excludes specialization constants and subgroup-size probes.
+
+For WGSL sources translated into GLSL, HLSL, Rust, Slang or SPIR-V, Vulkan checks both SPIR-V modules first.
+When the native module gets the workgroup `ArrayStride` validation error above, Dawn can supply the reference
+from the original WGSL for those seven constructs. The translation still goes through the Vulkan harness.
+Both receive matching buffers. The check covers every output word, including the untouched tail, and reports
+the naga diagnostic alongside the result. A missing or incomplete reference leaves the comparison unmeasured.
+
+A mixed comparison records both devices as one runtime, for example `webgpu-vulkan-to-vulkan-lavapipe`.
+Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. Selecting only
+`--runtimes vulkan-lavapipe` preserves the SPIR-V path and its validation diagnostics.
 
 llvmpipe's OpenGL lacks extensions such as the explicit arithmetic types, so when it rejects a
 native GLSL probe, or a 4.60 translation it can only compile as 4.50, both run again as the SPIR-V glslang writes for

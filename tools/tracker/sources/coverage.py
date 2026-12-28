@@ -42,6 +42,9 @@ MATRIX = "Every language pair"
 RESULTS = "Same results"
 FIXED = "No coverage probe fails this way any more, so the issue is closed."
 _GAPS = ("refused", "wrong")
+# A target probe can stand in for the original source. pairs.stand_in chooses the
+# reference, including the different numeric widths of CUDA and OpenCL subgroups.
+_REFERENCE_BUILDER = ("tools/coverage/pairs.py",)
 # The refusal of a whole stage says that the target has no such programs, which no change to CrossTL can lift.
 _NO_STAGE = re.compile(r"-stage-unsupported\b")
 _LIBRARY = re.compile(r"[\w-]+")
@@ -329,7 +332,8 @@ def _silent(feature: dict) -> bool:
 
 def _device_replay(source: str, target: str, feature: dict) -> list[str]:
     """Replay the matrix comparison when translation alone cannot reproduce the diagnostic."""
-    if not execution.found(feature.get("detail") or ""):
+    runtime = _failure_runtime(feature.get("detail") or "")
+    if not runtime:
         return []
     return [
         "",
@@ -339,7 +343,7 @@ def _device_replay(source: str, target: str, feature: dict) -> list[str]:
         "",
         "```bash",
         f"python -m tools.coverage run --backend {target} --pairs published/coverage.json"
-        f" --feature {shlex.quote(feature['name'])} --execute --keep probes --output replay.json",
+        f" --feature {shlex.quote(feature['name'])} --runtimes {runtime} --execute --keep probes --output replay.json",
         "```",
         "",
         f"Check the {text.code(source + ' to ' + target + ' ' + feature['name'])} line for the runtime diagnostic."
@@ -355,11 +359,8 @@ def _computes_otherwise(feature: dict) -> bool:
 
 def _failure_runtime(detail: str) -> str:
     """The runtime named by the execution harness, including on reports predating per-feature metadata."""
-    if execution.found(detail) and (
-        device := re.match(r"on ([a-z][a-z0-9-]*)(?:,| )", detail)
-    ):
-        return device[1]
-    return ""
+    check = issues.device_check(detail)
+    return check[1] if check and check[0] == "runtime" else ""
 
 
 def _matrix_item(cell: dict, feature: dict) -> str:
@@ -518,6 +519,7 @@ def _construct(
             "effort:medium",
             "help wanted",
         ),
+        recheck_after=_REFERENCE_BUILDER,
         milestone=RESULTS,
         weight=len(gaps),
     )
@@ -685,12 +687,13 @@ def _matrix_tracking(
                 *text.bullets(listed, 150),
             ]
         )
-    items = {
-        _matrix_item(cell, feature)
-        for cell in cells
-        for feature in cell["features"]
-        if feature["outcome"] in _GAPS
-    }
+    items = set()
+    only_stand_ins = True
+    for cell in cells:
+        for feature in cell["features"]:
+            if feature["outcome"] in _GAPS:
+                items.add(_matrix_item(cell, feature))
+                only_stand_ins = only_stand_ins and _computes_otherwise(feature)
     marker, batched = probes.inventory_marker(items, observed)
     if batched:
         sections.append(
@@ -717,6 +720,7 @@ def _matrix_tracking(
         milestone=MATRIX,
         weight=gaps,
         structural=True,
+        recheck_after=_REFERENCE_BUILDER if only_stand_ins else (),
     )
 
 

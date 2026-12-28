@@ -1,0 +1,1 @@
+Translate Slang `ReportHitOptix` to Rust intersection shaders, returning the acceptance result and preserving up to eight signed or unsigned 32-bit hit attributes in order. Empty reports need no dummy hit attribute.

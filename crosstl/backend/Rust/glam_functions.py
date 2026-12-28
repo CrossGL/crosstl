@@ -339,6 +339,9 @@ OPTION(T) T_checked_add_signed(T a, I b) {
     (
         "ivec2 ivec3 ivec4 uvec2 uvec3 uvec4",
         """
+T T_saturating_add(T a, T b) { return T(EACH(S_saturating_add(a.#, b.#))); }
+T T_saturating_sub(T a, T b) { return T(EACH(S_saturating_sub(a.#, b.#))); }
+T T_saturating_mul(T a, T b) { return T(EACH(S_saturating_mul(a.#, b.#))); }
 uint T_manhattan_distance(T a, T b) { return SUM(S_abs_diff(a.#, b.#)); }
 OPTION(uint) T_checked_manhattan_distance(T a, T b) {
   uint sum = 0u;

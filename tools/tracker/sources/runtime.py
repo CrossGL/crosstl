@@ -26,7 +26,9 @@ def _finding(
     if "source" in row:
         source, target = row["source"], row["target"]
         route = f"{text.name(source)} to {text.name(target)}"
-        options = f"--backend {target} --pairs published/coverage.json"
+        options = (
+            f"--backend {target} --pairs published/coverage.json --runtimes {runtime}"
+        )
         setup = (
             "Copy `coverage.json` and the full `features/` directory, including `features/pairs/`, from this"
             " measurement into `published/`. Install the native compilers and the named runtime."
