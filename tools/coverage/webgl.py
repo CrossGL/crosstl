@@ -16,7 +16,7 @@ import subprocess
 from dataclasses import replace
 from pathlib import Path
 
-from . import webgl_operators
+from . import webgl_control, webgl_operators
 from .model import Result
 
 RUNTIME = "webgl2-swiftshader"
@@ -40,14 +40,20 @@ _POSITIONS = (
 )
 
 
-def _operator_inputs(result):
-    feature = result.feature
-    if (
-        feature.category == "operator"
-        and feature.stage == "compute"
-        and feature.name in webgl_operators.results()
-        and "color = vec4(outp[0], 1.0, 2.0, 3.0);" in result.sources[0]
-    ):
+def projection(feature):
+    """The observable color for the exact row template, before translation."""
+    if feature.stage != "compute":
+        return ""
+    if feature.category == "operator" and feature.name in webgl_operators.results():
+        return "vec4(outp[0], 1.0, 2.0, 3.0)"
+    if feature.category == "control-flow" and feature.name in webgl_control.results():
+        return f"vec4(outp[0], {webgl_control.witnesses(feature.name)})"
+    return ""
+
+
+def _scalar_inputs(result):
+    color = projection(result.feature)
+    if color and f"color = {color};" in result.sources[0]:
         return re.findall(r"uniform (?:float|int) (fin|iin)\[32\];", result.sources[0])
     return []
 
@@ -55,7 +61,7 @@ def _operator_inputs(result):
 def accepts(result: Result) -> bool:
     """The other WebGL templates lack observable results or need different draw state."""
     feature = result.feature
-    if _operator_inputs(result) in (["iin"], ["fin"], ["fin", "iin"]):
+    if _scalar_inputs(result) in (["iin"], ["fin"], ["fin", "iin"]):
         return True
     return (feature.stage == "vertex" and feature.name in VERTEX) or (
         feature.stage == "fragment" and feature.name in FRAGMENT
@@ -98,6 +104,16 @@ def _pixels(name):
                     yield from (u, v, 0, 1)
 
 
+def _conditional_samples(name):
+    if name != "short-circuit-logic":
+        return None
+    from . import execution
+
+    return {
+        key: execution.direct_inputs(name, key)[:16].tolist() for key in ("fin", "iin")
+    }
+
+
 def _readbacks(items):
     configured = os.environ.get(PACKAGE)
     node = shutil.which("node")
@@ -109,8 +125,9 @@ def _readbacks(items):
     requests = [
         {
             "name": r.feature.name,
+            "samples": _conditional_samples(r.feature.name),
             "vertex": r.feature.stage == "vertex",
-            "inputs": _operator_inputs(r),
+            "inputs": _scalar_inputs(r),
             "roundTrip": r.direction == "input",
             "sources": r.sources,
         }
@@ -159,29 +176,36 @@ def _judge(result, identity, pair):
     ):
         return replace(result, unrun=f"on {RUNTIME}, incomplete WebGL 2 comparison")
     name = result.feature.name
-    if _operator_inputs(result):
-        expected = webgl_operators.results()[name]
+    if _scalar_inputs(result):
+        checks = (
+            webgl_control
+            if result.feature.category == "control-flow"
+            else webgl_operators
+        )
+        expected = checks.results()[name]
     else:
         expected = list(_positions(name) if name in VERTEX else _pixels(name))
     for index, record in enumerate(pair):
         role = "the translation" if index else "its native probe"
         rejected = record.get("rejected")
+        if rejected and not index:
+            # A browser can reject a reference that both glslang and EGL accepted.
+            return replace(
+                result,
+                unrun=f"on {RUNTIME}, {role} did not run (invalid)\n{rejected[:400]}",
+            )
         if record.get("rebound") and index:
             message = f"{execution.REBOUND}\n{record['rebound']}"
-        elif rejected and index:
+        elif rejected:
             message = f"{execution.REJECTED}\n{rejected[:400]}"
         elif (
-            rejected
-            or record.get("rebound")
+            record.get("rebound")
             or record.get("unrun")
             or not isinstance(record.get("values"), list)
             or len(record["values"]) != len(expected)
         ):
             reason = (
-                rejected
-                or record.get("rebound")
-                or record.get("unrun")
-                or "incomplete readback"
+                record.get("rebound") or record.get("unrun") or "incomplete readback"
             )
             return replace(
                 result, unrun=f"on {RUNTIME}, {role} did not run: {reason[:400]}"
@@ -195,7 +219,7 @@ def _judge(result, identity, pair):
             if not index:
                 return replace(
                     result,
-                    unrun=f"on {RUNTIME}, {role} failed the host check. {detail}",
+                    unrun=f"on {RUNTIME}, {role} diverged from the expected output\n{detail}",
                 )
             message = f"{execution.DIVERGED}\n{detail}"
         return replace(
@@ -212,7 +236,12 @@ def _judge(result, identity, pair):
 
 
 def run(items, root, workers):
-    """One isolated, time-bounded browser worker serves the entire batch."""
+    """Bound shader compilation and draw counts within each browser timeout."""
+    for start in range(0, len(items), 128):
+        yield from _batch(items[start : start + 128])
+
+
+def _batch(items):
     try:
         identity, pairs = _readbacks(items)
     except (

@@ -134,8 +134,12 @@ judging the translation. These checks are separate from linking individual shade
 The fifty operator probes also expose their local scalar through a fragment output. Each
 input pair gets a separate pixel. The browser checks loose uniform arrays or the equivalent
 std140 block, including member offsets and array strides. The host compares all sixteen pixels
-against independent arithmetic. The pair matrix keeps its original probe shapes. Templates
-that write only a local array receive no execution credit.
+against independent arithmetic. Control-flow probes also expose changed arguments and
+loop counters where available. The short-circuit test seeds the output so the two paths
+without a write are observable. An early return that bypasses the projection stays
+link-only. A browser rejection of a native probe (such as a conditional between two
+structures) remains visible as an unrun comparison. The pair matrix keeps its original
+probe shapes. Templates that write only a local array receive no execution credit.
 
 For a local replay, install the locked Node packages with
 `npm ci --prefix tools/coverage/webgpu --ignore-scripts` and set `CROSSTL_COVERAGE_PLAYWRIGHT`

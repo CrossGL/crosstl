@@ -505,7 +505,7 @@ class CrossGLES(CrossGL):
         if color:
             lines += [
                 "            FragmentOutput result;",
-                "            result.color = vec4(outp[0], 1.0, 2.0, 3.0);",
+                f"            result.color = {color};",
                 "            return result;",
             ]
         lines += ["        }", "    }", "}"]

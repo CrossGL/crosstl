@@ -200,7 +200,7 @@ _PROGRAM_SUFFIX = {
 }
 
 
-def build(feature: Feature, dialect, *, fragment_color=False):
+def build(feature: Feature, dialect, *, fragment_color=""):
     """The probe of a language-level feature in ``dialect``'s language, as ``(source, entry, suffix)``."""
     language = dialect.language
     template = _template(feature.name, language, feature.language)
@@ -226,14 +226,18 @@ def build(feature: Feature, dialect, *, fragment_color=False):
     ]
     if template.output:
         buffers[-1] = (_Text(template.output).substitute(spelled), "outp")
+    body = _lines(template.body, spelled)
+    if fragment_color and feature.name == "short-circuit-logic":
+        # The shader skips stores on two paths. Seed the local before reading it.
+        body = ["outp[0] = -99.0;", *body]
     source = dialect.kernel(
         buffers,
-        _lines(template.body, spelled),
+        body,
         prelude=_lines(template.prelude, spelled),
         declarations=_lines(template.declarations, spelled),
         params=_lines(template.params, spelled),
         read_only=frozenset(read) if template.read_only else frozenset(),
         **({"layouts": {"outp": template.layout}} if template.layout else {}),
-        **({"fragment_color": True} if fragment_color else {}),
+        **({"fragment_color": fragment_color} if fragment_color else {}),
     )
     return source, dialect.entry, dialect.suffix

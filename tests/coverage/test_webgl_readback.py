@@ -165,8 +165,8 @@ def test_webgl_draws_and_transform_feedback_in_both_directions():
         assert not invalid.runtime and "native probe" in invalid.unrun
 
 
-def _operator(name, direction):
-    feature = Feature("webgl", "operator", name, None)
+def _scalar(name, direction, category="operator"):
+    feature = Feature("webgl", category, name, None)
     native = runner._row_probe(feature, "webgl")
     if direction == "input":
         source = runner.translate(
@@ -209,11 +209,11 @@ def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
     from tools.coverage import webgl_operators
 
     cases = [
-        _operator(name, direction)
+        _scalar(name, direction)
         for name in webgl_operators.results()
         for direction in ("input", "output")
     ]
-    row = _operator("negation", "input")
+    row = _scalar("negation", "input")
     native, translated = row.sources
     # Only the last pixel changes. Both shader programs still read their uniforms.
     last = translated.replace(
@@ -238,3 +238,87 @@ def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
     for rebound in (offset, length):
         assert rebound.outcome == "wrong" and execution.REBOUND in rebound.detail
     assert not reference.runtime and "native probe" in reference.unrun
+
+
+def test_webgl_control_flow_observes_only_complete_projections():
+    from tools.coverage import features, webgl_control
+
+    expected = webgl_control.results()
+    measured = set()
+    for feature in features.load("webgl", offline=True):
+        if feature.category != "control-flow" or feature.stage != "compute":
+            continue
+        regular = probes.build(feature, "webgl")
+        pair = Result(
+            feature,
+            "pair",
+            "supported",
+            into="gles",
+            sources=(regular.source, "target"),
+        )
+        assert not execution.executable(pair)
+        native = runner._row_probe(feature, "webgl")
+        if feature.name == "early-return":
+            assert regular == native
+            assert not webgl.projection(feature)
+            continue
+        assert native.suffix == regular.suffix and native.source != regular.source
+        values = expected[feature.name]
+        assert len(values) == 64 and len(set(values[::4])) > 1
+        measured.add(feature.name)
+    assert measured == set(expected)
+    assert len(measured) == 56
+    assert expected["short-circuit-logic"][:24:4] == [1, 2, 2, -99, -99, 2]
+
+
+def test_webgl_checks_control_flow_and_writebacks():
+    if not os.environ.get(webgl.PACKAGE):
+        pytest.skip("WebGL 2 browser worker is not configured")
+    from tools.coverage import webgl_control
+
+    cases = [
+        _scalar(name, direction, "control-flow")
+        for name in webgl_control.results()
+        for direction in ("input", "output")
+    ]
+    input_rows = {row.feature.name: row for row in cases if row.direction == "input"}
+    # Mutate one branch, the unwritten sentinel, and two writebacks without
+    # changing either shader's scalar projection for the writeback cases.
+    mutations = [
+        ("switch", "outp[i] = 3.0;", "outp[i] = 4.0;", 4),
+        ("short-circuit-logic", "-99.0", "-98.0", 12),
+        (
+            "conditional-side-effect",
+            "vec4(outp[0], float(k),",
+            "vec4(outp[0], float(k)+1.0,",
+            1,
+        ),
+        (
+            "out-parameter-forwarding",
+            "vec4(outp[0], a, b,",
+            "vec4(outp[0], a, b+1.0,",
+            2,
+        ),
+    ]
+    for name, old, new, _ in mutations:
+        row = input_rows[name]
+        native, shader = row.sources
+        assert old in shader
+        cases.append(replace(row, sources=(native, shader.replace(old, new))))
+    results, used = execution.run(cases, webgl.RUNTIME)
+    assert used == [webgl.RUNTIME], results[0].unrun
+    for row in results[: -len(mutations)]:
+        if row.feature.name == "struct-conditional" and not row.runtime:
+            # ANGLE can reject the native ESSL probe even when glslang accepts it.
+            assert row.unrun.startswith(
+                f"on {webgl.RUNTIME}, its native probe did not run (invalid)\n"
+            )
+            assert "ternary operator is not allowed for structures" in row.unrun
+        else:
+            assert row.runtime == webgl.RUNTIME and row.outcome == "supported", row
+    for result, (_, _, _, slot) in zip(results[-len(mutations) :], mutations):
+        assert (
+            result.outcome == "wrong"
+            and execution.failure(result.detail) == execution.DIVERGED
+        )
+        assert f"Component {slot} " in result.detail
