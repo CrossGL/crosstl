@@ -54,6 +54,38 @@ class CalleeResourceHintMixin:
     from.
     """
 
+    # Direct calls on individual functions have no program-wide identifier set.
+    _uses_resource_calls = True
+    EXTRA_RESOURCE_CALLS = frozenset()
+
+    def collect_program_resource_hints(self, program, functions, textures, surfaces):
+        """Collect access types only when a texture fetch or surface access can supply one.
+
+        Source identifiers include the base of a templated or qualified call. With no
+        accesses, no helper can carry a hint and no global hint needs shadowing.
+        """
+        self._uses_resource_calls = not (
+            self.source_identifier_names.isdisjoint(textures)
+            and self.source_identifier_names.isdisjoint(surfaces)
+            and self.source_identifier_names.isdisjoint(self.EXTRA_RESOURCE_CALLS)
+        )
+        if not self._uses_resource_calls:
+            self.global_resource_object_type_hints = {}
+            self.callee_parameter_resource_hints = {}
+            return
+        self.global_resource_object_type_hints = (
+            self.collect_global_resource_object_type_hints(program)
+        )
+        self.collect_callee_parameter_resource_hints(functions)
+
+    def function_resource_hints(self, function):
+        """The object types and shadowed global hints of one function."""
+        if not self._uses_resource_calls:
+            return {}
+        return self.collect_resource_object_type_hints(
+            function, self.collect_declared_variable_names(function)
+        )
+
     def collect_callee_parameter_resource_hints(self, functions):
         """``{function name: {parameter index: CrossGL type}}`` for the functions with an object parameter."""
         candidates = [
