@@ -144,6 +144,14 @@ toolchain pins and timeouts.
 
 ### Issue tracker measurements
 
+A job that fails on consecutive scheduled runs can produce an issue.
+When the job is uniquely identified, its issue links to an example and
+the run's artifacts at the measured commit. A matrix report links to one
+of its affected jobs. Check that step's log for the command and
+the artifact name before downloading a large suite of results. Repeated
+failures keep the original example until the report changes. A passing
+job that skipped the affected step cannot resolve the issue.
+
 The daily tracker reads the published coverage branch and the newest
 completed scheduled or manual run on `main` with usable artifacts for each
 of Corpus and Fuzz. A run that failed its checks can still supply results.
