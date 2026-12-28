@@ -1104,7 +1104,21 @@ class OpenGLStructuredBufferMixin:
                 resource_count,
                 var_name,
             )
-        self.reserve_deferred_hlsl_register_bindings(deferred_registers, used_bindings)
+        # A texture buffer is a uniform block here, whose register may have the number of a cbuffer's, so these take
+        # what the constant buffers leave (reserve_explicit_cbuffer_bindings).
+        self.glsl_texture_buffer_registers = [
+            entry
+            for entry in deferred_registers
+            if self.is_hlsl_tbuffer_block(entry[0])
+        ]
+        self.reserve_deferred_hlsl_register_bindings(
+            [
+                entry
+                for entry in deferred_registers
+                if not self.is_hlsl_tbuffer_block(entry[0])
+            ],
+            used_bindings,
+        )
 
     def next_resource_binding(self, binding_cursors, namespace):
         return binding_cursors.get(namespace, 0)

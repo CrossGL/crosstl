@@ -17,6 +17,7 @@ from ..block_parameters import specialize_block_parameters
 from ..buffer_array_arguments import pass_buffer_array_indices
 from ..buffer_array_pointers import index_buffer_array_pointers
 from ..component_addresses import write_component_subscripts
+from ..constant_buffers import pass_constant_buffers_as_values
 from ..cooperative_vectors import lower_cooperative_vectors
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
@@ -70,6 +71,7 @@ from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
 from ..template_assertions import resolve_template_assertions
 from ..text_literals import write_character_literals, write_text_arguments
+from ..texture_buffers import read_texture_buffers
 from ..tuple_fields import refuse_tuple_fields
 from ..typed_template_calls import instantiate_typed_calls
 from ..unread_pointer_members import keep_places_of_unread_pointers
@@ -113,6 +115,10 @@ def run(program, report, entry_point=None) -> None:
     write_character_literals(program, report.target)
     write_text_arguments(program, report.target)
     respell_sized_types(program, report.target)
+    if report.may_use({"TextureBuffer"}):
+        read_texture_buffers(program, report.target)
+    if report.may_use({"ConstantBuffer", "TextureBuffer"}):
+        pass_constant_buffers_as_values(program, report.target)
     if report.may_use(WARP_INTRINSICS):
         refuse_returning_cuda_warp_helpers(program, report.target, entry_point)
     lower_metal_half_unpacks(program, report.target)
