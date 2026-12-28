@@ -1,0 +1,41 @@
+"""A two-quad Vulkan fixture for fragment stages with no bound resources."""
+
+import json
+
+# A 4x4 viewport gives exact binary32 pixel-center coordinates (x + 0.5)/4,
+# (y + 0.5)/4. The first two triangles face forward and the last two face
+# backward. No pixel center lies on an internal triangle edge.
+VERTEX = """#version 450
+layout(location = 0) out vec2 uv;
+const ivec2 corners[12] = ivec2[12](
+    ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(0, 1), ivec2(1, 0), ivec2(1, 1),
+    ivec2(1, 0), ivec2(1, 1), ivec2(2, 0), ivec2(2, 0), ivec2(1, 1), ivec2(2, 1));
+void main() {
+    uv = vec2(corners[gl_VertexIndex]) * vec2(0.5, 1.0);
+    gl_Position = vec4(uv * 2.0 - 1.0, 0.375, 1.0);
+}
+"""
+
+
+def stage(directory, runtime, vertex, fragment, entry, colors):
+    """Stage two validated modules for a fresh draw in the isolated Vulkan worker."""
+    if runtime.adapter != "vulkan":
+        raise ValueError("A Vulkan draw requires a Vulkan runtime")
+    directory.mkdir(parents=True)
+    job = directory / "execute.json"
+    job.write_text(
+        json.dumps(
+            dict(
+                operation="execute",
+                adapter="vulkan_draw",
+                runtime=runtime.id,
+                expect=runtime.expect,
+                directory=str(directory),
+                vertex=str(vertex),
+                binary=str(fragment),
+                entry=entry,
+                colors=colors,
+            )
+        )
+    )
+    return job
