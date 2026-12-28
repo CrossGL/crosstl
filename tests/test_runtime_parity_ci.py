@@ -85,6 +85,8 @@ def test_each_vendor_checks_the_symbols_in_its_own_module():
 
 
 def test_optional_frontends_compile_the_original_programs_and_round_trips():
+    from tools.coverage.validators import HIP_ARCH
+
     job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["frontend-smoke"]
     coverage = yaml.safe_load(
         WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
@@ -92,6 +94,7 @@ def test_optional_frontends_compile_the_original_programs_and_round_trips():
     vendors = coverage["jobs"]["compute"]["steps"]
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["strategy"]["fail-fast"] is False
+    assert job["env"]["HCC_AMDGPU_TARGET"] == HIP_ARCH
     assert job["name"] == "Native frontend (${{ matrix.compiler }})"
     verify = _step(job, "Verify the compiler")
     assert verify["env"]["COMPILER"] == "${{ matrix.compiler }}"
@@ -104,6 +107,11 @@ def test_optional_frontends_compile_the_original_programs_and_round_trips():
             "CUDA/test_parameter_defaults.py::test_the_cuda_round_trip_compiles_with_nvcc",
             "CUDA/test_struct_methods.py::test_the_cuda_round_trip_compiles_with_nvcc",
             "HIP/test_struct_methods.py::test_the_round_trip_compiles[cuda]",
+        },
+        "hipcc": {
+            "HIP/test_hipcc_smoke.py",
+            "HIP/test_parameter_defaults.py::test_the_hip_round_trip_compiles_with_hipcc",
+            "HIP/test_struct_methods.py::test_the_round_trip_compiles[hip]",
         },
     }
     assert set(job["strategy"]["matrix"]["compiler"]) == set(expected)
