@@ -371,6 +371,18 @@ jobs:
           python -m tools.pytest_required -q -rs
           tests/conformance/test_opencl_sampling.py::test_translated_sampler_reads_match_pocl
 
+      # Validate complete WGSL imports in addition to the per-feature coverage probes.
+      - name: Validate WGSL round trips and storage blocks
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 3
+        env:
+          CROSSTL_REQUIRE_WGSL_VALIDATORS: "1"
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/test_backend/test_WGSL/test_importer.py
+          tests/test_backend/test_WGSL/test_several_entries.py
+          tests/test_backend/test_WGSL/test_storage_blocks.py
+
   # One leg per language: each compiles four probes per feature, and together they would outlast a job's timeout.
   compute:
     name: Coverage (${{ matrix.name }})
