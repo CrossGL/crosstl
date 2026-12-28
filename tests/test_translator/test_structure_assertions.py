@@ -69,6 +69,26 @@ def test_an_unknown_or_nonconstant_member_cannot_fall_back_to_a_global(declarati
         _check(declaration + " static_assert(N == 4);")
 
 
+def test_reused_member_initializers_are_evaluated_once_per_declaration(monkeypatch):
+    from crosstl.translator.semantics import static_assertions
+
+    calls = []
+    convert = static_assertions.convert_to_integer_type
+
+    def measured(value, kind):
+        calls.append(value)
+        return convert(value, kind)
+
+    monkeypatch.setattr(static_assertions, "convert_to_integer_type", measured)
+    members = ["static const int k0 = 1;"]
+    for i in range(9):
+        members.append(f"static const int k{i+1} = k{i} + k{i};")
+    members.extend(["static_assert(k9 == 512);", "static_assert(k8 == 256);"])
+    after = "struct Other { static const int k0 = 5; static_assert(k0 == 5); };"
+    assert _check(" ".join(members), after) == 3
+    assert calls == [1 << i for i in range(10)] + [5]
+
+
 def test_member_access_does_not_read_a_same_named_static_constant():
     with pytest.raises(StaticAssertionUnresolvedError):
         _check("static const int x = 4; int2 pair; static_assert(pair.x == 4);")

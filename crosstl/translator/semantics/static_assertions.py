@@ -112,6 +112,7 @@ class _Evaluator:
         # earlier declarations without copying a growing dictionary per field.
         self.scope = {}
         self.member_limit = None
+        self.member_values = {}
 
     def _local(self, name):
         declaration, scope = self.scope[name]
@@ -153,7 +154,12 @@ class _Evaluator:
             if not isinstance(declaration, A.StructMemberNode):
                 return self._local(name)
             if self.member_limit is None or index < self.member_limit:
-                return self._member(declaration, index)
+                # Each initializer has its own fixed lexical scope. A chain
+                # like k1 = k0 + k0 would otherwise double the work at each step.
+                key = id(declaration)
+                if key not in self.member_values:
+                    self.member_values[key] = self._member(declaration, index)
+                return self.member_values[key]
             if index == self.member_limit:
                 raise _Unresolved(f"{name} is defined in terms of itself")
         if name in self.values:
