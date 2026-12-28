@@ -21,6 +21,7 @@ from .. import ast as A
 from ..semantics.hub_types import HubType, type_from_name
 from ..semantics.opencl_intrinsics import (
     DATA_FUNCTIONS,
+    DEFAULT_ATOMICS,
     OPENCL_COMPARISONS,
     OPENCL_FUNCTIONS,
     OPENCL_MATH,
@@ -33,6 +34,7 @@ from .opencl_extended_bits import BIT_FUNCTIONS, lower_bit_call
 from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
 from .opencl_integer_dot import integer_dot, is_byte_vector
 from .opencl_math import lower_math
+from .opencl_ordered_atomics import lower_default_atomic
 from .opencl_printf import lower_print
 from .opencl_refusals import refuse
 from .opencl_types import BOOL, INT, SIZE_T, UINT, CLType, scalar_name, spell, value
@@ -359,6 +361,8 @@ def lower_builtin_call(gen, name, arguments):
         if arguments:
             refuse(f"function: {name} takes no arguments")
         return _BARRIERS[name], CLType("void")
+    if name.startswith("opencl_") and name[7:] in DEFAULT_ATOMICS:
+        return lower_default_atomic(gen, name, arguments)
     if name in _ATOMICS:
         return _atomic(gen, name, arguments)
     if name in ("atomicLoad", "atomicStore"):

@@ -2,12 +2,15 @@
 
 import pytest
 
-from tools.coverage import probes, runner
+from tools.coverage import decorations, probes, runner
 from tools.coverage.features import opencl
 
 HEADER = """
 // OpenCL v2.0 s6.13.11 - Atomics Functions
 int __ovld atomic_fetch_add(volatile atomic_int *, int);
+bool __ovld atomic_compare_exchange_weak(volatile atomic_int *, int *, int);
+void __ovld atomic_init(volatile atomic_int *, int);
+void __ovld atomic_flag_clear(volatile atomic_flag *);
 int __ovld atomic_fetch_add_explicit(volatile atomic_int *, int, memory_order);
 int __ovld atomic_load_explicit(volatile atomic_int *, memory_order, memory_scope);
 bool __ovld atomic_compare_exchange_strong_explicit(volatile atomic_int *, int *, int, memory_order, memory_order);
@@ -56,10 +59,67 @@ def test_opencl_atomic_counterparts(name, spelling):
     assert spelling in probes.build(FEATURES[name], "crossgl").source
 
 
-def test_order_and_scope_cannot_be_silently_discarded():
-    # The implicit order is sequentially consistent, and the explicit scope probe uses workgroup scope.
-    for name in ("atomic_fetch_add", "atomic_load_explicit"):
-        assert FEATURES[name].counterpart is None
+def test_scope_cannot_be_silently_discarded():
+    # The explicit scope probe uses workgroup scope.
+    assert FEATURES["atomic_load_explicit"].counterpart is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "atomic_init",
+        "atomic_fetch_add",
+        "atomic_compare_exchange_weak",
+        "atomic_flag_clear",
+    ],
+)
+def test_default_operations_preserve_the_native_operation(name):
+    feature = FEATURES[name]
+    native = probes.build(feature, "opencl")
+    probe = probes.build(feature, "crossgl")
+    imported = runner.translate(native.source, native.suffix, "cgl", "opencl")
+    direct = runner.translate(native.source, native.suffix, "opencl", "opencl")
+    assert (
+        f"opencl_{name}(outp[i]" in imported
+        and f"opencl_{name}(outp[i]" in probe.source
+    )
+    output = runner.translate(probe.source, probe.suffix, "opencl", "cgl")
+    restored = runner.translate(imported, ".cgl", "opencl", "cgl")
+    for source in (direct, output, restored):
+        assert f"{name}((volatile __global atomic_" in source
+        assert "memory_order_relaxed" not in source
+        if "compare_exchange" in name:
+            assert "&a1, a2)" in source
+        assert not decorations.lost(feature, "opencl", source)
+        weakened = source.replace(name + "(", name + "_explicit(")
+        assert name in decorations.lost(feature, "opencl", weakened + f"\n// {name}(")
+        assert name in decorations.lost(
+            feature, "opencl", "/* " + source + " */", imported="opencl"
+        )
+
+
+@pytest.mark.parametrize(
+    "expression,reason",
+    [
+        ("opencl_atomic_fetch_add(outp[0])", "takes 2"),
+        ("opencl_atomic_load(value)", "workgroup variable"),
+        ("opencl_atomic_flag_clear(weights[0])", "atomic_flag"),
+        ("opencl_atomic_fetch_xor(weights[0], 1)", "overload"),
+        (
+            "opencl_atomic_compare_exchange_strong(outp[0], weights[0], 2)",
+            "expected value",
+        ),
+        ("opencl_atomic_compare_exchange_weak(outp[0], outp[1], 2)", "expected value"),
+    ],
+)
+def test_default_atomic_bad_operands_are_refused(expression, reason):
+    code = f"""shader Bad {{ compute {{
+        buffer int* outp;
+        buffer float* weights;
+        void main() {{ int value = 1; {expression}; }}
+    }} }}"""
+    with pytest.raises(runner.Refused, match=reason):
+        runner.translate(code, ".cgl", "opencl", "cgl")
 
 
 def test_a_stronger_memory_order_cannot_reuse_relaxed_counterparts(monkeypatch):

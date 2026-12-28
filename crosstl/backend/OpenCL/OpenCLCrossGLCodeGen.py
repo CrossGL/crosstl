@@ -21,7 +21,10 @@ from crosstl.backend.HIP.HipAst import (
 )
 from crosstl.backend.HIP.HipCrossGLCodeGen import HipToCrossGLConverter
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
-from crosstl.translator.semantics.opencl_intrinsics import WORK_ITEM_QUERIES
+from crosstl.translator.semantics.opencl_intrinsics import (
+    DEFAULT_ATOMICS,
+    WORK_ITEM_QUERIES,
+)
 
 from ..assignment_operands import grouped_operand
 from ..import_refusals import OpenCLImportRefused
@@ -1706,7 +1709,37 @@ class OpenCLToCrossGLConverter(
         }
     )
 
+    def keeps_default_atomic(self, operation):
+        return (
+            operation in DEFAULT_ATOMICS
+            and (
+                self.normalize_target_safe_cgl
+                or getattr(self, "target", None) == "opencl"
+            )
+            and not self.is_user_defined_function(operation)
+        )
+
+    def format_default_atomic(self, operation, args):
+        """Pass the object and the expected value as lvalues, each evaluated once."""
+        name = f"opencl_{operation}"
+        if self.is_user_defined_function(name):
+            raise OpenCLAtomicFunctionUnsupportedError(
+                f"{operation}: {name} is already declared"
+            )
+        if len(args) != DEFAULT_ATOMICS[operation]:
+            raise OpenCLAtomicFunctionUnsupportedError(
+                f"{operation} takes {DEFAULT_ATOMICS[operation]} arguments"
+            )
+        values = [self.format_atomic_argument(args[0], 0)]
+        if len(args) == 3:
+            values.append(self.visit(self.opencl_pointed_value(operation, args[1])))
+        if len(args) >= 2:
+            values.append(self.visit(args[-1]))
+        return f"{name}({', '.join(values)})"
+
     def visit_AtomicOperationNode(self, node):
+        if self.keeps_default_atomic(node.operation):
+            return self.format_default_atomic(node.operation, node.args)
         if is_compare_exchange(node):
             return self.format_opencl_compare_exchange_value(node)
         node_args = list(node.args)
@@ -1779,6 +1812,8 @@ class OpenCLToCrossGLConverter(
         arity = self.OPENCL_ATOMIC_ACCESSES.get(plain)
         if arity is None or self.is_user_defined_function(func_name):
             return None
+        if self.keeps_default_atomic(func_name):
+            return self.format_default_atomic(func_name, args)
         if plain != func_name:
             args = self.opencl_relaxed_atomic_arguments(func_name, args, arity)
         if len(args) != arity:

@@ -80,8 +80,25 @@ PACKED_DOTS = {
 IMAGE_FORMAT_QUERIES = frozenset(
     {"get_image_channel_order", "get_image_channel_data_type"}
 )
+# C11 atomics whose non-explicit operation cannot use a relaxed CrossGL atomic.
+# The values are argument counts, including the object.
+DEFAULT_ATOMICS = {
+    "atomic_init": 2,
+    "atomic_load": 1,
+    "atomic_store": 2,
+    "atomic_exchange": 2,
+    "atomic_flag_clear": 1,
+    "atomic_flag_test_and_set": 1,
+    "atomic_compare_exchange_weak": 3,
+    "atomic_compare_exchange_strong": 3,
+    **{
+        f"atomic_fetch_{op}": 2
+        for op in ("add", "sub", "max", "min", "or", "and", "xor")
+    },
+}
 OPENCL_FUNCTIONS = (
     IMAGE_FORMAT_QUERIES
+    | {f"opencl_{name}" for name in DEFAULT_ATOMICS}
     | frozenset(WORK_ITEM_QUERIES)
     | frozenset(OPENCL_MATH)
     | frozenset(VECTOR_MEMORY)

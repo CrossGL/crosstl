@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 
 from . import lowering, validators
+from .features.opencl import DEFAULT_ATOMICS
 from .model import Feature
 from .templates import ABSENT, TEMPLATES
 
@@ -344,6 +345,12 @@ def lost(feature: Feature, language: str, source: str, imported: str = "") -> st
     translation ``imported`` from another language is not checked for the anchors that language leaves to the host
     (:data:`HOSTED`) or has no built-in for (:data:`COMPUTED`).
     """
+    if feature.language == language == "opencl" and feature.name in DEFAULT_ATOMICS:
+        # A readback can agree even after replacing a sequentially consistent operation
+        # with a relaxed one. Require the native operation in this single-call probe.
+        code = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', " ", source, flags=re.S)
+        if not re.search(rf"\b{re.escape(feature.name)}\s*\(", code):
+            return f"{LOSES} OpenCL C {feature.name}"
     hosted = HOSTED.get(imported, frozenset()) if imported != language else frozenset()
     computed = COMPUTED.get(imported, frozenset())
     wanted = [

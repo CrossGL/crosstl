@@ -686,6 +686,9 @@ _EXPLICIT_ATOMICS = {
         for op in ("add", "sub", "max", "min", "or", "and", "xor")
     },
 }
+DEFAULT_ATOMICS = {name.removesuffix("_explicit") for name in _EXPLICIT_ATOMICS} | {
+    "atomic_init"
+}
 _LEGACY_ATOMICS = {
     f"{prefix}_{op}": spelling
     for prefix in ("atom", "atomic")
@@ -695,6 +698,26 @@ _LEGACY_ATOMICS = {
         ("sub", "atomicSub"),
     )
 }
+
+
+def _default_atomic(feature: Feature) -> Feature | None:
+    native = feature.signature
+    if not native or not native.params:
+        return None
+    first, *rest = native.params
+    if first.type.opaque not in {"atomic_int", "atomic_uint", "atomic_flag"}:
+        return None
+    if "compare_exchange" in feature.name:
+        if len(rest) != 2 or rest[0].direction != "address":
+            return None
+        # Pass the initialized private variable by name. The target takes its address.
+        rest[0] = Param(rest[0].type)
+    cell = Param(Type(first.type.scalar), "inout")
+    return replace(
+        feature,
+        crossgl=f"opencl_{feature.name}",
+        counterpart=Signature(native.result, (cell, *rest)),
+    )
 
 
 def _relaxed_atomic(feature: Feature) -> Feature | None:
@@ -784,6 +807,10 @@ def counterpart(feature: Feature, glsl_names: set[str]) -> Feature:
         if image:
             return image
     name = feature.name
+    if name in DEFAULT_ATOMICS:
+        default = _default_atomic(feature)
+        if default:
+            return default
     if name in _EXPLICIT_ATOMICS:
         explicit = _relaxed_atomic(feature)
         if explicit:
