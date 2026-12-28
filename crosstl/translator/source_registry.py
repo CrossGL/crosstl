@@ -751,16 +751,22 @@ def _reverse_rust():
     return RustToCrossGLConverter()
 
 
-def _reverse_cuda(threadgroup_size=None):
+def _reverse_cuda(threadgroup_size=None, binary32_multiplication_profile=None):
     from crosstl.backend.CUDA.CudaCrossGLCodeGen import CudaToCrossGLConverter
 
-    return CudaToCrossGLConverter(threadgroup_size=threadgroup_size)
+    return CudaToCrossGLConverter(
+        threadgroup_size=threadgroup_size,
+        binary32_multiplication_profile=binary32_multiplication_profile,
+    )
 
 
-def _reverse_hip(threadgroup_size=None):
+def _reverse_hip(threadgroup_size=None, binary32_multiplication_profile=None):
     from crosstl.backend.HIP.HipCrossGLCodeGen import HipToCrossGLConverter
 
-    return HipToCrossGLConverter(threadgroup_size=threadgroup_size)
+    return HipToCrossGLConverter(
+        threadgroup_size=threadgroup_size,
+        binary32_multiplication_profile=binary32_multiplication_profile,
+    )
 
 
 def _reverse_opencl(threadgroup_size=None):
