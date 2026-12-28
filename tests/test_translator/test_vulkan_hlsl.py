@@ -53,6 +53,32 @@ SINGLE = """shader Points {
 """
 
 
+VARYINGS = """shader Sprite {
+    vertex {
+        vec3 color @input @location(3);
+        vec2 pos @input @location(0);
+        vec4 position @output @gl_Position;
+        float size @output @gl_PointSize;
+        void main() { position = vec4(pos, 0., 1.); size = color.x; }
+    }
+}
+"""
+SPRITE = """shader Sprite {
+    fragment {
+        vec2 uv @input @gl_PointCoord;
+        vec4 color @output @location(0);
+        void main() { color = vec4(uv, 0., 1.); }
+    }
+}
+"""
+GROUPS = """#version 450
+layout(local_size_x = 4) in;
+layout(std430, binding = 0) buffer Output { uint values[]; };
+uvec3 counts() { return gl_NumWorkGroups; }
+void main() { values[gl_GlobalInvocationID.x] = counts().y; }
+"""
+
+
 VS = """shader Sprite {
     struct Out { vec4 pos @gl_Position; float size @gl_PointSize; };
     vertex {
@@ -119,7 +145,8 @@ def test_point_sprites_require_an_explicit_vulkan_target(tmp_path):
     code = translate(tmp_path, "sample.frag", FRAGMENT)
     assert code.startswith("#ifndef __spirv__\n#error")
     assert code.count("[[vk::ext_builtin_input(16)]]") == 1
-    assert re.search(r"float2 \w+ : POINTCOORD", code)
+    assert "static const float2 crossglPointCoord;" in code
+    assert " : POINTCOORD" not in code
     assert not directx_target_profiles_for_source(code)
     assert dxc_validation_arguments_for_source(code) == (
         "-spirv",
@@ -197,6 +224,9 @@ def test_point_coord_is_fragment_only(tmp_path):
     [
         ("sprite.frag", FRAGMENT, "ps", "PointCoord"),
         ("sprite.vert", VERTEX, "vs", "PointSize"),
+        ("varyings.cgl", VARYINGS, "vs", "PointSize"),
+        ("stage.cgl", SPRITE, "ps", "PointCoord"),
+        ("groups.comp", GROUPS, "cs", "NumWorkgroups"),
         ("input.cgl", POINTS, "ps", "PointCoord"),
         ("value.cgl", SINGLE, "ps", "PointCoord"),
     ],
@@ -230,6 +260,16 @@ def test_dxc_preserves_the_rasterizer_builtin(tmp_path, name, source, stage, bui
     )
     module = subprocess.check_output(["spirv-dis", str(binary)], text=True, timeout=60)
     assert module.count("BuiltIn " + builtin) == 1
+    if source == POINTS:
+        assert "OpDecorate %in_var_TEXCOORD1 Location 1" in module
+        assert module.count(" Location ") == 2
+    if source == VARYINGS:
+        # A name like TEXCOORD3 alone gets location 0 when its declaration
+        # comes first. Check DXC's actual linkage.
+        for index in (3, 0):
+            assert f"OpDecorate %in_var_TEXCOORD{index} Location {index}" in module
+    if source == GROUPS:
+        assert module.count(" Binding ") == 1
     binary.unlink()
     result = subprocess.run(["dxc", *flags], text=True, capture_output=True, timeout=60)
     assert result.returncode != 0 and "requires DXC -spirv" in result.stderr
@@ -282,3 +322,28 @@ def test_project_keeps_profile_out_of_dxil_runtime(tmp_path, workers):
     assert unit["loadSteps"][0]["metadata"]["targetProfiles"] == []
     commands = unit["loadSteps"][-1]["metadata"]["commandInput"]["commands"]
     assert commands and all("-spirv" in command for command in commands)
+
+
+def test_spirv_stage_interfaces_preserve_point_attributes(tmp_path):
+    vertex = translate(tmp_path, "vertex.cgl", VARYINGS)
+    assert '[[vk::builtin("PointSize")]]' in vertex
+    assert "[[vk::location(3)]]" in vertex and "[[vk::location(0)]]" in vertex
+    assert "ext_builtin_input(16)" in translate(tmp_path, "frag.cgl", SPRITE)
+    assert 'vk::builtin("PointSize")' not in translate(
+        tmp_path, "unused.cgl", VARYINGS.replace("size = color.x;", "")
+    )
+    with pytest.raises(BuiltinValueUnsupportedError):
+        translate(
+            tmp_path,
+            "invalid.cgl",
+            SPRITE.replace("uv @input", "uv @input @location(1)"),
+        )
+
+
+def test_compute_dispatch_counts_come_from_vulkan(tmp_path):
+    code = translate(tmp_path, "groups.comp", GROUPS)
+    assert "[[vk::ext_builtin_input(24)]] static const uint3" in code
+    assert "CrossGLDispatchInfo" not in code
+    ordinary = translate(tmp_path, "groups.comp", GROUPS, "directx")
+    assert "cbuffer CrossGLDispatchInfo" in ordinary
+    assert "ext_builtin_input" not in ordinary

@@ -158,9 +158,14 @@ A GLSL fragment shader that uses ``gl_PointCoord`` can be translated directly.
 
 In CrossGL, put ``@gl_PointCoord`` on a ``vec2`` fragment input or a member of
 its input structure. Put ``@gl_PointSize`` on one ``float`` member of the vertex
-output structure. Leave both without a location. DXC receives the coordinate
-as a separate parameter with SPIR-V built-in number 16. The Vulkan rasterizer
-supplies its value for points.
+output structure. SPIR-V input can also supply these built-ins as stage
+variables. Leave both without a location. The generated shader reads the
+rasterizer's point coordinate through a static input with SPIR-V built-in
+number 16. This keeps the other inputs at their declared Vulkan locations,
+including inputs listed out of order.
+
+Compute shaders read the dispatch dimensions directly through Vulkan's
+``NumWorkgroups`` built-in. They need no extra dispatch-count constant buffer.
 
 Project reports record ``hlsl-vulkan`` in ``provenance.targetProfile``. The
 generated source requires DXC's ``-spirv`` option. The DirectX loader reports

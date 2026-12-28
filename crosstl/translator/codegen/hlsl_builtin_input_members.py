@@ -199,7 +199,7 @@ def _rewrite_entry(ast, stage, entry, rewritten, taken):
         sources = dict(builtins)
         for member, builtin in builtins.items():
             if builtin == "gl_PointCoord":
-                # DXC accepts ext_builtin_input on a parameter, never on a field.
+                # Lift the value out of the field so the entry can read the Vulkan built-in.
                 name = _fresh(f"{parameter.name}_{member}", taken)
                 parameters.append(
                     ParameterNode(

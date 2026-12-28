@@ -86,9 +86,6 @@ def hlsl_vk_location_prefix(codegen, node, indent=""):
     """
     if getattr(codegen, "target_profile", None) == VULKAN_HLSL:
         for attribute in getattr(node, "attributes", None) or []:
-            if attribute.name == "gl_PointCoord":
-                # SPIR-V BuiltIn PointCoord = 16. DXC's named vk::builtin list omits it.
-                return f"{indent}[[vk::ext_builtin_input(16)]]\n"
             if attribute.name == "gl_PointSize":
                 return f'{indent}[[vk::builtin("PointSize")]]\n'
     blend_source = (
@@ -97,7 +94,13 @@ def hlsl_vk_location_prefix(codegen, node, indent=""):
     if blend_source is not None:
         location, source = blend_source
         return f"#ifdef __spirv__\n{indent}[[vk::location({location}), vk::index({source})]]\n#endif\n"
-    index = hlsl_location_with_declared_semantic(codegen, node)
+    # DXC allocates SPIR-V locations in declaration order, even for
+    # TEXCOORDn. A SPIR-V input may declare location 3 before location 0.
+    index = (
+        codegen.hlsl_location_attribute_index(node)
+        if getattr(codegen, "target_profile", None) == VULKAN_HLSL
+        else hlsl_location_with_declared_semantic(codegen, node)
+    )
     if index is None:
         return ""
     return f"#ifdef __spirv__\n{indent}[[vk::location({index})]]\n#endif\n"
@@ -105,6 +108,26 @@ def hlsl_vk_location_prefix(codegen, node, indent=""):
 
 def _has_builtin(node, name):
     return any(a.name == name for a in getattr(node, "attributes", None) or [])
+
+
+def vulkan_point_input(codegen, parameter, names):
+    """The module declaration and entry-point initializer for a lifted point coordinate.
+
+    DXC counts an ext_builtin_input parameter as an unlocated user input
+    if other parameters have explicit locations. A static const input reads
+    the same SPIR-V BuiltIn (16) without consuming a location.
+    """
+    if codegen.target_profile != VULKAN_HLSL or not _has_builtin(
+        parameter, "gl_PointCoord"
+    ):
+        return None
+    taken = set(codegen.global_variable_types) | set(codegen.function_return_types)
+    point = codegen.hlsl_unique_local_identifier("crossglPointCoord", names | taken)
+    name = codegen.hlsl_declaration_identifier_name(parameter.name)
+    return (
+        f"[[vk::ext_builtin_input(16)]] static const float2 {point};\n",
+        f"float2 {name} = {point};",
+    )
 
 
 def validate_vulkan_points(program):
