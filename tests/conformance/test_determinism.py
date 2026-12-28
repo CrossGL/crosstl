@@ -82,6 +82,10 @@ def test_workers_return_one_result_per_input_and_backend(tmp_path):
     by_seed = results_by_seed(inputs, backends, DEFAULT_SEEDS, jobs=2, timings=timings)
     recorded = json.loads(timings.read_text())
     assert recorded["seeds"] == list(DEFAULT_SEEDS)
+    assert [(item["seed"], item["shard"]) for item in recorded["workerImports"]] == [
+        (seed, shard) for seed in DEFAULT_SEEDS for shard in range(2)
+    ]
+    assert all(item["cpuMs"] >= 0 for item in recorded["workerImports"])
     for path in inputs:
         entry = recorded["programs"][path]
         assert entry["bytes"] == (determinism.REPOSITORY / path).stat().st_size
@@ -110,15 +114,21 @@ def test_workers_receive_requests_concurrently_and_report_in_seed_order(
         assert kwargs["timeout"] == determinism.WORKER_TIMEOUT_SECONDS
         ready.wait()
         cell = request["inputs"][0] + "\t" + request["backends"][0]
-        return subprocess.CompletedProcess(
-            command, 0, json.dumps({cell: [kwargs["env"]["PYTHONHASHSEED"], 10]})
-        )
+        seed = kwargs["env"]["PYTHONHASHSEED"]
+        reply = {"importMs": 12_000 + int(seed), "cells": {cell: [seed, 10]}}
+        return subprocess.CompletedProcess(command, 0, json.dumps(reply))
 
     monkeypatch.setattr(subprocess, "run", translate)
     report = tmp_path / "determinism.json"
+    timings = tmp_path / "translation-times.json"
     found = results_by_seed(
-        ["a.cgl", "b.cgl"], ["cgl"], ["1", "0"], jobs=2, report=report
+        ["a.cgl", "b.cgl"], ["cgl"], ["1", "0"], jobs=2, report=report, timings=timings
     )
+    assert json.loads(timings.read_text())["workerImports"] == [
+        {"seed": seed, "shard": shard, "cpuMs": 12_000 + int(seed)}
+        for seed in ("1", "0")
+        for shard in range(2)
+    ]
     assert list(found) == ["1", "0"]
     assert (
         found == json.loads(report.read_text()) == {
@@ -129,7 +139,12 @@ def test_workers_receive_requests_concurrently_and_report_in_seed_order(
 
 @pytest.mark.parametrize(
     ("failure", "message"),
-    [("timeout", "timed out"), ("exit", "exit 2"), ("missing", "incomplete")],
+    [
+        ("timeout", "timed out"),
+        ("exit", "exit 2"),
+        ("missing", "incomplete"),
+        ("malformed", "incomplete"),
+    ],
 )
 def test_failed_worker_still_fails_the_job_and_preserves_other_cells(
     tmp_path, monkeypatch, failure, message
@@ -140,15 +155,26 @@ def test_failed_worker_still_fails_the_job_and_preserves_other_cells(
                 raise subprocess.TimeoutExpired(command, kwargs["timeout"])
             if failure == "exit":
                 return subprocess.CompletedProcess(command, 2, "", "the error")
+            if failure == "malformed":
+                reply = {"importMs": False, "cells": {"a.cgl\tcgl": ["ok abc", 11]}}
+                return subprocess.CompletedProcess(command, 0, json.dumps(reply))
             return subprocess.CompletedProcess(command, 0, "{}")
         return subprocess.CompletedProcess(
-            command, 0, json.dumps({"a.cgl\tcgl": ["ok abc", 11]})
+            command,
+            0,
+            json.dumps({"importMs": 123, "cells": {"a.cgl\tcgl": ["ok abc", 11]}}),
         )
 
     monkeypatch.setattr(subprocess, "run", translate)
     report = tmp_path / "determinism.json"
+    timings = tmp_path / "translation-times.json"
     with pytest.raises(RuntimeError, match=f"seed 1 shard 0: .*{message}"):
-        results_by_seed(["a.cgl"], ["cgl"], DEFAULT_SEEDS, jobs=1, report=report)
+        results_by_seed(
+            ["a.cgl"], ["cgl"], DEFAULT_SEEDS, jobs=1, report=report, timings=timings
+        )
+    timing_data = json.loads(timings.read_text())
+    assert timing_data["workerImports"] == [{"seed": "0", "shard": 0, "cpuMs": 123}]
+    assert timing_data["programs"] == {}
     assert json.loads(report.read_text()) == {"0": {"a.cgl\tcgl": "ok abc"}, "1": {}}
 
 
@@ -178,7 +204,7 @@ def test_cli_reports_a_difference_even_when_the_report_is_written(
     tmp_path, monkeypatch
 ):
     def shard(seed, inputs, backends, repository):
-        return {"a.cgl\tcgl": ("ok " + seed * 64, 45)}
+        return 12_000, {"a.cgl\tcgl": ("ok " + seed * 64, 45)}
 
     monkeypatch.setattr(determinism, "_run_shard", shard)
     path = tmp_path / "determinism.json"
@@ -189,13 +215,32 @@ def test_cli_reports_a_difference_even_when_the_report_is_written(
 
 
 def test_cpu_time_cannot_change_a_translation_result(monkeypatch):
-    clock = iter((0, 99_000_000_000, 100_000_000_000, 100_001_000_000))
-    monkeypatch.setattr(determinism.time, "process_time_ns", lambda: next(clock))
-    monkeypatch.setattr(determinism, "translate_result", lambda path, target: "ok same")
-    results = determinism.run_worker(["test.cgl"], ["cgl", "metal"])
+    import crosstl
+
+    # Resolve the lazy public entry point exactly once. Its load alone exceeds the slow-fixture limit.
+    clock = 0
+
+    def load(name):
+        nonlocal clock
+        assert name == "translate"
+        clock += 12_000_000_000
+
+        def translate(path, backend):
+            nonlocal clock
+            clock += 99_000_000_000 if backend == "cgl" else 1_000_000
+            return "same"
+
+        return translate
+
+    monkeypatch.delitem(vars(crosstl), "translate", raising=False)
+    monkeypatch.setattr(crosstl, "__getattr__", load)
+    monkeypatch.setattr(determinism.time, "process_time_ns", lambda: clock)
+    load_ms, results = determinism.run_worker(["test.cgl"], ["cgl", "metal"])
+    assert load_ms == 12_000
+    same = "ok " + hashlib.sha256(b"same").hexdigest()
     assert results == {
-        "test.cgl\tcgl": ("ok same", 99_000),
-        "test.cgl\tmetal": ("ok same", 1),
+        "test.cgl\tcgl": (same, 99_000),
+        "test.cgl\tmetal": (same, 1),
     }
 
 
@@ -220,9 +265,11 @@ def test_a_missing_worker_time_never_becomes_a_zero(tmp_path):
             }
             for seed in ("1", "0")
         },
+        [],
     )
     assert json.loads(path.read_text()) == {
         "seeds": ["1", "0"],
+        "workerImports": [],
         "programs": {
             "demo.cgl": {
                 "bytes": 3,
