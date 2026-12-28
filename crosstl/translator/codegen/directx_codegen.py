@@ -6237,15 +6237,12 @@ class HLSLCodeGen(
             bitcast_result_type = self.hlsl_bitcast_result_type(func_name, args)
             if bitcast_result_type is not None:
                 return bitcast_result_type
-            countbits_result_type = self.hlsl_countbits_result_type(func_name, args)
-            if countbits_result_type is not None:
-                return countbits_result_type
+            bit_query_result_type = self.hlsl_bit_query_result_type(func_name, args)
+            if bit_query_result_type is not None:
+                return bit_query_result_type
             reversebits_result_type = self.hlsl_reversebits_result_type(func_name, args)
             if reversebits_result_type is not None:
                 return reversebits_result_type
-            firstbit_result_type = self.hlsl_firstbit_result_type(func_name, args)
-            if firstbit_result_type is not None:
-                return firstbit_result_type
             if func_name in self.HLSL_FIRST_ARGUMENT_TYPED_FUNCTIONS and args:
                 return self.expression_result_type(args[0])
             if self.is_hlsl_bfloat16_type(func_name):
