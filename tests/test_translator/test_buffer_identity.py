@@ -2,11 +2,15 @@
 
 import re
 import shutil
+from unittest.mock import patch
 
 import pytest
 
 import crosstl
+from crosstl.translator import parse
+from crosstl.translator.codegen import host_workgroup_size_ids
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
+from crosstl.translator.semantics.buffer_identity import ask_host_about_buffers
 from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 # llama.cpp's softmax adds the values of its mask when the mask is another buffer than the values.
@@ -22,6 +26,44 @@ kernel void add_mask(device const char * src0 [[buffer(0)]], device const char *
 }
 """
 NAME = "add_mask_src1_is_src0"
+
+
+def test_buffer_constants_scan_specialization_ids_once_across_entries():
+    program = parse("""shader S {
+            constant bool flag @function_constant(1);
+            constant int mode @constant_id(6) = 0;
+            @compute void first(StructuredBuffer<int> a @buffer(0), StructuredBuffer<int> b @buffer(1)) {
+                bool empty = a == nullptr;
+                bool same = a == b;
+            }
+            compute {
+                layout(local_size_x_id = 4) in;
+                void main(StructuredBuffer<int> a @buffer(0), StructuredBuffer<int> b @buffer(1)) {
+                    bool empty = a == nullptr;
+                    bool same = a == b;
+                    bool repeated = b == a;
+                }
+            }
+        }""")
+    with patch.object(
+        host_workgroup_size_ids, "walk_nodes", wraps=host_workgroup_size_ids.walk_nodes
+    ) as scans:
+        assert ask_host_about_buffers(program, "opengl") == 5
+        assert scans.call_count == 1
+        # A second pass has no comparisons left and needs no ids.
+        assert ask_host_about_buffers(program, "opengl") == 0
+        assert scans.call_count == 1
+    # The declarations and workgroup layout use 1, 4 and 6. Host sizes reserve 0, 2 and 3.
+    assert [
+        (variable.name, variable.attributes[0].arguments[0].value)
+        for variable in program.global_variables
+        if variable.name not in {"flag", "mode"}
+    ] == [
+        ("first_a_is_null", 5),
+        ("first_a_is_b", 7),
+        ("main_a_is_null", 8),
+        ("main_a_is_b", 9),
+    ]
 
 
 def _specialised(target, code, same):
