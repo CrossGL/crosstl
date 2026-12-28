@@ -1,0 +1,1 @@
+WGSL and SPIR-V output now round the `half` values in the brace list of a structure or a nested array, as in `S s = {{x, 1.0}, x};`. They used to stay binary32 values. A brace list for a `half` matrix, `f16mat2x2 m = {{x, 0.1}, {1.0, x}};`, is now translated instead of refused.
