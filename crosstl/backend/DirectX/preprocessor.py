@@ -3,11 +3,18 @@
 import os
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Pattern, Set, Tuple
 
+from crosstl.translator.diagnostics import SourceSpan
+from crosstl.translator.preprocessor.engine import (
+    DIRECTIVE_CODE,
+    INCLUDE_CODE,
+    PreprocessorError,
+)
 from crosstl.translator.preprocessor.macros import UnterminatedInvocation
 from crosstl.translator.refusals import DirectXSyntaxError
 
+from ..toolkit_headers import HLSL_HEADERS
 from .macro_expansion import (
     HLSL_MACROS,
     MacroDialect,
@@ -21,6 +28,7 @@ from .macro_expansion import (
 PRESERVED_SYSTEM_INCLUDE_SENTINEL = "__CROSSGL_HLSL_PRESERVED_INCLUDE__ "
 # ``\w`` on a str pattern is exactly ``str.isalnum()`` or ``_``.
 IDENTIFIER_CONTINUATION_RE = re.compile(r"\w*")
+INCLUDE_OPERAND_RE = re.compile(r"\"[^\"]+\"|<[^>]+>")
 
 
 class OutputLines(list):
@@ -91,6 +99,7 @@ class HLSLPreprocessor:
     """
 
     macro_dialect: MacroDialect = HLSL_MACROS
+    toolkit_headers: Pattern[str] = HLSL_HEADERS
 
     def __init__(
         self,
@@ -548,8 +557,15 @@ class HLSLPreprocessor:
     ) -> List[str]:
         """The output lines of what ``#include rest`` in ``file_path`` reads. Their origins name ``origin``, the
         directive's own, as the include site. Text that comes from no other file, such as a system include kept
-        for the target, maps to the directive itself."""
-        included = self._handle_include(rest, file_path)
+        for the target, maps to the directive itself. A quoted header that is neither found nor part of
+        the toolkit is refused."""
+        operand = self._include_operand(rest, origin)
+        included = self._handle_include(operand, file_path)
+        if included is None and operand.startswith('"'):
+            header = operand[1:].partition('"')[0]
+            if not self.toolkit_headers.fullmatch(header):
+                raise self._include_error(f"'{header}' file not found", origin)
+            included = self._handle_include(f"<{header}>", file_path)
         if included is None:
             return []
         if isinstance(included, tuple):
@@ -568,6 +584,25 @@ class HLSLPreprocessor:
         if not isinstance(included, tuple) or included_path == file_path:
             nested.origins = [origin] * len(nested)
         return nested
+
+    def _include_operand(self, rest: str, origin: Tuple) -> str:
+        """The ``"header"`` or ``<header>`` that ``#include rest`` names. Anything else is macro replaced first
+        ([cpp.include]/4), as in ``#include CONFIG_HEADER``."""
+        operand = self._strip_macro_comments(rest).strip()
+        if not operand.startswith(('"', "<")):
+            file, line, _site = origin
+            operand = self._expand_macros(operand, line, False, file).strip()
+        if not INCLUDE_OPERAND_RE.match(operand):
+            raise self._include_error(
+                '#include expects "FILENAME" or <FILENAME>', origin, DIRECTIVE_CODE
+            )
+        return operand
+
+    def _include_error(
+        self, reason: str, origin: Tuple, code: str = INCLUDE_CODE
+    ) -> PreprocessorError:
+        file, line, _site = origin
+        return PreprocessorError(reason, span=SourceSpan(file, line, 1), code=code)
 
     def _handle_include(
         self, rest: str, file_path: Optional[str]
