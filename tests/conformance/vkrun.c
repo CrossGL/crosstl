@@ -430,6 +430,14 @@ int main(int argc, char **argv) {
     printf("unavailable the device has no buffer device addresses\n");
     return VKRUN_UNAVAILABLE;
   }
+  if (!features.features.shaderStorageImageMultisample) {
+    for (int i = 0; i < nr; i++) {
+      if (res[i].type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && res[i].samples > 1) {
+        printf("unavailable the device has no multisampled storage images\n");
+        return VKRUN_UNAVAILABLE;
+      }
+    }
+  }
   VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   dci.pNext = props.apiVersion >= VK_API_VERSION_1_1 ? &features : NULL;
   dci.queueCreateInfoCount = 1;

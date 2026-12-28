@@ -246,6 +246,33 @@ def test_multisampled_images_are_cleared_and_have_one_level(tmp_path):
     assert manifest.read_text() == "0 2 2 1 107 1 5 4 4 1 2 1 4 0 -\n"
 
 
+def test_multisampled_storage_images_only_compare_the_sample_count(tmp_path):
+    text = _module(
+        _bound("t", 8),
+        "%img = OpTypeImage %float 2D 0 0 1 2 Rgba32f\n%p = OpTypePointer UniformConstant %img\n"
+        "%t = OpVariable %p UniformConstant\n",
+    ).replace(
+        "OpReturn",
+        "%tex = OpLoad %img %t\n%count = OpImageQuerySamples %uint %tex\nOpReturn",
+    )
+    [record] = vulkan_resources.declarations(text)
+    assert (
+        record["dimension"] == "2DMS"
+        and record["type"] == vulkan_resources.STORAGE_IMAGE
+    )
+    manifest = vulkan_resources.manifest([record], tmp_path)
+    assert manifest.read_text() == "0 8 3 1 109 1 1 4 4 1 1 1 4 0 -\n"
+    for operation in (
+        "%read = OpImageRead %v4 %tex %where Sample %index",
+        "OpImageWrite %tex %where %value Sample %index",
+        "%atomic = OpImageTexelPointer %ptr %t %where %index",
+    ):
+        with pytest.raises(InterfaceChanged, match="multisampled storage image"):
+            vulkan_resources.declarations(
+                text.replace("OpReturn", operation + "\nOpReturn")
+            )
+
+
 def test_declarations_refuse_unbound_and_unknown_resources():
     text = _module(
         "OpDecorate %t Binding 2\n",
@@ -564,6 +591,19 @@ def _run(native, translated):
 def test_coverage_compares_resource_reads_on_lavapipe(native, translated, expected):
     result = _run(native, translated)
     assert result.outcome == expected, result
+
+
+@pytest.mark.skipif(
+    not _NATIVE, reason="set CROSSTL_CONFORMANCE_NATIVE=1 to execute on native runtimes"
+)
+def test_lavapipe_compares_storage_image_sample_counts():
+    storage = "layout(rgba32f, binding = 8) uniform image2DMS samples;"
+    count = "outp[i] = float(imageSamples(samples)) + fin[i];"
+    native = _glsl(storage, count)
+    same = _run(native, native)
+    assert (same.outcome, same.runtime) == ("supported", "vulkan-lavapipe"), same
+    other = _run(native, _glsl(storage, count.replace("+ fin[i]", "+ fin[i] + 1.0")))
+    assert (other.outcome, other.runtime) == ("wrong", "vulkan-lavapipe"), other
 
 
 @pytest.mark.skipif(
