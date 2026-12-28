@@ -1,4 +1,4 @@
-"""A multi-kernel file must retain each entry's buffer layout when skipping a failed GLSL pass."""
+"""A multi-kernel file must retain each entry's buffer layout when skipping a failed typed pass."""
 
 from contextlib import nullcontext
 
@@ -57,6 +57,67 @@ def test_all_record_entries_take_words_once(tmp_path, monkeypatch, suffix):
     monkeypatch.setattr(translator, "needs_word_views", lambda *_: False)
     assert translate() == fast
     assert seen == [("left", False), ("left", True), ("right", False), ("right", True)]
+
+
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+def test_hlsl_record_entries_share_one_lowering(tmp_path, monkeypatch, suffix):
+    path = tmp_path / f"pairs.{suffix}"
+    path.write_text(_RECORD + _CALL + _LOCAL)
+    seen = []
+    generate = translator._generate_for_target
+
+    def count(target, name, program):
+        seen.append(program.annotations.get(WORD_VIEWS))
+        return generate(target, name, program)
+
+    monkeypatch.setattr(translator, "_generate_for_target", count)
+
+    def translate():
+        return [
+            artifact.code
+            for artifact in crosstl.translate_artifacts(
+                path, backend="hlsl", format_output=False
+            )
+        ]
+
+    fast = translate()
+    assert seen == [True]
+    assert len(fast) == 1 and fast[0].count("[numthreads(") == 2
+    assert "i * 2" in fast[0] and "(i * 2) + 1" in fast[0]
+    seen.clear()
+    monkeypatch.setattr(translator, "needs_word_views", lambda *_: False)
+    assert translate() == fast
+    assert seen == [False, True]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        _LOCAL.replace("void* src", "int* src"),
+        _LOCAL.replace(
+            "const Pair* pairs", "const int* local = outp; const Pair* pairs"
+        ).replace("Pair*>(src)", "Pair*>(local)"),
+        _LOCAL.replace("    const Pair*", "    if (false) { const Pair*").replace(
+            ".right;", ".right; }"
+        ),
+    ],
+)
+def test_hlsl_uses_only_each_entrys_own_storage_argument(tmp_path, monkeypatch, other):
+    path = tmp_path / "mixed.cu"
+    path.write_text(_RECORD + _CALL + other)
+    choose = translator.needs_word_views
+
+    class Inspected(Exception):
+        pass
+
+    def check(program, target):
+        assert target == "directx"
+        assert not choose(program, target)
+        raise Inspected
+
+    monkeypatch.setattr(translator, "needs_word_views", check)
+    with pytest.raises(Inspected):
+        crosstl.translate(path, backend="hlsl", format_output=False)
 
 
 @pytest.mark.parametrize(
