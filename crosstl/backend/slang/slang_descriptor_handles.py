@@ -132,7 +132,12 @@ class DescriptorHandles:
         base, explicit = split_generic(str(node.name))
         if base not in TYPED_HANDLE_CALLS or base in self.functions:
             return None
-        if not (1 <= len(node.args) <= 2):
+        if base == "getDescriptorFromDynamicResourceHeap":
+            if len(node.args) != 2:
+                raise SlangImportRefused(
+                    [f"Slang {base}: requires 2 arguments, got {len(node.args)}"]
+                )
+        elif not (1 <= len(node.args) <= 2):
             raise SlangImportRefused(
                 [f"Slang {base}: requires 1 or 2 arguments, got {len(node.args)}"]
             )

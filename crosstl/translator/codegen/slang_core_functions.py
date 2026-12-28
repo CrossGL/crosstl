@@ -175,7 +175,13 @@ def generate_slang_core_function_call(codegen, callee, arguments):
     """
     base_callee = callee.split("<", 1)[0].strip() if isinstance(callee, str) else ""
     if base_callee in _TYPED_HANDLE_LOOKUPS:
-        if not (1 <= len(arguments) <= 2):
+        if base_callee == "getDescriptorFromDynamicResourceHeap":
+            if len(arguments) != 2:
+                return codegen.refuse_lowering(
+                    f"Slang {base_callee}: requires 2 arguments, got {len(arguments)}",
+                    f"{base_callee}()",
+                )
+        elif not (1 <= len(arguments) <= 2):
             return codegen.refuse_lowering(
                 f"Slang {base_callee}: requires 1 or 2 arguments, got {len(arguments)}",
                 f"{base_callee}()",

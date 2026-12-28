@@ -253,6 +253,96 @@ shader Probe {{
         )
 
 
+def test_descriptor_handle_lookup_option_arity(tmp_path):
+    one_arg_cgl = tmp_path / "default_one_arg.cgl"
+    one_arg_cgl.write_text(
+        """
+shader Probe {
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer float* outp;
+        uniform DescriptorHandle<StructuredBuffer<float>> u0;
+        void main() {
+            outp[gl_GlobalInvocationID.x] = defaultGetDescriptorFromHandle(u0)[0];
+        }
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    slang_out = crosstl.translate(
+        str(one_arg_cgl), backend="slang", source_backend="cgl", format_output=False
+    )
+    assert "defaultGetDescriptorFromHandle(u0)[0]" in slang_out
+    _check_slangc(tmp_path, slang_out)
+
+    one_arg_slang = tmp_path / "default_one_arg.slang"
+    one_arg_slang.write_text(
+        """
+[[vk::binding(0, 0)]] RWStructuredBuffer<float> outp;
+uniform DescriptorHandle<StructuredBuffer<float>> u0;
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    outp[id.x] = defaultGetDescriptorFromHandle(u0)[0];
+}
+""",
+        encoding="utf-8",
+    )
+    round_cgl = crosstl.translate(
+        str(one_arg_slang), backend="cgl", source_backend="slang", format_output=False
+    )
+    assert (
+        "defaultGetDescriptorFromHandle(DescriptorHandle<StructuredBuffer<float>>(u0))[0]"
+        in round_cgl
+    )
+
+    missing_opt_cgl = tmp_path / "dynamic_one_arg.cgl"
+    missing_opt_cgl.write_text(
+        """
+shader Probe {
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer float* outp;
+        uniform DescriptorHandle<StructuredBuffer<float>> u0;
+        void main() {
+            outp[gl_GlobalInvocationID.x] = getDescriptorFromDynamicResourceHeap(u0)[0];
+        }
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(SlangLoweringRefused, match="requires 2 arguments"):
+        crosstl.translate(
+            str(missing_opt_cgl),
+            backend="slang",
+            source_backend="cgl",
+            format_output=False,
+        )
+
+    missing_opt_slang = tmp_path / "dynamic_one_arg.slang"
+    missing_opt_slang.write_text(
+        """
+[[vk::binding(0, 0)]] RWStructuredBuffer<float> outp;
+uniform DescriptorHandle<StructuredBuffer<float>> u0;
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    outp[id.x] = getDescriptorFromDynamicResourceHeap(u0)[0];
+}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(SlangImportRefused, match="requires 2 arguments"):
+        crosstl.translate(
+            str(missing_opt_slang),
+            backend="cgl",
+            source_backend="slang",
+            format_output=False,
+        )
+
+
 @pytest.mark.parametrize("target", ["directx", "opengl", "metal", "vulkan"])
 def test_non_slang_targets_refuse_slang_only_templated_calls(tmp_path, target):
     path = tmp_path / "desc.cgl"
