@@ -453,6 +453,12 @@ expose both indices, all four position components, point size and signed clip or
 Four guard words catch extra writes. Each extension still requires its independent driver
 validation. Position values alone cannot verify an invariant declaration.
 
+Geometry stages receive two primitives with distinct positions, including adjacency vertices
+where required. The worker checks the linked input and output topology, maximum vertices and
+invocation count before drawing. It compares every emitted position in order and the four
+untouched guard words with an independent host calculation. This also checks both invocations
+and all vertices of each line or triangle strip.
+
 The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a
 fused multiply-add gives the same value. Constants should sum exactly before an input joins the sum, because Mesa
