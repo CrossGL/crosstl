@@ -814,6 +814,17 @@ class RustStatementMixin:
 
     def generate_discarded_expression(self, expr):
         """Render an expression whose value is unused, such as a for update."""
+        if (
+            isinstance(expr, FunctionCallNode)
+            and not expr.arguments
+            and not expr.generic_suffix_present
+            and isinstance(expr.function, (IdentifierNode, str))
+            and self.function_call_name(expr.function) == "demote_to_helper_invocation"
+            and not self.is_user_defined_function("demote_to_helper_invocation")
+            and self.rust_gpu_derivatives_allowed()
+        ):
+            # Demotion returns no value and leaves the lane active for subsequent derivatives.
+            return "spirv_std::arch::demote_to_helper_invocation()"
         if isinstance(expr, AssignmentNode):
             return self.generate_assignment(expr)
         if isinstance(expr, UnaryOpNode):
