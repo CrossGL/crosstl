@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from tools.coverage import execution
+from tools.coverage import execution, lowering
 from tools.coverage.model import PAIR, Feature, Result
 
 from .execution_cases import fake_harness
@@ -64,6 +64,8 @@ def test_spirv_readback_uses_the_native_buffer_type(monkeypatch, direction, elem
     translated = native.replace(
         f"OpTypeRuntimeArray {element}", "OpTypeRuntimeArray %v3float"
     )
+    # The fake compiler supplies assembly even on hosts without the GLSL toolchain.
+    monkeypatch.setattr(lowering, "can_lower", lambda language: language == "glsl")
     monkeypatch.setattr(execution, "as_spirv", lambda language, source, **kw: source)
     probe = Result(
         Feature("spirv", "function", "probe", None),
