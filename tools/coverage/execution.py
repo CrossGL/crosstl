@@ -77,8 +77,8 @@ floats match within a few rounding errors there (:func:`rounding`).
 A cell of the translation matrix (:mod:`.pairs`) translates a native probe in one language into another. The two run
 on the same runtime only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
 for HLSL and glslang for GLSL, on the Vulkan runtime. A translation out of Metal, CUDA, HIP, OpenCL C or Mojo has no
-native probe that runs there. A language construct's probes compute the same results in every language, though, so the
-target's own probe of the construct stands in for the native one (:func:`stands_in`). Those languages, apart from Metal,
+native probe that runs there. The target's probe stands in when it has the same semantics, with CUDA's numeric warp
+width supplied independently of the Vulkan device (:func:`stands_in`). Those languages, apart from Metal,
 leave the binding of a kernel's buffers to CrossTL, so a translation that binds them elsewhere is not wrong and only
 stays unrun. A function's probe has no stand-in, because two languages need not round a function alike. A cell into a
 language that does not lower to SPIR-V keeps its validation result.
@@ -418,6 +418,14 @@ def stands_in(source: str, target: str) -> bool:
     """Whether the ``target``'s own probe of a construct stands in for the ``source``'s, which no runtime runs beside
     a translation into ``target``."""
     return source in _STOOD_IN and target in _ON_VULKAN
+
+
+def reads_cuda_warp_size(feature: Feature) -> bool:
+    """Only the two CUDA constructs that read the numeric width on its own."""
+    return feature.language == "cuda" and feature.name in {
+        "subgroup-size",
+        "subgroup-size-in-helper",
+    }
 
 
 def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
@@ -1010,6 +1018,8 @@ def _judge(
     stand_in = ""
     if result.reference:
         stand_in = f"\n{STAND_IN}, because no {result.feature.language} probe runs on this runtime."
+        if reads_cuda_warp_size(result.feature):
+            stand_in += " It uses CUDA's warp size of 32."
     if rebound:
         if result.reference and result.feature.language not in _STATES_BINDINGS:
             return replace(result, unrun=f"the translation {REBOUND}\n{rebound}")
