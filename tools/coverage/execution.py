@@ -840,6 +840,23 @@ def rebinding(
     return "" if objections[0] else objections[1]
 
 
+_LOCAL_SIZE_ID = re.compile(
+    r"^[ \t]*OpExecutionModeId[ \t]+%\S+[ \t]+LocalSizeId\b", re.M
+)
+
+
+def _assembly_environment(language: str, source: str) -> str:
+    """The Vulkan environment for this module, including native SPIR-V input."""
+    if language != "spirv":
+        return validators.SPIRV_ENVIRONMENT
+    target = validators.spirv_environment([source])
+    # slangc emits LocalSizeId in a 1.5 module. This needs maintenance4, a Vulkan 1.3 core feature
+    # enabled by vkrun. Never upgrade pre-1.4 interfaces, which need different entry point lists.
+    if target == validators.SPIRV_1_4_ENVIRONMENT and _LOCAL_SIZE_ID.search(source):
+        return "vulkan1.3"
+    return target
+
+
 def _execute(
     language: str,
     chunk: list[tuple[int, Result]],
@@ -949,16 +966,15 @@ def _execute(
             ):
                 case.row_texture_source = paths[0]
             cases.append(case)
-            environments[identity] = validators.spirv_environment(
-                [text] if via_spirv else []
+            environments[identity] = _assembly_environment(
+                language=runs_as, source=text
             )
         rebound[index] = rebinding(runs_as, *paths, block, input_count=len(data))
     if not cases:
         return {}, skipped
-    # Each module is assembled for the oldest environment that takes the SPIR-V version its compiler wrote, and a SPIR-V
-    # probe, which declares none, for Vulkan 1.1 as the validators check it. A native probe and its translation may come
-    # from different compilers: DXC's SPIR-V 1.0 decorates storage blocks with BufferBlock, which no environment from
-    # SPIR-V 1.4 on accepts, while slangc writes SPIR-V 1.5.
+    # Native SPIR-V probes also carry their compiler's version. Slang's pointer probes list storage buffers in
+    # the SPIR-V 1.5 entry interface, which 1.3 rejects. Their translations can use BufferBlock, which 1.4 and
+    # newer reject. Select each environment separately, keeping Vulkan 1.1 for assembly without a version.
     grouped: dict[str, list] = {}
     for case in cases:
         grouped.setdefault(environments[case.id], []).append(case)
