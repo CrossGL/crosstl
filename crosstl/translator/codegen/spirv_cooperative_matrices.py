@@ -887,13 +887,59 @@ class SpirvCooperativeMatrixMixin:
             source_location=getattr(type_source, "source_location", None),
         )
 
+    def cooperative_matrix_variant(self, type_source, type_name):
+        variant = getattr(type_source, "spirv_variant", None)
+        if not variant and str(type_name).startswith("spirv_nv::CooperativeMatrix<"):
+            variant = "NV"
+        if variant == "NV" and self.target_profile != self.COOPERATIVE_MATRIX_PROFILE:
+            raise self.cooperative_matrix_contract_error(
+                type_source,
+                "cooperative-matrix-variant",
+                "SPIR-V NV cooperative matrices require the vulkan-cooperative-matrix profile",
+                "spirv.cooperative_matrix.nv",
+            )
+        return variant or "KHR"
+
+    def native_matrix_component_name(self, source):
+        name = self.type_name_from_value(source)
+        if name in {"half", "double", "i8", "u8", "i16", "u16", "i64", "u64"}:
+            return name
+        return None
+
+    def register_cooperative_component(self, name):
+        # The ordinary scalar path widens narrow arithmetic. A matrix type must
+        # name the actual element type, even for a load or a declaration alone.
+        if name in {"u8", "u16"}:
+            self.require_capability("Int" + name[1:])
+            return self.register_primitive_type("stored_" + name)
+        if name not in {"half", "i8", "i16"}:
+            return self.register_primitive_type(name)
+        key = "matrix_" + name
+        if key not in self.primitive_types:
+            if name == "half":
+                self.require_capability("Float16")
+                instruction = "OpTypeFloat 16"
+            else:
+                self.require_capability("Int" + name[1:])
+                instruction = f"OpTypeInt {name[1:]} 1"
+            type_id = self.get_id()
+            self.emit(f"%{type_id} = {instruction}")
+            self.primitive_types[key] = SpirvId(type_id, SpirvType(key), key)
+        return self.primitive_types[key]
+
     def register_cooperative_matrix_type(self, type_source, type_name) -> SpirvId:
         contract = self.cooperative_matrix_contract(type_source, type_name)
         if contract is None:
             raise self.unsupported_cooperative_matrix_type_error(type_source, type_name)
 
         component_source, rows_source, cols_source, scope, use, layout = contract
+        variant = self.cooperative_matrix_variant(type_source, type_name)
         component_name = self.cooperative_matrix_component_name(component_source)
+        if (
+            component_name is None
+            and self.target_profile == self.COOPERATIVE_MATRIX_PROFILE
+        ):
+            component_name = self.native_matrix_component_name(component_source)
         if component_name is None:
             component_label = self.type_name_from_value(component_source)
             raise self.cooperative_matrix_contract_error(
@@ -929,7 +975,14 @@ class SpirvCooperativeMatrixMixin:
 
         use_name = str(use).strip().lower().replace("-", "_")
         use_value = self.COOPERATIVE_MATRIX_USE_VALUES.get(use_name)
-        if use_value is None:
+        if variant == "NV" and use_name != "unspecified":
+            raise self.cooperative_matrix_contract_error(
+                type_source,
+                "cooperative-matrix-use-role",
+                "SPIR-V NV cooperative matrices have no use operand",
+                "spirv.cooperative_matrix.use-role",
+            )
+        if variant == "KHR" and use_value is None:
             raise self.cooperative_matrix_contract_error(
                 type_source,
                 "cooperative-matrix-use-role",
@@ -940,15 +993,23 @@ class SpirvCooperativeMatrixMixin:
             )
 
         layout_name = str(layout or "unspecified").strip().lower().replace("-", "_")
-        component_type = self.register_primitive_type(component_name)
-        key = (component_type.id, scope_value, rows, cols, use_value, layout_name)
+        component_type = self.register_cooperative_component(component_name)
+        key = (
+            variant,
+            component_type.id,
+            scope_value,
+            rows,
+            cols,
+            use_value,
+            layout_name,
+        )
         existing = self.cooperative_matrix_types.get(key)
         if existing is not None:
             return existing
 
-        self.require_capability("CooperativeMatrixKHR")
+        self.require_capability("CooperativeMatrix" + variant)
         self.require_capability("VulkanMemoryModel")
-        self.require_extension("SPV_KHR_cooperative_matrix")
+        self.require_extension(f"SPV_{variant}_cooperative_matrix")
         self.require_extension("SPV_KHR_vulkan_memory_model")
         if self.uses_device_scope_memory_operation:
             self.require_capability("VulkanMemoryModelDeviceScopeKHR")
@@ -957,11 +1018,15 @@ class SpirvCooperativeMatrixMixin:
         scope_id = self.register_constant(scope_value, uint_type)
         rows_id = self.register_constant(rows, uint_type)
         cols_id = self.register_constant(cols, uint_type)
-        use_id = self.register_constant(use_value, uint_type)
+        role = (
+            ""
+            if variant == "NV"
+            else f" %{self.register_constant(use_value, uint_type).id}"
+        )
         type_id = self.get_id()
         self.emit(
-            f"%{type_id} = OpTypeCooperativeMatrixKHR %{component_type.id} "
-            f"%{scope_id.id} %{rows_id.id} %{cols_id.id} %{use_id.id}"
+            f"%{type_id} = OpTypeCooperativeMatrix{variant} %{component_type.id} "
+            f"%{scope_id.id} %{rows_id.id} %{cols_id.id}{role}"
         )
         canonical_name = re.sub(r"\s+", "", str(type_name))
         matrix_id = SpirvId(type_id, SpirvType(canonical_name), canonical_name)
@@ -973,7 +1038,8 @@ class SpirvCooperativeMatrixMixin:
             "scope_value": scope_value,
             "rows": rows,
             "cols": cols,
-            "use": self.COOPERATIVE_MATRIX_USE_NAMES[use_value],
+            "variant": variant,
+            "use": self.COOPERATIVE_MATRIX_USE_NAMES.get(use_value),
             "use_value": use_value,
             "layout": layout_name,
         }
@@ -981,7 +1047,7 @@ class SpirvCooperativeMatrixMixin:
         return matrix_id
 
     def cooperative_matrix_type_info(self, type_id: SpirvId):
-        """Return the registered KHR cooperative-matrix contract for a type."""
+        """Return the registered cooperative-matrix contract for a type."""
         if type_id is None:
             return None
         registered_type = self.ensure_registered_type(type_id)
@@ -1010,7 +1076,10 @@ class SpirvCooperativeMatrixMixin:
         )
 
     def neutral_cooperative_matrix_type(self, type_source):
-        if not isinstance(type_source, CooperativeMatrixType):
+        if (
+            not isinstance(type_source, CooperativeMatrixType)
+            or type_source.spirv_variant == "NV"
+        ):
             return None
         use = str(getattr(type_source, "use", "unspecified"))
         normalized_use = use.strip().lower().replace("-", "_")

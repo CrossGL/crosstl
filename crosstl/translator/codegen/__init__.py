@@ -105,7 +105,7 @@ register_backend(
         name="vulkan",
         codegen_class=VulkanSPIRVCodeGen,
         aliases=("spirv", "spv"),
-        target_profiles=("vulkan-khr-cooperative-matrix",),
+        target_profiles=("vulkan-khr-cooperative-matrix", "vulkan-cooperative-matrix"),
         file_extensions=(".spvasm",),
         format_backend="vulkan",
     )

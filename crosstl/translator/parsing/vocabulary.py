@@ -225,6 +225,7 @@ SHADER_STAGE_TOKEN_TYPES = frozenset(
 
 # How a cooperative-matrix contract mismatch names each field it compares.
 COOPERATIVE_MATRIX_FIELD_LABELS = {
+    "spirv_variant": "SPIR-V variant",
     "element_type": "component type",
     "rows": "row count",
     "cols": "column count",
