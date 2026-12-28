@@ -7,7 +7,7 @@ import re
 from .dialect import Buffer, Dialect, Handle, ProbeError
 from .model import OPENCL_ATOMICS as ATOMIC_TYPES
 from .model import OPENCL_ENUMERATIONS as ENUMERATIONS
-from .model import OPENCL_FENCE_ARGUMENTS, STRING, Type
+from .model import OPENCL_FENCE_ARGUMENTS, STRING, VOID, Param, Signature, Type
 
 # The OpenCL C handle types a built-in makes, and the call a probe makes one with. An event_t is zero where no copy
 # made it (OpenCL C 3.0, section 6.15.11); the others come from the device-side enqueue functions (section 6.15.16).
@@ -231,3 +231,54 @@ class OpenCL(Dialect):
         if self._HALF.search(source) and self._FP16 not in source:
             source = f"{self._FP16}\n{source}"
         return source
+
+
+def pointer_kernel(dialect: Dialect, name: str, signature: Signature, baseline: bool):
+    """Use a live pointer of the requested space, with one input and one output per invocation."""
+    before = []
+    shared = []
+    scalar = result = "int"
+    source = "iin"
+    expression = "iin[i]"
+    if name == "prefetch":
+        expected = Signature(
+            VOID, (Param(Type.other("const __global float *")), Param(Type("uint64")))
+        )
+        scalar = result = "float"
+        source, expression = "fin", "fin[i]"
+        if not baseline:
+            before.append("prefetch(&fin[i], 1u);")
+    elif name == "get_fence":
+        expected = Signature(
+            Type("uint", opaque="cl_mem_fence_flags"),
+            (Param(Type.other("const void *")),),
+        )
+        result = "uint"
+        expression = "0u" if baseline else "get_fence(&iin[i])"
+    else:
+        space = name.removeprefix("to_")
+        expected = Signature(
+            Type.other(f"__{space} int *"), (Param(Type("int"), "out"),)
+        )
+        if space == "local":
+            # Each workgroup contains one invocation, which writes its own element.
+            shared = [
+                (
+                    "__local int cache[1];"
+                    if dialect.language == "opencl"
+                    else "shared int cache[1];"
+                )
+            ]
+            before.append("cache[0] = iin[i];")
+            expression = "cache[0]"
+        elif space == "private":
+            before.append("int item = iin[i];")
+            expression = "item"
+        if not baseline:
+            expression = f"{name}(&{expression})[0]"
+    if signature != expected:
+        raise ProbeError(f"no bounded probe for this {name} overload")
+    body = [*before, f"outp[i] = {expression};"]
+    inputs = [(scalar, source), (result, "outp")]
+    kernel = dialect.kernel(inputs, body, declarations=shared)
+    return kernel, (scalar, f"-> {Type(result)!r}")

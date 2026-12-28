@@ -118,8 +118,13 @@ DEFAULT_ATOMICS = {
         for op in ("add", "sub", "max", "min", "or", "and", "xor")
     },
 }
+# Sections 6.15.10 and 6.15.11 use pointers, including named address spaces.
+POINTER_FUNCTIONS = frozenset(
+    {"get_fence", "to_global", "to_local", "to_private", "prefetch"}
+)
 OPENCL_FUNCTIONS = (
-    IMAGE_FORMAT_QUERIES
+    POINTER_FUNCTIONS
+    | IMAGE_FORMAT_QUERIES
     | {f"opencl_{name}" for name in DEFAULT_ATOMICS}
     | frozenset(WORK_ITEM_QUERIES)
     | frozenset(OPENCL_MATH)

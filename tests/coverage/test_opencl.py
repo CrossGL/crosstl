@@ -271,7 +271,7 @@ def test_opencl_passes_local_and_global_pointers_by_their_address_space():
         "event_t r = async_work_group_copy(a0, (const __global float *)outp, a2, a3);"
         in source
     )
-    assert "uint r = (uint)get_fence(outp);" in _probe("get_fence")
+    assert "outp[i] = get_fence(&iin[i]);" in _probe("get_fence")
     constant = Feature(
         "opencl",
         "function",

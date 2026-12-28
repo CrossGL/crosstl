@@ -40,6 +40,7 @@ from ..model import OPENCL_ATOMICS as ATOMIC_TYPES
 from ..model import OPENCL_ENUMERATIONS as ENUMERATIONS
 from ..model import (
     OPENCL_FENCE_ARGUMENTS,
+    OPENCL_POINTER_FUNCTIONS,
     STRING,
     VOID,
     Feature,
@@ -826,6 +827,8 @@ def counterpart(feature: Feature, glsl_names: set[str]) -> Feature:
             crossgl=f"opencl_atomic_work_item_fence({', '.join(OPENCL_FENCE_ARGUMENTS)})",
             counterpart=Signature(VOID, ()),
         )
+    if name in OPENCL_POINTER_FUNCTIONS:
+        return replace(feature, crossgl=name)
     if name in DEFAULT_ATOMICS:
         default = _default_atomic(feature)
         if default:

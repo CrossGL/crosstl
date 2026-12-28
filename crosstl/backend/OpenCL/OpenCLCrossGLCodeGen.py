@@ -540,7 +540,10 @@ class OpenCLToCrossGLConverter(
     def visit_OpenCLProgramNode(self, node):
         """Render an OpenCL program AST as a CrossGL shader block."""
         self.native_grid = uses_native_grid(self, node)
-        resolve_address_space_functions(node)
+        self.native_memory = (
+            self.normalize_target_safe_cgl or getattr(self, "target", None) == "opencl"
+        )
+        resolve_address_space_functions(node, native=self.native_memory)
         expand_event_copies(node)
         self.opencl_sdk_reduce_materialize_op = self.is_opencl_sdk_reduce_shape(node)
         if self.normalize_target_safe_cgl and self.opencl_sdk_reduce_materialize_op:
@@ -1389,7 +1392,7 @@ class OpenCLToCrossGLConverter(
             return
         if self.emit_opencl_vector_store(stmt):
             return
-        if self.is_opencl_prefetch_call(stmt):
+        if self.is_opencl_prefetch_call(stmt) and not self.native_memory:
             for arg in stmt.args:
                 self.emit_opencl_discarded_expression_effects(arg)
             return
@@ -1403,6 +1406,7 @@ class OpenCLToCrossGLConverter(
         return (
             isinstance(stmt, FunctionCallNode)
             and stmt.name == "prefetch"
+            and not self.is_user_defined_function("prefetch")
             and len(getattr(stmt, "args", []) or []) == 2
         )
 

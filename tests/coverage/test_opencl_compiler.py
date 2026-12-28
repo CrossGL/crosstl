@@ -146,7 +146,8 @@ def test_opencl_probe_passes_a_block_and_reads_a_converted_pointer():
         "enqueue_kernel"
     )
     assert "get_kernel_work_group_size(^{});" in _probe("get_kernel_work_group_size")
-    assert "uint r = (uint)(to_private(&a0) != 0);" in _probe("to_private")
+    assert "int item = iin[i];" in _probe("to_private")
+    assert "outp[i] = to_private(&item)[0];" in _probe("to_private")
 
 
 def test_opencl_probe_prints_its_float_argument():

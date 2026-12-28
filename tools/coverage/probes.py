@@ -17,6 +17,7 @@ from .dialect import Buffer, Dialect, NoSpelling, ProbeError
 from .languages import DIALECTS
 from .model import (
     ATOMIC_OPERANDS,
+    OPENCL_POINTER_FUNCTIONS,
     POINTER_SIZED,
     RAYTRACING_STAGES,
     VOID,
@@ -27,6 +28,7 @@ from .model import (
     tuple_element,
 )
 from .objects import Receiver, Uniforms, local_object
+from .opencl import pointer_kernel
 
 __all__ = ["DIALECTS", "NoSpelling", "Probe", "ProbeError", "build", "spell"]
 _BUFFERS = {"float": "fin", "int": "iin", "uint": "uin"}
@@ -572,6 +574,15 @@ def build(
             "CrossGL has no spelling for this operation"
             + (f": {feature.note}" if feature.note else "")
         )
+    if (
+        feature.language == "opencl"
+        and feature.name in OPENCL_POINTER_FUNCTIONS
+        and feature.stage == "compute"
+        and dialect.language in {"opencl", "crossgl"}
+        and feature.name == name
+    ):
+        source, reads = pointer_kernel(dialect, name, feature.signature, baseline)
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     # A method is called on an object of its type, which the feature's group names.
     receiver = (
         Receiver(feature.group, dialect, feature.spelling)

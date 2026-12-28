@@ -779,6 +779,16 @@ class OpenCLParser(HipParser):
         )
 
     def is_variable_declaration(self) -> bool:
+        # A leading to_private(&x)[0] is a writable call expression. The shared
+        # C++ parser would otherwise read (&x) as an array reference declarator.
+        if (
+            self.match("IDENTIFIER")
+            and self.current_token.value in {"to_private", "to_local", "to_global"}
+            and self.peek()
+            and self.peek().type == "LPAREN"
+            and not self.is_identifier_type_name(self.current_token.value)
+        ):
+            return False
         if super().is_variable_declaration():
             return True
 

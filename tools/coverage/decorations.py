@@ -26,7 +26,7 @@ import re
 
 from . import lowering, validators
 from .features.opencl import DEFAULT_ATOMICS
-from .model import OPENCL_FENCE_ARGUMENTS, Feature
+from .model import OPENCL_FENCE_ARGUMENTS, OPENCL_POINTER_FUNCTIONS, Feature
 from .templates import ABSENT, TEMPLATES
 
 _PATTERNS = {
@@ -346,10 +346,12 @@ def lost(feature: Feature, language: str, source: str, imported: str = "") -> st
     (:data:`HOSTED`) or has no built-in for (:data:`COMPUTED`).
     """
     if feature.language == language == "opencl" and (
-        feature.name in DEFAULT_ATOMICS or feature.name == "atomic_work_item_fence"
+        feature.name in DEFAULT_ATOMICS
+        or feature.name in OPENCL_POINTER_FUNCTIONS
+        or feature.name == "atomic_work_item_fence"
     ):
-        # A readback can agree even after replacing a sequentially consistent operation
-        # with a relaxed one. Require the native operation in this single-call probe.
+        # Readback alone can miss a weakened memory order, a dropped prefetch or
+        # a pointer conversion folded to its input. Require the native operation.
         code = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', " ", source, flags=re.S)
         call = rf"\b{re.escape(feature.name)}\s*\("
         if feature.name == "atomic_work_item_fence":
