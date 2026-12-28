@@ -390,14 +390,17 @@ def test_rust_probes_pass_arrays_and_slices():
     source = probes.build(features["Vec3::to_array"], "rust").source
     assert "let r: [f32; 3] = a0.to_array();" in source
     assert "outp[i] = r[0];" in source
-    # A slice the function writes is a local array of one value per component.
+    # Pass the output buffer itself to keep the write live. Only one invocation may write its start.
     written = features["Vec3::write_to_slice"]
     source = probes.build(written, "rust").source
-    assert "let mut a1: [f32; 3] = Default::default();" in source
-    assert "a0.write_to_slice(&mut a1);" in source
-    for name in ("Vec3::to_array", "Vec3::write_to_slice"):
-        with pytest.raises(probes.NoSpelling):
-            probes.build(features[name], "crossgl")
+    assert source.index("if i != 0 { return; }") < source.index("let a0: Vec3")
+    assert "a0.write_to_slice(outp);" in source
+    assert "outp[i] =" not in source
+    crossgl = probes.build(written, "crossgl").source
+    assert crossgl.index("if (i != 0u) { return; }") < crossgl.index("vec3 a0")
+    assert "outp[0] = a0.x; outp[1] = a0.y; outp[2] = a0.z;" in crossgl
+    with pytest.raises(probes.NoSpelling):
+        probes.build(features["Vec3::to_array"], "crossgl")
 
 
 def test_rust_functions_that_compute_something_else_are_written_as_rust_computes_them():
