@@ -1,0 +1,1 @@
+Slang input preserves the typed payload and interface methods of a dynamic object with a single known implementation at type ID zero. Unknown linker IDs and mismatched layouts now produce a diagnostic.
