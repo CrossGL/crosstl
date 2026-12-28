@@ -46,15 +46,18 @@ def join_group_arrays(program, target) -> None:
         return
     functions = list(program_function_nodes(program))
     names = types = None
-    if any(_casts_to_records(function) for function in functions):
-        return
     for function in functions:
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
         arrays = _group_arrays(function)
         if len(arrays) < 2:
             continue
-        types = types or TypeTable(program)
+        if types is None:
+            # The first candidate needs a program-wide check. A cast even
+            # in a later function keeps every group array separate.
+            if any(_casts_to_records(other) for other in functions):
+                return
+            types = TypeTable(program)
         for group in _chosen(_Function(function), arrays, types):
             names = names or FreshNames(program)
             _Join(functions, function, [arrays[name] for name in group], names).write()
