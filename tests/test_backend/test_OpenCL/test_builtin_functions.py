@@ -200,3 +200,73 @@ def test_work_group_collectives_lower_for_each_target(backend, tmp_path):
     code = crosstl.translate(str(path), backend=backend)
     assert "work_group_" not in code
     assert "workgroupAdd(" not in code
+
+
+def test_opencl_roundtrip_preserves_native_math_choices(tmp_path):
+    from crosstl.translator.semantics.opencl_intrinsics import APPROXIMATE_MATH
+
+    calls = {**APPROXIMATE_MATH, "mad": 3, "fma": 3}
+    body = "\n".join(
+        f"fo[i] = {name}({', '.join(f'fin[i + {n}u]' for n in range(count))});"
+        for name, count in calls.items()
+    )
+    path = tmp_path / "math.cl"
+    path.write_text(KERNEL.format(body=body))
+    code = crosstl.translate(path, backend="opencl", format_output=False)
+    hub = path.with_suffix(".cgl")
+    hub.write_text(crosstl.translate(path, backend="cgl", format_output=False))
+    roundtrip = crosstl.translate(hub, backend="opencl", format_output=False)
+    for name in calls:
+        assert code.count(f"{name}(") == 1, name
+        assert roundtrip.count(f"{name}(") == 1, name
+
+
+def test_crossgl_opencl_output_distinguishes_mad_from_fma(tmp_path):
+    path = tmp_path / "fused.cgl"
+    path.write_text("""
+        shader Fused {
+            compute {
+                layout(local_size_x = 1) in;
+                buffer float* fin;
+                buffer float* outp;
+                void main() {
+                    uint i = gl_GlobalInvocationID.x;
+                    outp[i] = mad(fin[i], fin[i+1], fin[i+2]) - fma(fin[i], fin[i+1], fin[i+2]);
+                }
+            }
+        }
+    """)
+    code = crosstl.translate(path, backend="opencl", format_output=False)
+    assert code.count("mad(") == code.count("fma(") == 1
+
+
+@pytest.mark.parametrize("backend", ["directx", "opengl", "metal"])
+def test_exported_native_math_still_ports_to_other_targets(tmp_path, backend):
+    kernel = tmp_path / "math.cl"
+    kernel.write_text(KERNEL.format(body="""
+        fo[i] = native_divide(native_cos(fin[i]), half_exp2(fin[i + 1u]));
+    """))
+    hub = tmp_path / "math.cgl"
+    hub.write_text(crosstl.translate(kernel, backend="cgl", format_output=False))
+    assert "native_divide(native_cos(" in hub.read_text()
+    code = crosstl.translate(hub, backend=backend, format_output=False)
+    assert "native_cos" not in code and "half_exp2" not in code
+    assert "native_divide" not in code
+    assert "cos(" in code and "exp2(" in code and " / " in code
+
+
+def test_exported_math_does_not_rewrite_a_user_overload(tmp_path):
+    path = tmp_path / "math.cgl"
+    path.write_text("""
+        #pragma cgl_rules(fp_ieee, libm, round_away)
+        shader Math {
+            float native_cos(float x) { return -x; }
+            compute {
+                layout(local_size_x = 1) in;
+                buffer float* outp;
+                void main() { outp[0] = native_cos(0.5); }
+            }
+        }
+    """)
+    code = crosstl.translate(path, backend="directx", format_output=False)
+    assert "native_cos(0.5" in code

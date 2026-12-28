@@ -179,3 +179,23 @@ def test_resident_refuses_a_non_integer_code(tmp_path):
         _translate(tmp_path, source)
     assert raised.value.operation == "textureResident"
     assert "scalar integer residency code" in str(raised.value)
+
+
+def test_sparse_read_keeps_the_user_type_and_stores_the_texel_directly(tmp_path):
+    source = COMPUTE.replace(
+        "    compute {",
+        "    struct _crosstl_sparse_residency_v4float { float x; }\n    compute {",
+    ).replace("texel", "_crosstl_output_operand_1")
+    code = _translate(tmp_path, source)
+    (user_type,) = re.findall(
+        r'OpName (%\d+) "_crosstl_sparse_residency_v4float"', code
+    )
+    (target,) = re.findall(r'OpName (%\d+) "_crosstl_output_operand_1"', code)
+    ((read, result_type),) = re.findall(
+        r"(%\d+) = OpImageSparseSampleExplicitLod (%\d+) ", code
+    )
+    assert result_type != user_type
+    assert re.search(rf"{user_type} = OpTypeStruct %\d+\n", code)
+    (texel,) = re.findall(rf"(%\d+) = OpCompositeExtract %\d+ {read} 1\n", code)
+    assert f"OpStore {target} {texel}\n" in code
+    _validate(tmp_path, code)

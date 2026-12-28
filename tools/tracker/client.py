@@ -59,6 +59,31 @@ class GitHub(CoverageGitHub):
                 time.sleep(wait)
         return super()._api(method, path, payload)
 
+    def changed_paths(self, base: str, head: str) -> frozenset[str] | None:
+        """Files changed since a measured ancestor, or None when the comparison may be truncated."""
+        comparison = self._api("GET", f"compare/{base}...{head}?per_page=1")
+        if (
+            comparison["status"] != "ahead"
+            or comparison["merge_base_commit"]["sha"] != base
+        ):
+            raise GitHubError(
+                "The measured commit is not an ancestor of the current checkout"
+            )
+        entries = comparison["files"]
+        if not isinstance(entries, list):
+            raise GitHubError("Missing changed files in the commit comparison")
+        # GitHub returns at most 300 changed files, all on the first page.
+        if len(entries) >= 300:
+            return None
+        paths = set()
+        for entry in entries:
+            paths.add(entry["filename"])
+            if entry["status"] == "renamed":
+                paths.add(entry["previous_filename"])
+        if not all(isinstance(path, str) and path for path in paths):
+            raise GitHubError("Invalid path in the commit comparison")
+        return frozenset(paths)
+
     def pages(self, path: str, limit: int = 0) -> list[dict]:
         """Every item of a list endpoint, or those of its first ``limit`` pages."""
         items: list[dict] = []
@@ -228,15 +253,45 @@ class GitHub(CoverageGitHub):
         return result.returncode == 0
 
     def jobs(self, run: int) -> list[dict]:
-        """The jobs of a run. A hundred jobs with their steps are over a megabyte, so the pages are smaller."""
-        jobs: list[dict] = []
+        """Read a complete job list before deciding whether a scheduled failure has recovered."""
+        jobs: dict[int, dict] = {}
+        expected = None
         page = 1
         while True:
+            # A hundred jobs with their steps can exceed a megabyte.
             found = self._api(
                 "GET",
                 f"actions/runs/{run}/jobs?filter=latest&per_page=50&page={page}",
             )
-            jobs += found["jobs"]
-            if not found["jobs"] or len(jobs) >= found["total_count"]:
-                return jobs
+            if not isinstance(found, dict):
+                raise GitHubError(f"Missing job list for run {run}")
+            count = found.get("total_count")
+            batch = found.get("jobs")
+            if (
+                type(count) is not int
+                or count < 0
+                or not isinstance(batch, list)
+                or (expected is not None and count != expected)
+            ):
+                raise GitHubError(f"Invalid or changing job count for run {run}")
+            expected = count
+            for job in batch:
+                if not isinstance(job, dict) or not job.get("name"):
+                    raise GitHubError(f"Invalid job in run {run}")
+                number = job.get("id")
+                # A rerun can start between page requests. Job names can repeat, but IDs cannot.
+                if (
+                    type(number) is not int
+                    or number < 1
+                    or number in jobs
+                    or job.get("run_id", run) != run
+                    or job.get("status") != "completed"
+                    or not job.get("conclusion")
+                ):
+                    raise GitHubError(f"Duplicate or incomplete job in run {run}")
+                jobs[number] = job
+            if len(jobs) == expected:
+                return list(jobs.values())
+            if not batch or len(jobs) > expected:
+                raise GitHubError(f"Inconsistent job list for run {run}")
             page += 1

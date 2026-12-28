@@ -75,7 +75,11 @@ from .rewrite import (
 )
 from .uniform_functions import uniform_functions
 from .warp_exits import divided_branches, returns_before
-from .warp_helpers import inline_warp_helpers, refuse_returning_warp_helpers
+from .warp_helpers import (
+    fresh_warp_name,
+    inline_warp_helpers,
+    refuse_returning_warp_helpers,
+)
 
 __all__ = [
     "ORDERED_WORKGROUP_BARRIER",
@@ -296,9 +300,11 @@ class WarpLegalizer:
             c.name: _literal_int(getattr(c, "value", None))
             for c in getattr(program, "constants", None) or []
         }
+        # The final barrier check emits no variables.
+        self.next_index = {}
         self.names = {
             value
-            for node in program.walk()
+            for node in (() if self.is_final else program.walk())
             for value in (
                 getattr(node, "name", None),
                 getattr(node, "identifier", None),
@@ -352,12 +358,7 @@ class WarpLegalizer:
         )
 
     def fresh(self, stem):
-        index = 0
-        while f"{stem}_{index}" in self.names:
-            index += 1
-        name = f"{stem}_{index}"
-        self.names.add(name)
-        return name
+        return fresh_warp_name(stem, self.names, self.next_index)
 
     def run(self):
         if not self.mentions(self.program):

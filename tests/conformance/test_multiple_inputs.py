@@ -186,6 +186,28 @@ def test_interface_rejects_invalid_input_counts(tmp_path, count):
         interface(case.src, "glsl", 1, input_count=count)
 
 
+def test_omitted_input_still_requires_the_original_output_slot(tmp_path):
+    shader = tmp_path / "probe.spvasm"
+    program = """OpEntryPoint GLCompute %main "main"
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %outp DescriptorSet 0
+OpDecorate %outp Binding 1
+"""
+    shader.write_text(program)
+    with pytest.raises(InterfaceChanged, match="SPIR-V binding"):
+        interface(shader, "spirv", 1)
+    assert interface(shader, "spirv", 1, omitted_input=True)["bindings"] == (0, 1)
+    for target, count in (("glsl", 1), ("spirv", 2)):
+        with pytest.raises(InterfaceChanged, match="single SPIR-V input"):
+            interface(shader, target, 1, input_count=count, omitted_input=True)
+    shader.write_text(program.replace("Binding 1", "Binding 2"))
+    with pytest.raises(InterfaceChanged, match="SPIR-V binding"):
+        interface(shader, "spirv", 1, omitted_input=True)
+    shader.write_text(program + "OpDecorate %image Binding 0\n")
+    with pytest.raises(InterfaceChanged, match="binding 0 must be vacant"):
+        interface(shader, "spirv", 1, omitted_input=True)
+
+
 def test_constants_do_not_replace_a_storage_binding(tmp_path):
     case = make_case(tmp_path, "metal")
     text = METAL.replace("uint i [[", "constant uint& scale [[buffer(3)]], uint i [[")

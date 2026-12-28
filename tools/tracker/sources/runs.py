@@ -1,7 +1,7 @@
 """Scheduled workflows that keep failing on main.
 
 A single failure can be a flaky runner. Report a job that failed in each of the last :data:`STREAK` scheduled runs
-of its workflow. Only explicit success of the same job can resolve its issue.
+of its workflow. A successful job must also have passed every step known to have failed.
 """
 
 from __future__ import annotations
@@ -57,11 +57,57 @@ def _key(path: Path, job: str) -> str:
     return make_key("run", path.stem, text.digest(job))
 
 
-def _shards(path: Path) -> dict[str, tuple[str, str]]:
-    """Recognize declared numbered groups, without guessing from arbitrary numbers in a job name."""
+def previous_steps(key: str, body: str) -> frozenset[str] | None:
+    """Older individual job reports named their failed steps only in the opening paragraph."""
+    paragraph = body.replace("\r\n", "\n").partition("\n\n")[0]
+    job = re.search(
+        r"^The job `([^`\n]+)` of .* scheduled runs on `main`(?:, in the step `([^`\n]+)`)?\.$",
+        paragraph,
+        re.MULTILINE,
+    )
+    # A grouped report without its item marker, or an edited job name, cannot establish recovery.
+    if not job or key.rpartition("/")[2] != text.digest(job[1]):
+        return None
+    steps = [job[2]] if job[2] else []
+    if mixed := paragraph.partition("\nThe runs first failed in different steps, ")[2]:
+        steps.extend(re.findall(r"`([^`\n]+)`", mixed))
+    return frozenset(text.digest(job[1], step) for step in steps)
+
+
+_Shards = dict[tuple[str, str], tuple[str, str]]
+
+
+def _target_shards(
+    identifier: str, name: str, groups: list, targets: list, steps: list
+) -> _Shards:
+    """A group-prefix condition identifies a shared step, never every failure of its jobs."""
+    shards = {}
+    names = [step.get("name") for step in steps]
+    for step in steps:
+        check = step.get("name")
+        condition = re.fullmatch(
+            r"startsWith\(matrix\.group, '([\w-]+)'\)", str(step.get("if"))
+        )
+        if not condition or not check or names.count(check) != 1:
+            continue
+        family = condition[1]
+        # Require an explicit base group and its named variants in this matrix.
+        members = [g for g in groups if g == family or str(g).startswith(f"{family}-")]
+        if family not in members or len(members) < 2:
+            continue
+        for target in targets:
+            for group in members:
+                job = f"{name} ({target}, {group})"
+                shards[job, check] = (identifier, f"{family} ({target})")
+    return shards
+
+
+def _shards(path: Path) -> _Shards:
+    """Map declared matrix jobs and shared steps to their reporting families."""
     suffix = " (${{ matrix.os }}, ${{ matrix.group }})"
+    target_suffix = " (${{ matrix.target }}, ${{ matrix.group }})"
     source = path.read_text(encoding="utf-8")
-    if suffix not in source:
+    if suffix not in source and target_suffix not in source:
         return {}
     # Only the planning action installs PyYAML. Triage and claim commands use the standard library.
     import yaml
@@ -70,10 +116,21 @@ def _shards(path: Path) -> dict[str, tuple[str, str]]:
     for identifier, spec in yaml.safe_load(source)["jobs"].items():
         name = spec.get("name", "")
         matrix = spec.get("strategy", {}).get("matrix", {})
-        if not name.endswith(suffix) or not isinstance(matrix, dict):
+        if not isinstance(matrix, dict) or not isinstance(matrix.get("group"), list):
             continue
-        groups, platforms = matrix.get("group"), matrix.get("os")
-        if not isinstance(groups, list) or not isinstance(platforms, list):
+        groups = matrix["group"]
+        if name.endswith(target_suffix) and isinstance(matrix.get("target"), list):
+            shards.update(
+                _target_shards(
+                    identifier,
+                    name.removesuffix(target_suffix),
+                    groups,
+                    matrix["target"],
+                    spec.get("steps", []),
+                )
+            )
+        platforms = matrix.get("os")
+        if not name.endswith(suffix) or not isinstance(platforms, list):
             continue
         families = defaultdict(list)
         for group in groups:
@@ -88,7 +145,7 @@ def _shards(path: Path) -> dict[str, tuple[str, str]]:
             for os in platforms:
                 for group in members:
                     job = f"{name.removesuffix(suffix)} ({os}, {group})"
-                    shards[job] = (identifier, family)
+                    shards[job, ""] = (identifier, family)
     return shards
 
 
@@ -101,6 +158,8 @@ def _finding(
     matrix: str = "",
     members: tuple[str, ...] = (),
     different_steps: tuple[str, ...] = (),
+    legacy: bool = False,
+    previous: tuple[Finding, ...] = (),
 ) -> Finding:
     workflow = _title(path)
     history = (
@@ -125,6 +184,9 @@ def _finding(
         key = _key(path, job)
         title = f"{workflow}: the scheduled job {job} keeps failing on main"
         markers = [MARKER.format(key)]
+        steps = (step,) if step else different_steps
+        if steps and not legacy:
+            markers.append(items_marker(text.digest(job, name) for name in steps))
         description = [
             f"The job {text.code(job)} of the [{workflow}]({history}) workflow failed in each of its last"
             f" {STREAK} scheduled runs on `main`"
@@ -169,20 +231,33 @@ def _finding(
         parent="epic/quality",
         milestone=MILESTONE,
         weight=10,
-        previous=tuple(_finding(path, name, step, repository) for name in members),
+        previous=previous,
     )
 
 
-def _passed(jobs: list[dict]) -> set[str]:
-    """Jobs with the same display name share one issue. Every instance must have passed."""
-    names = {job["name"] for job in jobs}
-    return names - {job["name"] for job in jobs if job["conclusion"] != "success"}
+def _passed(entries: list[dict]) -> set[str]:
+    """Require explicit success for every job or step sharing the same display name."""
+    names = {entry["name"] for entry in entries}
+    return names - {
+        entry["name"] for entry in entries if entry.get("conclusion") != "success"
+    }
+
+
+def _passed_steps(jobs: list[dict], passed: set[str]) -> set[str]:
+    """A skipped step or a duplicate job missing the step cannot prove recovery."""
+    by_job: dict[str, set[str]] = {}
+    for job in jobs:
+        name = job["name"]
+        if name in passed:
+            steps = _passed(job.get("steps") or [])
+            by_job[name] = by_job.get(name, steps) & steps
+    return {text.digest(job, step) for job, steps in by_job.items() for step in steps}
 
 
 def _repeated(
     path: Path,
     failed: list[dict[str, str]],
-    shards: dict[str, tuple[str, str]],
+    shards: _Shards,
     repository: str,
 ) -> list[Finding]:
     findings = []
@@ -190,15 +265,22 @@ def _repeated(
     for name in sorted(set.intersection(*(set(batch) for batch in failed))):
         steps = {batch[name] for batch in failed}
         step = failed[0][name] if len(steps) == 1 else ""
-        if name not in shards:
+        shard = shards.get((name, "")) or shards.get((name, step))
+        if not shard:
             different = tuple(sorted(steps)) if not step and "" not in steps else ()
             findings.append(
                 _finding(path, name, step, repository, different_steps=different)
             )
         elif step:
-            matrix, family = shards[name]
+            matrix, family = shard
             groups[matrix, family, step].append(name)
     for (matrix, family, step), members in sorted(groups.items()):
+        previous = []
+        for name in members:
+            previous.append(_finding(path, name, step, repository, legacy=True))
+            if (name, step) in shards:
+                # Target groups may have individual reports from after step markers were introduced.
+                previous.append(_finding(path, name, step, repository))
         findings.append(
             _finding(
                 path,
@@ -207,6 +289,7 @@ def _repeated(
                 repository,
                 matrix=matrix,
                 members=tuple(members),
+                previous=tuple(previous),
             )
         )
     return findings
@@ -231,18 +314,10 @@ def scan(
             # A green workflow can skip the affected job. A red one can pass it.
             passed = _passed(current)
             measured.update(_key(path, name) for name in passed)
+            observed = _passed_steps(current, passed)
             shards = _shards(path)
             if shards:
                 measured.add(f"{make_key('run', path.stem, 'matrix')}/")
-                # A shard can pass without running its guarded test. Observe only steps it executed.
-                for job in current:
-                    name = job["name"]
-                    if name in shards and name in passed:
-                        observed.update(
-                            text.digest(name, step["name"])
-                            for step in job.get("steps") or ()
-                            if step.get("conclusion") == "success"
-                        )
             if len(latest) == STREAK and all(
                 run["conclusion"] in _FAILED for run in latest
             ):

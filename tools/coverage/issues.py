@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 from . import chart, decorations, execution, ir, linking, placeholders, publish
 from .causes import Causes, causes_of, diagnostic, grouped, headline
 from .model import MATRIX_AGE_HOURS, kept_folder
+from .report import execution_verdicts, link_verdicts
 
 if TYPE_CHECKING:
     from .github import GitHub
@@ -118,7 +119,7 @@ class _Plan:
     managed: dict[str, Issue]
     repository: str
     actions: list[Action] = field(default_factory=list)
-    # Features of open device bugs for which this publication gives no comparable verdict.
+    # Features of open bugs for which this publication gives no comparable verdict.
     pending: dict[str, list[str]] = field(default_factory=dict)
 
     def ensure(
@@ -230,70 +231,46 @@ def _device_check(detail: str) -> tuple[str, str] | None:
         return None
     if linking.found(first):
         return "linked", match[1]
-    if execution.found(first) or first.startswith(
-        "on webgpu-vulkan, the translation computes different results:"
-    ):
+    if execution.found(first):
         return "runtime", match[1]
     return None
 
 
-def _devices(value: str | None) -> set[str]:
-    return (
-        {name.strip() for name in value.split(",")} if isinstance(value, str) else set()
-    )
-
-
-def _observed(row: dict, feature: dict, check: tuple[str, str]) -> bool:
-    """A verdict on a second device cannot establish that the original failure disappeared."""
-    field, device = check
-    if device not in _devices(feature.get(field)):
-        return False
-    if feature.get("outcome") != "supported" and not (
-        feature.get("outcome") == "wrong"
-        and _device_check(feature.get("detail") or "") == check
-    ):
-        return False
-    if field == "linked":
-        return (
-            type(row.get("linked")) is int
-            and 0 < row["linked"] <= len(row["features"])
-            and device in _devices(row.get("linker"))
-        )
-    counts = row.get("executions")
-    count = counts.get(device) if isinstance(counts, dict) else None
-    failures = feature.get("runtime_failures", {})
-    unrun = feature.get("unrun", [])
-    return (
-        row.get("executes") is True
-        and type(row.get("executed")) is int
-        and type(count) is int
-        and 0 < count <= row["executed"] <= len(row["features"])
-        and device in _devices(row.get("runtime"))
-        and isinstance(failures, dict)
-        and device not in failures
-        and isinstance(unrun, list)
-        and all(isinstance(s, str) and not s.startswith(f"on {device},") for s in unrun)
-    )
+def _row_checks(row: dict) -> set[tuple[str, tuple[str, str]]]:
+    """A passing check or a changed failure on the same device can supersede the previous finding."""
+    observed = set()
+    for field, verdicts in (("linked", link_verdicts), ("runtime", execution_verdicts)):
+        if field == "runtime" and not row.get("runtime"):
+            continue
+        for feature, device in verdicts(row):
+            check = (field, device)
+            if (
+                feature["outcome"] == "supported"
+                or _device_check(feature.get("detail") or "") == check
+            ):
+                observed.add((feature["name"], check))
+    return observed
 
 
 def _retain_unmeasured(plan: _Plan, row: dict) -> None:
     """Keep open reports on this route until the affected probes have evidence on the same device."""
     prefix = key("wrong", row["language"], row["direction"]) + "/"
-    features = {f["name"]: f for f in row["features"]}
+    untested = {f["name"] for f in row["features"] if f["outcome"] == "untested"}
+    observed = None
     for issue in plan.managed.values():
         if issue.state != "open" or not issue.key.startswith(prefix):
             continue
         # The generated diagnostic preserves the original runtime id, unlike the normalized title.
         body = (issue.body or "").replace("\r\n", "\n")
         check = _device_check(body.partition("```text\n")[2])
-        if not check and " --execute --keep probes" not in body:
-            continue
         names = _covered(body)
-        missing = [
-            name
-            for name in names
-            if not check or not _observed(row, features.get(name, {}), check)
-        ]
+        if not check and " --execute --keep probes" not in body:
+            if missing := [name for name in names if name in untested]:
+                plan.pending[issue.key] = missing
+            continue
+        if observed is None:
+            observed = _row_checks(row)
+        missing = [name for name in names if not check or (name, check) not in observed]
         if missing or not names:
             plan.pending[issue.key] = missing
 
@@ -461,7 +438,8 @@ def bug_body(
         )
     first = features[0]
     linked = linking.found(first.get("detail") or "")
-    executed = linked or execution.found(first.get("detail") or "")
+    ran = execution.failure(first.get("detail") or "")
+    executed = linked or bool(ran)
     if linked:
         probe = "CrossGL probe" if direction == "output" else "probe"
         native = f"native {chart.name(language)} probe"
@@ -472,10 +450,9 @@ def bug_body(
     elif executed:
         probe = "CrossGL probe" if direction == "output" else "probe"
         native = f"native {chart.name(language)} probe"
-        ran = (first.get("detail") or "").partition("\n")[0]
-        if execution.REBOUND in ran:
+        if ran == execution.REBOUND:
             failure = f"it does not bind the buffers the {native} binds, so it cannot run in its place"
-        elif execution.REJECTED in ran:
+        elif ran == execution.REJECTED:
             failure = f"the runtime that runs the {native} rejects it"
         else:
             failure = f"run, it does not compute what the {native} computes"
@@ -525,7 +502,8 @@ def bug_body(
     if unseen:
         shown = ", ".join(f"`{name}`" for name in unseen[:LISTED])
         rest = f" and {len(unseen) - LISTED} more" if len(unseen) > LISTED else ""
-        lines += [f"Still awaiting the same device check for {shown}{rest}.", ""]
+        verdict = "the same device check" if executed else "a compiler verdict"
+        lines += [f"Still awaiting {verdict} for {shown}{rest}.", ""]
     lines += [
         "Reproduce it with:",
         "",
@@ -542,6 +520,32 @@ def bug_body(
         "has the current results.",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _ir_waiting(plan: _Plan, rows: list[dict]) -> bool:
+    """An output bug awaiting its device check cannot prove its IR group recovered."""
+    awaiting = set()
+    for row in rows:
+        if row["direction"] != "output":
+            continue
+        language = row["language"]
+        prefix = key("wrong", language, "output") + "/"
+        for issue_key, names in plan.pending.items():
+            if issue_key.startswith(prefix):
+                awaiting.update((language, name) for name in names)
+    if not awaiting:
+        return False
+    for members in ir.groups(rows).values():
+        # Another member or a validated SPIR-V expression still establishes
+        # expressibility even when the original backend remains unmeasured.
+        if any(
+            f.get("expressed")
+            or (f["outcome"] == "supported" and (lang, f["name"]) not in awaiting)
+            for lang, f in members
+        ):
+            awaiting.difference_update((lang, f["name"]) for lang, f in members)
+    # A probe missing from this snapshot cannot prove a recovery either.
+    return bool(awaiting)
 
 
 def _tracking(plan: _Plan, row: dict, bugs: dict[str, int]) -> None:
@@ -595,8 +599,23 @@ def _track(
             )
 
 
+def _matrix_commit(report: dict) -> str | None:
+    """An unstamped run measured its own cells. An unreadable publication cannot establish their revision."""
+    if "matrix" not in report:
+        return report.get("commit") or ""
+    stamp = report["matrix"]
+    commit = stamp.get("commit") if isinstance(stamp, dict) else None
+    return (
+        commit
+        if isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit)
+        else None
+    )
+
+
 def _pair_cells(report: dict) -> list[dict]:
     """The measured translation matrix cells between two of :data:`PAIR_LANGUAGES`, which get tracking issues."""
+    if _matrix_commit(report) is None:
+        return []
     return [
         cell
         for cell in report.get("pairs", [])
@@ -803,6 +822,13 @@ def plan(
         _adopt(state, row, causes)
     bugs = {k: i.number for k, i in state.managed.items() if k.startswith("wrong/")}
     for row in rows:
+        if (
+            row["language"] == ir.LANGUAGE
+            and state.pending
+            and not _gaps(row)
+            and _ir_waiting(state, rows)
+        ):
+            continue
         _tracking(state, row, bugs)
     for cell in cells:
         _pair(state, cell)
@@ -839,12 +865,14 @@ def applied(issues: Iterable[Issue], done: Iterable[tuple[Action, int]]) -> list
     return list(state.values())
 
 
-def _superseded(action: Action, commit: str, github: GitHub) -> str:
+def _superseded(action: Action, report: dict, github: GitHub) -> str:
     """Why ``action`` must not run, or ``""`` when it can.
 
     A reopening waits when a merged fix closed the issue and the report measured ``commit``, which does not contain
     that fix: a run that started before the merge must not undo it. A run on a commit with the fix decides again.
     """
+    pair = action.key.startswith("pair/")
+    commit = _matrix_commit(report) if pair else report.get("commit")
     if action.kind != "reopen" or not commit or action.number is None:
         return ""
     try:
@@ -852,6 +880,8 @@ def _superseded(action: Action, commit: str, github: GitHub) -> str:
         if not closer or github.contains(commit, closer):
             return ""
     except RuntimeError:
+        if pair and "matrix" in report:
+            return f"could not verify the closing commit against matrix revision {commit[:12]}"
         # GitHub could not say, so the measurement decides as it does for an issue nothing closed.
         return ""
     return f"closed by {closer[:12]}, which the measured commit {commit[:12]} does not contain"
@@ -869,7 +899,8 @@ def reconcile(
 
     A reopening of an issue that a fix newer than the report closed is left out and logged (:func:`_superseded`).
     """
-    commit = report.get("commit") or ""
+    if report.get("pairs") and _matrix_commit(report) is None:
+        log("skip   Pair issues have no valid matrix revision in this publication.")
     # Why each reopening checked so far waits, or "" when it goes ahead; the follow-up plan asks again.
     checked: dict[int | None, str] = {}
 
@@ -881,7 +912,7 @@ def reconcile(
         for action in planned:
             why = checked.get(action.number) if action.kind == "reopen" else ""
             if why is None:
-                why = checked[action.number] = _superseded(action, commit, github)
+                why = checked[action.number] = _superseded(action, report, github)
                 if why:
                     log(f"{'skip':<6} {f'#{action.number}':<10} {action.title} ({why})")
             if why or action.number in skipped:
