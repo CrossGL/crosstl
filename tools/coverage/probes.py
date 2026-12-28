@@ -591,6 +591,13 @@ def build(
         if feature.category == "method"
         else None
     )
+    if feature.language == "rust" and feature.stage == "compute" and receiver is None:
+        from . import rust_scalars
+
+        scalar = rust_scalars.kernel(feature, dialect, name, baseline)
+        if scalar is not None:
+            source, reads = scalar
+            return Probe(language, source, dialect.entry, dialect.suffix, reads)
     interpolant = feature.name in _INTERPOLANTS and (
         "flat" if feature.name in _FLAT else "smooth"
     )
