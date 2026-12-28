@@ -12,6 +12,7 @@ cache ahead of execution, several processes at a time.
 """
 
 import hashlib
+import re
 import sys
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from demos.integrations.mlx.portable_host.matmul_packages import (
     cli,
     run_builds,
 )
+from demos.integrations.mlx.portable_host.prepare import COMMIT
 
 # The directory under a host package root that HostRuntime caches entries in.
 CACHE_DIRECTORY = "fft"
@@ -102,6 +104,52 @@ class FftPackageCache(TranslatedEntryCache):
 
     def source_entry(self, entry):
         return layout.source_entry(entry)
+
+    def translation_replay(self, entry, payload):
+        """Use the host pipeline name, including length and direction, before the worker clips the error."""
+        artifacts = payload["artifacts"]
+        diagnostics = payload["diagnostics"]
+        errors = [d for d in diagnostics if d.get("severity") == "error"]
+        if (
+            payload["summary"]["failedCount"] != 1
+            or len(artifacts) != 1
+            or len(errors) != 1
+        ):
+            return ""
+        artifact, error = artifacts[0], errors[0]
+        message = error.get("message")
+        code = error.get("code")
+        if (
+            artifact.get("status") != "failed"
+            or artifact.get("source") != layout.SOURCE
+            or (artifact.get("entryPoint") or {}).get("source")
+            != self.source_entry(entry)
+            or any(d.get("target") not in (None, self.target) for d in diagnostics)
+            or any(
+                record.get("sourceBackend") != "metal"
+                or record.get("target") != self.target
+                for record in (artifact, error)
+            )
+            or not isinstance(message, str)
+            or not message.strip()
+            or message.rstrip().endswith(("...", "…"))
+            or artifact.get("error") != message
+            or not isinstance(code, str)
+            or not re.fullmatch(
+                rf"project\.translate\.{self.target}-[a-z0-9-]{{1,64}}", code
+            )
+        ):
+            return ""
+        # The native worker retains the first exception line. Keep paths and the
+        # verbatim diagnostics in the full stderr trace, outside the command.
+        replay = (
+            f"{code} with MLX {COMMIT}. Reproduce with "
+            f"`python -m demos.integrations.mlx.portable_host.fft_packages "
+            f"--mlx-root mlx-upstream --packages .mlx-fft-repro --target {self.target} "
+            f"--entry {entry} --jobs 1`.\n"
+        )
+        # Leave room for the native exception prefix in the worker's 400-character record.
+        return replay if len(replay) <= 330 else ""
 
     def workgroup_size(self, entry):
         return layout.workgroup_size(entry)
