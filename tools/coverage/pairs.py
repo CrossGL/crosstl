@@ -707,7 +707,17 @@ def run_pair(
         if ignored:
             return result("wrong", ignored)
     if stage != "compute":
-        return result("supported")
+        checked = result("supported")
+        if (
+            execution.vulkan_fragments.accepts(checked)
+            and execution.vulkan_fragments.supports(partner)
+            and feature.language == source
+            and partner.language == target
+            and partner.name == feature.name
+            and stage == feature.stage
+        ):
+            return replace(checked, sources=(probe.source, translated))
+        return checked
     if execution.runs_pair(source, target):
         return replace(result("supported"), sources=(probe.source, translated))
     native = stand_in(feature, source, target, partner)

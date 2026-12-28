@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from . import lowering, validators
-from .model import DIRECTIONS, Feature, Result
+from .model import DIRECTIONS, PAIR, Feature, Result
 
 LANGUAGES = frozenset({"glsl", "hlsl", "slang", "spirv", "wgsl"})
 PROBES = {
@@ -32,12 +32,26 @@ def supports(feature: Feature) -> bool:
 
 
 def accepts(result: Result) -> bool:
-    return (
-        supports(result.feature)
-        and result.direction in DIRECTIONS
-        and not result.into
-        and not result.reference
-    )
+    if not supports(result.feature) or result.reference or result.partner_target:
+        return False
+    if result.direction == PAIR:
+        return result.into in LANGUAGES and result.into != result.feature.language
+    return result.direction in DIRECTIONS and not result.into
+
+
+def tools(results: list[Result]) -> set[str]:
+    """All stages of a draw can involve compilers outside the target row."""
+    compilers = set()
+    for row in results:
+        if accepts(row) and any(
+            device.startswith("vulkan-")
+            for device in (row.runtime, *row.runtime_failures)
+        ):
+            compilers.update(("glslangValidator", "spirv-as", "spirv-dis", "spirv-val"))
+            compilers.add(validators.TOOLS[row.feature.language])
+            if row.into:
+                compilers.add(validators.TOOLS[row.into])
+    return compilers
 
 
 def expected(name: str):
@@ -60,7 +74,17 @@ def expected(name: str):
     return np.asarray(values, dtype="<f4").view("<u4")
 
 
-def entry(text: str, name: str) -> str:
+def _uv_location(source: str, language: str) -> int:
+    # All five HLSL and Slang probes declare a single TEXCOORD0. DXC
+    # and slangc give that input location 0. CrossTL spells the same
+    # semantic at 5 on location-based targets (stage_io_semantic_locations).
+    # Choose the expected location from the contract, never the output.
+    if source in ("hlsl", "slang") and language not in ("hlsl", "slang"):
+        return 5
+    return 0
+
+
+def entry(text: str, name: str, uv_location: int = 0) -> str:
     """Reject added descriptors and changed stage interfaces before creating a pipeline."""
     from tests.conformance.interface import InterfaceChanged
 
@@ -120,7 +144,10 @@ def entry(text: str, name: str) -> str:
         else:
             raise InterfaceChanged("Expected binary32 fragment vectors or front facing")
         attributes.append((kind, *location[key], width))
-    wanted = [("Input", "Location", "0", 2), ("Output", "Location", "0", 4)]
+    wanted = [
+        ("Input", "Location", str(uv_location), 2),
+        ("Output", "Location", "0", 4),
+    ]
     if name == "front-facing":
         wanted.append(("Input", "BuiltIn", "FrontFacing", 0))
     if name == "fragment-coordinate":
@@ -132,12 +159,12 @@ def entry(text: str, name: str) -> str:
     return symbol
 
 
-def _vertex(root: Path):
+def _vertex(root: Path, location: int):
     """Build the common vertex stage once, then validate the exact binary passed to Vulkan."""
     from tests.conformance import vulkan_draw
 
-    source, binary = root / "tiles.vert", root / "tiles.spv"
-    source.write_text(vulkan_draw.VERTEX)
+    source, binary = root / f"tiles-{location}.vert", root / f"tiles-{location}.spv"
+    source.write_text(vulkan_draw.vertex(location))
     for tool, args in (
         ("glslangValidator", ["-V", source, "-o", binary]),
         ("spirv-val", [binary]),
@@ -173,11 +200,21 @@ def _lower(language: str, source: str):
     )
 
 
-def _module(folder: Path, language: str, source: str, name: str):
+def _module(folder: Path, language: str, source: str, name: str, uv_location: int):
     """Only validated, reflected SPIR-V without host resource requirements can be drawn."""
     from tests.conformance import validators as checks
     from tests.conformance.interface import InterfaceChanged
 
+    if language in ("hlsl", "slang"):
+        # With a single varying DXC can also number TEXCOORD1 as 0.
+        # Check the template semantic before relying on its Vulkan location.
+        code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
+        uv = re.findall(r"\bFLOAT2\s+\w+\s*:\s*(\w+)", code.upper())
+        if uv not in (["TEXCOORD"], ["TEXCOORD0"]):
+            return None, {
+                "outcome": "interface-changed",
+                "message": "Expected one TEXCOORD0 input",
+            }
     text, reason = _lower(language, source)
     if not text:
         return None, {"outcome": "unavailable", "message": reason}
@@ -216,7 +253,7 @@ def _module(folder: Path, language: str, source: str, name: str):
             ),
         }
     try:
-        symbol = entry(assembly, name)
+        symbol = entry(assembly, name, uv_location)
     except InterfaceChanged as error:
         return None, {"outcome": "interface-changed", "message": str(error)}
     return (binary, symbol), {}
@@ -274,18 +311,26 @@ def run(items, selection, root: Path):
         return unavailable("no Vulkan device for fragment comparisons")
     runtime, device = available[0]
     root.mkdir()
-    vertex, reason = _vertex(root)
-    if not vertex:
-        return unavailable(reason)
+    vertices = {}
     modules, jobs, records, outputs = {}, {}, {}, {}
     for i, row in items:
         name = row.feature.name
-        for side, text in zip(("native", "translated"), row.sources):
+        source = row.feature.language
+        for side, language, text in zip(
+            ("native", "translated"), (source, row.into or source), row.sources
+        ):
             label = f"{i:05d}-{side}"
-            key = (row.feature.language, text, name)
-            if key not in modules:
-                modules[key] = _module(root / f"module-{len(modules)}", *key)
-            module, problem = modules[key]
+            location = _uv_location(source, language)
+            if location not in vertices:
+                vertices[location] = _vertex(root, location)
+            vertex, reason = vertices[location]
+            key = (language, text, name, location)
+            if not vertex:
+                module, problem = None, {"outcome": "unavailable", "message": reason}
+            else:
+                if key not in modules:
+                    modules[key] = _module(root / f"module-{len(modules)}", *key)
+                module, problem = modules[key]
             records[label] = {
                 "runtime": runtime.id,
                 "outcome": "harness-error",
