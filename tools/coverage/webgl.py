@@ -18,7 +18,14 @@ from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
-from . import webgl_control, webgl_encoding, webgl_operators, webgl_types, webgl_vectors
+from . import (
+    webgl_control,
+    webgl_encoding,
+    webgl_operators,
+    webgl_types,
+    webgl_uniforms,
+    webgl_vectors,
+)
 from .model import Result
 
 RUNTIME = "webgl2-swiftshader"
@@ -70,6 +77,13 @@ def projection(feature):
         return ""
     if feature.stage == "fragment" and feature.category == "function":
         return webgl_vectors.projection(feature)
+    if (
+        feature.stage == "compute"
+        and feature.category == "resource"
+        and feature.signature is None
+        and feature.name in webgl_uniforms.NAMES
+    ):
+        return "vec4(outp[0], 1.0, 2.0, 3.0)"
     if feature.stage != "compute" or feature.category not in _SCALARS:
         return ""
     if feature.name not in scalar_results(feature.category):
@@ -101,6 +115,11 @@ def accepts(result: Result) -> bool:
     names = _uniform_inputs(result)
     if feature.category == "function":
         return bool(names) and names == [_function_input(feature)]
+    if feature.category == "resource" and feature.name in webgl_uniforms.NAMES:
+        return (
+            names == webgl_uniforms.inputs(feature.name)
+            and "layout(std140) uniform Params {" in result.sources[0]
+        )
     if names in (["iin"], ["fin"], ["fin", "iin"]):
         return True
     return (feature.stage == "vertex" and feature.name in VERTEX) or (
@@ -175,6 +194,11 @@ def _readbacks(items):
         {
             "name": r.feature.name,
             "samples": _samples(r.feature),
+            "params": (
+                webgl_uniforms.parameters(r.feature.name, r.direction)
+                if r.feature.name in webgl_uniforms.NAMES
+                else None
+            ),
             "wordInputs": r.feature.name in webgl_encoding.WORD_INPUTS,
             "wordOutputs": r.feature.name in webgl_encoding.WORD_OUTPUTS,
             "vertex": r.feature.stage == "vertex",
@@ -229,6 +253,8 @@ def _judge(result, identity, pair):
     name = result.feature.name
     if result.feature.category == "function" and name in webgl_vectors.cases():
         expected = webgl_vectors.cases()[name][1]
+    elif result.feature.category == "resource" and name in webgl_uniforms.NAMES:
+        expected = webgl_uniforms.expected(name)
     elif _uniform_inputs(result):
         expected = scalar_results(result.feature.category)[name]
     else:

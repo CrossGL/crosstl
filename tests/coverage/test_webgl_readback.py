@@ -449,3 +449,107 @@ def test_webgl_bits_require_the_exact_uniform_and_fragment_target():
     for name in ("isinf", "isnan"):
         values = webgl_vectors.cases()[name][1]
         assert all(set(values[lane::4]) == {0, 1} for lane in range(3))
+
+
+def _params_rows():
+    from tools.coverage import features, webgl_uniforms
+
+    return {
+        f.name: f
+        for f in features.load("webgl", offline=True)
+        if f.name in webgl_uniforms.NAMES
+    }
+
+
+def test_webgl_parameter_blocks_require_a_complete_row_and_the_expected_stage():
+    from tools.coverage import webgl_uniforms
+
+    features = _params_rows()
+    assert len(features) == len(webgl_uniforms.NAMES) == 26
+    for name, feature in features.items():
+        native = runner._row_probe(feature, "webgl").source
+        row = Result(feature, "input", "supported", sources=(native, "target"))
+        assert execution.executable(row)
+        assert not execution.executable(replace(row, into="gles", direction="pair"))
+        assert not webgl.projection(replace(feature, stage="vertex"))
+        assert not webgl.projection(replace(feature, target="other"))
+        assert not execution.executable(
+            replace(row, sources=(probes.build(feature, "webgl").source, "target"))
+        )
+        assert not execution.executable(
+            replace(
+                row,
+                sources=(
+                    native.replace("uniform Params {", "uniform Other {"),
+                    "target",
+                ),
+            )
+        )
+        params = webgl_uniforms.parameters(name, "input")
+        assert len(params["rows"]) == 16 and all(
+            len(words) == params["size"] for words in params["rows"]
+        )
+        values = webgl_uniforms.expected(name)
+        assert len(values) == 64 and len(set(values[::4])) > 1
+
+
+def test_webgl_parameter_values_and_reflected_layouts():
+    if not os.environ.get(webgl.PACKAGE):
+        pytest.skip("WebGL 2 browser worker is not configured")
+    rows = {
+        (name, d): _uniform_row(f, d)
+        for name, f in _params_rows().items()
+        for d in ("input", "output")
+    }
+    mutations = [
+        ("uniform-matrix2", "input", "m[1][0]", "m[0][1]", execution.DIVERGED),
+        ("uniform-unsigned", "input", "u2 % 1000u", "u2 % 1001u", execution.DIVERGED),
+        ("uniform-struct-copy", "input", "tint.y", "tint.z", execution.DIVERGED),
+        ("uniform-bool-vector", "input", "!g.x", "g.x", execution.DIVERGED),
+        ("uniform-array", "output", "w[4]", "w[5]", execution.REBOUND),
+        ("uniform-struct-array", "input", "lights[2]", "lights[3]", execution.REBOUND),
+        (
+            "uniform-row-major-matrix",
+            "input",
+            "layout(row_major) mat3 m",
+            "mat3 m",
+            execution.REBOUND,
+        ),
+        (
+            "uniform-row-major-array",
+            "input",
+            "crossgl_cbuffer_registers[4]",
+            "crossgl_cbuffer_registers[5]",
+            execution.REBOUND,
+        ),
+        (
+            "uniform-cbuffer-vector",
+            "output",
+            "crossgl_cbuffer_registers[2]",
+            "crossgl_cbuffer_registers[3]",
+            execution.REBOUND,
+        ),
+    ]
+    probes = list(rows.values())
+    for name, d, old, new, _ in mutations:
+        row = rows[name, d]
+        native, shader = row.sources
+        assert old in shader
+        probes.append(replace(row, sources=(native, shader.replace(old, new))))
+    row = rows["uniform-buffer", "output"]
+    native, shader = row.sources
+    probes.append(
+        replace(
+            row, sources=(native.replace("fin[i] * scale", "fin[i] + scale"), shader)
+        )
+    )
+    results, used = execution.run(probes, webgl.RUNTIME)
+    assert used == [webgl.RUNTIME], results[0].unrun
+    assert len(results) == len(probes)
+    for result in results[: len(rows)]:
+        assert result.runtime == webgl.RUNTIME and result.outcome == "supported", result
+    for result, (_, _, _, _, failure) in zip(results[len(rows) : -1], mutations):
+        assert (
+            result.outcome == "wrong" and execution.failure(result.detail) == failure
+        ), result
+    assert not results[-1].runtime and "native probe diverged" in results[-1].unrun

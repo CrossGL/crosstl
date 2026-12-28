@@ -145,7 +145,11 @@ output lane, both matrix columns and the three integer parts written back by `mo
 For bitcasts the worker uses unsigned views of float storage to preserve signed zero
 and pass nonfinite inputs without serializing them as JSON numbers. It transports
 all 96 bits of a three-word integer result in four exact 24-bit color channels.
-A browser rejection of a native probe (such as a conditional between two structures)
+Twenty-six uniform-block probes check each active field's type, offset, array and
+matrix strides and matrix orientation before drawing. The browser binds the parameter
+block separately from round-trip input arrays. For three translations that store
+packed registers it verifies the register array and the exact byte extent before
+uploading the same bytes as for the native shader. A browser rejection of a native probe (such as a conditional between two structures)
 remains visible as an unrun comparison. The pair matrix keeps its original
 probe shapes. Templates that write only a local array receive no execution credit.
 

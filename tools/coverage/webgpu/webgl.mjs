@@ -118,13 +118,40 @@ function draw({ requests, positions }) {
     return Array.from(data);
   }
 
-  function uniformRows(program, names, block, { samples, wordInputs, wordOutputs }) {
+  function paramsIndex(program, active, params, translated) {
+    const block = gl.getUniformBlockIndex(program, 'Params');
+    if (block === gl.INVALID_INDEX ||
+        gl.getActiveUniformBlockParameter(program, block, gl.UNIFORM_BLOCK_BINDING) !== 0 ||
+        gl.getActiveUniformBlockParameter(program, block, gl.UNIFORM_BLOCK_DATA_SIZE) !== params.size * 4) {
+      return -1;
+    }
+    const fields = translated && params.registers
+      ? [['crossgl_cbuffer_registers[0]', 'UNSIGNED_INT_VEC4', 0, params.size / 4, 4]]
+      : params.fields;
+    const members = gl.getActiveUniformBlockParameter(program, block, gl.UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES);
+    if (members.length !== fields.length) return -1;
+    const indices = fields.map(([name]) => active.findIndex(item => item.name === name));
+    if (indices.some(index => !members.includes(index))) return -1;
+    const offsets = gl.getActiveUniforms(program, indices, gl.UNIFORM_OFFSET);
+    const arrays = gl.getActiveUniforms(program, indices, gl.UNIFORM_ARRAY_STRIDE);
+    const matrices = gl.getActiveUniforms(program, indices, gl.UNIFORM_MATRIX_STRIDE);
+    const rows = gl.getActiveUniforms(program, indices, gl.UNIFORM_IS_ROW_MAJOR);
+    for (const [i, [, type, offset, size = 1, stride = 0, matrix = 0, row = false]] of fields.entries()) {
+      const info = active[indices[i]];
+      if (info.type !== gl[type] || info.size !== size || offsets[i] !== offset * 4 ||
+          arrays[i] !== stride * 4 || matrices[i] !== matrix * 4 || Boolean(rows[i]) !== row) return -1;
+    }
+    return block;
+  }
+
+  function uniformRows(program, names, block, { samples, wordInputs, wordOutputs, params }, translated) {
     // Native and direct shaders use loose arrays. The round trip groups them
     // into one std140 block in source order, with a 16-byte stride per element.
     const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
     const blocks = gl.getProgramParameter(program, gl.ACTIVE_UNIFORM_BLOCKS);
     const mismatch = { rebound: 'unexpected WebGL uniform layout' };
-    if (count !== names.length || blocks !== Number(block)) return mismatch;
+    const fieldCount = params ? (translated && params.registers ? 1 : params.fields.length) : 0;
+    if (count !== names.length + fieldCount || blocks !== Number(block) + Number(Boolean(params))) return mismatch;
     const active = Array.from({ length: count }, (_, i) => gl.getActiveUniform(program, i));
     const indices = names.map(key => active.findIndex(item => item.name === key + '[0]'));
     const types = { fin: gl.FLOAT, iin: gl.INT, uin: gl.UNSIGNED_INT };
@@ -135,14 +162,19 @@ function draw({ requests, positions }) {
         return mismatch;
       }
     }
-    const storage = new ArrayBuffer(512 * count);
+    const index = params ? paramsIndex(program, active, params, translated) : -1;
+    if (params && index < 0) return { rebound: 'unexpected WebGL Params block' };
+    const storage = new ArrayBuffer(512 * names.length);
     const locations = [];
     let buffer;
     if (block) {
       const offsets = gl.getActiveUniforms(program, indices, gl.UNIFORM_OFFSET);
       const strides = gl.getActiveUniforms(program, indices, gl.UNIFORM_ARRAY_STRIDE);
-      if (gl.getActiveUniformBlockParameter(program, 0, gl.UNIFORM_BLOCK_BINDING) !== 0 ||
-          gl.getActiveUniformBlockParameter(program, 0, gl.UNIFORM_BLOCK_DATA_SIZE) !== storage.byteLength ||
+      const input = gl.getUniformBlockIndex(program, 'Uniforms');
+      if (input === gl.INVALID_INDEX || input === index ||
+          gl.getActiveUniforms(program, indices, gl.UNIFORM_BLOCK_INDEX).some(slot => slot !== input) ||
+          gl.getActiveUniformBlockParameter(program, input, gl.UNIFORM_BLOCK_BINDING) !== 0 ||
+          gl.getActiveUniformBlockParameter(program, input, gl.UNIFORM_BLOCK_DATA_SIZE) !== storage.byteLength ||
           offsets.some((offset, i) => offset !== 512 * i) || strides.some(stride => stride !== 16)) {
         return mismatch;
       }
@@ -154,6 +186,14 @@ function draw({ requests, positions }) {
         if (!location) return mismatch;
         locations.push(location);
       }
+    }
+
+    // Program-local block indices are independent of binding points. Keep
+    // the round-trip input arrays at 0 and bind the verified Params at 1.
+    const constants = params ? gl.createBuffer() : null;
+    if (params) {
+      gl.uniformBlockBinding(program, index, 1);
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, constants);
     }
 
     // Draw each input pair into a separate pixel and read the entire row once.
@@ -179,12 +219,25 @@ function draw({ requests, positions }) {
           else gl.uniform1fv(locations[i], data);
         }
       }
-      if (block) gl.bufferData(gl.UNIFORM_BUFFER, storage, gl.DYNAMIC_DRAW);
+      if (block) {
+        gl.bindBuffer(gl.UNIFORM_BUFFER, buffer);
+        gl.bufferData(gl.UNIFORM_BUFFER, storage, gl.DYNAMIC_DRAW);
+      }
+      if (params) {
+        gl.bindBuffer(gl.UNIFORM_BUFFER, constants);
+        gl.bufferData(gl.UNIFORM_BUFFER, new Uint32Array(params.rows[k]), gl.DYNAMIC_DRAW);
+      }
       gl.viewport(k, 0, 1, 1);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
     gl.viewport(0, 0, 4, 4);
     if (block) gl.deleteBuffer(buffer);
+    if (params) {
+      const actual = new Uint32Array(params.size);
+      gl.getBufferSubData(gl.UNIFORM_BUFFER, 0, actual);
+      gl.deleteBuffer(constants);
+      if (actual.some((v, j) => v !== params.rows[15][j])) return mismatch;
+    }
     const values = new Float32Array(64);
     gl.readPixels(0, 0, 16, 1, gl.RGBA, gl.FLOAT, values);
     return { values: Array.from(wordOutputs ? new Uint32Array(values.buffer) : values) };
@@ -222,7 +275,7 @@ function draw({ requests, positions }) {
         return { rejected: gl.getProgramInfoLog(program) || 'link failed' };
       }
       gl.useProgram(program);
-      if (inputs.length) return uniformRows(program, inputs, roundTrip && index === 1, request);
+      if (inputs.length) return uniformRows(program, inputs, roundTrip && index === 1, request, index === 1);
       return { values: vertex ? feedback(size) : pixels(name) };
     } finally {
       gl.deleteProgram(program);
