@@ -640,6 +640,7 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
             probe.suffix,
             runner.OUTPUT_BACKENDS[target],
             runner.INPUT_BACKENDS[source],
+            **runner.probe_options(feature),
         )
     except runner.Refused as error:
         return result("refused", str(error))

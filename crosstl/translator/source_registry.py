@@ -550,6 +550,7 @@ def _reverse_directx(
     domain_partitioning=None,
     domain_output_topology=None,
     binary32_multiplication_profile=None,
+    storage_image_formats=None,
 ):
     from crosstl.backend.DirectX.DirectxCrossGLCodeGen import HLSLToCrossGLConverter
 
@@ -562,6 +563,7 @@ def _reverse_directx(
         domain_partitioning=domain_partitioning,
         domain_output_topology=domain_output_topology,
         binary32_multiplication_profile=binary32_multiplication_profile,
+        storage_image_formats=storage_image_formats,
     )
 
 
@@ -594,6 +596,7 @@ def _reverse_metal(
     threadgroup_size=None,
     domain_partitioning=None,
     domain_output_topology=None,
+    storage_image_formats=None,
 ):
     from crosstl.backend.Metal.MetalCrossGLCodeGen import MetalToCrossGLConverter
 
@@ -628,6 +631,7 @@ def _reverse_metal(
         threadgroup_size=threadgroup_size,
         domain_partitioning=domain_partitioning,
         domain_output_topology=domain_output_topology,
+        storage_image_formats=storage_image_formats,
     )
 
 

@@ -506,6 +506,13 @@ class MetalDeclarationTypeMixin:
             return ""
 
         element_type = self.normalized_metal_type(generic_args[0])
+        if self.bound_storage_formats is not None:
+            fmt = self.bound_storage_formats.metal(var.name, element_type)
+            if fmt:
+                marker = (
+                    " @metal_texture_element_half" if element_type == "half" else ""
+                )
+                return f"@{fmt}{marker}"
         if element_type == "half":
             return "@rgba16f @metal_texture_element_half"
         return ""
