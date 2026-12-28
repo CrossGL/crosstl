@@ -33,7 +33,7 @@ def _original(feature, assembly=ASSEMBLY):
 def apple(monkeypatch):
     monkeypatch.setattr(lowering, "can_lower", lambda language: language == "glsl")
     monkeypatch.setattr(validators, "version", lambda tool: f"{tool} v1")
-    monkeypatch.setattr(validators, "available", lambda *args: True)
+    monkeypatch.setattr(validators, "missing", lambda language, target="": "")
     calls = []
 
     def validate(language, source, stage, entry, *args):

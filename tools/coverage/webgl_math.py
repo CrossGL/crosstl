@@ -1,0 +1,77 @@
+"""Bounded, nonconstant vec3 samples for the WebGL highp math probes."""
+
+import math
+
+_UNARY = {
+    name: getattr(math, name)
+    for name in (
+        "acos",
+        "acosh",
+        "asin",
+        "asinh",
+        "atanh",
+        "cos",
+        "cosh",
+        "degrees",
+        "exp",
+        "log",
+        "log2",
+        "radians",
+        "sin",
+        "sinh",
+        "tan",
+        "tanh",
+    )
+}
+_UNARY.update(exp2=lambda x: 2**x, inversesqrt=lambda x: 1 / math.sqrt(x))
+_BINARY = {"atan": math.atan2, "pow": math.pow}
+UNARY = frozenset(_UNARY.keys() | {"normalize"})
+BINARY = frozenset(_BINARY)
+NAMES = UNARY | BINARY
+
+
+def _draw(name, k):
+    # Dyadic inputs omit zero, singularities and axes. Each argument takes
+    # both signs on all lanes unless its domain requires positive values.
+    def component(index):
+        return ((index % 16) * 2 - 15) / 16
+
+    a = tuple(component(k + j) for j in (0, 5, 11))
+    if name == "normalize":
+        length = math.sqrt(sum(x * x for x in a))
+        return a, tuple(x / length for x in a)
+    if name in {"inversesqrt", "log", "log2", "pow"}:
+        a = tuple(1 + x for x in a)
+    elif name == "acosh":
+        a = tuple(2 + x for x in a)
+    elif name == "radians":
+        a = tuple(120 * x for x in a)
+    if name in _BINARY:
+        b = tuple(2 * component(5 * k + j) for j in (7, 14, 1))
+        return a + b, tuple(map(_BINARY[name], a, b))
+    return a, tuple(map(_UNARY[name], a))
+
+
+def values(k):
+    draws = {}
+    for name in sorted(NAMES):
+        samples, pixel = _draw(name, k)
+        draws[name] = samples, (*pixel, 3)
+    return draws
+
+
+def native_difference(name, values, expected):
+    """Locate the first component outside the reference envelope on SwiftShader."""
+    # All arithmetic references are finite and nonzero. The polynomial angle
+    # approximations need more headroom than the other builtins. Apply these
+    # bounds only to the native probe and keep the fourth channel exact.
+    tolerance = 2**-12 if name in {"acos", "cos", "sin", "tan"} else 2**-19
+    for i, (value, reference) in enumerate(zip(values, expected)):
+        bound = 0 if i % 4 == 3 else abs(reference) * tolerance
+        if (
+            type(value) not in (int, float)
+            or not math.isfinite(value)
+            or abs(value - reference) > bound
+        ):
+            return i
+    return None

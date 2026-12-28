@@ -6,13 +6,13 @@ validated too, so the round trip is checked end to end.
 
 import re
 import shutil
-import subprocess
 
 import pytest
 
 import crosstl
 from crosstl.backend.WGSL import WgslLexer, WgslParser, WgslToCrossGLConverter
 from crosstl.backend.WGSL.wgsl_types import WgslImportError
+from tests.test_backend.test_WGSL.validation import validate
 
 BUFFERS = (
     "@group(0) @binding(0) var<storage, read_write> fin: array<f32>;\n"
@@ -47,14 +47,27 @@ def _round_trip(source, tmp_path):
     cgl_path = tmp_path / "probe.cgl"
     cgl_path.write_text(crossgl)
     wgsl = crosstl.translate(str(cgl_path), backend="wgsl", format_output=False)
-    naga = shutil.which("naga")
-    if naga is not None:
-        (tmp_path / "out.wgsl").write_text(wgsl)
-        result = subprocess.run(
-            [naga, "out.wgsl"], cwd=tmp_path, capture_output=True, text=True
-        )
-        assert result.returncode == 0, result.stderr + wgsl
+    validate(wgsl, tmp_path)
     return crossgl, wgsl
+
+
+def test_missing_validator_is_only_a_failure_in_required_mode(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("CROSSTL_REQUIRE_WGSL_VALIDATORS", raising=False)
+    source = "@compute @workgroup_size(1) fn main() {}"
+    validate(source, tmp_path)
+    monkeypatch.setenv("CROSSTL_REQUIRE_WGSL_VALIDATORS", "1")
+    with pytest.raises(
+        pytest.fail.Exception, match="Missing WGSL translation validator naga"
+    ):
+        validate(source, tmp_path)
+
+
+@pytest.mark.skipif(not shutil.which("naga"), reason="naga is not installed")
+def test_naga_rejects_a_type_error_in_a_round_trip(tmp_path):
+    _, shader = _round_trip(_compute("    outp[i] = fin[i];"), tmp_path)
+    with pytest.raises(pytest.fail.Exception, match="naga rejected out.wgsl"):
+        validate(shader + "\nconst bad: u32 = true;\n", tmp_path)
 
 
 def test_compute_entry_keeps_bindings_and_workgroup_size(tmp_path):

@@ -45,7 +45,7 @@ _CONSTRUCTIBLE = re.compile(
 _SAME_TYPE = frozenset(
     "abs acos asin atan atan2 ceil clamp cos cosh cross exp exp2 floor fmod frac lerp log log2 log10 mad max min "
     "normalize pow radians rcp degrees reflect refract round rsqrt saturate sin sinh smoothstep sqrt step tan tanh trunc "
-    "ddx ddy fwidth sign reversebits firstbithigh firstbitlow WaveReadLaneFirst WaveReadLaneAt WaveActiveSum "
+    "ddx ddy fwidth sign reversebits WaveReadLaneFirst WaveReadLaneAt WaveActiveSum "
     "WaveActiveProduct WaveActiveMin WaveActiveMax WaveActiveBitAnd WaveActiveBitOr WaveActiveBitXor WavePrefixSum "
     "WavePrefixProduct QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal QuadReadLaneAt".split()
 )
@@ -55,6 +55,8 @@ _OTHER_SCALAR = {
     "asint": "int",
     "asfloat": "float",
     "countbits": "uint",
+    "firstbithigh": "uint",
+    "firstbitlow": "uint",
     "f32tof16": "uint",
     "f16tof32": "float",
     "isnan": "bool",
@@ -284,6 +286,8 @@ class ExpressionTypes:
         if variable is not None:
             return self._called_type(self.struct_of(variable), "operator()", node.args)
         head, _, method = name.rpartition("::")
+        if head == "hlsl" and method in _OTHER_SCALAR and len(node.args) == 1:
+            return self._other_scalar_type(method, node.args[0])
         if head:
             return self._called_type(self.struct_of(head), method, node.args)
         if self.receiver is not None and self.has_method(self.receiver, name):
@@ -302,9 +306,7 @@ class ExpressionTypes:
         if base in _FIXED:
             return _FIXED[base]
         if base in _OTHER_SCALAR and len(node.args) == 1:
-            kind = self.type_of(node.args[0])
-            parts = vector_parts(kind) or (kind, "")
-            return kind and f"{_OTHER_SCALAR[base]}{parts[1]}"
+            return self._other_scalar_type(base, node.args[0])
         if base == "select" and len(node.args) == 3:
             return self.type_of(node.args[1])
         if base in ("dot", "length", "distance") and node.args:
@@ -319,6 +321,11 @@ class ExpressionTypes:
             scalar, rows, columns = matrix
             return f"{scalar}{columns}x{rows}" if base == "transpose" else scalar
         return None
+
+    def _other_scalar_type(self, name, operand):
+        kind = self.type_of(operand)
+        parts = vector_parts(kind) or (kind, "")
+        return kind and f"{_OTHER_SCALAR[name]}{parts[1]}"
 
     def _result(self, functions, arguments):
         fitting = [
