@@ -6,6 +6,7 @@ import crosstl
 from crosstl.translator.semantics.metal_dispatch_inputs import (
     MetalDispatchInputUnsupportedError,
 )
+from tests.kernel_value_helpers import kernel_values
 
 from .test_memory_views import _results
 
@@ -45,10 +46,17 @@ def _translate(tmp_path, source, target):
 
 @pytest.mark.parametrize("target", ("vulkan", "wgsl", "slang", "directx", "opengl"))
 def test_the_dispatch_describes_itself(tmp_path, target):
-    (outp,) = _results(tmp_path, target, VALUES, ".metal", [[9, 9, 9]])
-    assert outp[1:] == [2, 1]
-    # Direct3D has no group count for a shader: the host fills a constant buffer, which this run does not.
-    assert target == "directx" or outp[0] == 2
+    if target == "directx":
+        # Direct3D gets the group count from the host in CrossGLDispatchInfo.
+        # Bind the padded uint3 as a uniform buffer at its reflected binding.
+        groups = [1, 1, 1, 0]
+        outp, counts = kernel_values(
+            tmp_path, VALUES, target, [("I", [9, 9, 9]), ("I", groups)], 1
+        )
+        assert counts == groups
+    else:
+        (outp,) = _results(tmp_path, target, VALUES, ".metal", [[9, 9, 9]])
+    assert outp == [2, 2, 1]
 
 
 @pytest.mark.parametrize("target", ("cuda", "hip", "mojo"))
