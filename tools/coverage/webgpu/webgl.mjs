@@ -41,12 +41,12 @@ function draw({ requests, positions }) {
     for (const attachment of [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]) {
       const texture = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, 4, 4);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, 16, 4);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, attachment, gl.TEXTURE_2D, texture, 0);
     }
     const depth = gl.createRenderbuffer();
     gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, 4, 4);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, 16, 4);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
     gl.viewport(0, 0, 4, 4);
     check();
@@ -118,7 +118,72 @@ function draw({ requests, positions }) {
     return Array.from(data);
   }
 
-  function read({ name, vertex }, source) {
+  function operator(program, names, block) {
+    // Native and direct shaders use loose arrays. The round trip groups them
+    // into one std140 block in source order, with a 16-byte stride per element.
+    const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
+    const blocks = gl.getProgramParameter(program, gl.ACTIVE_UNIFORM_BLOCKS);
+    const mismatch = { rebound: 'unexpected WebGL uniform layout' };
+    if (count !== names.length || blocks !== Number(block)) return mismatch;
+    const active = Array.from({ length: count }, (_, i) => gl.getActiveUniform(program, i));
+    const indices = names.map(key => active.findIndex(item => item.name === key + '[0]'));
+    const arrays = names.map(key => key === 'iin' ? Int32Array : Float32Array);
+    for (const [j, index] of indices.entries()) {
+      const info = active[index];
+      if (!info || info.size !== 32 || info.type !== (names[j] === 'iin' ? gl.INT : gl.FLOAT)) {
+        return mismatch;
+      }
+    }
+    const storage = new ArrayBuffer(512 * count);
+    const locations = [];
+    let buffer;
+    if (block) {
+      const offsets = gl.getActiveUniforms(program, indices, gl.UNIFORM_OFFSET);
+      const strides = gl.getActiveUniforms(program, indices, gl.UNIFORM_ARRAY_STRIDE);
+      if (gl.getActiveUniformBlockParameter(program, 0, gl.UNIFORM_BLOCK_BINDING) !== 0 ||
+          gl.getActiveUniformBlockParameter(program, 0, gl.UNIFORM_BLOCK_DATA_SIZE) !== storage.byteLength ||
+          offsets.some((offset, i) => offset !== 512 * i) || strides.some(stride => stride !== 16)) {
+        return mismatch;
+      }
+      buffer = gl.createBuffer();
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, buffer);
+    } else {
+      for (const name of names) {
+        const location = gl.getUniformLocation(program, name + '[0]');
+        if (!location) return mismatch;
+        locations.push(location);
+      }
+    }
+
+    // Draw each input pair into a separate pixel and read the entire row once.
+    // Other array elements differ from index 0 even after a wrong reindexing.
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.readBuffer(gl.COLOR_ATTACHMENT0);
+    gl.clearBufferfv(gl.COLOR, 0, [-1, -2, -3, -4]);
+    for (let k = 0; k < 16; ++k) {
+      for (const [i, ArrayType] of arrays.entries()) {
+        const data = block ? new ArrayType(storage, 512 * i, 128) : new ArrayType(32);
+        for (let j = 0; j < 32; ++j) {
+          const sample = j === 0 ? k : (k + 1 + j % 15) % 16;
+          data[j * (block ? 4 : 1)] = names[i] === 'iin' ? sample : (5 * sample % 16) * 0.5 - 3.75;
+        }
+        if (!block) {
+          if (names[i] === 'iin') gl.uniform1iv(locations[i], data);
+          else gl.uniform1fv(locations[i], data);
+        }
+      }
+      if (block) gl.bufferData(gl.UNIFORM_BUFFER, storage, gl.DYNAMIC_DRAW);
+      gl.viewport(k, 0, 1, 1);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    gl.viewport(0, 0, 4, 4);
+    if (block) gl.deleteBuffer(buffer);
+    const values = new Float32Array(64);
+    gl.readPixels(0, 0, 16, 1, gl.RGBA, gl.FLOAT, values);
+    return { values: Array.from(values) };
+  }
+
+  function read({ name, vertex, inputs, roundTrip }, source, index) {
     if (!vertex && !renderable) return { unrun: 'no floating-point framebuffer' };
     const program = gl.createProgram();
     const size = name === 'point-size';
@@ -147,6 +212,7 @@ function draw({ requests, positions }) {
         return { rejected: gl.getProgramInfoLog(program) || 'link failed' };
       }
       gl.useProgram(program);
+      if (inputs.length) return operator(program, inputs, roundTrip && index === 1);
       return { values: vertex ? feedback(size) : pixels(name) };
     } finally {
       gl.deleteProgram(program);
@@ -154,6 +220,6 @@ function draw({ requests, positions }) {
     }
   }
 
-  const results = requests.map(row => row.sources.map(source => read(row, source)));
+  const results = requests.map(row => row.sources.map((source, i) => read(row, source, i)));
   return { version, renderer, results };
 }

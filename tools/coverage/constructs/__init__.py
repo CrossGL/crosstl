@@ -200,7 +200,7 @@ _PROGRAM_SUFFIX = {
 }
 
 
-def build(feature: Feature, dialect):
+def build(feature: Feature, dialect, *, fragment_color=False):
     """The probe of a language-level feature in ``dialect``'s language, as ``(source, entry, suffix)``."""
     language = dialect.language
     template = _template(feature.name, language, feature.language)
@@ -234,5 +234,6 @@ def build(feature: Feature, dialect):
         params=_lines(template.params, spelled),
         read_only=frozenset(read) if template.read_only else frozenset(),
         **({"layouts": {"outp": template.layout}} if template.layout else {}),
+        **({"fragment_color": True} if fragment_color else {}),
     )
     return source, dialect.entry, dialect.suffix

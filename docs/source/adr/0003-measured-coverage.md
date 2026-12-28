@@ -131,7 +131,11 @@ vertices and two instances. Eight fragment probes use a four-by-four floating-po
 They check pixel centers, discard, both face orientations, flat interpolation, point coordinates,
 both color attachments and exact depth equality. The host verifies the native values before
 judging the translation. These checks are separate from linking individual shaders on Mesa.
-The WebGL templates that write only a local array receive no execution credit.
+The fifty operator probes also expose their local scalar through a fragment output. Each
+input pair gets a separate pixel. The browser checks loose uniform arrays or the equivalent
+std140 block, including member offsets and array strides. The host compares all sixteen pixels
+against independent arithmetic. The pair matrix keeps its original probe shapes. Templates
+that write only a local array receive no execution credit.
 
 For a local replay, install the locked Node packages with
 `npm ci --prefix tools/coverage/webgpu --ignore-scripts` and set `CROSSTL_COVERAGE_PLAYWRIGHT`

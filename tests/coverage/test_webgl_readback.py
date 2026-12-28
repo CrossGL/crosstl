@@ -163,3 +163,78 @@ def test_webgl_draws_and_transform_feedback_in_both_directions():
             and execution.failure(rejected.detail) == execution.REJECTED
         )
         assert not invalid.runtime and "native probe" in invalid.unrun
+
+
+def _operator(name, direction):
+    feature = Feature("webgl", "operator", name, None)
+    native = runner._row_probe(feature, "webgl")
+    if direction == "input":
+        source = runner.translate(
+            native.source, native.suffix, "cgl", runner.INPUT_BACKENDS["webgl"]
+        )
+    else:
+        source = runner._row_probe(feature, "crossgl-es").source
+    emitted = runner.translate(source, ".cgl", "webgl", "cgl")
+    return Result(feature, direction, "supported", sources=(native.source, emitted))
+
+
+def test_observable_operator_results_are_scoped_to_the_webgl_rows():
+    from tools.coverage import webgl_operators
+
+    assert len(webgl_operators.results()) == 50
+    for name, expected in webgl_operators.results().items():
+        assert len(expected) == 64 and len(set(expected[::4])) > 1
+        feature = Feature("webgl", "operator", name, None)
+        for dialect in ("webgl", "crossgl-es"):
+            ordinary = probes.build(feature, dialect)
+            observable = runner._row_probe(feature, dialect)
+            assert observable.suffix == ordinary.suffix
+            assert "vec4(outp[0]" not in ordinary.source
+            assert "vec4(outp[0]" in observable.source
+        pair = Result(
+            feature, "pair", "supported", into="glsl", sources=("probe", "target")
+        )
+        assert not execution.executable(pair)
+    for feature, dialect in (
+        (Feature("gles", "operator", "integer-arithmetic", None), "gles"),
+        (Feature("webgl", "operator", "integer-arithmetic", None), "crossgl"),
+        (Feature("webgl", "stage", "vertex", None, stage="vertex"), "webgl"),
+    ):
+        assert runner._row_probe(feature, dialect) == probes.build(feature, dialect)
+
+
+def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
+    if not os.environ.get(webgl.PACKAGE):
+        pytest.skip("WebGL 2 browser worker is not configured")
+    from tools.coverage import webgl_operators
+
+    cases = [
+        _operator(name, direction)
+        for name in webgl_operators.results()
+        for direction in ("input", "output")
+    ]
+    row = _operator("negation", "input")
+    native, translated = row.sources
+    # Only the last pixel changes. Both shader programs still read their uniforms.
+    last = translated.replace(
+        "vec4(outp[0],", "vec4(outp[0] + (iin[0] == 15 ? 1.0 : 0.0),"
+    )
+    moved = translated.replace(
+        "float fin[32];\n    int iin[32];", "int iin[32];\n    float fin[32];"
+    )
+    shortened = translated.replace("int iin[32];", "int iin[31];")
+    invalid = native.replace("outp[i] = ", "outp[i] = 1.0 + ")
+    assert all(changed != translated for changed in (last, moved, shortened))
+    cases += [
+        replace(row, sources=(native, changed)) for changed in (last, moved, shortened)
+    ]
+    cases.append(replace(row, sources=(invalid, invalid)))
+    results, used = execution.run(cases, webgl.RUNTIME)
+    assert used == [webgl.RUNTIME], results[0].unrun
+    for result in results[:-4]:
+        assert result.runtime == webgl.RUNTIME and result.outcome == "supported", result
+    value, offset, length, reference = results[-4:]
+    assert value.outcome == "wrong" and "Component 60" in value.detail
+    for rebound in (offset, length):
+        assert rebound.outcome == "wrong" and execution.REBOUND in rebound.detail
+    assert not reference.runtime and "native probe" in reference.unrun

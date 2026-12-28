@@ -383,6 +383,8 @@ class WebGL(Dialect):
             "    uint i = 0u;",
         ]
         lines += [f"    {line}" for line in body]
+        if parts.get("fragment_color"):
+            lines.append("    color = vec4(outp[0], 1.0, 2.0, 3.0);")
         return "\n".join(lines + ["}"]) + "\n"
 
     def fragment(self, buffers: list[Buffer], body: list[str], **parts) -> str:

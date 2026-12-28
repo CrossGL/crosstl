@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import replace
 from pathlib import Path
 
+from . import webgl_operators
 from .model import Result
 
 RUNTIME = "webgl2-swiftshader"
@@ -38,9 +40,23 @@ _POSITIONS = (
 )
 
 
+def _operator_inputs(result):
+    feature = result.feature
+    if (
+        feature.category == "operator"
+        and feature.stage == "compute"
+        and feature.name in webgl_operators.results()
+        and "color = vec4(outp[0], 1.0, 2.0, 3.0);" in result.sources[0]
+    ):
+        return re.findall(r"uniform (?:float|int) (fin|iin)\[32\];", result.sources[0])
+    return []
+
+
 def accepts(result: Result) -> bool:
     """The other WebGL templates lack observable results or need different draw state."""
     feature = result.feature
+    if _operator_inputs(result) in (["iin"], ["fin"], ["fin", "iin"]):
+        return True
     return (feature.stage == "vertex" and feature.name in VERTEX) or (
         feature.stage == "fragment" and feature.name in FRAGMENT
     )
@@ -94,6 +110,8 @@ def _readbacks(items):
         {
             "name": r.feature.name,
             "vertex": r.feature.stage == "vertex",
+            "inputs": _operator_inputs(r),
+            "roundTrip": r.direction == "input",
             "sources": r.sources,
         }
         for _, r in items
@@ -141,19 +159,30 @@ def _judge(result, identity, pair):
     ):
         return replace(result, unrun=f"on {RUNTIME}, incomplete WebGL 2 comparison")
     name = result.feature.name
-    expected = list(_positions(name) if name in VERTEX else _pixels(name))
+    if _operator_inputs(result):
+        expected = webgl_operators.results()[name]
+    else:
+        expected = list(_positions(name) if name in VERTEX else _pixels(name))
     for index, record in enumerate(pair):
         role = "the translation" if index else "its native probe"
         rejected = record.get("rejected")
-        if rejected and index:
+        if record.get("rebound") and index:
+            message = f"{execution.REBOUND}\n{record['rebound']}"
+        elif rejected and index:
             message = f"{execution.REJECTED}\n{rejected[:400]}"
         elif (
             rejected
+            or record.get("rebound")
             or record.get("unrun")
             or not isinstance(record.get("values"), list)
             or len(record["values"]) != len(expected)
         ):
-            reason = rejected or record.get("unrun") or "incomplete readback"
+            reason = (
+                rejected
+                or record.get("rebound")
+                or record.get("unrun")
+                or "incomplete readback"
+            )
             return replace(
                 result, unrun=f"on {RUNTIME}, {role} did not run: {reason[:400]}"
             )
