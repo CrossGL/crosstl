@@ -876,6 +876,9 @@ def _case(
 
     from tests.conformance.cases import Case
 
+    if receiver and identity.endswith("-translated"):
+        receiver, data = receiver.translated(data)
+
     def check(_, output):
         capture[identity] = np.array(output)
         if receiver and identity.endswith("-native"):
@@ -922,11 +925,13 @@ def rebinding(
     input_count: int = 1,
     native_slots: tuple[int, ...] | None = None,
     translated_slots: tuple[int, ...] | None = None,
+    translated_input_count: int | None = None,
     omitted: str = "",
 ) -> str:
     """Why the harness cannot bind the ``translated`` probe the way it binds the ``native`` one, or an empty string
     when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
     both get a constants block. ``input_count`` is the number of storage inputs the host supplies to both probes.
+    ``translated_input_count`` replaces that count for a translation that binds just a queue's counter.
     A kernel's translated storage slots can differ from its stand-in's when the kernel declares global constants.
     """
     from tests.conformance.interface import (
@@ -946,7 +951,11 @@ def rebinding(
                 runs_as,
                 1,
                 constants,
-                input_count=input_count,
+                input_count=(
+                    translated_input_count
+                    if role == "translated" and translated_input_count is not None
+                    else input_count
+                ),
                 slots=slots,
                 omitted_input=role == omitted,
             )
@@ -1130,6 +1139,7 @@ def _execute(
             input_count=len(data),
             native_slots=native_slots,
             translated_slots=slots,
+            translated_input_count=len(slots) - 1 if receiver else None,
             omitted=omitted,
         )
     if not cases:
@@ -1246,10 +1256,12 @@ def _judge(
         )
     # These readbacks include additional buffers. Compare their mixed words exactly.
     receiver = buffer_probe(result, via_spirv=via_spirv)
+    native_words = outputs[f"{index:05d}-native"]
     if receiver:
         within = None
+        native_words = receiver.comparable_words(native_words)
     found = difference(
-        outputs[f"{index:05d}-native"],
+        native_words,
         outputs[f"{index:05d}-translated"],
         exact,
         within,
