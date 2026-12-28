@@ -14,8 +14,9 @@ reference that naga 30 cannot lower to valid SPIR-V can also run there while its
 HLSL probes on a
 host without the harness's Direct3D 12 runtime run as the SPIR-V DXC writes. The two go through the same compiler, so a
 difference between them comes from the translation. A probe the compiler cannot
-lower keeps its validation result, and so does one whose SPIR-V declares a 16-bit float, because lavapipe skips
-rounding through it. rust-gpu leaves out the dummy storage buffer of calls that read no arguments. In a matrix
+lower keeps its validation result. On Vulkan, the half square has an independent host check. Other probes whose
+SPIR-V declares a 16-bit float keep their validation result because lavapipe skips rounding through it.
+rust-gpu leaves out the dummy storage buffer of calls that read no arguments. In a matrix
 comparison, the other module can prove that this input is unused while both outputs stay at binding 1.
 DXC declares a counter buffer for each RWStructuredBuffer a function takes as a parameter; the source declares no such
 buffer, so one that nothing uses is left out of the SPIR-V instead of asking the host for a binding.
@@ -181,8 +182,8 @@ _COUNTER_OPS = re.compile(
 # them with an ARB suffix.
 _DRAW_PARAMETERS = re.compile(r"\b(gl_DrawID|gl_BaseVertex|gl_BaseInstance)\b")
 # lavapipe drops a conversion of a 32-bit float to 16 bits that is converted straight back, so a native probe that
-# rounds through a 16-bit float writes its unrounded input there. Probes whose SPIR-V declares a 16-bit float keep
-# their validation result on every Vulkan runtime, so a verdict does not depend on the runtime that ran it.
+# rounds through a 16-bit float writes its unrounded input there. Only the half square below checks that the
+# native device actually rounded both the conversion and the product before judging the translation.
 _FLOAT16 = re.compile(r"\bOpTypeFloat 16\b")
 # VK_KHR_shader_abort reports a fault to the host. No buffer readback can compare its messages.
 _ABORT = re.compile(r"^\s*OpAbortKHR\b", re.MULTILINE)
@@ -940,6 +941,46 @@ def _disagreement(expected, translated, differ, exact=None) -> str:
     )
 
 
+def _half_square(result: Result, assembly: str, data):
+    """Set any shared grid inputs and return the exact words of the half square. Ignore other 16-bit operations."""
+    import numpy as np
+
+    feature = result.feature
+    if (
+        feature.category != "type"
+        or feature.name != "half"
+        or feature.group != "Capability.Float16"
+        or len(data) != 1
+        or data[0].dtype != np.float32
+    ):
+        return None
+    defined, buffers = _spirv_buffers(assembly)
+    if [defined[b] for b in buffers] != [("OpTypeFloat", ["32"])] * 2:
+        return None
+    if not any(
+        op == "OpFMul"
+        and len(args) == 3
+        and defined.get(args[0]) == ("OpTypeFloat", ["16"])
+        for op, args in defined.values()
+    ):
+        return None
+    values = data[0][:THREADS]
+    if languages(result)[0] in ("hlsl", "slang"):
+        # These native probes truncate to the 2^-8 grid before narrowing (templates.hlsl.HALF).
+        # A target standing in for another language and CrossGL's Slang output square the input
+        # directly. Give both programs exactly representable inputs only in those comparisons.
+        grid = np.trunc(values * 256) / 256
+        if result.reference or (
+            feature.language == "slang" and result.direction == "output"
+        ):
+            values[:] = grid
+        values = grid
+    half = values.astype(np.float16)
+    words = np.full(THREADS * WORDS, _UNWRITTEN, np.uint32)
+    words[:THREADS] = (half * half).astype(np.float32).view(np.uint32)
+    return words
+
+
 def _case(
     identity: str,
     path: Path,
@@ -953,6 +994,7 @@ def _case(
     omitted_input=False,
     receiver: BufferProbe | None = None,
     storage_write=None,
+    half_square=None,
 ):
     import numpy as np
 
@@ -965,6 +1007,23 @@ def _case(
         capture[identity] = np.array(output)
         if receiver and identity.endswith("-native"):
             return receiver.check_native(output)
+        if half_square is not None:
+            if len(output) != len(half_square):
+                return False, {
+                    "reason": "the native half square has an incomplete readback"
+                }
+            wrong = np.flatnonzero(output != half_square)
+            if len(wrong):
+                i = wrong[0]
+                rule = (
+                    "binary16 input and product" if i < THREADS else "untouched padding"
+                )
+                return False, {
+                    "reason": (
+                        f"the native half square wrote {int(output[i]):#010x} at word {i}, "
+                        f"expected {int(half_square[i]):#010x} ({rule})"
+                    )
+                }
         if storage_write is not None and output[0] != 0:
             return False, {
                 "reason": "the storage probe must also write zero to outp[0]"
@@ -1177,9 +1236,13 @@ def _execute(
                 "OpAbortKHR terminates shader execution with a message to the host"
             )
             continue
+        square = None
         if runs_as == "spirv" and any(_FLOAT16.search(text) for text in texts):
-            skipped[index] = "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
-            continue
+            if selection["spirv"][0][0].id == "vulkan-lavapipe":
+                square = _half_square(result, texts[0], data)
+            if square is None:
+                skipped[index] = "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
+                continue
         if runs_as == "spirv" and any(_UNREPEATABLE.search(text) for text in texts):
             skipped[index] = (
                 "it reads a clock or a ray query, which no second run repeats"
@@ -1188,7 +1251,9 @@ def _execute(
         if runs_as == "hlsl" and any(_UNREPEATABLE_HLSL.search(t) for t in texts):
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
-        if _cell(result):
+        if square is not None:
+            within, floating = None, False
+        elif _cell(result):
             within = rounding(texts)
             floating = within is not None
         else:
@@ -1228,6 +1293,7 @@ def _execute(
                 omitted_input=role == omitted,
                 receiver=receiver,
                 storage_write=write,
+                half_square=square if role == "native" else None,
             )
             # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
             if (

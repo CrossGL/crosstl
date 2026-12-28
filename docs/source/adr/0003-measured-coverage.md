@@ -94,8 +94,15 @@ debug information that a producer may drop, so a SPIR-V probe's inputs are its s
 by the scalar type of each runtime array. For HLSL, Slang, WGSL and Rust the harness normally
 compiles both probes to SPIR-V with the language's reference compiler (DXC, slangc,
 naga or rust-gpu) and runs both on lavapipe. On a backend row, a probe keeps its validation result if the
-compiler cannot lower it, if its SPIR-V declares a 16-bit float (lavapipe skips rounding through it), or if
+compiler cannot lower it, if its SPIR-V declares a 16-bit float without a checked reference, or if
 rust-gpu omits the probe's unused input. The matrix can independently verify that last case as described below.
+
+lavapipe can drop a float-to-half conversion immediately widened back to float. The scalar `half` probe
+instead multiplies two half operands. For this probe on lavapipe, require a native SPIR-V binary16 multiply
+and compare its readback against the host's binary16 conversion and product before checking the translation.
+Both comparisons include every inactive word. HLSL and Slang native probes truncate to a 2⁻⁸ grid first.
+Where one stands in for another language or checks CrossGL's Slang output, feed both shaders values on
+that grid so they square the same numbers. An incorrect reference leaves the translation unmeasured.
 
 naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
 translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
