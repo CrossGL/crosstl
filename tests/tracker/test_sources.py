@@ -742,6 +742,39 @@ def test_repeated_job_failures_do_not_imply_the_same_step_failed(workflow):
     (incomplete,) = repeat(workflow, second, [job(name)]).findings
     assert incomplete.key == same.key
     assert "in the step `Validate`" not in incomplete.body
+    assert items_of(incomplete.body) == items_of(same.body)
+    assert "One run first failed in `Validate`" in incomplete.body
+    assert "different steps" not in incomplete.body
+
+
+@pytest.mark.parametrize("unknown_first", [False, True])
+def test_a_missing_failure_step_cannot_erase_a_measured_one(workflow, unknown_first):
+    name = "Translator native checks (ubuntu-latest)"
+    step = "Validate binary32 arithmetic"
+    failures = [[job(name, "timed_out")], [job(name, step=step)]]
+    if unknown_first:
+        failures.reverse()
+    scan = repeat(workflow, *failures)
+    (create,) = engine.plan([scan], [])[0]
+    issues = engine.applied([], [(create, 1, 1)])
+    assert engine.plan([scan], issues) == ([], 0)
+    assert len(items_of(create.body)) == 1
+    assert runs.previous_steps(create.key, create.body) == items_of(create.body)
+
+    retry = dict(run(4, "success"), run_attempt=2)
+    passed = dict(job(name, "success", step), run_attempt=2)
+    for result in ["skipped", "cancelled", "failure"]:
+        partial = {**passed, "steps": [{"name": step, "conclusion": result}]}
+        pending = scan_runs(workflow, [retry], {4: [partial]})
+        assert engine.plan([pending], issues) == ([], 0)
+    for steps in [[], [{"name": "Other", "conclusion": "success"}]]:
+        pending = scan_runs(workflow, [retry], {4: [{**passed, "steps": steps}]})
+        assert engine.plan([pending], issues) == ([], 0)
+    cancelled = scan_runs(workflow, [run(4, "cancelled")], {})
+    assert engine.plan([cancelled], issues) == ([], 0)
+    recovered = scan_runs(workflow, [retry], {4: [passed]})
+    (close,) = engine.plan([recovered], issues)[0]
+    assert (close.kind, close.number) == ("close", 1)
 
 
 @pytest.mark.parametrize("legacy", [False, True])
