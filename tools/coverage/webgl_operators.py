@@ -1,8 +1,6 @@
 """Exact WebGL operator results for the 16 integer and fractional input pairs."""
 
 import math
-from array import array
-from functools import lru_cache
 
 
 def _mask(*bits):
@@ -92,14 +90,13 @@ def _updates(k, f):
     }
 
 
-def _values(k):
+def values(k, f):
     """Evaluate the operator templates independently of either compiler.
 
     Components use the same positional weights as the probes, so changes in
     individual lanes or in the old and new values of an update remain visible.
     """
     # All input values are exact, all shifts are in range, and no divisor is zero.
-    f = ((5 * k) % 16) * 0.5 - 3.75
     s = k - 8
     u = s & 0xFFFFFFFF
     high, odd = k > 7, bool(k & 1)
@@ -160,14 +157,4 @@ def _values(k):
         "nested-unary": (
             19 * (k * 0.5 - 3.75) + 64 * (2 * k + 1) + 4096 * k + 65536 * (k > 3)
         ),
-    }
-
-
-@lru_cache(maxsize=1)
-def results():
-    """One RGBA32F pixel per input. The last three channels witness a live store."""
-    rows = [_values(k) for k in range(16)]
-    return {
-        name: array("f", (x for row in rows for x in (row[name], 1, 2, 3))).tolist()
-        for name in rows[0]
     }

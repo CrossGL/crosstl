@@ -13,10 +13,12 @@ import os
 import re
 import shutil
 import subprocess
+from array import array
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 
-from . import webgl_control, webgl_operators
+from . import webgl_control, webgl_operators, webgl_types
 from .model import Result
 
 RUNTIME = "webgl2-swiftshader"
@@ -40,15 +42,37 @@ _POSITIONS = (
 )
 
 
+_SCALARS = {
+    "operator": (webgl_operators.values, {}),
+    "control-flow": (webgl_control.values, webgl_control.WITNESSES),
+    "type": (webgl_types.values, webgl_types.WITNESSES),
+}
+
+
+@lru_cache(maxsize=len(_SCALARS))
+def scalar_results(category):
+    """Use all sixteen input pairs and project each result to one RGBA32F pixel."""
+    evaluate, witnesses = _SCALARS[category]
+    rows = [evaluate(k, ((5 * k) % 16) * 0.5 - 3.75) for k in range(16)]
+    values = {}
+    for name in rows[0]:
+        words = array("f")
+        for row in rows:
+            item = row[name]
+            words.extend(item if name in witnesses else (item, 1, 2, 3))
+        values[name] = words.tolist()
+    return values
+
+
 def projection(feature):
     """The observable color for the exact row template, before translation."""
-    if feature.stage != "compute":
+    if feature.stage != "compute" or feature.category not in _SCALARS:
         return ""
-    if feature.category == "operator" and feature.name in webgl_operators.results():
-        return "vec4(outp[0], 1.0, 2.0, 3.0)"
-    if feature.category == "control-flow" and feature.name in webgl_control.results():
-        return f"vec4(outp[0], {webgl_control.witnesses(feature.name)})"
-    return ""
+    if feature.name not in scalar_results(feature.category):
+        return ""
+    witnesses = _SCALARS[feature.category][1]
+    channels = witnesses.get(feature.name, "1.0, 2.0, 3.0")
+    return f"vec4(outp[0], {channels})"
 
 
 def _scalar_inputs(result):
@@ -177,12 +201,7 @@ def _judge(result, identity, pair):
         return replace(result, unrun=f"on {RUNTIME}, incomplete WebGL 2 comparison")
     name = result.feature.name
     if _scalar_inputs(result):
-        checks = (
-            webgl_control
-            if result.feature.category == "control-flow"
-            else webgl_operators
-        )
-        expected = checks.results()[name]
+        expected = scalar_results(result.feature.category)[name]
     else:
         expected = list(_positions(name) if name in VERTEX else _pixels(name))
     for index, record in enumerate(pair):

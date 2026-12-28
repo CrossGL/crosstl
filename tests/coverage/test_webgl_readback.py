@@ -179,10 +179,9 @@ def _scalar(name, direction, category="operator"):
 
 
 def test_observable_operator_results_are_scoped_to_the_webgl_rows():
-    from tools.coverage import webgl_operators
 
-    assert len(webgl_operators.results()) == 50
-    for name, expected in webgl_operators.results().items():
+    assert len(webgl.scalar_results("operator")) == 50
+    for name, expected in webgl.scalar_results("operator").items():
         assert len(expected) == 64 and len(set(expected[::4])) > 1
         feature = Feature("webgl", "operator", name, None)
         for dialect in ("webgl", "crossgl-es"):
@@ -206,11 +205,10 @@ def test_observable_operator_results_are_scoped_to_the_webgl_rows():
 def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
-    from tools.coverage import webgl_operators
 
     cases = [
         _scalar(name, direction)
-        for name in webgl_operators.results()
+        for name in webgl.scalar_results("operator")
         for direction in ("input", "output")
     ]
     row = _scalar("negation", "input")
@@ -240,13 +238,14 @@ def test_webgl_operators_use_every_sample_and_the_declared_uniform_layout():
     assert not reference.runtime and "native probe" in reference.unrun
 
 
-def test_webgl_control_flow_observes_only_complete_projections():
-    from tools.coverage import features, webgl_control
+@pytest.mark.parametrize("category, count", [("control-flow", 56), ("type", 55)])
+def test_webgl_observes_only_complete_projections(category, count):
+    from tools.coverage import features
 
-    expected = webgl_control.results()
+    expected = webgl.scalar_results(category)
     measured = set()
     for feature in features.load("webgl", offline=True):
-        if feature.category != "control-flow" or feature.stage != "compute":
+        if feature.category != category or feature.stage != "compute":
             continue
         regular = probes.build(feature, "webgl")
         pair = Result(
@@ -264,42 +263,25 @@ def test_webgl_control_flow_observes_only_complete_projections():
             continue
         assert native.suffix == regular.suffix and native.source != regular.source
         values = expected[feature.name]
-        assert len(values) == 64 and len(set(values[::4])) > 1
+        assert len(values) == 64
+        assert len(set(zip(*[values[i::4] for i in range(4)]))) > 1
         measured.add(feature.name)
     assert measured == set(expected)
-    assert len(measured) == 56
-    assert expected["short-circuit-logic"][:24:4] == [1, 2, 2, -99, -99, 2]
+    assert len(measured) == count
+    if category == "control-flow":
+        assert expected["short-circuit-logic"][:24:4] == [1, 2, 2, -99, -99, 2]
 
 
-def test_webgl_checks_control_flow_and_writebacks():
+def _check_scalar_mutations(category, mutations):
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
-    from tools.coverage import webgl_control
 
     cases = [
-        _scalar(name, direction, "control-flow")
-        for name in webgl_control.results()
+        _scalar(name, direction, category)
+        for name in webgl.scalar_results(category)
         for direction in ("input", "output")
     ]
     input_rows = {row.feature.name: row for row in cases if row.direction == "input"}
-    # Mutate one branch, the unwritten sentinel, and two writebacks without
-    # changing either shader's scalar projection for the writeback cases.
-    mutations = [
-        ("switch", "outp[i] = 3.0;", "outp[i] = 4.0;", 4),
-        ("short-circuit-logic", "-99.0", "-98.0", 12),
-        (
-            "conditional-side-effect",
-            "vec4(outp[0], float(k),",
-            "vec4(outp[0], float(k)+1.0,",
-            1,
-        ),
-        (
-            "out-parameter-forwarding",
-            "vec4(outp[0], a, b,",
-            "vec4(outp[0], a, b+1.0,",
-            2,
-        ),
-    ]
     for name, old, new, _ in mutations:
         row = input_rows[name]
         native, shader = row.sources
@@ -322,3 +304,37 @@ def test_webgl_checks_control_flow_and_writebacks():
             and execution.failure(result.detail) == execution.DIVERGED
         )
         assert f"Component {slot} " in result.detail
+
+
+def test_webgl_checks_control_flow_and_writebacks():
+    # Mutate one branch, the unwritten sentinel, and two writebacks without
+    # changing either shader's scalar projection for the writeback cases.
+    mutations = [
+        ("switch", "outp[i] = 3.0;", "outp[i] = 4.0;", 4),
+        ("short-circuit-logic", "-99.0", "-98.0", 12),
+        (
+            "conditional-side-effect",
+            "vec4(outp[0], float(k),",
+            "vec4(outp[0], float(k)+1.0,",
+            1,
+        ),
+        (
+            "out-parameter-forwarding",
+            "vec4(outp[0], a, b,",
+            "vec4(outp[0], a, b+1.0,",
+            2,
+        ),
+    ]
+    _check_scalar_mutations("control-flow", mutations)
+
+
+def test_webgl_checks_value_copies_and_indexed_lanes():
+    # Include a change to a copied element, and three changes to channels
+    # the scalar alone cannot observe.
+    mutations = [
+        ("array-copy", "b[0] = 9.0;", "b[0] = 8.0;", 0),
+        ("swizzle", "v.x, v.x, v.x);", "v.x, v.x, v.w);", 3),
+        ("matrix-indexing", "c.x, c.y, m[0][0]", "c.x, c.y, m[1][0]", 3),
+        ("struct-array-copy", "a[j].b, b[j].b,", "a[j].b, a[j].b,", 2),
+    ]
+    _check_scalar_mutations("type", mutations)

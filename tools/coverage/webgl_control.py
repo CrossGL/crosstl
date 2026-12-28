@@ -1,11 +1,8 @@
 """Exact host checks for WebGL loops, branches and parameter passing."""
 
-from array import array
-from functools import lru_cache
-
 # Capture mutable state alongside the scalar. Both shaders must expose the same
 # branch and writeback values even when an error cancels out of the final sum.
-_WITNESSES = {
+WITNESSES = {
     "conditional-side-effect": "float(k), r, s",
     "loop-condition-call": "float(k), acc, 3.0",
     "condition-assignment": "float(k), float(m), float(t)",
@@ -21,10 +18,6 @@ _WITNESSES = {
     "matrix-parameter": "m[1][1], n[1][1], 3.0",
     "struct-conditional": "r.a, s.b, q.b",
 }
-
-
-def witnesses(name):
-    return _WITNESSES.get(name, "1.0, 2.0, 3.0")
 
 
 def _pick(k):
@@ -192,8 +185,7 @@ def _parameters(k, f):
     }
 
 
-def _values(k):
-    f = ((5 * k) % 16) * 0.5 - 3.75
+def values(k, f):
     return {
         **_branches(k, f),
         **_loops(k, f),
@@ -214,17 +206,3 @@ def _values(k):
         # leave the initial value alone, including a zero denominator.
         "short-circuit-logic": (1, 2, 2, -99, -99, 2)[k % 6],
     }
-
-
-@lru_cache(maxsize=1)
-def results():
-    """Each input gets one RGBA32F pixel with the result and any witnesses."""
-    rows = [_values(k) for k in range(16)]
-    values = {}
-    for name in rows[0]:
-        words = array("f")
-        for row in rows:
-            item = row[name]
-            words.extend(item if name in _WITNESSES else (item, 1, 2, 3))
-        values[name] = words.tolist()
-    return values
