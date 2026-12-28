@@ -6,13 +6,13 @@ simdgroup matrix fragments and an online base-2 softmax. The gate covers every
 ``wn1`` entry with head dimensions 64, 72, 80, 96 and 128 and the asymmetric
 query and value head dimensions (96, 64): all three element types and both
 mask types, with the key block ``scaled_dot_product_attention.cpp`` selects for
-each. Head dimension 192 is not covered: its 16-bit tiles fill 21.5 KiB of
-threadgroup memory, which the OpenGL and bfloat16 DirectX outputs widen to
-32-bit words, past the 32 KiB limit. Head dimension 256 uses the ``wn2``
+each. At head dimension 192 the gate covers float16 and bfloat16 with
+both mask types. Their tiles use 21.5 KiB of threadgroup memory. The
+float32 tiles exceed 32 KiB. Head dimension 256 uses the ``wn2``
 entries, whose two simdgroups per row each multiply half of the head dimension
-and add their partial scores through the K/V tile viewed as float32; the gate
-covers their float32 entries. ``NOT_COVERED`` names each remaining entry with
-the issue that tracks it. Every covered entry freezes the aligned, masked
+and add their partial scores through the K/V tile viewed as float32. The gate
+covers their float32 entries. ``NOT_COVERED`` lists each remaining entry
+and its exclusion reason. Every covered entry freezes the aligned, masked
 constants that host code selects for sequence lengths that are multiples of the
 blocks. Four more configurations freeze the other sets the host selects: unaligned sequences
 with attention sinks under float and boolean masks, and causal masks, unaligned
@@ -20,8 +20,7 @@ with the logsumexp and aligned with sinks and the logsumexp. The gate fills
 ``AttnParams`` and ``AttnMaskParams`` as the host does, and dispatches the
 upstream ``(NQ, H, B)`` grid of ``(32, 4, WN)`` threadgroups.
 
-With ``WN == 1`` the kernel widens its tiles to float32, and the ``wn2``
-entries are float32 already. Both accumulate in float32, so every case must
+Both workgroup shapes accumulate in float32. Every case must
 match a float64 evaluation of the definition on the decoded inputs to within
 ``1e-5 * (1 + |reference|)``, the tolerance of the other attention gates.
 float16 and bfloat16 outputs must also be one of the values that their final
@@ -217,9 +216,7 @@ class Variant:
 
 
 # Instantiations in steel_attention.metal, all with (32, 4, 1) threadgroups.
-# Head dimension 128 halves the key block to bound the tiles. The float32
-# float-mask entries cover every head dimension; the narrow element types and
-# the boolean masks each cover more than one head dimension.
+# Head dimensions from 128 halve the key block to bound the tiles.
 VARIANTS = (
     Variant("float32", 32, 32, 64),
     Variant("float32", 32, 32, 80),
@@ -279,18 +276,18 @@ INSTANTIATED = tuple(_instantiated())
 
 
 def _not_covered(variant):
-    """The issue that keeps ``variant``'s entry out of the gate, if any."""
-    if variant.head_dim == 192:
-        return 2307
+    """Why the gate excludes this entry, if applicable."""
+    if variant.head_dim == 192 and variant.dtype == "float32":
+        return "float32 tiles exceed 32 KiB of threadgroup memory"
     if variant.wn == 2 and variant.dtype != "float32":
-        return 4823
+        return "wn2 score exchange through a float32 view of a 16-bit tile"
     return None
 
 
 NOT_COVERED = {
-    variant.entry: issue
+    variant.entry: reason
     for variant in INSTANTIATED
-    if (issue := _not_covered(variant)) is not None
+    if (reason := _not_covered(variant)) is not None
 }
 # Every other instantiated entry runs with the aligned, masked constants.
 VARIANTS += tuple(
@@ -464,24 +461,27 @@ def test_attention_variants_cover_every_entry_but_the_tracked_ones():
     """Every instantiated entry runs with the aligned, masked constants.
 
     Translating an entry proves that it is instantiated upstream. The only
-    entries left out are head dimension 192 (#2307) and the 16-bit wn2 entries
-    (#4823). Every other function constant is set by at least one
+    entries left out are float32 at head dimension 192 and the 16-bit wn2
+    entries. Every other function constant is set by at least one
     configuration and cleared by another.
     """
     assert len({variant.name for variant in VARIANTS}) == len(VARIANTS)
     assert len(INSTANTIATED) == len({v.entry for v in INSTANTIATED}) == 52
     assert Variant("float32", 32, 32, 64).specializations == SPECIALIZATIONS
     default = [v for v in VARIANTS if v.specializations == SPECIALIZATIONS]
-    assert len({variant.entry for variant in default}) == len(default) == 38
+    assert len({variant.entry for variant in default}) == len(default) == 42
     assert {v.entry for v in default} == {
         v.entry for v in INSTANTIATED if v.entry not in NOT_COVERED
     }
     assert {v.entry for v in VARIANTS} == {v.entry for v in default}
-    assert sorted(NOT_COVERED.values()) == [2307] * 6 + [4823] * 8
+    assert {(v.dtype, v.boolean_mask) for v in default if v.head_dim == 192} == {
+        (dtype, mask) for dtype in ("float16", "bfloat16") for mask in (False, True)
+    }
+    assert len(NOT_COVERED) == 10
     assert {
         (v.dtype, v.head_dim, v.wn) for v in INSTANTIATED if v.entry in NOT_COVERED
     } == {
-        *((dtype, 192, 1) for dtype in ("float32", "float16", "bfloat16")),
+        ("float32", 192, 1),
         ("float16", 256, 2),
         ("bfloat16", 256, 2),
     }
@@ -515,8 +515,13 @@ def test_attention_shards_partition_the_variants(monkeypatch):
     assert sorted(v.name for shard in shards for v in shard) == sorted(
         v.name for v in VARIANTS
     )
+    assert [len(shard) for shard in shards] == [16, 15, 15]
+    assert sorted(sum(v.head_dim == 192 for v in shard) for shard in shards) == [
+        1,
+        1,
+        2,
+    ]
     for shard in shards:
-        assert len(shard) == len(VARIANTS) // CI_SHARD_COUNT
         assert {v.dtype for v in shard} == {"float32", "float16", "bfloat16"}
     monkeypatch.setenv(SHARD_INDEX_ENV, str(CI_SHARD_COUNT))
     with pytest.raises(RuntimeError):
@@ -1104,14 +1109,13 @@ def test_current_attention_executes(
                 },
                 "result": result,
                 "scope": (
-                    "38 of steel_attention.metal's 52 entries with aligned, "
-                    "masked constants: every wm4_wn1 entry with head dimensions "
-                    "64 to 128 and (96, 64), and the float32 wm4_wn2 entries; "
-                    "float32, float16 and bfloat16; float and boolean masks. "
-                    "Four more constant sets: causal masks, unaligned "
-                    "sequences, sinks and the logsumexp. Not head dimension "
-                    "192 (#2307), the float16 and bfloat16 wn2 entries (#4823) "
-                    "or the upstream suite."
+                    "42 of steel_attention.metal's 52 entries with aligned, "
+                    "masked constants. All element types with head dimensions "
+                    "64 to 128 and (96, 64), float16 and bfloat16 at 192, and "
+                    "float32 at 256. Each uses both float and boolean masks. "
+                    "Four additional configurations cover causal masks, "
+                    "unaligned sequences, sinks and the logsumexp. "
+                    "This gate excludes float32 at 192 and narrow wn2 entries."
                 ),
             },
         )
