@@ -360,6 +360,55 @@ def test_ambiguous_or_unsupported_emission_does_not_imply_a_translation_failure(
     assert not _matrix(_runtime_cell("wgsl", *features)).findings
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/tmp/crosstl-coverage-{token}/probe.slang:6:6",
+        r"C:\Temp\crosstl-coverage-execution-{token}\probe.hlsl:6:6",
+    ],
+)
+def test_scratch_directory_changes_do_not_edit_the_report(path):
+    def scan(token, location=path, message="invalid layout"):
+        detail = f"{message} at {location.format(token=token)}"
+        reason = INVALID.replace("invalid layout", detail)
+        return _rows(_row(_supported("size", unrun=[reason]), language="slang"))
+
+    (finding,) = scan("ab0_q123").findings
+    issue = _issue(finding)
+    assert "ab0_q123" not in finding.body and ":6:6" in finding.body
+    assert _plan(scan("xyz98765"), issue) == []
+    for updated in (
+        scan("xyz98765", path.replace("probe.", "other.")),
+        scan("xyz98765", path.replace(":6:6", ":7:6")),
+        scan("xyz98765", message="invalid stride"),
+    ):
+        assert _plan(updated, issue)[0].kind == "edit"
+
+
+def test_stable_paths_are_used_for_matrix_summaries_and_matching_row_diagnostics():
+    def failure(token, template):
+        reason = f"{template} /tmp/crosstl-coverage-{token}/probe.slang:7:2"
+        return _supported("size", unrun=[reason])
+
+    row = _row(failure("aaa12345", INVALID), language="slang")
+    first = _runtime_cell("slang", failure("bbb12345", TRANSLATED))
+    again = _runtime_cell("slang", failure("ccc12345", TRANSLATED))
+    (finding,) = _matrix(first).findings
+    assert _plan(_matrix(again), _issue(finding)) == []
+    data = {
+        "backends": [row],
+        "pairs": [first],
+        "commit": "a" * 40,
+        "matrix": {"commit": "a" * 40},
+    }
+    rows, pairs = probes.scan(data, "o/r", published=True)
+    assert rows.findings and not pairs.findings
+    # Ordinary shader names that resemble scratch directories must survive.
+    name = "crosstl-coverage-abcdefgh.slang"
+    (native,) = _rows(_row(_untested("x", REJECTED + " " + name))).findings
+    assert name in native.body
+
+
 def test_matrix_validation_needs_a_comparison_on_each_original_route_and_device():
     failing = _supported("shared-memory", unrun=[TRANSLATED, TRANSLATED])
     one = _runtime_cell("wgsl", failing)

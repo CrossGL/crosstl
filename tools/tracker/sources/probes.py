@@ -21,6 +21,9 @@ from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 
 _RUNTIME = re.compile(r"on ([a-z][a-z0-9-]*), (.+)")
 _MISSING = re.compile(r"([\w.+-]+(?: or [\w.+-]+)*) is not installed\b")
+_SCRATCH = re.compile(
+    r"\b(crosstl-coverage(?:-execution|-linking|-verdicts)?)-[a-z0-9_]{8}(?=[/\\])"
+)
 _MEASURED = {"supported", "wrong", "refused"}
 # A runtime can reject an unsupported native instruction. Only a failed check belongs here.
 # Translated shader timeouts and runtime errors require positive native execution evidence.
@@ -220,13 +223,7 @@ def _finding(
                     first.command(),
                     "```",
                     "",
-                    text.fence(
-                        re.sub(
-                            r"crosstl-coverage-execution-[\w-]+",
-                            "crosstl-coverage-execution",
-                            first.reason,
-                        )
-                    ),
+                    text.fence(first.reason),
                 ],
                 ["### Affected checks", "", *text.bullets(listed, 6)],
                 [
@@ -259,6 +256,13 @@ def _finding(
 
 def _devices(value: str) -> set[str]:
     return {device.strip() for device in value.split(",")} - {""}
+
+
+def _stable(reason: str) -> str:
+    """Remove only the random directory suffix before grouping or comparing compiler diagnostics."""
+    if not reason:
+        return ""
+    return _SCRATCH.sub(r"\1", reason)
 
 
 def _executing(row: dict) -> bool:
@@ -323,7 +327,7 @@ def _missing_checks(
     }
     blocked = {("runtime", device) for device in feature.get("runtime_failures", {})}
     missing = {}
-    for reason in sorted(set(reasons)):
+    for reason in sorted({_stable(reason) for reason in reasons}):
         match = _RUNTIME.match(reason)
         if not match:
             continue
@@ -413,7 +417,7 @@ def rows(
                 observed.add(probe.item)
         for feature in row.get("features", ()):
             name = feature["name"]
-            detail = feature.get("detail") or ""
+            detail = _stable(feature.get("detail") or "")
             probe = _Probe(language, direction, name, feature["category"], detail)
             if feature["outcome"] == "untested":
                 if detail.startswith(
@@ -468,7 +472,7 @@ def matrix(
             observed.add(measured.item)
         executing = _executing(cell)
         for feature in cell["features"]:
-            reason = feature.get("detail") or ""
+            reason = _stable(feature.get("detail") or "")
             probe = _Probe(
                 cell["target"],
                 "pair",
