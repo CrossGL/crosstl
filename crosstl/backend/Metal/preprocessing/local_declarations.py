@@ -288,6 +288,18 @@ class MetalLocalDeclarationMixin:
                 visible_constants.pop(name, None)
                 initializer = member.default
                 if static_member_constants is not None:
+                    # A local tile alias names its concrete owner here. Only
+                    # resolve the owner, never a same-spelled member name.
+                    if type_aliases and "::" in initializer:
+                        qualified = re.fullmatch(
+                            r"\s*(\w+)\s*::\s*(\w+)\s*", initializer
+                        )
+                        if qualified and qualified[1] in type_aliases:
+                            owner = self._canonicalize_type_aliases_at(
+                                qualified[1], type_aliases, declaration_position
+                            )
+                            if owner:
+                                initializer = f"{owner}::{qualified[2]}"
                     initializer = static_member_constants(
                         initializer,
                         self._visible_local_declared_types(
