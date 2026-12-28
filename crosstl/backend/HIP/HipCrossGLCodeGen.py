@@ -38,6 +38,7 @@ from ..CUDA.numeric_limits import resolve_numeric_limits
 from ..CUDA.parameter_defaults import merge_declared_defaults, parameter_default_suffix
 from ..CUDA.pointer_casts import crossgl_cast, referenced_type
 from ..CUDA.pointer_math_import import sine_cosine_statements
+from ..CUDA.product_profile import ProfiledProducts, checked_profile
 from ..CUDA.record_sizes import fold_record_sizes
 from ..CUDA.reference_parameters import ReferenceParameters
 from ..CUDA.single_precision_calls import narrow_single_precision_arguments
@@ -597,7 +598,11 @@ class HipToCrossGLConverter(
         }
     )
 
-    def __init__(self, threadgroup_size=None):
+    def __init__(self, threadgroup_size=None, binary32_multiplication_profile=None):
+        self.binary32_multiplication_profile = checked_profile(
+            binary32_multiplication_profile
+        )
+        self.products = None
         # The host picks a HIP kernel's block size at launch time; this option names it.
         self.threadgroup_size = normalize_threadgroup_size_option(threadgroup_size)
         self.indent_level = 0
@@ -732,15 +737,15 @@ class HipToCrossGLConverter(
             for var in getattr(ast_node, "statements", []) or []
             if isinstance(var, VariableNode) and var.name
         }
-        self.global_resource_object_type_hints = (
-            self.collect_global_resource_object_type_hints(ast_node)
-        )
-        self.collect_callee_parameter_resource_hints(
+        self.collect_program_resource_hints(
+            ast_node,
             [
                 stmt
                 for stmt in getattr(ast_node, "statements", None) or []
                 if isinstance(stmt, FunctionNode)
-            ]
+            ],
+            self.HIP_TEXTURE_CALL_TYPE_HINTS,
+            self.HIP_SURFACE_CALL_TYPE_HINTS,
         )
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
@@ -777,6 +782,15 @@ class HipToCrossGLConverter(
         self.begin_union_layout_contracts()
         self.block_votes = BlockVoteLibrary(self.source_identifier_names)
         self.directed_rounding = DirectedRoundingLibrary(self.source_identifier_names)
+        self.products = (
+            ProfiledProducts(
+                ast_node,
+                self.source_identifier_names,
+                self.binary32_multiplication_profile,
+            )
+            if self.binary32_multiplication_profile is not None
+            else None
+        )
         self.visit(ast_node)
         self.apply_union_layout_contracts()
         self.emitted_buffer_layouts.apply(self.output)
@@ -786,6 +800,8 @@ class HipToCrossGLConverter(
         insert_directed_rounding_functions(
             self.output, self.directed_rounding, "// HIP to CrossGL conversion"
         )
+        if self.products is not None:
+            self.products.insert(self.output)
         return "\n".join(self.output)
 
     def new_buffer_layouts(self):
@@ -1363,11 +1379,7 @@ class HipToCrossGLConverter(
         )
         return_type = self.convert_hip_type_to_crossgl(raw_return_type)
 
-        self.push_resource_object_hint_scope(
-            self.collect_resource_object_type_hints(
-                node, self.collect_declared_variable_names(node)
-            )
-        )
+        self.push_resource_object_hint_scope(self.function_resource_hints(node))
         self.push_variable_type_scope()
         self.push_identifier_name_scope()
         for parameter in template_parameters(node) or []:
@@ -1527,11 +1539,7 @@ class HipToCrossGLConverter(
         buffer_params = (
             {}
         )  # index in params -> (context, element type) of a buffer parameter
-        self.push_resource_object_hint_scope(
-            self.collect_resource_object_type_hints(
-                kernel, self.collect_declared_variable_names(kernel)
-            )
-        )
+        self.push_resource_object_hint_scope(self.function_resource_hints(kernel))
         self.push_variable_type_scope()
         self.push_identifier_name_scope()
         try:

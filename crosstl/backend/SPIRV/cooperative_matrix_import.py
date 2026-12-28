@@ -17,7 +17,7 @@ from .VulkanAst import (
 
 __all__ = [
     "cooperative_matrix_statement",
-    "cooperative_matrix_type_name",
+    "cooperative_matrix_type",
     "cooperative_matrix_value",
     "indexed",
 ]
@@ -70,24 +70,76 @@ _PLAIN = frozenset(
 )
 
 
-def cooperative_matrix_type_name(opcode, operands, component, integer):
-    """The CrossGL type of a cooperative matrix type instruction; ``integer`` gives the value of a constant's id."""
+_USES = {0: "matrix_a", 1: "matrix_b", 2: "accumulator"}
+_INTEGERS = {
+    "int": 31,
+    "uint": 32,
+    "i8": 7,
+    "u8": 8,
+    "i16": 15,
+    "u16": 16,
+    "i64": 63,
+    "u64": 64,
+}
+
+
+def cooperative_matrix_type(opcode, operands, types, constant_types, integer):
+    """Keep the instruction variant and the original ids, and spell the resolved values in CrossGL."""
     if len(operands) != _OPERANDS[opcode]:
         raise SpirvInstructionUnsupportedError(
             opcode,
             f"has {len(operands)} operands instead of {_OPERANDS[opcode]}",
         )
-    scope, rows, columns = (integer(operand) for operand in operands[1:4])
-    if scope != _SUBGROUP_SCOPE:
+    component = types.get(operands[0], {})
+    if component.get("kind") != "scalar" or component["name"] in {"bool", "void"}:
+        raise SpirvInstructionUnsupportedError(
+            opcode, "requires a scalar numerical component type"
+        )
+
+    def constant(index, name):
+        operand = operands[index]
+        info = types.get(constant_types.get(operand), {})
+        allowed = {"int", "uint"} if opcode == _KHR or index == 1 else _INTEGERS
+        value = integer(operand)
+        if (
+            info.get("kind") != "scalar"
+            or info.get("name") not in allowed
+            or value is None
+            or value >= 1 << _INTEGERS[info["name"]]
+        ):
+            raise SpirvInstructionUnsupportedError(
+                opcode, f"requires a constant integer id for {name}, got {operand}"
+            )
+        return value
+
+    if constant(1, "scope") != _SUBGROUP_SCOPE:
         raise SpirvInstructionUnsupportedError(
             opcode, "of a scope other than the subgroup has no CrossGL form"
         )
-    if component is None or not rows or not columns:
+    rows, columns = constant(2, "rows"), constant(3, "columns")
+    if rows <= 0 or columns <= 0:
         raise SpirvInstructionUnsupportedError(
-            opcode,
-            "whose size a specialization constant gives has no CrossGL form",
+            opcode, "requires positive rows and columns"
         )
-    return f"CooperativeMatrix<{component},{rows},{columns},subgroup>"
+    variant = "KHR" if opcode == _KHR else "NV"
+    role = ""
+    if opcode == _KHR:
+        use = constant(4, "use")
+        if use not in _USES:
+            raise SpirvInstructionUnsupportedError(opcode, f"has an invalid use {use}")
+        role = "," + _USES[use]
+    return {
+        "kind": "cooperative_matrix",
+        "variant": variant,
+        "name": (
+            f"spirv_{variant.lower()}::CooperativeMatrix<{component['name']},{rows},{columns},subgroup{role}>"
+        ),
+        "component_type": operands[0],
+        "scope": operands[1],
+        "rows": operands[2],
+        "columns": operands[3],
+        "use": operands[4] if opcode == _KHR else None,
+    }
 
 
 def indexed(access, type_info, index):
@@ -157,11 +209,19 @@ class _Operands:
 
     def check_elements(self, pointer, matrix_type):
         types = self.state["types"]
+        _check_variant(self.opcode, types.get(matrix_type, {}))
         pointee = types.get(self.type_id(pointer), {}).get("type_id")
         if types[matrix_type]["component_type"] != pointee:
             raise SpirvInstructionUnsupportedError(
                 self.opcode, "in memory whose elements are not those of the matrix"
             )
+
+
+def _check_variant(opcode, info):
+    if info.get("variant") not in {"KHR", "NV"} or not opcode.endswith(info["variant"]):
+        raise SpirvInstructionUnsupportedError(
+            opcode, "requires the matching cooperative matrix variant"
+        )
 
 
 def cooperative_matrix_value(parser, result_id, opcode, operands, state):
@@ -170,6 +230,7 @@ def cooperative_matrix_value(parser, result_id, opcode, operands, state):
         return None
     types = state["types"]
     if opcode in _LENGTHS:
+        _check_variant(opcode, types.get(operands[1], {}))
         length = parser.spirv_cooperative_matrix_length(
             operands[1], types, state["constants"]
         )
@@ -182,6 +243,9 @@ def cooperative_matrix_value(parser, result_id, opcode, operands, state):
     if opcode in _LOADS:
         return _call("load", given.transfer(1, operands[0], 2), name)
     if opcode in _PRODUCTS:
+        _check_variant(opcode, info)
+        for position in (1, 2, 3):
+            _check_variant(opcode, types.get(given.type_id(position), {}))
         if len(operands) > 4 and str(operands[4]) not in ("None", "0"):
             _check_signs(opcode, operands, types, given)
         return _call("multiply_accumulate", [given.value(n) for n in (1, 2, 3)], name)

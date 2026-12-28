@@ -2070,6 +2070,7 @@ jobs:
           CROSTL_REQUIRE_FUSED_MATH: "1"
           CROSTL_REQUIRE_DIVISION_MATH: "1"
           CROSTL_REQUIRE_COMPARISON_PROFILE: "1"
+          CROSTL_REQUIRE_BOOLEAN_CONVERSIONS: "1"
           CROSTL_REQUIRE_REMAINDER_PROFILE: "1"
           CROSTL_REQUIRE_ADDITIVE_PROFILE: "1"
           CROSTL_REQUIRE_MULTIPLICATION_PROFILE: "1"
@@ -2094,6 +2095,7 @@ jobs:
               tests/test_translator/test_division_math.py \
               tests/test_translator/test_metal_division.py \
               tests/test_translator/test_metal_comparison_profile.py \
+              tests/test_translator/test_metal_boolean_conversions.py \
               tests/test_translator/test_metal_remainder_profile.py \
               tests/test_translator/test_metal_additive_profile.py \
               tests/test_translator/test_precise_returns.py \

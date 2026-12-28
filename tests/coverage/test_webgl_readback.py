@@ -1,0 +1,165 @@
+"""Browser readbacks require two WebGL draws and an independently checked native result."""
+
+import json
+import os
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from tools.coverage import execution, linking, probes, runner, webgl
+from tools.coverage.model import Feature, Result
+
+# Each edit changes an observable result, including the second target, back faces
+# and second instance. Dropping the flat qualifier can instead fail program linking.
+_MUTATIONS = {
+    "fragment": ("vec4(uv,", "vec4(uv.yx,"),
+    "fragment-coordinate": ("gl_FragCoord.z", "1.0"),
+    "fragment-depth": ("0.25", "0.375"),
+    "front-facing": ("gl_FrontFacing", "true"),
+    "discard": ("discard;", ";"),
+    "flat-interpolation": ("flat in", "in"),
+    "multiple-render-targets": ("uv.y, uv.x", "uv.x, uv.y"),
+    "point-coordinate": ("gl_PointCoord", "gl_PointCoord.yx"),
+    "vertex": ("* 2.0", "* 1.0"),
+    "vertex-index": ("gl_VertexID", "0"),
+    "instance-index": ("gl_InstanceID", "0"),
+    "point-size": ("gl_PointSize = 2.0", "gl_PointSize = 1.0"),
+}
+
+
+def _row(name="fragment", stage="fragment"):
+    category = (
+        "stage"
+        if name == stage
+        else "control-flow" if name == "discard" else "graphics"
+    )
+    feature = Feature("webgl", category, name, None, stage=stage)
+    return Result(feature, "input", "supported", sources=("native", "translated"))
+
+
+def test_browser_execution_is_separate_from_the_opengl_es_link(monkeypatch):
+    row = _row()
+    assert execution.executable(row)
+    assert linking.linkable(row)
+    for other in (
+        _row("fragment", "vertex"),
+        _row("invariant-position", "vertex"),
+        _row("centroid-interpolation"),
+        _row("view-index"),
+        _row("abs", "fragment"),
+        replace(row, outcome="refused"),
+        replace(row, sources=("one",)),
+        replace(row, into="gles"),
+    ):
+        assert not execution.executable(other)
+    monkeypatch.setattr(
+        webgl, "_readbacks", lambda _: pytest.fail("unexpected WebGL draw")
+    )
+    (unchanged,), used = execution.run([row], "opengles-llvmpipe")
+    assert unchanged == row and not used
+
+
+def test_missing_browser_does_not_earn_execution_credit(monkeypatch):
+    monkeypatch.delenv(webgl.PACKAGE, raising=False)
+    (result,), used = execution.run([_row()], webgl.RUNTIME)
+    assert webgl.PACKAGE in result.unrun and not used
+    assert result.outcome == "supported" and not result.runtime
+    assert execution.idle([result]) == ["webgl"]
+
+
+@pytest.mark.parametrize(
+    "version, renderer",
+    [
+        ("WebGL 1.0", "ANGLE SwiftShader"),
+        ("WebGL 2.0", "ANGLE llvmpipe"),
+        ("WebGL 2.0", None),
+    ],
+)
+def test_other_contexts_cannot_claim_swiftshader_readback(
+    monkeypatch, tmp_path, version, renderer
+):
+    (tmp_path / "index.mjs").write_text("")
+    monkeypatch.setenv(webgl.PACKAGE, str(tmp_path))
+    monkeypatch.setattr(webgl.shutil, "which", lambda program: program)
+    values = list(webgl._pixels("fragment"))
+    data = {
+        "version": version,
+        "renderer": renderer,
+        "browser": "test",
+        "results": [[{"values": values}, {"values": values}]],
+    }
+    monkeypatch.setattr(
+        webgl.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout=json.dumps(data)),
+    )
+    (result,), used = execution.run([_row()], webgl.RUNTIME)
+    assert "expected WebGL 2 on SwiftShader" in result.unrun
+    assert not used and not result.runtime
+
+
+@pytest.mark.parametrize(
+    "pair", [[], [{}], [{}, {}], [{"values": []}, {"rejected": "syntax error"}]]
+)
+def test_incomplete_or_invalid_native_evidence_stays_unmeasured(pair):
+    result = webgl._judge(_row(), "device", pair)
+    assert result.outcome == "supported" and result.unrun and not result.runtime
+
+
+def test_incomplete_translation_feedback_does_not_match_or_establish_a_wrong_result():
+    data = list(webgl._positions("point-size"))
+    assert len(data) == 34 and data[-4:] == [-99] * 4
+    row = _row("point-size", "vertex")
+    missing = webgl._judge(row, "device", [{"values": data}, {"values": data[:-1]}])
+    assert not missing.runtime and "incomplete readback" in missing.unrun
+    changed = webgl._judge(
+        row, "device", [{"values": data}, {"values": data[:-1] + [0]}]
+    )
+    assert changed.outcome == "wrong" and execution.DIVERGED in changed.detail
+
+
+def _generated():
+    for name, edit in _MUTATIONS.items():
+        row = _row(name, "vertex" if name in webgl.VERTEX else "fragment")
+        native = probes.build(row.feature, "webgl")
+        imported = runner.translate(
+            native.source, native.suffix, "cgl", runner.INPUT_BACKENDS["webgl"]
+        )
+        crossgl = probes.build(row.feature, "crossgl-es")
+        for direction, source in (("input", imported), ("output", crossgl.source)):
+            emitted = runner.translate(source, ".cgl", "webgl", "cgl")
+            altered = emitted.replace(*edit)
+            invalid = native.source.replace(*edit)
+            assert altered != emitted and invalid != native.source
+            for pair in (
+                (native.source, emitted),
+                (native.source, altered),
+                (native.source, emitted + "\ninvalid!"),
+                (invalid, invalid),
+            ):
+                yield replace(row, direction=direction, sources=pair)
+
+
+def test_webgl_draws_and_transform_feedback_in_both_directions():
+    if not os.environ.get(webgl.PACKAGE):
+        pytest.skip("WebGL 2 browser worker is not configured")
+    assert set(_MUTATIONS) == webgl.VERTEX | webgl.FRAGMENT
+    results, used = execution.run(list(_generated()), webgl.RUNTIME)
+    assert used == [webgl.RUNTIME], results[0].unrun
+    assert len(results) == 8 * len(_MUTATIONS)
+    for index in range(0, len(results), 4):
+        matched, altered, rejected, invalid = results[index : index + 4]
+        assert (
+            matched.outcome == "supported" and matched.runtime == webgl.RUNTIME
+        ), matched
+        assert "Chromium" in matched.detail and "SwiftShader" in matched.detail
+        assert not matched.linked and linking.linkable(matched)
+        assert altered.outcome == "wrong" and altered.runtime == webgl.RUNTIME, altered
+        if matched.feature.name != "flat-interpolation":
+            assert execution.failure(altered.detail) == execution.DIVERGED
+        assert (
+            rejected.outcome == "wrong"
+            and execution.failure(rejected.detail) == execution.REJECTED
+        )
+        assert not invalid.runtime and "native probe" in invalid.unrun

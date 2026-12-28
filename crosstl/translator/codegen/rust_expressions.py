@@ -155,20 +155,9 @@ class RustExpressionMixin:
                 return generate_rust_shader_clock_call(self, func_name, args)
 
             if isinstance(func_expr, MemberAccessNode):
-                texture_call = self.generate_texture_member_function_call(
-                    func_expr,
-                    args,
-                )
-                if texture_call is not None:
-                    return texture_call
-                slice_length = self.generate_rust_gpu_slice_length(func_expr, args)
-                if slice_length is not None:
-                    return slice_length
-                ray_query_call = generate_rust_gpu_ray_query_member_call(
-                    self, func_expr, args
-                )
-                if ray_query_call is not None:
-                    return ray_query_call
+                member_call = self.rust_member_call(func_expr, args, callee)
+                if member_call is not None:
+                    return member_call
 
             qualified_method_call = self.generate_qualified_generic_trait_method_call(
                 func_expr,
@@ -342,6 +331,18 @@ class RustExpressionMixin:
             return self.generate_wave_op_expression(expr)
         else:
             return str(expr)
+
+    def rust_member_call(self, member, args, callee):
+        """Built-in member calls with a receiver, before ordinary program call resolution."""
+        if member.member == "map":
+            return self.generate_vector_map_call(member, args, callee)
+        texture = self.generate_texture_member_function_call(member, args)
+        if texture is not None:
+            return texture
+        length = self.generate_rust_gpu_slice_length(member, args)
+        if length is not None:
+            return length
+        return generate_rust_gpu_ray_query_member_call(self, member, args)
 
     def generate_unary_expression(self, expr):
         """Write a CrossGL unary operation as a Rust expression."""

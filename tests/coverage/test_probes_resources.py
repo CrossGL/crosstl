@@ -529,3 +529,35 @@ def test_normalized_storage_probe_compiles_to_a_vulkan_rgba8_image(language):
     [image] = vulkan_resources.declarations(assembly)
     assert image["type"] == vulkan_resources.STORAGE_IMAGE
     assert image["format"] == "rgba8"
+
+
+def test_metal_storage_probes_share_source_but_bind_different_images():
+    from .construct_grammar import construct_feature
+
+    plain = construct_feature("metal", "storage-image")
+    normalized = construct_feature("metal", "unorm-storage-image")
+    probe = probes.build(plain, "metal")
+    assert probe.source == probes.build(normalized, "metal").source
+    assert not runner.probe_options(plain)
+    code = runner.translate(
+        probe.source, probe.suffix, "cgl", "metal", **runner.probe_options(normalized)
+    )
+    assert "@rgba8" in code
+
+
+@pytest.mark.parametrize("language", ["hlsl", "metal"])
+def test_integer_storage_probe_uses_the_single_channel_host_view(language):
+    from .construct_grammar import construct_feature
+
+    feature = construct_feature(language, "integer-storage-image")
+    probe = probes.build(feature, language)
+    code = runner.translate(
+        probe.source,
+        probe.suffix,
+        "opengl",
+        runner.INPUT_BACKENDS[language],
+        **runner.probe_options(feature),
+    )
+    assert "layout(r32ui," in code
+    assert "uimage2D img" in code
+    assert "imageStore(img," in code

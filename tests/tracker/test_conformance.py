@@ -23,9 +23,15 @@ def result(outcome, **fields):
             environment="vulkan1.1",
             runtime="metal-apple",
             outcome=outcome,
+            sourceSHA256="a" * 64,
+            inputSHA256="b" * 64,
         )
         | fields
     )
+
+
+def baseline(*records):
+    return scoreboard.snapshot(records)["cells"]
 
 
 def scan(*records, board=None, commit=""):
@@ -48,7 +54,7 @@ def test_only_a_completed_device_comparison_or_broken_guard_gets_precedence():
     wrong = result("diverged", execution=execution, numericalMatch=False)
     assert scan(wrong).findings[0].direct_evidence
     assert not scan(wrong, dict(wrong, route="reference")).findings[0].direct_evidence
-    (board,) = conformance.scan({scoreboard.key(wrong): "diverged"}, "o/r")
+    (board,) = conformance.scan(baseline(wrong), "o/r")
     assert not board.findings[0].direct_evidence
     guard = result("memory-corruption", execution=execution, outputGuardIntact=False)
     assert scan(guard).findings[0].direct_evidence
@@ -147,7 +153,7 @@ def test_each_reproduction_targets_only_the_runtime_and_settings_that_failed():
 )
 def test_actual_failures_are_reported_even_when_the_scoreboard_is_green(outcome):
     record = result(outcome)
-    issue = scan(record, board={scoreboard.key(record): "preserved"}).findings[0]
+    issue = scan(record, board=baseline(result("preserved"))).findings[0]
     assert conformance._MEANING[outcome] in issue.body
 
 
@@ -172,19 +178,107 @@ def test_an_unstarted_runtime_batch_does_not_look_like_a_crash_per_case():
 
 def test_typed_refusals_are_allowed_until_a_working_translation_is_lost():
     refusal = result("refused", translation={"message": "no lowering"})
-    key = scoreboard.key(refusal)
     assert not scan(refusal).findings
-    assert not scan(refusal, board={key: "refused"}).findings
-    issue = scan(refusal, board={key: "preserved"}).findings[0]
+    assert not scan(refusal, board=baseline(refusal)).findings
+    issue = scan(refusal, board=baseline(result("preserved"))).findings[0]
     assert issue.direct_evidence
     assert "previously accepted" in issue.body
     assert "no lowering" in issue.body
 
 
-def test_reference_results_supply_context_without_creating_or_clearing_issues():
-    translated = result(
-        "diverged", case="m_fixed_width_functions", language="metal", sourceSHA256="one"
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"sourceSHA256": "c" * 64},
+        {"inputSHA256": "d" * 64},
+        {"constantsSHA256": "e" * 64},
+        {"inputSHA256": None},
+        {"sourceSHA256": "incomplete"},
+        {"constantsSHA256": []},
+    ],
+)
+def test_refusal_and_recovery_require_the_original_input(tmp_path, change):
+    passed = result("preserved", case="x_glsl_wrap_0", language="glsl")
+    board = tmp_path / "ci-linux.json"
+    board.write_text(json.dumps(scoreboard.snapshot([passed])))
+    cells = conformance.read([board])
+    refusal = dict(passed, outcome="refused")
+    failure = scan(refusal, board=cells)
+    assert failure.findings[0].direct_evidence
+    assert not scan(dict(refusal, **change), board=cells).findings
+
+    changed = scan(dict(passed, **change), board=cells)
+    assert engine.plan([changed], created(failure)) == ([], 0)
+    identity = scoreboard.key(passed)
+    assert not {passed["case"], identity, f"run/1/{identity}"} & changed.observed
+    recovered = scan(passed, board=cells)
+    assert {passed["case"], identity, f"run/1/{identity}"} <= recovered.observed
+    actions, _ = engine.plan([recovered], created(failure))
+    assert [a.kind for a in actions] == ["close", "close"]
+
+
+def test_new_and_previous_inputs_share_an_issue_but_recover_independently():
+    original = result("preserved", constantsSHA256="c" * 64)
+    updated = result("preserved")
+    old_board, new_board = baseline(original), baseline(updated)
+    assert not scan(result("refused"), board=old_board).findings
+    prior = created(scan(dict(original, outcome="invalid"), board=old_board))
+    current = scan(result("diverged"), board=old_board)
+    assert "different values" in current.findings[0].body
+    actions, _ = engine.plan([current], prior)
+    assert [a.kind for a in actions] == ["edit", "edit"]
+    assert all(len(items_of(a.body)) == 2 for a in actions)
+    # A scoreboard update alone cannot allow either measurement to settle the other.
+    assert engine.plan([scan(updated, board=new_board)], prior) == ([], 0)
+    assert engine.plan([scan(original, board=old_board)], created(current)) == ([], 0)
+    resolved, _ = engine.plan([scan(original, board=new_board)], prior)
+    assert [a.kind for a in resolved] == ["close", "close"]
+
+
+def test_updating_a_scoreboard_cannot_restore_a_refused_translation():
+    accepted, refused = result("preserved"), result("refused")
+    issues = created(scan(refused, board=baseline(accepted)))
+    for board in (
+        {},
+        baseline(refused),
+        baseline(dict(accepted, inputSHA256="d" * 64)),
+    ):
+        assert engine.plan([scan(refused, board=board)], issues) == ([], 0)
+        actions, _ = engine.plan([scan(accepted, board=board)], issues)
+        assert [a.kind for a in actions] == ["close", "close"]
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_different_versions_of_one_cell_can_recover_in_separate_runs(first):
+    original, replacement = result("preserved"), result(
+        "preserved", inputSHA256="d" * 64
     )
+    board = baseline(original)
+    issues = created(scan(result("refused"), board=board))
+    changed = scan(dict(replacement, outcome="invalid"), board=board)
+    actions, _ = engine.plan([changed], issues)
+    issues = engine.applied(issues, [(a, a.number, a.number) for a in actions])
+    assert all(len(items_of(i.body)) == 2 for i in issues)
+    unrelated = scan(result("preserved", inputSHA256="e" * 64), board=board)
+    assert engine.plan([unrelated], issues) == ([], 0)
+
+    inputs = (original, replacement)
+    one = scan(inputs[first], board=board)
+    actions, _ = engine.plan([one], issues)
+    assert [a.kind for a in actions] == ["edit", "edit"]
+    for a in actions:
+        assert len(items_of(a.body)) == 1
+        assert not items_of(a.body) & one.observed
+    issues = engine.applied(issues, [(a, a.number, a.number) for a in actions])
+    assert engine.plan([one], issues) == ([], 0)
+    assert engine.plan([unrelated], issues) == ([], 0)
+    second = scan(inputs[1 - first], board=board)
+    actions, _ = engine.plan([second], issues)
+    assert [a.kind for a in actions] == ["close", "close"]
+
+
+def test_reference_results_supply_context_without_creating_or_clearing_issues():
+    translated = result("diverged", case="m_fixed_width_functions", language="metal")
     native = dict(translated, route="reference")
     assert not scan(native).findings
     case = scan(translated, native).findings[0]
@@ -192,15 +286,116 @@ def test_reference_results_supply_context_without_creating_or_clearing_issues():
     assert "priority:medium" in case.labels
     assert (
         "source also failed"
-        not in scan(translated, dict(native, sourceSHA256="two")).findings[0].body
+        not in scan(translated, dict(native, sourceSHA256="c" * 64)).findings[0].body
     )
+    missing = [dict(row, inputSHA256=None) for row in (translated, native)]
+    assert "source also failed" not in scan(*missing).findings[0].body
     assert engine.plan([scan(native)], created(scan(translated))) == ([], 0)
+
+
+def _fixed_width_results():
+    # Recorded counts for m_fixed_width_functions. The reference job runs strict only.
+    strict = result(
+        "diverged",
+        case="m_fixed_width_functions",
+        language="metal",
+        host="Darwin",
+        rule="MSL integer arithmetic",
+        readings={"spec": True},
+        sourceSHA256="a" * 64,
+        inputSHA256="b" * 64,
+        artifactSHA256="c" * 64,
+        outputSHA256="d" * 64,
+        inputUnchanged=True,
+        outputGuardIntact=True,
+        numericalMatch=False,
+        execution=dict(status="executed", runtime="metal-apple", device="Apple GPU"),
+        comparison=dict(
+            n=3840, mismatches=518, first_index=85, want="4294934528", got="2147483648"
+        ),
+    )
+    reference = dict(
+        strict,
+        route="reference",
+        artifactSHA256=strict["sourceSHA256"],
+        outputSHA256="e" * 64,
+        comparison=dict(
+            n=3840, mismatches=60, first_index=385, want="1", got="4294934529"
+        ),
+    )
+    return strict, dict(strict, config="relaxed"), reference
+
+
+def test_repeated_additional_mismatches_get_precedence_even_when_the_source_failed():
+    strict, relaxed, native = _fixed_width_results()
+    case, parent = scan(strict, relaxed, native).findings
+    assert case.direct_evidence
+    assert not parent.direct_evidence
+    assert "at least 458 additional" in case.body
+    assert "518 of 3840" in case.body and "60 of 3840" in case.body
+    assert "source also failed" in case.body
+    assert (
+        "--configs relaxed,strict --output conformance-out/metal-metal-apple-vulkan1.1"
+        in case.body
+    )
+    assert (
+        "--configs strict --reference --output conformance-out/metal-metal-apple-vulkan1.1-source"
+        in case.body
+    )
+    assert items_of(case.body) == items_of(scan(strict, relaxed).findings[0].body)
+    assert len(items_of(case.body)) == 2
+    # The order of the two first differences establishes neither extra failures nor recovery.
+    native["comparison"]["first_index"] = 0
+    assert scan(strict, relaxed, native).findings[0].direct_evidence
+    native["comparison"]["first_index"] = 385
+    for count in (518, 519):
+        native["comparison"]["mismatches"] = count
+        assert not scan(strict, relaxed, native).findings[0].direct_evidence
+
+
+def test_unconfirmed_output_differences_keep_the_existing_shared_failure():
+    strict, relaxed, native = _fixed_width_results()
+    assert not scan(strict, native).findings[0].direct_evidence
+    for change in (
+        dict(artifactSHA256="f" * 64),
+        dict(outputSHA256=None),
+        dict(outputSHA256="f" * 64),
+        dict(inputSHA256="f" * 64),
+        dict(sourceSHA256="f" * 64),
+        dict(constantsSHA256="f" * 64),
+        dict(inputUnchanged=False),
+        dict(outputGuardIntact=None),
+        dict(numericalMatch=True),
+        dict(execution=dict(strict["execution"], device="another GPU")),
+        dict(execution=dict(strict["execution"], status="unavailable")),
+        dict(readings={"spec": False}),
+        dict(rule="different arithmetic"),
+        dict(comparison=dict(strict["comparison"], first_index=86)),
+    ):
+        case = scan(strict, relaxed | change, native).findings[0]
+        assert not case.direct_evidence
+        assert "additional" not in case.body
+        assert "--reference" not in case.body
+    for change in (
+        dict(outputSHA256=strict["outputSHA256"]),
+        dict(artifactSHA256="f" * 64),
+        dict(comparison=dict(native["comparison"], n=1)),
+        dict(comparison=dict(native["comparison"], mismatches=False)),
+        dict(comparison=dict(native["comparison"], mismatches=0)),
+        dict(comparison=dict(native["comparison"], first_index=-1)),
+    ):
+        assert not scan(strict, relaxed, native | change).findings[0].direct_evidence
+
+    # Ambiguous rule interpretations cannot prove a regression, even on matching hardware.
+    readings = {"A": True, "B": False}
+    ambiguous = scan(*(dict(r, readings=readings) for r in (strict, relaxed, native)))
+    assert not ambiguous.findings[0].direct_evidence
 
 
 def test_an_absent_or_unavailable_runtime_cannot_clear_a_regression():
     metal = result("diverged")
     warp = result("worker-error", target="hlsl", runtime="d3d12-warp")
-    board = {scoreboard.key(metal): "preserved", scoreboard.key(warp): "preserved"}
+    board = baseline(dict(metal, outcome="preserved"), dict(warp, outcome="preserved"))
     issues = created(scan(metal, warp, board=board))
     assert len(issues) == 2  # Case and parent.
     for missing in ("unavailable", "harness-error", "compiled-only"):
@@ -222,9 +417,9 @@ def test_an_absent_or_unavailable_runtime_cannot_clear_a_regression():
 def test_live_profiles_do_not_reopen_or_close_an_absent_platform():
     metal = result("invalid")
     warp = result("preserved", target="hlsl", runtime="d3d12-warp")
-    board = {scoreboard.key(metal): "invalid", scoreboard.key(warp): "preserved"}
-    (baseline,) = conformance.scan(board, "o/r")
-    issues = created(baseline)
+    board = baseline(metal, warp)
+    (prior,) = conformance.scan(board, "o/r")
+    issues = created(prior)
     assert len(issues) == 2
     for partial in (scan(board=board), scan(warp, board=board)):
         assert not partial.findings
@@ -242,7 +437,7 @@ def test_live_profiles_do_not_reopen_or_close_an_absent_platform():
 
 def test_live_improvement_suppresses_a_stale_board_failure():
     passed = result("preserved")
-    assert not scan(passed, board={scoreboard.key(passed): "invalid"}).findings
+    assert not scan(passed, board=baseline(result("invalid"))).findings
 
 
 def test_generated_case_reproduces_the_live_family_size_and_requires_matching_evidence():

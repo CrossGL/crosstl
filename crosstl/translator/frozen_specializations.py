@@ -1,8 +1,8 @@
-"""Immutable specialization contracts and conservative Boolean branch folding.
+"""Immutable specialization contracts and conservative control-flow folding.
 
 Frozen constants are Boolean or 32-bit signed integer values. Only Boolean
-constants fold branches; an integer, such as MLX's two-pass SDPA ``blocks``
-loop stride, is materialized so that collective-loop proofs can read it.
+constants select branches. Materialized integers support collective-loop
+proofs and can prove a zero-trip count for a closed shader entry.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from .ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .frozen_loop_bounds import fold_frozen_loop_bounds
 from .refusals import MetadataContractError
 
 # Source and descriptor spellings of each frozen dtype.
@@ -169,17 +170,17 @@ def _boolean_value(node, constants):
     return None
 
 
-def fold_frozen_specialization_branches(ast, records):
-    """Remove only Boolean branches proven inactive for immutable globals.
+def fold_frozen_specialization_branches(ast, records, *, entry_point=None):
+    """Remove proven inactive Boolean branches and zero-trip helper loops.
 
     A same-named local anywhere in a function disables folding for that name.
     This conservative rule avoids confusing lexical shadowing with a global.
     Blocks and source locations are retained; general arithmetic is not folded.
     """
+    frozen = frozen_specializations(records)
+    fold_frozen_loop_bounds(ast, frozen, entry_point)
     constants = {
-        item["name"]: item["value"]
-        for item in frozen_specializations(records)
-        if item["dtype"] == "bool"
+        item["name"]: item["value"] for item in frozen if item["dtype"] == "bool"
     }
     if not constants:
         return ast

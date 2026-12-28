@@ -119,6 +119,13 @@ class IntegerConstants:
                 name = str(getattr(function, "name", "")).rsplit("::", 1)[-1]
                 self.functions[name] = None if name in self.functions else function
 
+    def new_scope(self):
+        """Start a function or class scope that sees the program declarations but no caller locals."""
+        inner = IntegerConstants()
+        inner.functions = self.functions
+        inner.scopes = [self.scopes[0], {}]
+        return inner
+
     def push(self):
         self.scopes.append({})
 
@@ -359,10 +366,7 @@ def _call_value(function, arguments, constants):
     parameters = function.params or []
     if len(parameters) != len(arguments) or function.body is None:
         raise _NotConstant
-    inner = IntegerConstants()
-    inner.functions = constants.functions
-    # A name of the program that the parameters do not hide keeps its value.
-    inner.scopes = [constants.scopes[0], {}]
+    inner = constants.new_scope()
     for parameter, argument in zip(parameters, arguments):
         value = (
             argument

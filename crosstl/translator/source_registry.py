@@ -550,6 +550,7 @@ def _reverse_directx(
     domain_partitioning=None,
     domain_output_topology=None,
     binary32_multiplication_profile=None,
+    storage_image_formats=None,
 ):
     from crosstl.backend.DirectX.DirectxCrossGLCodeGen import HLSLToCrossGLConverter
 
@@ -562,6 +563,7 @@ def _reverse_directx(
         domain_partitioning=domain_partitioning,
         domain_output_topology=domain_output_topology,
         binary32_multiplication_profile=binary32_multiplication_profile,
+        storage_image_formats=storage_image_formats,
     )
 
 
@@ -577,6 +579,7 @@ def _reverse_metal(
     binary16_remainder_profile=None,
     binary16_widening_profile=None,
     binary32_comparison_profile=None,
+    binary32_boolean_conversion_profile=None,
     binary32_remainder_profile=None,
     binary32_additive_profile=None,
     binary32_multiplication_profile=None,
@@ -593,6 +596,7 @@ def _reverse_metal(
     threadgroup_size=None,
     domain_partitioning=None,
     domain_output_topology=None,
+    storage_image_formats=None,
 ):
     from crosstl.backend.Metal.MetalCrossGLCodeGen import MetalToCrossGLConverter
 
@@ -610,6 +614,7 @@ def _reverse_metal(
         binary16_remainder_profile=binary16_remainder_profile,
         binary16_widening_profile=binary16_widening_profile,
         binary32_comparison_profile=binary32_comparison_profile,
+        binary32_boolean_conversion_profile=binary32_boolean_conversion_profile,
         binary32_remainder_profile=binary32_remainder_profile,
         binary32_additive_profile=binary32_additive_profile,
         binary32_multiplication_profile=binary32_multiplication_profile,
@@ -626,6 +631,7 @@ def _reverse_metal(
         threadgroup_size=threadgroup_size,
         domain_partitioning=domain_partitioning,
         domain_output_topology=domain_output_topology,
+        storage_image_formats=storage_image_formats,
     )
 
 
@@ -749,16 +755,22 @@ def _reverse_rust():
     return RustToCrossGLConverter()
 
 
-def _reverse_cuda(threadgroup_size=None):
+def _reverse_cuda(threadgroup_size=None, binary32_multiplication_profile=None):
     from crosstl.backend.CUDA.CudaCrossGLCodeGen import CudaToCrossGLConverter
 
-    return CudaToCrossGLConverter(threadgroup_size=threadgroup_size)
+    return CudaToCrossGLConverter(
+        threadgroup_size=threadgroup_size,
+        binary32_multiplication_profile=binary32_multiplication_profile,
+    )
 
 
-def _reverse_hip(threadgroup_size=None):
+def _reverse_hip(threadgroup_size=None, binary32_multiplication_profile=None):
     from crosstl.backend.HIP.HipCrossGLCodeGen import HipToCrossGLConverter
 
-    return HipToCrossGLConverter(threadgroup_size=threadgroup_size)
+    return HipToCrossGLConverter(
+        threadgroup_size=threadgroup_size,
+        binary32_multiplication_profile=binary32_multiplication_profile,
+    )
 
 
 def _reverse_opencl(threadgroup_size=None):

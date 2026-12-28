@@ -115,11 +115,12 @@ def test_tint_needs_node_and_the_configured_webgpu_package(monkeypatch, tmp_path
 
 def test_the_pinned_webgpu_package_is_locked_with_integrity_hashes():
     manifest = json.loads((WEBGPU / "package.json").read_text())
-    assert manifest["dependencies"] == {"webgpu": "0.6.2"}
+    assert manifest["dependencies"] == {"webgpu": "0.6.2", "playwright-core": "1.62.0"}
     lock = json.loads((WEBGPU / "package-lock.json").read_text())
     assert lock["packages"][""]["dependencies"] == manifest["dependencies"]
     installed = {k: v for k, v in lock["packages"].items() if k}
     assert installed["node_modules/webgpu"]["version"] == "0.6.2"
+    assert installed["node_modules/playwright-core"]["version"] == "1.62.0"
     assert all(entry["integrity"].startswith("sha512-") for entry in installed.values())
     assert tint.SCRIPT.is_file()
 

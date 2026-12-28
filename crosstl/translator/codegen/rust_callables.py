@@ -4,10 +4,12 @@ import re
 
 from ..ast import (
     ArrayAccessNode,
+    BinaryOpNode,
     BlockNode,
     IdentifierNode,
     LambdaNode,
     LiteralNode,
+    UnaryOpNode,
 )
 from .rust_exact_lookups import RUST_PRIMITIVE_SOURCE_TYPES
 from .rust_gpu_images import rust_gpu_image_parameter_type
@@ -21,6 +23,56 @@ _RUST_MATRIX_TYPE = re.compile(r"D?Mat[234](?:x[234])?(?:<\w+>)?")
 
 class RustCallableMixin:
     """Callable and call members of ``RustCodeGen``."""
+
+    def generate_vector_map_call(self, member, args, callee):
+        """A numeric glam vector maps a single scalar expression over its components."""
+        if len(args) != 1 or not isinstance(args[0], LambdaNode):
+            return None
+        closure = args[0]
+        if len(closure.parameters) != 1:
+            return None
+        vector = self.vector_type_info(self.expression_result_type(member.object_expr))
+        if vector is None or vector["component_type"] not in {
+            "float",
+            "double",
+            "int",
+            "uint",
+        }:
+            return None
+        scalar = self.normalize_scalar_type(vector["component_type"])
+        param = closure.parameters[0]
+        if (
+            self.normalize_scalar_type(self.function_parameter_type(param)) != scalar
+            or self.rust_identifier(param.name) != param.name
+            or not self.vector_map_arithmetic(closure.body, param.name, scalar)
+        ):
+            return None
+        return f"{callee}({self.generate_lambda_node_expression(closure)})"
+
+    def vector_map_arithmetic(self, expr, name, scalar):
+        """Pure arithmetic on the component and scalar captures of the same type."""
+        if isinstance(expr, IdentifierNode) and expr.name == name:
+            return True
+        if isinstance(expr, (IdentifierNode, LiteralNode)):
+            return (
+                self.normalize_scalar_type(self.expression_result_type(expr)) == scalar
+            )
+        if isinstance(expr, UnaryOpNode):
+            return (
+                self.map_operator(expr.operator) == "-"
+                and scalar != "u32"
+                and self.vector_map_arithmetic(expr.operand, name, scalar)
+            )
+        if isinstance(expr, BinaryOpNode) and self.map_operator(expr.operator) in {
+            "+",
+            "-",
+            "*",
+            "/",
+        }:
+            return self.vector_map_arithmetic(
+                expr.left, name, scalar
+            ) and self.vector_map_arithmetic(expr.right, name, scalar)
+        return False
 
     def generate_lambda_expression(self, args):
         """Render CrossGL's compact pseudo-lambda as a native Rust closure."""

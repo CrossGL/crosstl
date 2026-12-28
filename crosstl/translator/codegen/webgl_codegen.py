@@ -314,6 +314,62 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
             return es_form
         return super().generate_expression(expr, is_main=is_main)
 
+    _webgl_selection_slots = None
+
+    def generate_statement(self, stmt, indent=0):
+        # A nested expression (including a for-loop header) cannot declare a
+        # temporary. Declare it ahead of the enclosing statement, leaving the
+        # actual selection at its original evaluation point.
+        if self._webgl_selection_slots is not None:
+            return super().generate_statement(stmt, indent)
+        slots = self._webgl_selection_slots = []
+        try:
+            rendered = super().generate_statement(stmt, indent)
+        finally:
+            self._webgl_selection_slots = None
+        if not slots:
+            return rendered
+        prefix = "    " * indent
+        return "".join(f"{prefix}{kind} {name};\n" for kind, name in slots) + rendered
+
+    def generate_glsl_ternary_expression(self, expr):
+        # WebGL 2 forbids a conditional with structure operands, even in ESSL 3.00.
+        kind = self.glsl_source_expression_type(expr.true_expr)
+        if (
+            not isinstance(kind, str)
+            or kind not in self.structs_by_name
+            or kind != self.glsl_source_expression_type(expr.false_expr)
+        ):
+            return super().generate_glsl_ternary_expression(expr)
+        condition = self.generate_glsl_boolean_context(expr.condition)
+        yes = self.generate_expression(expr.true_expr)
+        no = self.generate_expression(expr.false_expr)
+        if condition in ("true", "false"):
+            return yes if condition == "true" else no
+        mapped = self.map_type(kind)
+        if self.glsl_es_constant_expression(expr):
+            # Both constructor arguments are constant expressions. Indexing
+            # a constant array also keeps an enclosing const initializer legal.
+            return f"({mapped}[2]({no}, {yes})[int({condition})])"
+        if self._webgl_selection_slots is None:
+            raise webgl_refusal(
+                "WebGL cannot select a run-time structure in a global initializer"
+            )
+        # Do not hide a user function or uniform referenced by either arm.
+        used = (
+            self.current_glsl_synthetic_local_names
+            | self.webgl_program_identifier_names
+        )
+        name = self.glsl_synthetic_local_identifier("crossgl_selected", used)
+        self.current_glsl_synthetic_local_names.add(name)
+        self._webgl_selection_slots.append((mapped, name))
+        # The conditional itself has Boolean operands. Only the chosen arm
+        # executes its assignment, and the final comma reads the saved value.
+        return (
+            f"(({condition} ? (({name} = {yes}), true) : "
+            f"(({name} = {no}), false)), {name})"
+        )
+
     def local_variable_qualifier(self, node):
         qualifier = super().local_variable_qualifier(node)
         name = getattr(node, "name", None)

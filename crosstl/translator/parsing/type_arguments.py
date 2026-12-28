@@ -388,7 +388,16 @@ class ParserTypeArgumentMixin:
                 )
                 argument.qualifiers = qualifiers
             elif self.current_token_starts_qualified_identifier():
-                argument = IdentifierNode(self.parse_qualified_identifier())
+                name = self.parse_qualified_identifier()
+                if (
+                    name.endswith("::CooperativeMatrix")
+                    and self.current_token[0] == "LESS_THAN"
+                ):
+                    argument = self.cooperative_matrix_type(
+                        self.parse_generic_arguments(), name
+                    )
+                else:
+                    argument = IdentifierNode(name)
             elif self.current_token_starts_type():
                 argument = self.parse_type()
             elif self.current_token[0] in {

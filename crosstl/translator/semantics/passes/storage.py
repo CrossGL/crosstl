@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 
+from ..agreeing_constant_buffers import release_agreeing_constant_buffers
 from ..array_element_buffers import wrap_array_elements
 from ..array_parameters import copy_written_array_parameters
 from ..array_values import hoist_array_constructors
@@ -104,6 +105,7 @@ def _lay_out_structures(program, source, target):
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    release_agreeing_constant_buffers(program, report.target)
     if report.target in {"rust", "opencl"}:
         # Their structures hold the bytes, so that the layout passes below compare those.
         legalize_bool_storage(program, report.source, report.target)

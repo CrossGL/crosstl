@@ -576,7 +576,23 @@ class _Calls(ScopedWalker):
             raise self.error(f"the operand types of {name} cannot be determined")
         scalar = (common.kind, common.bits)
         if name in self.native and (supported is ANY or scalar in supported):
-            if name in _SIGNED_ZERO.get(self.target, ()) and scalar in (_F16, _F32):
+            if (
+                self.target == "metal"
+                and name == "ilogb"
+                and scalar == _F32
+                and common.lanes in (1, 2, 3, 4)
+            ):
+                # Metal can flush binary32 subnormals even with fast math off.
+                # Extract the exponent from the input bits before any arithmetic.
+                self.rewrite(
+                    node,
+                    name,
+                    arguments,
+                    types,
+                    common,
+                    _keys(name, scalar, common.lanes),
+                )
+            elif name in _SIGNED_ZERO.get(self.target, ()) and scalar in (_F16, _F32):
                 keys = [("signed", name, scalar)]
                 if common.lanes > 1:
                     keys.append(("signed", name, scalar, common.lanes))

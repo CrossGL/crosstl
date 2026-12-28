@@ -5,6 +5,7 @@ import re
 from ...translator.precise_power import binary32_power_support
 from ...translator.semantics.external_functions import EXTERNAL_FUNCTION_ATTRIBUTE
 from ..import_refusals import ImportRefusalMixin, MetalImportRefused
+from ..storage_image_texels import StorageImageFormats
 from ..switch_scope_declarations import share_switch_declarations
 from .aggregate_scalar_conversions import (
     drop_unused_conversions,
@@ -13,6 +14,11 @@ from .aggregate_scalar_conversions import (
 from .alignment_specifiers import MetalAlignmentSpecifiers
 from .array_pointers import lower_array_pointers
 from .array_prefix_arguments import pass_longer_arrays
+from .boolean_conversions import (
+    MetalBooleanConversionMixin,
+    MetalBooleanConversionProfileError,
+    boolean_conversion_profile,
+)
 from .buffer_layout_import import MetalBufferLayoutImport
 from .builtin_operator_operands import operands_have_no_class_type
 from .color_attachments import (
@@ -140,6 +146,7 @@ __all__ = [
     "MetalAtomicFetchSubLoweringError",
     "MetalAtomicLoadLoweringError",
     "MetalAutoTypeInferenceError",
+    "MetalBooleanConversionProfileError",
     "MetalBuiltinOverloadResolutionError",
     "MetalBuiltinResultTypeResolutionError",
     "MetalCallableAliasLoweringError",
@@ -182,6 +189,7 @@ def parse_metal_structs(source):
 
 
 class MetalToCrossGLConverter(
+    MetalBooleanConversionMixin,
     MetalBuiltinTableMixin,
     MetalIdentifierMixin,
     MetalTextureAccessMixin,
@@ -284,7 +292,14 @@ class MetalToCrossGLConverter(
         threadgroup_size=None,
         domain_partitioning=None,
         domain_output_topology=None,
+        binary32_boolean_conversion_profile=None,
+        storage_image_formats=None,
     ):
+        self.bound_storage_formats = (
+            StorageImageFormats(storage_image_formats)
+            if storage_image_formats is not None
+            else None
+        )
         self.configure_dispatch_and_profile_options(
             binary32_fma_profile,
             binary32_division_profile,
@@ -300,6 +315,11 @@ class MetalToCrossGLConverter(
             preserve_resource_origins,
             keep_target_constant_layouts,
             threadgroup_size,
+        )
+        self.binary32_boolean_conversion_profile = (
+            {}
+            if binary32_boolean_conversion_profile is None
+            else boolean_conversion_profile(binary32_boolean_conversion_profile)
         )
         self.configure_domain_modes(domain_partitioning, domain_output_topology)
         self.configure_log2_root_and_arithmetic_profiles(
@@ -497,6 +517,8 @@ class MetalToCrossGLConverter(
         mark_const_cast_written_buffers(ast)
         import_function_constant_defaults(ast)
         self.read_textures_are_sampled = reads_texture_levels(ast)
+        if self.bound_storage_formats is not None:
+            return self.bound_storage_formats.render(self, ast)
         return self.refusals.run(self.render_program, ast)
 
     def render_program(self, ast):

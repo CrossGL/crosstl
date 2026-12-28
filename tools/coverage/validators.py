@@ -175,7 +175,7 @@ def command(name: str) -> tuple[str, ...]:
     if (
         found
         and name == "mojo"
-        and not _MOJO_RELEASE.match(_first_line([found, "--version"]))
+        and not _MOJO_RELEASE.match(_version_banner([found, "--version"]))
     ):
         # Calendar-versioned Mojo (24.x, 25.x) predates the language the probes are written in; treat it as absent
         # so a stale install reads as untested rather than wrong.
@@ -185,10 +185,13 @@ def command(name: str) -> tuple[str, ...]:
 
 # The Mojo line the probes target: the compute job pins mojo-compiler 1.2.0.
 _MOJO_RELEASE = re.compile(r"mojo\s+1\.", re.IGNORECASE)
+_NVCC_RELEASE = re.compile(
+    r"Cuda compilation tools, release \d+\.\d+, V\d+\.\d+\.\d+", re.IGNORECASE
+)
 
 
-def _first_line(arguments: list[str]) -> str:
-    """The first non-empty line ``arguments`` prints, or an empty string when it cannot run."""
+def _version_banner(arguments: list[str], *, nvcc: bool = False) -> str:
+    """The version line, or an empty string when the compiler cannot identify itself."""
     try:
         result = subprocess.run(
             arguments, capture_output=True, text=True, timeout=TIMEOUT
@@ -200,12 +203,20 @@ def _first_line(arguments: list[str]) -> str:
         for line in (result.stdout + result.stderr).splitlines()
         if line.strip()
     ]
+    if nvcc:
+        # All versions of nvcc start with the same banner. Its release and
+        # compiler build follow the copyright and build date on separate lines.
+        release = next((line for line in lines if _NVCC_RELEASE.fullmatch(line)), "")
+        if result.returncode or not release:
+            return ""
+        build = next((line for line in lines if line.startswith("Build cuda_")), "")
+        return f"{release} ({build})" if build else release
     return lines[0] if lines else ""
 
 
 @functools.lru_cache(maxsize=None)
 def version(name: str) -> str:
-    """The first line the tool prints for ``--version``, or an empty string when it is not installed."""
+    """The tool's version for reports and verdict keys, or an empty string if unknown."""
     if name == "rust-gpu":
         return rustgpu.version()
     if name == "tint":
@@ -215,7 +226,7 @@ def version(name: str) -> str:
         return ""
     # slangc takes single-dash options only.
     flag = "-version" if name == "slangc" else "--version"
-    return _first_line([*base, flag])
+    return _version_banner([*base, flag], nvcc=name == "nvcc")
 
 
 def toolchain(language: str, target: str = "") -> tuple[str, ...]:
@@ -226,6 +237,8 @@ def toolchain(language: str, target: str = "") -> tuple[str, ...]:
         return ("slangc", SLANG_SOURCE_TARGETS[target])
     if language == "hlsl" and target == HLSL_PREVIEW:
         return ("dxc-preview",)
+    if language == "rust" and target in (rustgpu.OPTIMIZED, rustgpu.SLICE_COPY):
+        return ("rust-gpu", "spirv-val")
     return {
         "spirv": ("spirv-as", "spirv-val"),
         "wgsl": ("naga", "tint"),
@@ -764,6 +777,29 @@ def _spirv(name: str, source: str, stage: str, scratch: str) -> Verdict:
     return run([*command("spirv-val"), *environment, "probe.spv"], scratch)
 
 
+def compile_rust(
+    stage: str, profile: str, arguments: list[str], scratch: str
+) -> Verdict:
+    """Use the selected profile for both validation and lowering. Never retry a rejected module."""
+    compiler = rustgpu.command(rustgpu.target(stage))
+    if not profile:
+        return run([*compiler, *arguments], scratch)
+    if profile == rustgpu.SLICE_COPY and stage == "compute":
+        compiler = tuple(flag for flag in compiler if flag != "-Zinline-mir=off")
+        flags = rustgpu.SLICE_COPY_FLAGS
+    elif profile == rustgpu.OPTIMIZED and stage in ("compute", "fragment"):
+        flags = rustgpu.OPTIMIZED_FLAGS
+    else:
+        return Verdict(False, f"unsupported Rust profile {profile} for {stage}")
+    validator = command("spirv-val")
+    if not validator:
+        return Verdict(False, "optimized Rust probes require spirv-val")
+    compiled = run([*compiler, *flags, *arguments], scratch)
+    if not compiled.accepted:
+        return compiled
+    return run([*validator, "--target-env", "vulkan1.1", "probe.spv"], scratch)
+
+
 def validate(
     language: str,
     source: str,
@@ -793,8 +829,7 @@ def validate(
             return _metal(name, stage, scratch)
         if language == "rust":
             Path(scratch, name).write_text(host_sized_rust(source))
-            compiler = rustgpu.command(rustgpu.target(stage))
-            return run([*compiler, name, "--out-dir", "."], scratch)
+            return compile_rust(stage, target, [name, "--out-dir", "."], scratch)
         if language == "slang":
             return _slang(name, source, stage, entry, target, scratch)
         return _spirv(name, source, stage, scratch)

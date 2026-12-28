@@ -9,6 +9,7 @@ from .glsl_exact_lookups import (
     glsl_note_call_target,
 )
 from .glsl_narrow_float_results import narrow_float_builtin_result
+from .opengl_call_order import ordered_call
 from .opengl_values import (
     OpenGLStoragePointerError,
     OpenGLTemplateTypeError,
@@ -18,6 +19,8 @@ from .opengl_values import (
 
 class OpenGLCallResolutionMixin:
     """User-function call members of ``OpenGLCallExpressionMixin.generate_glsl_function_call_expression``."""
+
+    current_glsl_call_captures = None
 
     def resolve_glsl_call_target(
         self,
@@ -187,12 +190,8 @@ class OpenGLCallResolutionMixin:
         call_args = self.glsl_padded_array_constructor_arguments(
             original_func_name, call_args, expr
         )
-        args = ", ".join(
-            self.generate_function_call_arguments(
-                argument_func_name,
-                call_args,
-                parameter_infos=argument_parameter_infos,
-            )
+        args = self.generate_function_call_arguments(
+            argument_func_name, call_args, parameter_infos=argument_parameter_infos
         )
         emitted_call_name = func_name or callee
         call_target_function = resource_specialization or resolved_overload
@@ -208,7 +207,10 @@ class OpenGLCallResolutionMixin:
         )
         if call_target_function is None:
             glsl_note_call_target(self, emitted_call_name, len(call_args))
-        generated_call = f"{emitted_call_name}({args})"
+        generated_call = (
+            ordered_call(self, emitted_call_name, call_target_function, call_args, args)
+            or f"{emitted_call_name}({', '.join(args)})"
+        )
         if call_target_function is None and emitted_call_name not in {
             "abs",
             "ceil",

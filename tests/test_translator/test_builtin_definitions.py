@@ -273,6 +273,20 @@ def test_cube_root_keeps_small_halley_corrections(tmp_path, target):
             assert abs(int(result) - expected) <= 2, hex(word)
 
 
+def _binary32_pairs(tmp_path, target, function, magnitudes):
+    signed = [x | sign for x in magnitudes for sign in (0, 0x80000000)]
+    pairs = [(x, y) for x in signed for y in signed]
+    inputs = [word for pair in pairs for word in pair]
+    results = _binary32_results(
+        tmp_path,
+        target,
+        f"{function}(fin[2u * i], fin[2u * i + 1u])",
+        inputs,
+        len(pairs),
+    )
+    return zip(pairs, results)
+
+
 @pytest.mark.parametrize("target", VALUE_TARGETS)
 def test_hypot_keeps_tiny_operands_and_outputs(tmp_path, target):
     # Both argument orders, including the 3-4-5 triple in units of the smallest
@@ -302,14 +316,8 @@ def test_hypot_keeps_tiny_operands_and_outputs(tmp_path, target):
         0x5E800000,
     ):
         magnitudes.extend((boundary - 1, boundary, boundary + 1))
-    signed = [x | sign for x in magnitudes for sign in (0, 0x80000000)]
-    pairs = [(x, y) for x in signed for y in signed]
-    inputs = [word for pair in pairs for word in pair]
-    results = _binary32_results(
-        tmp_path, target, "hypot(fin[2u * i], fin[2u * i + 1u])", inputs, len(pairs)
-    )
     legs = {_float(3), _float(4)}
-    for (a, b), result in zip(pairs, results):
+    for (a, b), result in _binary32_pairs(tmp_path, target, "hypot", magnitudes):
         x, y = _float(a), _float(b)
         expected = math.hypot(x, y)
         if math.isnan(expected):
@@ -323,3 +331,50 @@ def test_hypot_keeps_tiny_operands_and_outputs(tmp_path, target):
                 hex(a),
                 hex(b),
             )
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_atan2pi_preserves_direction_at_small_and_large_scales(tmp_path, target):
+    # Include signed axes, unequal subnormal coordinates, and both sides of
+    # the exponent cutoff for ratios small enough to use atan(r) = r.
+    # 0x31AAC957 over 0x7BE0125C rounds to zero only after dividing by pi.
+    magnitudes = [
+        0,
+        1,
+        2,
+        3,
+        5,
+        0x00400001,
+        0x007FFFFF,
+        0x00800000,
+        0x00800001,
+        0x01000000,
+        0x31AAC957,
+        0x32FFFFFF,
+        0x33000000,
+        0x337FFFFF,
+        0x33800000,
+        0x33800001,
+        0x3F800000,
+        0x7BE0125C,
+        0x7F7FFFFF,
+        0x7F800000,
+        0x7FC00042,
+    ]
+    for (a, b), result in _binary32_pairs(tmp_path, target, "atan2pi", magnitudes):
+        y, x = _float(a), _float(b)
+        angle = math.atan2(y, x) / math.pi
+        expected = _bits(angle)
+        if math.isnan(angle):
+            assert math.isnan(_float(result))
+        elif (
+            expected & 0x7FFFFFFF == 0
+            or x == 0
+            or y == 0
+            or math.isinf(x)
+            or math.isinf(y)
+            or abs(x) == abs(y)
+        ):
+            assert result == expected, (hex(a), hex(b))
+        else:
+            assert abs(int(result) - expected) <= 3, (hex(a), hex(b))

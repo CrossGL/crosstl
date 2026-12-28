@@ -49,6 +49,36 @@ input attachment ``n`` of the subpass. Triangles that overlap in one draw read
 each other's colours only with ``VK_EXT_rasterization_order_attachment_access``.
 Slang output declares ``SubpassInput`` in the same way.
 
+Preserving Cooperative Matrices
+-------------------------------
+
+Use the ``vulkan-cooperative-matrix`` backend to round-trip native subgroup
+matrix types through CrossGL. For example, given a compute module in SPIR-V
+assembly and a device that supports its matrix shapes and element types, the
+following calls preserve its KHR or NV instructions for supported transfers
+and multiply-adds.
+
+.. code-block:: python
+
+   from pathlib import Path
+   import crosstl
+
+   source = crosstl.translate("tile.spvasm", backend="cgl")
+   Path("tile.cgl").write_text(source, encoding="utf-8")
+   assembly = crosstl.translate("tile.cgl", backend="vulkan-cooperative-matrix")
+
+A KHR declaration such as
+``spirv_khr::CooperativeMatrix<float,8,16,subgroup,matrix_a>`` records its
+role as ``matrix_a``, ``matrix_b`` or ``accumulator``. The corresponding NV
+type is ``spirv_nv::CooperativeMatrix<float,8,16,subgroup>``. It has no role
+operand. The KHR-only profile ``vulkan-khr-cooperative-matrix`` rejects NV
+types. The ordinary ``vulkan`` backend keeps its portable lowering.
+
+The importer requires constant dimensions and subgroup scope. Native transfers
+require a supported buffer or workgroup pointer with a provably uniform, aligned
+offset. Assembly validation alone cannot determine whether a device supports
+the requested matrix shape.
+
 Implementation Notes
 --------------------
 

@@ -1,0 +1,1 @@
+- OpenGL: index the shared helpers of a module once when generating multiple compute shaders, retaining each kernel's overloads and declarations in source order.

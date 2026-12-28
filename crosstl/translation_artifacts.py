@@ -311,6 +311,11 @@ def render_entries(
         else [name for _, name in target.kernel_entries] or [None]
     )
 
+    if target.normalized_backend == "opengl" and len(selected) > 1:
+        from .translator.codegen.glsl_compute_entries import compute_entries
+
+        target.compute_entries = compute_entries(generator, target.program)
+
     def generate_entry(name):
         def generate(program):
             # A generator legalizes the program it is given in place; entry_scoped_ast returns a copy instead.

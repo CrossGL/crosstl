@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
+from functools import cached_property
+from importlib import import_module
 from inspect import Parameter, signature
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -36,11 +38,11 @@ def _callable_accepts_keyword(callable_: Any, keyword: str) -> bool:
 
 
 @dataclass(frozen=True)
-class BackendSpec:
-    """Descriptor for a target code generator backend."""
+class _Registration:
+    """Alias and profile lookup works before a target implementation is loaded."""
 
     name: str
-    codegen_class: type[Any]
+    codegen_class: type[Any] | tuple[str, str]
     aliases: Sequence[str] = ()
     file_extensions: Sequence[str] = ()
     format_backend: str | None = None
@@ -57,20 +59,51 @@ class BackendSpec:
         return self.source_name or self.name
 
 
+@dataclass(frozen=True)
+class BackendSpec(_Registration):
+    """Descriptor for a target code generator backend."""
+
+    codegen_class: type[Any]
+
+
+@dataclass(frozen=True)
+class _BuiltinBackend(_Registration):
+    """The module and class name of a built-in target."""
+
+    codegen_class: tuple[str, str]
+
+    @cached_property
+    def loaded(self) -> BackendSpec:
+        module, name = self.codegen_class
+        generator = getattr(import_module("." + module, __package__), name)
+        metadata = {field.name: getattr(self, field.name) for field in fields(self)}
+        metadata["codegen_class"] = generator
+        return BackendSpec(**metadata)
+
+
+def _loaded(spec: BackendSpec | _BuiltinBackend | None) -> BackendSpec | None:
+    return spec.loaded if isinstance(spec, _BuiltinBackend) else spec
+
+
 class BackendRegistry:
     """Lookup table for target code generators by backend name and alias."""
 
     def __init__(self) -> None:
-        self._by_name: dict[str, BackendSpec] = {}
+        self._by_name: dict[str, BackendSpec | _BuiltinBackend] = {}
         self._by_alias: dict[str, str] = {}
         self._by_extension: dict[str, str] = {}
 
     def register(self, spec: BackendSpec, *, overwrite: bool = False) -> BackendSpec:
         """Register a backend spec and all of its aliases."""
+        return self._register(spec, overwrite=overwrite)
+
+    def _register(
+        self, spec: BackendSpec | _BuiltinBackend, *, overwrite: bool = False
+    ):
         name = _normalize_backend_name(spec.name)
         if name in self._by_name and not overwrite:
-            existing = self._by_name[name]
-            if existing.codegen_class is spec.codegen_class:
+            existing = _loaded(self._by_name[name])
+            if existing.codegen_class is _loaded(spec).codegen_class:
                 return existing
             raise RegistryRefusal(f"Backend '{name}' already registered")
 
@@ -125,16 +158,17 @@ class BackendRegistry:
                 return self._by_extension[extension_key]
         return None
 
+    def _lookup(self, name: str) -> BackendSpec | _BuiltinBackend | None:
+        resolved = self.resolve_name(name)
+        return self._by_name.get(resolved) if resolved else None
+
     def get(self, name: str) -> BackendSpec | None:
         """Return the backend spec registered for a name or alias."""
-        resolved = self.resolve_name(name)
-        if not resolved:
-            return None
-        return self._by_name.get(resolved)
+        return _loaded(self._lookup(name))
 
     def all(self) -> Iterable[BackendSpec]:
         """Return all registered backend specs."""
-        return list(self._by_name.values())
+        return [_loaded(spec) for spec in self._by_name.values()]
 
     def names(self) -> Sequence[str]:
         """Return registered canonical backend names in sorted order."""
@@ -158,7 +192,7 @@ class BackendRegistry:
 
     def target_profiles(self, name: str) -> Sequence[str]:
         """Return advertised target profiles for a backend."""
-        spec = self.get(name)
+        spec = self._lookup(name)
         if not spec:
             return ()
         return tuple(spec.target_profiles)
@@ -227,7 +261,7 @@ def target_profiles(name: str) -> Sequence[str]:
 
 def get_backend_extension(name: str) -> str | None:
     """Return the preferred output extension for a backend, if known."""
-    spec = BACKEND_REGISTRY.get(name)
+    spec = BACKEND_REGISTRY._lookup(name)
     if not spec or not spec.file_extensions:
         return None
     return spec.file_extensions[0]
