@@ -85,17 +85,16 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
             vtype_str = self.convert_type_node_to_string(vtype)
         else:
             vtype_str = str(vtype)
-        cooperative_base, cooperative_args = generic_type_parts(vtype_str)
+        base, arguments = (
+            generic_type_parts(vtype_str) if "<" in vtype_str else (vtype_str, ())
+        )
         if (
-            cooperative_base == "array"
-            and len(cooperative_args) == 2
-            and evaluate_literal_int_expression(cooperative_args[1]) == 0
+            base == "array"
+            and len(arguments) == 2
+            and evaluate_literal_int_expression(arguments[1]) == 0
         ):
             raise ZeroExtentArrayUnsupportedError("opengl", vtype_str)
-        if (
-            cooperative_args
-            and cooperative_base.rsplit("::", 1)[-1] == "CooperativeMatrix"
-        ):
+        if arguments and base.rsplit("::", 1)[-1] == "CooperativeMatrix":
             matrix_type = _opengl_cooperative_matrix_contract_type(vtype)
             if self.cooperative_matrix_software_lowering:
                 return self.glsl_cooperative_matrix_fragment_contract(
@@ -138,15 +137,14 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
         if named_vector != vtype_str:
             return self.map_type(named_vector)
 
-        vector_base, vector_args = generic_type_parts(vtype_str)
         if (
-            len(vector_args) == 2
-            and vector_base.rsplit("::", 1)[-1] == "vec"
-            and vector_args[1].strip() in {"2", "3", "4"}
+            len(arguments) == 2
+            and base.rsplit("::", 1)[-1] == "vec"
+            and arguments[1].strip() in {"2", "3", "4"}
         ):
-            component_type = self.map_type(vector_args[0])
+            component_type = self.map_type(arguments[0])
             vector_type = self.glsl_vector_type_for_component(
-                component_type, int(vector_args[1])
+                component_type, int(arguments[1])
             )
             if vector_type is not None:
                 return vector_type
@@ -174,17 +172,20 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
                 enclosing_type=vtype_str,
             )
 
-        generic_enum_type = generic_enum_specialized_type_name(self, vtype_str)
-        if generic_enum_type is not None:
-            return self.glsl_type_identifier_name(generic_enum_type)
+        # Aliases and substitutions above restart mapping with the resolved spelling.
+        # A generic enum, structure or materialized name needs at least one argument.
+        if arguments:
+            generic_enum_type = generic_enum_specialized_type_name(self, vtype_str)
+            if generic_enum_type is not None:
+                return self.glsl_type_identifier_name(generic_enum_type)
 
-        generic_struct_type = generic_struct_specialized_type_name(self, vtype_str)
-        if generic_struct_type is not None:
-            return self.glsl_type_identifier_name(generic_struct_type)
+            generic_struct_type = generic_struct_specialized_type_name(self, vtype_str)
+            if generic_struct_type is not None:
+                return self.glsl_type_identifier_name(generic_struct_type)
 
-        materialized_generic_type = self.materialized_generic_type_name(vtype_str)
-        if materialized_generic_type is not None:
-            return self.glsl_type_identifier_name(materialized_generic_type)
+            materialized_generic_type = self.materialized_generic_type_name(vtype_str)
+            if materialized_generic_type is not None:
+                return self.glsl_type_identifier_name(materialized_generic_type)
 
         if vtype_str in getattr(self, "enum_type_names", set()):
             return "int"
