@@ -343,6 +343,7 @@ class SlangCodeGen(
         self.workgroup_atomics = SlangWorkgroupAtomics(self, ())
         self.indent_str = "    "
         self.variable_types = {}
+        self.slang_constant_references = {}
         self.local_variable_types = self.variable_types
         self.image_resource_types = {}
         self.image_resource_accesses = {}
