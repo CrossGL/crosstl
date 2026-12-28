@@ -199,6 +199,27 @@ def test_amd_counts_and_hints_reach_native_mojo(tmp_path, source, crossgl, rende
         _emit(tmp_path, text, "glsl")
 
 
+@pytest.mark.parametrize("operand", ["Mask.TRANS", "Mask(1024)"])
+def test_amd_mask_respects_the_imported_type(tmp_path, operand):
+    path = tmp_path / "masked.mojo"
+    source = (
+        "from max.gpu import global_idx\n"
+        "from max.gpu.sync import schedule_barrier\n"
+        "from max.gpu.sync import AMDScheduleBarrierMask as Mask\n"
+        "def example(outp: UnsafePointer[Int32, MutAnyOrigin]):\n"
+        f"    schedule_barrier({operand})\n"
+        "    outp[global_idx.x] = 1\n"
+    )
+    path.write_text(source, encoding="utf-8")
+    generated = crosstl.translate(str(path), "mojo", format_output=False)
+    assert "schedule_barrier(AMDScheduleBarrierMask.TRANS)" in generated
+    path.write_text(
+        source.replace("max.gpu.sync import AMD", "other import AMD"), encoding="utf-8"
+    )
+    with pytest.raises(MojoImportRefused, match="schedule_barrier"):
+        crosstl.translate(str(path), "mojo", format_output=False)
+
+
 def test_default_amd_count_never_adds_a_device_fence(tmp_path):
     source = "s_waitcnt()\nschedule_barrier()\ns_waitcnt[lgkmcnt=15]()"
     portable = _import(tmp_path, source)

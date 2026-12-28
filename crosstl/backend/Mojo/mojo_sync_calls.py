@@ -129,17 +129,23 @@ SYNC_RULES = {
 }
 
 
+def _is_amd_mask(converter, name):
+    """Resolve explicit aliases and the unqualified type from a wildcard import."""
+    if not isinstance(name, str) or converter.is_user_defined_function(name):
+        return False
+    imported = converter.library_imports.get(name)
+    if imported is not None:
+        return imported == "max.gpu.sync.AMDScheduleBarrierMask"
+    return name == "AMDScheduleBarrierMask"
+
+
 def _mask(converter, node):
     if type(node).__name__ == "MemberAccessNode":
-        owner = getattr(node.object, "name", "")
-        if (
-            converter.library_imports.get(owner, owner).split(".")[-1]
-            == "AMDScheduleBarrierMask"
-        ):
+        if _is_amd_mask(converter, getattr(node.object, "name", None)):
             return AMD_MASKS.get(node.member)
     if (
         type(node).__name__ == "FunctionCallNode"
-        and node.name == "AMDScheduleBarrierMask"
+        and _is_amd_mask(converter, node.name)
         and len(node.args) == 1
     ):
         return converter.compile_time_integer(node.args[0])
