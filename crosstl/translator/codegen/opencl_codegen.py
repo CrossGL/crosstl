@@ -869,7 +869,9 @@ class OpenCLCodeGen(
             id(node): node for node in self._program_functions(ast, stage, entries)
         }
         bodies = list(entries) or [getattr(stage, "entry_point", None)]
-        accesses = image_accesses(functions, [body for body in bodies if body])
+        accesses, self.read_write_images = image_accesses(
+            functions, [body for body in bodies if body]
+        )
         self.image_access = lambda function, name: accesses(
             None if function is None else id(function), name
         )

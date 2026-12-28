@@ -28,6 +28,7 @@ from ..semantics.opencl_intrinsics import (
     VECTOR_MEMORY,
     WORK_ITEM_QUERIES,
 )
+from .opencl_barriers import DEVICE_BARRIERS, device_barrier
 from .opencl_data_functions import lower_data_call
 from .opencl_extended_bits import BIT_FUNCTIONS, lower_bit_call
 from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
@@ -182,13 +183,8 @@ _BARRIERS = {
     ),
     "storageBarrier": "barrier(CLK_GLOBAL_MEM_FENCE)",
     "GroupMemoryBarrierWithGroupSync": "barrier(CLK_LOCAL_MEM_FENCE)",
-    "DeviceMemoryBarrierWithGroupSync": "barrier(CLK_GLOBAL_MEM_FENCE)",
-    "AllMemoryBarrierWithGroupSync": (
-        "barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)"
-    ),
     "GroupMemoryBarrier": "mem_fence(CLK_LOCAL_MEM_FENCE)",
-    "DeviceMemoryBarrier": "mem_fence(CLK_GLOBAL_MEM_FENCE)",
-    "AllMemoryBarrier": "mem_fence(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)",
+    "workgroupExecutionBarrier": "work_group_barrier(0)",
 }
 BUILTIN_FUNCTIONS = frozenset(
     {
@@ -201,6 +197,7 @@ BUILTIN_FUNCTIONS = frozenset(
         *_INTEGER_BUILTINS,
         *_ATOMICS,
         *_BARRIERS,
+        *DEVICE_BARRIERS,
         *_COMPARE_EXCHANGES,
         "atomicLoad",
         "atomicStore",
@@ -348,6 +345,10 @@ def lower_builtin_call(gen, name, arguments):
         return lower_data_call(gen, name, arguments)
     if name in VECTOR_MEMORY:
         return lower_vector_memory(gen, name, arguments)
+    if name in DEVICE_BARRIERS:
+        if arguments:
+            refuse(f"function: {name} takes no arguments")
+        return device_barrier(name, gen.read_write_images), CLType("void")
     if name in OPENCL_MATH and not (name == "fract" and len(arguments) == 1):
         return lower_math(gen, name, arguments)
     if name not in BUILTIN_FUNCTIONS:
