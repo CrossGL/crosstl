@@ -123,3 +123,80 @@ def test_opencl_math_against_native_overloads():
         ]
         np.testing.assert_allclose(output, expected, rtol=2e-6)
     print(f"Compared {len(names)} OpenCL math operations on {device.name}")
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires an OpenCL device"
+)
+@pytest.mark.parametrize("source,suffix", [("cuda", ".cu"), ("hip", ".hip")])
+def test_binary64_trig_results_on_opencl(source, suffix):
+    import numpy as np
+
+    from tests.conformance.libm64_accuracy import reference, ulp_error
+
+    cl = pytest.importorskip("pyopencl")
+    device = next(
+        d
+        for p in cl.get_platforms()
+        for d in p.get_devices()
+        if d.available and d.compiler_available and d.double_fp_config
+    )
+    code = runner.translate(
+        """
+        extern "C" __global__ void wave(const double* xs, double* out) {
+            unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
+            double x = xs[i];
+            double s;
+            double c;
+            sincos(x, &s, &c);
+            out[4*i] = sin(x);
+            out[4*i + 1] = cos(x);
+            out[4*i + 2] = s;
+            out[4*i + 3] = c;
+        }
+        """,
+        suffix,
+        "opencl",
+        source,
+    )
+    # Signed zero, subnormals, cancellation close to pi/2 and the largest range reduction.
+    x = np.array(
+        [
+            0.0,
+            -0.0,
+            5e-324,
+            -5e-324,
+            0.625,
+            -np.pi / 2,
+            2.0**19 * np.pi / 2,
+            6381956970095103 * 2.0**797,
+            -np.finfo(float).max,
+            np.inf,
+            -np.inf,
+            np.nan,
+        ]
+    )
+    results = np.full((len(x) + 1, 4), 849.0)
+    context = cl.Context([device])
+    program = cl.Program(context, code).build(options=["-cl-std=CL3.0"])
+    flags = cl.mem_flags
+    src = cl.Buffer(context, flags.READ_ONLY | flags.COPY_HOST_PTR, hostbuf=x)
+    dst = cl.Buffer(context, flags.READ_WRITE | flags.COPY_HOST_PTR, hostbuf=results)
+    with cl.CommandQueue(context) as queue:
+        cl.Kernel(program, "wave")(queue, (len(x),), (1,), src, dst)
+        cl.enqueue_copy(queue, results, dst).wait()
+    assert np.all(results[-1] == 849.0)
+    values = results[:-1]
+    np.testing.assert_array_equal(
+        values[:, :2].view(np.uint64), values[:, 2:].view(np.uint64)
+    )
+    np.testing.assert_array_equal(values[:2, 0].view(np.uint64), x[:2].view(np.uint64))
+    assert np.all(values[:2, 1] == 1.0)
+    assert np.isnan(values[~np.isfinite(x)]).all()
+    for value, row in zip(x, values):
+        if np.isfinite(value) and value != 0.0:
+            for name, actual in zip(("sin", "cos"), row[:2]):
+                assert ulp_error(actual, reference(name, float(value))) <= 2.0, (
+                    name,
+                    value,
+                )

@@ -176,3 +176,49 @@ def test_user_function_takes_precedence_over_the_library(tmp_path):
         "probe.cgl",
     )
     assert "cgl_native_sin(o[1])" in code
+
+
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+def test_full_range_double_trig_uses_separately_rounded_helpers(tmp_path, suffix):
+    code = translate(
+        tmp_path,
+        """
+        extern "C" __global__ void wave(const double* xs, double* out) {
+            unsigned int i = threadIdx.x;
+            double x = xs[i];
+            double s;
+            double c;
+            sincos(x, &s, &c);
+            out[i] = s + c + sin(x) + cos(x);
+        }
+        """,
+        f"wave.{suffix}",
+    )
+    helpers, kernel = code.split("__kernel void wave(")
+    assert (
+        "double cgl_rule_libm64_sin(double x) { #pragma OPENCL FP_CONTRACT OFF"
+        in helpers
+    )
+    assert (
+        "double3 cgl_rule_libm64_rem_pio2(double x) { #pragma OPENCL FP_CONTRACT OFF"
+        in helpers
+    )
+    assert "FP_CONTRACT" not in kernel
+    for operation in ("sin", "cos"):
+        assert kernel.count(f"cgl_rule_libm64_{operation}(x)") == 2
+    assert "(float)" not in kernel
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_opencl_native_binary64_calls_are_independent_of_the_libm_rule(
+    tmp_path, strict
+):
+    extra = " + __cgl_libm_sin(x)" if strict else ""
+    code = _math(
+        tmp_path,
+        f"double x = double(o[0]); o[1] = float(sin(x) + cos(x) + exp(x){extra});",
+    )
+    kernel = code.split("__kernel")[-1]
+    assert "sin(x) + cos(x)" in kernel and "exp(x)" in kernel
+    assert ("cgl_rule_libm64_sin(x)" in kernel) is strict
+    assert ("FP_CONTRACT" in code) is strict
