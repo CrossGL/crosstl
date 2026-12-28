@@ -5635,6 +5635,13 @@ class HLSLCodeGen(
                 if storage_statement is not None:
                     return f"{indent_str}{storage_statement};\n"
                 expression = self.generate_expression(stmt.expression)
+                if (
+                    isinstance(stmt.expression, IdentifierNode)
+                    and stmt.expression.name != "discard"
+                ):
+                    # The source may explicitly discard a volatile read. Keep
+                    # the evaluation and make the discard explicit for DXC.
+                    expression = f"(void)({expression})"
                 return f"{indent_str}{expression};\n"
             else:
                 return f"{indent_str}{self.generate_expression(stmt)};\n"
