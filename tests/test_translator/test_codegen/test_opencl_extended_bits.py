@@ -2,7 +2,9 @@
 
 import pytest
 
+from crosstl.translator.codegen.opencl_extended_bits import lower_bit_call
 from crosstl.translator.codegen.opencl_refusals import OpenCLLoweringRefused
+from crosstl.translator.codegen.opencl_types import INT
 
 from .opencl_check import translate
 
@@ -91,3 +93,10 @@ def test_native_integer_functions_round_trip(tmp_path):
 def test_invalid_bitfield_operands_are_refused(tmp_path, call):
     with pytest.raises(OpenCLLoweringRefused, match=call.split("(")[0]):
         translate(tmp_path, _shader(f"outp[0] = {call};"), "bad.cgl")
+
+
+def test_unrecognized_bit_operation_is_never_passed_to_opencl():
+    with pytest.raises(
+        OpenCLLoweringRefused, match="unknown OpenCL bit operation 'bit_rotate'"
+    ):
+        lower_bit_call(None, "bit_rotate", ["x"], [INT])

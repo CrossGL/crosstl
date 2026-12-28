@@ -13,10 +13,15 @@ def lower_bit_call(gen, name, texts, types):
     if not types or not types[0].is_integer:
         refuse(f"function: {name} needs an integer base")
     base = types[0]
-    op = _ALIASES.get(name, name)
     if name == "bitfieldExtract":
         suffix = "signed" if base.value.kind == "i" else "unsigned"
         op = f"bitfield_extract_{suffix}"
+    elif name in _ALIASES:
+        op = _ALIASES[name]
+    elif name in EXTENDED_BITS:
+        op = name
+    else:
+        refuse(f"function: unknown OpenCL bit operation '{name}'")
     if len(types) != EXTENDED_BITS[op]:
         refuse(f"function: {name} takes {EXTENDED_BITS[op]} arguments")
     if op == "bitfield_insert" and types[1] != base:
