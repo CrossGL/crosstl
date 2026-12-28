@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import (
     decorations,
+    entries,
     execution,
     linking,
     metal_reflection,
@@ -332,7 +333,9 @@ def run_output(feature: Feature, language: str) -> Result:
     comment = placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment))
-    lost = decorations.lost(feature, language, translated)
+    lost = entries.missing(language, feature.stage, translated) or decorations.lost(
+        feature, language, translated
+    )
     if lost:
         return result("wrong", lost)
     ignored = (
@@ -439,6 +442,12 @@ def run_input(feature: Feature, language: str) -> Result:
     try:
         crossgl = translate(probe.source, probe.suffix, "cgl", backend)
         _keep(feature, "input", language, "crossgl.cgl", crossgl)
+        if entries.empty_import(crossgl):
+            if comment := placeholders.placeholder(crossgl):
+                return result(
+                    "wrong", placeholders.detail(comment, "after the round trip: ")
+                )
+            return result("wrong", entries.EMPTY_IMPORT)
         translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS[language], "cgl")
     except Refused as error:
         return result("refused", str(error))
@@ -458,6 +467,9 @@ def run_input(feature: Feature, language: str) -> Result:
     comment = placeholders.placeholder(crossgl) or placeholders.placeholder(translated)
     if comment:
         return result("wrong", placeholders.detail(comment, "after the round trip: "))
+    lost = entries.missing(language, feature.stage, translated)
+    if lost:
+        return result("wrong", f"after the round trip: {lost}")
     lost = spirv_input.dropped(feature, translated) if language == "spirv" else ""
     if lost and not _encodes_otherwise(feature):
         return result("wrong", lost)

@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from . import chart, decorations, execution, ir, linking, placeholders, publish
+from . import chart, decorations, entries, execution, ir, linking, placeholders, publish
 from .causes import Causes, causes_of, diagnostic, grouped, headline
 from .model import MATRIX_AGE_HOURS, kept_folder
 
@@ -485,6 +485,16 @@ def bug_body(
         what = (
             f"CrossTL translates the generated {probe} and {tool} accepts the result, but CrossTL wrote a "
             "placeholder for the feature instead of raising a typed diagnostic."
+        )
+    elif entries.MISSING in (first.get("detail") or "").partition("\n")[0]:
+        what = (
+            f"{tool} accepts the translated {chart.name(language)} module, but the probe's shader entry point "
+            "is missing. A library without that entry point cannot run in its place."
+        )
+    elif first.get("detail") == entries.EMPTY_IMPORT:
+        what = (
+            f"{tool} accepts the native {chart.name(language)} probe, but CrossTL returns no CrossGL code "
+            "for the round trip."
         )
     elif decorations.LOSES in (first.get("detail") or "").partition("\n")[0]:
         # The translation validates but drops an anchor of the feature (:mod:`.decorations`).

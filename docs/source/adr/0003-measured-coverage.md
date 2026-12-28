@@ -124,6 +124,11 @@ CROSSTL_COVERAGE_CLANG=clang-18 CROSSTL_COVERAGE_CHECK_OPENCL=1 python -m pytest
     tests/coverage/test_opencl_readback.py tests/coverage/test_opencl_hlsl.py
 ```
 
+Every coverage probe has a shader entry point. The input row checks that the CrossGL import contains code before
+translating it back. The input, output and matrix probes also check the translated source after the compiler accepts
+it. A library can compile without a kernel in CUDA, HIP or OpenCL C, without `main` in GLSL and GLSL ES, or without
+the expected stage in WGSL. Such a library cannot run in place of the shader and counts as a wrong result.
+
 Each probe ends in one outcome: `supported` (translates, validates and, when executed, matches), `refused` (CrossTL
 raises a typed diagnostic), `wrong` (invalid or divergent output, or output with a comment saying CrossTL wrote a
 placeholder) or `untested` (no validator available). The score
