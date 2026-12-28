@@ -154,8 +154,12 @@ def test_values_that_are_half_already_are_unchanged(tmp_path):
     assert "S(vec2<f32>(h, 1.0), h, x);" in translate(tmp_path, "wgsl", "", body)
 
 
-@pytest.mark.parametrize("backend", ["wgsl", "vulkan"])
-def test_a_double_value_is_refused(tmp_path, backend):
+def test_wgsl_refuses_a_double_value(tmp_path):
     # Rounding to float first can give another half than rounding once.
     with pytest.raises(HalfFloatUnsupportedError, match="a double converted to half"):
-        translate(tmp_path, backend, "", "S s = {{x, 1.0}, double(x), x};")
+        translate(tmp_path, "wgsl", "", "S s = {{x, 1.0}, double(x), x};")
+
+
+def test_spirv_rounds_a_double_value_once(tmp_path):
+    body = "S s = {{x, 1.0}, double(x) * double(x), x}; values[i] = float(s.h);"
+    assert "significand" in translate(tmp_path, "vulkan", "", body)
