@@ -131,8 +131,12 @@ def previous_steps(key: str, body: str) -> frozenset[str] | None:
     if not job or key.rpartition("/")[2] != text.digest(job[1]):
         return None
     steps = [job[2]] if job[2] else []
-    if mixed := paragraph.partition("\nThe runs first failed in different steps, ")[2]:
-        steps.extend(re.findall(r"`([^`\n]+)`", mixed))
+    for prefix in (
+        "The runs first failed in different steps, ",
+        "One run first failed in ",
+    ):
+        if mixed := paragraph.partition("\n" + prefix)[2]:
+            steps.extend(re.findall(r"`([^`\n]+)`", mixed))
     return frozenset(text.digest(job[1], step) for step in steps)
 
 
@@ -219,7 +223,7 @@ def _finding(
     *,
     matrix: str = "",
     members: tuple[str, ...] = (),
-    different_steps: tuple[str, ...] = (),
+    mixed_steps: tuple[str, ...] = (),
     interrupted: bool = False,
     example: str = "",
     legacy: bool = False,
@@ -249,7 +253,7 @@ def _finding(
         key = _key(path, job)
         title = f"{workflow}: the scheduled job {job} keeps failing on main"
         markers = [MARKER.format(key)]
-        steps = (step,) if step else different_steps
+        steps = (step,) if step else mixed_steps
         if steps and not legacy:
             markers.append(items_marker(text.digest(job, name) for name in steps))
         description = [
@@ -257,8 +261,13 @@ def _finding(
             f" {STREAK} {attempts} on `main`"
             + (f", in the step {text.code(step)}." if step else "."),
         ]
-        if different_steps:
-            names = text.names(text.code(s) for s in different_steps)
+        if len(mixed_steps) == 1:
+            description.append(
+                f"One run first failed in {text.code(mixed_steps[0])}. "
+                "The other run did not identify a single failing step."
+            )
+        elif mixed_steps:
+            names = text.names(text.code(s) for s in mixed_steps)
             description.append(f"The runs first failed in different steps, {names}.")
         done = "The next scheduled run passes this job. Fix what it found; do not skip the check."
     if interrupted:
@@ -415,14 +424,16 @@ def _repeated(
         step = failed[0][name] if len(steps) == 1 else ""
         shard = shards.get((name, "")) or shards.get((name, step))
         if not shard:
-            different = tuple(sorted(steps)) if not step and "" not in steps else ()
+            # A timeout can omit the failed step. Keep each known step for recovery,
+            # without claiming that it failed in both runs.
+            mixed = tuple(sorted(steps - {""})) if not step else ()
             findings.append(
                 _finding(
                     path,
                     name,
                     step,
                     repository,
-                    different_steps=different,
+                    mixed_steps=mixed,
                     interrupted=name in interrupted,
                     example=examples.get(name, ""),
                 )
