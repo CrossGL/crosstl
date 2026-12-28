@@ -248,22 +248,23 @@ def _validated(
     return validators.Verdict(False, validators.first_error(verdict.log, language))
 
 
-def parse_crossgl(source: str) -> None:
-    """Parse a CrossGL probe, raising :class:`Refused` or :class:`Broken` like :func:`translate`."""
-    from crosstl.translator.source_registry import (
-        SOURCE_REGISTRY,
-        register_default_sources,
-    )
+def _checked_translation(probe: probes.Probe, backend: str) -> str:
+    """Check a CrossGL probe in the target's namespace before crediting a translation.
 
-    register_default_sources()
+    A call such as OpenCL's get_fence is valid only on the route that
+    declares it. Check the SPIR-V route independently, including its baseline.
+    """
+    from crosstl import check
+
     try:
-        SOURCE_REGISTRY.get("cgl").parse(source)
+        check(probe.source, backend=backend)
     except Exception as error:  # noqa: BLE001 - every failure is classified
         code = getattr(error, "project_diagnostic_code", None)
-        detail = f"CrossGL does not parse the probe: {_first_line(error, '')}"
+        detail = f"CrossGL probe check failed: {_first_line(error, '')}"
         if isinstance(code, str) and code:
             raise Refused(f"{code}: {detail}") from error
         raise Broken(detail) from error
+    return translate(probe.source, probe.suffix, backend, "cgl")
 
 
 def _native_verdict(
@@ -384,10 +385,7 @@ def run_output(feature: Feature, language: str) -> Result:
     # The semantic id stays the one :func:`.semantic.lower` found for the usual target.
     feature = probed
     try:
-        parse_crossgl(probe.source)
-        translated = translate(
-            probe.source, probe.suffix, OUTPUT_BACKENDS[language], "cgl"
-        )
+        translated = _checked_translation(probe, OUTPUT_BACKENDS[language])
     except Refused as error:
         return result("refused", str(error))
     except Broken as error:
@@ -471,8 +469,8 @@ def expressed(feature: Feature, language: str, semantic: str) -> str:
     try:
         probe = probes.build(feature, "crossgl")
         baseline = probes.build(feature, "crossgl", baseline=True)
-        translated = translate(probe.source, probe.suffix, "vulkan", "cgl")
-        reference = translate(baseline.source, baseline.suffix, "vulkan", "cgl")
+        translated = _checked_translation(probe, OUTPUT_BACKENDS["spirv"])
+        reference = _checked_translation(baseline, OUTPUT_BACKENDS["spirv"])
     except (probes.ProbeError, Refused, Broken):
         return ""
     _keep(feature, "output", language, "translated-spirv.spvasm", translated)
@@ -492,7 +490,7 @@ def _encodes_otherwise(feature: Feature) -> bool:
         return False
     try:
         probe = probes.build(feature, "crossgl")
-        direct = translate(probe.source, probe.suffix, OUTPUT_BACKENDS["spirv"], "cgl")
+        direct = _checked_translation(probe, OUTPUT_BACKENDS["spirv"])
     except (probes.ProbeError, Refused, Broken):
         return False
     return bool(spirv_input.dropped(feature, direct))

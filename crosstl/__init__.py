@@ -16,21 +16,34 @@ __all__ = [
 ]
 
 
-def check(source: str) -> None:
+def check(source: str, *, backend: str = "cgl") -> None:
     """Parse and check CrossGL source text without generating a shader.
 
-    Return None on success. Semantic errors raise a typed diagnostic with
-    the same project_diagnostic_code used by translation. Target-specific
-    capability checks still run when translating to the chosen backend.
+    Pass a backend name or alias to check declarations in that target's
+    context, including built-ins specific to the target. Return None on
+    success. Semantic errors raise a typed diagnostic with the same
+    project_diagnostic_code used by translation. Device capabilities and
+    generated code still require translation and validation.
     """
     from .translator.semantics import check_crossgl_program
     from .translator.source_registry import SOURCE_REGISTRY, register_default_sources
 
     if not isinstance(source, str):
         raise TypeError("CrossGL source must be text")
+    if not isinstance(backend, str):
+        raise TypeError("CrossGL check backend must be text")
+    target = "cgl"
+    if backend.strip().lower() not in {"cgl", "crossgl"}:
+        from .translator.codegen import normalize_backend_name
+        from .translator.plugin_loader import discover_backend_plugins
+
+        discover_backend_plugins()
+        target = normalize_backend_name(backend)
+        if not target:
+            raise ValueError(f"Unsupported backend '{backend}'")
     register_default_sources()
     program = SOURCE_REGISTRY.get("cgl").parse(source)
-    check_crossgl_program(program)
+    check_crossgl_program(program, target=target)
 
 
 def supported_backends():

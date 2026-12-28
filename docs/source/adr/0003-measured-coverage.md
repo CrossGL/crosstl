@@ -363,7 +363,9 @@ HIP `__clz` are the one feature `crossgl/__clz`. A feature SPIR-V cannot express
 `tools/coverage/semantic.py` only when it is known to equal another; otherwise it stays a semantic feature of its own.
 
 A semantic feature is expressible when a CrossGL probe for it parses, type-checks and translates correctly to at least
-one backend that has it. It is also expressible when CrossTL translates the CrossGL probe of a member whose own
+one backend that has it. Before translation, `crosstl.check` checks the probe with that backend's declarations.
+The SPIR-V route checks both the probe and its baseline with Vulkan's declarations.
+A feature is also expressible when CrossTL translates the CrossGL probe of a member whose own
 generator fails to SPIR-V that spirv-val accepts, that keeps the member's anchors, and whose call lowers to the
 member's semantic id, computed against the translation of a CrossGL baseline probe as for native probes. A bug in one
 generator, such as Rust output's missing `#![no_std]`, then stays a gap of that backend's row instead of also counting
