@@ -41,6 +41,7 @@ from .double_definitions import (
     HLSL_DOUBLES,
     double_geometry,
 )
+from .half_helpers import helper_source as half_helper_source
 from .helpers import HELPER_MARK, is_helper
 from .hub_types import (
     BOOL,
@@ -117,7 +118,7 @@ MISSING = {
     "opengl": _names(
         f"{_THREE} {_HALF_CASTS} {_LONG_BITS} sincos tanpi {_ARC} {_SPECIAL} {_BESSEL}"
     ),
-    "directx": _names(f"{_THREE} {_LONG_BITS} tanpi {_ARC} {_SPECIAL} {_BESSEL}"),
+    "directx": _names(f"{_THREE} {_LONG_BITS} fma tanpi {_ARC} {_SPECIAL} {_BESSEL}"),
     "metal": _names(f"rcp mad {_ARC} {_SPECIAL} {_BESSEL}"),
     "mojo": _names(
         f"{_THREE} sign rint fmin fmax mad {_FIELDS} {_EXTENDED} {_PACKS} distance faceforward {_RELATIONS} not "
@@ -169,6 +170,14 @@ _COMPONENTS = {
     "radians": (_F, "T", "T x", "return x * T(0.017453292519943295);"),
     "rcp": (_F, "T", "T x", "return T(1.0) / x;"),
     "mad": ("fiu", "T", "T a, T b, T c", "return a * b + c;"),
+    # A half mad in DXIL can round a binary32 sum onto a half midpoint.
+    # Compute the exact binary16 result before narrowing back to half.
+    "fma": (
+        "f16",
+        "T",
+        "T x, T y, T z",
+        "return T({p}half_fma(float(x), float(y), float(z)));",
+    ),
     "smoothstep": (
         _F,
         "T",
@@ -525,6 +534,9 @@ _HALF_VALUE = """float {p}half_value(uint bits) {
 
 _SHARED_FUNCTIONS = {
     **CORE_FUNCTIONS,
+    "half_fma": (
+        half_helper_source("cgl_half_fma", 1).replace("cgl_half_fma", "{p}half_fma")
+    ),
     # Mojo 1.2 compiles independent SIMD.__divmod__ projections differently.
     # [0] compares x with the rounded product q*y. [1] uses a fused x - q*y.
     # Split each significand into 12-bit pieces to preserve low product bits
