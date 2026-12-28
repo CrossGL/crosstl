@@ -94,3 +94,18 @@ void launch(float* x, float* y) {
         check=True,
         timeout=60,
     )
+
+
+def test_half_helpers_follow_all_public_headers(tmp_path):
+    source = tmp_path / "length.cgl"
+    source.write_text(
+        "shader Norm { half norm(f16vec2 v) { return length(v); } }",
+        encoding="utf-8",
+    )
+    code = translate(str(source), backend="hip", format_output=False)
+    assert (
+        code.index("#endif")
+        < code.index("#include <hip/hip_fp16.h>")
+        < code.index("cgl_to_half(")
+        < code.index("cgl_cgl_half2_length(")
+    )
