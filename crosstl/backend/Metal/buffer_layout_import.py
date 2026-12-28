@@ -267,6 +267,10 @@ class MetalBufferLayoutImport:
         raw = raw.strip()
         if raw.count("&") != 1 or not raw.endswith("&") or "*" in raw:
             return None
+        element = self.metal_reference_array_element(parameter, raw)
+        if element is not None:
+            # The elements are those of the buffer ``constant T*``.
+            return self.metal_buffer_element_layout(element, context)
         try:
             node = self.metal_layout_type(raw[:-1].strip(), ())
         except _Unknown:
@@ -291,6 +295,21 @@ class MetalBufferLayoutImport:
             "or arrays of them, which CrossGL cannot mark packed"
         )
         return None
+
+    def metal_reference_array_element(self, parameter, reference):
+        """The element of ``constant T (&p)[N]`` or ``constant array<T, N>& p``, else ``None``.
+
+        :mod:`.reference_arrays` makes pointers of the ones that a program only reads elements of.
+        """
+        element = str(self.resolve_type_alias(reference[:-1].strip()) or "")
+        sizes = list(getattr(parameter, "array_sizes", None) or [])
+        if not sizes:
+            array = _ARRAY.match(element)
+            return self.resolve_type_alias(array.group(1).strip()) if array else None
+        for size in reversed(sizes[1:]):
+            text = size if isinstance(size, str) else self.format_array_extent(size)
+            element = f"array<{element}, {text}>"
+        return element
 
     def metal_reference_moves_in_cuda(self, parameter):
         """Whether CUDA places a member of the ``T`` of a ``constant T&`` stage-entry parameter elsewhere than MSL.
@@ -326,6 +345,9 @@ class MetalBufferLayoutImport:
         raw = raw.strip()
         if raw.count("&") != 1 or not raw.endswith("&") or "*" in raw:
             return None
+        array_element = self.metal_reference_array_element(parameter, raw)
+        if array_element is not None:
+            return self.metal_buffer_element_layout(array_element, context)
         element = str(self.resolve_type_alias(raw[:-1].strip()))
         try:
             form = self.metal_layout_type(element, ()).form
@@ -413,6 +435,14 @@ class MetalBufferLayoutImport:
             element, f"reference member {member.name}", refuse=lambda reason: None
         )
 
+    def metal_type_has_layout(self, type_text):
+        """Whether the bytes of a value of a type in a buffer are known, which those of a texture are not."""
+        try:
+            self.metal_layout_type(type_text, ())
+        except (_Unknown, _UnfoldedAlignment):
+            return False
+        return True
+
     def metal_layout_type(self, type_text, resolving):
         text = self.resolve_type_alias(type_text.strip())
         text = re.sub(r"^(?:(?:const|volatile)\s+)+", "", str(text)).strip()
@@ -444,6 +474,13 @@ class MetalBufferLayoutImport:
             count = self.metal_layout_extent(array.group(2))
             element = self.metal_layout_type(array.group(1), resolving)
             return _Type("array", element=element, count=count)
+        storage = self.metal_enum_storage_type(text)
+        if storage is not None:
+            # An enumeration takes the bytes of its underlying type.
+            scalar_size = self.metal_layout_scalar_size(storage)
+            if not scalar_size:
+                raise _Unknown(text)
+            return _Type("scalar", scalar=storage.split("::")[-1], size=scalar_size)
         return self.metal_layout_struct(text, resolving)
 
     def metal_layout_vector(self, scalar, lanes, packed):

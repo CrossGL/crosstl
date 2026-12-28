@@ -465,6 +465,9 @@ class MetalIdentifierMixin:
         layout = metal_type_layout(resolved_type)
         if layout is not None:
             return layout
+        storage = self.metal_enum_storage_type(resolved_type)
+        if storage is not None:
+            return metal_type_layout(storage)
 
         array_base, _ = self.generic_type_parts(resolved_type)
         array = (

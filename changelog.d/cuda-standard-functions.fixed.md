@@ -1,1 +1,0 @@
-`std::min`, `std::abs`, `std::log2` and the other `std::` and `cuda::std::` functions of CUDA and HIP device code are translated like the functions without a namespace, and an unnamed function object can be called: `Plus<float>()(a, b)`.

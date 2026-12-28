@@ -36,6 +36,7 @@ __all__ = [
     "check_type_declaration_order",
     "check_type_literal_operands",
     "check_unique_result_ids",
+    "literal_number",
 ]
 
 # Instructions that only attach metadata to an <id>: entry points, execution modes, debug names and annotations.
@@ -164,7 +165,7 @@ def check_type_declaration_order(instructions):
         for _result_id, opcode, operands, _line in instructions
         if opcode == "OpTypeForwardPointer" and operands
     }
-    declared = set()
+    declared = {}
     for result_id, opcode, operands, line in instructions:
         if opcode.startswith("OpType") and opcode != "OpTypeForwardPointer":
             for operand in operands:
@@ -177,8 +178,16 @@ def check_type_declaration_order(instructions):
                     raise SpirvInvalidModuleError(
                         f"{opcode} on line {line} uses {operand} before any instruction declares it"
                     )
+            if opcode in {"OpTypeCooperativeMatrixKHR", "OpTypeCooperativeMatrixNV"}:
+                # OpUndef may be represented by zero in an expression. It
+                # cannot supply the (also zero-valued) MatrixA role.
+                for operand in operands[1:]:
+                    if declared.get(operand) not in {"OpConstant", "OpConstantNull"}:
+                        raise SpirvInvalidModuleError(
+                            f"{opcode} on line {line} requires a static constant id, got {operand}"
+                        )
         if result_id:
-            declared.add(result_id)
+            declared[result_id] = opcode
 
 
 # The literal operands of each scalar, vector and matrix type declaration (SPIR-V specification, type-declaration
@@ -198,7 +207,7 @@ _LONG_VECTOR = (1, (range(2, 1025),))
 _FLOAT_WIDTHS = {1: {16, 32, 64}, 2: {8, 16, 32, 64}}
 
 
-def _literal_number(text):
+def literal_number(text):
     """The value of a decimal or ``0x`` hexadecimal literal operand, or None for any other operand."""
     if not isinstance(text, str):
         return None
@@ -212,14 +221,14 @@ def _literal_number(text):
 def _type_literals_valid(opcode, operands, long_vectors):
     if opcode == "OpTypeFloat":
         widths = _FLOAT_WIDTHS.get(len(operands), ())
-        return bool(widths) and _literal_number(operands[0]) in widths
+        return bool(widths) and literal_number(operands[0]) in widths
     ids, allowed = _TYPE_LITERALS[opcode]
     if opcode == "OpTypeVector" and long_vectors:
         ids, allowed = _LONG_VECTOR
     if len(operands) != ids + len(allowed):
         return False
     return all(
-        _literal_number(text) in values for text, values in zip(operands[ids:], allowed)
+        literal_number(text) in values for text, values in zip(operands[ids:], allowed)
     )
 
 

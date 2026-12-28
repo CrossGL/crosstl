@@ -7,6 +7,7 @@ the compact records to their packages afterwards.
 """
 
 import json
+from threading import Lock
 
 from demos.integrations.mlx.portable_host.trace_records import (
     TraceDigest,
@@ -27,6 +28,7 @@ class TraceAudit:
     def __init__(self, audits, target):
         self.audits = audits
         self.target = target
+        self.write_lock = Lock()
         self.owners = []
         self.identities = []
         self.indexing = 0

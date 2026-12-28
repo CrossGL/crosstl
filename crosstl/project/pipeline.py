@@ -225,6 +225,7 @@ from crosstl.translator.codegen import (
     get_backend_extension,
     get_codegen,
     normalize_backend_name,
+    target_profiles,
 )
 from crosstl.translator.codegen.array_utils import prepend_array_dimension
 from crosstl.translator.codegen.directx_codegen import DirectXSoftwareSubgroupError
@@ -305,6 +306,7 @@ from crosstl.translator.semantics.narrow_storage import (
     recording_kept_source_bytes,
     request_narrow_buffer_layout,
 )
+from crosstl.translator.semantics.subgroup_matrices import keep_native_matrices
 from crosstl.translator.semantics.word_view_fallback import (
     generate_or_view_words,
     request_word_views,
@@ -1743,6 +1745,9 @@ TARGET_SOURCE_OPTIONS_KEY = "target_options"
 SOFTWARE_SUBGROUP_WIDTH_SOURCE_OPTION = "software_subgroup_width"
 SOFTWARE_SUBGROUP_APPLICABILITY_SOURCE_OPTION = "software_subgroup_applicability"
 DISPATCH_REGION_SOURCE_OPTION = "dispatch_region"
+METAL_BOOLEAN_CONVERSION_OPTION = "binary32_boolean_conversion_profile"
+STORAGE_IMAGE_FORMATS_OPTION = "storage_image_formats"
+STORAGE_IMAGE_FORMAT_SOURCES = frozenset({"directx", "metal"})
 COOPERATIVE_MATRIX_SOFTWARE_LOWERING_SOURCE_OPTION = (
     "cooperative_matrix_software_lowering"
 )
@@ -2040,11 +2045,13 @@ REPORT_ARTIFACT_PROVENANCE_FIELDS = frozenset(
         "dispatchRegion",
         "dispatchRegionProgram",
         "softwareSubgroupPolicy",
+        "targetProfile",
         "cooperativeMatrixMmaProfile",
         "binary32DivisionProfile",
         "binary16RemainderProfile",
         "binary16WideningProfile",
         "narrowBufferLayout",
+        "binary32BooleanConversionProfile",
         "binary32ComparisonProfile",
         "binary32RemainderProfile",
         "binary32AdditiveProfile",
@@ -3726,8 +3733,21 @@ def _as_entry_point_selection_mapping(
     return result
 
 
+def _storage_image_formats(value: Any) -> dict[str, str]:
+    from ..backend.storage_image_texels import StorageImageFormats
+
+    return StorageImageFormats(value).formats
+
+
+def _metal_boolean_conversion_profile(value: Any) -> dict[str, str]:
+    from crosstl.backend.Metal.boolean_conversions import boolean_conversion_profile
+
+    return boolean_conversion_profile(value)
+
+
 def _as_source_pattern_options(
     value: Any,
+    source_backend: str,
     *,
     field_name: str,
 ) -> dict[str, dict[str, Any]]:
@@ -3751,6 +3771,22 @@ def _as_source_pattern_options(
                     )
                 except ValueError as exc:
                     raise ValueError(f"{source_path}.{per_source_name}: {exc}") from exc
+                continue
+            if (
+                source_backend == "metal"
+                and per_source_name == METAL_BOOLEAN_CONVERSION_OPTION
+            ):
+                normalized_pattern_options[per_source_name] = (
+                    _metal_boolean_conversion_profile(per_source_value)
+                )
+                continue
+            if (
+                source_backend in STORAGE_IMAGE_FORMAT_SOURCES
+                and per_source_name == STORAGE_IMAGE_FORMATS_OPTION
+            ):
+                normalized_pattern_options[per_source_name] = _storage_image_formats(
+                    per_source_value
+                )
                 continue
             if per_source_name == LINKED_SOURCES_OPTION:
                 normalized_pattern_options[per_source_name] = _as_str_list(
@@ -3789,6 +3825,7 @@ def _as_source_option_table(
         if name == SOURCE_OPTION_PATTERNS_KEY:
             normalized_options[name] = _as_source_pattern_options(
                 option_value,
+                source_backend,
                 field_name=_mapping_key_path(option_path, name),
             )
             continue
@@ -3840,6 +3877,15 @@ def _as_source_option_table(
                 raise ValueError(
                     f"{_mapping_key_path(option_path, name)}: {exc}"
                 ) from exc
+            continue
+        if (
+            source_backend in STORAGE_IMAGE_FORMAT_SOURCES
+            and name == STORAGE_IMAGE_FORMATS_OPTION
+        ):
+            normalized_options[name] = _storage_image_formats(option_value)
+            continue
+        if source_backend == "metal" and name == METAL_BOOLEAN_CONVERSION_OPTION:
+            normalized_options[name] = _metal_boolean_conversion_profile(option_value)
             continue
         if name == LINKED_SOURCES_OPTION:
             normalized_options[name] = _as_str_list(
@@ -4308,6 +4354,21 @@ def _normalized_targets(targets: Sequence[str] | str) -> list[str]:
         if normalized not in normalized_targets:
             normalized_targets.append(normalized)
     return normalized_targets
+
+
+def _project_vulkan_profile(targets):
+    """Keep the native matrix profile through planning, which keys artifacts by backend."""
+    if isinstance(targets, str):
+        targets = [targets]
+    options = target_profiles("vulkan")
+    selected = set()
+    for name in targets:
+        if normalize_backend_name(name) == "vulkan":
+            key = name.strip().lower()
+            selected.add(key if key in options else None)
+    if len(selected) > 1:
+        raise ValueError("Choose one Vulkan profile per project output directory")
+    return next(iter(selected), None)
 
 
 def _supported_target_names() -> list[str]:
@@ -10361,6 +10422,7 @@ class _ProjectTranslationWorkerContext:
     format_output: bool
     output_dir_blocked: bool
     publication_staging_token: str
+    vulkan_profile: str | None = None
 
 
 _PROJECT_TRANSLATION_WORKER_CONTEXT: _ProjectTranslationWorkerContext | None = None
@@ -10388,7 +10450,13 @@ def _run_project_translation_worker(
     try:
         report = _translate_project_impl(
             context.config,
-            targets=(request.target,),
+            targets=(
+                (
+                    context.vulkan_profile
+                    if request.target == "vulkan" and context.vulkan_profile
+                    else request.target
+                ),
+            ),
             output_dir=None,
             variants=None,
             format_output=context.format_output,
@@ -11114,6 +11182,7 @@ def _project_translation_timeout_result(
 
 def _translate_project_jobs_concurrently(
     *,
+    vulkan_profile: str | None = None,
     config: ProjectConfig,
     scan: ProjectScan,
     targets: Sequence[str],
@@ -11152,6 +11221,7 @@ def _translate_project_jobs_concurrently(
 
     context = _ProjectTranslationWorkerContext(
         config=config,
+        vulkan_profile=vulkan_profile,
         dispatch_artifact_plan=scan.dispatch_artifact_plan,
         metadata_source_matches=metadata_source_matches,
         preserve_source_suffix=frozenset(preserve_source_suffix),
@@ -11440,6 +11510,7 @@ def _project_translation_checkpoint_identity(
     scan: ProjectScan,
     targets: Sequence[str],
     *,
+    vulkan_profile: str | None = None,
     format_output: bool,
     validate: bool,
     run_toolchains: bool,
@@ -11458,6 +11529,8 @@ def _project_translation_checkpoint_identity(
         "validate": validate,
         "runToolchains": run_toolchains,
     }
+    if vulkan_profile:
+        invocation["vulkanProfile"] = vulkan_profile
     linked = linked_source_hashes(
         scan.config.root,
         [
@@ -14857,6 +14930,7 @@ def _calls_with_other_types(
     function_name: str,
     templates_by_name: Mapping[str, Any],
     parameters: Mapping[str, str],
+    cache: _MetalMaterializationTypeEnvironmentCache,
 ) -> set[str]:
     """The templates that ``function_name`` calls with an argument of another type than ``parameters`` give by name.
 
@@ -14864,7 +14938,6 @@ def _calls_with_other_types(
     """
     found: set[str] = set()
     template_spans = preprocessor._find_template_declaration_spans(source)
-    cache = _MetalMaterializationTypeEnvironmentCache()
     for function in preprocessor._find_non_template_function_definitions(
         source, template_spans
     ):
@@ -15072,6 +15145,7 @@ def _materialize_inherited_source_template_helpers(
                     materialized_name,
                     templates_by_name,
                     parameters,
+                    _MetalMaterializationTypeEnvironmentCache(),
                 )
             if child_name in other_types:
                 continue
@@ -15128,6 +15202,9 @@ def _materialize_inherited_source_template_helpers(
     ):
         function_spans_by_name.setdefault(function.name, []).append(function.span)
 
+    # All contexts see the same materialized text until the replacements are
+    # applied. A generated child above has its own source and needs a fresh cache.
+    type_cache = _MetalMaterializationTypeEnvironmentCache()
     call_replacements: list[tuple[int, int, str]] = []
     for context in source_contexts:
         replacements_by_name: dict[str, str] = {}
@@ -15139,6 +15216,7 @@ def _materialize_inherited_source_template_helpers(
                 context.materialized_name,
                 templates_by_name,
                 context.parameters,
+                type_cache,
             )
             if helper_names
             else set()
@@ -15499,7 +15577,7 @@ class _MetalMaterializationTypeEnvironmentCache:
     struct_field_environments: (
         list[tuple[tuple[int, int], str, dict[str, str]]] | None
     ) = None
-    struct_fields_by_name: dict[str, dict[str, str]] | None = None
+    struct_fields_by_name: dict[str, dict[str, str]] = field(default_factory=dict)
     lexical_scopes: list[tuple[int, int]] | None = None
     # The declaration scan of each function body, by body span, of ``statement_scan_source``.
     statement_scans: dict[tuple[int, int], DeclarationScan] = field(
@@ -17776,7 +17854,7 @@ def _metal_function_type_environment(
     )
     struct_fields_by_name = (
         cache.struct_fields_by_name
-        if cache is not None and cache.struct_fields_by_name is not None
+        if cache is not None
         else {
             struct_name: field_types
             for _span, struct_name, field_types in struct_field_environments
@@ -19628,11 +19706,17 @@ def _metal_typedef_alias_parts(
 
 def _metal_local_integer_constants_before(
     source: str,
-    block_start: int,
+    block: tuple[int, int],
     position: int,
+    scans: dict[tuple[int, int], DeclarationScan],
 ) -> dict[str, str]:
+    # Only completed declarations are visible. Their start and end do not
+    # depend on the later statements in the same block.
+    scan = declaration_scan(source, block[0] + 1, block[1] - 1, scans)
     constants: dict[str, str] = {}
-    for start, end in statement_spans(source, block_start + 1, position):
+    for start, end in scan.outer:
+        if end > position:
+            break
         constant = _metal_local_constant_declaration(source[start:end], constants)
         if constant is None:
             continue
@@ -21060,6 +21144,7 @@ def _inline_metal_concrete_using_template_aliases(
         )
     )
     aliases: list[dict[str, Any]] = []
+    constant_scans: dict[tuple[int, int], DeclarationScan] = {}
     alias_spans: list[tuple[int, int]] = []
     excluded = list(excluded_spans)
     i = 0
@@ -21144,16 +21229,14 @@ def _inline_metal_concrete_using_template_aliases(
         if preprocessor._containing_span(i, concrete_struct_spans) is not None:
             i = semicolon + 1
             continue
-        scope_start, scope_end = scope_span
+        scope_end = scope_span[1]
         scoped_aliases = {
             str(alias["name"]): str(alias["type"])
             for alias in aliases
             if alias_visible_in_scope(alias, i, scope_end)
         }
         scoped_constants = _metal_local_integer_constants_before(
-            source,
-            scope_start,
-            i,
+            source, scope_span, i, constant_scans
         )
         alias_type = _metal_resolve_type_identifiers(
             preprocessor,
@@ -21253,16 +21336,14 @@ def _inline_metal_concrete_using_template_aliases(
         elif "_" in ident and ident in embedded_identifier_names:
             scope_span = _metal_enclosing_block_span(block_spans, i)
             if scope_span is not None:
-                scope_start, scope_end = scope_span
+                scope_end = scope_span[1]
                 scoped_aliases = {
                     str(alias["name"]): str(alias["type"])
                     for alias in aliases
                     if alias_visible_in_scope(alias, i, scope_end)
                 }
                 scoped_constants = _metal_local_integer_constants_before(
-                    source,
-                    scope_start,
-                    i,
+                    source, scope_span, i, constant_scans
                 )
                 embedded_replacements = {
                     **scoped_aliases,
@@ -25150,6 +25231,7 @@ def _cooperative_matrix_failure_details(
     if _translation_failure_diagnostic_code(exc) not in {
         "project.translate.directx-cooperative-matrix-unsupported",
         "project.translate.opengl-cooperative-matrix-unsupported",
+        "project.translate.spirv-cooperative-matrix-unverified",
     }:
         return {}
 
@@ -25161,6 +25243,8 @@ def _cooperative_matrix_failure_details(
     contract = {}
     fields = {
         "operation": getattr(exc, "operation", None),
+        "uniformity": getattr(exc, "uniformity", None),
+        "controllingExpression": getattr(exc, "controlling_expression", None),
         "elementType": getattr(matrix_type, "element_type", None),
         "rows": getattr(matrix_type, "rows", None),
         "columns": getattr(matrix_type, "cols", None),
@@ -27954,6 +28038,7 @@ def _crossgl_ast_for_project_target(
     include_paths: Sequence[str],
     defines: Mapping[str, str],
     source_options: Mapping[str, Any],
+    profile: str | None = None,
     source_is_materialized: bool = False,
     frozen_constants: Sequence[Mapping[str, Any]] = (),
     entry_point: str | None = None,
@@ -28011,10 +28096,13 @@ def _crossgl_ast_for_project_target(
     link_sources(
         ast, input_path, split_linked_sources(source_options)[0], target, load=None
     )
-    ast = fold_frozen_specialization_branches(ast, frozen_constants)
+    ast = fold_frozen_specialization_branches(
+        ast, frozen_constants, entry_point=entry_point
+    )
     if word_views:
         request_word_views(ast)
     request_narrow_buffer_layout(ast, narrow_buffer_layout, target)
+    keep_native_matrices(ast, profile or target)
     apply_rule_carrying(ast, original_source_backend, target, entry_point)
     return ast
 
@@ -28597,6 +28685,7 @@ def _validate_project_dispatch_region_execution(
 
 def _generate_project_target_from_crossgl_ast(
     *,
+    profile: str | None = None,
     ast: Any,
     target: str,
     output_path: Path,
@@ -28619,7 +28708,7 @@ def _generate_project_target_from_crossgl_ast(
     provenance: dict[str, Any] | None = None,
     index_ranges: str | None = None,
 ) -> str:
-    codegen = get_codegen(target)
+    codegen = get_codegen(profile or target)
     if index_ranges is not None:
         codegen.set_index_ranges(index_ranges)
     if cooperative_matrix_software_lowering is not None:
@@ -29713,8 +29802,12 @@ def _translate_project_impl(
         )
     config = _config_with_selected_variants(config, variants)
 
-    selected_targets = _normalized_targets(
-        targets if targets is not None else config.targets
+    requested_targets = targets if targets is not None else config.targets
+    selected_targets = _normalized_targets(requested_targets)
+    vulkan_profile = (
+        _project_vulkan_profile(requested_targets)
+        if "vulkan" in selected_targets
+        else None
     )
     if not selected_targets:
         selected_targets = ["cgl"]
@@ -29778,6 +29871,7 @@ def _translate_project_impl(
             _project_translation_checkpoint_identity(
                 scan,
                 selected_targets,
+                vulkan_profile=vulkan_profile,
                 format_output=format_output,
                 validate=validate,
                 run_toolchains=run_toolchains,
@@ -29792,6 +29886,7 @@ def _translate_project_impl(
     ) and translation_job_override is None:
         _translate_project_jobs_concurrently(
             config=config,
+            vulkan_profile=vulkan_profile,
             scan=scan,
             targets=selected_targets,
             dispatch_artifacts=dispatch_artifacts,
@@ -29977,7 +30072,7 @@ def _translate_project_impl(
                         "binary32_multiplication_profile"
                     )
                     if (
-                        unit.source_backend in {"metal", "directx"}
+                        unit.source_backend in {"metal", "directx", "cuda", "hip"}
                         and multiplication_profile is not None
                     ):
                         if multiplication_profile not in ("rne-gradual", "rne-flush"):
@@ -30027,6 +30122,13 @@ def _translate_project_impl(
                         artifact["provenance"][
                             "binary32RemainderProfile"
                         ] = remainder_profile
+                    boolean_profile = source_options.get(
+                        METAL_BOOLEAN_CONVERSION_OPTION
+                    )
+                    if unit.source_backend == "metal" and boolean_profile is not None:
+                        artifact["provenance"]["binary32BooleanConversionProfile"] = (
+                            _metal_boolean_conversion_profile(boolean_profile)
+                        )
                     comparison_profile = source_options.get(
                         "binary32_comparison_profile"
                     )
@@ -30508,8 +30610,11 @@ def _translate_project_impl(
                             if linked_sources
                             else {}
                         )
+                    profile = vulkan_profile if target == "vulkan" else None
+                    if profile:
+                        artifact["provenance"]["targetProfile"] = profile
                     translate_kwargs: dict[str, Any] = {
-                        "backend": target,
+                        "backend": profile or target,
                         "save_shader": str(output_path),
                         "format_output": format_output,
                         "source_backend": translation_source_backend,
@@ -30528,6 +30633,7 @@ def _translate_project_impl(
                     crossgl_ast = None
                     import_crossgl_ast = functools.partial(
                         _crossgl_ast_for_project_target,
+                        profile=profile,
                         input_path=translation_input_path,
                         source_backend=translation_source_backend,
                         original_source_backend=unit.source_backend,
@@ -30744,6 +30850,7 @@ def _translate_project_impl(
                                     split_artifact["execution"] = split_execution
                                     try:
                                         split_source = _generate_project_target_or_view_words(
+                                            profile=profile,
                                             dispatch_region=dispatch_region,
                                             provenance=split_artifact["provenance"],
                                             index_ranges=index_ranges,
@@ -30855,6 +30962,7 @@ def _translate_project_impl(
                                 artifact["execution"] = execution
                                 try:
                                     generated_source = _generate_project_target_or_view_words(
+                                        profile=profile,
                                         dispatch_region=dispatch_region,
                                         provenance=artifact["provenance"],
                                         index_ranges=index_ranges,
@@ -30937,6 +31045,7 @@ def _translate_project_impl(
                                 dispatch_region, artifact.get("execution")
                             )
                         generated_source = _generate_project_target_or_view_words(
+                            profile=profile,
                             dispatch_region=dispatch_region,
                             provenance=artifact["provenance"],
                             index_ranges=index_ranges,
@@ -48488,6 +48597,11 @@ def _provenance_contract_reasons(
             reasons.append(
                 f"{prefix}.softwareSubgroupPolicy requires DirectX or OpenGL"
             )
+    if "targetProfile" in provenance and (
+        artifact.get("target") != "vulkan"
+        or provenance["targetProfile"] not in target_profiles("vulkan")
+    ):
+        reasons.append(f"{prefix}.targetProfile requires a supported Vulkan profile")
     if "cooperativeMatrixMmaProfile" in provenance:
         if artifact.get("target") not in {"directx", "opengl"}:
             reasons.append(
@@ -48545,9 +48659,9 @@ def _provenance_contract_reasons(
                 f"{prefix}.floatingContractionProfile must be rne-gradual or rne-flush"
             )
     if "binary32MultiplicationProfile" in provenance:
-        if artifact.get("sourceBackend") not in {"metal", "directx"}:
+        if artifact.get("sourceBackend") not in {"metal", "directx", "cuda", "hip"}:
             reasons.append(
-                f"{prefix}.binary32MultiplicationProfile requires a Metal or DirectX source"
+                f"{prefix}.binary32MultiplicationProfile requires a Metal, DirectX, CUDA or HIP source"
             )
         if provenance["binary32MultiplicationProfile"] not in (
             "rne-gradual",
@@ -48565,6 +48679,19 @@ def _provenance_contract_reasons(
         ):
             reasons.append(
                 f"{prefix}.binary32RemainderProfile must be preserve-subnormals or flush-arithmetic-subnormals"
+            )
+    if "binary32BooleanConversionProfile" in provenance:
+        if artifact.get("sourceBackend") != "metal":
+            reasons.append(
+                f"{prefix}.binary32BooleanConversionProfile requires a Metal source"
+            )
+        try:
+            _metal_boolean_conversion_profile(
+                provenance["binary32BooleanConversionProfile"]
+            )
+        except ValueError as exc:
+            reasons.append(
+                f"{prefix}.binary32BooleanConversionProfile is invalid ({exc})"
             )
     if "binary32ComparisonProfile" in provenance:
         if artifact.get("sourceBackend") != "metal":
@@ -48758,7 +48885,7 @@ def _provenance_contract_reasons(
             )
         expected_multiplication_profile = (
             options.get("binary32_multiplication_profile")
-            if artifact["sourceBackend"] in {"metal", "directx"}
+            if artifact["sourceBackend"] in {"metal", "directx", "cuda", "hip"}
             else None
         )
         if (
@@ -48776,6 +48903,18 @@ def _provenance_contract_reasons(
         if provenance.get("floatingContractionProfile") != expected_contraction_profile:
             reasons.append(
                 f"{prefix}.floatingContractionProfile must match the resolved project source options"
+            )
+        expected_boolean_profile = (
+            options.get(METAL_BOOLEAN_CONVERSION_OPTION)
+            if artifact["sourceBackend"] == "metal"
+            else None
+        )
+        if (
+            provenance.get("binary32BooleanConversionProfile")
+            != expected_boolean_profile
+        ):
+            reasons.append(
+                f"{prefix}.binary32BooleanConversionProfile must match the resolved project source options"
             )
         expected_comparison_profile = (
             options.get("binary32_comparison_profile")
@@ -53940,16 +54079,17 @@ def _subgroup_width_rule_mapping_contract_reasons(
     return reasons
 
 
-def _dispatch_region_options_contract_reasons(
-    prefix: str, options: Mapping[str, Any]
+def _structured_source_option_reasons(
+    prefix: str, options: Mapping[str, Any], validators: Mapping[str, Any]
 ) -> list[str]:
-    if DISPATCH_REGION_SOURCE_OPTION not in options:
-        return []
-    try:
-        DispatchRegion.from_json(options[DISPATCH_REGION_SOURCE_OPTION])
-    except ValueError as exc:
-        return [f"{prefix}.{DISPATCH_REGION_SOURCE_OPTION}: {exc}"]
-    return []
+    reasons = []
+    for name, validator in validators.items():
+        if name in options:
+            try:
+                validator(options[name])
+            except ValueError as exc:
+                reasons.append(f"{prefix}.{name}: {exc}")
+    return reasons
 
 
 def _source_options_mapping_contract_reasons(prefix: str, value: Any) -> list[str]:
@@ -53966,8 +54106,15 @@ def _source_options_mapping_contract_reasons(prefix: str, value: Any) -> list[st
         if not isinstance(options, Mapping):
             reasons.append(f"{option_prefix} must be an object")
             continue
+        validators = {DISPATCH_REGION_SOURCE_OPTION: DispatchRegion.from_json}
+        if source_backend in STORAGE_IMAGE_FORMAT_SOURCES:
+            validators[STORAGE_IMAGE_FORMATS_OPTION] = _storage_image_formats
+        if source_backend == "metal":
+            validators[METAL_BOOLEAN_CONVERSION_OPTION] = (
+                _metal_boolean_conversion_profile
+            )
         reasons.extend(
-            _dispatch_region_options_contract_reasons(option_prefix, options)
+            _structured_source_option_reasons(option_prefix, options, validators)
         )
         for name, option_value in options.items():
             if not _is_non_empty_string(name):
@@ -53996,15 +54143,15 @@ def _source_options_mapping_contract_reasons(prefix: str, value: Any) -> list[st
                     if any(
                         not isinstance(pattern_value, (str, int, bool))
                         for pattern_key, pattern_value in pattern_options.items()
-                        if pattern_key != DISPATCH_REGION_SOURCE_OPTION
+                        if pattern_key not in validators
                     ):
                         reasons.append(
                             f"{pattern_prefix} values must be strings, "
                             "integers, or booleans"
                         )
                     reasons.extend(
-                        _dispatch_region_options_contract_reasons(
-                            pattern_prefix, pattern_options
+                        _structured_source_option_reasons(
+                            pattern_prefix, pattern_options, validators
                         )
                     )
                 continue
@@ -54030,8 +54177,8 @@ def _source_options_mapping_contract_reasons(prefix: str, value: Any) -> list[st
                         reasons.append(f"{target_prefix} must be an object")
                         continue
                     reasons.extend(
-                        _dispatch_region_options_contract_reasons(
-                            target_prefix, target_options
+                        _structured_source_option_reasons(
+                            target_prefix, target_options, validators
                         )
                     )
                     for (
@@ -54082,19 +54229,19 @@ def _source_options_mapping_contract_reasons(prefix: str, value: Any) -> list[st
                                     for pattern_key, pattern_value in (
                                         pattern_options.items()
                                     )
-                                    if pattern_key != DISPATCH_REGION_SOURCE_OPTION
+                                    if pattern_key not in validators
                                 ):
                                     reasons.append(
                                         f"{pattern_prefix} values must be strings, "
                                         "integers, or booleans"
                                     )
                                 reasons.extend(
-                                    _dispatch_region_options_contract_reasons(
-                                        pattern_prefix, pattern_options
+                                    _structured_source_option_reasons(
+                                        pattern_prefix, pattern_options, validators
                                     )
                                 )
                             continue
-                        if target_option_name == DISPATCH_REGION_SOURCE_OPTION:
+                        if target_option_name in validators:
                             continue
                         if not isinstance(target_option_value, (str, int, bool)):
                             reasons.append(
@@ -54102,7 +54249,7 @@ def _source_options_mapping_contract_reasons(prefix: str, value: Any) -> list[st
                                 "integers, booleans, or source_patterns objects"
                             )
                 continue
-            if name == DISPATCH_REGION_SOURCE_OPTION:
+            if name in validators:
                 continue
             if not isinstance(option_value, (str, int, bool)):
                 reasons.append(

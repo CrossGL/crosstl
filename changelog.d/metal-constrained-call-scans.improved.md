@@ -1,1 +1,0 @@
-- Metal sources in which many calls instantiate constrained templates translate faster: PyTorch's `Sort.metal` in 395 s instead of 690 s.

@@ -51,8 +51,8 @@ sources at their pinned commits, checks their digests and caches them. No featur
 ### 3. Each feature is checked by the target's reference validator
 
 For every feature the engine generates a minimal probe, in CrossGL for output and in the source language for input.
-SPIR-V is compiler output rather than a language people write, so its input probe is the module glslang compiles the
-feature's GLSL probe to.
+The SPIR-V input probe is the module glslang compiles from GLSL. Where GLSL cannot express a construct,
+DXC compiles the HLSL probe or slangc compiles its Slang equivalent.
 It translates the probe and validates the result with `glslangValidator` (GLSL), DXC (HLSL), `spirv-val`
 (SPIR-V), naga or Tint (WGSL), `xcrun metal` on a macOS runner (Metal), nvcc (CUDA), hipcc (HIP), slangc
 compiling to SPIR-V, or to HLSL that DXC checks for a function SPIR-V lacks or slangc cannot write as valid SPIR-V,
@@ -61,6 +61,13 @@ rustc with the rust-gpu backend (Rust) or clang for its SPIR target (OpenCL C); 
 Input probes are validated by emitting the imported CrossGL back to the source language. Clang 18 checks OpenCL C 3.0 for SPIR
 on both the native round trip and the separate CrossGL output probes. Older reports checked OpenCL C input by
 translating to HLSL. The OpenCL C to HLSL cell now measures that translation separately with DXC.
+
+The SPIR-V to Metal cell builds the GLSL inputs locally. When DXC or slangc is absent on macOS,
+it can reuse the original assembly from a supported Linux compute input. The published input row
+keeps at most 16 modules of up to 16 KiB each. A digest binds each module to the current probe source,
+entry point, compiler version and lowering recipe. The worker checks the compute entry point and runs
+`spirv-as` and `spirv-val` again. Missing or mismatched inputs stay untested. The worker translates the
+module afresh and checks the result with `xcrun metal`. This cell measures compilation only.
 Slang's eight OptiX traversal queries need the SDK headers in addition to slangc and nvcc. To check them,
 set `CROSSTL_COVERAGE_OPTIX_INCLUDE` to the SDK's `include` directory containing `optix.h` and `optix_device.h`.
 For example, with the [OptiX 9.1.0 headers](https://github.com/NVIDIA/optix-dev/tree/v9.1.0/include) installed
@@ -74,6 +81,10 @@ CROSSTL_COVERAGE_OPTIX_INCLUDE=/opt/optix/include python -m tools.coverage run \
 The checker compiles closest-hit shaders to CUDA and inspects the PTX for the query and its result stores.
 This measures compilation only. Running a ray tracing pipeline would also require a device, a scene and
 valid traversable handles. Without the SDK headers both directions stay untested.
+
+CUDA and Slang reports identify nvcc by its release and build. An unreadable release prevents the
+checker from reusing a cached compiler verdict. When the Slang worker checks an OptiX probe, the
+report also records the SHA-256 digest of the SDK headers used for that check.
 
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
@@ -113,6 +124,23 @@ A mixed comparison records both devices as one runtime, for example `webgpu-vulk
 Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. Selecting only
 `--runtimes vulkan-lavapipe` preserves the SPIR-V path and its validation diagnostics.
 
+The Linux job runs twelve WebGL 2 graphics probes on headless Chromium's SwiftShader renderer.
+The browser compiles the native and translated stages unchanged, each with the same companion
+stage. Four vertex probes capture positions and point size by transform feedback across three
+vertices and two instances. Eight fragment probes use a four-by-four floating-point framebuffer.
+They check pixel centers, discard, both face orientations, flat interpolation, point coordinates,
+both color attachments and exact depth equality. The host verifies the native values before
+judging the translation. These checks are separate from linking individual shaders on Mesa.
+The WebGL templates that write only a local array receive no execution credit.
+
+For a local replay, install the locked Node packages with
+`npm ci --prefix tools/coverage/webgpu --ignore-scripts` and set `CROSSTL_COVERAGE_PLAYWRIGHT`
+to the absolute path of `tools/coverage/webgpu/node_modules/playwright-core`.
+Use the system Google Chrome or Chromium, or install the pinned headless shell with
+`node "$CROSSTL_COVERAGE_PLAYWRIGHT/cli.js" install --only-shell chromium`.
+Select `--execute --runtimes webgl2-swiftshader`. Measured features retain the browser version,
+WebGL version and renderer in their details.
+
 llvmpipe's OpenGL lacks extensions such as the explicit arithmetic types, so when it rejects a
 native GLSL probe, or a 4.60 translation it can only compile as 4.50, both run again as the SPIR-V glslang writes for
 them on lavapipe. CI executes the Metal rows on the macOS job, the GLSL, SPIR-V, HLSL, Slang and WGSL rows on Mesa's
@@ -124,14 +152,40 @@ context, and of each GLSL ES and WebGL 2 probe in an OpenGL ES 3.2 context, on l
 separable program; a translation the driver rejects or cannot link, where the native probe links, is wrong, and the
 row gives the number linked.
 
-For GLSL ES, the Linux job also dispatches eligible buffer-only compute shaders in the same OpenGL ES
+For GLSL ES, the Linux job also dispatches eligible compute shaders in the same OpenGL ES
 3.2 context. The input row compares the native probe with its round trip through CrossGL. The output row
 compares the native probe with the GLSL ES generated from the corresponding CrossGL probe. Each shader
 gets fresh input buffers and a guarded output buffer. Both dispatches must produce comparable evidence
 before the row gets execution credit. A missing context or invalid reference cannot establish a wrong
-translation. These checks use one invocation per workgroup and exclude uniforms, textures, shared
-memory and atomics. Graphics and WebGL probes retain their link verdicts. Select this runtime directly
-with `--execute --runtimes opengles-llvmpipe`.
+translation. A native vector or matrix must write every component, excluding std430 padding.
+Uniform probes bind one std140 block at binding 3. The host checks the reflected block size and
+binding and requires the native results to vary across different inputs to the block. Boolean probes
+exercise both values for each lane. For the eight unsigned atomic memory functions, each invocation
+owns one output word. The host checks every native update against a 32-bit calculation, including
+wraparound and both outcomes of compare-and-swap. These probes measure final values only and make
+no claim about contention, ordering or the previous value returned by an operation.
+
+The eight unsigned image atomic functions also return the previous texel value. Each invocation
+owns one distinct interior texel in a fresh R32UI image. The host verifies the linked image unit,
+the uploaded data, every returned word and all image contents after the dispatch. A write to a
+different texel is observable even if the value returned by the operation is correct.
+
+For the five 2D storage resource probes the destination is always texel zero, so the worker
+dispatches exactly one invocation. It checks the unsigned, normalized or floating-point result
+in the declared format, every untouched texel and the output buffer. The two-image case must
+read the first image, preserve it in full and update only the second image.
+
+The 2D sampler probes use a 32 by 16 floating-point texture with a distinct pattern at every mip
+level. The native and round-trip programs must retain their explicit units. The standalone CrossGL
+probe allocates its first OpenGL texture at unit zero. The worker checks the linked sampler type,
+unit and array size, then compares the two programs using the same data. Queries must report the
+expected mip dimensions. For sampling, each component must track a known change to the texels
+between launches, with independent changes to the two textures of an array. Fetch coordinates
+and mip indices stay in bounds and projective coordinates have a nonzero divisor.
+
+These checks use one invocation per workgroup and exclude other loose uniforms and textures, shared
+memory and atomic counters. Graphics and WebGL probes retain their link verdicts.
+Select this runtime directly with `--execute --runtimes opengles-llvmpipe`.
 
 The native OpenCL and GLSL ES checks for `short-circuit-logic` repeat six input pairs. They cover
 zero divisors and both ways to enter the second branch. Lanes 3 and 4 of every group retain their
@@ -151,15 +205,23 @@ If glslang specifically rejects `GL_EXT_clip_cull_distance` or
 `GL_OES_viewport_array` as unsupported, the ES clip-distance, cull-distance and viewport-index probes
 can instead use an ES driver advertising that exact extension. Both original and translated shaders must
 compile and link in the same ES 3.2 context without source changes. Each feature records the driver's name
-and version alongside the glslang diagnostic. Without such a driver these probes stay untested.
+and version alongside the glslang diagnostic. In the translation matrix, the driver checks the target's
+own ES probe alongside the shader translated from the recorded source language. Without such a driver
+these probes stay untested.
 
 The OpenCL C rows run scalar-buffer compute probes on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers and 64 work-groups of one work-item. The host
 accepts a known layout with one to three global input buffers and one output buffer, indexed by the global
-invocation ID. It checks all output words, eight guard words and every input word after the launch. Integer
-results must match bit for bit, including words that look like floating-point NaNs. A failed native launch or
-an incomplete reference leaves the probe unmeasured at runtime. After a successful reference, a rejected
-translation, a changed input or guard, or different results count as wrong. Matrix cells do not use PoCL.
+invocation ID. For signed integer atomic probes, the output is preloaded and each work-item updates
+its own slot. Increment and decrement need no additional input buffer. The host verifies the device's
+atomic word size and alignment and checks native results against signed integer arithmetic before
+comparing the translation. These checks cover the resulting values. Contention and memory ordering
+require separate tests. Weak exchanges, loads without a visible result and operations on flags remain
+compile-only. The host checks all output words, eight guard words and every input word after the launch.
+Integer results must match bit for bit, including words that look like floating-point NaNs.
+A failed native launch or an incomplete reference leaves the probe unmeasured at runtime. After a successful
+reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
+cells do not use PoCL.
 
 To measure both directions with the pinned packages below, run
 `CROSSTL_COVERAGE_CLANG=clang-18 python -m tools.coverage run --backend opencl --execute --runtimes opencl-pocl --strict --output opencl.json`.
@@ -179,11 +241,31 @@ CROSSTL_COVERAGE_CLANG=clang-18 CROSSTL_COVERAGE_CHECK_OPENCL=1 python -m pytest
     tests/coverage/test_opencl_readback.py tests/coverage/test_opencl_hlsl.py
 ```
 
+The scheduled and manual Linux resource checks also run the original OpenCL C sampler probes on PoCL.
+They compare the exact pixels with GLSL, HLSL, Rust, Slang, SPIR-V and WGSL output on lavapipe. The WGSL
+shader reads a 1D array as a single row of a 2D array. PoCL needs image support for read-only RGBA float
+textures, including arrays. The tests verify both array layers are available, change the sampler from repeat
+to clamp, and check that the input and output guard are intact. They run after the coverage upload and
+leave matrix scores and stand-in comparisons unchanged. With the Linux Coverage job's compilers and
+devices installed, run
+
+```sh
+CROSSTL_CONFORMANCE_MESA=host CROSSTL_CONFORMANCE_NATIVE=1 python -m tools.pytest_required -q -rs \
+    tests/conformance/test_opencl_sampling.py
+```
+
 Every coverage probe has a shader entry point. The input row checks that the CrossGL import contains code before
 translating it back. The input, output and matrix probes also check the translated source after the compiler accepts
 it. A library can compile without a kernel in CUDA, HIP or OpenCL C, without `main` in GLSL and GLSL ES, or without
 a top-level function in Mojo. The requested stage must also survive in WGSL and in the explicit entry points
 of Rust, Slang and SPIR-V modules. Losing the probe's entry point counts as a wrong result.
+
+For CUDA, HIP, OpenCL C, GLSL, GLSL ES and Mojo, the checker also catches an empty compute entry when the
+original probe writes an output. For Mojo this check applies only to a single undecorated function
+containing just `pass` or a bare `return`. The OpenCL C rows compare known scalar buffer layouts before dispatch.
+A missing output argument, an unused read-only output or a direct vector store at the scalar index
+counts as a wrong result even if Clang accepts the kernel. These source checks give no execution credit.
+Different launch shapes and unrecognised storage layouts alone do not establish a failure.
 
 Each probe ends in one outcome: `supported` (translates, validates and, when executed, matches), `refused` (CrossTL
 raises a typed diagnostic), `wrong` (invalid or divergent output, or output with a comment saying CrossTL wrote a
@@ -273,6 +355,9 @@ issues per run. A driver link or execution failure needs a verdict from the same
 feature and direction before the reconciler can retire the bug. If only part of a group runs, its issue keeps the
 unmeasured features alongside any newly confirmed failures. A run that measured a commit without the fix that
 closed an issue does not reopen it. A run on a commit that contains the fix does.
+The tracking issues for translation pairs between CUDA, GLSL, HLSL and Metal keep the affected features and
+devices with the checklist. A partial run can add new failures and clear checks it measured. Compiler acceptance
+alone cannot clear a previous runtime mismatch, and unrelated untested features do not block a confirmed fix.
 Every managed issue carries `<!-- crosstl-coverage key=... -->`, and the
 reconciler never touches an issue without that marker. Pull requests run it with `--dry-run`; `main` and the nightly
 run apply it. Issues are closed, never deleted.

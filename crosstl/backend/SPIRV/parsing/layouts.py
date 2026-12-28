@@ -1,12 +1,12 @@
 """Resource block and interface layouts, descriptor and location qualifiers, and SPIR-V type names in the SPIR-V parser."""
 
+from ..assembly_validation import literal_number
 from ..block_arrays import (
     SpirvBlockArrayUnsupportedError,
     block_array_element,
 )
 from ..block_layout_import import spirv_block_layout
 from ..buffer_memory_qualifiers import storage_block_memory_qualifiers
-from ..cooperative_matrix_import import cooperative_matrix_type_name
 from ..image_formats import crossgl_image_format
 from ..import_exact_lookups import (
     builtin_variable_name,
@@ -665,14 +665,6 @@ class VulkanLayoutMixin:
             return f"{prefix}{column_count}"
         return f"{prefix}{column_count}x{row_count}"
 
-    def spirv_cooperative_matrix_type_name(self, opcode, operands, types, constants):
-        return cooperative_matrix_type_name(
-            opcode,
-            operands,
-            self.spirv_type_name(operands[0], types),
-            lambda operand: self.spirv_cooperative_size(operand, constants),
-        )
-
     def spirv_cooperative_size(self, operand, constants):
         """The number that sizes a cooperative type, or ``None`` where a specialization constant gives it."""
         if operand in self.spirv_module_spec_constants:
@@ -701,6 +693,7 @@ class VulkanLayoutMixin:
             return None
 
     def spirv_float_type_name(self, width):
+        width = str(literal_number(width))
         if width == "16":
             return "half"
         if width == "64":
@@ -708,6 +701,8 @@ class VulkanLayoutMixin:
         return "float"
 
     def spirv_int_type_name(self, width, signedness):
+        width = str(literal_number(width))
+        signedness = str(literal_number(signedness))
         if width == "1":
             return "bool"
         if width in {"8", "16", "64"}:

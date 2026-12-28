@@ -1,0 +1,1 @@
+Isolated runtimes retry transient Windows file locks during cleanup and preserve failure details when replacing a worker. Failure reports read at most 64 KiB each from the start of the worker's stack and the end of the current operation's log, keeping the timeout marker even for long traces.

@@ -29,7 +29,7 @@ def uniform_functions(program, uniform):
                     named.add(node.name)
             if named - own - called - uniform:
                 break
-            calls[name] |= called & set(functions)
+            calls[name] |= called & functions.keys()
         else:
             found.add(name)
     while True:

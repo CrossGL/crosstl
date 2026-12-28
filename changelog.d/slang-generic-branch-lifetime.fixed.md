@@ -1,1 +1,0 @@
-- Slang input now folds each generic specialization's conditional branches independently, preventing unreachable static assertions from failing translation.

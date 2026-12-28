@@ -1,1 +1,0 @@
-- `x < 0 ? 0 : x` of a Metal `bfloat` is translated to the targets without the type.

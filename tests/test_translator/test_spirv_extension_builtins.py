@@ -9,6 +9,7 @@ import pytest
 import crosstl
 from crosstl.translator.codegen.spirv_extension_builtins import unmapped_builtin_reason
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
+from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.semantics.builtin_values import BuiltinValueUnsupportedError
 
 FRAGMENT_INPUT = """shader Probe {
@@ -308,3 +309,22 @@ def test_any_stage_inputs_survive_spirv_import_without_debug_names(
     assert f"OpCapability {capability}" in rebuilt
     assert f'OpExtension "{extension}"' in rebuilt
     _validate(tmp_path, rebuilt)
+
+
+@pytest.mark.parametrize("target", ["wgsl", "metal", "cuda", "hip", "slang"])
+@pytest.mark.parametrize(
+    "name, type_name, builtin, capability, extension", ANY_STAGE_BUILTINS
+)
+def test_a_target_without_the_input_does_not_read_a_variable_that_nothing_writes(
+    tmp_path, target, name, type_name, builtin, capability, extension
+):
+    path = tmp_path / "probe.spvasm"
+    path.write_text(_translate(tmp_path, _source(COMPUTE_INPUT, name, type_name, "")))
+    if target == "slang":
+        output = crosstl.translate(str(path), backend=target, format_output=False)
+        assert f"builtin({builtin}:{type_name})" in output
+    elif (target, name) == ("cuda", "gl_SMIDNV"):
+        assert "smid" in crosstl.translate(str(path), backend=target)
+    else:
+        with pytest.raises(TranslationDiagnostic, match=name):
+            crosstl.translate(str(path), backend=target)

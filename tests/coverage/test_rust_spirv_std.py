@@ -153,6 +153,8 @@ def test_image_probes_declare_resources_as_entry_point_parameters(features):
     ) in source
     # A method takes the sampler by value.
     assert "u0.sample(*u1, a2)" in source
+    assert {f.name for f in features.values() if f.target} == {"Image::read_subpass"}
+    assert features["Image::read_subpass"].target == rustgpu.OPTIMIZED
     subpass = probes.build(features["Image::read_subpass"], "rust").source
     assert (
         "#[spirv(input_attachment_index = 0, descriptor_set = 0, binding = 8)] u0: "
@@ -187,7 +189,11 @@ def test_image_probes_compile_with_rust_gpu(features):
     for feature in features.values():
         probe = probes.build(feature, "rust")
         verdict = validators.validate(
-            "rust", probe.source, feature.stage, entry=probe.entry
+            "rust",
+            probe.source,
+            feature.stage,
+            entry=probe.entry,
+            target=feature.target,
         )
         assert verdict.accepted, (feature.name, verdict.log)
 

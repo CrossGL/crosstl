@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.project.directx_toolchain import dxc_profile_for_source
 
 METAL = """#include <metal_stdlib>
 using namespace metal;
@@ -44,13 +45,15 @@ def translate(tmp_path, source, name, backend):
     return crosstl.translate(str(path), backend=backend, format_output=False)
 
 
-def compile_hlsl(tmp_path, code):
+def compile_hlsl(tmp_path, code, expected="vs_6_8"):
+    profile = dxc_profile_for_source("vs_6_0", code)
+    assert profile == expected
     if shutil.which("dxc") is None:
         pytest.skip("dxc is not installed")
     path = tmp_path / "out.hlsl"
     path.write_text(code)
     result = subprocess.run(
-        ["dxc", "-T", "vs_6_8", "-E", "VSMain", str(path)],
+        ["dxc", "-T", profile, "-E", "VSMain", str(path)],
         capture_output=True,
         text=True,
     )
@@ -88,6 +91,7 @@ def test_shader_without_draw_bases_keeps_the_lower_shader_model(tmp_path):
     code = translate(tmp_path, NO_BASE, "in.vert", "directx")
     assert "SV_VertexID" in code and "SV_InstanceID" in code
     assert "SV_Start" not in code
+    compile_hlsl(tmp_path, code, "vs_6_0")
 
 
 def test_direct3d_indices_round_trip_unchanged(tmp_path):

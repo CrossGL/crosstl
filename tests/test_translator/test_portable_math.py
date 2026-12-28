@@ -101,16 +101,39 @@ def test_slang_lowers_ilogb_and_the_pi_functions_it_defines_differently(tmp_path
     )
 
 
-def test_metal_keeps_the_calls(tmp_path):
+def test_metal_keeps_native_calls_except_binary32_ilogb(tmp_path):
     code = _translate(tmp_path, ALL_CALLS, "metal")
     for name in P.FUNCTIONS:
-        # Metal declares every function; no CrossGL implementation is added.
-        assert re.search(rf"\b{name}\(", code), name
-        assert P.helper_name(name, ("f", 32)) + "(" not in code, name
+        native = name != "ilogb"
+        assert bool(re.search(rf"\b{name}\(", code)) == native, name
+        assert (P.helper_name(name, ("f", 32)) + "(" in code) != native, name
+    assert f"{P.PREFIX}ilogb_v3" in code
     # Metal's sinpi and cospi only get their zeros signed as C does (sinpi(-1) = -0, cospi(0.5) = +0).
     assert P.signed_zero_name("sinpi", ("f", 32)) in code
     assert P.signed_zero_name("cospi", ("f", 32)) in code
     assert "copysign(float(0.0), " in code
+
+
+def test_metal_binary32_ilogb_reads_bits_once_and_keeps_half_native(tmp_path):
+    code = _translate(
+        tmp_path,
+        "uint j = i; iout[i] = ilogb(fin[j++]); iout[i + 1u] = ilogb(half(y));",
+        "metal",
+    )
+    assert "as_type<uint>(" in code
+    assert code.count("j++") == 1
+    assert re.search(rf"{P.PREFIX}ilogb\(fin\[j\+\+\]\)", code)
+    assert "ilogb(half(y))" in code
+
+
+def test_metal_keeps_a_user_defined_ilogb(tmp_path):
+    source = PROBE.replace(
+        "compute {", "int ilogb(float value) { return 37; } compute {"
+    )
+    path = tmp_path / "user.cgl"
+    path.write_text(source.replace("BODY", "iout[i] = ilogb(x);"))
+    code = crosstl.translate(str(path), backend="metal")
+    assert "return 37;" in code and P.PREFIX + "ilogb" not in code
 
 
 @pytest.mark.parametrize("backend", ["cuda", "hip"])

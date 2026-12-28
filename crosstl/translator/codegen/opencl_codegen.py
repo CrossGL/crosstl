@@ -28,7 +28,7 @@ from ..semantics.atomic_volatile_memory import is_only_indexed
 from ..semantics.builtin_values import glsl_builtin_name
 from ..semantics.device_variables import is_device_variable
 from ..semantics.double_literals import type_double_literals
-from ..semantics.helpers import helper_resource_names, is_helper
+from ..semantics.helpers import HELPER_MARK, helper_resource_names, is_helper
 from ..semantics.hub_types import type_from_name
 from .buffer_length_arguments import lower_buffer_lengths
 from .generic_pointer_spaces import assign_generic_pointer_spaces
@@ -1122,6 +1122,9 @@ class OpenCLCodeGen(
             for source, symbol in self.resources[resource].captured_symbols().items():
                 self.declare(source, symbol)
         copies = []
+        if node.annotations.get(HELPER_MARK) == "libm_binary64":
+            # Keep range reduction separately rounded. The pragma ends at the closing brace.
+            copies.append(f"{_INDENT}#pragma OPENCL FP_CONTRACT OFF")
         for source, cl, t, mode in parameters:
             if mode == "copy":
                 copies.append(f"{_INDENT}{declaration(t, cl)};")

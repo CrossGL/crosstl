@@ -75,6 +75,8 @@ class SpirvEnumStructMixin:
         )
 
     def cooperative_matrix_memory_control_flow(self, expr, operation: str):
+        if id(expr) in getattr(self, "proven_matrix_operations", ()):
+            return
         if self.current_function_node is not None and not self.function_is_entry_point(
             self.current_function_node, self.current_stage
         ):
@@ -127,6 +129,10 @@ class SpirvEnumStructMixin:
                 "SPIR-V cooperative-matrix memory lowering currently supports "
                 f"only default row-major layout; got '{layout_name}'",
                 f"spirv.cooperative_matrix.{operation}-row-major-layout",
+            )
+        if contract["variant"] == "NV":
+            return self.register_constant(
+                column_major, self.register_primitive_type("bool")
             )
         uint_type = self.register_primitive_type("uint")
         # CooperativeMatrixLayout: RowMajorKHR = 0, ColumnMajorKHR = 1.
@@ -387,6 +393,10 @@ class SpirvEnumStructMixin:
         operation: str,
         column_major: bool = False,
     ):
+        # An imported transfer takes the address of the first element.
+        # Check its access chain exactly as for a directly named element.
+        if isinstance(pointer_source, UnaryOpNode) and pointer_source.operator == "&":
+            pointer_source = pointer_source.operand
         static_offset = self.cooperative_matrix_memory_static_offset(pointer_source)
         pointer = self.variable_pointer_from_expression(pointer_source)
         if pointer is None:
@@ -567,9 +577,11 @@ class SpirvEnumStructMixin:
             required_alignment,
         )
         result_id = self.get_id()
+        variant = contract["variant"]
+        first, second = (stride, layout) if variant == "NV" else (layout, stride)
         self.emit(
-            f"%{result_id} = OpCooperativeMatrixLoadKHR %{destination_type.id} "
-            f"%{pointer.id} %{layout.id} %{stride.id} Aligned "
+            f"%{result_id} = OpCooperativeMatrixLoad{variant} %{destination_type.id} "
+            f"%{pointer.id} %{first.id} %{second.id} Aligned "
             f"{memory_operand_alignment}"
         )
         result = SpirvId(result_id, destination_type.type)
@@ -599,9 +611,11 @@ class SpirvEnumStructMixin:
             pointee_size,
             required_alignment,
         )
+        variant = contract["variant"]
+        first, second = (stride, layout) if variant == "NV" else (layout, stride)
         self.emit(
-            f"OpCooperativeMatrixStoreKHR %{pointer.id} %{matrix.id} "
-            f"%{layout.id} %{stride.id} Aligned {memory_operand_alignment}"
+            f"OpCooperativeMatrixStore{variant} %{pointer.id} %{matrix.id} "
+            f"%{first.id} %{second.id} Aligned {memory_operand_alignment}"
         )
         return None
 
@@ -728,8 +742,16 @@ class SpirvEnumStructMixin:
         ]
         if accumulator_contract is not None:
             required_uses.append(("accumulator", accumulator_contract, "accumulator"))
+        variant = result_contract["variant"]
         for label, contract, required_use in required_uses:
-            if contract["use"] != required_use:
+            if contract["variant"] != variant:
+                raise self.cooperative_matrix_operation_error(
+                    expr,
+                    "cooperative-matrix-multiply-variant",
+                    "SPIR-V cooperative-matrix multiply cannot mix KHR and NV types",
+                    "spirv.cooperative_matrix.multiply-variant",
+                )
+            if variant == "KHR" and contract["use"] != required_use:
                 raise self.cooperative_matrix_operation_error(
                     expr,
                     "cooperative-matrix-multiply-use-role",
@@ -781,7 +803,7 @@ class SpirvEnumStructMixin:
             accumulator = self.register_composite_constant(result_type, [zero_scalar])
         result_id = self.get_id()
         self.emit(
-            f"%{result_id} = OpCooperativeMatrixMulAddKHR %{result_type.id} "
+            f"%{result_id} = OpCooperativeMatrixMulAdd{variant} %{result_type.id} "
             f"%{left.id} %{right.id} %{accumulator.id}"
         )
         result = SpirvId(result_id, result_type.type)

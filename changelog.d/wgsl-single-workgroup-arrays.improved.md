@@ -1,1 +1,0 @@
-WGSL output uses a shared scalar for a one-element workgroup array accessed only at index zero. This preserves workgroup sharing and atomic operations while avoiding invalid Vulkan array decorations in Naga output.

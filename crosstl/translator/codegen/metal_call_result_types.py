@@ -24,6 +24,7 @@ from .metal_constructor_names import (
 from .metal_hlsl_matrix import (
     hlsl_emulated_matrix_shape,
 )
+from .metal_narrow_builtin_arguments import metal_fixed_width_types
 
 
 class MetalCallResultTypeMixin:
@@ -80,6 +81,9 @@ class MetalCallResultTypeMixin:
                 component_prefix, columns, rows = dimensions
                 return f"{component_prefix}{rows}x{columns}"
             return arg_type
+        fixed = metal_fixed_width_types(self, func_name, args)
+        if fixed:
+            return fixed[1]
         if func_name == "dot" and args:
             unified_type = self.metal_unified_builtin_result_type(func_name, args)
             if unified_type is not None:

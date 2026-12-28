@@ -1,1 +1,0 @@
-- The source option `linked_sources` names the other files of a Metal library. HLSL, GLSL, SPIR-V and the other targets that need complete programs then get the definitions of the functions that a file only declares.

@@ -1,6 +1,6 @@
 import pytest
 
-from tools.coverage import features, issues, probes, report, runner, validators
+from tools.coverage import entries, features, issues, probes, report, runner, validators
 from tools.coverage.features import opencl
 from tools.coverage.model import VOID, Feature, Param, Result, Signature, Type
 
@@ -345,10 +345,16 @@ def test_opencl_probe_fixes_the_work_group_size_the_hlsl_check_needs():
     assert "GroupMemoryBarrierWithGroupSync();" in hlsl
 
 
-def test_opencl_input_is_checked_by_clang_after_a_crossgl_round_trip(monkeypatch):
+@pytest.mark.parametrize("outcome", ["supported", "wrong"])
+def test_opencl_input_is_checked_by_clang_after_a_crossgl_round_trip(
+    monkeypatch, outcome
+):
     feature = by_name(opencl.parse(HEADER))["sin"]
     calls = []
-    kernel = "__kernel void probe(void) {}"
+    kernel = _probe("sin").replace("probe(", "round_trip(")
+    if outcome == "wrong":
+        # Both translations compile. Only one still computes the output.
+        kernel = kernel.partition("{")[0] + "{}"
 
     def translate(source, suffix, backend, source_backend):
         calls.append((suffix, backend, source_backend))
@@ -362,7 +368,9 @@ def test_opencl_input_is_checked_by_clang_after_a_crossgl_round_trip(monkeypatch
     monkeypatch.setattr(runner, "translate", translate)
     monkeypatch.setattr(runner, "_validated", validated)
     result = runner.run_input(feature, "opencl")
-    assert result.outcome == "supported"
+    assert result.outcome == outcome
+    if outcome == "wrong":
+        assert entries.OUTPUT in result.detail
     assert calls == [
         ("opencl", _probe("sin")),
         (".cl", "cgl", "opencl"),

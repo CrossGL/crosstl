@@ -100,3 +100,30 @@ def test_memcpy_does_not_expand_unsafe_byte_reads(tmp_path, suffix, source):
     cgl = crosstl.translate(str(path), backend="cgl", format_output=False)
     assert "memcpy(" in cgl
     assert cgl.count("i++") == source.count("i++")
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+def test_nested_copy_keeps_its_guard_and_avoids_names_in_other_functions(
+    tmp_path, suffix
+):
+    source = """
+    __device__ int bump(int cgl_element) { return cgl_element + 1; }
+    __global__ void probe(int* out) {
+        int src[2] = {7, 11};
+        int tmp[2] = {0, 0};
+        if (out[0] == 91) {
+            memcpy(tmp, src, sizeof(src));
+        }
+        out[0] = bump(tmp[0]);
+        out[1] = tmp[1];
+    }
+    """
+    path = tmp_path / f"probe{suffix}"
+    path.write_text(source)
+    code = crosstl.translate(str(path), backend="cgl", format_output=False)
+    assert "tmp[cgl_element_] = src[cgl_element_]" in code
+    for initial, expected in ((91, [8, 11]), (0, [1, 0])):
+        (out,) = kernel_values(
+            tmp_path, source, "vulkan", [("i", [initial, -1])], 1, suffix=suffix
+        )
+        assert list(out) == expected

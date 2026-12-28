@@ -168,6 +168,8 @@ class HipMathIntrinsicMixin:
             function_name in {"__fmul_rd", "__fmul_rn", "__fmul_ru", "__fmul_rz"}
             and len(args) == 2
         ):
+            if function_name == "__fmul_rn" and self.products is not None:
+                return self.products.call(*args)
             return f"({args[0]} * {args[1]})"
 
         if (

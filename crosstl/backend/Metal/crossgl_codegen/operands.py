@@ -59,7 +59,7 @@ class MetalOperandMixin:
 
     def generate_binary_operand(self, operand, parent_op, is_right, is_main=False):
         if parent_op in {"&&", "||"}:
-            converted = render_condition(self, operand, is_main)
+            converted = render_condition(self, operand, is_main, "logical")
             if converted is not None:
                 return converted
         parent_precedence = self.binary_precedence.get(parent_op, 0)

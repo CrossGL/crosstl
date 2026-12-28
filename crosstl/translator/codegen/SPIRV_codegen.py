@@ -144,6 +144,7 @@ class VulkanSPIRVCodeGen(
 
     POINTER_OFFSET_RESET_MARKER_PREFIX = "; __crosstl_pointer_offset_reset_"
     COOPERATIVE_MATRIX_KHR_PROFILE = "vulkan-khr-cooperative-matrix"
+    COOPERATIVE_MATRIX_PROFILE = "vulkan-cooperative-matrix"
     # Execution models whose extensions (SPV_EXT_mesh_shader, SPV_KHR_ray_tracing) need a SPIR-V 1.4 module.
     SPIRV_1_4_EXECUTION_MODELS = frozenset(
         {
@@ -240,8 +241,9 @@ class VulkanSPIRVCodeGen(
         """Initialize an empty SPIR-V module-generation state."""
         self.include_resource_interface_variables = include_resource_interface_variables
         self.target_profile = self.normalize_target_profile(target_profile)
-        self.cooperative_matrix_khr_enabled = (
-            self.target_profile == self.COOPERATIVE_MATRIX_KHR_PROFILE
+        self.cooperative_matrix_khr_enabled = self.target_profile in (
+            self.COOPERATIVE_MATRIX_KHR_PROFILE,
+            self.COOPERATIVE_MATRIX_PROFILE,
         )
         self.reset_generation_state()
 
@@ -1067,6 +1069,13 @@ class VulkanSPIRVCodeGen(
         global_specialization_constant_declarations, all_functions = (
             self.collect_spirv_module_functions(ast)
         )
+
+        if self.cooperative_matrix_khr_enabled:
+            from .spirv_matrix_participation import prove_matrix_participation
+
+            self.proven_matrix_operations = prove_matrix_participation(
+                self, ast, all_functions
+            )
 
         self.collect_spirv_function_metadata(ast, all_functions)
 
