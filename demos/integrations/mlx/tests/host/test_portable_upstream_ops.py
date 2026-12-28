@@ -734,6 +734,93 @@ def test_a_missing_dispatch_names_the_expected_count_without_a_traceback():
     assert "positive dispatches" in str(caught.value)
 
 
+_LINK = (
+    "RuntimeError: CrossTL native compiled kernel failed: "
+    "OpenGL compute shader compilation or linking failed: GLSL Linker failed"
+)
+
+
+def _worker_failure(name, trace, seed):
+    result = SimpleNamespace(
+        testsRun=1, failures=[], errors=[(name, trace)], skipped=[]
+    )
+    return ops._test_record(name, result, None, 24, seed)
+
+
+def test_both_storage_limits_reach_the_worker_log_without_shader_text():
+    names = [
+        f"test_compile.TestCompile.test_compile_many_{kind}"
+        for kind in ("inputs", "outputs")
+    ]
+    records = []
+    for name, count in zip(names, (23, 26)):
+        detail = f"error: Too many compute shader storage blocks ({count}/16)"
+        trace = f"{_LINK}\n\nProgram\n=======\n{detail}\n/private/shader\n"
+        item = _worker_failure(name, trace, count)
+        assert item["diagnostic"] == f"{_LINK}. {detail}"
+        records.append(item)
+    with pytest.raises(ValueError) as caught:
+        ops.validate_upstream({"tests": records}, native=True, inventory=names)
+    message = str(caught.value)
+    assert all(name in message for name in names)
+    assert "test seed 26" in message and "(23/16)" in message and "(26/16)" in message
+    assert "/private" not in message and "\n" not in message
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "error: Too many compute shader storage blocks (23/",
+        "error: Too many compute shader storage blocks (12/16)",
+        "error: Too many compute shader storage blocks (23/16) at /a/file",
+        "error: Too many compute shader storage blocks (23/16)\n"
+        "error: Too many compute shader storage blocks (26/16)",
+    ],
+)
+def test_an_ambiguous_linker_limit_leaves_the_original_error_intact(detail):
+    assert _worker_failure("test", f"{_LINK}\n{detail}", 1)["diagnostic"] == _LINK
+    assert (
+        _worker_failure("test", f"RuntimeError: CPU\n{detail}", 1)["diagnostic"]
+        == "RuntimeError: CPU"
+    )
+
+
+def test_an_assertion_names_only_a_matching_live_mlx_function():
+    class Function:
+        __name__ = "tanh"
+        __module__ = "mlx.core"
+
+        def __str__(self):
+            return f"<nanobind.nb_func object at 0x{id(self):016X}>"
+
+    fn = Function()
+    reason = "AssertionError: array(False, dtype=bool) is not true : "
+    trace = f"{reason}{fn}\n"
+    assert ops._diagnostic(trace, SimpleNamespace(tanh=fn)) == reason + "mlx.core.tanh"
+    for module in (None, SimpleNamespace(sin=fn), SimpleNamespace(tanh=Function())):
+        assert ops._diagnostic(trace, module) == reason + "<nanobind.nb_func>"
+    fn.__module__ = "another.module"
+    assert (
+        ops._diagnostic(trace, SimpleNamespace(tanh=fn))
+        == reason + "<nanobind.nb_func>"
+    )
+
+
+def test_secondary_failures_are_bounded_and_do_not_repeat_arbitrary_tracebacks():
+    names = tuple(f"test_{i}" for i in range(7))
+    tests = [
+        _worker_failure(name, f"RuntimeError: detail for {name}", 42) for name in names
+    ]
+    tests[1].update(errors=0, skips=1)
+    with pytest.raises(ValueError) as caught:
+        ops.validate_upstream({"tests": tests}, native=True, inventory=names)
+    message = str(caught.value)
+    assert "detail for test_0" in message
+    assert "Also failed test_2" in message and "Also failed test_3" in message
+    assert "detail for test_2" not in message and "test_1" not in message
+    assert "test_4" not in message and "3 more" in message
+
+
 def test_failed_workers_print_their_stderr_tail(tmp_path, capsys):
     (tmp_path / "cpu.stderr").write_text("cpu ok\n")
     (tmp_path / "native.stderr").write_text(
