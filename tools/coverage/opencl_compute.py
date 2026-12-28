@@ -17,6 +17,7 @@ from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
+from . import opencl_atomics
 from .model import Result
 
 RUNTIME = "opencl-pocl"
@@ -69,6 +70,10 @@ def _interface(source: str, *, require_store: bool = True):
 
 def accepts(result: Result) -> bool:
     f = result.feature
+    if f.group in opencl_atomics.OPERATIONS:
+        return opencl_atomics.accepts(
+            f, *(_KERNEL.fullmatch(s) for s in result.sources)
+        )
     if f.signature and f.group not in _GROUPS:
         return False
     if not f.signature and f.name.startswith(
@@ -163,16 +168,36 @@ def _compare(queue, name, group, sources, started):
     from . import execution
 
     native, translated = sources
-    names, kind = _interface(native)
-    inputs = [_input(name, group, buffer) for buffer in names]
     initial = np.full(execution.THREADS + _GUARD_WORDS, execution._UNWRITTEN, np.uint32)
+    expected = None
+    if group in opencl_atomics.OPERATIONS:
+        try:
+            opencl_atomics.check_layout(queue.context)
+        except cl.Error as error:
+            return {
+                "unrun": f"cannot verify the signed atomic layout: {str(error)[:350]}"
+            }
+        kind = "int"
+        inputs, expected = opencl_atomics.prepare(
+            opencl_atomics.OPERATIONS[group][name], initial[:-_GUARD_WORDS]
+        )
+    else:
+        names, kind = _interface(native)
+        inputs = [_input(name, group, buffer) for buffer in names]
     try:
         reference = _dispatch(queue, native, inputs, initial)
     except cl.Error as error:
         return {"unrun": f"native probe failed: {str(error)[:350]}"}
     if reference is None:
         return {"unrun": "native probe changed an input or a guard"}
-    if name == "short-circuit-logic":
+    if expected is not None:
+        if not np.array_equal(reference, expected) or np.array_equal(
+            reference, initial[:-_GUARD_WORDS]
+        ):
+            return {
+                "unrun": "native atomic update did not produce the expected changes"
+            }
+    elif name == "short-circuit-logic":
         if not execution.short_circuit_writes(kind, reference):
             return {
                 "unrun": "native conditional writes differ from the expected pattern"

@@ -156,10 +156,16 @@ and version alongside the glslang diagnostic. Without such a driver these probes
 The OpenCL C rows run scalar-buffer compute probes on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers and 64 work-groups of one work-item. The host
 accepts a known layout with one to three global input buffers and one output buffer, indexed by the global
-invocation ID. It checks all output words, eight guard words and every input word after the launch. Integer
-results must match bit for bit, including words that look like floating-point NaNs. A failed native launch or
-an incomplete reference leaves the probe unmeasured at runtime. After a successful reference, a rejected
-translation, a changed input or guard, or different results count as wrong. Matrix cells do not use PoCL.
+invocation ID. For signed integer atomic probes, the output is preloaded and each work-item updates
+its own slot. Increment and decrement need no additional input buffer. The host verifies the device's
+atomic word size and alignment and checks native results against signed integer arithmetic before
+comparing the translation. These checks cover the resulting values. Contention and memory ordering
+require separate tests. Weak exchanges, loads without a visible result and operations on flags remain
+compile-only. The host checks all output words, eight guard words and every input word after the launch.
+Integer results must match bit for bit, including words that look like floating-point NaNs.
+A failed native launch or an incomplete reference leaves the probe unmeasured at runtime. After a successful
+reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
+cells do not use PoCL.
 
 To measure both directions with the pinned packages below, run
 `CROSSTL_COVERAGE_CLANG=clang-18 python -m tools.coverage run --backend opencl --execute --runtimes opencl-pocl --strict --output opencl.json`.
