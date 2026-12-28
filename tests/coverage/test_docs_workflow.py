@@ -30,15 +30,18 @@ def test_only_main_can_publish_the_successful_documentation_build():
     for step in docs["steps"]:
         if step.get("uses", "").startswith("actions/checkout@"):
             assert step["with"]["persist-credentials"] is False
-    build, artifact = docs["steps"][-2:]
+    build, site, artifact = docs["steps"][-3:]
     assert build["run"] == "make -C docs html"
     assert build["env"]["CROSSTL_COVERAGE_REQUIRED"] == "1"
     assert artifact["uses"].startswith("actions/upload-pages-artifact@")
     assert artifact["with"] == {"path": "docs/_build/html"}
-    assert artifact["if"] == MAIN_ONLY
+    assert site["id"] == "site" and site["if"] == MAIN_ONLY
+    assert docs["outputs"] == {"pages": "${{ steps.site.outputs.enabled }}"}
+    assert artifact["if"] == "steps.site.outputs.enabled == 'true'"
 
     deploy = workflow["jobs"]["deploy"]
-    assert deploy["needs"] == "docs" and deploy["if"] == MAIN_ONLY
+    assert deploy["needs"] == "docs"
+    assert deploy["if"] == "needs.docs.outputs.pages == 'true' && " + MAIN_ONLY
     assert deploy["permissions"] == {
         "contents": "read",
         "pages": "write",
@@ -57,27 +60,51 @@ def test_only_main_can_publish_the_successful_documentation_build():
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="requires bash")
-@pytest.mark.parametrize("head,expected", [("current", "publish=true"), ("older", "")])
-def test_rerunning_outdated_docs_cannot_replace_the_site(tmp_path, head, expected):
+@pytest.mark.parametrize(
+    "site,head,expected",
+    [
+        ("disabled", "current", "enabled=false"),
+        ("actions", "current", "enabled=true\npublish=true"),
+        ("actions", "older", "enabled=true"),
+        ("branch", "current", "enabled=true"),
+        ("custom", "current", "enabled=true"),
+    ],
+)
+def test_pages_selection_and_current_head(tmp_path, site, head, expected):
     write_python_command(
         tmp_path / "gh",
-        "import sys\n"
-        "assert sys.argv[1:] == ['api', 'repos/CrossGL/crosstl/git/ref/heads/main', '--jq', '.object.sha']\n"
-        "print('current')\n",
+        """import os, sys
+site = os.environ["SITE"]
+assert sys.argv[1] == "api" and sys.argv[3] == "--jq"
+repo = "repos/CrossGL/crosstl"
+if sys.argv[2] == repo:
+    assert sys.argv[4] == ".has_pages"
+    print("false" if site == "disabled" else "true")
+elif sys.argv[2] == repo + "/git/ref/heads/main":
+    assert sys.argv[4] == ".object.sha"
+    print("current")
+else:
+    assert sys.argv[2] == repo + "/pages"
+    assert sys.argv[4] == '.build_type == "workflow" and (.cname // "") == ""'
+    print("true" if site == "actions" else "false")
+""",
     )
     output = tmp_path / "outputs"
-    output.touch()
-    step = _workflow()["jobs"]["deploy"]["steps"][0]
-    subprocess.run(
-        ["bash", "-eo", "pipefail", "-c", step["run"]],
-        env=dict(
-            os.environ,
-            PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
-            GITHUB_REPOSITORY="CrossGL/crosstl",
-            GITHUB_SHA=head,
-            GITHUB_OUTPUT=str(output),
-        ),
-        timeout=10,
-        check=True,
-    )
+    jobs = _workflow()["jobs"]
+    for step in (jobs["docs"]["steps"][-2], jobs["deploy"]["steps"][0]):
+        subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", step["run"]],
+            env=dict(
+                os.environ,
+                PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
+                GITHUB_REPOSITORY="CrossGL/crosstl",
+                GITHUB_SHA=head,
+                GITHUB_OUTPUT=str(output),
+                SITE=site,
+            ),
+            timeout=10,
+            check=True,
+        )
+        if output.read_text(encoding="utf-8").strip() == "enabled=false":
+            break
     assert output.read_text(encoding="utf-8").strip() == expected
