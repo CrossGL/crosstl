@@ -227,3 +227,19 @@ def test_range_checks_still_reject_intermediate_overflow(monkeypatch, strict):
             == expected
         )
         assert roots == [expression]
+
+
+def test_interval_annotation_uses_the_scanned_functions_lexical_bindings(monkeypatch):
+    annotate = GLSLCodeGen.annotate_glsl_control_flow_intervals
+    reused = set()
+
+    def record(self, function, *, lexical=None):
+        if lexical is not None:
+            assert lexical == self.glsl_scalar_array_view_lexical_bindings(function)
+            reused.add(function.name)
+        return annotate(self, function, lexical=lexical)
+
+    monkeypatch.setattr(GLSLCodeGen, "annotate_glsl_control_flow_intervals", record)
+    source = _program("helper(z, data[i + 2u])")
+    assert "helper(" in _generate(source)
+    assert {"main", "helper"} <= reused

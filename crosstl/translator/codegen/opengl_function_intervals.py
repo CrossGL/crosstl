@@ -664,7 +664,7 @@ class OpenGLFunctionIntervalMixin:
             # every call site, including serial-loop proof analysis.
             lexical_bindings = self.glsl_scalar_array_view_lexical_bindings(func)
             self.glsl_scalar_array_view_locals(func, lexical=lexical_bindings)
-            self.annotate_glsl_control_flow_intervals(func)
+            self.annotate_glsl_control_flow_intervals(func, lexical=lexical_bindings)
             aliases = self.glsl_function_resource_pointer_aliases(func, aliases)
             self.prepare_glsl_storage_pointer_array_aliases(func, aliases)
             self.prepare_glsl_deferred_storage_pointer_aliases(func, aliases)
