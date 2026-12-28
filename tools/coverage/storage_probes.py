@@ -21,6 +21,20 @@ _DIMENSIONS = {
     "AppendStructuredBuffer.GetDimensions": 8,
     "ConsumeStructuredBuffer.GetDimensions": 8,
 }
+_STRUCTURED_LOADS = {"StructuredBuffer.Load": 4, "RWStructuredBuffer.Load": 8}
+# Every lane reads a different element than its own. Include two adjacent
+# binary32 values to detect precision loss as well as indexing mistakes.
+_STRUCTURED_INDICES = (3, 0, 7, 4, 1, 6, 2, 5)
+_STRUCTURED_WORDS = (
+    0x41140000,
+    0x3F800001,
+    0xC0200000,
+    0x40100000,
+    0x3F800000,
+    0x3FC00000,
+    0x3E800000,
+    0xBFB00000,
+)
 _BYTE_SLOTS = {"ByteAddressBuffer": 4, "RWByteAddressBuffer": 8}
 _LOAD_WIDTHS = {"Load": 1, "Load2": 2, "Load3": 3, "Load4": 4}
 # Keep even a mistaken Load4 at word index four in bounds.
@@ -191,8 +205,12 @@ class ReadProbe(_BufferLayout):
     expected: tuple[int, ...] = (7, 4)
     description: str = "the element count and stride in bytes"
     byte_offset: int | None = None
-    threads = 1
+    indices: tuple[int, ...] = ()
     writable_inputs = ()
+
+    @property
+    def threads(self) -> int:
+        return len(self.indices) or 1
 
     @property
     def out_count(self) -> int:
@@ -208,6 +226,10 @@ class ReadProbe(_BufferLayout):
             return np.array([self.byte_offset], np.uint32), np.array(
                 _BYTE_WORDS, np.uint32
             )
+        if self.indices:
+            return np.array(self.indices, np.int32), np.array(
+                _STRUCTURED_WORDS, np.uint32
+            ).view(np.float32)
         # Keep all lengths distinct so querying the dummy input or returning
         # the byte count instead of the element count cannot accidentally pass.
         return np.array([6.5, 1.5, 2.5], np.float32), np.arange(7, dtype=np.float32)
@@ -267,9 +289,18 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
             return IsolatedCounterProbe(name, 8, _COUNTER[result.into])
         return CounterProbe(name, 8, _COUNTER[result.into])
     if result.direction in DIRECTIONS and not result.into:
+        output = result.direction == "output"
+        if name in _STRUCTURED_LOADS:
+            slot = _STRUCTURED_LOADS[name]
+            return ReadProbe(
+                slot,
+                2 if output else slot,
+                tuple(_STRUCTURED_WORDS[i] for i in _STRUCTURED_INDICES),
+                "the loaded elements",
+                indices=_STRUCTURED_INDICES,
+            )
         # A round trip preserves u8. The CrossGL output declares its receiver
         # after the two ordinary buffers, so DXC uses u3 for a counter.
-        output = result.direction == "output"
         receiver = 2 if output else 8
         if name in (_APPEND, _CONSUME, _INCREMENT, _DECREMENT):
             return CounterProbe(name, receiver, 3 if output else 2)
