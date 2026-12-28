@@ -404,6 +404,20 @@ def test_glsl_signed_remainder_uses_truncating_division(kind, mapped):
     assert f"return crossgl_signed_remainder_{mapped}(a, b);" in generated
 
 
+def test_glsl_signed_remainder_passes_wide_literal_arguments():
+    source = """shader Test {
+        int64_t combine(int64_t a) {
+            a %= 32;
+            return (13 % a) + (a % int64_t(7));
+        }
+    }"""
+    generated = GLSLCodeGen().generate(parse(source))
+    helper = "crossgl_signed_remainder_int64_t"
+    assert f"a = {helper}(a, int64_t(32));" in generated
+    assert f"{helper}(int64_t(13), a)" in generated
+    assert f"{helper}(a, int64_t(7))" in generated
+
+
 def test_glsl_signed_remainder_evaluates_operands_once_and_avoids_collisions():
     source = """shader Test { int combine(int a, int b) {
         int crossgl_signed_remainder_int = 7;
@@ -1085,6 +1099,38 @@ kernel void products(device {kind}* numerators [[buffer(0)]],
         wanted,
         dtype,
         dtype,
+    )
+
+
+def test_glsl_wide_remainder_with_literal_operands_runs_on_opengl(tmp_path):
+    if sys.platform != "linux" or os.environ.get(REQUIRE_ENV) != "1":
+        pytest.skip(f"set {REQUIRE_ENV}=1 on Linux for native GLSL execution")
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void products(device long* numerators [[buffer(0)]],
+                     device long* denominators [[buffer(1)]],
+                     device long* outputs [[buffer(2)]],
+                     uint tid [[thread_position_in_grid]]) {
+    long a = numerators[tid];
+    a %= 32;
+    outputs[tid * 2u] = a;
+    outputs[tid * 2u + 1u] = 13 % denominators[tid];
+}
+"""
+    source, descriptor, package = _package(
+        tmp_path, "opengl", "long", (1, 1, 1), source=source, software_subgroups=False
+    )
+    _execute_integer_case(
+        tmp_path,
+        source,
+        descriptor,
+        package,
+        "opengl",
+        [-(2**40 + 19), 2**40 + 31, 0, -(2**63)],
+        [5, -5, 2**34, -13],
+        [-19, 3, 31, 3, 0, 13, 0, 0],
+        "int64",
+        "int64",
     )
 
 

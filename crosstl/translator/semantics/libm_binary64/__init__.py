@@ -1,4 +1,4 @@
-"""Binary64 math functions for targets whose built-ins take binary32 operands at most.
+"""Binary64 math for targets lacking native overloads or a sufficient accuracy guarantee.
 
 GLSL, SPIR-V (GLSL.std.450) and HLSL compute ``double`` arithmetic, but declare their transcendental functions for
 16- and 32-bit operands only. slangc writes Slang's functions as those of GLSL.std.450 or HLSL, and rust-gpu writes
@@ -19,7 +19,7 @@ group:
   ``acosh`` and ``atanh`` with ``expm1`` and ``log1p`` (fdlibm s_asinh.c, e_acosh.c, e_atanh.c, s_expm1.c, s_log1p.c);
 * :mod:`.rounding`: ``round`` (halfway cases away from zero) in word arithmetic, and ``floor``, ``ceil``, ``trunc``
   and rounding to even for HLSL;
-* :mod:`.lowering`: the pass that rewrites binary64 calls on the OpenGL, Vulkan, DirectX, Slang and Rust
+* :mod:`.lowering`: the pass that rewrites binary64 calls on the OpenGL, Vulkan, DirectX, Slang, Rust and OpenCL C
   targets.
 """
 

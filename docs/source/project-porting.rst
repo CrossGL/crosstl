@@ -1892,6 +1892,44 @@ not a universal Metal policy. Remainder and conversion subnormal behavior remain
 separate contracts; selecting a comparison profile does not establish full
 project numerical parity.
 
+Metal binary32 Boolean conversions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Measure each conversion spelling using the source compiler, flags and device
+that produced the reference. In the original Metal kernel in
+`#2112 <https://github.com/CrossGL/crosstl/issues/2112>`_, ``bool(x)`` treated
+a subnormal ``float`` as zero. Select just that conversion with
+
+.. code-block:: toml
+
+   [project.source_options.metal.binary32_boolean_conversion_profile]
+   constructor = "flush-subnormals"
+
+Choose ``preserve-subnormals`` when a conversion treats a subnormal as true.
+Both choices treat either signed zero as false and normal values, infinities
+and NaNs as true. Each conversion reads the operand once and tests its bits.
+The input words, arithmetic and relational comparisons remain unchanged.
+
+Each entry is optional. Unspecified conversions keep the default target behavior.
+The table accepts the following entries.
+
+* ``constructor``, ``cast`` and ``static_cast`` select ``bool(x)``, ``(bool)x``
+  and ``static_cast<bool>(x)`` respectively.
+* ``vector_constructor`` selects single-argument Boolean vector constructors
+  and ``vector_components`` selects multi-argument constructors. ``vector_cast``
+  and ``vector_static_cast`` select the corresponding explicit vector casts.
+* ``initializer``, ``assignment``, ``argument`` and ``return`` select implicit
+  conversions to a Boolean destination.
+* ``condition`` selects branch and loop tests, ``conditional`` the test in
+  ``?:``, ``negation`` the operand of ``!`` and ``logical`` operands of
+  ``&&`` and ``||``.
+
+The policy covers resolved binary32 scalars and two- to four-lane vectors in
+functions. Unresolved operands, incompatible widths and global conversions
+produce ``project.translate.metal-boolean-conversion-profile-unsupported``.
+Project reports and runtime manifests record the selected entries as
+``binary32BooleanConversionProfile``. The generated CrossGL retains the tests.
+
 Precise two-argument arctangent
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -2315,6 +2353,28 @@ widths and unproven compound updates produce
 ``project.translate.hlsl-multiplication-profile-unsupported``.
 Matrix operations, overloaded operators, constant expressions, other
 arithmetic and intrinsic expansions keep their existing lowering.
+
+CUDA and HIP use the same option for runtime scalar products. Use a
+target-specific setting when the source build requires gradual underflow
+and the target may flush subnormals. For example, a CUDA build using
+``nvcc -ftz=false`` can retain tiny products on Direct3D with this setting.
+
+.. code-block:: toml
+
+   [project.source_options.cuda.target_options.directx]
+   binary32_multiplication_profile = "rne-gradual"
+
+Use ``hip`` instead of ``cuda`` for HIP input. Select ``"rne-flush"`` for
+builds that flush subnormal operands and products. Neither policy is
+inferred from the source file. Without an explicit setting the translator
+uses native multiplication and emits no extra product code.
+
+The CUDA and HIP policies cover scalar ``*`` after C++ arithmetic conversions,
+``__fmul_rn`` and ``*=`` on simple float variables with a side-effect-free
+right operand. Integer and double products, user-defined operators,
+explicit fused operations and directed rounding intrinsics keep their
+existing lowering. Unknown operand types and unproven compound updates
+produce ``project.translate.multiplication-profile-unsupported``.
 
 Reports, manifests and runtime packages retain ``binary32MultiplicationProfile``
 and validate it against resolved source, target and path-specific options.

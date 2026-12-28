@@ -284,6 +284,17 @@ class MetalStructuredBufferMixin:
             rendered_value = convert_atomic_result(
                 self, value, rendered_value, self.expression_metal_type(access)
             )
+        if operator == "=" and "assignment" in self.binary32_boolean_conversion_profile:
+            rendered_value = (
+                self.profiled_boolean_value(
+                    value,
+                    "assignment",
+                    is_main,
+                    target=self.expression_metal_type(access),
+                    rendered=rendered_value,
+                )
+                or rendered_value
+            )
         if self.binary16_widening_profile is not None:
             rendered_value = self.render_metal_half_widening(
                 rendered_value,

@@ -63,19 +63,25 @@ def wgsl_entry_points(code):
     ]
 
 
-def entry_function_names(ast, entry_functions, call_name, nodes):
+def entry_function_names(
+    ast, entry_functions, call_name, nodes, *, functions_by_name=None
+):
     """The names of the functions ``entry_functions`` run, directly or through the module's initial values.
 
     ``nodes(root)`` yields the nodes under a function or an initializer, and ``call_name(node)`` names the function a
-    call runs. A module-level variable counts as used where its name appears.
+    call runs. A module-level variable counts as used where its name appears. A caller may supply
+    ``functions_by_name`` when it already indexes this module and the selected stage's local helpers.
     """
-    functions = list(getattr(ast, "functions", None) or [])
+    stages = getattr(ast, "stages", None) or {}
+    if functions_by_name is None:
+        functions = list(getattr(ast, "functions", None) or [])
+        for stage in stages.values():
+            functions += getattr(stage, "local_functions", None) or []
+        functions_by_name = functions_by_called_name(functions)
     declarations = list(getattr(ast, "global_variables", None) or [])
     declarations += getattr(ast, "constants", None) or []
-    for stage in (getattr(ast, "stages", None) or {}).values():
-        functions += getattr(stage, "local_functions", None) or []
+    for stage in stages.values():
         declarations += getattr(stage, "local_variables", None) or []
-    functions_by_name = functions_by_called_name(functions)
     initializers = {}
     for declaration in declarations:
         for field in ("initial_value", "value"):

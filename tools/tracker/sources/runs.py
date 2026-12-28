@@ -59,6 +59,27 @@ def _key(path: Path, job: str) -> str:
     return make_key("run", path.stem, text.digest(job))
 
 
+def _fft_guidance(path: Path, job: str, step: str) -> tuple[str, ...]:
+    """Identify the scheduled route without guessing which worker or transform failed."""
+    if (
+        path.name != "demo-project-testing.yml"
+        or step != "Execute unchanged upstream op tests"
+    ):
+        return ()
+    match = re.fullmatch(r"MLX upstream op tests \((opengl|directx|metal), fft\)", job)
+    if not match:
+        return ()
+    route = {"opengl": "OpenGL (GLSL)", "directx": "DirectX (HLSL)", "metal": "Metal"}
+    return (
+        f"- This job tests MLX Metal kernels on {route[match[1]]}. Check the CPU and native worker results separately.",
+        "- For a native FFT translation failure, look for `Reproduce with` in the linked step. "
+        "Check out the reported MLX revision in `mlx-upstream` and run the complete `fft_packages` "
+        f"command from the CrossTL root. Its target must be `{match[1]}`. "
+        "If the command is missing or incomplete, inspect `evidence/native.stderr` in the artifacts. "
+        "The source entry alone omits the transform length and direction.",
+    )
+
+
 def _examples(run: dict, jobs: list[dict], repository: str) -> dict[str, str]:
     """Point to one observed failure without fetching logs or trusting URLs in job data."""
     number, sha = run["id"], run.get("head_sha")
@@ -131,8 +152,12 @@ def previous_steps(key: str, body: str) -> frozenset[str] | None:
     if not job or key.rpartition("/")[2] != text.digest(job[1]):
         return None
     steps = [job[2]] if job[2] else []
-    if mixed := paragraph.partition("\nThe runs first failed in different steps, ")[2]:
-        steps.extend(re.findall(r"`([^`\n]+)`", mixed))
+    for prefix in (
+        "The runs first failed in different steps, ",
+        "One run first failed in ",
+    ):
+        if mixed := paragraph.partition("\n" + prefix)[2]:
+            steps.extend(re.findall(r"`([^`\n]+)`", mixed))
     return frozenset(text.digest(job[1], step) for step in steps)
 
 
@@ -219,7 +244,7 @@ def _finding(
     *,
     matrix: str = "",
     members: tuple[str, ...] = (),
-    different_steps: tuple[str, ...] = (),
+    mixed_steps: tuple[str, ...] = (),
     interrupted: bool = False,
     example: str = "",
     legacy: bool = False,
@@ -249,7 +274,7 @@ def _finding(
         key = _key(path, job)
         title = f"{workflow}: the scheduled job {job} keeps failing on main"
         markers = [MARKER.format(key)]
-        steps = (step,) if step else different_steps
+        steps = (step,) if step else mixed_steps
         if steps and not legacy:
             markers.append(items_marker(text.digest(job, name) for name in steps))
         description = [
@@ -257,8 +282,13 @@ def _finding(
             f" {STREAK} {attempts} on `main`"
             + (f", in the step {text.code(step)}." if step else "."),
         ]
-        if different_steps:
-            names = text.names(text.code(s) for s in different_steps)
+        if len(mixed_steps) == 1:
+            description.append(
+                f"One run first failed in {text.code(mixed_steps[0])}. "
+                "The other run did not identify a single failing step."
+            )
+        elif mixed_steps:
+            names = text.names(text.code(s) for s in mixed_steps)
             description.append(f"The runs first failed in different steps, {names}.")
         done = "The next scheduled run passes this job. Fix what it found; do not skip the check."
     if interrupted:
@@ -275,7 +305,7 @@ def _finding(
                 [
                     "### Where to look",
                     "",
-                    *([example] if example else []),
+                    *([example, *_fft_guidance(path, job, step)] if example else []),
                     f"- The [scheduled runs]({history}): open the newest and the job's log",
                     f"- The workflow: `.github/workflows/{path.name}`, whose first comment says what it checks",
                     "- `.github/TESTING.md` describes every workflow and how to run its checks locally",
@@ -415,14 +445,16 @@ def _repeated(
         step = failed[0][name] if len(steps) == 1 else ""
         shard = shards.get((name, "")) or shards.get((name, step))
         if not shard:
-            different = tuple(sorted(steps)) if not step and "" not in steps else ()
+            # A timeout can omit the failed step. Keep each known step for recovery,
+            # without claiming that it failed in both runs.
+            mixed = tuple(sorted(steps - {""})) if not step else ()
             findings.append(
                 _finding(
                     path,
                     name,
                     step,
                     repository,
-                    different_steps=different,
+                    mixed_steps=mixed,
                     interrupted=name in interrupted,
                     example=examples.get(name, ""),
                 )

@@ -287,7 +287,8 @@ class HLSLTexelAccessMixin:
 
         HLSL declares only the element type of a typed UAV; the bound view
         decides the storage format. DXC's ``[[vk::image_format(F)]]`` names
-        the format for Vulkan, and becomes ``@ format(F)``. Otherwise the
+        the format for Vulkan, and becomes ``@ format(F)``. The host can also
+        name the view in ``storage_image_formats``. Otherwise the
         declaration carries ``@ format(unknown)``, so targets that need a
         format do not guess one, and ``@ texel(...)`` keeps an element type
         other than a four-component one (see ``storage_image_texels``).
@@ -297,6 +298,8 @@ class HLSLTexelAccessMixin:
         ):
             return ""
         prefix = "    " * indent
+        element = storage_image_element_type(getattr(node, "vtype", None))
+        declared = None
         for attribute in getattr(node, "attributes", None) or []:
             name = str(getattr(attribute, "name", "") or "").lower()
             if name not in IMAGE_FORMAT_ATTRIBUTES:
@@ -310,9 +313,17 @@ class HLSLTexelAccessMixin:
                     "no such storage image format"
                 )
             if image_format != "unknown":
-                return f"{prefix}@ format({image_format})\n"
+                declared = image_format
+                break
+        if self.bound_storage_formats is not None:
+            declared = self.bound_storage_formats.hlsl(
+                node.name,
+                self.canonical_composite_type(element) if element else None,
+                declared,
+            )
+        if declared:
+            return f"{prefix}@ format({declared})\n"
         lines = f"{prefix}@ format(unknown)\n"
-        element = storage_image_element_type(getattr(node, "vtype", None))
         if element is not None:
             texel = texel_attribute_arguments(self.canonical_composite_type(element))
             if texel is not None:

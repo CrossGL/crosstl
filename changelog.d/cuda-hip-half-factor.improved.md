@@ -1,0 +1,1 @@
+Reduce the cost of explicitly rounded CUDA and HIP binary32 products by `0.5f` or `-0.5f`. These scalings preserve signed zeros and round half-way results to even without a full significand multiplier.

@@ -5,7 +5,7 @@ from itertools import product
 
 import pytest
 
-from tools.coverage import issues
+from tools.coverage import execution, issues, linking, pairs
 
 from .issue_cases import (
     Repository,
@@ -74,6 +74,152 @@ def test_a_cell_issue_closes_when_its_gaps_are_fixed_and_reopens_on_regression()
     regressed = issues.plan(_report(_cell("cuda", "glsl", a="refused")), state)
     assert [(a.kind, a.key) for a in regressed] == [("reopen", "pair/cuda/glsl")]
     assert "CUDA to GLSL has 1 gap again" in regressed[0].comment
+
+
+def _image(device, outcome="supported", **other):
+    cell = _cell("metal", "hlsl", image=outcome, **other)
+    feature = cell["features"][0]
+    feature["runtime"] = device
+    if outcome == "wrong":
+        feature["detail"] = f"on {device} as SPIR-V from dxc, the translation {execution.REBOUND}\nExpected one 2D r32ui image"
+    return cell | dict(
+        executes=True, executed=1, executions={device: 1}, runtime=device
+    )
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_pair_runtime_needs_the_same_device_and_consistent_measurements(legacy):
+    device = "vulkan-lavapipe"
+    (issue,) = issues_after(issues.plan(_report(_image(device, "wrong")), []))
+    if legacy:
+        lines = [
+            s for s in issue.body.splitlines() if "crosstl-tracker items=" not in s
+        ]
+        issue = replace(issue, body="\r\n".join(lines))
+    good = _image(device)
+    for cell in (
+        _cell("metal", "hlsl", image="untested", other="supported"),
+        _cell("metal", "hlsl", other="supported"),
+        _cell("metal", "hlsl", image="supported"),
+        _image("d3d12-warp"),
+        good | {"executed": 2},
+        good | {"executions": {device: True}},
+        good | {"runtime": ""},
+        good | {
+            "features": [
+                good["features"][0] | {"runtime_failures": {device: "missing"}}
+            ]
+        },
+        good | {
+            "features": [good["features"][0] | {"unrun": [f"on {device}, no context"]}]
+        },
+    ):
+        assert issues.plan(_report(cell), [issue]) == []
+    assert kinds(issues.plan(_report(good), [issue])) == [("close", issue.key)]
+
+
+def test_pair_retains_each_device_while_showing_new_failures_and_converges():
+    first = _report(_image("vulkan-lavapipe", "wrong"))
+    second = _report(_image("d3d12-warp", "wrong", other="refused"))
+    state = issues_after(issues.plan(first, []))
+    (edit,) = issues.plan(second, state)
+    assert (edit.kind, edit.key) == ("edit", "pair/metal/hlsl")
+    assert "`image` execution on `vulkan-lavapipe`" in edit.body
+    assert "`image` wrong: on d3d12-warp" in edit.body
+    assert "`other` refused" in edit.body
+    state = issues_after([edit], state)
+    assert not issues.plan(second, state)
+
+    # The second device passes and the refusal is fixed. Neither settles the first failure.
+    partial = _report(_image("d3d12-warp", other="supported"))
+    (edit,) = issues.plan(partial, state)
+    assert edit.kind == "edit" and "1 awaiting recheck" in edit.title
+    state = issues_after([edit], state)
+    assert not issues.plan(partial, state)
+    fixed = _report(_image("vulkan-lavapipe"))
+    (close,) = issues.plan(fixed, state)
+    assert (close.kind, close.reason) == ("close", "completed")
+    assert not issues.plan(fixed, issues_after([close], state))
+
+
+def test_push_carrying_a_matrix_cannot_turn_an_untested_input_into_a_fix():
+    previous = _report(_image("vulkan-lavapipe", "wrong", other="supported"))
+    previous["commit"] = "a" * 40
+    state = issues_after(issues.plan(previous, []))
+    rows = coverage_report(
+        backend_row(
+            "metal",
+            "input",
+            [feature_entry("image", "untested"), feature_entry("other", "supported")],
+        ),
+        backend_row(
+            "hlsl",
+            "output",
+            [feature_entry("image", "supported"), feature_entry("other", "supported")],
+        ),
+    )
+    carried = pairs.reconcile(rows, previous)
+    (cell,) = carried["pairs"]
+    assert cell["score"] == 100 and cell["counts"]["untested"] == 1
+    assert not issues.plan(carried, state)
+
+
+def test_a_driver_link_failure_in_a_pair_is_not_fixed_by_a_compute_check():
+    driver = "opengl-llvmpipe"
+    failed = _cell("hlsl", "glsl", vertex="wrong")
+    failed["features"][0]["detail"] = f"on {driver}, the translation {linking.UNLINKED}"
+    state = issues_after(issues.plan(_report(failed), []))
+    passed = _cell("hlsl", "glsl", vertex="supported")
+    passed.update(executes=True, executed=1, executions={driver: 1}, runtime=driver)
+    passed["features"][0]["runtime"] = driver
+    assert not issues.plan(_report(passed), state)
+    passed["features"][0]["linked"] = driver
+    passed.update(linked=1, linker=driver)
+    assert not issues.plan(_report(passed | {"linked": 0}), state)
+    assert kinds(issues.plan(_report(passed), state)) == [("close", "pair/hlsl/glsl")]
+
+
+def test_a_damaged_pair_inventory_cannot_close_it_or_hide_other_failures():
+    failed = _report(_cell("hlsl", "metal", a="wrong"))
+    (issue,) = issues_after(issues.plan(failed, []))
+    broken = replace(issue, body=issue.body.replace("items=a ", "items=z1:! "))
+    fresh = _report(
+        _cell("hlsl", "metal", a="supported"),
+        _cell("cuda", "hlsl", b="refused"),
+    )
+    messages = []
+    actions = issues.reconcile(
+        fresh, Repository([broken]), dry_run=True, log=messages.append
+    )
+    assert kinds(actions) == [("create", "pair/cuda/hlsl")]
+    assert any(
+        f"#{issue.number} has an incomplete pair checklist" in m for m in messages
+    )
+
+
+def test_a_reopened_zero_gap_summary_can_record_a_new_regression():
+    state = issues_after(issues.plan(_report(_cell("metal", "glsl", a="refused")), []))
+    fixed = _report(_cell("metal", "glsl", a="supported"))
+    (closed,) = issues_after(issues.plan(fixed, state), state)
+    again = _report(_cell("metal", "glsl", b="wrong"))
+    (edit,) = issues.plan(again, [replace(closed, state="open")])
+    assert edit.kind == "edit" and "`b` wrong" in edit.body
+
+
+def test_truncated_pair_checklists_keep_each_untested_refusal(monkeypatch):
+    monkeypatch.setattr(issues, "BODY_LIMIT", 2000)
+    features = {f"probe_{i:03}": "refused" for i in range(60)}
+    failed = _report(_cell("cuda", "glsl", **features))
+    state = issues_after(issues.plan(failed, []))
+    assert "more gaps" in state[0].body and "`probe_059`" not in state[0].body
+    passed = dict.fromkeys(features, "supported")
+    partial = _report(_cell("cuda", "glsl", **(passed | {"probe_059": "untested"})))
+    (edit,) = issues.plan(partial, state)
+    assert edit.kind == "edit" and "`probe_059`" in edit.body
+    state = issues_after([edit], state)
+    assert not issues.plan(partial, state)
+    good = _report(_cell("cuda", "glsl", **passed, unrelated="untested"))
+    assert kinds(issues.plan(good, state)) == [("close", "pair/cuda/glsl")]
 
 
 def test_a_report_without_the_matrix_or_an_unmeasured_cell_leaves_cell_issues_alone():

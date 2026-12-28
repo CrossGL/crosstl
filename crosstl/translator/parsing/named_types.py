@@ -126,7 +126,7 @@ class ParserNamedTypeMixin:
                 generic_args = segment_generic_args
 
         if name.rsplit("::", 1)[-1] == "CooperativeMatrix":
-            base_type = self.cooperative_matrix_type(generic_args)
+            base_type = self.cooperative_matrix_type(generic_args, name)
         else:
             base_type = NamedType(name, generic_args)
         return base_type

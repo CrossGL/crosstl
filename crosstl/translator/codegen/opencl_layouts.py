@@ -24,6 +24,7 @@ from dataclasses import dataclass, replace
 from .. import ast as A
 from .buffer_member_layout import (
     member_explicit_offset,
+    member_has_explicit_placement,
     member_is_packed,
     member_is_row_major,
 )
@@ -277,7 +278,10 @@ class OpenCLLayoutMixin:
                 declared = with_byte_booleans(declared) or declared
             self.place_struct(struct, declared, layout, root=True)
         except HlslLayoutError as error:
-            if self._natural(CLType("struct", name=struct)):
+            if self._natural(CLType("struct", name=struct)) and not any(
+                member_has_explicit_placement(member)
+                for member in self.structs[struct].members or []
+            ):
                 return
             refuse(f"resource: '{name}': {error}")
 

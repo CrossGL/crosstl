@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from tools.coverage import ir, pairs, report, runner, validators
+from tools.coverage import ir, pairs, report, runner, rustgpu, validators
 from tools.coverage.model import Feature, Param, Signature, Type
 
 VEC3 = Type("float", (3,))
@@ -217,6 +217,22 @@ def test_a_webgl_probe_of_a_compute_feature_is_checked_as_a_fragment_shader(
     assert checked == [("glsl", "compute", "main", ""), ("glsl", "fragment", "", "")]
 
 
+def test_rust_partner_uses_the_same_profile_at_run_time(checked):
+    rust = Feature(
+        "rust",
+        "function",
+        "abs",
+        ABS,
+        crossgl="abs",
+        spelling=".abs",
+        target=rustgpu.OPTIMIZED,
+    )
+    result = pairs.run_pair(GLSL_ABS, "glsl", "rust", rust)
+    assert result.outcome == "supported"
+    assert result.rust_profile == rustgpu.OPTIMIZED
+    assert [call[3] for call in checked] == [rustgpu.OPTIMIZED] * 2
+
+
 def test_the_partner_sets_the_compiler_target(checked):
     vulkan = Feature("glsl", "function", "abs", ABS, crossgl="abs", target="vulkan")
     pairs.run_pair(HLSL_ABS, "hlsl", "glsl", vulkan)
@@ -262,6 +278,18 @@ def test_a_rejected_translation_is_wrong(monkeypatch):
     result = pairs.run_pair(GLSL_ABS, "glsl", "hlsl", HLSL_ABS)
     assert result.outcome == "wrong"
     assert "bad" in result.detail
+
+
+def test_rejected_rust_translation_keeps_profile_and_replay_source(monkeypatch):
+    monkeypatch.setattr(validators, "available", lambda language, target="": True)
+    monkeypatch.setattr(validators, "validate", _rejecting(translation=True))
+    monkeypatch.setattr(runner, "translate", lambda *args: "invalid rust")
+    rust = replace(GLSL_ABS, language="rust", spelling=".abs", target=rustgpu.OPTIMIZED)
+    result = pairs.run_pair(GLSL_ABS, "glsl", "rust", rust)
+    assert result.outcome == "wrong"
+    assert result.rust_profile == rustgpu.OPTIMIZED
+    assert result.rejected["sha256"] == hashlib.sha256(b"invalid rust").hexdigest()
+    assert "abs(" in result.rejected["source"]
 
 
 def test_only_bounded_rejections_travel_with_a_published_matrix(monkeypatch, tmp_path):

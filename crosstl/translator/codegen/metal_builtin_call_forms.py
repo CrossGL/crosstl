@@ -41,6 +41,7 @@ from .metal_constructor_names import (
 from .metal_integer_sign import (
     metal_integer_sign_call,
 )
+from .metal_narrow_builtin_arguments import metal_fixed_width_call
 from .pack_builtins import (
     PACK_FUNCTIONS,
     metal_pack_call,
@@ -92,6 +93,9 @@ class MetalBuiltinCallFormMixin:
         bit_scan_call = metal_bit_scan_call(self, func_name, expr.args)
         if bit_scan_call is not None:
             return bit_scan_call
+        fixed = metal_fixed_width_call(self, func_name, expr.args)
+        if fixed is not None:
+            return fixed
         integer_sign = metal_integer_sign_call(self, func_name, expr.args)
         if integer_sign is not None:
             return integer_sign
