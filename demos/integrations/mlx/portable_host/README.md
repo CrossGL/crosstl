@@ -1243,6 +1243,22 @@ constructor initializers in the Metal round trip
 `test_array.TestArray.test_array_at_complex_add_gpu` runs in the `array`
 group; the MLX CPU skips it, so it is GPU-only.
 `scatter.inc` holds this port.
+
+If translation of an indexing kernel fails, the native worker can report a
+`Reproduce with` command. Check out the reported MLX revision at
+`mlx-upstream` and run the complete command from the CrossTL root. For
+example, this rebuilds one complex scatter specialization for DirectX.
+
+```sh
+python -m demos.integrations.mlx.portable_host.gather_packages \
+  --target directx --entry scattercomplex64int32_sum_1_updc_true_nwork1_int
+```
+
+The command uses a temporary package cache and the host's covering index
+bound. It checks package construction only. Rerun the upstream test for
+dispatch, results and CPU comparison where applicable. The full diagnostic
+remains in `evidence/native.stderr`.
+
 Negative storage strides are materialized by translated copies. Output slice
 bounds, index values, buffer spans and contiguity are checked before translation
 or native submission. The host supplies the unchanged fifteen metadata/data

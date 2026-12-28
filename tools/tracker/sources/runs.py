@@ -59,24 +59,32 @@ def _key(path: Path, job: str) -> str:
     return make_key("run", path.stem, text.digest(job))
 
 
-def _fft_guidance(path: Path, job: str, step: str) -> tuple[str, ...]:
+def _mlx_guidance(path: Path, job: str, step: str) -> tuple[str, ...]:
     """Identify the scheduled route without guessing which worker or transform failed."""
     if (
         path.name != "demo-project-testing.yml"
         or step != "Execute unchanged upstream op tests"
     ):
         return ()
-    match = re.fullmatch(r"MLX upstream op tests \((opengl|directx|metal), fft\)", job)
+    match = re.fullmatch(
+        r"MLX upstream op tests \((opengl|directx|metal), (fft|array)\)", job
+    )
     if not match:
         return ()
     route = {"opengl": "OpenGL (GLSL)", "directx": "DirectX (HLSL)", "metal": "Metal"}
+    if match[2] == "array":
+        family, module = "gather or scatter", "gather_packages"
+        detail = "The entry selects the indexing specialization. The command rebuilds it without running the array test."
+    else:
+        family, module = "FFT", "fft_packages"
+        detail = "The source entry alone omits the transform length and direction."
     return (
         f"- This job tests MLX Metal kernels on {route[match[1]]}. Check the CPU and native worker results separately.",
-        "- For a native FFT translation failure, look for `Reproduce with` in the linked step. "
-        "Check out the reported MLX revision in `mlx-upstream` and run the complete `fft_packages` "
+        f"- For a native {family} translation failure, look for `Reproduce with` in the linked step. "
+        f"Check out the reported MLX revision in `mlx-upstream` and run the complete `{module}` "
         f"command from the CrossTL root. Its target must be `{match[1]}`. "
         "If the command is missing or incomplete, inspect `evidence/native.stderr` in the artifacts. "
-        "The source entry alone omits the transform length and direction.",
+        f"{detail}",
     )
 
 
@@ -305,7 +313,7 @@ def _finding(
                 [
                     "### Where to look",
                     "",
-                    *([example, *_fft_guidance(path, job, step)] if example else []),
+                    *([example, *_mlx_guidance(path, job, step)] if example else []),
                     f"- The [scheduled runs]({history}): open the newest and the job's log",
                     f"- The workflow: `.github/workflows/{path.name}`, whose first comment says what it checks",
                     "- `.github/TESTING.md` describes every workflow and how to run its checks locally",
