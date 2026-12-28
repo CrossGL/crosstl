@@ -95,6 +95,9 @@ but no GPU. They do not measure device execution.
 Linux coverage uses Tint and Dawn on Vulkan to check WGSL subgroup
 election and workgroup arrays. It also checks that an inverted vote, a
 changed first lane and a write past the last lane all fail comparison.
+For the HLSL, Slang and WGSL routes through SPIR-V, Linux coverage
+checks buffer bindings and workgroup sizes, and runs shaders on
+lavapipe to verify that replacing sine with cosine changes the result.
 
 A gating workflow runs on every pull request and uses a planning job, not a
 `paths` filter, to skip work, so its `result` job always reports.

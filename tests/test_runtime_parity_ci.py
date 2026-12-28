@@ -1,6 +1,7 @@
 """Scheduled runtime jobs must actually exercise their selected tests."""
 
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -32,6 +33,32 @@ def test_linux_checks_the_webgpu_comparator_after_installing_its_tools():
             "test_workgroup_readback_checks_the_first_lane_and_the_trailing_guard",
             "test_all_wgsl_workgroup_array_probes_run_in_both_directions",
         )
+    }
+
+
+def test_linux_checks_the_interface_and_readback_of_each_spirv_compiler():
+    path = WORKFLOW.with_name("coverage.yml")
+    job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["linux"]
+    check = _step(job, "Check SPIR-V interfaces and readbacks on lavapipe")
+    for name in (
+        "Install pinned Linux DXC",
+        "Install pinned glslang and SPIRV-Tools",
+        "Install Mesa llvmpipe and lavapipe",
+        "Install naga",
+        "Install slangc ${{ env.SLANG_VERSION }}",
+    ):
+        assert job["steps"].index(_step(job, name)) < job["steps"].index(check)
+    assert not check.get("if") and not check.get("continue-on-error")
+    assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    args = shlex.split(check["run"])
+    assert args[:3] == ["python", "-m", "tools.pytest_required"]
+    assert {arg for arg in args if arg.startswith("tests/")} == {
+        f"tests/coverage/test_execution_runtimes.py::{name}[{language}]"
+        for name in (
+            "test_the_native_probe_runs_as_the_spirv_its_compiler_writes",
+            "test_the_reference_compiler_keeps_the_harness_interface",
+        )
+        for language in ("hlsl", "slang", "wgsl")
     }
 
 

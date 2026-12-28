@@ -191,6 +191,20 @@ jobs:
           version: ${{ env.SLANG_VERSION }}
           sha256: ${{ env.SLANG_SHA256 }}
 
+      # Exercise each compiler's buffer bindings and use cosine in place of sine to test the comparator.
+      - name: Check SPIR-V interfaces and readbacks on lavapipe
+        timeout-minutes: 3
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+        run: >-
+          python -m tools.pytest_required -q -rs
+          'tests/coverage/test_execution_runtimes.py::test_the_native_probe_runs_as_the_spirv_its_compiler_writes[hlsl]'
+          'tests/coverage/test_execution_runtimes.py::test_the_native_probe_runs_as_the_spirv_its_compiler_writes[slang]'
+          'tests/coverage/test_execution_runtimes.py::test_the_native_probe_runs_as_the_spirv_its_compiler_writes[wgsl]'
+          'tests/coverage/test_execution_runtimes.py::test_the_reference_compiler_keeps_the_harness_interface[hlsl]'
+          'tests/coverage/test_execution_runtimes.py::test_the_reference_compiler_keeps_the_harness_interface[slang]'
+          'tests/coverage/test_execution_runtimes.py::test_the_reference_compiler_keeps_the_harness_interface[wgsl]'
+
       # slangc writes CUDA source for the Slang functions only CUDA has, and nvcc compiles it.
       - name: Install nvcc 13.0
         uses: ./.github/actions/install-nvcc
