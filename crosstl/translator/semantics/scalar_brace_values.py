@@ -57,7 +57,7 @@ _SKIPPED_FIELDS = frozenset({"parent", "annotations", "source_location"})
 _CARRYING = frozenset({"cgl", "crossgl", ""})
 # Targets whose generators declare an enumeration-typed variable with the enumeration's own type.
 _ENUM_TYPED_TARGETS = frozenset({"cuda", "rust"})
-# Scalar spellings, CrossGL and WGSL, by the CrossGL name of their zero's type. An 8-, 16- or 64-bit integer's zero is
+# Scalar spellings, CrossGL's, the sized ones and WGSL's, by the CrossGL name of their zero's type. An 8-, 16- or 64-bit integer's zero is
 # the 32-bit literal of its signedness, as in ``i64 a = 0;`` and ``u8 c = 0u;``.
 _SCALAR_NAMES = {
     "float": "float",
@@ -77,11 +77,16 @@ _SCALAR_NAMES = {
     "u16": "uint",
     "u64": "uint",
     "bool": "bool",
+    "float16": "half",
+    "float32": "float",
+    "float64": "double",
     "int8": "int",
     "int16": "int",
+    "int32": "int",
     "int64": "int",
     "uint8": "uint",
     "uint16": "uint",
+    "uint32": "uint",
     "uint64": "uint",
     "int8_t": "int",
     "int16_t": "int",

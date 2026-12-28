@@ -43,6 +43,7 @@ from ..cooperative_matrix import get_cooperative_matrix_fragment_mapping
 from ..refusals import DirectXRefusal
 from ..resource_identity import resource_identity_marker
 from ..semantics.constant_buffers import constant_buffer_element
+from ..semantics.direct3d_draw_bases import DRAW_BASE_PROFILE
 from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
 from ..semantics.hub_types import iter_functions
@@ -441,6 +442,9 @@ class HLSLCodeGen(
     ):
         """Initialize DirectX type maps and per-generation resource state."""
         self.target_profile = self.normalize_directx_target_profile(target_profile)
+        self.preserve_draw_bases = (
+            str(target_profile).strip().lower().replace("_", "-") == DRAW_BASE_PROFILE
+        )
         self.metadata_preconditions = []
         self.immutable_storage = []
         self.hlsl_immutable_storage_names = frozenset()
@@ -5633,6 +5637,13 @@ class HLSLCodeGen(
                 if storage_statement is not None:
                     return f"{indent_str}{storage_statement};\n"
                 expression = self.generate_expression(stmt.expression)
+                if (
+                    isinstance(stmt.expression, IdentifierNode)
+                    and stmt.expression.name != "discard"
+                ):
+                    # The source may explicitly discard a volatile read. Keep
+                    # the evaluation and make the discard explicit for DXC.
+                    expression = f"(void)({expression})"
                 return f"{indent_str}{expression};\n"
             else:
                 return f"{indent_str}{self.generate_expression(stmt)};\n"
@@ -6239,15 +6250,12 @@ class HLSLCodeGen(
             bitcast_result_type = self.hlsl_bitcast_result_type(func_name, args)
             if bitcast_result_type is not None:
                 return bitcast_result_type
-            countbits_result_type = self.hlsl_countbits_result_type(func_name, args)
-            if countbits_result_type is not None:
-                return countbits_result_type
+            bit_query_result_type = self.hlsl_bit_query_result_type(func_name, args)
+            if bit_query_result_type is not None:
+                return bit_query_result_type
             reversebits_result_type = self.hlsl_reversebits_result_type(func_name, args)
             if reversebits_result_type is not None:
                 return reversebits_result_type
-            firstbit_result_type = self.hlsl_firstbit_result_type(func_name, args)
-            if firstbit_result_type is not None:
-                return firstbit_result_type
             if func_name in self.HLSL_FIRST_ARGUMENT_TYPED_FUNCTIONS and args:
                 return self.expression_result_type(args[0])
             if self.is_hlsl_bfloat16_type(func_name):

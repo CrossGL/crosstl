@@ -121,6 +121,20 @@ class DirectXCallExpressionMixin(DirectXBuiltinCallFormMixin):
             resolved_overload=resolved_overload,
         )
         call = f"{callee}({', '.join(rendered_args)})"
+        if builtin_callee is not None and func_name in {
+            "bitCount",
+            "findLSB",
+            "findMSB",
+        }:
+            # A cast on the assignment would come too late for signed shifts
+            # and comparisons that consume the result of a bit query.
+            result = self.hlsl_bit_query_result_type(func_name, args)
+            if result is None:
+                return self.refuse_lowering(
+                    f"HLSL {func_name} requires a known integer scalar or vector operand",
+                    "0",
+                )
+            call = f"{result}({call})"
         return (
             f"({', '.join([*argument_assignments, call])})"
             if argument_assignments

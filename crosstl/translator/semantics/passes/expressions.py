@@ -72,7 +72,7 @@ def run(program, report, entry_point=None) -> None:
     shorten_zero_structures(program, report.target)
     lower_match_statements(program, report.target)
     join_match_arms(program, report.source)
-    drop_unused_templates(program, report.target)
+    drop_unused_templates(program, report.target, source=report.source)
     write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)
@@ -94,7 +94,7 @@ def run(program, report, entry_point=None) -> None:
     lower_metal_math_spellings(program, report.target)
     lower_powi_calls(program, report.target)
     lower_float_relations(program, report.target)
-    if lower_enum_values(program, report.target):
+    if lower_enum_values(program, report.target, source=report.source):
         # An enumeration that is a number now has a number's zero.
         zero_empty_scalar_initializers(program, report.target)
     lower_local_references(program, report.target)

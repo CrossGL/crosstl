@@ -642,6 +642,15 @@ class RustStatementMixin:
         indent_str = "    " * indent
         code = indent_str
         while isinstance(node, IfNode):
+            # An imported if constexpr keeps its selected arm in a scope.
+            # A literal true guard would leave Rust expecting another return.
+            if (
+                node.else_branch is None
+                and isinstance(node.condition, LiteralNode)
+                and node.condition.value is True
+            ):
+                arm = self.generate_branch(node.then_branch, indent)
+                return f"{code}{{\n{arm}{indent_str}}}\n"
             code += f"if {self.generate_condition_expression(node.condition)} {{\n"
             code += self.generate_branch(node.then_branch, indent)
             code += f"{indent_str}}}"

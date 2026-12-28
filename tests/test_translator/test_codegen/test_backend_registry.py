@@ -329,6 +329,7 @@ def test_directx_target_profile_aliases_are_target_only():
     assert codegen.target_profiles("directx") == (
         "directx-11",
         "directx-12",
+        "directx-12-draw-bases",
     )
     assert SOURCE_REGISTRY.get("dx11") is None
     assert SOURCE_REGISTRY.get("dx12") is None

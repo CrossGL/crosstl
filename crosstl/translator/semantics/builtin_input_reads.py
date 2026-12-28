@@ -648,6 +648,16 @@ def pass_builtin_inputs(
             for builtin in set().union(*direct.values())
             if _passes(target, kind, builtin, helper_reads)
         )
+        # With -fvk-support-nonzero-base-vertex, DXC shares the base input
+        # with SV_VertexID. Declaring the signed base first makes DXC load
+        # a uint through an int pointer in the generated SPIR-V.
+        if (
+            target in _HLSL_TARGETS
+            and "gl_VertexID" in builtins
+            and "gl_BaseVertex" in builtins
+        ):
+            builtins.remove("gl_BaseVertex")
+            builtins.append("gl_BaseVertex")
         # A stage input the stage declares (``uint3 gl_GlobalInvocationID @input @gl_GlobalInvocationID;``) is bound
         # by the generator in the entry point only, so a helper that reads it takes it as a parameter.
         for helper in helpers:

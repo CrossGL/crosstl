@@ -237,6 +237,7 @@ _RUST_GPU_CHECKED = {
 }
 DIVERGED = "computes different results from the native probe"
 REBOUND = "binds other resources than the native probe"
+LOST_INVARIANCE = "drops the native position invariance guarantee"
 # How the detail of a matrix cell's failed run says that :func:`stands_in` chose its native probe.
 STAND_IN = "The native probe is the target's own probe of the construct"
 REJECTED = "is rejected by the runtime"
@@ -269,7 +270,7 @@ def failure(detail: str) -> str:
         return (
             REJECTED if reason.startswith("invalid WebGPU translation:") else DIVERGED
         )
-    said = (DIVERGED, REBOUND, *_BROKEN.values())
+    said = (DIVERGED, REBOUND, LOST_INVARIANCE, *_BROKEN.values())
     return next((text for text in said if f"the translation {text}" in first), "")
 
 
