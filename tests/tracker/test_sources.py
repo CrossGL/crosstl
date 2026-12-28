@@ -634,6 +634,7 @@ def test_scheduled_mlx_failure_points_to_the_worker_without_guessing_a_shader(
     assert create.key == runs._key(demo, name)
     assert route in create.body and f"`{target}`" in create.body
     assert "CPU and native" in create.body and "Reproduce with" in create.body
+    assert "`--seed`" in create.body and f"`--group {group}`" in create.body
     assert module in create.body
     assert "/runs/3/job/30#step:16:1" in create.body
     assert "--entry" not in create.body and "/home/runner" not in create.body
@@ -648,6 +649,24 @@ def test_scheduled_mlx_failure_points_to_the_worker_without_guessing_a_shader(
     assert (close.kind, close.number) == ("close", 1)
     assert module not in failed(3, path=workflow).findings[0].body
     assert module not in failed(3, check="Install tools").findings[0].body
+
+
+@pytest.mark.parametrize(
+    "target,group",
+    [("opengl", "compile"), ("directx", "autograd"), ("metal", "attention-2")],
+)
+def test_mlx_group_replays_use_the_run_seed_from_the_example_artifact(
+    workflow, target, group
+):
+    demo = workflow.with_name("demo-project-testing.yml")
+    job_name = f"MLX upstream op tests ({target}, {group})"
+    step = "Execute unchanged upstream op tests"
+    text = "\n".join(runs._mlx_guidance(demo, job_name, step))
+    assert "run seed" in text and "test seed" in text
+    assert "`evidence/evidence.json`" in text and "`--seed`" in text
+    assert f"`--group {group}`" in text and "Reproduce with" not in text
+    assert not runs._mlx_guidance(demo, job_name, "Install tools")
+    assert not runs._mlx_guidance(demo, job_name.replace(group, "x --seed 1"), step)
 
 
 @pytest.mark.parametrize(

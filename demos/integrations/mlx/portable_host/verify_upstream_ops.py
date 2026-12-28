@@ -1751,8 +1751,8 @@ def verify(args):
         if any(value["returncode"] for value in evidence["workers"].values()):
             report_failed_workers(output, evidence["workers"])
             raise RuntimeError(
-                f"An upstream op worker failed with seed {args.seed}; "
-                "inspect retained logs"
+                "An upstream op worker failed. Check the retained logs and replay "
+                f"verify_upstream_ops with the same group, packages and --seed {args.seed} (run seed)."
             )
         upstream = {}
         for mode in ("cpu", "native"):
