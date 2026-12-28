@@ -660,7 +660,7 @@ class DirectXProgramOptionMixin:
             )
         finally:
             self.written_foreign_type_names = None
-        if ast.annotations.get("cuda_shared_arrays"):
+        if (getattr(ast, "annotations", None) or {}).get("cuda_shared_arrays"):
             check_shared_array_outputs(
                 ast, self.hlsl_software_subgroup_stage_entries(ast, target_stage)
             )
