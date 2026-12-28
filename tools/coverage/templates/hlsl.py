@@ -88,7 +88,7 @@ HLSL = {
         "outp[i] = fin[i] * SCALE;", "static const float SCALE = 2.0;"
     ),
     "runtime-array-length": Template(
-        "uint count;\nuint stride;\noutp.GetDimensions(count, stride);\noutp[i] = float(count);"
+        "uint count;\nuint stride;\nfin.GetDimensions(count, stride);\noutp[i] = float(count);"
     ),
     # HLSL fills a matrix from scalars row by row, where CrossGL fills it column by column, so the scalars are listed
     # by rows to make the matrix CrossGL's mat2(fin[i], 1.0, 2.0, 3.0).

@@ -429,9 +429,17 @@ def test_rust_methods_that_change_their_receiver_store_it_after_the_call():
     assert "outp[i] = if r.x { 1 } else { 0 };" in source
 
 
+def test_dynamic_vector_indices_use_bounded_spirv_operations():
+    indexed = Feature("rust", "type", "vector-dynamic-index", None)
+    source = probes.build(indexed, "rust").source
+    assert "let k = (iin[i] & 3) as usize;" in source
+    assert "v = unsafe { vector_insert_dynamic(v, k, fin[i]) };" in source
+    assert "vector_extract_dynamic(v, k)" in source
+    assert "vector_extract_dynamic(v, (k + 1) & 3)" in source
+
+
 @needs_rust_gpu
 def test_rust_probes_that_change_a_receiver_or_index_a_vector_compile():
-    # rust-gpu indexes a vector through a pointer it selects with OpPhi, which needs VariablePointers.
     changed = feature(
         "Mat4::set_row",
         VOID,
@@ -440,7 +448,6 @@ def test_rust_probes_that_change_a_receiver_or_index_a_vector_compile():
         Type("float", (4,)),
         spelling=".set_row",
     )
-    assert "VariablePointers" in rustgpu.CAPABILITIES
     for baseline in (False, True):
         probe = probes.build(changed, "rust", baseline=baseline)
         verdict = validators.validate("rust", probe.source, entry=probe.entry)

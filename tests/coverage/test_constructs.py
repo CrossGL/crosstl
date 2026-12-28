@@ -443,6 +443,28 @@ def test_a_kernel_probe_declares_only_the_input_buffers_it_reads():
     )
 
 
+def test_runtime_array_length_reads_the_input_and_stores_the_count():
+    # Reading only the output's length lets rust-gpu discard fin while DXC and Slang
+    # preserve it. Keep both buffers live, with distinct sizes to catch swapped queries.
+    assert len(execution.inputs("fin")) != execution.THREADS * execution.WORDS
+    for language, query in (
+        ("crossgl", "float(fin.length())"),
+        ("gles", "float(fin.length())"),
+        ("glsl", "float(fin.length())"),
+        ("hlsl", "float(count)"),
+        ("slang", "float(count)"),
+        ("rust", "fin.len() as f32"),
+        ("wgsl", "f32(arrayLength(&fin))"),
+    ):
+        feature = construct_feature(
+            "glsl" if language == "crossgl" else language, "runtime-array-length"
+        )
+        source = probes.build(feature, language).source
+        if language in ("hlsl", "slang"):
+            assert "fin.GetDimensions(count, stride);" in source
+        assert f"outp[i] = {query};" in source, language
+
+
 def test_a_kernel_template_can_give_the_output_element_type():
     # The output buffer holds float unless the template names another element type, in the language's spelling.
     vectors = probes.build(construct_feature("glsl", "vector-buffer"), "glsl").source

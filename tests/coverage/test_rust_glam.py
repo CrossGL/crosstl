@@ -2,7 +2,7 @@
 
 import pytest
 
-from tools.coverage import probes, validators
+from tools.coverage import probes, rustgpu, validators
 from tools.coverage.features import glam, rust
 from tools.coverage.model import Param, Signature, Type
 
@@ -242,19 +242,58 @@ def test_glam_arrays_and_slices_are_read_as_glam_reads_them():
     # A result's column arrays are stored as its first column, as a matrix is.
     source = probes.build(features["Mat4::to_cols_array_2d"], "rust").source
     assert "let r: Vec4 = Vec4::from((a0.to_cols_array_2d())[0]);" in source
-    # A slice the function writes is a local array of one value per component: a matrix's sixteen and a
-    # quaternion's four.
-    source = probes.build(features["Mat4::write_cols_to_slice"], "rust").source
-    assert "let mut a1: [f32; 16] = Default::default();" in source
-    assert "a0.write_cols_to_slice(&mut a1);" in source
-    source = probes.build(features["Quat::write_to_slice"], "rust").source
-    assert "let mut a1: [f32; 4] = Default::default();" in source
-    assert "Quat::from_vec4(a0).write_to_slice(&mut a1);" in source
+
+
+@pytest.mark.parametrize(
+    ("name", "call", "components"),
+    [
+        (
+            "Mat4::write_cols_to_slice",
+            "a0.write_cols_to_slice(outp);",
+            [f"[{i // 4}][{i % 4}]" for i in range(16)],
+        ),
+        (
+            "Quat::write_to_slice",
+            "Quat::from_vec4(a0).write_to_slice(outp);",
+            [".x", ".y", ".z", ".w"],
+        ),
+    ],
+)
+def test_glam_slice_probes_observe_all_stores_from_one_invocation(
+    name, call, components
+):
+    feature = parse()[name]
+    assert feature.signature.params[-1] == Param(
+        Type("float", count=len(components)), "slice output"
+    )
+    assert not feature.signature.atomic
+    source = probes.build(feature, "rust").source
+    assert "outp: &mut [f32]" in source
+    assert (
+        source.index("if i != 0 { return; }")
+        < source.index("fin[i")
+        < source.index(call)
+    )
+    assert "outp[" not in source
+    crossgl = probes.build(feature, "crossgl").source
+    assert crossgl.index("if (i != 0u) { return; }") < crossgl.index("fin[i")
+    assert crossgl.count("outp[") == len(components)
+    for i, component in enumerate(components):
+        assert f"outp[{i}] = a0{component};" in crossgl
+    for language in ("rust", "crossgl"):
+        baseline = probes.build(feature, language, baseline=True).source
+        assert "outp[i] = outp[i];" in baseline
+        assert call not in baseline
+        assert "outp[0]" not in baseline
 
 
 def test_glam_column_references_are_read_through():
     source = probes.build(parse()["Mat4::col_mut"], "rust").source
-    assert "let mut a0: Mat4 = Mat4::from_cols(" in source
+    assert "VariablePointers" in rustgpu.CAPABILITIES
+    assert "#[spirv(compute(threads(1)))]" in source
+    assert "#[spirv(workgroup)] a0: &mut Mat4" in source
+    assert "*a0 = Mat4::from_cols(" in source
+    assert "let a1: usize = ((uin[i + 0]) as usize) % 4;" in source
     assert "let r: Vec4 = *(a0.col_mut(a1));" in source
 
 
@@ -310,6 +349,8 @@ def test_glam_aligned_types_are_made_from_and_read_as_plain_ones():
         "Mat4::from_cols_array_2d",
         "Mat4::to_cols_array_2d",
         "Mat4::col_mut",
+        "Mat4::write_cols_to_slice",
+        "Quat::write_to_slice",
         "Quat::from_affine3",
         "Quat::from_affine3a",
     ],

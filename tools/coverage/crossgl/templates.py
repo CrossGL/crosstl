@@ -348,7 +348,7 @@ CONSTRUCTS: dict[str, Template] = {
     "global-constant": Template(
         "outp[i] = fin[i] * SCALE;", prelude="const float SCALE = 2.0;"
     ),
-    "runtime-array-length": Template("outp[i] = float(outp.length());"),
+    "runtime-array-length": Template("outp[i] = float(fin.length());"),
     "half": _scalar("half", "fin"),
     "double": _scalar("double", "fin"),
     "int8": _narrow("int8_t"),

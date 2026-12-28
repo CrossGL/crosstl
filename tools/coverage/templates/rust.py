@@ -258,7 +258,7 @@ RUST = {
     **storage.RUST,
     **samplers.RUST,
     "global-constant": Template("outp[i] = fin[i] * SCALE;", "const SCALE: f32 = 2.0;"),
-    "runtime-array-length": Template("outp[i] = outp.len() as f32;"),
+    "runtime-array-length": Template("outp[i] = fin.len() as f32;"),
     "compute": Template("outp[i] = fin[i];"),
     "half": Template(
         "let v: f16 = fin[i] as f16;\noutp[i] = (v * v) as f32;",

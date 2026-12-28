@@ -314,6 +314,19 @@ class _Builder:
                 self.offsets.setdefault(storage, 0)
                 self.reads.append(f"{storage}[]")
                 arguments.append(dialect.buffer_argument(_BUFFERS[storage]))
+            elif param.direction == "slice output":
+                if output is not None or dialect.language not in ("rust", "crossgl"):
+                    raise ProbeError("expected a single Rust or CrossGL output slice")
+                # A slice write always starts at index zero. Only the first invocation can write it,
+                # and the probe must keep those stores instead of overwriting them with a dummy value.
+                guard = (
+                    "if i != 0 { return; }"
+                    if dialect.language == "rust"
+                    else "if (i != 0u) { return; }"
+                )
+                self.lines.insert(0, guard)
+                arguments.append("outp")
+                output = param.type.element
             elif param.direction == "out":
                 self.lines.append(dialect.declare(param.type, local))
                 arguments.append(dialect.out_argument(local))
@@ -416,7 +429,7 @@ class _Builder:
             and signature.params[-1].direction == "elements"
         ):
             self._vector_memory(name, signature, arguments)
-        atomic = output is not None
+        atomic = output is not None and signature.atomic
         dimensions = self.receiver is not None and name == "GetDimensions"
         if self.receiver:
             name = self.receiver.call(name)
@@ -451,7 +464,7 @@ class _Builder:
             value = dialect.construct(output, arguments) if width > 1 else arguments[0]
             stores = [dialect.statement(call), dialect.store(value)]
         elif output is not None or result.opaque:
-            # An atomic call updates the output buffer itself; the value it returns is dropped.
+            # Atomic calls and slice stores update the output buffer directly. Drop any return value.
             dropped = output is not None and result != VOID
             stores = [dialect.discard(call) if dropped else dialect.statement(call)]
             if output is None:

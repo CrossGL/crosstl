@@ -226,7 +226,7 @@ def _run_pairs(args: argparse.Namespace) -> int:
     results = runner.run(measured.jobs, args.jobs or None, keep=args.keep)
     results += measured.results
     if args.execute:
-        results, used = execution.run(results)
+        results, used = execution.run(results, args.runtimes)
         executed = sum(1 for r in results if r.runtime)
         print(f"executed {executed} translations on {', '.join(used) or 'no runtime'}")
         unlowered = execution.unlowered(results)
