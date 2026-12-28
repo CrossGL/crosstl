@@ -19,6 +19,9 @@ SHARED = "native shared probe failed the host check: computes different results 
 PIXELS = "native fragment pixels differ from the expected framebuffer"
 VERTICES = "native vertex feedback differs from the expected values"
 GEOMETRY = "native geometry feedback differs from the expected values"
+TESSELLATION = (
+    "native tessellation evaluation feedback differs from the expected values"
+)
 
 
 def _row(*features, language="rust", direction="output"):
@@ -678,6 +681,15 @@ def test_one_slang_reference_failure_keeps_every_affected_matrix_route():
         ("graphics", "geometry-output-line-strip", GEOMETRY),
         ("graphics", "geometry-output-triangle-strip", GEOMETRY),
         ("graphics", "geometry-invocations", GEOMETRY),
+        ("stage", "tessellation-evaluation", TESSELLATION),
+        ("graphics", "tessellation-domain-quads", TESSELLATION),
+        ("graphics", "tessellation-domain-isolines", TESSELLATION),
+        ("graphics", "tessellation-level-input", TESSELLATION),
+        ("graphics", "tessellation-patch-input", TESSELLATION),
+        ("graphics", "tessellation-point-mode", TESSELLATION),
+        ("graphics", "tessellation-spacing-fractional-even", TESSELLATION),
+        ("graphics", "tessellation-spacing-fractional-odd", TESSELLATION),
+        ("graphics", "tessellation-winding-cw", TESSELLATION),
         (
             "function",
             "atomicCounter",
@@ -885,6 +897,19 @@ def test_unverified_fragment_pixels_are_not_diagnoses(reason):
         ("geometry-invocations", GEOMETRY + "\nunrelated diagnostic"),
         ("geometry-invocations", VERTICES),
         ("geometry-invocations", PIXELS),
+        ("geometry-invocations", TESSELLATION),
+        (
+            "tessellation-point-mode",
+            "tessellation-evaluation feedback requires the ES context and position interface",
+        ),
+        (
+            "tessellation-point-mode",
+            "its native probe returned incomplete tessellation-evaluation feedback",
+        ),
+        ("tessellation-point-mode", TESSELLATION + "\nunrelated diagnostic"),
+        ("tessellation-point-mode", GEOMETRY),
+        ("tessellation-point-mode", VERTICES),
+        ("tessellation-point-mode", PIXELS),
     ],
 )
 def test_transform_feedback_needs_the_matching_native_mismatch(name, reason):
