@@ -450,8 +450,13 @@ class OpenCLCodeGen(
                         f"structure: the member '{node.name}.{member.name}' has a default value"
                     )
                 t = convert_type(member.member_type, self.structs, self.constant_values)
-                if t.kind in ("void", "pointer") or (
-                    t.kind == "array" and t.size is None
+                field_type = t
+                while field_type.kind == "array":
+                    field_type = field_type.element
+                if (
+                    t.kind in ("void", "pointer")
+                    or field_type.kind == "event"
+                    or (t.kind == "array" and t.size is None)
                 ):
                     refuse(
                         f"structure: the member '{node.name}.{member.name}' has no OpenCL C type"
@@ -1360,7 +1365,7 @@ class OpenCLCodeGen(
             self.declare(parameter.name, resource.symbol())
             is_volatile = any(a.name == "volatile" for a in parameter.attributes or [])
             return f"{'volatile ' if is_volatile else ''}{resource.parameter}", None
-        if t.kind in ("void", "pointer", "array"):
+        if t.kind in ("void", "pointer", "array", "event"):
             refuse(
                 f"stage: the parameter '{parameter.name}' of '{entry.name}' has a type an OpenCL C kernel "
                 "argument may not have (section 6.11)"

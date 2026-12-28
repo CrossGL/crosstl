@@ -544,7 +544,10 @@ class OpenCLToCrossGLConverter(
             self.normalize_target_safe_cgl or getattr(self, "target", None) == "opencl"
         )
         resolve_address_space_functions(node, native=self.native_memory)
-        expand_event_copies(node)
+        # The OpenCL C path can preserve the asynchronous operation and its event.
+        # Portable CrossGL keeps the cooperative copy and work-group barrier.
+        if getattr(self, "target", None) != "opencl":
+            expand_event_copies(node)
         self.opencl_sdk_reduce_materialize_op = self.is_opencl_sdk_reduce_shape(node)
         if self.normalize_target_safe_cgl and self.opencl_sdk_reduce_materialize_op:
             self.opencl_workgroup_pointer_helper_params = (
@@ -1999,6 +2002,8 @@ class OpenCLToCrossGLConverter(
             return pipe_type
         if normalized in self.OPENCL_VECTOR_TYPE_MAPPING:
             return self.OPENCL_VECTOR_TYPE_MAPPING[normalized]
+        if normalized == "event_t" and getattr(self, "target", None) == "opencl":
+            return normalized
         if normalized == "size_t" and self.native_grid:
             return "size_t"
         if normalized in self.OPENCL_SCALAR_TYPE_MAPPING:

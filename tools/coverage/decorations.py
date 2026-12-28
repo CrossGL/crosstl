@@ -26,7 +26,12 @@ import re
 
 from . import lowering, validators
 from .features.opencl import DEFAULT_ATOMICS
-from .model import OPENCL_FENCE_ARGUMENTS, OPENCL_POINTER_FUNCTIONS, Feature
+from .model import (
+    OPENCL_EVENT_FUNCTIONS,
+    OPENCL_FENCE_ARGUMENTS,
+    OPENCL_POINTER_FUNCTIONS,
+    Feature,
+)
 from .templates import ABSENT, TEMPLATES
 
 _PATTERNS = {
@@ -338,6 +343,10 @@ def _compiled(feature: Feature, language: str, source: str) -> str:
     return assembly
 
 
+def _opencl_code(source):
+    return re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', " ", source, flags=re.S)
+
+
 def lost(feature: Feature, language: str, source: str, imported: str = "") -> str:
     """The anchors of ``feature`` that ``source``, a validated translation into ``language``, no longer has.
 
@@ -345,6 +354,25 @@ def lost(feature: Feature, language: str, source: str, imported: str = "") -> st
     translation ``imported`` from another language is not checked for the anchors that language leaves to the host
     (:data:`HOSTED`) or has no built-in for (:data:`COMPUTED`).
     """
+    if (
+        feature.language == language == "opencl"
+        and feature.name in OPENCL_EVENT_FUNCTIONS
+    ):
+        # Saved portable CrossGL expands a transfer into a cooperative loop with a barrier.
+        # A native output probe must retain the transfer and wait for completion.
+        code = _opencl_code(source)
+        if imported == language:
+            if not re.search(r"\b(?:work_group_)?barrier\s*\(", code):
+                return f"{LOSES} OpenCL C work-group synchronization"
+        else:
+            transfer = (
+                "async_work_group_copy"
+                if feature.name == "wait_group_events"
+                else feature.name
+            )
+            for required in (transfer, "wait_group_events"):
+                if not re.search(rf"\b{required}\s*\(", code):
+                    return f"{LOSES} OpenCL C {required}"
     if feature.language == language == "opencl" and (
         feature.name in DEFAULT_ATOMICS
         or feature.name in OPENCL_POINTER_FUNCTIONS
@@ -352,7 +380,7 @@ def lost(feature: Feature, language: str, source: str, imported: str = "") -> st
     ):
         # Readback alone can miss a weakened memory order, a dropped prefetch or
         # a pointer conversion folded to its input. Require the native operation.
-        code = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', " ", source, flags=re.S)
+        code = _opencl_code(source)
         call = rf"\b{re.escape(feature.name)}\s*\("
         if feature.name == "atomic_work_item_fence":
             call += r"\s*" + r"\s*,\s*".join(OPENCL_FENCE_ARGUMENTS) + r"\s*\)"

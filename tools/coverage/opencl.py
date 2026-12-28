@@ -282,3 +282,52 @@ def pointer_kernel(dialect: Dialect, name: str, signature: Signature, baseline: 
     inputs = [(scalar, source), (result, "outp")]
     kernel = dialect.kernel(inputs, body, declarations=shared)
     return kernel, (scalar, f"-> {Type(result)!r}")
+
+
+def event_kernel(dialect: Dialect, name: str, signature: Signature, baseline: bool):
+    """Each work-group owns its scratch space. Access at most four words past the invocation ID."""
+    event = Type.other("event_t")
+    strided = name == "async_work_group_strided_copy"
+    wait = name == "wait_group_events"
+    if wait:
+        expected = Signature(
+            Type.other("void"), (Param(Type("int")), Param(Type.other("event_t *")))
+        )
+    else:
+        size = Param(Type("uint64"))
+        expected = Signature(
+            event,
+            (
+                Param(Type.other("__local float *")),
+                Param(Type.other("const __global float *")),
+                size,
+                *((size,) if strided else ()),
+                Param(event),
+            ),
+        )
+    if signature != expected:
+        raise ProbeError(f"no bounded event probe for this {name} overload")
+
+    stride = 2 if strided else 1
+    body = []
+    if baseline:
+        body = [f"tile[{j}] = fin[i + {j*stride}u];" for j in range(3)]
+    else:
+        if wait:
+            # Associate two disjoint transfers with a single event. The wait must observe both.
+            body = [
+                "event_t first = async_work_group_copy(tile, &fin[i], 2u, 0);",
+                "event_t done = async_work_group_copy(&tile[2], &fin[i + 2u], 1u, first);",
+            ]
+        else:
+            step = "2u, " if strided else ""
+            body = [f"event_t done = {name}(tile, &fin[i], 3u, {step}0);"]
+        body.append("wait_group_events(1, &done);")
+    body.append("outp[i] = tile[0] + tile[1] * 2.0f + tile[2] * 4.0f;")
+    space = "__local" if dialect.language == "opencl" else "shared"
+    kernel = dialect.kernel(
+        [("float", "fin"), ("float", "outp")],
+        body,
+        declarations=[f"{space} float tile[3];"],
+    )
+    return kernel, ("float", f"-> {Type('float')!r}")

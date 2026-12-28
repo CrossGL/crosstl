@@ -130,8 +130,12 @@ DEFAULT_ATOMICS = {
 POINTER_FUNCTIONS = frozenset(
     {"get_fence", "to_global", "to_local", "to_private", "prefetch"}
 )
+EVENT_FUNCTIONS = frozenset(
+    {"async_work_group_copy", "async_work_group_strided_copy", "wait_group_events"}
+)
 OPENCL_FUNCTIONS = (
-    POINTER_FUNCTIONS
+    EVENT_FUNCTIONS
+    | POINTER_FUNCTIONS
     | IMAGE_FORMAT_QUERIES
     | {f"opencl_{name}" for name in DEFAULT_ATOMICS}
     | frozenset(WORK_ITEM_QUERIES)
@@ -142,5 +146,11 @@ OPENCL_FUNCTIONS = (
     | frozenset(PACKED_DOTS)
     | {"dot_acc_sat"}
     | OPENCL_COMPARISONS
-    | {"bitselect", "select", "opencl_printf", "opencl_atomic_work_item_fence"}
+    | {
+        "event_t",
+        "bitselect",
+        "select",
+        "opencl_printf",
+        "opencl_atomic_work_item_fence",
+    }
 )

@@ -69,7 +69,7 @@ _FOLDED = {
 
 @dataclass(frozen=True)
 class CLType:
-    """An OpenCL C type: ``kind`` is ``void``, ``value``, ``struct``, ``array`` or ``pointer``.
+    """An OpenCL C type: ``kind`` is ``void``, ``value``, ``struct``, ``array``, ``pointer`` or ``event``.
 
     ``value`` is the scalar or vector of a ``value`` type; ``name`` is a structure's name; ``element`` is the element
     of an array or the pointee of a pointer; ``size`` is an array's length (``None`` when it is runtime-sized); and
@@ -130,6 +130,7 @@ class CLType:
 
 
 VOID = CLType("void")
+EVENT = CLType("event")
 NULL = CLType(
     "null"
 )  # The value of a null pointer, which a pointer of any type can have.
@@ -202,6 +203,8 @@ def spell(t: CLType) -> str:
     """The OpenCL C spelling of a value or structure type (arrays and pointers are spelled by :func:`declaration`)."""
     if t.kind == "void":
         return "void"
+    if t.kind == "event":
+        return "event_t"
     if t.kind == "struct":
         return t.name
     if t.kind == "matrix":
@@ -328,6 +331,8 @@ def convert_type(node, structs, constants) -> CLType:
         if getattr(node, "generic_args", None):
             refuse(f"type: the generic structure {name} has no OpenCL C spelling")
         return CLType("struct", name=name)
+    if name == "event_t":
+        return EVENT
     if name == "size_t":
         return SIZE_T
     image = image_type(str(name)) if name else None

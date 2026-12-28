@@ -157,10 +157,13 @@ OPENCL_ENUMERATIONS = {
     "clk_profiling_info": "CLK_PROFILING_COMMAND_EXEC_TIME",
     "kernel_enqueue_flags_t": "CLK_ENQUEUE_FLAGS_NO_WAIT",
 }
-# A relaxed work-item fence has no effect. Exercise acquire and release ordering instead.
+OPENCL_EVENT_FUNCTIONS = frozenset(
+    {"async_work_group_copy", "async_work_group_strided_copy", "wait_group_events"}
+)
 OPENCL_POINTER_FUNCTIONS = frozenset(
     {"get_fence", "to_global", "to_local", "to_private", "prefetch"}
 )
+# A relaxed work-item fence has no effect. Exercise acquire and release ordering instead.
 OPENCL_FENCE_ARGUMENTS = (
     "CLK_LOCAL_MEM_FENCE",
     "memory_order_acq_rel",

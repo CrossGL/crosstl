@@ -608,6 +608,8 @@ def _refused_type_uses(program, target, entry_point):
     children_of = _CHILD_LISTS.get()
     children_of = {} if children_of is None else children_of
     declared, bounds, values, declared_values = _type_use_context(program, children_of)
+    if target == "opencl":
+        declared = declared | {"event_t"}
     uses = []
     elements = []
     lined = str(target or "").lower() not in _SINGLE_LINE_MATRIX_TARGETS

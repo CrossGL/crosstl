@@ -252,7 +252,13 @@ def test_opencl_makes_events_and_queues_with_the_built_ins_that_return_them():
     ranged = _probe("ndrange_2D")
     assert "size_t a0[2] = {1, 1};" in ranged
     assert "ndrange_t r = ndrange_2D(a0);" in ranged
-    assert "event_t a1 = 0;" in _probe("wait_group_events")
+    wait = _probe("wait_group_events")
+    assert "event_t first = async_work_group_copy(tile, &fin[i], 2u, 0);" in wait
+    assert (
+        "event_t done = async_work_group_copy(&tile[2], &fin[i + 2u], 1u, first);"
+        in wait
+    )
+    assert "wait_group_events(1, &done);" in wait
     profiled = _probe("capture_event_profiling_info")
     assert (
         "capture_event_profiling_info(a0, CLK_PROFILING_COMMAND_EXEC_TIME, (__global void*)outp);"
@@ -266,10 +272,10 @@ def test_opencl_passes_local_and_global_pointers_by_their_address_space():
     assert feature.signature.params[0] == Param(Type.other("__local float *"))
     source = _probe("async_work_group_copy")
     kernel = source.index(KERNEL)
-    assert source.index("__local float a0[1];") > kernel
-    assert (
-        "event_t r = async_work_group_copy(a0, (const __global float *)outp, a2, a3);"
-        in source
+    assert source.index("__local float tile[3];") > kernel
+    assert "event_t done = async_work_group_copy(tile, &fin[i], 3u, 0);" in source
+    assert source.index("wait_group_events(1, &done);") < source.index(
+        "outp[i] = tile[0]"
     )
     assert "outp[i] = get_fence(&iin[i]);" in _probe("get_fence")
     constant = Feature(

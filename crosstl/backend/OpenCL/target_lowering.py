@@ -60,6 +60,7 @@ _SCALAR_TYPE_NAMES = frozenset(
 _STAGE_CONTROL_ATTRIBUTES = {"compute", "workgroup_size", "local_size"}
 _EVENT_LOCAL_MEMORY_BUILTINS = {
     "async_work_group_copy",
+    "async_work_group_strided_copy",
     "wait_group_events",
 }
 # OpenCL C 2.0 device-side enqueue event functions.
@@ -209,7 +210,7 @@ def _format_list(values):
     return ", ".join(sorted(set(values)))
 
 
-def _opencl_target_contracts(cgl_ast):
+def _opencl_target_contracts(cgl_ast, target_backend=None):
     functions = [
         function
         for function in getattr(cgl_ast, "functions", []) or []
@@ -254,6 +255,8 @@ def _opencl_target_contracts(cgl_ast):
     for builtin_name in sorted(
         called_names.intersection(_EVENT_LOCAL_MEMORY_BUILTINS) - defined_names
     ):
+        if target_backend == "opencl":
+            continue
         contracts.append(
             OpenCLTargetUnsupportedContract(
                 code=OPENCL_TARGET_BUILTIN_CODE,
@@ -299,7 +302,7 @@ def _opencl_target_contracts(cgl_ast):
 def validate_opencl_intermediate_for_target(cgl_ast, target_backend=None):
     """Reject OpenCL intermediates that target codegen cannot lower correctly."""
 
-    contracts = _opencl_target_contracts(cgl_ast)
+    contracts = _opencl_target_contracts(cgl_ast, target_backend)
     if not contracts:
         return
 

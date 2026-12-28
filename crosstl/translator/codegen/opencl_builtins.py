@@ -22,6 +22,7 @@ from ..semantics.hub_types import HubType, type_from_name
 from ..semantics.opencl_intrinsics import (
     DATA_FUNCTIONS,
     DEFAULT_ATOMICS,
+    EVENT_FUNCTIONS,
     OPENCL_COMPARISONS,
     OPENCL_FUNCTIONS,
     OPENCL_MATH,
@@ -36,7 +37,7 @@ from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
 from .opencl_integer_dot import integer_dot, is_byte_vector
 from .opencl_math import lower_math
 from .opencl_ordered_atomics import lower_default_atomic, lower_fence
-from .opencl_pointer_functions import lower_pointer_function
+from .opencl_pointer_functions import lower_event_function, lower_pointer_function
 from .opencl_printf import lower_print
 from .opencl_refusals import refuse
 from .opencl_types import BOOL, INT, SIZE_T, UINT, CLType, scalar_name, spell, value
@@ -275,8 +276,13 @@ def convert(text: str, source: CLType, target: CLType) -> str:
     """``text`` (of type ``source``) converted to ``target`` as GLSL's constructors and implicit conversions do."""
     if source == target:
         return text
-    if target.kind == "struct" and source == target:
-        return text
+    if (
+        target.kind == "event"
+        and source.is_scalar
+        and source.is_integer
+        and re.fullmatch(r"0[ulUL]*", text)
+    ):
+        return "0"
     if not (source.is_value and target.is_value):
         refuse(
             f"conversion: a {source.kind} value does not convert to a {target.kind} value in OpenCL C"
@@ -353,6 +359,8 @@ def lower_builtin_call(gen, name, arguments):
         return _bit_cast(gen, cast[1], arguments)
     if name in DATA_FUNCTIONS:
         return lower_data_call(gen, name, arguments)
+    if name in EVENT_FUNCTIONS or name == "event_t":
+        return lower_event_function(gen, name, arguments)
     if name in POINTER_FUNCTIONS:
         return lower_pointer_function(gen, name, arguments)
     if name in VECTOR_MEMORY:
