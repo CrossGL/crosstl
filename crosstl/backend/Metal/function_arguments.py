@@ -56,11 +56,18 @@ def _member_type_aliases(code: str) -> frozenset[str]:
     )
 
 
+# Start once per qualified name and capture its last identifier. Trying each suffix of
+# a long name as both a qualifier and an identifier makes a failed search expensive.
+_TEMPLATE_NAME = re.compile(r"(?<![\w:])(?:[\w:]*:)?(\w+)\s*<")
+
+
 def _without_member_types(preprocessor: Any, code: str, parameter: str) -> str:
     """``parameter`` without the types that are members of a template's instance."""
 
+    if "<" not in parameter:
+        return parameter
     aliases = _member_type_aliases(code)
-    for match in reversed(list(re.finditer(r"[\w:]*?(\w+)\s*<", parameter))):
+    for match in reversed(list(_TEMPLATE_NAME.finditer(parameter))):
         close = preprocessor._find_matching_angle(parameter, match.end() - 1)
         if close is None:
             continue
