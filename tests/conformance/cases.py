@@ -88,6 +88,9 @@ class Case:
     # Input indices whose final contents are also results. A custom check receives their
     # bytes after the ordinary output, in input order and viewed as out_dtype.
     writable_inputs: tuple[int, ...] = ()
+    # A single write to the first texel of a storage image layer or texel buffer.
+    # The tuple gives the dimension, format, layer and packed texel in Vulkan byte order.
+    storage_write: tuple[str, str, int, bytes] | None = None
 
     @property
     def input_buffers(self):

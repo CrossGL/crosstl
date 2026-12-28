@@ -1,6 +1,7 @@
 """The buffers, constants and inputs a translation must keep for its probe to run."""
 
 import re
+import struct
 import xml.etree.ElementTree as ElementTree
 from dataclasses import replace
 
@@ -174,6 +175,36 @@ def test_nothing_runs_without_a_runtime(monkeypatch):
     # One Metal probe that ran is enough.
     assert execution.idle([*results, replace(supported(), runtime="metal-apple")]) == []
     assert execution.idle([Result(SIN, "output", "refused")]) == []
+
+
+@pytest.mark.parametrize(
+    "name, value, image_format, texel",
+    [
+        ("storage-image", -2.25, "rgba32f", struct.pack("<4f", *([-2.25] * 4))),
+        ("integer-storage-image", 137.75, "r32ui", struct.pack("<I", 137)),
+        ("unorm-storage-image", 83 / 255, "rgba8", bytes([83]) * 4),
+    ],
+)
+def test_a_write_only_probe_stores_one_texel_and_one_output_word(
+    tmp_path, name, value, image_format, texel
+):
+    from tools.coverage import storage_writes
+
+    path = tmp_path / "probe.spvasm"
+    path.touch()
+    data = (execution.inputs("fin"),)
+    feature = Feature("spirv", "resource", name, None)
+    assert storage_writes.expected(replace(feature, category="function")) is None
+    initial, write = storage_writes.expected(feature)
+    assert write == ("2D", image_format, 0, texel)
+    assert initial == value
+    case = execution._case(
+        "native", path, "spirv", data, None, {}, 1, storage_write=write
+    )
+    assert case.threads == case.group == case.out_count == 1
+    assert case.storage_write == write
+    assert case.check(data, np.array([0], np.uint32))[0]
+    assert not case.check(data, np.array([1], np.uint32))[0]
 
 
 def test_the_harness_takes_coverage_probes_as_cases(tmp_path):

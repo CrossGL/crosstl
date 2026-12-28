@@ -234,6 +234,47 @@ def test_images_and_samplers_a_dref_instruction_reads_compare():
         )
 
 
+def test_single_store_keeps_texels_before_and_after_the_selected_layer():
+    record = dict(
+        type=vulkan_resources.STORAGE_IMAGE,
+        count=1,
+        dimension="2DArray",
+        format="rgba32f",
+        ordinal=0,
+    )
+    texel = struct.pack("<4f", -2.25, -2.25, -2.25, -2.25)
+    before = vulkan_resources.element_bytes(record, 0)
+    after = vulkan_resources.after_store([record], "2DArray", "rgba32f", 1, texel)
+    width, height, _ = glsl_resources.extents("2DArray", 0)
+    offset = width * height * len(texel)
+    assert after != before
+    assert after == before[:offset] + texel + before[offset + len(texel) :]
+    for layer, value in ((-1, texel), (100, texel), (1, b"short")):
+        with pytest.raises(ValueError, match="does not fit"):
+            vulkan_resources.after_store([record], "2DArray", "rgba32f", layer, value)
+
+
+def test_storage_readback_requires_the_right_descriptor_and_format():
+    record = dict(
+        type=vulkan_resources.STORAGE_IMAGE,
+        count=1,
+        dimension="2D",
+        format="rgba8",
+        ordinal=0,
+    )
+    for records in (
+        [],
+        [record, record],
+        [dict(record, count=2)],
+        [dict(record, type=vulkan_resources.SAMPLED)],
+        [dict(record, dimension="1D")],
+        [dict(record, format="rgba32f")],
+        [dict(record, format="r32ui")],
+    ):
+        with pytest.raises(InterfaceChanged, match="Expected one"):
+            vulkan_resources.after_store(records, "2D", "rgba8", 0, bytes([83]) * 4)
+
+
 def test_multisampled_images_are_cleared_and_have_one_level(tmp_path):
     text = _module(
         _bound("t", 2),
@@ -474,7 +515,7 @@ def _glsl(declarations, body, element="float", input="fin"):
     )
 
 
-def _run(native, translated):
+def _run(native, translated, *, storage=None):
     from tools.coverage import execution, lowering
     from tools.coverage.model import Feature, Result
 
@@ -491,7 +532,11 @@ def _run(native, translated):
         return assembly
 
     sources = tuple(assemble(text) for text in (native, translated))
-    feature = Feature("spirv", "construct", "vulkan-resources", None)
+    feature = (
+        Feature("spirv", "resource", storage, None)
+        if storage
+        else Feature("spirv", "construct", "vulkan-resources", None)
+    )
     [result], used = execution.run(
         [Result(feature, "output", "supported", sources=sources)], runtimes=runtime.id
     )
@@ -620,6 +665,40 @@ def test_resource_controls_reject_failed_compilation_and_unmeasured_results(
 def test_coverage_compares_resource_reads_on_lavapipe(native, translated, expected):
     result = _run(native, translated)
     assert result.outcome == expected, result
+
+
+@pytest.mark.skipif(
+    not _NATIVE, reason="set CROSSTL_CONFORMANCE_NATIVE=1 to execute on native runtimes"
+)
+@pytest.mark.parametrize(
+    "name, before, after",
+    [
+        ("storage-image", "vec4(fin[i])", "vec4(vec3(fin[i]), -5.0)"),
+        ("storage-image-1d", "imageStore(img, 0,", "imageStore(img, 1,"),
+        ("storage-image-3d", "ivec3(0, 0, 0)", "ivec3(0, 0, 1)"),
+        ("storage-image-array", "ivec3(0, 0, 1)", "ivec3(0, 0, 0)"),
+        ("storage-texel-buffer", "imageStore(", "if (fin[i] > 100.0) imageStore("),
+        ("integer-storage-image", "uint(fin[i])", "uint(fin[i]) + 1u"),
+        ("unorm-storage-image", "vec4(fin[i])", "vec4(0.5)"),
+        # Retain the intended write but change an otherwise untouched texel.
+        (
+            "storage-image",
+            "outp[i]",
+            "imageStore(img, ivec2(1, 0), vec4(1.0)); outp[i]",
+        ),
+    ],
+)
+def test_lavapipe_compares_storage_writes(name, before, after):
+    from tests.coverage.construct_grammar import construct_feature
+    from tools.coverage import probes
+
+    source = probes.build(construct_feature("glsl", name), "glsl").source
+    assert before in source
+    same = _run(source, source.replace("binding = 4", "binding = 7"), storage=name)
+    assert same.outcome == "supported", same
+    other = _run(source, source.replace(before, after), storage=name)
+    assert other.outcome == "wrong", other
+    assert "Storage resource differs at byte" in other.detail, other.detail
 
 
 @pytest.mark.skipif(

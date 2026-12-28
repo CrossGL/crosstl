@@ -15,8 +15,8 @@ each family in (set, binding) order and counting array elements, so a native pro
 texels when they declare the same resources in the same order, whatever bindings they use. A sampled image has the
 four-component 32-bit format of its sampled type, and a storage image the format its ``Format`` operand names, or that
 of its sampled type when the operand is ``Unknown``. Every sampler filters to the nearest texel of the nearest level and
-repeats its coordinates. A shader that writes an image or a texel buffer is not read back, as in
-:mod:`.glsl_resources`.
+repeats its coordinates. For the single-store probes, :func:`after_store` gives the expected bytes of the entire
+image or texel buffer, including every untouched texel. Other probes compare their output buffers alone.
 
 An image a ``Dref`` instruction samples, and one whose ``Depth`` operand is 1, holds 32-bit float depths, and the
 sampler such an instruction reads through passes when the reference is at most the texel. Vulkan has no buffer copy to
@@ -410,6 +410,33 @@ def element_bytes(record: dict, ordinal: int) -> bytes:
 
 def _levels(record: dict) -> int:
     return glsl_resources.levels(record["dimension"], record["type"] == STORAGE_IMAGE)
+
+
+def after_store(
+    records: list[dict], dimension: str, image_format: str, layer: int, texel: bytes
+) -> bytes:
+    """The complete resource after a single store, preserving all other texels as guards."""
+    expected = STORAGE_TEXEL if dimension == "Buffer" else STORAGE_IMAGE
+    if len(records) != 1:
+        raise InterfaceChanged(f"Expected one storage resource, found {len(records)}")
+    record = records[0]
+    if (
+        record["type"] != expected
+        or record["count"] != 1
+        or record["dimension"] != dimension
+        or record["format"] != image_format
+    ):
+        raise InterfaceChanged(
+            f"Expected one {dimension} {image_format} {_TYPE_NAMES[expected]}, "
+            f"found {record['count']} {record.get('dimension', '')} {record.get('format', '')} {_TYPE_NAMES[record['type']]}"
+        )
+    _, _, (width, height, depth), layers = _SHAPES[dimension]
+    initial = element_bytes(record, record["ordinal"])
+    stride = width * height * depth * len(texel)
+    if not 0 <= layer < layers or stride * layers != len(initial):
+        raise ValueError("The expected store does not fit the Vulkan resource")
+    offset = layer * stride
+    return initial[:offset] + texel + initial[offset + len(texel) :]
 
 
 def manifest(records: list[dict], directory: Path) -> Path:
