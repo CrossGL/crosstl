@@ -103,6 +103,12 @@ For the HLSL, Slang and WGSL routes through SPIR-V, Linux coverage
 checks buffer bindings and workgroup sizes, and runs shaders on
 lavapipe to verify that replacing sine with cosine changes the result.
 
+Scheduled and manual Linux coverage runs also validate complete WGSL
+round trips with Naga after uploading the coverage measurements. The
+storage block checks compile GLSL, HLSL and Slang outputs and validate
+SPIR-V from Slang and the assembler. Set `CROSSTL_REQUIRE_WGSL_VALIDATORS=1`
+to require these tools when running the WGSL importer tests locally.
+
 A gating workflow runs on every pull request and uses a planning job, not a
 `paths` filter, to skip work, so its `result` job always reports.
 
