@@ -2585,6 +2585,13 @@ dispatch. On Metal the native run dispatches 10,074 translated kernels, 29 of
 them indexing kernels, 192 arg reductions and 6 steel GEMM kernels; the whole
 verification takes about 17 minutes.
 
+For a failed group, compare the CPU and native workers' `upstream.json` files.
+The worker log shows the first failure and names up to two more failed tests
+with their seeds. OpenGL linker limits include the requested and available
+storage blocks. An assertion that prints a function address names the MLX
+operation only when the worker can match it to a live function in `mlx.core`.
+Check the worker's retained stderr for the full traceback.
+
 `View` follows `mlx/backend/gpu/primitives.cpp`: views that keep the element
 size, narrow a contiguous last axis or start from a row-contiguous array share
 the buffer. The remaining views copy densely before the reinterpretation. When
