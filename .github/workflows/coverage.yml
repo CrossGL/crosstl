@@ -344,6 +344,17 @@ jobs:
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes
           tests/conformance/test_vulkan_resources.py::test_wgsl_reads_the_same_row_and_layer_as_hlsl
 
+      # Compare the original OpenCL C kernel directly with each translated shader.
+      - name: Check OpenCL C samplers on PoCL and lavapipe
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 3
+        env:
+          CROSSTL_CONFORMANCE_MESA: host
+          CROSSTL_CONFORMANCE_NATIVE: "1"
+        run: >-
+          python -m tools.pytest_required -q -rs
+          tests/conformance/test_opencl_sampling.py::test_translated_sampler_reads_match_pocl
+
   # One leg per language: each compiles four probes per feature, and together they would outlast a job's timeout.
   compute:
     name: Coverage (${{ matrix.name }})

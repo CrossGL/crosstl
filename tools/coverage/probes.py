@@ -535,6 +535,11 @@ class _Builder:
             # compare-exchange must return it even when the buffer is unchanged.
             output = Type("uint")
             stores = [dialect.statement(call), dialect.store(arguments[-1])]
+        elif name in {"InterlockedAddF16Emulated", "InterlockedAddF16x2"}:
+            # The pointer update is a side effect. Observe the previous value separately,
+            # including both lanes of the vector add.
+            output, previous = self._stored(signature.params[-1].type, arguments[-1])
+            stores = [dialect.statement(call), *previous]
         elif output is not None or result.opaque:
             # Atomic calls and slice stores update the output buffer directly. Drop any return value.
             dropped = output is not None and result != VOID
@@ -792,6 +797,8 @@ def build(
         extra["vk_bindings"] = True
     if builder.word_references:
         extra["word_references"] = builder.word_references
+    if crossgl and builder.pointers and feature.language == "slang":
+        extra["device_pointers"] = True
     if crossgl and feature.language in _STRUCTURED and output.shape == (3,):
         extra["layouts"] = {"outp": _STRUCTURED[feature.language]}
     if feature.stage == "fragment":

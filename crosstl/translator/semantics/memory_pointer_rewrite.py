@@ -58,21 +58,23 @@ class InstanceWriter(AddressWriter, ViewWriter):
         self.lowering, self.instance, self.info = lowering, instance, instance.info
         self.names = names
         self.slot_names, self.renames, self.pinned = {}, {}, {}
-        used = {*names, *self.info.declared}
+        # Keep the module's names separate. A shader can have one instance
+        # per binding, all reserving the same set of module declarations.
+        used = set(self.info.declared)
         used.update(
             node.name for node in self.info.nodes if isinstance(node, A.IdentifierNode)
         )
         roots = instance.roots
         for name in sorted(roots & set(self.info.storage)):
             if name not in instance.places:
-                self.renames[name] = self._unique(f"{name}_value", used)
+                self.renames[name] = self._unique(f"{name}_value", used, names)
         for name, place in instance.places.items():
             self._name_slots(name, place, roots, used)
 
     @staticmethod
-    def _unique(base, used):
+    def _unique(base, used, reserved=()):
         name, suffix = base, 1
-        while name in used:
+        while name in used or name in reserved:
             name, suffix = f"{base}_{suffix}", suffix + 1
         used.add(name)
         return name
@@ -90,14 +92,14 @@ class InstanceWriter(AddressWriter, ViewWriter):
                 part = "byte" if place.viewed else f"index{slot.position}"
                 if place.members and slot is slots[0]:
                     part = "memory"
-                self.slot_names[slot] = self._unique(f"{name}_{part}", used)
+                self.slot_names[slot] = self._unique(f"{name}_{part}", used, self.names)
             elif (
                 keeps_name
                 or name in roots
                 or name in self.lowering.globals
                 or name not in self.info.pointers
             ):
-                self.slot_names[slot] = self._unique(f"{name}_offset", used)
+                self.slot_names[slot] = self._unique(f"{name}_offset", used, self.names)
             else:
                 self.slot_names[slot] = name
 

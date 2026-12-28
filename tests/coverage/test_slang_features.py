@@ -645,3 +645,28 @@ DescriptorHandle<T> nonuniform<T:IOpaqueDescriptor>(DescriptorHandle<T> ptr);
     source = probes.build(features["nonuniform"], "crossgl").source
     assert "uniform DescriptorHandle<StructuredBuffer<float>> u0;" in source
     assert "float r = nonuniform(u0)[0];" in source
+
+
+@pytest.mark.parametrize(
+    "op,kind,store",
+    [
+        ("InterlockedAddF16Emulated", "half", "float"),
+        ("InterlockedAddF16x2", "half2", "float2"),
+    ],
+)
+def test_slang_half_add_probe_reads_the_previous_value(op, kind, store):
+    declaration = f"""
+//@public:
+[require(spirv)]
+void {op}({kind}* dest, {kind} value, out {kind} originalValue);
+"""
+    feature = by_name(slang.parse(declaration, ""))[op]
+    source = probes.build(feature, "slang").source
+    assert f"RWStructuredBuffer<{store}> outp;" in source
+    assert f"{kind} r = a2;" in source and f"outp[i] = ({store})r;" in source
+    gl = probes.build(feature, "crossgl").source
+    assert "fin @binding(1);" in gl and "outp @binding(2);" in gl
+    assert f"{op}(a0, a1, a2);" in gl and " r = a2;" in gl
+    for dialect in ("slang", "crossgl"):
+        baseline = probes.build(feature, dialect, baseline=True).source
+        assert op not in baseline and " r = a2;" not in baseline

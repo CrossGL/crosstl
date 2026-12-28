@@ -18,6 +18,7 @@ the passes that have it.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any
 
 from .builtin_type_spellings import canonical_vector_types
@@ -76,20 +77,18 @@ def _specialization_aliases(preprocessor: Any, masked: str) -> dict[Any, dict]:
             for alias in _MEMBER_ALIAS_RE.finditer(body)
             if body.count("{", 0, alias.start()) == body.count("}", 0, alias.start())
         }
+    if not any(aliases.values()):
+        return {}
+    # Two namespaces can define templates with the same unqualified name.
+    # Count primary definitions once for all specializations in this source.
+    definitions = Counter(
+        re.findall(r"\b(?:struct|class)\s+([A-Za-z_]\w*)\s*(?:\{|:(?!:))", masked)
+    )
     return {
         key: members
         for key, members in aliases.items()
-        if members and _is_one_template(masked, key[0])
+        if members and definitions[key[0]] <= 1
     }
-
-
-def _is_one_template(masked: str, name: str) -> bool:
-    """Whether ``name`` has at most one definition besides its specializations: another namespace may reuse it."""
-
-    definitions = re.findall(
-        rf"\b(?:struct|class)\s+{re.escape(name)}\s*(?:\{{|:(?!:))", masked
-    )
-    return len(definitions) <= 1
 
 
 def resolve_explicit_specialization_aliases(preprocessor: Any, code: str) -> str:
