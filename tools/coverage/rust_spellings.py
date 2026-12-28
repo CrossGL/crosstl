@@ -331,6 +331,14 @@ OTHER_NAMES = {
     # negation of is_sign_negative, a subnormal is a non-zero value smaller in magnitude than MIN_POSITIVE,
     # and signum is NaN for NaN and otherwise 1.0 with the operand's sign.
     "Float::is_sign_positive": "!signbit({0})",
+    # core::num::FpCategory's discriminants. Decode the exponent and fraction directly,
+    # so neither a negative sign nor a flushed subnormal changes the answer.
+    "Float::classify": (
+        "((floatBitsToUint({0}) & 0x7F800000u) == 0x7F800000u"
+        " ? ((floatBitsToUint({0}) & 0x007FFFFFu) == 0u ? 1u : 0u)"
+        " : ((floatBitsToUint({0}) & 0x7F800000u) == 0u"
+        " ? ((floatBitsToUint({0}) & 0x007FFFFFu) == 0u ? 2u : 3u) : 4u))"
+    ),
     "Float::is_subnormal": "({0} != 0.0 && abs({0}) < 1.17549435e-38)",
     "Float::signum": "(isnan({0}) ? {0} : copysign(1.0, {0}))",
     "Float::max_value": "(3.40282347e38)",

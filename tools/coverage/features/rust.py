@@ -102,7 +102,6 @@ _UNSPELLED = {
         "no CrossGL function returns a vector's direction and length together"
     ),
     "Vec3::try_normalize": "no CrossGL function returns an optional value",
-    "Float::classify": "no CrossGL function returns a float's category",
     "Vec3::to_array": "no CrossGL function converts a vector to an array",
     "Vec3::write_to_slice": (
         "no CrossGL function writes a vector's elements to an array"
