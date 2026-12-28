@@ -72,6 +72,58 @@ def test_output_to_vector_lane_is_copied_back(tmp_path):
     assert "y.x = cgl_argument" in code
 
 
+def test_remquo_matches_the_quotient_shape_and_copies_back_one_lane(tmp_path):
+    code = _math(
+        tmp_path,
+        """
+        dvec2 x = dvec2(o[0], o[1]);
+        ivec2 q;
+        dvec2 r = remquo(x, dvec2(2.0), q);
+        o[2] = float(r.x + r.y) + float(q.y);
+        o[3] = remquo(o[0], o[1], q.x);
+        o[4] = float(q.x);
+    """,
+    )
+    assert "double2 r = remquo(x," in code and ", &q)" in code
+    assert "remquo(o[0], o[1], &cgl_argument" in code
+    assert "q.x = cgl_argument" in code
+
+
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+def test_remquo_keeps_double_operands_and_writes_the_quotient(tmp_path, suffix):
+    code = translate(
+        tmp_path,
+        """
+        extern "C" __global__ void probe(double* data, int* quotients) {
+            int i = threadIdx.x;
+            int q;
+            double r = remquo(data[i], data[i+1], &q);
+            data[i] = r;
+            quotients[i] = q;
+        }
+        """,
+        f"probe.{suffix}",
+    )
+    assert "cl_khr_fp64" in code
+    assert "double r = remquo(data[i]," in code and ", &q)" in code
+    assert "quotients[i] = q;" in code
+
+
+def test_hlsl_vector_rsqrt_keeps_the_vector_overload(tmp_path):
+    code = translate(
+        tmp_path,
+        """
+        RWStructuredBuffer<float2> data : register(u0);
+        [numthreads(1, 1, 1)]
+        void main(uint3 id : SV_DispatchThreadID) {
+            data[id.x] = rsqrt(data[id.x]);
+        }
+        """,
+        "probe.hlsl",
+    )
+    assert "data[id.x] = rsqrt(data[id.x]);" in code
+
+
 def test_payload_width_determines_nan_precision(tmp_path):
     code = _math(
         tmp_path,
@@ -97,6 +149,9 @@ def test_payload_width_determines_nan_precision(tmp_path):
         ("o[0] = nan(-1);", "unsigned"),
         ("o[0] = sincos(o[1], 3.0);", "not assignable"),
         ("o[0] = lgamma_r(o[1], o[2]);", "parameter's type"),
+        ("int q; o[0] = remquo(o[1], 7, q);", "matching second operand"),
+        ("float q; o[0] = remquo(o[1], o[2], q);", "parameter's type"),
+        ("int q; vec2 x = remquo(vec2(1.0), vec2(2.0), q);", "parameter's type"),
     ),
 )
 def test_invalid_math_overloads_are_refused(tmp_path, body, reason):

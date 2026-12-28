@@ -47,6 +47,7 @@ OPENCL_MATH = {
     "minmag": 2,
     "nan": 1,
     "pown": 2,
+    "remquo": 3,
     "rootn": 2,
     "sincos": 2,
 }

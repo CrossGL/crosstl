@@ -99,7 +99,7 @@ MISSING = {
     "cuda": _names(_CUDA),
     "hip": _names(_CUDA),
     "opencl": _names(
-        f"{_THREE} rcp findLSB findMSB {_EXTENDED} {_PACKS} {_WORD_PAIRS} modf frexp sincos {_PARTS} {_BESSEL}"
+        f"{_THREE} rcp findLSB findMSB {_EXTENDED} {_PACKS} {_WORD_PAIRS} modf frexp sincos remquof sincospi sincospif {_BESSEL}"
     ),
     "rust": _names(
         f"{_THREE} {_LONG_BITS_VECTORS} roundEven rint findLSB findMSB {_FIELDS} {_EXTENDED} faceforward outerProduct not modf frexp ldexp "

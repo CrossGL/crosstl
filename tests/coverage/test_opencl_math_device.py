@@ -24,7 +24,7 @@ def test_opencl_math_against_native_overloads():
     )
     context = cl.Context([device])
     names = set(OPENCL_MATH) | {"cross", "mad", "fma"}
-    assert len(names) == 42
+    assert len(names) == 43
     kernels, sources = {}, []
     for feature in features.load("opencl", offline=True):
         name = feature.name
@@ -63,6 +63,10 @@ def test_opencl_math_against_native_overloads():
                     o[3] = pair.y;
                     o[4] = lgamma_r(x, signum);
                     o[5] = float(signum);
+                    ivec2 quotient = ivec2(23, 42);
+                    o[6] = remquo(x, 0.1875, quotient.y);
+                    o[7] = float(quotient.y);
+                    o[8] = float(quotient.x);
                 }
             }
         }""",
@@ -101,8 +105,8 @@ def test_opencl_math_against_native_overloads():
                 results.append(values)
             for actual in results[1:]:
                 np.testing.assert_array_equal(results[0], actual, err_msg=name)
-        # The standard probes consume the primary result. Check all three secondary outputs too.
-        output = np.array([-0.5] + [99.0] * 5, np.float32)
+        # The standard probes consume the primary result. Check all four secondary outputs too.
+        output = np.array([-0.5] + [99.0] * 8, np.float32)
         stored = buffer(output)
         cl.Kernel(program, "compute_main")(queue, (1,), (1,), stored)
         cl.enqueue_copy(queue, output, stored).wait()
@@ -113,6 +117,9 @@ def test_opencl_math_against_native_overloads():
             np.cos(-0.5),
             np.log(2 * np.sqrt(np.pi)),
             -1.0,
+            0.0625,
+            -3.0,
+            23.0,
         ]
         np.testing.assert_allclose(output, expected, rtol=2e-6)
     print(f"Compared {len(names)} OpenCL math operations on {device.name}")
