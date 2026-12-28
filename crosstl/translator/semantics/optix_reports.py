@@ -7,6 +7,8 @@ the resulting tuple, including an empty one, depends on the target.
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
+
 from .. import ast as A
 from .declaration_scopes import FreshNames
 from .hub_types import INT32, UINT32, call_name
@@ -28,7 +30,7 @@ def intersection_stages(program):
     )
 
 
-class OptixReports(ScopedWalker):
+class OptixReports(ScopedWalker, ABC):
     """Rewrite calls in scope, with target-specific packing and refusal diagnostics."""
 
     infers_locals = True
@@ -42,11 +44,13 @@ class OptixReports(ScopedWalker):
         self.names = None
         self.types = {}
 
+    @abstractmethod
     def refuse(self, reason):
-        raise NotImplementedError
+        """Report a target-specific diagnostic for a tuple that cannot be packed."""
 
+    @abstractmethod
     def pack(self, report, kinds, arguments):
-        raise NotImplementedError
+        """Bind a validated tuple to the target's hit attribute interface."""
 
     def declared(self, name):
         return (
