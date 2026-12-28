@@ -168,6 +168,7 @@ def _readbacks(
     expected_size=None,
     *,
     sampled=None,
+    driver=None,
     output=False,
 ):
     import moderngl
@@ -176,7 +177,7 @@ def _readbacks(
     try:
         size = None
         if sampled:
-            slots = gles_samplers.units(shader, sampled, output)
+            slots = gles_samplers.units(driver, shader, sampled, output)
             if slots is None:
                 raise _UniformMismatch(
                     "unexpected sampler type, array length or texture unit"
@@ -184,6 +185,7 @@ def _readbacks(
             return (
                 gles_samplers.readbacks(
                     context,
+                    driver,
                     sampled,
                     slots,
                     lambda: _dispatch(context, shader, inputs, initial, None),
@@ -224,6 +226,8 @@ def compare(
     native, translated = sources
     if not _interface(translated, len(names)) or _extra_resources(translated, feature):
         return {"unrun": "the translation needs a different dispatch or resources"}
+    if feature in gles_samplers.PROBES and driver is None:
+        return {"unrun": "missing ES sampler context"}
     image = feature in gles_images.PROBES
     if image and (driver is None or tuple(names) != gles_images.input_names(feature)):
         return {"unrun": "missing ES image context or input buffers"}
@@ -264,7 +268,7 @@ def compare(
         end = count * 4
         constants = _constants(feature)
         references, size = _readbacks(
-            context, native, inputs, data, constants, sampled=sampled
+            context, native, inputs, data, constants, sampled=sampled, driver=driver
         )
         for reference, touched in references:
             if touched or reference[end:] != data[end:]:
@@ -317,6 +321,7 @@ def compare(
             constants,
             size,
             sampled=sampled,
+            driver=driver,
             output=output,
         )
     except _UniformMismatch as error:

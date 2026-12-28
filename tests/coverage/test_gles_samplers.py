@@ -55,9 +55,13 @@ def test_only_known_texture_resources_are_dispatched():
         "texture-3d",
         "texture-cube",
         "texture-2d-array",
-        "storage-texel-buffer",
+        "texture-cube-array",
+        "texel-buffer",
     ):
-        assert not execution.executable(_row(name))
+        row = _row(name)
+        assert execution.executable(row)
+        assert not execution.executable(replace(case, sources=row.sources))
+    assert not execution.executable(_row("storage-texel-buffer"))
     # Storage images have their own dispatch, never the sampler contract.
     storage = _row("storage-image")
     assert execution.executable(storage)
@@ -74,7 +78,7 @@ def test_texel_fetch_uses_valid_coordinates_at_every_mip_and_projection_is_defin
     assert np.isfinite(projected).all() and np.all(projected != 0)
 
 
-def test_compiled_native_and_generated_2d_texture_programs():
+def test_compiled_native_and_generated_texture_programs():
     cases = []
     for name in (
         "textureLod",
@@ -87,6 +91,11 @@ def test_compiled_native_and_generated_2d_texture_programs():
         "array-of-textures-loop-index",
         "texture-argument",
         "texture-in-helper",
+        "texture-3d",
+        "texture-cube",
+        "texture-2d-array",
+        "texture-cube-array",
+        "texel-buffer",
     ):
         row = _row(name)
         native = probes.build(row.feature, "gles")
@@ -147,3 +156,25 @@ def test_mip_coordinates_channels_and_invalid_native_results():
         assert result.outcome == "wrong" and execution.DIVERGED in result.detail, result
     assert not invalid.runtime and "texture data" in invalid.unrun
     assert not bad_size.runtime and "dimensions" in bad_size.unrun
+
+
+def test_wrong_face_layer_slice_or_buffer_index_cannot_pass_either_side():
+    cases = []
+    for name, before, after in (
+        ("texture-3d", "0.5, 0.5)", "0.5, 0.75)"),
+        ("texture-2d-array", "0.5, 1.0)", "0.5, 0.0)"),
+        ("texture-cube", "0.5, 1.0)", "0.5, -1.0)"),
+        ("texture-cube-array", "1.0, 1.0)", "1.0, 0.0)"),
+        ("texel-buffer", "& 7", "& 3"),
+    ):
+        row = _row(name)
+        native = row.sources[0]
+        bad = native.replace(before, after)
+        assert native != bad
+        cases.append(replace(row, sources=(native, bad)))
+        cases.append(replace(row, sources=(bad, bad)))
+    wrong = _run(cases)
+    for changed in wrong[::2]:
+        assert changed.outcome == "wrong" and execution.DIVERGED in changed.detail
+    for invalid in wrong[1::2]:
+        assert not invalid.runtime and "texture data" in invalid.unrun

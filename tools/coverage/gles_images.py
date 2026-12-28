@@ -7,7 +7,7 @@ import re
 from contextlib import ExitStack
 from typing import NamedTuple
 
-from . import gles_atomics, storage_writes
+from . import gles_atomics, gles_units, storage_writes
 
 OPERATIONS = {
     "image" + key[0].upper() + key[1:]: key for key in gles_atomics.OPERATIONS
@@ -91,29 +91,6 @@ def remaining(source, feature, *, native):
     )
     source = _IMAGE.sub("", source, count=1)
     return _CALL.sub("(", source)
-
-
-def _bound(driver, shader, slot, name, count, layout):
-    """Query the ES image units directly. ModernGL's sampler accessor does not handle images."""
-    import moderngl
-
-    if name not in shader or not isinstance(shader[name], moderngl.Uniform):
-        return False
-    resource = shader[name]
-    if resource.gl_type != layout.uniform or resource.array_length != count:
-        return False
-    locate = driver._gl("glGetUniformLocation", _I, _U, ctypes.c_char_p)
-    get = driver._gl("glGetUniformiv", None, _U, _I, ctypes.POINTER(_I))
-    for index in range(count):
-        identifier = f"{name}[{index}]" if count > 1 else name
-        location = locate(shader.glo, identifier.encode())
-        if location < 0:
-            return False
-        actual = _I(-1)
-        get(shader.glo, location, ctypes.byref(actual))
-        if actual.value != slot + index:
-            return False
-    return True
 
 
 def _read(driver, context, frame, image, layout):
@@ -226,8 +203,8 @@ def difference(context, driver, source, feature, *, output=False):
     with ExitStack() as stack:
         shader = context.compute_shader(source)
         stack.callback(shader.release)
-        if _IMAGE.findall(source) != [fmt] or not _bound(
-            driver, shader, slot, name, count, layout
+        if _IMAGE.findall(source) != [fmt] or not gles_units.bound(
+            driver, shader, slot, name, count, layout.uniform
         ):
             raise gles_compute._UniformMismatch(
                 f"expected {count} {fmt} image(s) at unit {slot}"
