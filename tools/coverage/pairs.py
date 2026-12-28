@@ -37,6 +37,7 @@ from . import (
     decorations,
     entries,
     execution,
+    gles_extensions,
     ir,
     placeholders,
     probes,
@@ -591,9 +592,12 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
     it, as the source's input row checks the native one.
     """
 
+    driver, translated = None, ""
+
     def result(outcome: str, detail: str = "") -> Result:
         tool = validators.TOOLS[target] if outcome in ("supported", "wrong") else ""
-        return Result(feature, DIRECTION, outcome, detail, tool, into=target)
+        verdict = Result(feature, DIRECTION, outcome, detail, tool, into=target)
+        return driver.judge(verdict, translated, partner=partner) if driver else verdict
 
     uniforms = uniform_shaped(feature, source, target)
     try:
@@ -616,8 +620,12 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
         if rejected:
             return result("untested", rejected)
     partner, rejected = _partner_rejection(feature, source, target, partner)
+    stage = _PROBE_STAGES.get(source, {}).get(feature.stage, feature.stage)
     if rejected:
-        return result("untested", f"the target's own probe is rejected: {rejected}")
+        if stage == partner.stage:
+            driver = gles_extensions.retry(partner, target, rejected)
+        if not driver:
+            return result("untested", f"the target's own probe is rejected: {rejected}")
     try:
         translated = runner.translate(
             probe.source,
@@ -629,7 +637,6 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
         return result("refused", str(error))
     except runner.Broken as error:
         return result("wrong", str(error))
-    stage = _PROBE_STAGES.get(source, {}).get(feature.stage, feature.stage)
     runner._keep(
         feature,
         folder,
@@ -646,7 +653,7 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
         if fallback:
             partner = replace(partner, target=fallback)
             verdict = runner._validated(target, translated, stage, "", fallback)
-    if not verdict.accepted:
+    if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
         failed = result("wrong", verdict.log)
         if len(probe.source.encode()) > MAX_REPLAY_BYTES:
             return failed
