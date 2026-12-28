@@ -1,0 +1,1 @@
+WGSL and WebGL output writes operations on a 64-bit integer read straight from the structure that a function returns, as in `s.Load<Item>(16).key >> 32`, on its two words. WebGL output does so for one whose type a `typedef` names. The high word was lost, or the output did not compile.
