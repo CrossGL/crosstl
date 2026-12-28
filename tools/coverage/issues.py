@@ -78,6 +78,8 @@ class Issue:
     labels: tuple[str, ...] = ()
     # Why a closed issue was closed: ``completed``, ``not_planned`` or ``duplicate``.
     reason: str = ""
+    # A duplicate can be retired only if the report is still unclaimed and nobody has commented on it.
+    unclaimed: bool = False
 
     @property
     def settled(self) -> bool:
@@ -90,8 +92,9 @@ class Issue:
 
 @dataclass(frozen=True)
 class Action:
-    """One change to one issue. ``create`` and ``edit`` set the title, body and labels; ``close`` and ``reopen`` do
-    the same and change the state, after posting ``comment``."""
+    """One change to an issue. Most actions set the title, body and labels. Closing a duplicate links to the
+    original, leaves the copy's content alone and posts the comment only once the close succeeds.
+    """
 
     kind: str
     key: str
@@ -101,6 +104,8 @@ class Action:
     number: int | None = None
     comment: str = ""
     reason: str = ""
+    # The representative's issue number. The client reads its database ID immediately before closing the copy.
+    duplicate_of: int | None = None
 
     def describe(self) -> str:
         target = f"#{self.number}" if self.number else "new issue"
@@ -142,7 +147,19 @@ class _Plan:
         if issue.state == "open":
             self.actions.append(
                 Action(
-                    "close", issue.key, title, body, (), issue.number, comment, reason
+                    "close",
+                    issue.key,
+                    title,
+                    body,
+                    (),
+                    issue.number,
+                    comment,
+                    reason,
+                    duplicate_of=(
+                        self.managed[issue.key].number
+                        if reason == "duplicate"
+                        else None
+                    ),
                 )
             )
 
@@ -638,7 +655,7 @@ def plan(
     """The actions that bring the managed ``issues`` in line with ``report``.
 
     When two issues carry the same key, one is managed: an open one rather than a closed one, then the older one. The
-    other open ones are closed as its duplicates.
+    unclaimed copies of a measured report can be closed as duplicates.
     """
     managed: dict[str, Issue] = {}
     copies: list[Issue] = []
@@ -646,7 +663,23 @@ def plan(
         if issue.key and managed.setdefault(issue.key, issue) is not issue:
             copies.append(issue)
     state = _Plan(managed, repository)
+    rows = _rows(report)
+    cells = _pair_cells(report)
+    measured = [(row, grouped(row)) for row in rows if row["language"] != ir.LANGUAGE]
+    observed = {tracking_key(row) for row in rows} | {pair_key(cell) for cell in cells}
+    observed.update(
+        bug_key(row, text) for row, groups in measured for text, _ in groups
+    )
     for issue in copies:
+        if (
+            not issue.unclaimed
+            or issue.key not in observed
+            or any(
+                LABEL not in candidate.labels or LIMITATION in candidate.labels
+                for candidate in (issue, managed[issue.key])
+            )
+        ):
+            continue
         state.close(
             issue,
             issue.title,
@@ -654,14 +687,12 @@ def plan(
             f"Duplicate of #{managed[issue.key].number}.",
             "duplicate",
         )
-    rows = _rows(report)
-    measured = [(row, grouped(row)) for row in rows if row["language"] != ir.LANGUAGE]
     for row, causes in measured:
         _adopt(state, row, causes)
     bugs = {k: i.number for k, i in state.managed.items() if k.startswith("wrong/")}
     for row in rows:
         _tracking(state, row, bugs)
-    for cell in _pair_cells(report):
+    for cell in cells:
         _pair(state, cell)
     _bugs(state, measured, new_bugs)
     return state.actions
@@ -730,7 +761,10 @@ def reconcile(
     # Why each reopening checked so far waits, or "" when it goes ahead; the follow-up plan asks again.
     checked: dict[int | None, str] = {}
 
-    def current(planned: list[Action]) -> list[Action]:
+    done: list[tuple[Action, int]] = []
+    skipped = set()
+
+    def perform(planned: list[Action]) -> list[Action]:
         kept = []
         for action in planned:
             why = checked.get(action.number) if action.kind == "reopen" else ""
@@ -738,24 +772,24 @@ def reconcile(
                 why = checked[action.number] = _superseded(action, commit, github)
                 if why:
                     log(f"{'skip':<6} {f'#{action.number}':<10} {action.title} ({why})")
-            if not why:
-                kept.append(action)
+            if why or action.number in skipped:
+                continue
+            if not dry_run:
+                number = github.apply(action)
+                if action.duplicate_of and number is None:
+                    skipped.add(action.number)
+                    log(
+                        f"{'skip':<6} #{action.number} is no longer an unclaimed duplicate"
+                    )
+                    continue
+                done.append((action, number))
+            log(action.describe())
+            kept.append(action)
         return kept
 
     known = github.managed()
-    actions = current(plan(report, known, github.repository, new_bugs))
-    done: list[tuple[Action, int]] = []
-    for action in actions:
-        if not dry_run:
-            done.append((action, github.apply(action)))
-        log(action.describe())
+    actions = perform(plan(report, known, github.repository, new_bugs))
     if any(action.kind == "create" for action, _ in done):
-        # New bug issues have numbers now; link them from the tracking issues within this run. The follow-up plans
-        # against the issues as this run left them rather than listing them again, because GitHub's issue list can
-        # leave out an issue created a few seconds earlier.
-        follow_up = current(plan(report, applied(known, done), github.repository, 0))
-        for action in follow_up:
-            github.apply(action)
-            log(action.describe())
-        actions += follow_up
+        # New bug issues have numbers now. The issue list can lag behind a creation, so use this run's changes.
+        actions += perform(plan(report, applied(known, done), github.repository, 0))
     return actions

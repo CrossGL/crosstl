@@ -6,7 +6,7 @@ import json
 import subprocess
 import time
 
-from .issues import LABEL, Action, Issue, marker_key
+from .issues import LABEL, LIMITATION, Action, Issue, marker_key
 
 
 class GitHubError(RuntimeError):
@@ -116,14 +116,68 @@ class GitHub:
                 item.get("body") or "",
                 tuple(label["name"] for label in item["labels"]),
                 item.get("state_reason") or "",
+                unclaimed=(
+                    (item.get("user") or {}).get("login") == "github-actions[bot]"
+                    and item.get("assignees") == []
+                    and not item.get("assignee")
+                    and item.get("comments") == 0
+                    and not item.get("locked")
+                    and not (item.get("sub_issues_summary") or {}).get("total")
+                ),
             )
             for item in items
             if (issue_key := marker_key(item.get("body")))
             and "pull_request" not in item
         }
 
-    def apply(self, action: Action) -> int:
-        """Carry out ``action`` and return the issue number."""
+    def _duplicate(self, action: Action) -> int | None:
+        """Recheck both issues before linking the duplicate by the representative's database ID."""
+        number, original = action.number, action.duplicate_of
+        if not number or not original or number == original:
+            raise GitHubError("A duplicate needs a distinct representative")
+        target = self._api("GET", f"issues/{original}")
+        copy = self._api("GET", f"issues/{number}")
+        if target.get("number") != original or copy.get("number") != number:
+            return None
+        identifier = target.get("id")
+        current = self._marked([target, copy])
+        if type(identifier) is not int or identifier <= 0:
+            raise GitHubError(f"Missing database ID for issue #{original}")
+        for expected in (original, number):
+            issue = current.get(expected)
+            if (
+                issue is None
+                or issue.state != "open"
+                or issue.key != action.key
+                or LABEL not in issue.labels
+                or LIMITATION in issue.labels
+            ):
+                return None
+        duplicate = current[number]
+        if (
+            not duplicate.unclaimed
+            or duplicate.title != action.title
+            or duplicate.body != action.body
+        ):
+            return None
+        self._api(
+            "PATCH",
+            f"issues/{number}",
+            {
+                "state": "closed",
+                "state_reason": "duplicate",
+                "duplicate_issue_id": identifier,
+            },
+        )
+        # A failed PATCH must leave the copy eligible for another attempt.
+        if action.comment:
+            self._api("POST", f"issues/{number}/comments", {"body": action.comment})
+        return number
+
+    def apply(self, action: Action) -> int | None:
+        """Carry out ``action``. A duplicate that changed after planning stays untouched."""
+        if action.kind == "close" and action.reason == "duplicate":
+            return self._duplicate(action)
         if action.kind == "create":
             created = self._api(
                 "POST",
