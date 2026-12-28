@@ -1,7 +1,7 @@
 """Track missing native evidence separately from wrong translations and typed refusals.
 
-A validator can reject the original probe, or a runtime can fail to compare two accepted shaders. Either
-leaves the result unknown. Keep the same issue across changes in compiler wording and across the two rows that
+The builder can lack a parameter type, a validator can reject the original probe, or a runtime can fail to
+compare two accepted shaders. Keep the same issue across changes in compiler wording and across the two rows that
 use a probe. Resolve each item only when a later report actually measures that direction on that runtime.
 """
 
@@ -10,9 +10,11 @@ from __future__ import annotations
 import re
 import shlex
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
-from tools.coverage import ir, linking
+from tools.coverage import execution, ir, linking, pairs, validators
+from tools.coverage.model import Feature
 from tools.coverage.report import execution_verdicts, link_verdicts
 
 from .. import coverage_revisions, text
@@ -20,6 +22,12 @@ from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 
 _RUNTIME = re.compile(r"on ([a-z][a-z0-9-]*), (.+)")
 _MISSING = re.compile(r"([\w.+-]+(?: or [\w.+-]+)*) is not installed\b")
+# Dialect.type names the missing opaque parameter. Reserved operations, unsupported
+# stages and alternative encodings are also untested, without a gap in the builder.
+_PARAMETER = re.compile(r"no probe for parameters of type \S[^\r\n]*")
+_SCRATCH = re.compile(
+    r"\b(crosstl-coverage(?:-execution|-linking|-verdicts)?)-[a-z0-9_]{8}(?=[/\\])"
+)
 _MEASURED = {"supported", "wrong", "refused"}
 # A runtime can reject an unsupported native instruction. Only a failed check belongs here.
 # Translated shader timeouts and runtime errors require positive native execution evidence.
@@ -29,6 +37,32 @@ _EXECUTION = re.compile(
     r"|the harness recorded no run of .+|.+ writes? no SPIR-V for it"
     r"|the runtime compiles the translation only at a lower version.*)"
 )
+_TRANSLATED = re.compile(r"the translation did not run \((?:invalid|harness-error)\)")
+_INVALID_REFERENCE = re.compile(
+    r"on vulkan-lavapipe, its native probe did not run \(invalid\)\nerror: line [1-9][0-9]*: \S"
+)
+# A compiler can decline SPIR-V emission for an unsupported feature. Require an explicit
+# internal failure or invalid artifact before opening a checker issue from compilation alone.
+_INVALID_EMISSION = re.compile(
+    r"^(?:fatal error: generated SPIR-V is invalid\b"
+    r"|internal compiler error\b"
+    r"|error\[E99997\]: Slang compilation aborted due to an exception\b"
+    r"|entry point \S+ at compute is invalid:\s+expression \[\d+\] can't be introduced\b)",
+    re.IGNORECASE,
+)
+
+
+def _reference_check(reason: str) -> bool:
+    """The native shader executed and failed an explicit expected-value or guard check."""
+    header, _, detail = reason.partition("\n")
+    match = _RUNTIME.fullmatch(header)
+    if not match or "No second run repeats the kernel" in reason:
+        return False
+    message = match[2]
+    return message == "its native probe changed an input or the output guard" or (
+        message == "its native probe diverged from the expected output"
+        and bool(detail.strip())
+    )
 
 
 @dataclass(frozen=True)
@@ -42,6 +76,34 @@ class _Probe:
     source: str = ""
     check: str = ""
 
+    def uniform_failure(self) -> bool:
+        """This reference uses uniform arrays instead of the input row's storage buffers."""
+        feature = Feature(self.source, self.category, self.name, None)
+        if not pairs.uniform_shaped(feature, self.source, self.language):
+            return False
+        rejected = f"the uniform-shaped {self.source} probe is rejected: "
+        return (
+            self.reason.startswith(rejected)
+            and bool(self.reason[len(rejected) :].strip())
+        ) or (
+            self.reason.startswith(
+                f"the {self.source} probe reads and writes storage buffers, and "
+            )
+            and self.reason.endswith(f"; no uniform-shaped {self.source} probe yet")
+        )
+
+    def invalid_reference(self, reason: str | None = None) -> bool:
+        """Only a direct comparison can attribute a validator error to the original source."""
+        return bool(
+            self.source
+            and execution.runs_pair(self.source, self.language)
+            and _INVALID_REFERENCE.match(self.reason if reason is None else reason)
+        )
+
+    @property
+    def checker(self) -> str:
+        return self.source if self.invalid_reference() else self.language
+
     @property
     def item(self) -> str:
         route = (
@@ -52,7 +114,7 @@ class _Probe:
         device = f"{self.check}/{self.runtime}/" if self.runtime else ""
         return f"{device}{route}/{self.category}/{self.name}"
 
-    def command(self) -> str:
+    def command(self, *, prefix: str = "") -> str:
         route = (
             "--pairs published/coverage.json"
             if self.source
@@ -63,7 +125,7 @@ class _Probe:
             run += f" --runtimes {self.runtime}"
         return (
             f"python -m tools.coverage run --backend {self.language} {route}"
-            f" --feature {shlex.quote(self.name)}{run} --keep probes --output check.json"
+            f" --feature {shlex.quote(self.name)}{run} --keep {prefix}probes --output {prefix}check.json"
         )
 
     def description(self) -> str:
@@ -73,6 +135,27 @@ class _Probe:
             else self.direction
         )
         return f"{route} {text.code(text.short(self.name))}"
+
+    @property
+    def diagnostic(self) -> tuple[str, ...]:
+        """A target probe and a matrix translation can fail with the same checker diagnostic."""
+        header, _, detail = self.reason.partition("\n")
+        # Native results in a direct matrix comparison come from the source.
+        # A stand-in uses the target's own reference instead.
+        language = self.checker
+        if (
+            self.source
+            and _reference_check(self.reason)
+            and execution.runs_pair(self.source, self.language)
+        ):
+            language = self.source
+        return (
+            language,
+            self.category,
+            self.name,
+            header.replace("its native probe", "the translation"),
+            detail.partition("\n")[0].strip(),
+        )
 
 
 def _batches(items: set[str] | frozenset[str]) -> dict[str, str]:
@@ -108,12 +191,48 @@ def _finding(
     missing_ir: set[str],
     observed: set[str],
 ) -> Finding:
+    """A new probe or lowering can fix construction and native validation failures alone."""
+    finding = _report(key, probes, repository, missing_ir, observed)
+    independent = [
+        p
+        for p in probes
+        if p.check != "uniform"
+        and not _PARAMETER.fullmatch(p.reason)
+        and not p.invalid_reference()
+    ]
+    if len(independent) == len(probes):
+        return finding
+    # Regenerate the inventory, reproduction, labels and weight together for stale reports.
+    return replace(
+        finding,
+        recheck_after=("tools/coverage/",),
+        independent=(
+            _report(key, independent, repository, missing_ir, observed)
+            if independent
+            else None
+        ),
+    )
+
+
+def _report(
+    key: str,
+    probes: list[_Probe],
+    repository: str,
+    missing_ir: set[str],
+    observed: set[str],
+) -> Finding:
     probes.sort(key=lambda p: p.item)
     items = {p.item for p in probes}
     marker, batched = inventory_marker(items, observed)
     first = probes[0]
     matrix = bool(first.source)
-    if matrix:
+    if first.check == "uniform":
+        title = f"Check {text.name(first.source)} reference probes for {text.name(first.language)} translations"
+    elif matrix and first.runtime:
+        title = (
+            f"Restore {text.name(first.checker)} matrix comparisons on {first.runtime}"
+        )
+    elif matrix:
         tool = first.reason.partition(" is not installed")[0]
         title = f"Provide {tool} for translation matrix checks"
     elif first.check == "linked":
@@ -126,7 +245,10 @@ def _finding(
         title = f"Check unmeasured native {text.name(first.language)} probes"
     groups: dict[str, list[str]] = defaultdict(list)
     for probe in probes:
-        groups[probe.reason.splitlines()[0]].append(probe.description())
+        lines = probe.reason.splitlines()
+        detail = (matrix and first.runtime) or _reference_check(probe.reason)
+        cause = " ".join(lines[:2]) if detail else lines[0]
+        groups[cause].append(probe.description())
     listed = []
     for reason, names in sorted(
         groups.items(), key=lambda entry: (-len(entry[1]), entry[0])
@@ -138,6 +260,48 @@ def _finding(
         f"The coverage workflow could not verify {text.count(len(probes), 'probe')}. "
         "A missing check leaves the result unknown. A compiler or driver limitation can also cause this."
     ]
+    construction = sum(bool(_PARAMETER.fullmatch(probe.reason)) for probe in probes)
+    if first.check == "uniform":
+        intro.append(
+            "This target has no storage buffers. The matrix needs a separate source probe that reads "
+            "uniform arrays. Check `tools/coverage/uniform_probes.py` and validate the fragment shader "
+            "with the source compiler before translating it."
+        )
+    if construction:
+        intro.append(
+            "The probe builder lacks an argument for one or more parameter types. "
+            "Check the selected overload and the type handling in `tools/coverage/dialect.py`. "
+            "Validate the generated input or CrossGL probe before judging the translation."
+        )
+    invalid = [probe for probe in probes if probe.invalid_reference()]
+    extra = []
+    if invalid:
+        intro.append(
+            "The SPIR-V validator rejected a native reference before the runtime could compare "
+            "the translation. Check the original probe and its compiler output on the same Vulkan host."
+        )
+        if len(invalid) < len(probes):
+            # Keep separate artifacts when the same checker also rejected a translation.
+            first = next(p for p in probes if not p.invalid_reference())
+            extra = [invalid[0].command(prefix="reference-")]
+            intro.append("The second command isolates the rejected native reference.")
+    elif any(_reference_check(probe.reason) for probe in probes):
+        intro.append(
+            "A native reference shader ran and failed a value or buffer check. Verify the input data, "
+            "expected output and buffer bindings before comparing the translation."
+        )
+    elif matrix and any(
+        p.reason.startswith("on webgpu-vulkan, invalid native readback") for p in probes
+    ):
+        intro.append(
+            "WebGPU runs a WGSL reference in place of the source shader. Check that it writes each "
+            "expected output and leaves the final guard word intact before comparing the translation."
+        )
+    elif matrix and first.runtime:
+        intro.append(
+            "The reference compiled, but the checker could not compare the translated shader. "
+            "Validate the emitted program with the same compiler and target environment."
+        )
     if batched:
         intro.append(
             "This outage covers too many probes to list individually. Recovery requires a complete rerun "
@@ -184,15 +348,10 @@ def _finding(
                         else []
                     ),
                     first.command(),
+                    *extra,
                     "```",
                     "",
-                    text.fence(
-                        re.sub(
-                            r"crosstl-coverage-execution-[\w-]+",
-                            "crosstl-coverage-execution",
-                            first.reason,
-                        )
-                    ),
+                    text.fence(first.reason),
                 ],
                 ["### Affected checks", "", *text.bullets(listed, 6)],
                 [
@@ -227,7 +386,69 @@ def _devices(value: str) -> set[str]:
     return {device.strip() for device in value.split(",")} - {""}
 
 
-def _missing_checks(feature: dict, probe: _Probe, groups: dict) -> None:
+def _stable(reason: str) -> str:
+    """Remove only the random directory suffix before grouping or comparing compiler diagnostics."""
+    if not reason:
+        return ""
+    return _SCRATCH.sub(r"\1", reason)
+
+
+def _executing(row: dict) -> bool:
+    return (
+        row.get("executes") is True
+        and type(row.get("executed")) is int
+        and row["executed"] >= 0
+    )
+
+
+def _readback_failure(
+    probe: _Probe, device: str, message: str, observed: set[str]
+) -> bool:
+    """A direct host tried the reference but could not verify its output."""
+    host = probe.language, device
+    if host == ("wgsl", "webgpu-vulkan"):
+        lane = re.fullmatch(
+            r"invalid native readback(?: at lane ([0-9]{1,3}))?", message
+        )
+        if not lane or (lane[1] is not None and int(lane[1]) > execution.THREADS):
+            return False
+        # Only the row's election check can fail without a specific lane.
+        # The last word of a workgroup readback is the trailing guard.
+        return not probe.source or (
+            lane[1] is not None
+            and probe.category == "compute"
+            and execution.stands_in(probe.source, probe.language)
+        )
+    if probe.source:
+        return False
+    if host == ("gles", "opengles-llvmpipe"):
+        if replace(probe, runtime=device, check="linked").item not in observed:
+            return False
+        if message in {
+            "its native probe did not produce a valid readback",
+            "the harness recorded no readback",
+        }:
+            return True
+        partial = "its native probe leaves output lanes unwritten"
+    elif host == ("opencl", "opencl-pocl"):
+        if message in {
+            "native probe changed an input or a guard",
+            "native probe interrupted",
+        }:
+            return True
+        partial = "native probe did not produce a complete bounded output"
+    else:
+        return False
+    # Older hosts marked the conditional probe as incomplete because it deliberately
+    # leaves two lanes untouched. Only an explicit mismatch of its write pattern counts.
+    if probe.name == "short-circuit-logic":
+        return message == "native conditional writes differ from the expected pattern"
+    return message == partial
+
+
+def _missing_checks(
+    feature: dict, probe: _Probe, *, observed: set[str] | None = None
+) -> Iterator[_Probe]:
     """A missing verdict on one runtime can coexist with a measured result on another."""
     reasons = feature.get("unrun", [])
     if (
@@ -245,12 +466,37 @@ def _missing_checks(feature: dict, probe: _Probe, groups: dict) -> None:
     }
     blocked = {("runtime", device) for device in feature.get("runtime_failures", {})}
     missing = {}
-    for reason in sorted(set(reasons)):
+    for reason in sorted({_stable(reason) for reason in reasons}):
         match = _RUNTIME.match(reason)
         if not match:
             continue
         device, message = match.groups()
-        if linking.missing_verdict(message):
+        if observed is not None and (
+            _reference_check(reason)
+            or _readback_failure(probe, device, message, observed)
+        ):
+            field = "runtime"
+            actionable = True
+        elif probe.source:
+            # _judge requires a reference verdict. Earlier compilation failures have a
+            # separate diagnostic only if the reference produced SPIR-V.
+            field = "runtime"
+            detail = reason.partition("\n")[2].strip()
+            compiler = validators.TOOLS.get(probe.language)
+            actionable = (
+                probe.invalid_reference(reason)
+                or (
+                    _TRANSLATED.fullmatch(message)
+                    and detail
+                    and "No second run repeats the kernel" not in reason
+                )
+                or (
+                    compiler
+                    and message == f"{compiler} writes no SPIR-V for the translation"
+                    and _INVALID_EMISSION.match(detail)
+                )
+            )
+        elif linking.missing_verdict(message):
             field = "linked"
             actionable = not re.search(
                 r"extension .+ unsupported in \w+ shader", reason
@@ -269,8 +515,7 @@ def _missing_checks(feature: dict, probe: _Probe, groups: dict) -> None:
         ):
             missing.setdefault((field, device), reason)
     for (field, device), reason in missing.items():
-        key = make_key("probe", probe.language, field, device)
-        groups[key].append(replace(probe, reason=reason, runtime=device, check=field))
+        yield replace(probe, reason=reason, runtime=device, check=field)
 
 
 def observations(items: set[str] | frozenset[str]) -> frozenset[str]:
@@ -280,7 +525,9 @@ def observations(items: set[str] | frozenset[str]) -> frozenset[str]:
     )
 
 
-def rows(report: dict, repository: str) -> Scan:
+def rows(
+    report: dict, repository: str, *, diagnosed: set[tuple[str, ...]] | None = None
+) -> Scan:
     """One issue per language for native probe validation and one per language and runtime for missing verdicts."""
     groups: dict[str, list[_Probe]] = defaultdict(list)
     observed = set()
@@ -297,6 +544,7 @@ def rows(report: dict, repository: str) -> Scan:
             continue
         if not row.get("offered"):
             continue
+        executing = _executing(row)
         # Even a mismatch proves the checker ran. Require the same counters as the translation bug trackers.
         for field, verdicts in (
             ("runtime", execution_verdicts),
@@ -315,18 +563,30 @@ def rows(report: dict, repository: str) -> Scan:
                 observed.add(probe.item)
         for feature in row.get("features", ()):
             name = feature["name"]
-            detail = feature.get("detail") or ""
+            detail = _stable(feature.get("detail") or "")
             probe = _Probe(language, direction, name, feature["category"], detail)
             if feature["outcome"] == "untested":
-                if detail.startswith(
-                    ("the probe itself is rejected:", "needs the OptiX SDK headers")
-                ) or _MISSING.match(detail):
+                if (
+                    detail.startswith(
+                        ("the probe itself is rejected:", "needs the OptiX SDK headers")
+                    )
+                    or _MISSING.match(detail)
+                    or _PARAMETER.fullmatch(detail)
+                ):
                     groups[make_key("probe", language, "validator")].append(probe)
                 continue
             if feature["outcome"] in _MEASURED:
                 observed.add(probe.item)
                 if feature["outcome"] == "supported" and feature.get("unrun"):
-                    _missing_checks(feature, probe, groups)
+                    for missing in _missing_checks(
+                        feature, probe, observed=observed if executing else None
+                    ):
+                        key = make_key(
+                            "probe", language, missing.check, missing.runtime
+                        )
+                        groups[key].append(missing)
+                        if diagnosed is not None and missing.check == "runtime":
+                            diagnosed.add(missing.diagnostic)
     return Scan(
         "native probe checks",
         [
@@ -340,13 +600,29 @@ def rows(report: dict, repository: str) -> Scan:
     )
 
 
-def matrix(report: dict, repository: str) -> Scan:
-    """Group missing toolchains across targets. The source and target rows already cover rejected native probes."""
+def matrix(
+    report: dict, repository: str, *, diagnosed: set[tuple[str, ...]] | None = None
+) -> Scan:
+    """Group missing toolchains by checker and matrix validation gaps by shader language and runtime."""
     groups: dict[str, list[_Probe]] = defaultdict(list)
     observed = set()
     for cell in report.get("pairs", ()):
+        source, target = cell["source"], cell["target"]
+        for feature, device in execution_verdicts(cell):
+            measured = _Probe(
+                target,
+                "pair",
+                feature["name"],
+                feature["category"],
+                "",
+                runtime=device,
+                source=source,
+                check="runtime",
+            )
+            observed.add(measured.item)
+        executing = _executing(cell)
         for feature in cell["features"]:
-            reason = feature.get("detail") or ""
+            reason = _stable(feature.get("detail") or "")
             probe = _Probe(
                 cell["target"],
                 "pair",
@@ -357,10 +633,27 @@ def matrix(report: dict, repository: str) -> Scan:
             )
             if feature["outcome"] in _MEASURED:
                 observed.add(probe.item)
+                if (
+                    executing
+                    and feature["outcome"] == "supported"
+                    and feature.get("unrun")
+                ):
+                    for failure in _missing_checks(feature, probe, observed=observed):
+                        if diagnosed and failure.diagnostic in diagnosed:
+                            # Do not open another report or infer a matrix recovery from a row.
+                            continue
+                        key = make_key(
+                            "pair-check", failure.checker, "runtime", failure.runtime
+                        )
+                        groups[key].append(failure)
             elif feature["outcome"] == "untested" and (
                 missing := _MISSING.match(reason)
             ):
                 groups[make_key("pair-check", missing[1])].append(probe)
+            elif feature["outcome"] == "untested" and probe.uniform_failure():
+                groups[make_key("pair-check", source, "uniform")].append(
+                    replace(probe, check="uniform")
+                )
     return Scan(
         "matrix probe checks",
         [
@@ -376,8 +669,12 @@ def matrix(report: dict, repository: str) -> Scan:
 
 def scan(report: dict, repository: str, *, published: bool = False) -> list[Scan]:
     """Published reports have independent revisions verified together by the daily tracker."""
-    sources = {"backends": rows, "pairs": matrix}
-    return [
-        sources[name](report, repository)
-        for name, _ in coverage_revisions.sections(report, published=published)
-    ]
+    available = dict(coverage_revisions.sections(report, published=published))
+    # Only suppress duplicates when the corresponding row can report its own failure.
+    diagnosed: set[tuple[str, ...]] = set()
+    scans = []
+    if "backends" in available:
+        scans.append(rows(report, repository, diagnosed=diagnosed))
+    if "pairs" in available:
+        scans.append(matrix(report, repository, diagnosed=diagnosed))
+    return scans

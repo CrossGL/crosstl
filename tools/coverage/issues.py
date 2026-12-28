@@ -219,7 +219,7 @@ def _covered(body: str | None) -> list[str]:
     return found.group(1).split(",") if found and found.group(1) else []
 
 
-def _device_check(detail: str) -> tuple[str, str] | None:
+def device_check(detail: str) -> tuple[str, str] | None:
     """The failed check and device in a raw diagnostic, including the original WebGPU wording."""
     if not isinstance(detail, str):
         return None
@@ -246,7 +246,7 @@ def _row_checks(row: dict) -> set[tuple[str, tuple[str, str]]]:
             check = (field, device)
             if (
                 feature["outcome"] == "supported"
-                or _device_check(feature.get("detail") or "") == check
+                or device_check(feature.get("detail") or "") == check
             ):
                 observed.add((feature["name"], check))
     return observed
@@ -262,7 +262,7 @@ def _retain_unmeasured(plan: _Plan, row: dict) -> None:
             continue
         # The generated diagnostic preserves the original runtime id, unlike the normalized title.
         body = (issue.body or "").replace("\r\n", "\n")
-        check = _device_check(body.partition("```text\n")[2])
+        check = device_check(body.partition("```text\n")[2])
         names = _covered(body)
         if not check and " --execute --keep probes" not in body:
             if missing := [name for name in names if name in untested]:
@@ -439,6 +439,7 @@ def bug_body(
     first = features[0]
     linked = linking.found(first.get("detail") or "")
     ran = execution.failure(first.get("detail") or "")
+    check = device_check(first.get("detail") or "") if ran else None
     executed = linked or bool(ran)
     if linked:
         probe = "CrossGL probe" if direction == "output" else "probe"
@@ -520,7 +521,8 @@ def bug_body(
         "```bash",
         f"python -m tools.coverage run --backend {language} --direction {direction} --feature {shlex.quote(first['name'])}"
         + (" --execute" if executed else "")
-        + " --keep probes",
+        + " --keep probes"
+        + (f" --runtimes {check[1]}" if check else ""),
         "```",
         "",
         f"`probes/{kept_folder(language, direction, first['name'])}/` then holds the probe and, if CrossTL produced "

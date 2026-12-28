@@ -293,7 +293,10 @@ def test_next_binding_matches_rescanning_reference(seed):
                 ) == reference_next_binding(used, namespace, binding, count)
 
 
-def test_lowered_program_scans_each_body_once_and_leaves_other_roots_live(monkeypatch):
+@pytest.mark.parametrize("codegen", [GLSLCodeGen, HLSLCodeGen])
+def test_lowered_program_scans_each_body_once_and_leaves_other_roots_live(
+    monkeypatch, codegen
+):
     from crosstl.translator.ast import FunctionNode
     from crosstl.translator.codegen import ast_walk
 
@@ -311,8 +314,14 @@ def test_lowered_program_scans_each_body_once_and_leaves_other_roots_live(monkey
         return walk_ast_values(root)
 
     monkeypatch.setattr(ast_walk, "walk_ast_values", count)
-    generator = GLSLCodeGen()
-    generator.glsl_lowered_program = ast_walk.WalkedProgram(shader)
+    generator = codegen()
+    if codegen is HLSLCodeGen:
+        generator.keep_program_functions(shader)
+    else:
+        generator.glsl_lowered_program = ast_walk.WalkedProgram(shader)
+    for _ in range(2):
+        assert list(generator.walk_ast(shader)) == list(reference_walk(shader))
+    assert visited.count(id(shader)) == 1
     first = generator.walk_ast(body)
     second = generator.walk_ast(body)
     expected = [id(item) for item in reference_walk(body)]
@@ -326,3 +335,23 @@ def test_lowered_program_scans_each_body_once_and_leaves_other_roots_live(monkey
         "replacement",
         "appended",
     ]
+
+
+def test_shared_body_descendants_cannot_multiply_the_program_walk():
+    from crosstl.translator.ast import FunctionNode
+    from crosstl.translator.codegen.ast_walk import WalkedProgram
+
+    shared = [IdentifierNode(str(index)) for index in range(100)]
+    functions = [
+        FunctionNode(f"f{i}", "void", [], [*shared, IdentifierNode("local")])
+        for i in range(10)
+    ]
+    lowered = WalkedProgram(functions)
+    for function in functions:
+        for _ in range(2):
+            assert list(lowered.walk(function.body)) == list(
+                reference_walk(function.body)
+            )
+    assert sum(map(len, lowered._walks.values())) <= len(
+        list(reference_walk(functions))
+    )

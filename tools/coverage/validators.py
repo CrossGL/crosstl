@@ -605,6 +605,19 @@ _SLANG_ATTRIBUTED_ENTRY = re.compile(
 _SLANG_STAGE_KINDS = {"fragment": ("pixel",)}
 
 
+def slang_conformance(source: str) -> tuple[str, ...]:
+    """Register just this probe's concrete type and its constant linker ID."""
+    from .slang_dynamic import CALL, INTERFACE, PAYLOAD
+
+    if (
+        CALL in source
+        and f"interface {INTERFACE}" in source
+        and f"struct {PAYLOAD} : {INTERFACE}" in source
+    ):
+        return "-conformance", f"{PAYLOAD}:{INTERFACE}=0"
+    return ()
+
+
 def slang_entry(source: str, stage: str = "") -> str:
     """The entry point of a Slang shader: the function a ``[shader(...)]`` attribute marks for ``stage``, else the
     first function such an attribute marks, or ``main``.
@@ -641,6 +654,7 @@ def _slang(
             *command("slangc"),
             name,
             *entry_point,
+            *slang_conformance(source),
             *host_workgroup_defines(source),
             "-target",
             target or SLANG_TARGET,

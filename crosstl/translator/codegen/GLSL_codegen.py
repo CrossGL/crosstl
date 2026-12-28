@@ -142,6 +142,7 @@ from .glsl_hlsl_precise import GLSLHlslPreciseMixin
 from .glsl_hlsl_resources import GLSLHlslResourceMixin
 from .glsl_hlsl_structured import GLSLHlslStructuredBuffers
 from .glsl_hlsl_values import GLSLHlslValueMixin
+from .glsl_host_workgroup_size import widen_workgroup_size
 from .glsl_invariant_builtins import invariant_builtin_redeclarations
 from .glsl_lane_queries import LANE_QUERY, reads_system_input
 from .glsl_lane_symmetry import LaneSymmetryFacts, lane_symmetry_facts
@@ -4696,15 +4697,9 @@ class GLSLCodeGen(
             if source_types is None:
                 return None
             with self.glsl_lexical_source_type_scope(source_types):
-                interval = self.glsl_checked_private_pointer_interval(
-                    expression, intervals, constants
+                return self.glsl_checked_private_pointer_interval(
+                    expression, intervals, constants, destination_type=destination_type
                 )
-                if interval is None and destination_type is not None:
-                    # Unsigned wrap is exact modulo the destination width.
-                    interval = self.glsl_congruent_storage_interval(
-                        expression, intervals, constants, destination_type
-                    )
-                return interval
 
         def checked_components(expression, vector_type, intervals):
             source_types = lexical_source_types(expression)
@@ -9989,12 +9984,16 @@ class GLSLCodeGen(
                 else None
             )
             converted = (
-                self.generate_glsl_integer_float_conversion(
-                    expr, generated, integer, expected["mapped"]
+                (
+                    self.generate_glsl_integer_float_conversion(
+                        expr, generated, integer, expected["mapped"]
+                    )
+                    if integer is not None
+                    else None
                 )
-                if integer is not None
-                else None
-            ) or f"{expected['mapped']}({generated})"
+                or widen_workgroup_size(self, expr, generated, expected["mapped"])
+                or f"{expected['mapped']}({generated})"
+            )
 
         if narrow is not None:
             return self.glsl_apply_narrow_integer_contract(

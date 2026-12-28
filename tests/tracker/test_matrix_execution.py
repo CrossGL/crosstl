@@ -64,6 +64,29 @@ def old_summary(measurement):
     )
 
 
+@pytest.mark.parametrize("stand_in", [True, False])
+def test_only_a_measured_device_mismatch_gets_filing_precedence(stand_in):
+    data = failure("sin", execution.DIVERGED, stand_in) | {"runtime": DEVICE}
+    totals = dict(executed=2, executions={DEVICE: 2})
+
+    def direct(feature, **fields):
+        measured = scan("opencl", feature, **fields)
+        (issue,) = (item for item in measured.findings if not item.structural)
+        return issue.direct_evidence
+
+    assert direct(data, **totals)
+    assert not direct(data)  # This count is already accounted for by the other feature.
+    assert not direct(data | {"runtime": ""})
+    assert not direct(data | {"runtime_failures": {DEVICE: "timeout"}}, **totals)
+    assert not direct(data | {"unrun": [f"on {DEVICE}, unavailable"]}, **totals)
+    assert not direct(
+        data | {"runtime": "other"}, executed=2, executions={DEVICE: 1, "other": 1}
+    )
+    assert not direct(
+        failure("sin", execution.REJECTED) | {"runtime": DEVICE}, **totals
+    )
+
+
 def test_old_matrix_summary_needs_every_affected_source_and_the_named_gap():
     # The old summaries have per-source counts, and name single refusals in the list below.
     gap = feature_entry(
@@ -245,3 +268,31 @@ def test_device_issue_with_an_old_body_or_missing_evidence_stays_on_the_original
         + " --execute --keep probes"
     )
     assert engine.plan([complete], [replace(old, body=missing)]) == ([], 0)
+
+
+def test_stand_in_replay_selects_the_actual_webgpu_device():
+    feature = feature_entry(
+        "shared-memory",
+        "wrong",
+        detail=f"on webgpu-vulkan, the translation {execution.DIVERGED}\n{execution.STAND_IN}.",
+    )
+    pair = backend_row("cuda", "output", [feature]) | {
+        "source": "cuda",
+        "target": "wgsl",
+    }
+    measured = coverage.matrix(coverage_report() | {"pairs": [pair]}, "o/r")
+    [issue] = [f for f in measured.findings if f.key == "construct/cuda/shared-memory"]
+    assert (
+        "--backend wgsl --pairs published/coverage.json --feature shared-memory --runtimes webgpu-vulkan --execute"
+        in issue.body
+    )
+    assert items_of(issue.body) == {"runtime/webgpu-vulkan/cuda/wgsl/shared-memory"}
+
+
+def test_malformed_device_identifier_does_not_produce_a_replay_command():
+    malformed = feature_entry(
+        "sqrt",
+        "wrong",
+        detail=f"on unknown runtime, the translation {execution.DIVERGED}",
+    )
+    assert coverage._device_replay("hlsl", "wgsl", malformed) == []

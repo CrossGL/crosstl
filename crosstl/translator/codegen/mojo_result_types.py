@@ -13,6 +13,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from ..semantics.mojo_sync import BARRIER_RESULTS
 from ..semantics.sampler_states import is_sampler_constructor
 from ..unhandled import (
     UNHANDLED,
@@ -176,6 +177,10 @@ class MojoResultTypeMixin:
                 return member_result_type
 
             func_name = self.function_call_name(expr)
+            if func_name in BARRIER_RESULTS and not self.is_user_defined_function(
+                func_name
+            ):
+                return BARRIER_RESULTS[func_name]
             if func_name in {"any", "all"} and not self.is_user_defined_function(
                 func_name
             ):

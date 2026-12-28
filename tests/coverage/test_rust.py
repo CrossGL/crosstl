@@ -192,12 +192,14 @@ def test_rust_writes_glam_arithmetic_and_float_constants_as_crossgl_expressions(
     assert (
         "float r = (a0.x + a0.y + a0.z);" in probes.build(element_sum, "crossgl").source
     )
-    # A constant without arguments is the literal itself, and powi converts its integer exponent for pow.
+    # A constant without arguments is the literal itself.
     max_value = _method("Float::max_value", scalar)
     assert "float r = (3.40282347e38);" in probes.build(max_value, "crossgl").source
+    cbrt = _method("Float::cbrt", scalar, scalar)
     powi = _method("Float::powi", scalar, scalar, Type("int"))
-    assert "float r = pow(a0, float(a1));" in probes.build(powi, "crossgl").source
-    for name in ("Vec3::with_x", "Float::max_value", "Float::powi"):
+    assert "float r = cbrt(a0);" in probes.build(cbrt, "crossgl").source
+    assert "float r = powi(a0, a1);" in probes.build(powi, "crossgl").source
+    for name in ("Vec3::with_x", "Float::max_value", "Float::cbrt", "Float::powi"):
         assert spellings.is_expression(spellings.OTHER_NAMES["rust"][name])
 
 

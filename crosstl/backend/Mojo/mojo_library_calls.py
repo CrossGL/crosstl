@@ -22,6 +22,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from crosstl.translator.refusals import MojoSyntaxError
+
 from .math_constants import scalar_limit
 from .mojo_atomics import atomic_statement
 from .mojo_value_types import is_pure_value
@@ -64,11 +66,19 @@ class LibraryCall:
         return self.named_parameters.get(name)
 
 
+def _bind_keyword(named, name, value):
+    # Two bindings cannot be collapsed into one, particularly when an
+    # expression in the earlier argument has side effects.
+    if name in named:
+        raise MojoSyntaxError(f"Repeated Mojo keyword argument '{name}'")
+    named[name] = value
+
+
 def _split_named(nodes):
     positional, named = [], {}
     for node in nodes:
         if type(node).__name__ == "AssignmentNode" and node.operator == "=":
-            named[node.left.name] = node.right
+            _bind_keyword(named, node.left.name, node.right)
         else:
             positional.append(node)
     return tuple(positional), named
@@ -98,7 +108,7 @@ def _text_parameters(text):
     for piece in pieces:
         name, equals, value = piece.partition("=")
         if equals and name.strip().isidentifier():
-            named[name.strip()] = value.strip()
+            _bind_keyword(named, name.strip(), value.strip())
         elif piece.strip():
             positional.append(piece.strip())
     return tuple(positional), named

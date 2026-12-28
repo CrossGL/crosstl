@@ -2,12 +2,13 @@
 
 import math
 import re
+import struct
 
 import pytest
 
 import crosstl
 from crosstl.backend.Rust.core_functions import FLOAT_TEMPLATES
-from tests.kernel_value_helpers import kernel_values
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tests.test_backend.test_rust.test_codegen import parse_and_generate
 
 SHADER = """
@@ -163,17 +164,23 @@ def _evaluate(name, x):
     text = re.search(
         rf"float {name}\(float x\) {{\n(.*?)\n}}\n", FLOAT_TEMPLATES, re.S
     )[1]
-    text = re.sub(r"\bfloat ", "", text).replace("||", "or").replace("!(", "not (")
+    text = re.sub(r"\b(?:float|uint) ", "", text).replace("||", "or")
+    text = re.sub(r"\b(0x[0-9a-f]+|[0-9]+)u\b", r"\1", text)
     text = re.sub(r"if \((.*)\) { return (.*); }", r"if \1: return \2", text)
     text = re.sub(r"if \((.*)\) {", r"if \1:", text).replace("  }", "")
     text = re.sub(
-        r"return x < 0.0 \? -root : root", "return -root if x < 0.0 else root", text
+        r"return bits >= 0x80000000 \? -root : root",
+        "return -root if bits >= 0x80000000 else root",
+        text,
     )
     scope = {
         "pow": pow,
         "exp": math.exp,
         "log": math.log,
-        "isinf": math.isinf,
+        "floatBitsToUint": lambda value: struct.unpack("<I", struct.pack("<f", value))[
+            0
+        ],
+        "uintBitsToFloat": lambda bits: struct.unpack("<f", struct.pack("<I", bits))[0],
         "abs": abs,
     }
     exec(f"def function(x):\n{text.replace(';', '')}", scope)  # noqa: S102
@@ -193,3 +200,89 @@ def test_series_keep_binary32_precision(name, expected):
     for step in range(-99, 400):
         x = step / 100 or 1e-20
         assert _evaluate(name, x) == pytest.approx(expected(x), rel=1.2e-7)
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_float_roots_at_both_ends_of_binary32(tmp_path, target):
+    source = """#![no_std]
+use spirv_std::{spirv, glam::UVec3, num_traits::Float};
+#[spirv(compute(threads(1)))]
+pub fn probe(
+    #[spirv(global_invocation_id)] id: UVec3,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] input: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] outp: &mut [f32],
+) {
+    let i = id.x as usize;
+    let x = input[i];
+    outp[i * 2] = x.cbrt();
+    outp[i * 2 + 1] = x.exp_m1();
+}
+"""
+    # Binary32 words of the operands and their real cube roots rounded to nearest.
+    roots = [
+        (0, 0),
+        (0x00000001, 0x26A14518),
+        (0x00000003, 0x26E89768),
+        (0x00000111, 0x2802C5D8),
+        (0x00400001, 0x2A4B2FF6),
+        (0x007FFFFF, 0x2A7FFFFF),
+        (0x00800000, 0x2A800000),
+        (0x00800001, 0x2A800000),
+        (0x00900000, 0x2A852018),
+        (0x41000000, 0x40000000),
+        (0x7F7FFFFE, 0x54CB2FF5),
+        (0x7F7FFFFF, 0x54CB2FF5),
+        (0x7F800000, 0x7F800000),
+    ]
+    signed = [(x | sign, root | sign) for x, root in roots for sign in (0, 0x80000000)]
+    inputs = [x for x, _ in signed]
+    guard = 0x13579BDF
+    buffers = [("I", inputs), ("I", [guard] * (2 * len(inputs) + 1))]
+    before, words = kernel_values(tmp_path, source, target, buffers, len(inputs), ".rs")
+    assert list(before) == inputs and words[-1] == guard
+    for i, (x, expected) in enumerate(signed):
+        magnitude = x & 0x7FFFFFFF
+        if magnitude in (0, 0x7F800000):
+            assert words[2 * i] == expected
+        else:
+            assert abs(int(words[2 * i]) - expected) <= 2
+        if magnitude == 0:
+            assert words[2 * i + 1] == x
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_ln_1p_preserves_tiny_values(tmp_path, target):
+    source = """#![no_std]
+use spirv_std::{spirv, glam::UVec3, num_traits::Float};
+#[spirv(compute(threads(1)))]
+pub fn probe(
+    #[spirv(global_invocation_id)] id: UVec3,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] input: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] outp: &mut [f32],
+) {
+    let i = id.x as usize;
+    outp[i] = input[i].ln_1p();
+}
+"""
+    # The smallest subnormal, the normal boundary and both neighbors of 2^-25 all round to x.
+    tiny = [
+        0,
+        1,
+        0x111,
+        0x007FFFFF,
+        0x00800000,
+        0x00800001,
+        0x32FFFFFF,
+        0x33000000,
+        0x33000001,
+    ]
+    signed = [x | sign for x in tiny for sign in (0, 0x80000000)]
+    # At +/-2^-12 the correction is thousands of ulps. Returning x here would be wrong.
+    inputs = [*signed, 0x39800000, 0xB9800000]
+    guard = 0x13579BDF
+    buffers = [("I", inputs), ("I", [guard] * (len(inputs) + 1))]
+    before, words = kernel_values(tmp_path, source, target, buffers, len(inputs), ".rs")
+    assert list(before) == inputs and words[-1] == guard
+    assert list(words[:-3]) == signed
+    for actual, expected in zip(words[-3:-1], (0x397FF800, 0xB9800400)):
+        assert abs(int(actual) - expected) <= 1

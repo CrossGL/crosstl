@@ -74,6 +74,7 @@ def test_refresh_adds_support_once_and_never_downgrades_unchanged_inputs(setup):
     assert all(row["targets"] == ["cgl", "metal"] for row in known.values())
     (issue,) = scan(setup)[0].findings
     assert issue.key == "fixture-refusal/crossgl"
+    assert issue.direct_evidence
     assert {"regression", "backend:crossgl"} <= set(issue.labels)
     assert "project.translate.cannot-lower" in issue.body
     assert f"translate {A} --backend metal" in issue.body

@@ -20,6 +20,7 @@ and manual runs translate to every backend under three::
 The command prints each difference and exits with status 1 when any result differs between seeds. With
 ``--report determinism.json`` it also records the results for the issue tracker, including repeatable crashes.
 ``--timings translation-times.json`` records translator CPU time per input, target and seed in the same run.
+The ``workerImports`` list records CPU milliseconds spent loading the translator per seed and shard.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -92,12 +93,16 @@ def discover_inputs(
     return sorted(found)
 
 
-def translate_result(path: str, backend: str) -> str:
+def translate_result(
+    path: str, backend: str, translate: Callable[..., str] | None = None
+) -> str:
     """One input's result for one backend, as a hash that is comparable across processes."""
-    import crosstl
-
     try:
-        text = crosstl.translate(path, backend=backend)
+        if translate is None:
+            import crosstl
+
+            translate = crosstl.translate
+        text = translate(path, backend=backend)
     except Exception as error:  # every refusal and crash is part of the result
         from .fuzz import outcomes
 
@@ -116,16 +121,22 @@ def translate_result(path: str, backend: str) -> str:
 
 def run_worker(
     inputs: Sequence[str], backends: Sequence[str]
-) -> dict[str, tuple[str, int]]:
-    """Result and CPU milliseconds for each translation. Queuing and time spent descheduled do not count."""
+) -> tuple[int, dict[str, tuple[str, int]]]:
+    """Measure loading the translator separately from the first shader assigned to this worker."""
+    start = time.process_time_ns()
+    import crosstl
+
+    # The package loads the translator lazily on this lookup.
+    translate = crosstl.translate
+    import_ms = (time.process_time_ns() - start) // 1_000_000
     results = {}
     for path in inputs:
         for backend in backends:
             start = time.process_time_ns()
-            result = translate_result(path, backend)
+            result = translate_result(path, backend, translate)
             elapsed = (time.process_time_ns() - start) // 1_000_000
             results[f"{path}\t{backend}"] = result, elapsed
-    return results
+    return import_ms, results
 
 
 def fixture_metadata(repository: Path, name: str) -> dict | None:
@@ -197,6 +208,7 @@ def _timings(
     seeds: Sequence[str],
     elapsed: dict[str, dict[str, int]],
     results: dict[str, dict[str, str]],
+    imports: list[dict],
 ) -> None:
     """Keep the original input sizes with the complete timings. Never fill missing worker times with zero."""
     programs = {}
@@ -216,7 +228,7 @@ def _timings(
                 continue
             programs[name] = {**metadata, "targets": {}}
         programs[name]["targets"][backend] = [times[seed] for seed in seeds]
-    data = {"seeds": list(seeds), "programs": programs}
+    data = {"seeds": list(seeds), "programs": programs, "workerImports": imports}
     path.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -242,7 +254,7 @@ def default_jobs(seed_count: int) -> int:
 
 def _run_shard(
     seed: str, inputs: Sequence[str], backends: Sequence[str], repository: Path
-) -> dict[str, tuple[str, int]]:
+) -> tuple[int, dict[str, tuple[str, int]]]:
     # Each worker reads its whole request before starting. Sending the requests in a serial communicate() loop
     # would leave every worker but the first idle until the preceding shard finished.
     result = subprocess.run(
@@ -257,10 +269,16 @@ def _run_shard(
     if result.returncode:
         tail = "\n".join(result.stderr.strip().splitlines()[-20:])
         raise ValueError(f"exit {result.returncode}\n{tail}")
-    cells = json.loads(result.stdout)
+    reply = json.loads(result.stdout)
+    if not isinstance(reply, dict):
+        raise ValueError("invalid worker reply")
+    cells = reply.get("cells")
+    import_ms = reply.get("importMs")
     expected = {f"{path}\t{backend}" for path in inputs for backend in backends}
     if (
-        not isinstance(cells, dict)
+        type(import_ms) is not int
+        or import_ms < 0
+        or not isinstance(cells, dict)
         or cells.keys() != expected
         or not all(
             isinstance(pair, list)
@@ -272,7 +290,7 @@ def _run_shard(
         )
     ):
         raise ValueError("invalid or incomplete worker results")
-    return {cell: (value, ms) for cell, (value, ms) in cells.items()}
+    return import_ms, {cell: (value, ms) for cell, (value, ms) in cells.items()}
 
 
 def results_by_seed(
@@ -288,6 +306,7 @@ def results_by_seed(
     jobs = min(jobs or default_jobs(len(seeds)), len(inputs))
     merged: dict[str, dict[str, str]] = {seed: {} for seed in seeds}
     elapsed: dict[str, dict[str, int]] = {}
+    imports = []
     failures = []
     with ThreadPoolExecutor() as pool:
         workers = {
@@ -299,7 +318,9 @@ def results_by_seed(
         }
         for (seed, shard), worker in workers.items():
             try:
-                for cell, (value, ms) in worker.result().items():
+                import_ms, cells = worker.result()
+                imports.append({"seed": seed, "shard": shard, "cpuMs": import_ms})
+                for cell, (value, ms) in cells.items():
                     merged[seed][cell] = value
                     if timings is not None:
                         elapsed.setdefault(cell, {})[seed] = ms
@@ -311,7 +332,7 @@ def results_by_seed(
         # Even a failed job can have usable observations. Do not invent results for missing shards.
         report.write_text(json.dumps(merged, sort_keys=True) + "\n", encoding="utf-8")
     if timings is not None:
-        _timings(timings, repository, seeds, elapsed, merged)
+        _timings(timings, repository, seeds, elapsed, merged, imports)
     if failures:
         raise RuntimeError("determinism workers failed:\n" + "\n".join(failures))
     return merged
@@ -363,7 +384,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--timings",
         type=Path,
-        help="write CPU milliseconds per translation and input sizes to this JSON file",
+        help="write input sizes and separate CPU times for worker imports and shader translations",
     )
     parser.add_argument(
         "inputs",
@@ -375,8 +396,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         request = json.loads(sys.stdin.read())
         # Anything the translator prints goes to stderr, so that stdout carries only the results.
         with contextlib.redirect_stdout(sys.stderr):
-            results = run_worker(request["inputs"], request["backends"])
-        json.dump(results, sys.stdout)
+            import_ms, results = run_worker(request["inputs"], request["backends"])
+        json.dump({"importMs": import_ms, "cells": results}, sys.stdout)
         return 0
     seeds = [seed for seed in args.seeds.split(",") if seed]
     if len(set(seeds)) != len(seeds) or len(seeds) < 2:

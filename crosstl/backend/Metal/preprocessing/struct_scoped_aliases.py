@@ -3,6 +3,7 @@
 import copy
 import re
 from typing import (
+    Collection,
     Dict,
     List,
     Optional,
@@ -407,8 +408,11 @@ class MetalStructScopedAliasMixin:
     def _canonicalize_qualified_struct_alias_templates(
         self,
         source: str,
-        structs: List[_MetalStructDefinition],
+        structs: Collection[_MetalStructDefinition],
     ) -> str:
+        # Each qualified template use spells both Owner:: and Alias<...>.
+        if "::" not in source or "<" not in source:
+            return source
         rewritten = source
         templated = [struct for struct in structs if struct.type_alias_templates]
         if not templated:
@@ -547,7 +551,7 @@ class MetalStructScopedAliasMixin:
         )
         text = self._canonicalize_qualified_struct_alias_templates(
             text,
-            list(known_structs.values()),
+            known_structs.values(),
         )
         all_type_aliases = dict(struct.type_aliases)
         type_aliases = {
@@ -617,7 +621,7 @@ class MetalStructScopedAliasMixin:
                 break
         text = self._canonicalize_qualified_struct_alias_templates(
             text,
-            list(known_structs.values()),
+            known_structs.values(),
         )
         return self._normalize_template_argument_text(text)
 

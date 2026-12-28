@@ -1,0 +1,1 @@
+Mojo kernels can round-trip named NVIDIA barriers and asynchronous bulk-copy commit and wait groups through CrossGL. The Mojo target keeps each barrier's participant count and id and each wait's pending group count and read mode.

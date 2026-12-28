@@ -43,6 +43,28 @@ def created(measured):
     return engine.applied([], [(a, n, n) for n, a in enumerate(actions, 1)])
 
 
+def test_only_a_completed_device_comparison_or_broken_guard_gets_precedence():
+    execution = {"runtime": "metal-apple", "status": "executed"}
+    wrong = result("diverged", execution=execution, numericalMatch=False)
+    assert scan(wrong).findings[0].direct_evidence
+    assert not scan(wrong, dict(wrong, route="reference")).findings[0].direct_evidence
+    (board,) = conformance.scan({scoreboard.key(wrong): "diverged"}, "o/r")
+    assert not board.findings[0].direct_evidence
+    guard = result("memory-corruption", execution=execution, outputGuardIntact=False)
+    assert scan(guard).findings[0].direct_evidence
+    for failure in (
+        result("diverged"),
+        dict(wrong, numericalMatch=True),
+        dict(wrong, execution=dict(execution, status="unavailable")),
+        dict(wrong, execution=dict(execution, runtime="another-device")),
+        dict(guard, outputGuardIntact=True),
+        result("worker-error"),
+        result("runtime-error"),
+        result("timeout"),
+    ):
+        assert not scan(failure).findings[0].direct_evidence
+
+
 def test_new_crossgl_case_outside_the_scoreboard_is_one_issue_with_evidence():
     comparison = dict(first_index=2, got="0.99999", want="1.0", mismatches=198, n=256)
     metal = result("diverged", comparison=comparison)
@@ -154,6 +176,7 @@ def test_typed_refusals_are_allowed_until_a_working_translation_is_lost():
     assert not scan(refusal).findings
     assert not scan(refusal, board={key: "refused"}).findings
     issue = scan(refusal, board={key: "preserved"}).findings[0]
+    assert issue.direct_evidence
     assert "previously accepted" in issue.body
     assert "no lowering" in issue.body
 

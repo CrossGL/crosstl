@@ -45,7 +45,7 @@ from typing import NamedTuple
 from .. import ast as A
 from ..semantics.hub_types import call_name
 from ..semantics.local_bindings import local_bindings
-from ..semantics.rewrite import child_slot_list, clone, get_child
+from ..semantics.rewrite import child_values, clone
 from .generic_pointer_deduction import structured_buffer_element_type
 from .stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 
@@ -208,8 +208,7 @@ def _walk(node):
         if isinstance(current, (A.FunctionNode, A.LambdaNode)) and current is not node:
             continue
         # Queue all child references now, in reverse so the walk visits them in source order.
-        for field, key in reversed(child_slot_list(current)):
-            stack.append(get_child(current, field, key))
+        stack.extend(reversed(child_values(current)))
 
 
 def _body_nodes(function):

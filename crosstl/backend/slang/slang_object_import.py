@@ -917,6 +917,12 @@ class _Importer(
             node.name = made.name if made is not None else name
             node.args = self.arguments(node.args, self.find_method(self.receiver, node))
             return node
+        if (
+            name.startswith("createDynamicObject<")
+            and "createDynamicObject" not in self.generic_functions
+            and "createDynamicObject" not in self.functions
+        ):
+            return self.dynamic_object(node)
         if split_generic(name)[0] in self.generic_functions:
             made = self.copy_call(name, node.args)
             if made is not None:

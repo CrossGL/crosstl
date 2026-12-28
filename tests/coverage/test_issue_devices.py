@@ -115,6 +115,7 @@ def test_a_driver_link_error_requires_a_link_on_that_driver():
     detail = f"on {driver}, the translation {linking.UNLINKED}\nmissing input"
     failed = feature_entry("p", "wrong", detail=detail) | {"linked": driver}
     state, bug = _open(backend_row("gles", "input", [failed]))
+    assert "--execute" in bug.body and "--runtimes" not in bug.body
     passed = feature_entry("p", "supported")
     for adapter in ("", "opengl-llvmpipe", driver):
         row = backend_row("gles", "input", [passed | {"linked": adapter}])
@@ -190,7 +191,10 @@ def test_legacy_webgpu_reports_reproduce_the_original_device_check(reason, failu
     }
     failed = _row(feature, direction="input") | {"language": "wgsl"}
     state, bug = _open(failed)
-    assert "--feature subgroupElect --execute" in bug.body
+    assert (
+        "--feature subgroupElect --execute --keep probes --runtimes webgpu-vulkan"
+        in bug.body
+    )
     if failure == execution.REJECTED:
         assert "the runtime that runs the native WGSL probe rejects it" in bug.body
     archived = replace(bug, body=bug.body.replace(" --execute", ""))

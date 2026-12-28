@@ -19,6 +19,8 @@ jobs:
   docs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      pages: ${{ steps.site.outputs.enabled }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -52,3 +54,64 @@ jobs:
           CROSSTL_COVERAGE: ${{ github.workspace }}/published-coverage
           CROSSTL_COVERAGE_REQUIRED: "1"
         run: make -C docs html
+
+      - name: Check whether GitHub Pages is enabled
+        id: site
+        if: >-
+          github.repository == 'CrossGL/crosstl' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          enabled=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.has_pages')
+          if [[ "$enabled" == false ]]; then
+            echo "::notice::The documentation built successfully. To publish it, select GitHub Actions in Settings > Pages and run Documentation on main."
+          fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the Sphinx site
+        if: steps.site.outputs.enabled == 'true'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/_build/html
+
+  deploy:
+    needs: docs
+    if: >-
+      needs.docs.outputs.pages == 'true' &&
+      github.repository == 'CrossGL/crosstl' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # A slower build or a rerun of an old workflow must never roll the site back.
+      - name: Check the current main revision
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            exit 0
+          fi
+          workflow_site=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq '.build_type == "workflow" and (.cname // "") == ""')
+          if [[ "$workflow_site" == true ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipping deployment. This workflow publishes only to the repository's default GitHub Pages URL with GitHub Actions as its source."
+          fi
+
+      - name: Deploy the Sphinx site
+        id: deployment
+        if: steps.current.outputs.publish == 'true'
+        uses: actions/deploy-pages@v5

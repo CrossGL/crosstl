@@ -60,13 +60,20 @@ class Finding:
     body: str
     labels: tuple[str, ...]
     parent: str = ""
+    # Resolve these inline issue keys to existing reports when the planner has their numbers.
+    references: tuple[str, ...] = field(default=(), kw_only=True)
     milestone: str = ""
     weight: int = 1
     file: bool = True
     # Epics and tracking issues are not counted against a run's limit of new issues.
     structural: bool = False
+    # The translator or a measured output failed a direct check. A failing job alone is insufficient.
+    direct_evidence: bool = field(default=False, kw_only=True)
     # Exact reports of individual jobs that failed again in this group, including the same step.
     previous: tuple[Finding, ...] = ()
+    # If these paths changed, earlier coverage can still establish the independent part of a group.
+    recheck_after: tuple[str, ...] = ()
+    independent: Finding | None = None
 
 
 @dataclass(frozen=True)

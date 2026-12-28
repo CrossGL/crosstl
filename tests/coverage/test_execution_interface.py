@@ -1,6 +1,7 @@
 """The buffers, constants and inputs a translation must keep for its probe to run."""
 
 import re
+import struct
 import xml.etree.ElementTree as ElementTree
 from dataclasses import replace
 
@@ -124,6 +125,58 @@ def test_rust_spirv_declares_only_the_capabilities_it_uses():
     ).replace("               OpCapability StencilExportEXT\n", "")
 
 
+def _vulkan_probe(width):
+    return (
+        OVERDECLARED.replace(
+            "OpCapability RayTracingKHR",
+            """OpCapability RayTracingKHR
+               OpCapability Geometry
+               OpCapability Int64
+               OpCapability VulkanMemoryModel""",
+        )
+        .replace(
+            'OpExtension "SPV_KHR_ray_tracing"',
+            '''OpExtension "SPV_KHR_ray_tracing"
+               OpExtension "SPV_KHR_vulkan_memory_model"''',
+        )
+        .replace("Logical GLSL450", "Logical Vulkan")
+        .replace("OpTypeFloat 64", f"OpTypeFloat {width}")
+    )
+
+
+@pytest.mark.parametrize("width", [32, 64])
+def test_rust_probe_batches_only_unused_capabilities(monkeypatch, width):
+    if not (validators.command("spirv-as") and validators.command("spirv-val")):
+        pytest.skip("spirv-as or spirv-val is not installed")
+    calls = []
+    run = validators.run
+
+    def counted(command, scratch):
+        calls.append(command)
+        return run(command, scratch)
+
+    source = _vulkan_probe(width)
+    monkeypatch.setattr(validators, "run", counted)
+    result = lowering.without_unused_capabilities(source)
+    expected = ["Shader", "VulkanMemoryModel"]
+    if width == 64:
+        expected.append("Float64")
+    else:
+        # At most four assembly and validation pairs even for a long declaration list.
+        assert len(calls) <= 8
+    assert lowering._CAPABILITY.findall(result) == expected
+    assert lowering._CAPABILITY.sub("", result) == lowering._CAPABILITY.sub("", source)
+
+
+@pytest.mark.parametrize("invalid", ["Unknown", "Kernel"])
+def test_rust_probe_preserves_invalid_original_capabilities(invalid):
+    if not (validators.command("spirv-as") and validators.command("spirv-val")):
+        pytest.skip("spirv-as or spirv-val is not installed")
+    # The assembler rejects Unknown and the Vulkan validator rejects Kernel.
+    source = _vulkan_probe(32).replace("OpCapability Int64", f"OpCapability {invalid}")
+    assert lowering.without_unused_capabilities(source) == source
+
+
 def test_only_rust_spirv_loses_capabilities(monkeypatch):
     monkeypatch.setattr(lowering, "lower", lambda *args, **kwargs: (OVERDECLARED, ""))
     monkeypatch.setattr(lowering, "without_unused_capabilities", lambda text: "trimmed")
@@ -174,6 +227,36 @@ def test_nothing_runs_without_a_runtime(monkeypatch):
     # One Metal probe that ran is enough.
     assert execution.idle([*results, replace(supported(), runtime="metal-apple")]) == []
     assert execution.idle([Result(SIN, "output", "refused")]) == []
+
+
+@pytest.mark.parametrize(
+    "name, value, image_format, texel",
+    [
+        ("storage-image", -2.25, "rgba32f", struct.pack("<4f", *([-2.25] * 4))),
+        ("integer-storage-image", 137.75, "r32ui", struct.pack("<I", 137)),
+        ("unorm-storage-image", 83 / 255, "rgba8", bytes([83]) * 4),
+    ],
+)
+def test_a_write_only_probe_stores_one_texel_and_one_output_word(
+    tmp_path, name, value, image_format, texel
+):
+    from tools.coverage import storage_writes
+
+    path = tmp_path / "probe.spvasm"
+    path.touch()
+    data = (execution.inputs("fin"),)
+    feature = Feature("spirv", "resource", name, None)
+    assert storage_writes.expected(replace(feature, category="function")) is None
+    initial, write = storage_writes.expected(feature)
+    assert write == ("2D", image_format, 0, texel)
+    assert initial == value
+    case = execution._case(
+        "native", path, "spirv", data, None, {}, 1, storage_write=write
+    )
+    assert case.threads == case.group == case.out_count == 1
+    assert case.storage_write == write
+    assert case.check(data, np.array([0], np.uint32))[0]
+    assert not case.check(data, np.array([1], np.uint32))[0]
 
 
 def test_the_harness_takes_coverage_probes_as_cases(tmp_path):

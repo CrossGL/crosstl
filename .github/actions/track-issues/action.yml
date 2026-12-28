@@ -47,6 +47,9 @@ runs:
         fi
         if [ -f "$measured/coverage/coverage.json" ]; then
           sources+=(--coverage "$measured/coverage/coverage.json")
+          if [ -f "$measured/matrix-replay.json" ]; then
+            sources+=(--matrix-replay "$measured/matrix-replay.json")
+          fi
         fi
         if [ -d "$measured/corpus" ]; then
           mapfile -t corpus < <(find "$measured/corpus" -name results.jsonl | sort)

@@ -238,7 +238,14 @@ def _link_all(
                 "stage": link_stage,
                 "sources": texts,
                 "lowered": texts[1] != result.sources[1],
-                **({"inputs": execution.input_buffers(texts[0])} if readback else {}),
+                **(
+                    {
+                        "inputs": execution.input_buffers(texts[0]),
+                        "feature": result.feature.name,
+                    }
+                    if readback
+                    else {}
+                ),
             }
         )
     chunks = [jobs[n::workers] for n in range(workers) if jobs[n::workers]]
@@ -461,7 +468,7 @@ def _serve(request: Path, answers: Path) -> int:
                 and native["status"] == translated["status"] == "linked"
             ):
                 verdict["readback"] = gles_compute.compare(
-                    job["sources"], job["inputs"]
+                    job["sources"], job["inputs"], job["feature"]
                 )
             if job.get("lowered"):
                 verdict["lowered"] = True

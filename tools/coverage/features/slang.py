@@ -530,6 +530,20 @@ def parse(
         if declared[0][0] == "hlsl":
             chosen = immediate_arguments(name, chosen)
         spelled = explicit(source, chosen) if chosen else ""
+        if name == "createDynamicObject":
+            from .. import slang_dynamic
+
+            # The first type must be an interface.
+            # The two-argument overload supplies the object data as well as its ID.
+            if any(
+                len(split(d.generics)) == 2
+                and len(s.params) == 2
+                and s.params[0].type == Type("uint")
+                for s, d in candidates
+            ):
+                chosen, spelled, note = slang_dynamic.SIGNATURE, slang_dynamic.CALL, ""
+            else:
+                chosen, spelled, note = None, "", "no typed dynamic payload overload"
         crossgl = spellings.spelling("slang", name, glsl_names)
         # CrossGL calls a function it has no name of its own for by Slang's name, and one it names differently, as
         # as_type for bit_cast, by its own name, each with the generic arguments neither language infers from the

@@ -101,16 +101,24 @@ WGSL probe as their reference. Both WGSL programs run on Dawn. This checks the t
 the construct's reference and says nothing about execution on the source device. These probes have one
 scalar input and one output per invocation. When the source leaves workgroup dimensions to the host, the
 host sets each generated size override to one, as it does for naga. Shader-defined values remain intact.
-This comparison excludes specialization constants and subgroup-size probes. Pairs with two different shader
-languages still compare their compilers' SPIR-V. Selecting `--runtimes vulkan-lavapipe` explicitly preserves
-the SPIR-V path and its validation diagnostics for the WGSL references too.
+This comparison excludes specialization constants and subgroup-size probes.
+
+For WGSL sources translated into GLSL, HLSL, Rust, Slang or SPIR-V, Vulkan checks both SPIR-V modules first.
+When the native module gets the workgroup `ArrayStride` validation error above, Dawn can supply the reference
+from the original WGSL for those seven constructs. The translation still goes through the Vulkan harness.
+Both receive matching buffers. The check covers every output word, including the untouched tail, and reports
+the naga diagnostic alongside the result. A missing or incomplete reference leaves the comparison unmeasured.
+
+A mixed comparison records both devices as one runtime, for example `webgpu-vulkan-to-vulkan-lavapipe`.
+Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. Selecting only
+`--runtimes vulkan-lavapipe` preserves the SPIR-V path and its validation diagnostics.
 
 llvmpipe's OpenGL lacks extensions such as the explicit arithmetic types, so when it rejects a
 native GLSL probe, or a 4.60 translation it can only compile as 4.50, both run again as the SPIR-V glslang writes for
 them on lavapipe. CI executes the Metal rows on the macOS job, the GLSL, SPIR-V, HLSL, Slang and WGSL rows on Mesa's
 llvmpipe and lavapipe in the Linux job, and the Rust rows on lavapipe in the Rust job. The chart and `COVERAGE.md`
 give each row the number of probes that ran, or mark it compile-only when the harness has no runtime for its language
-(CUDA, HIP, OpenCL C and Mojo), so that its score rests on the reference tool alone. `tools/coverage/linking.py` also
+(CUDA, HIP and Mojo), so that its score rests on the reference tool alone. `tools/coverage/linking.py` also
 compiles and links the native probe and the translation of each supported GLSL graphics probe in an OpenGL 4.5 core
 context, and of each GLSL ES and WebGL 2 probe in an OpenGL ES 3.2 context, on llvmpipe, one stage at a time as a
 separable program; a translation the driver rejects or cannot link, where the native probe links, is wrong, and the
@@ -124,6 +132,11 @@ before the row gets execution credit. A missing context or invalid reference can
 translation. These checks use one invocation per workgroup and exclude uniforms, textures, shared
 memory and atomics. Graphics and WebGL probes retain their link verdicts. Select this runtime directly
 with `--execute --runtimes opengles-llvmpipe`.
+
+The native OpenCL and GLSL ES checks for `short-circuit-logic` repeat six input pairs. They cover
+zero divisors and both ways to enter the second branch. Lanes 3 and 4 of every group retain their
+initial output words. A native probe that deviates from this pattern cannot serve as a reference.
+Once the reference matches, a missing or extra write in the translation counts as a wrong result.
 
 The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a
@@ -139,6 +152,17 @@ If glslang specifically rejects `GL_EXT_clip_cull_distance` or
 can instead use an ES driver advertising that exact extension. Both original and translated shaders must
 compile and link in the same ES 3.2 context without source changes. Each feature records the driver's name
 and version alongside the glslang diagnostic. Without such a driver these probes stay untested.
+
+The OpenCL C rows run scalar-buffer compute probes on a PoCL CPU device with PyOpenCL. Each pair uses the
+same device and input words. Each launch gets fresh buffers and 64 work-groups of one work-item. The host
+accepts a known layout with one to three global input buffers and one output buffer, indexed by the global
+invocation ID. It checks all output words, eight guard words and every input word after the launch. Integer
+results must match bit for bit, including words that look like floating-point NaNs. A failed native launch or
+an incomplete reference leaves the probe unmeasured at runtime. After a successful reference, a rejected
+translation, a changed input or guard, or different results count as wrong. Matrix cells do not use PoCL.
+
+To measure both directions with the pinned packages below, run
+`CROSSTL_COVERAGE_CLANG=clang-18 python -m tools.coverage run --backend opencl --execute --runtimes opencl-pocl --strict --output opencl.json`.
 
 A separate OpenCL C device test checks one-dimensional dispatch, global invocation IDs and two typed global buffers.
 With PyOpenCL and a device that supports kernel compilation (such as PoCL), run
@@ -194,9 +218,11 @@ An actual buffer access still prevents omission.
 
 The HLSL `Append` and `IncrementCounter` probes dispatch one invocation to fix the queue
 index. Their ordinary output at u1 alone cannot expose a lost append. The Vulkan run
-also checks the queue at u8 and its counter at binding 2 for DXC and WGSL, or 9 for
-GLSL and Slang. Both start from the same nonzero counter and guarded queue. The native
-result must match the expected bytes before the matrix compares the translation.
+also checks the queue at u8 and its counter at binding 2 for DXC, Rust, WGSL and direct
+SPIR-V, or 9 for GLSL and Slang. Rust's `IncrementCounter` only binds the result and
+counter. Check the complete native queue before comparing those two buffers. All runs
+start from the same nonzero counter. The native result must match the expected bytes
+before the matrix compares the translation.
 
 ### 4. The CrossGL IR is measured as its own row
 

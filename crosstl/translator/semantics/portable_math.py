@@ -14,7 +14,11 @@ vectors:
   ``FP_ILOGB0`` and ``FP_ILOGBNAN`` to the implementation).
 * ``copysign(x, y)`` is the magnitude of ``x`` with the sign bit of ``y``.
 
-GLSL, HLSL, SPIR-V, WGSL, Slang, Rust and Mojo lack some of them. For each target without the function,
+CUDA and HIP also need binary32 ``atan2`` on GLSL and SPIR-V. The native two-argument operations do not
+preserve all the signed-zero quadrants and their error bounds differ. This helper divides normal significands
+and uses a polynomial on the smaller-to-larger magnitude ratio.
+
+GLSL, HLSL, SPIR-V, WGSL, Slang, Rust and Mojo lack some of the C functions. For each target without the function,
 :func:`lower_portable_math` rewrites the call into a call of a CrossGL helper that it adds to the program once, ahead
 of the program's functions; targets that declare the function natively (:func:`register_native_portable_math`) keep
 the call. The binary32 helpers use only operations every target defines exactly or bounds tightly: bit
@@ -48,9 +52,12 @@ import functools
 import re
 
 from .. import ast as A
+from ..binary32_atan2 import binary32_atan2
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .builtin_definitions import PRECISE_TARGETS
+from .declaration_scopes import FreshNames
 from .helpers import HELPER_MARK, is_helper
-from .hub_types import HubType, arithmetic_result, call_name, iter_functions
+from .hub_types import FLOAT32, HubType, arithmetic_result, call_name, iter_functions
 from .rewrite import call, clone
 from .scoped_walk import ScopedWalker
 
@@ -186,6 +193,7 @@ _PI_DOUBLE = """double {{p}}{name}_double(double x) {{
 }}"""
 # Scalar binary32 definitions, in dependency order. ``{p}`` is the reserved prefix.
 _DEFINITIONS = {
+    "atan2": binary32_atan2("{p}atan2"),
     "sin_kernel": (
         f"""float {{p}}sin_kernel(float t) {{
     float high = asfloat(asuint(t) & 0xfffff000u);
@@ -340,7 +348,10 @@ _DEFINITIONS = {
 }
 # Parameters and locals take the reserved prefix too, so that no helper declaration shadows a program global.
 _LOCALS = (
-    "t x y a b r high low z tail square rest bits magnitude sign twice nearest quadrant value xbits ybits from to next"
+    "t x y a b r high low z tail square rest bits magnitude sign twice nearest quadrant value xbits ybits from to next "
+    "yBits xBits yMagnitude xMagnitude negativeX angle invert smaller larger smallExponent largeExponent "
+    "smallSignificand largeSignificand difference fraction fractionBits exponent result shift significand "
+    "remainder halfway reduced squared series"
 ).split()
 _LOCAL_PATTERN = re.compile(r"(?<!\.)\b(" + "|".join(_LOCALS) + r")\b")
 # Functions whose binary16 operands compute in binary32 (nextafter would need binary16 steps).
@@ -492,12 +503,15 @@ def helper_program_source(names) -> str:
 
 
 @functools.lru_cache(maxsize=None)
-def _parsed(key):
+def _parsed(key, precise):
     from ..source_registry import SOURCE_REGISTRY, register_default_sources
 
     register_default_sources()
+    definition = _key_source(key)
+    if precise:
+        definition = "@precise\n" + definition
     program = SOURCE_REGISTRY.get("cgl").parse(
-        "shader __cgl_rule_helpers {\n" + _key_source(key) + "\n}\n"
+        "shader __cgl_rule_helpers {\n" + definition + "\n}\n"
     )
     (function,) = program.functions
     return function
@@ -506,12 +520,17 @@ def _parsed(key):
 class _Calls(ScopedWalker):
     """Rewrites the calls in place and records the helpers they need."""
 
-    def __init__(self, program, target, native, user_names):
+    def __init__(self, program, target, native, user_names, source):
         super().__init__(program)
         self.target = target
         self.native = native
         self.scalar_only = _SCALAR_ONLY.get(target, set())
         self.user_names = user_names
+        self.precise_atan2 = source in {"cuda", "hip"} and target in {
+            "opengl",
+            "vulkan",
+        }
+        self.atan2_name = None
         self.needed = []
         self.count = 0
 
@@ -522,6 +541,13 @@ class _Calls(ScopedWalker):
         if not isinstance(node, A.FunctionCallNode):
             return
         name = call_name(node)
+        if name == "atan2" and self.precise_atan2 and name not in self.user_names:
+            arguments = node.arguments or []
+            if len(arguments) == 2:
+                types = [self.scope.infer(argument) for argument in arguments]
+                if types == [FLOAT32, FLOAT32]:
+                    self.rewrite(node, name, arguments, types, FLOAT32, [name])
+            return
         if name not in FUNCTIONS or name in self.user_names:
             return
         arguments = list(node.arguments or [])
@@ -590,12 +616,21 @@ class _Calls(ScopedWalker):
             node, name, arguments, types, common, _keys(name, scalar, common.lanes)
         )
 
+    def helper_name(self, key):
+        if key != "atan2":
+            return _key_name(key)
+        # A local with the helper name hides the function in GLSL. Reserve a
+        # fresh spelling only in shaders that actually need this operation.
+        if self.atan2_name is None:
+            self.atan2_name = FreshNames(self.program).fresh(_key_name(key))
+        return self.atan2_name
+
     def rewrite(self, node, name, arguments, types, common, keys):
         """Make ``node`` a call of the helper ``keys`` end with, its operands converted to ``common``."""
         for key in keys:
             if key not in self.needed:
                 self.needed.append(key)
-        node.function = node.name = A.IdentifierNode(_key_name(keys[-1]))
+        node.function = node.name = A.IdentifierNode(self.helper_name(keys[-1]))
         node.arguments = node.args = [
             argument if value == common else call(_type_spelling(common), [argument])
             for argument, value in zip(arguments, types)
@@ -617,7 +652,7 @@ def _order(key):
     return (rank, list(FUNCTIONS).index(key[1]), f"{key[2][0]}{key[2][1]:02d}", lanes)
 
 
-def lower_portable_math(program, target) -> int:
+def lower_portable_math(program, target, *, source=None) -> int:
     """Rewrite calls of the portable math functions ``target`` lacks into CrossGL helpers; returns their count."""
     target = str(target or "").lower()
     native = _NATIVE.get(target, {})
@@ -636,8 +671,7 @@ def lower_portable_math(program, target) -> int:
                 f"the program defines {name}, a name reserved for the portable math helpers",
                 target=target,
             )
-    user_names = {name for name in existing if name in FUNCTIONS}
-    walker = _Calls(program, target, native, user_names)
+    walker = _Calls(program, target, native, existing, source)
     walker.run_program()
     if not walker.count:
         return 0
@@ -649,10 +683,14 @@ def lower_portable_math(program, target) -> int:
         )
     added = []
     for key in sorted(walker.needed, key=_order):
-        name = _key_name(key)
+        name = walker.helper_name(key)
         if name in existing:
             continue
-        function = clone(_parsed(key))
+        # Each high/low product has to round before addition. Leave targets
+        # without a contraction control on their existing path.
+        precise = key in ("sin_kernel", "cos_kernel") and target in PRECISE_TARGETS
+        function = clone(_parsed(key, precise))
+        function.name = name
         function.annotations[HELPER_MARK] = _MARK
         added.append(function)
         existing[name] = function

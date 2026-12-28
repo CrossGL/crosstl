@@ -43,6 +43,7 @@ from .declared_types import (
     _uninstantiated_templates,
     entry_dropped_function_ids,
 )
+from .mojo_sync import MOJO_SYNC_FUNCTIONS
 from .opencl_intrinsics import OPENCL_FUNCTIONS
 from .slang_traversal import TRAVERSAL_QUERIES
 from .spirv_instructions import is_spirv_operation_name
@@ -243,12 +244,16 @@ def undeclared_function_calls(program, target=None, entry_point=None):
         skip |= _never_called_generic_functions(program, skip)
     if str(target or "").lower() in INSTANTIATING_TARGETS:
         skip |= _uninstantiated_templates(program, skip)
+    if target == "mojo":
+        declared |= MOJO_SYNC_FUNCTIONS
     skip |= _unused_static_members(program, skip)
     for node in _nodes(program, skip):
         if not isinstance(node, A.FunctionCallNode):
             continue
         name = _callee_name(node)
         if name is None or name in declared or is_spirv_operation_name(name):
+            continue
+        if target == "slang" and name == "createDynamicObject":
             continue
         if name == _ASSERT and str(target or "").lower() in _NO_ASSERTIONS:
             calls.append((name, node))
