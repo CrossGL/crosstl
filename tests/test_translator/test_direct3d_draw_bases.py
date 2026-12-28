@@ -282,10 +282,22 @@ def test_draw_profile_in_runtime_loader(tmp_path):
     assert command_input["commands"][0][1:3] == ["-T", "vs_6_8"]
 
 
-def test_dxc_can_lower_implicit_indices_with_nonzero_base_flags(tmp_path):
+@pytest.mark.parametrize(
+    "source, name, environment",
+    [
+        (NO_BASE, "indices.vert", "vulkan1.1"),
+        (GLSL, "gl.vert", "vulkan1.3"),
+        (VULKAN, "vk.vert", "vulkan1.3"),
+        (HLSL, "input.hlsl", "vulkan1.3"),
+        (METAL, "input.metal", "vulkan1.3"),
+    ],
+)
+def test_dxc_can_lower_indices_with_nonzero_base_flags(
+    tmp_path, source, name, environment
+):
     if not (shutil.which("dxc") and shutil.which("spirv-val")):
         pytest.skip("needs DXC and SPIR-V validation")
-    code = translate(tmp_path, NO_BASE, "vk.vert", PROFILE)
+    code = translate(tmp_path, source, name, PROFILE)
     path = tmp_path / "out.hlsl"
     path.write_text(code, encoding="utf-8")
     output = tmp_path / "out.spv"
@@ -297,7 +309,7 @@ def test_dxc_can_lower_implicit_indices_with_nonzero_base_flags(tmp_path):
             "-E",
             "VSMain",
             "-spirv",
-            "-fspv-target-env=vulkan1.1",
+            f"-fspv-target-env={environment}",
             "-fvk-support-nonzero-base-vertex",
             "-fvk-support-nonzero-base-instance",
             "-Fo",
@@ -308,4 +320,4 @@ def test_dxc_can_lower_implicit_indices_with_nonzero_base_flags(tmp_path):
         text=True,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    subprocess.run(["spirv-val", "--target-env", "vulkan1.1", str(output)], check=True)
+    subprocess.run(["spirv-val", "--target-env", environment, str(output)], check=True)

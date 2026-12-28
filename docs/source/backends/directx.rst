@@ -116,6 +116,12 @@ runtime loader selects the compiler profile for each entry. A project's
 DirectX targets share one output directory, so select one DirectX profile
 per translation.
 
+When compiling the generated HLSL to SPIR-V with DXC, use
+``-fvk-support-nonzero-base-vertex`` and ``-fvk-support-nonzero-base-instance``
+to preserve the relative Direct3D IDs. For shaders that also read an explicit
+base, use ``-fspv-target-env=vulkan1.3`` on compatible devices. DXC 1.9 can
+emit duplicate base inputs for these shaders with the Vulkan 1.1 target.
+
 Domain Shaders without Their Hull Shader
 ----------------------------------------
 
