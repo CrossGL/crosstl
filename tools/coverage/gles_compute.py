@@ -21,11 +21,26 @@ _SIZE = re.compile(r"\blocal_size_([xyz])\s*=\s*([\w]+)")
 _BLOCK = re.compile(r"\blayout\s*\(([^)]*)\)\s*(?:\w+\s+)*buffer\b")
 _OUTPUT = re.compile(r"\b(\w+)\s+outp\s*\[\s*\]")
 _FLOAT = re.compile(r"float|vec[234]|mat[234](?:x[234])?")
-# Stride in 32-bit words in std430 storage. A three-component vector has the stride of four.
-_STRIDE = {"float": 1, "int": 1, "uint": 1, "mat2": 4}
-for _prefix in ("", "i", "u"):
-    for _width in (2, 3, 4):
-        _STRIDE[f"{_prefix}vec{_width}"] = 2 if _width == 2 else 4
+_VECTOR = re.compile(r"[iu]?vec([234])")
+_MATRIX = re.compile(r"mat([234])(?:x([234]))?")
+
+
+def _shape(source: str, kind: str) -> tuple[int, int]:
+    """Number and width of the std430 vectors in one output element."""
+    if kind in ("float", "int", "uint"):
+        return 1, 1
+    if vector := _VECTOR.fullmatch(kind):
+        return 1, int(vector[1])
+    if matrix := _MATRIX.fullmatch(kind):
+        columns, rows = int(matrix[1]), int(matrix[2] or matrix[1])
+        # The output is the final storage block. A member can override the block's layout.
+        block = list(_BLOCK.finditer(source))[-1]
+        layout = source[block.start() : _OUTPUT.search(source).start()]
+        order = re.findall(r"\b(row_major|column_major)\b", layout)
+        if order and order[-1] == "row_major":
+            return rows, columns
+        return columns, rows
+    return 0, 0
 
 
 def accepts(result: Result) -> bool:
@@ -106,8 +121,10 @@ def compare(sources: list[str], names: list[str], feature: str) -> dict:
         context = moderngl.get_context()
         inputs = [execution.direct_inputs(feature, name).tobytes() for name in names]
         kind = _OUTPUT.search(native)[1]
-        stride = _STRIDE.get(kind)
-        count = execution.THREADS * (stride or execution.WORDS)
+        vectors, width = _shape(native, kind)
+        # Each three-component vector, including a matrix column, occupies four words.
+        stride = 4 if width == 3 else width
+        count = execution.THREADS * (vectors * stride or execution.WORDS)
         initial = np.full(
             count + execution.WORDS, execution._UNWRITTEN, dtype=np.uint32
         )
@@ -125,11 +142,11 @@ def compare(sources: list[str], names: list[str], feature: str) -> dict:
                     )
                 }
         else:
-            # A struct can have padding at arbitrary offsets. Require at least one word per invocation
-            # in total for these probes, and a written word at every known scalar or vector stride.
+            # Require every declared component, excluding padding. For structs with
+            # unknown layout, retain the aggregate check.
             written = words != initial[:count]
             complete = (
-                written.reshape(execution.THREADS, stride).any(axis=1).all()
+                written.reshape(-1, stride)[:, :width].all()
                 if stride
                 else written.sum() >= execution.THREADS
             )
