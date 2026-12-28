@@ -2839,6 +2839,7 @@ class GLSLCodeGen(
     def _generate_program_attempt(self, ast, target_stage, early_exits):
         ast = lower_resource_aggregates(
             ast,
+            storage_word_views=True,
             storage_pointer_parameters=True,
             workgroup_access_assertions=self.workgroup_access_assertions,
         )

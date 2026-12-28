@@ -1074,6 +1074,7 @@ class HLSLCodeGen(
         self.hlsl_program_functions = None
         ast = lower_resource_aggregates(
             ast,
+            storage_word_views=True,
             workgroup_access_assertions=getattr(
                 self, "workgroup_access_assertions", ()
             ),

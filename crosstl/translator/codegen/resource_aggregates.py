@@ -57,13 +57,16 @@ from ..ast import (
     WhileNode,
 )
 from .array_utils import evaluate_literal_int_expression
-from .lane_records import lane_load, lane_record_layout, lane_store, lane_view
+from .lane_records import LaneView, lane_load, lane_record_layout, lane_store, lane_view
 from .resource_origins import ResourceOriginAnalysis
 from .resource_storage_views import (
+    StorageView,
     combined_load,
+    record_word_view,
     restorable_view,
     storage_view,
     view_load,
+    word_access,
 )
 from .workgroup_access_contracts import parse_workgroup_access_assertions
 
@@ -458,10 +461,12 @@ class _Lowering:
         entry,
         storage_pointer_parameters=False,
         workgroup_access_assertions=(),
+        storage_word_views=False,
     ):
         self.ast = ast
         self.entry = entry
         self.storage_pointer_parameters = storage_pointer_parameters
+        self.storage_word_views = storage_word_views
         self.workgroup_access_assertions = parse_workgroup_access_assertions(
             workgroup_access_assertions
         )
@@ -1215,7 +1220,8 @@ class _Lowering:
         A view keeps the source's allocation and grants at most the access
         both pointers grant, so an access the source lacks fails where it is
         made. A view of the same element changes no byte and is the source
-        pointer itself. A view of another element is a narrowing integer view
+        pointer itself. Whole-word views of records keep the intersected
+        access rights. An integer view of scalar storage is a narrowing view
         of device or constant storage (see ``resource_storage_views``), or a
         widening view whose elements every storage the source names holds
         whole or in adjacent narrower elements; both are read-only. Any other
@@ -1235,7 +1241,17 @@ class _Lowering:
             return replace(
                 source, writable=source.writable and target.writable, readable=readable
             )
-        if self.lane_view(source.element, target.element) is not None:
+        exact = self.exact_view(source.element, target.element, source.space)
+        if isinstance(exact, StorageView):
+            # The handle carries the spelling only. Check the pointee's width
+            # while the explicit type is still available.
+            pointee = getattr(node.target_type, "pointee_type", None)
+            if not isinstance(pointee, PrimitiveType) or pointee.size_bits not in {
+                None,
+                32,
+            }:
+                return None
+        if exact is not None:
             return self.lane_pointer_view(source, target, readable, node)
         if source.space == "threadgroup":
             return None
@@ -1255,17 +1271,30 @@ class _Lowering:
             self.register_view(storage, target.element, space, node)
         return _Pointer(target.element, space, False, readable)
 
-    def lane_view(self, source_element, target_element):
-        """The scalar view of ``source_element`` lane records, or None."""
+    def exact_view(self, storage, target, space):
+        """A scalar view that preserves whole words and supports writes."""
+        record = self.structs.get(storage)
+        lanes = lane_view(record, target)
+        if lanes is not None or not self.storage_word_views or space != "device":
+            return lanes
+        return record_word_view(record, target)
 
-        return lane_view(self.structs.get(source_element), target_element)
+    def exact_views(self, pointer):
+        """Include all compatible bindings before emitting a load, store or atomic."""
+        key = pointer.element, pointer.space
+        self.lane_accesses.add(key)
+        return {
+            storage: view
+            for storage in self.storage_views.get(key, ())
+            if (view := self.exact_view(storage, *key)) is not None
+        }
 
     def lane_pointer_view(self, source, target, readable, node):
         """A scalar view of lane-record handles in any space.
 
         Lane ``j`` of the view is member ``j % n`` of record ``j / n``. Each
-        lane is a whole 32-bit member, so loads and stores through the view
-        reach exactly that member, and the view keeps the access both
+        lane is a whole 32-bit member. A float view of a single uint word
+        has n = 1 and bit-casts at the resource. The view keeps the access both
         pointers grant. Record handles that already name other storage have
         no lanes.
         """
@@ -1289,7 +1318,7 @@ class _Lowering:
             return
         if (
             not restorable_view(storage, element)
-            and self.lane_view(storage, element) is None
+            and self.exact_view(storage, element, space) is None
         ):
             # Neither whole nor adjacent storage elements form the element.
             raise ResourceAggregateError("widened-narrow-storage", node)
@@ -1298,7 +1327,8 @@ class _Lowering:
         if storage in viewed:
             return
         if key in self.viewed_loads or (
-            key in self.lane_accesses and self.lane_view(storage, element) is not None
+            key in self.lane_accesses
+            and self.exact_view(storage, element, space) is not None
         ):
             # A load helper of this element no longer covers every view.
             raise ResourceAggregateError("late-storage-view", node)
@@ -1336,9 +1366,9 @@ class _Lowering:
         A narrowing view counts ``ratio`` view elements per source element; a
         widening view divides the offset back into its wider elements.
         """
-        view = self.lane_view(source.element, target.element) or storage_view(
-            source.element, target.element
-        )
+        view = self.exact_view(
+            source.element, target.element, source.space
+        ) or storage_view(source.element, target.element)
         if view is None:
             view = storage_view(target.element, source.element)
             operator = "/"
@@ -1357,8 +1387,12 @@ class _Lowering:
             AssignmentNode(_member(_id("view"), "identity"), reference),
             AssignmentNode(
                 _member(_id("view"), "offset"),
-                BinaryOpNode(
-                    offset, operator, _call("int64_t", [_integer(view.ratio)])
+                (
+                    offset
+                    if view.ratio == 1
+                    else BinaryOpNode(
+                        offset, operator, _call("int64_t", [_integer(view.ratio)])
+                    )
                 ),
             ),
             ReturnNode(_id("view")),
@@ -1485,15 +1519,8 @@ class _Lowering:
             if operation == "load" and not pointer.writable:
                 self.viewed_loads.add((pointer.element, pointer.space))
                 viewed = self.storage_views.get((pointer.element, pointer.space), set())
-            # Lane views are exact for reads and writes through any handle.
-            self.lane_accesses.add((pointer.element, pointer.space))
-            viewed = set(viewed) | {
-                storage
-                for storage in self.storage_views.get(
-                    (pointer.element, pointer.space), set()
-                )
-                if self.lane_view(storage, pointer.element) is not None
-            }
+            exact = self.exact_views(pointer)
+            viewed = set(viewed).union(exact)
             candidates = [
                 (index, resource_name, resource.element)
                 for index, (_param, resource, resource_name) in enumerate(
@@ -1512,14 +1539,16 @@ class _Lowering:
                 position = BinaryOpNode(
                     _member(_id("reference"), "offset"), "+", _id("index")
                 )
-                lanes = self.lane_view(element, pointer.element)
+                view = exact.get(element)
                 if element == pointer.element:
                     access = ArrayAccessNode(_id(resource_name), position)
                 elif members:
                     # A member of a storage view's element has no storage.
                     raise ResourceAggregateError("member-write-through-storage-view")
-                elif lanes is not None:
-                    access = lane_load(lanes, _id(resource_name), position)
+                elif isinstance(view, LaneView):
+                    access = lane_load(view, _id(resource_name), position)
+                elif isinstance(view, StorageView):
+                    access = word_access(pointer, _id(resource_name), position)
                 elif storage_view(element, pointer.element) is not None:
                     access = view_load(
                         storage_view(element, pointer.element),
@@ -1538,10 +1567,10 @@ class _Lowering:
                     written = _member(written, member)
                 if operation == "load":
                     statements = [ReturnNode(access)]
-                elif lanes is not None:
+                elif isinstance(view, LaneView):
                     statements = [
                         lane_store(
-                            lanes, _id(resource_name), position, _id("value"), operator
+                            view, _id(resource_name), position, _id("value"), operator
                         ),
                         ReturnNode(_id("value")),
                     ]
@@ -1663,12 +1692,13 @@ class _Lowering:
                 ),
                 *self.resource_parameters(),
             ]
+            exact = self.exact_views(pointer)
             candidates = [
-                (identity, resource_name)
+                (identity, resource_name, resource.element)
                 for identity, (_param, resource, resource_name) in enumerate(
                     self.resources
                 )
-                if resource.element == pointer.element
+                if (resource.element == pointer.element or resource.element in exact)
                 and resource.space == pointer.space
                 and resource.writable
                 and (store or resource.readable)
@@ -1676,13 +1706,22 @@ class _Lowering:
             if not candidates:
                 raise ResourceAggregateError("missing-compatible-resource", node)
             body = []
-            for identity, resource_name in candidates:
-                destination = ArrayAccessNode(
-                    _id(resource_name),
-                    BinaryOpNode(
-                        _member(_id("reference"), "offset"), "+", _id("index")
-                    ),
+            for identity, resource_name, storage in candidates:
+                position = BinaryOpNode(
+                    _member(_id("reference"), "offset"), "+", _id("index")
                 )
+                view = exact.get(storage)
+                if view is None:
+                    destination = ArrayAccessNode(_id(resource_name), position)
+                elif isinstance(view, StorageView):
+                    destination = word_access(pointer, _id(resource_name), position)
+                elif view.ratio == 1:
+                    destination = _member(
+                        ArrayAccessNode(_id(resource_name), position), view.members[0]
+                    )
+                else:
+                    # A lane-selecting expression would copy the destination.
+                    raise ResourceAggregateError("atomic-resource-member-path", node)
                 for member in members:
                     destination = _member(destination, member)
                 call = _call(
@@ -3391,7 +3430,11 @@ def _resolve_narrow_float_aliases(ast):
 
 
 def lower_resource_aggregates(
-    ast, *, storage_pointer_parameters=False, workgroup_access_assertions=()
+    ast,
+    *,
+    storage_pointer_parameters=False,
+    workgroup_access_assertions=(),
+    storage_word_views=False,
 ):
     """Lower a selected compute entry's private resource-reference aggregates."""
     if not isinstance(ast, ASTNode):
@@ -3409,5 +3452,9 @@ def lower_resource_aggregates(
     _resolve_narrow_float_aliases(result)
     entry = list(result.stages.values())[0].entry_point
     return _Lowering(
-        result, entry, storage_pointer_parameters, workgroup_access_assertions
+        result,
+        entry,
+        storage_pointer_parameters,
+        workgroup_access_assertions,
+        storage_word_views,
     ).run()
