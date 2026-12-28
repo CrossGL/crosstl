@@ -345,6 +345,35 @@ def test_missing_hosts_and_legacy_conditional_skips_leave_no_readback_issue(
     assert not _rows(_row(feature, language=language)).findings
 
 
+@pytest.mark.parametrize(
+    "name,group",
+    [("atom_add", "atomic"), ("atomic_compare_exchange_strong", "c11-atomic")],
+)
+def test_pocl_reports_only_checked_native_atomic_updates(name, group):
+    device = "opencl-pocl"
+    reason = f"on {device}, native atomic update did not produce the expected changes"
+    failed = _supported(name, group=group, unrun=[reason])
+
+    def scan(**changes):
+        return _rows(_row(failed | changes, language="opencl"))
+
+    (finding,) = scan().findings
+    assert finding.key == "probe/opencl/runtime/opencl-pocl"
+    assert reason in finding.body
+    assert not _matrix(_runtime_cell("opencl", failed)).findings
+    assert not scan(group="unknown").findings
+    assert not scan(category="resource").findings
+    assert not scan(name="atomic_compare_exchange_weak").findings
+    assert not scan(unrun=[reason.replace(device, "vulkan-lavapipe")]).findings
+    assert not scan(runtime=device).findings
+    issue = _issue(finding)
+    layout = scan(
+        unrun=[f"on {device}, cannot verify the signed atomic layout: unsupported"]
+    )
+    assert not layout.findings and not _plan(layout, issue)
+    assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
+
+
 def _matrix(*cells):
     return probes.matrix(
         coverage_report() | {"matrix": {"commit": "m"}, "pairs": cells}, "o/r"
