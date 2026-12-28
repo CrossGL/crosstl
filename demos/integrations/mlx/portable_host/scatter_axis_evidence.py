@@ -182,6 +182,10 @@ def audit_event(np, event):
         or exact_float_sums(np, initial, indices, updates, axis, axis_size),
         "Axis-scatter float32 sum depends on its update order",
     )
+    if operation == "none":
+        written = np.zeros(output_shape, dtype=bool)
+        update_words = updates.view(np.uint32)
+        expected_words = expected.view(np.uint32)
     for coordinate in np.ndindex(indices.shape):
         index = int(indices[coordinate])
         require(
@@ -192,6 +196,12 @@ def audit_event(np, event):
         destination[axis] = index % axis_size
         destination = tuple(destination)
         if operation == "none":
+            require(
+                not written[destination]
+                or expected_words[destination] == update_words[coordinate],
+                "Axis-scatter replacements depend on thread order",
+            )
+            written[destination] = True
             expected[destination] = updates[coordinate]
         else:
             expected[destination] += updates[coordinate]
@@ -301,7 +311,9 @@ def validate(np, records, trace):
         plan = (
             []
             if case["layout"] == "empty"
-            else launch_plan(list(expected_indices.shape), axis)
+            else launch_plan(
+                list(expected_indices.shape), axis, case.get("rowCuts", ())
+            )
         )
         require(len(events) == len(plan), "Axis-scatter dispatch count changed")
         # Each launch updates its slab of the result the earlier launches left.
