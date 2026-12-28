@@ -417,7 +417,7 @@ def test_webgl_functions_only_project_observable_rows():
 
     examples = webgl_vectors.cases()
     features = _vector_features()
-    assert len(features) == len(examples) == 50
+    assert len(features) == len(examples) == 71
     for feature in features:
         unknown = replace(feature, signature=None)
         assert not webgl.projection(unknown)
@@ -449,6 +449,16 @@ def test_webgl_functions_only_project_observable_rows():
 def test_webgl_vector_lanes_matrix_columns_and_out_arguments():
     mutations = [
         ("floor", "outp[i] = r;", "outp[i] = r.zxy;", 0),
+        ("atan", "atan(a0, a1)", "atan(a1, a0)", 0),
+        ("pow", "pow(a0, a1)", "pow(a0, abs(a1))", 0),
+        ("normalize", "normalize(a0)", "normalize(a0).yzx", 0),
+        ("log2", "log2(a0)", "log(a0)", 0),
+        (
+            "cos",
+            "outp[i] = r;",
+            "outp[i] = uintBitsToFloat(floatBitsToUint(r) ^ uvec3(0u, 0u, 1u));",
+            2,
+        ),
         ("greaterThan", "r.z", "!r.z", 2),
         ("transpose", "outp[0], r[1]", "outp[0], r[0]", 2),
         ("modf", "1.0, 16.0, 256.0", "1.0, 16.0, 0.0", 3),
@@ -698,3 +708,43 @@ def test_webgl_texture_bindings_projections_mips_and_texels():
             result.outcome == "wrong" and execution.failure(result.detail) == failure
         ), result
     assert not results[-1].runtime and "native probe diverged" in results[-1].unrun
+
+
+@pytest.mark.parametrize(("name", "tolerance"), [("cos", 2**-12), ("atan", 2**-19)])
+def test_webgl_math_requires_an_accurate_native_draw_and_exact_translation(
+    name, tolerance
+):
+    from tools.coverage import webgl_vectors
+
+    feature = next(f for f in _vector_features() if f.name == name)
+    row = Result(
+        feature,
+        "output",
+        "supported",
+        sources=(runner._row_probe(feature, "webgl").source, "target"),
+    )
+    assert execution.executable(row)
+    for change in (dict(stage="vertex"), dict(target="other"), dict(category="type")):
+        assert not webgl.accepts(replace(row, feature=replace(feature, **change)))
+    _, expected = webgl_vectors.cases()[name]
+    native = expected.copy()
+    native[62] *= 1 + 0.5 * tolerance
+
+    def judge(a, b):
+        return webgl._judge(row, "browser", [{"values": a}, {"values": b}])
+
+    assert judge(native, native).runtime == webgl.RUNTIME
+    # Even two independently accurate draws must agree with each other.
+    different = judge(native, expected)
+    assert different.outcome == "wrong" and "Component 62 " in different.detail
+    for slot, wrong in (
+        (62, expected[62] * (1 + 2 * tolerance)),
+        (62, float("nan")),
+        (62, None),
+        (63, 3.0000001),
+    ):
+        bad = native.copy()
+        bad[slot] = wrong
+        result = judge(bad, bad)
+        assert not result.runtime and "native probe diverged" in result.unrun
+        assert f"Component {slot} " in result.unrun

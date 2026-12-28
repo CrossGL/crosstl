@@ -21,6 +21,7 @@ from pathlib import Path
 from . import (
     webgl_control,
     webgl_encoding,
+    webgl_math,
     webgl_operators,
     webgl_textures,
     webgl_types,
@@ -300,9 +301,19 @@ def _judge(result, identity, pair):
             )
         else:
             values = record["values"]
-            if values == expected:
+            if not index and name in webgl_math.NAMES:
+                slot = webgl_math.native_difference(name, values, expected)
+                if slot is None:
+                    # The translation must reproduce the native draw exactly,
+                    # even where both would meet the host's error bound.
+                    expected = values
+                    continue
+            elif values == expected:
                 continue
-            slot = next(i for i, (x, y) in enumerate(zip(values, expected)) if x != y)
+            else:
+                slot = next(
+                    i for i, (x, y) in enumerate(zip(values, expected)) if x != y
+                )
             detail = f"Component {slot} is {values[slot]}, expected {expected[slot]}."
             if not index:
                 return replace(

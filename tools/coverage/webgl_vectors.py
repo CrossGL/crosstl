@@ -1,10 +1,10 @@
-"""Exactly representable WebGL function cases with observable vector results."""
+"""WebGL function cases with observable vector results."""
 
 import math
 import operator
 from functools import lru_cache
 
-from . import webgl_encoding
+from . import webgl_encoding, webgl_math
 from .model import Param, Signature, Type
 
 _COMPARE = {
@@ -39,22 +39,25 @@ _OVERLOADS = {
     _signature(_B3, _V3): {"isinf", "isnan"},
     _signature(_U, _V2): {"packHalf2x16", "packUnorm2x16", "packSnorm2x16"},
     _signature(_V2, _U): {"unpackHalf2x16", "unpackUnorm2x16", "unpackSnorm2x16"},
-    _signature(_V3, _V3): {
-        "abs",
-        "ceil",
-        "floor",
-        "fract",
-        "round",
-        "roundEven",
-        "sign",
-        "sqrt",
-        "trunc",
-    },
+    _signature(_V3, _V3): (
+        {
+            "abs",
+            "ceil",
+            "floor",
+            "fract",
+            "round",
+            "roundEven",
+            "sign",
+            "sqrt",
+            "trunc",
+        }
+        | webgl_math.UNARY
+    ),
     _signature(Type("bool"), _B3): {"all", "any"},
     _signature(_B3, _B3): {"not"},
     _signature(_B3, _V3, _V3): set(_COMPARE),
     _signature(_V3, _V3, _F, _F): {"clamp"},
-    _signature(_V3, _V3, _V3): {"cross", "reflect", "step"},
+    _signature(_V3, _V3, _V3): {"cross", "reflect", "step"} | webgl_math.BINARY,
     _signature(_F, _M2): {"determinant"},
     _signature(_F, _V3, _V3): {"distance", "dot"},
     _signature(_V3, _V3, _V3, _V3): {"faceforward", "smoothstep"},
@@ -145,7 +148,12 @@ def _vectors(k):
         x if (k + j) % 4 == 0 else ((7 * k + 3 * j) % 16 - 8) * 0.5
         for j, x in enumerate(a)
     )
-    data = {**webgl_encoding.values(k), **_matrices(k), **_geometry(k, a, b)}
+    data = {
+        **webgl_math.values(k),
+        **webgl_encoding.values(k),
+        **_matrices(k),
+        **_geometry(k, a, b),
+    }
     for name, compare in _COMPARE.items():
         data[name] = a + b, (*map(compare, a, b), 3)
     bits = tuple(x > 0 for x in a)

@@ -145,6 +145,11 @@ output lane, both matrix columns and the three integer parts written back by `mo
 For bitcasts the worker uses unsigned views of float storage to preserve signed zero
 and pass nonfinite inputs without serializing them as JSON numbers. It transports
 all 96 bits of a three-word integer result in four exact 24-bit color channels.
+For another 21 floating-point functions, the browser runs finite, exactly representable
+arguments selected within each function's domain. The host checks each nonzero native
+result against double-precision arithmetic. The relative error limit is 2⁻¹² for
+`acos`, `sin`, `cos` and `tan` and 2⁻¹⁹ for the others. The fourth channel stays
+exact. A translation must reproduce every component of that verified draw exactly.
 Twenty-six uniform-block probes check each active field's type, offset, array and
 matrix strides and matrix orientation before drawing. The browser binds the parameter
 block separately from round-trip input arrays. For three translations that store
