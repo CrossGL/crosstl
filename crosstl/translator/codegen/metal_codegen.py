@@ -2838,7 +2838,7 @@ class MetalCodeGen(
             return wide_atomic
         expr = self.metal_matrix_builtins.step(expr) or expr
         if isinstance(expr, (AssignmentNode, BackendAssignmentNode)):
-            return self.generate_assignment(expr)
+            return self.generate_assignment(expr, as_expression=True)
         if is_comma_expression(expr):
             return c_family_comma_expression(
                 expr,
@@ -3063,7 +3063,9 @@ class MetalCodeGen(
         elif isinstance(expr, BinaryOpNode):
             return self.generate_metal_binary_expression(expr)
         elif isinstance(expr, (AssignmentNode, BackendAssignmentNode)):
-            return assignment_value_expression(self.generate_assignment(expr))
+            return assignment_value_expression(
+                self.generate_assignment(expr, as_expression=True)
+            )
         elif is_comma_expression(expr):
             return c_family_comma_expression(
                 expr, self.generate_expression, self.generate_discarded_expression
