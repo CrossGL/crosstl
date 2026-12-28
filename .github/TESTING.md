@@ -87,6 +87,11 @@ device fails that job. For the adapter and device selections that require
 every case to run, `python -m tools.pytest_required` accepts pytest's
 arguments and fails if a selected case skips.
 
+The CUDA and HIP coverage jobs compile a translated GLSL shader with
+`nvcc` or `hipcc` and check that the host can find the kernel and buffers
+by name in the resulting module. These checks need the vendor compilers
+but no GPU. They do not measure device execution.
+
 A gating workflow runs on every pull request and uses a planning job, not a
 `paths` filter, to skip work, so its `result` job always reports.
 

@@ -16,6 +16,28 @@ def _step(job, name):
     return next(step for step in job["steps"] if step.get("name") == name)
 
 
+def test_each_vendor_checks_the_symbols_in_its_own_module():
+    path = WORKFLOW.with_name("coverage.yml")
+    job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["compute"]
+    check = _step(job, "Check compiled kernel and buffer names")
+    assert check["if"] == "matrix.backend == 'cuda' || matrix.backend == 'hip'"
+    assert check["env"]["BACKEND"] == "${{ matrix.backend }}"
+    assert not check.get("continue-on-error")
+    legs = {leg["backend"] for leg in job["strategy"]["matrix"]["include"]}
+    for target, compiler in (("cuda", "nvcc"), ("hip", "hipcc")):
+        assert target in legs
+        install = next(s for s in job["steps"] if compiler in s.get("name", ""))
+        assert install["if"] == f"matrix.backend == '{target}'"
+        assert job["steps"].index(install) < job["steps"].index(check)
+    assert "python -m pip install pytest==" in check["run"]
+    assert "python -m tools.pytest_required" in check["run"]
+    assert (
+        '"tests/test_translator/test_cuda_hip_native_runtime.py::'
+        'test_the_vendor_compiler_keeps_the_names_that_the_host_needs[$BACKEND]"'
+        in check["run"]
+    )
+
+
 def test_directx_parity_runs_with_the_provisioned_windows_smoke_job():
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     parity = jobs["runtime-parity"]
