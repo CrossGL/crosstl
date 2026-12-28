@@ -158,12 +158,23 @@ def _points_to_void(type_node):
 
 
 def _record_cast(value, destination, buffers, records):
-    if not (
-        isinstance(value, A.PointerReinterpretNode)
-        and isinstance(value.expression, A.IdentifierNode)
-        and value.expression.name in buffers
-        and isinstance(value.target_type, A.PointerType)
+    if not isinstance(value, A.PointerReinterpretNode) or not isinstance(
+        value.target_type, A.PointerType
     ):
+        return False
+    source = value.expression
+    # Offsetting a void buffer via a byte pointer keeps the same backing
+    # store. The typed form still cannot read a record from that buffer.
+    if (
+        isinstance(source, A.BinaryOpNode)
+        and source.operator == "+"
+        and isinstance(source.left, A.PointerReinterpretNode)
+        and isinstance(source.left.target_type, A.PointerType)
+        and isinstance(source.left.target_type.pointee_type, A.PrimitiveType)
+        and source.left.target_type.pointee_type.name in {"i8", "u8"}
+    ):
+        source = source.left.expression
+    if not isinstance(source, A.IdentifierNode) or source.name not in buffers:
         return False
     record = value.target_type.pointee_type
     expected = element_type_node(destination)
