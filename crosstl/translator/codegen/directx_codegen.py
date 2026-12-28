@@ -49,6 +49,7 @@ from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
 from ..semantics.hub_types import iter_functions
 from ..semantics.rewrite import pure_user_function_names
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
+from ..semantics.vulkan_hlsl import VULKAN_HLSL
 from ..source_licenses import source_license_comments
 from . import hlsl_private_pointer_call_intervals
 from .array_utils import (
@@ -1035,6 +1036,11 @@ class HLSLCodeGen(
             # rejects two SV_Barycentrics parameters with the same index).
             "gl_BaryCoordNoPerspEXT": "SV_Barycentrics1",
             "gl_PointSize": "PSIZE",
+            **(
+                {"gl_PointCoord": "POINTCOORD"}
+                if self.target_profile == VULKAN_HLSL
+                else {}
+            ),
             "gl_ClipDistance": "SV_ClipDistance",
             "gl_CullDistance": "SV_CullDistance",
             "gl_TessLevelOuter": "SV_TessFactor",

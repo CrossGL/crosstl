@@ -45,6 +45,7 @@ from .system_values import (
     glsl_system_value_name,
     lookup_system_value,
 )
+from .vulkan_hlsl import VULKAN_HLSL
 
 __all__ = [
     "BuiltinValueUnsupportedError",
@@ -172,6 +173,7 @@ def canonicalize_builtin_values(program, target) -> int:
     ):
         return 0
     rewriter = _Rewriter(target, _struct_directions(program))
+    rewriter.vulkan_hlsl = rewriter.hlsl and program.annotations.get(VULKAN_HLSL)
     for function in iter_functions(program):
         name = getattr(function, "name", "function")
         rewriter.rewrite(function, f"the return value of '{name}'", _OUTPUT)
@@ -203,6 +205,7 @@ class _Rewriter:
         self.target = target
         self.hlsl = target in _HLSL_TARGETS
         self.directions = directions
+        self.vulkan_hlsl = False
         self.rewritten = 0
 
     def rewrite(self, node, context, direction):
@@ -219,6 +222,25 @@ class _Rewriter:
         """The attribute name ``attribute`` takes for the target, or ``None`` to keep it."""
         raw = str(getattr(attribute, "name", "") or "")
         lowered = raw.lower()
+        if self.vulkan_hlsl:
+            builtin = glsl_builtin_name(attribute)
+            if builtin == "gl_PointCoord":
+                if direction != _INPUT or len(node.attributes) != 1:
+                    raise BuiltinValueUnsupportedError(
+                        f"Vulkan PointCoord must be a float2 fragment input without a location on {context}",
+                        self.target,
+                    )
+                return builtin
+            if builtin == "gl_PointSize":
+                if (
+                    not isinstance(node, A.StructMemberNode)
+                    or len(node.attributes) != 1
+                ):
+                    raise BuiltinValueUnsupportedError(
+                        f"Vulkan PointSize requires a float vertex output member without a location on {context}",
+                        self.target,
+                    )
+                return builtin
         if lowered.startswith("sv_") and lowered not in _SPELLINGS:
             return self._system_value_spelling(raw, context, direction, node)
         if lowered == "builtin":
