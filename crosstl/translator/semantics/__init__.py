@@ -283,9 +283,12 @@ def check_crossgl_program(program) -> None:
     """Run the same declaration and value checks as translation, without a generator."""
     from .declared_identifiers import refuse_recorded_undeclared_identifier
     from .passes import names
+    from .value_checks import check_values
 
-    names.run(program, _report(program, "cgl", "cgl"))
+    report = _report(program, "cgl", "cgl")
+    names.run(program, report)
     refuse_recorded_undeclared_identifier(program)
+    check_values(program, report)
 
 
 def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport:

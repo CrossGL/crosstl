@@ -35,16 +35,21 @@ def test_check_does_not_generate_a_shader(monkeypatch):
     [
         ("outp[i] = noSuchFunction(fin[i], true);", "undeclared-function"),
         ("Missing value;", "undeclared-type"),
-        ("outp[i] = vec3(missing);", "undeclared-identifier"),
         ("float x = vec3(1.0); outp[i] = vec3(x);", "crossgl-invalid-conversion"),
         ("float x; x = outp[i];", "crossgl-invalid-conversion"),
-        ("vec2 x = outp[i];", "crossgl-invalid-conversion"),
+        ("vec2 x = outp[i];", "initializer-shape-mismatch"),
         ("let x = outp[i]; float f = x;", "crossgl-invalid-conversion"),
         ("float x = take(outp[i]);", "crossgl-invalid-argument"),
         ("float x = take(vec2(0.0));", "crossgl-invalid-argument"),
     ],
 )
-def test_checks_match_before_codegen(tmp_path, body, code):
+def test_checks_match_before_codegen(tmp_path, body, code, monkeypatch):
+    from crosstl import _crosstl
+
+    def unused(*args, **kwargs):
+        pytest.fail("invalid CrossGL must be refused before generating target code")
+
+    monkeypatch.setattr(_crosstl, "_generate_target_code", unused)
     source = program(body, "float take(float x) { return x; }")
     path = tmp_path / "bad.cgl"
     path.write_text(source)
@@ -172,3 +177,31 @@ def test_crossgl_check_keeps_inferred_declarations_implicit():
     original = declaration.var_type
     check_crossgl_program(tree)
     assert declaration.var_type is original
+
+
+def test_check_reports_an_undeclared_identifier_without_a_backend():
+    with pytest.raises(TranslationDiagnostic) as error:
+        crosstl.check(program("outp[i] = vec3(missing);"))
+    assert (
+        error.value.project_diagnostic_code == "project.translate.undeclared-identifier"
+    )
+
+
+def test_check_preserves_context_dependent_image_width():
+    source = program("vec2 color = imageLoad(img, ivec2(0));", globals_="image2D img;")
+    crosstl.check(source)
+
+
+def test_existing_initializer_diagnostic_is_shared_for_matrix_shape(tmp_path):
+    source = program("mat4 m = mat3(1.0);")
+    shader = tmp_path / "matrix.cgl"
+    shader.write_text(source)
+    with pytest.raises(TranslationDiagnostic) as check:
+        crosstl.check(source)
+    with pytest.raises(TranslationDiagnostic) as translated:
+        crosstl.translate(shader, backend="vulkan", format_output=False)
+    assert (
+        check.value.project_diagnostic_code
+        == translated.value.project_diagnostic_code
+        == "project.translate.initializer-shape-mismatch"
+    )

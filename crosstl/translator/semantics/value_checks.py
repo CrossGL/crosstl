@@ -2,7 +2,7 @@
 
 A scalar can be splatted. Constructors can select components explicitly.
 An implicit change in the width of a vector has no common meaning across
-the targets. Check known types during local type inference so later
+the targets. Check known types in the declaration shape walk so later
 references see the same declarations even when names are shadowed.
 """
 
@@ -13,7 +13,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .builtin_function_names import BUILTIN_FUNCTION_NAMES
 from .declared_types import entry_dropped_function_ids
 from .hub_types import call_name, iter_functions, type_from_node
-from .inferred_locals import InferredLocals
+from .initializer_shapes import ShapeWalker, refuse_initializer_shape_mismatches
 from .lane_reads import type_spelling
 from .scoped_walk import parameter_type
 
@@ -60,16 +60,20 @@ def _type_name(value):
     )
 
 
-def check_and_infer_values(program, target, entry_point):
-    if isinstance(program, A.ShaderNode):
-        _CheckedLocals(program, target, entry_point).run_program()
+def check_values(program, report, entry_point=None):
+    """Keep the original declaration rules for programs imported from another language."""
+    if report.source != "cgl" or report.declared_families:
+        refuse_initializer_shape_mismatches(program, report.source, report.target)
+    elif isinstance(program, A.ShaderNode):
+        _CheckedValues(program, report.target, entry_point).run_program()
 
 
-class _CheckedLocals(InferredLocals):
+class _CheckedValues(ShapeWalker):
+    infers_locals = True
+
     def __init__(self, program, target, entry_point):
-        super().__init__(program)
-        self.target = target
-        self.write_types = target not in ("cgl", "crossgl")
+        super().__init__(program, target)
+        self.function = None
         self.skip = entry_dropped_function_ids(program, entry_point)
         self.signatures = {}
         for function in iter_functions(program):
@@ -78,41 +82,41 @@ class _CheckedLocals(InferredLocals):
             if function.name not in BUILTIN_FUNCTION_NAMES:
                 self.signatures.setdefault(function.name, []).append(function)
 
-    def run_program(self):
-        for node in self.program.constants or []:
-            if isinstance(node, A.ConstantNode):
-                self._walk(node.value)
-                self._conversion(
-                    type_from_node(node.const_type),
-                    node.value,
-                    f"in constant '{node.name}'",
-                )
-        for node in self.program.global_variables or []:
-            if isinstance(node, A.VariableNode) and id(node) not in self.skip:
-                self._walk(node.initial_value)
-                self.visit_declaration(node)
-        super().run_program()
-
     def run(self, function, stage):
         if id(function) not in self.skip:
             self.function = function
             self.result = type_from_node(function.return_type)
             super().run(function, stage)
 
+    def _vector(self, value):
+        source = self.scope.infer_certain(value)
+        if not source or source.lanes == 1:
+            return None
+        # Comparisons can yield a scalar or a mask depending on the target.
+        if source.kind == "b" and not isinstance(
+            value, (A.ConstructorNode, A.IdentifierNode)
+        ):
+            return None
+        # Library results can take their width from context. For example,
+        # imageLoad into a vec2 may select the leading two components.
+        shape = self.value_shape(value)
+        return source if shape and shape[0] == "vector" else None
+
     def _conversion(self, destination, value, where):
         if destination is None or value is None:
             return
-        source = self.scope.infer_certain(value)
-        if source and source.lanes not in (1, destination.lanes):
+        source = self._vector(value)
+        if source and source.lanes != destination.lanes:
             raise InvalidConversionError(value, source, destination, where, self.target)
 
-    def visit_declaration(self, node):
-        if node.initial_value is not None:
-            self._conversion(
-                type_from_node(node.var_type),
-                node.initial_value,
-                f"in initializer of '{node.name}'",
-            )
+    def check_declaration(self, node, declared_type, value):
+        # Keep the existing shape diagnostic for vector and matrix declarations.
+        super().check_declaration(node, declared_type, value)
+        if self.function is None:
+            self._walk(value)
+        destination = type_from_node(declared_type)
+        if destination and destination.lanes == 1:
+            self._conversion(destination, value, f"in initializer of '{node.name}'")
 
     def visit(self, node):
         if isinstance(node, A.ReturnNode):
@@ -151,8 +155,8 @@ class _CheckedLocals(InferredLocals):
         if not candidates:
             return
         for index, argument in enumerate(call.arguments):
-            value = self.scope.infer_certain(argument)
-            if value is None or value.lanes == 1:
+            value = self._vector(argument)
+            if value is None:
                 continue
             remaining = []
             for params in candidates:
