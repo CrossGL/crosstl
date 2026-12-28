@@ -389,8 +389,13 @@ class _Lowering:
         elif isinstance(node, A.ArrayAccessNode):
             vector = self.kind(node.array_expr)
             if vector is not None:
-                values = A.MemberAccessNode(node.array_expr, "values")
-                element = A.ArrayAccessNode(values, node.index_expr)
+                if getattr(node.array_expr, "slang_coherent_vector", None):
+                    # Index the load directly, without copying all its lanes.
+                    node.array_expr.slang_coherent_lane = True
+                    element = node
+                else:
+                    values = A.MemberAccessNode(node.array_expr, "values")
+                    element = A.ArrayAccessNode(values, node.index_expr)
                 self.types[id(element)] = A.PrimitiveType(vector.element)
                 self.kept.append(element)
                 return element
@@ -791,6 +796,10 @@ class _Lowering:
         if not explicit or not element:
             self.refuse(f"'{name}' without a length and an element type", node)
         vector = self.vector_of(element, self.spelled_count(explicit[0]))
+        if self.target == "slang" and name == "coopVecLoadCoherent":
+            # Scalar loads lose the memory scope and the visibility of this read.
+            node.slang_coherent_vector = vector
+            return self.typed(node, vector)
         return self.loaded(vector, arguments, node)
 
     def store(self, vector, owner, arguments, node):

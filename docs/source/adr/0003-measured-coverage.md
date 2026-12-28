@@ -124,14 +124,40 @@ context, and of each GLSL ES and WebGL 2 probe in an OpenGL ES 3.2 context, on l
 separable program; a translation the driver rejects or cannot link, where the native probe links, is wrong, and the
 row gives the number linked.
 
-For GLSL ES, the Linux job also dispatches eligible buffer-only compute shaders in the same OpenGL ES
+For GLSL ES, the Linux job also dispatches eligible compute shaders in the same OpenGL ES
 3.2 context. The input row compares the native probe with its round trip through CrossGL. The output row
 compares the native probe with the GLSL ES generated from the corresponding CrossGL probe. Each shader
 gets fresh input buffers and a guarded output buffer. Both dispatches must produce comparable evidence
 before the row gets execution credit. A missing context or invalid reference cannot establish a wrong
-translation. These checks use one invocation per workgroup and exclude uniforms, textures, shared
-memory and atomics. Graphics and WebGL probes retain their link verdicts. Select this runtime directly
-with `--execute --runtimes opengles-llvmpipe`.
+translation. A native vector or matrix must write every component, excluding std430 padding.
+Uniform probes bind one std140 block at binding 3. The host checks the reflected block size and
+binding and requires the native results to vary across different inputs to the block. Boolean probes
+exercise both values for each lane. For the eight unsigned atomic memory functions, each invocation
+owns one output word. The host checks every native update against a 32-bit calculation, including
+wraparound and both outcomes of compare-and-swap. These probes measure final values only and make
+no claim about contention, ordering or the previous value returned by an operation.
+
+The eight unsigned image atomic functions also return the previous texel value. Each invocation
+owns one distinct interior texel in a fresh R32UI image. The host verifies the linked image unit,
+the uploaded data, every returned word and all image contents after the dispatch. A write to a
+different texel is observable even if the value returned by the operation is correct.
+
+For the five 2D storage resource probes the destination is always texel zero, so the worker
+dispatches exactly one invocation. It checks the unsigned, normalized or floating-point result
+in the declared format, every untouched texel and the output buffer. The two-image case must
+read the first image, preserve it in full and update only the second image.
+
+The 2D sampler probes use a 32 by 16 floating-point texture with a distinct pattern at every mip
+level. The native and round-trip programs must retain their explicit units. The standalone CrossGL
+probe allocates its first OpenGL texture at unit zero. The worker checks the linked sampler type,
+unit and array size, then compares the two programs using the same data. Queries must report the
+expected mip dimensions. For sampling, each component must track a known change to the texels
+between launches, with independent changes to the two textures of an array. Fetch coordinates
+and mip indices stay in bounds and projective coordinates have a nonzero divisor.
+
+These checks use one invocation per workgroup and exclude other loose uniforms and textures, shared
+memory and atomic counters. Graphics and WebGL probes retain their link verdicts.
+Select this runtime directly with `--execute --runtimes opengles-llvmpipe`.
 
 The native OpenCL and GLSL ES checks for `short-circuit-logic` repeat six input pairs. They cover
 zero divisors and both ways to enter the second branch. Lanes 3 and 4 of every group retain their
@@ -179,6 +205,19 @@ rows, install `pyopencl==2026.1.5` and `pocl-binary-distribution==7.2` alongside
 ```sh
 CROSSTL_COVERAGE_CLANG=clang-18 CROSSTL_COVERAGE_CHECK_OPENCL=1 python -m pytest -qs \
     tests/coverage/test_opencl_readback.py tests/coverage/test_opencl_hlsl.py
+```
+
+The scheduled and manual Linux resource checks also run the original OpenCL C sampler probes on PoCL.
+They compare the exact pixels with GLSL, HLSL, Rust, Slang, SPIR-V and WGSL output on lavapipe. The WGSL
+shader reads a 1D array as a single row of a 2D array. PoCL needs image support for read-only RGBA float
+textures, including arrays. The tests verify both array layers are available, change the sampler from repeat
+to clamp, and check that the input and output guard are intact. They run after the coverage upload and
+leave matrix scores and stand-in comparisons unchanged. With the Linux Coverage job's compilers and
+devices installed, run
+
+```sh
+CROSSTL_CONFORMANCE_MESA=host CROSSTL_CONFORMANCE_NATIVE=1 python -m tools.pytest_required -q -rs \
+    tests/conformance/test_opencl_sampling.py
 ```
 
 Every coverage probe has a shader entry point. The input row checks that the CrossGL import contains code before
