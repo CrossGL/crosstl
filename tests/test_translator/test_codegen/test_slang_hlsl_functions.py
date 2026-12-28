@@ -1,4 +1,4 @@
-"""Slang output of Slang's ``hlsl`` module half-float atomics, cooperative vectors and descriptor-handle helpers."""
+"""Slang translation of Slang's ``hlsl`` module half-float atomics, cooperative vectors and descriptor-handle helpers."""
 
 import shutil
 import subprocess
@@ -6,7 +6,9 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.backend.import_refusals import SlangImportRefused
 from crosstl.translator.codegen.slang_codegen import SlangCodeGen
+from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
 from crosstl.translator.codegen.spirv_values import SPIRVBuiltinLoweringError
 from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.lexer import Lexer
@@ -15,6 +17,32 @@ from crosstl.translator.parser import Parser
 
 def _generate(source: str) -> str:
     return SlangCodeGen().generate(Parser(Lexer(source).get_tokens()).parse())
+
+
+def _check_slangc(tmp_path, code: str) -> None:
+    slangc = shutil.which("slangc")
+    if slangc is None:
+        return
+    shader = tmp_path / "probe.slang"
+    shader.write_text(code, encoding="utf-8")
+    result = subprocess.run(
+        [
+            slangc,
+            str(shader),
+            "-target",
+            "spirv",
+            "-entry",
+            "main",
+            "-stage",
+            "compute",
+            "-o",
+            str(tmp_path / "out.spv"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 COOP_VEC_MATMUL = """
@@ -127,34 +155,109 @@ def test_slang_hlsl_functions_translate_to_slang(tmp_path, source, expected):
     code = _generate(source)
     for snippet in expected:
         assert snippet in code
-    slangc = shutil.which("slangc")
-    if slangc is not None:
-        shader = tmp_path / "probe.slang"
-        shader.write_text(code)
-        result = subprocess.run(
-            [
-                slangc,
-                str(shader),
-                "-target",
-                "spirv",
-                "-entry",
-                "main",
-                "-stage",
-                "compute",
-                "-o",
-                str(tmp_path / "out.spv"),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
+    _check_slangc(tmp_path, code)
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        "defaultGetDescriptorFromHandle",
+        "getDescriptorFromDynamicResourceHeap",
+    ],
+)
+@pytest.mark.parametrize("wrap_nonuniform", [False, True])
+def test_slang_descriptor_handle_lookup_round_trips_through_crossgl(
+    tmp_path, helper, wrap_nonuniform
+):
+    operand = "nonuniform(u0)" if wrap_nonuniform else "u0"
+    slang_in = tmp_path / "in.slang"
+    slang_in.write_text(
+        f"""
+[[vk::binding(0, 0)]] RWStructuredBuffer<float> outp;
+uniform DescriptorHandle<StructuredBuffer<float>> u0;
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {{
+    uint i = id.x;
+    float r = {helper}({operand}, BindlessDescriptorOptions.None)[0];
+    outp[i] = r;
+}}
+""",
+        encoding="utf-8",
+    )
+    crossgl_code = crosstl.translate(
+        str(slang_in), backend="cgl", source_backend="slang", format_output=False
+    )
+    assert "DescriptorHandle<StructuredBuffer<float>>(" in crossgl_code
+    assert f"{helper}(" in crossgl_code
+
+    cgl_path = tmp_path / "mid.cgl"
+    cgl_path.write_text(crossgl_code, encoding="utf-8")
+    slang_out = crosstl.translate(
+        str(cgl_path), backend="slang", source_backend="cgl", format_output=False
+    )
+    expected_arg = (
+        "nonuniform(DescriptorHandle<StructuredBuffer<float>>(u0))"
+        if wrap_nonuniform
+        else "DescriptorHandle<StructuredBuffer<float>>(u0)"
+    )
+    assert f"{helper}({expected_arg}, BindlessDescriptorOptions.None)[0]" in slang_out
+    _check_slangc(tmp_path, slang_out)
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        "defaultGetDescriptorFromHandle",
+        "getDescriptorFromDynamicResourceHeap",
+    ],
+)
+def test_typed_descriptor_handle_lookups_refuse_raw_two_word_handles(tmp_path, helper):
+    slang_in = tmp_path / "raw.slang"
+    slang_in.write_text(
+        f"""
+[[vk::binding(0, 0)]] RWStructuredBuffer<float> outp;
+uniform uint2 u0;
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {{
+    outp[id.x] = {helper}(u0, BindlessDescriptorOptions.None)[0];
+}}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(SlangImportRefused, match="DescriptorHandle"):
+        crosstl.translate(
+            str(slang_in), backend="cgl", source_backend="slang", format_output=False
         )
-        assert result.returncode == 0 or "InterlockedAddF16" in code, result.stderr
+
+    cgl_path = tmp_path / "raw.cgl"
+    cgl_path.write_text(
+        f"""
+shader Probe {{
+    compute {{
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer float* outp;
+        uniform uvec2 u0;
+        void main() {{
+            outp[gl_GlobalInvocationID.x] = {helper}(u0, BindlessDescriptorOptions.None)[0];
+        }}
+    }}
+}}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(SlangLoweringRefused, match="DescriptorHandle"):
+        crosstl.translate(
+            str(cgl_path), backend="slang", source_backend="cgl", format_output=False
+        )
 
 
 @pytest.mark.parametrize("target", ["directx", "opengl", "metal", "vulkan"])
 def test_non_slang_targets_refuse_slang_only_templated_calls(tmp_path, target):
     path = tmp_path / "desc.cgl"
-    path.write_text("""
+    path.write_text(
+        """
 shader Probe {
     compute {
         layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
@@ -165,6 +268,8 @@ shader Probe {
         }
     }
 }
-""")
+""",
+        encoding="utf-8",
+    )
     with pytest.raises((TranslationDiagnostic, SPIRVBuiltinLoweringError)):
         crosstl.translate(str(path), backend=target)

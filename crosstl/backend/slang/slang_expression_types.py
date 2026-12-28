@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 from .slang_atomic_type_import import ATOMIC_METHODS, atomic_element
-from .slang_descriptor_handles import handle_element
+from .slang_descriptor_handles import TYPED_HANDLE_CALLS, handle_element
 from .slang_packs import concrete_type
 from .slang_pointers import pointee
 from .slang_type_names import (
@@ -251,6 +251,18 @@ class ExpressionTypes:
             return name
         if name == "nonuniform" and len(node.args) == 1:
             return self.type_of(node.args[0])
+        base_name, explicit_args = split_generic(name)
+        if (
+            base_name in TYPED_HANDLE_CALLS
+            and base_name not in self.functions
+            and base_name not in self.generic_functions
+            and node.args
+        ):
+            if explicit_args and len(explicit_args) == 1:
+                return self.resolved(explicit_args[0])
+            handled = handle_element(self.type_of(node.args[0]))
+            if handled is not None:
+                return self.resolved(handled)
         if name == "concat":
             joined = self.tuple_concat_types(node)
             if joined is not None:

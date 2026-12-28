@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import re
 
-from .slang_object_nodes import ObjectProblem, map_texts, reference, texts
+from ..import_refusals import SlangImportRefused
+from .slang_object_nodes import ObjectProblem, map_texts, nodes_below, reference, texts
 from .slang_type_names import split_generic
 from .SlangAst import (
     ArrayAccessNode,
@@ -30,9 +31,21 @@ from .SlangAst import (
     VectorConstructorNode,
 )
 
-__all__ = ["DescriptorHandles", "handle_element", "handle_type", "uses_handles"]
+__all__ = [
+    "DescriptorHandles",
+    "TYPED_HANDLE_CALLS",
+    "handle_element",
+    "handle_type",
+    "uses_handles",
+]
 
 HANDLE = "DescriptorHandle"
+TYPED_HANDLE_CALLS = frozenset(
+    {
+        "defaultGetDescriptorFromHandle",
+        "getDescriptorFromDynamicResourceHeap",
+    }
+)
 _SHORT = ".Handle"
 _COMBINED = re.compile(r"Sampler\dD|Sampler\dDArray|SamplerCube")
 _WRITTEN = re.compile(rf"\b{HANDLE}<")
@@ -75,8 +88,11 @@ def _stored(text):
 
 
 def uses_handles(ast):
-    """Whether a type of the module is a handle."""
-    return any(_WRITTEN.search(text) for text in texts([vars(ast)], set()))
+    """Whether a type of the module is a handle or a call requires a typed handle."""
+    return any(
+        _WRITTEN.search(text) or split_generic(text)[0] in TYPED_HANDLE_CALLS
+        for text in texts([vars(ast)], set())
+    )
 
 
 class DescriptorHandles:
@@ -85,8 +101,84 @@ class DescriptorHandles:
     has_handles = False
 
     def store_handles(self, ast):
-        if self.has_handles:
-            map_texts(ast, _stored, set())
+        if not self.has_handles:
+            return
+        kept = [
+            (node, node.name)
+            for node in nodes_below(ast)
+            if isinstance(node, FunctionCallNode)
+            and getattr(node, "keep_handle_type", False)
+        ]
+        map_texts(ast, _stored, set())
+        for node, name in kept:
+            node.name = name
+
+    def _preserved_handle(self, element, operand):
+        """Wrap the two-word storage of ``operand`` back into ``DescriptorHandle<element>``."""
+        if (
+            isinstance(operand, FunctionCallNode)
+            and handle_element(operand.name) is not None
+            and len(operand.args) == 1
+        ):
+            words = self.expression(operand.args[0])
+        else:
+            words = self.expression(operand)
+        made = FunctionCallNode(f"{HANDLE}<{self.lower_type(element)}>", [words])
+        made.keep_handle_type = True
+        return self.made(made)
+
+    def typed_handle_call(self, node):
+        """Preserve the typed ``DescriptorHandle<T>`` operand on calls that specialize ``T`` from it."""
+        base, explicit = split_generic(str(node.name))
+        if base not in TYPED_HANDLE_CALLS or base in self.functions:
+            return None
+        if not (1 <= len(node.args) <= 2):
+            raise SlangImportRefused(
+                [f"Slang {base}: requires 1 or 2 arguments, got {len(node.args)}"]
+            )
+        arg0 = self.dereferenced(node.args[0])
+        arg_type = self.type_of(arg0)
+        element = handle_element(arg_type)
+        if (
+            element is None
+            and explicit
+            and len(explicit) == 1
+            and isinstance(arg0, ArrayAccessNode)
+            and getattr(arg0.array, "name", None) in _HEAPS
+        ):
+            element = self.resolved(explicit[0])
+            arg0 = FunctionCallNode("uint2", [arg0.index, "0"])
+        if element is None:
+            raise SlangImportRefused(
+                [
+                    f"Slang {base}: requires a typed DescriptorHandle<T> argument, "
+                    f"got '{arg_type or 'untyped value'}'"
+                ]
+            )
+        if _COMBINED.match(element) and self.target not in (
+            None,
+            "cgl",
+            "slang",
+            "vulkan",
+            "spirv",
+        ):
+            raise ObjectProblem(
+                f"a handle of a texture combined with its sampler, '{element}'"
+            )
+        if (
+            isinstance(arg0, FunctionCallNode)
+            and arg0.name == "nonuniform"
+            and len(arg0.args) == 1
+        ):
+            inner = self.dereferenced(arg0.args[0])
+            first_arg = FunctionCallNode(
+                "nonuniform", [self._preserved_handle(element, inner)]
+            )
+        else:
+            first_arg = self._preserved_handle(element, arg0)
+        node.name = self.lower_generic_call(str(node.name))
+        node.args = [first_arg, *(self.expression(item) for item in node.args[1:])]
+        return node
 
     def opened(self, node):
         """The resource behind ``node`` when it is a handle, else ``node`` itself."""

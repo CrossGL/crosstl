@@ -390,7 +390,7 @@ CROSSGL_FUNCTION_NAMES = (
 # ``CoopVec<T, N>`` and ``DescriptorHandle<T>``, and the alias templates of MSL's ``metal_type_traits`` header
 # (``static_cast<remove_cv_t<U>>(x)``).
 TYPE_TEMPLATE_NAMES = _names("""
-CoopVec vec vector matrix add_const_t add_pointer_t common_type_t conditional_t enable_if_t
+CoopVec DescriptorHandle vec vector matrix add_const_t add_pointer_t common_type_t conditional_t enable_if_t
 make_scalar_t make_signed_t make_unsigned_t remove_addrspace_t remove_coherent_t remove_const_t remove_cv_t
 remove_extent_t remove_pointer_t remove_reference_t remove_volatile_t underlying_type_t
 """)
