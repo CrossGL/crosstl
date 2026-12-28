@@ -86,6 +86,8 @@ def test_upstream_op_tests_without_dispatches_are_exact():
         "test_fft.TestFFT.test_fft_throws",
         "test_conv.TestConv.test_basic_grad_shapes",
         "test_fast_gated_delta.TestGatedDelta.test_gated_delta_dtypes",
+        "test_einsum.TestEinsum.test_simple_path",
+        "test_einsum.TestEinsum.test_longer_paths",
     }
     assert ops.NO_DISPATCH_TESTS <= set(ops.UPSTREAM_TESTS)
     for native in (True, False):
@@ -94,11 +96,26 @@ def test_upstream_op_tests_without_dispatches_are_exact():
         record = records(native=True)
         for item in record["tests"]:
             if item["test"] == name:
-                # A rejected argument check or an empty result must not reach
-                # a kernel.
+                # These checks must never reach a kernel.
                 item["dispatchCount"] = 1
         with pytest.raises(ValueError, match=name):
             ops.validate_upstream(record, native=True)
+
+
+def test_einsum_dispatches_are_required_only_for_evaluated_results():
+    prefix = "test_einsum.TestEinsum.test_"
+    searches = {prefix + "simple_path", prefix + "longer_paths"}
+    methods = {name for name in ops.GROUPS["modules"] if name.startswith(prefix)}
+    assert len(methods) == 12 and searches < methods
+    for name in sorted(methods):
+        dispatches = int(name not in searches)
+        passed = unittest.FunctionTestCase(lambda: None).run()
+        item = ops._test_record(name, passed, None, dispatches, 1)
+        record = {"tests": [item]}
+        ops.validate_upstream(record, native=True, inventory=(name,))
+        item["dispatchCount"] = 1 - dispatches
+        with pytest.raises(ValueError, match=name):
+            ops.validate_upstream(record, native=True, inventory=(name,))
 
 
 def test_upstream_op_inventory_is_unique_and_not_run_elsewhere():
