@@ -1244,9 +1244,9 @@ def _judge(
             unrun=_unran("the translation", translated),
             runtime_failures={runtime: status} if failed else {},
         )
-    # These probes return an unsigned result at u1 and expose the queue and counter
-    # separately. The last runtime array can be float even when the result is uint.
-    counter = CounterProbe.for_result(result)
+    # Compare the mixed queue and counter words exactly. Only the Vulkan path
+    # binds and reads these additional buffers.
+    counter = CounterProbe.for_result(result) if via_spirv else None
     if counter:
         within = None
     found = difference(

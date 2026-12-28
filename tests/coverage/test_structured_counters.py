@@ -13,7 +13,9 @@ from tools.coverage.structured_counters import CounterProbe
 from .execution_cases import fake_harness
 
 APPEND = "AppendStructuredBuffer.Append"
+CONSUME = "ConsumeStructuredBuffer.Consume"
 INCREMENT = "RWStructuredBuffer.IncrementCounter"
+DECREMENT = "RWStructuredBuffer.DecrementCounter"
 
 
 def _shader(counter):
@@ -39,7 +41,9 @@ def _result(name, target):
 
 
 @pytest.mark.parametrize("name", [APPEND, INCREMENT])
-@pytest.mark.parametrize("target,slot", [("glsl", 9), ("slang", 9), ("wgsl", 2)])
+@pytest.mark.parametrize(
+    "target,slot", [("glsl", 9), ("slang", 9), ("spirv", 2), ("wgsl", 2)]
+)
 def test_counter_matrix_preserves_every_word(monkeypatch, name, target, slot):
     fake_harness(monkeypatch, "preserved", 0, "vulkan-lavapipe")
     monkeypatch.setattr(execution.lowering, "can_lower", lambda _: True)
@@ -103,6 +107,50 @@ def test_only_known_matrix_layouts_get_writable_buffers():
     assert not CounterProbe.for_result(replace(candidate, reference="glsl"))
     assert not CounterProbe.for_result(replace(candidate, into=""))
     assert not CounterProbe.for_result(_result(APPEND, "rust"))
-    assert not CounterProbe.for_result(
-        _result("ConsumeStructuredBuffer.Consume", "glsl")
+    assert not CounterProbe.for_result(_result(CONSUME, "glsl"))
+    assert not CounterProbe.for_result(replace(candidate, direction="input"))
+
+
+@pytest.mark.parametrize(
+    "direction,slots", [("input", (0, 8, 2, 1)), ("output", (0, 2, 3, 1))]
+)
+@pytest.mark.parametrize("name", [APPEND, CONSUME, INCREMENT, DECREMENT])
+def test_row_counters_read_the_old_or_new_index(direction, slots, name):
+    row = replace(_result(name, ""), direction=direction)
+    probe = CounterProbe.for_result(row)
+    assert probe.slots(False) == (0, 8, 2, 1)
+    assert probe.slots(True) == slots
+    source, queue, count = probe.inputs()
+    if name in (APPEND, INCREMENT):
+        index = count[0]
+        count[0] += 1
+        if name == APPEND:
+            queue[index] = source[0]
+        output = 0 if name == APPEND else index
+    else:
+        count[0] -= 1
+        index = count[0]
+        output = queue.view(np.uint32)[index] if name == CONSUME else index
+    assert index == 1
+    words = np.array([output, *queue.view(np.uint32), *count], np.uint32)
+    assert probe.check_native(words)[0]
+    for position in range(len(words)):
+        broken = words.copy()
+        broken[position] ^= 1
+        assert not probe.check_native(broken)[0]
+    assert not CounterProbe.for_result(replace(row, reference="hlsl"))
+
+
+def test_direct_rows_have_no_extra_readback_words():
+    row = replace(_result(INCREMENT, ""), direction="input")
+    record = {"runtime": "d3d12-warp", "outcome": "preserved"}
+    outputs = {
+        "00000-native": np.array([1], np.uint32),
+        "00000-translated": np.array([2], np.uint32),
+    }
+    result = execution._judge(
+        row, record, record, outputs, False, "", False, None, None, 0
+    )
+    assert (
+        result.outcome == "wrong" and "the counter and its guard" not in result.detail
     )
