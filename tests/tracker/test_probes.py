@@ -796,6 +796,62 @@ def test_matrix_excludes_dependent_row_failures_and_groups_setup_by_checker():
     )
 
 
+def test_missing_uniform_probes_require_a_new_measurement_of_the_same_cell(monkeypatch):
+    from tools.coverage import pairs, uniform_probes
+    from tools.coverage.model import Feature
+
+    monkeypatch.delitem(uniform_probes.DIALECTS, "rust", raising=False)
+    partner = Feature("webgl", "function", "dFdx", None, stage="fragment")
+    entries = []
+    for name in ("Derivative::dfdx", "Derivative::dfdy"):
+        feature = Feature("rust", "function", name, None, stage="fragment")
+        result = pairs.run_pair(feature, "rust", "webgl", partner)
+        assert result.outcome == "untested"
+        entries.append(_untested(name, result.detail))
+
+    def cell(*features, source="rust", target="webgl"):
+        return dict(_cell(target, *features), source=source)
+
+    scan = _matrix(cell(*entries))
+    (finding,) = scan.findings
+    assert finding.key == "pair-check/rust/uniform" and finding.weight == 2
+    assert {"backend:rust", "backend:webgl"} <= set(finding.labels)
+    assert "tools/coverage/uniform_probes.py" in finding.body
+    assert (
+        "--backend webgl --pairs published/coverage.json --feature Derivative::dfdx"
+        in finding.body
+    )
+    assert finding.recheck_after == ("tools/coverage/",) and finding.independent is None
+    issue = _issue(finding)
+    fixed = [_supported(f["name"]) for f in entries]
+    assert _plan(scan, issue) == []
+    assert _plan(_matrix(cell(fixed[0])), issue) == []
+    assert _plan(_matrix(cell(*fixed, source="wgsl")), issue) == []
+    assert _plan(_matrix(cell(*fixed, target="glsl")), issue) == []
+    assert _plan(_matrix(cell(*fixed)), issue)[0].kind == "close"
+    assert not _matrix(cell(*entries, source="wgsl")).findings
+    assert not _matrix(cell(*entries, target="glsl")).findings
+
+
+def test_uniform_source_rejections_do_not_duplicate_missing_tools_or_row_checks():
+    rejected = "the uniform-shaped glsl probe is rejected: "
+    features = [
+        _untested("dFdx", rejected + "ERROR: 0:3: 'B0'"),
+        _untested("dFdy", rejected),
+        _untested("fwidth", "the target's own probe is rejected: unsupported"),
+        _untested("sqrt", "untested in the glsl input row: " + REJECTED),
+        _untested(
+            "cos",
+            "glslangValidator is not installed to check the uniform-shaped glsl probe",
+        ),
+    ]
+    scan = _matrix(dict(_cell("webgl", *features), source="glsl"))
+    assert {f.key: items_of(f.body) for f in scan.findings} == {
+        "pair-check/glsl/uniform": {"glsl/webgl/function/dFdx"},
+        "pair-check/glslangValidator": {"glsl/webgl/function/cos"},
+    }
+
+
 def test_device_diagnostics_are_bounded_and_cannot_escape_code_fences():
     reason = INVALID + "\n```\n@someone " + "x" * 50000
     (finding,) = _rows(_row(_supported("dot", unrun=[reason]))).findings

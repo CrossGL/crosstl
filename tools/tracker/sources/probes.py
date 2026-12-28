@@ -13,7 +13,8 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
-from tools.coverage import execution, ir, linking, validators
+from tools.coverage import execution, ir, linking, pairs, validators
+from tools.coverage.model import Feature
 from tools.coverage.report import execution_verdicts, link_verdicts
 
 from .. import coverage_revisions, text
@@ -74,6 +75,22 @@ class _Probe:
     runtime: str = ""
     source: str = ""
     check: str = ""
+
+    def uniform_failure(self) -> bool:
+        """This reference uses uniform arrays instead of the input row's storage buffers."""
+        feature = Feature(self.source, self.category, self.name, None)
+        if not pairs.uniform_shaped(feature, self.source, self.language):
+            return False
+        rejected = f"the uniform-shaped {self.source} probe is rejected: "
+        return (
+            self.reason.startswith(rejected)
+            and bool(self.reason[len(rejected) :].strip())
+        ) or (
+            self.reason.startswith(
+                f"the {self.source} probe reads and writes storage buffers, and "
+            )
+            and self.reason.endswith(f"; no uniform-shaped {self.source} probe yet")
+        )
 
     def invalid_reference(self, reason: str | None = None) -> bool:
         """Only a direct comparison can attribute a validator error to the original source."""
@@ -179,7 +196,9 @@ def _finding(
     independent = [
         p
         for p in probes
-        if not _PARAMETER.fullmatch(p.reason) and not p.invalid_reference()
+        if p.check != "uniform"
+        and not _PARAMETER.fullmatch(p.reason)
+        and not p.invalid_reference()
     ]
     if len(independent) == len(probes):
         return finding
@@ -207,7 +226,9 @@ def _report(
     marker, batched = inventory_marker(items, observed)
     first = probes[0]
     matrix = bool(first.source)
-    if matrix and first.runtime:
+    if first.check == "uniform":
+        title = f"Check {text.name(first.source)} reference probes for {text.name(first.language)} translations"
+    elif matrix and first.runtime:
         title = (
             f"Restore {text.name(first.checker)} matrix comparisons on {first.runtime}"
         )
@@ -240,6 +261,12 @@ def _report(
         "A missing check leaves the result unknown. A compiler or driver limitation can also cause this."
     ]
     construction = sum(bool(_PARAMETER.fullmatch(probe.reason)) for probe in probes)
+    if first.check == "uniform":
+        intro.append(
+            "This target has no storage buffers. The matrix needs a separate source probe that reads "
+            "uniform arrays. Check `tools/coverage/uniform_probes.py` and validate the fragment shader "
+            "with the source compiler before translating it."
+        )
     if construction:
         intro.append(
             "The probe builder lacks an argument for one or more parameter types. "
@@ -623,6 +650,10 @@ def matrix(
                 missing := _MISSING.match(reason)
             ):
                 groups[make_key("pair-check", missing[1])].append(probe)
+            elif feature["outcome"] == "untested" and probe.uniform_failure():
+                groups[make_key("pair-check", source, "uniform")].append(
+                    replace(probe, check="uniform")
+                )
     return Scan(
         "matrix probe checks",
         [

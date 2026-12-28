@@ -154,7 +154,10 @@ Coverage also records why an original probe could not be checked. To see
 these findings without contacting the issue API, run
 `python -m tools.tracker file --coverage published/coverage.json --show probe/`
 with the published feature files beside the index. Use `--show pair-check/`
-for missing tools in the translation matrix. CI checks the row and matrix
+for missing tools and failed matrix probes. WebGL needs separate source
+probes that use uniform arrays. The tracker groups a missing builder or a
+rejected source probe by source language and waits for a verdict in each
+affected cell before closing the report. CI checks the row and matrix
 revisions separately against `GITHUB_SHA`. An older snapshot, an unmeasured
 direction or a different device cannot resolve a missing check. Reserved
 instructions, alternate encodings, nonrepeatable kernels and explicit
