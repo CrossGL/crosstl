@@ -990,13 +990,28 @@ class MetalArithmeticProfileMixin:
         converted = converting_constructor_argument(self, argument, parameter, is_main)
         if converted is not None:
             return converted
-        if self.binary16_widening_profile is not None and isinstance(
-            argument, InitializerListNode
-        ):
+        if (
+            self.binary16_widening_profile is not None
+            or "argument" in self.binary32_boolean_conversion_profile
+        ) and isinstance(argument, InitializerListNode):
             return self.generate_initializer_value(
-                argument, is_main, self.metal_source_overload_parameter_type(parameter)
+                argument,
+                is_main,
+                self.metal_source_overload_parameter_type(parameter),
+                boolean_form="argument",
             )
         value = self.generate_expression(argument, is_main)
+        if "argument" in self.binary32_boolean_conversion_profile:
+            value = (
+                self.profiled_boolean_value(
+                    argument,
+                    "argument",
+                    is_main,
+                    target=self.metal_source_overload_parameter_type(parameter),
+                    rendered=value,
+                )
+                or value
+            )
         if self.binary16_widening_profile is not None:
             value = self.render_metal_half_widening(
                 value,
