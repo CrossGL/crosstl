@@ -253,15 +253,38 @@ class _Program:
         self.held = {}
         self.added = []
         self.synchronizing = set()
-        while True:
-            found = {
-                name
-                for name, overloads in self.functions.items()
-                if any(self.synchronizes(function.body) for function in overloads)
-            }
-            if found == self.synchronizing:
-                break
-            self.synchronizing = found
+        self.initial_sync = set()
+        self.calls = {}
+        self.branching = set()
+        self.returning = set()
+        self._scan_functions()
+
+    def _scan_functions(self):
+        """Find synchronizing overloads before rewriting any bodies, following calls backwards."""
+        callers, pending = {}, []
+        for overloads in self.functions.values():
+            for function in overloads:
+                calls = self.calls[id(function)] = []
+                for node in _nodes(function.body):
+                    if isinstance(node, A.FunctionCallNode):
+                        name = call_name(node)
+                        if name in self.functions:
+                            calls.append(node)
+                            callers.setdefault(name, []).append(function)
+                        elif name in self.barriers or self.loads_uniformly(node):
+                            pending.append(function)
+                    elif isinstance(node, A.IfNode):
+                        self.branching.add(id(function))
+                    elif isinstance(node, A.ReturnNode):
+                        self.returning.add(id(function))
+        # The caller may resolve to any overload. Keep each overload's own status
+        # for the uniformity pass, which runs before any branches or exits move.
+        while pending:
+            function = pending.pop()
+            self.initial_sync.add(id(function))
+            if function.name not in self.synchronizing:
+                self.synchronizing.add(function.name)
+                pending.extend(callers.get(function.name, ()))
 
     def written_arguments(self, call):
         """The arguments ``call`` may write."""
@@ -1040,7 +1063,7 @@ def keep_barriers_in_step(program, target) -> int:
     if not kernels:
         return 0
     facts = _Program(program, target)
-    if not facts.synchronizing:
+    if facts.initial_sync.isdisjoint(facts.returning):
         return 0
     functions = workgroup_parameters(facts, kernels)
     changed = 0
@@ -1101,16 +1124,14 @@ def workgroup_parameters(facts, kernels):
     callers = [
         (caller, uniform)
         for caller, uniform in found.values()
-        if caller is not None and facts.synchronizes(caller.body)
+        if id(caller) in facts.initial_sync
     ]
     changed = True
     while changed:
         changed = False
         for caller, uniform in callers:
             values = None
-            for node in _nodes(caller.body):
-                if not isinstance(node, A.FunctionCallNode):
-                    continue
+            for node in facts.calls[id(caller)]:
                 for function in facts.functions.get(call_name(node), ()):
                     known = found.get(id(function), (None, ()))[1]
                     for parameter, argument in zip(function.parameters, node.arguments):
@@ -1142,7 +1163,7 @@ def _unwritten_parameters(facts, function):
         if _is_number(parameter.param_type)
         and "out" not in "".join(_qualifiers(parameter))
     }
-    if not candidates or not facts.synchronizes(function.body):
+    if not candidates or id(function) not in facts.initial_sync:
         return set()
     for node in _nodes(function.body):
         candidates.discard(_root(_written(node)))

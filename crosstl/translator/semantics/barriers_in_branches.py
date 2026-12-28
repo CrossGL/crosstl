@@ -73,8 +73,10 @@ def share_barriers_in_branches(program, target, everywhere=False) -> int:
     if target == "wgsl":
         _drop_idle_barriers(program)
     kernels = [entry for entry in stage_entries(program) if entry[0] == "compute"]
+    if not kernels:
+        return 0
     facts = _Program(program, target)
-    if not kernels or not facts.synchronizing:
+    if facts.initial_sync.isdisjoint(facts.branching):
         return 0
     changed = 0
     for function, uniform in workgroup_parameters(facts, kernels).values():
