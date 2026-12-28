@@ -22,6 +22,7 @@ from ..ast import (
     ConstructorNode,
     FunctionCallNode,
     LiteralNode,
+    MemberAccessNode,
     UnaryOpNode,
 )
 from ..refusals import OpenGLRefusal
@@ -641,6 +642,38 @@ class OpenGLNumericConversionMixin:
             return None
         return values
 
+    def glsl_unpacked_half_lane(self, expression):
+        """A scalar unpacked directly from a half word already has binary16 precision."""
+        if isinstance(expression, FunctionCallNode):
+            name = self.function_call_name(expression)
+            if (
+                self.glsl_half_width(name) != 1
+                or name in self.function_return_types
+                or len(expression.args) != 1
+            ):
+                return False
+            expression = expression.args[0]
+        if not isinstance(expression, MemberAccessNode) or expression.member not in (
+            "x",
+            "y",
+        ):
+            return False
+        call = expression.object_expr
+        return (
+            isinstance(call, FunctionCallNode)
+            and self.function_call_name(call) == "unpackHalf2x16"
+            and len(call.args) == 1
+            and "unpackHalf2x16" not in self.function_return_types
+        )
+
+    def glsl_half_helper_name(self, stem):
+        used_names = self.glsl_module_used_identifier_names | getattr(
+            self, "glsl_numeric_helper_reserved_names", set()
+        )
+        name = self.glsl_unique_identifier(stem, used_names)
+        self.glsl_module_used_identifier_names.add(name)
+        return name
+
     def glsl_apply_half_contract(self, value, expected_type, source_node):
         width = self.glsl_half_width(expected_type)
         if width is None:
@@ -704,18 +737,19 @@ class OpenGLNumericConversionMixin:
                     expected_type,
                     "half-target-builtin-shadowed",
                 )
+        # Unpacking is exact for finite halves and infinities. Keep the same signed
+        # canonical NaN as the full narrowing helper and evaluate the word only once.
+        if width == 1 and self.glsl_unpacked_half_lane(source_node):
+            if self.glsl_unpacked_half_helper_name is None:
+                self.glsl_unpacked_half_helper_name = self.glsl_half_helper_name(
+                    "crossgl_unpacked_half"
+                )
+            return f"{self.glsl_unpacked_half_helper_name}({value})"
         for required_width in (1, width):
-            if required_width in self.glsl_half_helper_names:
-                continue
-            used_names = set(self.glsl_module_used_identifier_names)
-            used_names.update(
-                getattr(self, "glsl_numeric_helper_reserved_names", set())
-            )
-            name = self.glsl_unique_identifier(
-                f"crossgl_round_half{required_width}", used_names
-            )
-            self.glsl_half_helper_names[required_width] = name
-            self.glsl_module_used_identifier_names.add(name)
+            if required_width not in self.glsl_half_helper_names:
+                self.glsl_half_helper_names[required_width] = (
+                    self.glsl_half_helper_name(f"crossgl_round_half{required_width}")
+                )
         helper = self.glsl_half_helper_names[width]
         return f"{helper}({value})"
 

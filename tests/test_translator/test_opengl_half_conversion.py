@@ -33,6 +33,7 @@ from crosstl.translator.codegen.GLSL_codegen import (
 )
 from tests.runtime_helpers import compile_metal, run
 from tests.test_translator.test_directx_float_atomics import _compile as compile_directx
+from tests.test_translator.test_memory_views import _results
 
 REQUIRE_ENV = "CROSTL_REQUIRE_HALF_CONVERSION_RUNTIME"
 TARGET_ENV = "CROSTL_HALF_CONVERSION_TARGET"
@@ -201,6 +202,108 @@ def test_nested_half_integer_arithmetic_compiles(tmp_path, dtype):
     assert "crossgl_round_half1(float(offset))" in generated
     assert f"crossgl_round_half{width}((1.0 + x))" in generated
     _compile(generated, tmp_path)
+
+
+def test_cuda_half_record_load_skips_redundant_rounding(tmp_path):
+    source = tmp_path / "scale.cu"
+    source.write_text(
+        """
+#include <cuda_fp16.h>
+struct Block {
+    half scale;
+    unsigned char lanes[16];
+};
+extern "C" __global__ void read_scale(const void *raw, float *out) {
+    const Block *data = (const Block *)raw;
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    out[i] = __half2float(data[i].scale);
+}
+""",
+        encoding="utf-8",
+    )
+    code = translate(
+        str(source),
+        backend="opengl",
+        source_options={"threadgroup_size": (32, 1, 1)},
+        format_output=False,
+    )
+    assert "crossgl_unpacked_half(float(unpackHalf2x16(" in code
+    assert "crossgl_round_half" not in code
+    _compile(code, tmp_path)
+
+
+def test_unpacked_half_lanes_skip_redundant_rounding(tmp_path):
+    generator = GLSLCodeGen()
+    generated = generator.generate(_shader("""
+            uint crossgl_unpacked_half = uint(output[0]);
+            output[0] = float(half(unpackHalf2x16(crossgl_unpacked_half++).x));
+            output[1] = float(float16(unpackHalf2x16(crossgl_unpacked_half).y));
+        """))
+    assert generated.count("float crossgl_unpacked_half_2(float value)") == 1
+    assert generated.count("crossgl_unpacked_half_2(float(unpackHalf2x16(") == 2
+    assert generated.count("crossgl_unpacked_half++") == 1
+    assert "crossgl_round_half" not in generated
+    assert "findMSB" not in generated
+    _compile(generated, tmp_path)
+    assert "crossgl_unpacked_half" not in generator.generate(
+        _shader("output[0] = 1.0;")
+    )
+
+
+def test_arithmetic_after_half_unpack_still_rounds(tmp_path):
+    generated = GLSLCodeGen().generate(_shader("""
+            uint bits = uint(output[0]);
+            output[0] = float(half(unpackHalf2x16(bits).x));
+            output[1] = float(half(unpackHalf2x16(bits).y + output[1]));
+        """))
+    assert "crossgl_unpacked_half(float(unpackHalf2x16(bits).x))" in generated
+    assert "crossgl_round_half1(float((unpackHalf2x16(bits).y + " in generated
+    _compile(generated, tmp_path)
+
+
+def test_user_overload_named_unpack_half_keeps_rounding(tmp_path):
+    generated = GLSLCodeGen().generate(
+        _shader(
+            "output[0] = float(half(unpackHalf2x16(output[0]).x));",
+            "vec2 unpackHalf2x16(float x) { return vec2(x); }",
+        )
+    )
+    assert "crossgl_unpacked_half" not in generated
+    assert "crossgl_round_half1(float(unpackHalf2x16_(output_[0]).x))" in generated
+    _compile(generated, tmp_path)
+
+
+def test_unpacked_half_lanes_preserve_bits_and_canonicalize_nan(tmp_path):
+    source = """shader HalfWords {
+        RWStructuredBuffer<uint> words @ binding(0);
+        RWStructuredBuffer<float> result @ binding(1);
+        compute {
+            layout(local_size_x = 1) in;
+            void main() {
+                for (int i = 0; i < 5; i++) {
+                    result[2 * i] = float(half(unpackHalf2x16(words[i]).x));
+                    result[2 * i + 1] = float(half(unpackHalf2x16(words[i]).y));
+                }
+            }
+        }
+    }"""
+    words = [0x80000000, 0x83FF0001, 0xFBFF0400, 0xFC007C00, 0xFE117C01]
+    before = [0xAAAAAAAA] * 11
+    after, result = _results(tmp_path, "opengl", source, ".cgl", [words, before])
+    assert after == words
+    assert result == [
+        0,
+        0x80000000,  # signed zero
+        0x33800000,
+        0xB87FC000,  # subnormals
+        0x38800000,
+        0xC77FE000,  # smallest normal and negative largest finite
+        0x7F800000,
+        0xFF800000,  # infinities
+        0x7FC00000,
+        0xFFC00000,  # signed canonical NaNs
+        before[-1],
+    ]
 
 
 def test_half_helper_names_and_generator_reuse(tmp_path):

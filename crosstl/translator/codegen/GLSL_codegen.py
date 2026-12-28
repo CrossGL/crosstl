@@ -694,11 +694,7 @@ class GLSLCodeGen(
         self.required_glsl_metal_math_helpers = set()
         self.glsl_exponent_helpers = {}
         self.glsl_quad_lane_read_helpers = {}
-        self.glsl_half_helper_names = {}
-        self.glsl_half_bitcast_helper_names = {}
-        self.glsl_bfloat_helper_names = {}
-        self.glsl_bfloat_integer_helper_name = None
-        self.glsl_bfloat_wide_integer_helper_required = False
+        self.reset_glsl_half_helpers()
         self.glsl_float_selection_helper_names = {}
         self.glsl_storage_structure_copy_helper_names = {}
         self.glsl_integer_float_helper_names = {}
@@ -3176,11 +3172,7 @@ class GLSLCodeGen(
         self.required_glsl_boolean_order_helpers = set()
         self.required_glsl_metal_math_helpers = set()
         self.glsl_exponent_helpers = {}
-        self.glsl_half_helper_names = {}
-        self.glsl_half_bitcast_helper_names = {}
-        self.glsl_bfloat_helper_names = {}
-        self.glsl_bfloat_integer_helper_name = None
-        self.glsl_bfloat_wide_integer_helper_required = False
+        self.reset_glsl_half_helpers()
         self.glsl_float_selection_helper_names = {}
         self.glsl_storage_structure_copy_helper_names = {}
         self.glsl_integer_float_helper_names = {}
