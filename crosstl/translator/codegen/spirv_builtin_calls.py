@@ -1238,6 +1238,11 @@ class SpirvBuiltinCallMixin:
 
     def create_return_value(self, value: SpirvId):
         """Create a return value instruction."""
+        if value.type.base_type == "void":
+            # OpFunctionCall has a result id even when there is no value to return.
+            self.create_return()
+            return
+
         if self.store_entry_point_return_value(value):
             return
 
