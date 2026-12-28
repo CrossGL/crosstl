@@ -17,6 +17,7 @@ COUNTER = "native counter probe failed the host check: computes different result
 IMAGE = "native image probe failed the host check: computes different results from the native probe\n"
 SHARED = "native shared probe failed the host check: computes different results from the native probe\n"
 PIXELS = "native fragment pixels differ from the expected framebuffer"
+VERTICES = "native vertex feedback differs from the expected values"
 
 
 def _row(*features, language="rust", direction="output"):
@@ -580,6 +581,12 @@ def _runtime_cell(target, *features, source="spirv"):
         ("stage", "fragment", PIXELS),
         ("graphics", "front-facing", PIXELS),
         ("control-flow", "discard", PIXELS),
+        ("stage", "vertex", VERTICES),
+        ("graphics", "vertex-index", VERTICES),
+        ("graphics", "instance-index", VERTICES),
+        ("graphics", "point-size", VERTICES),
+        ("graphics", "clip-distance", VERTICES),
+        ("graphics", "cull-distance", VERTICES),
         (
             "function",
             "atomicCounter",
@@ -758,6 +765,26 @@ def test_unverified_fragment_pixels_are_not_diagnoses(reason):
     device = "opengles-llvmpipe"
     feature = _supported(
         "fragment-coordinate",
+        category="graphics",
+        linked=device,
+        unrun=[f"on {device}, {reason}"],
+    )
+    assert not _rows(_row(feature, language="gles")).findings
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "vertex feedback requires the ES context and position interface",
+        "its native probe returned incomplete vertex feedback",
+        VERTICES + "\nunrelated diagnostic",
+        PIXELS,
+    ],
+)
+def test_vertex_feedback_needs_a_complete_native_mismatch(reason):
+    device = "opengles-llvmpipe"
+    feature = _supported(
+        "vertex-index",
         category="graphics",
         linked=device,
         unrun=[f"on {device}, {reason}"],
