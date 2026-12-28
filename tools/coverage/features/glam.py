@@ -383,8 +383,13 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
     # The column arrays hold the same floats in the same order (src/f32/scalar/mat4.rs).
     "Mat4::from_cols_array_2d": (f"mat4({_listed(16)})", _floats(16)),
     "Mat4::from_rows_array": (f"transpose(mat4({_listed(16)}))", _floats(16)),
-    # A slice is the probe's whole input buffer, whose first elements the method reads.
+    # Slices use the start of the probe's input or output buffer.
     "Mat4::from_cols_slice": f"mat4({_elements(16)})",
+    "Mat4::write_cols_to_slice": "; ".join(
+        f"{{1}}[{4 * column + row}] = {{0}}[{column}][{row}]"
+        for column in range(4)
+        for row in range(4)
+    ),
     "Mat4::from_rows_slice": f"transpose(mat4({_elements(16)}))",
     "Mat4::from_diagonal": _matrix(
         4,
@@ -542,6 +547,7 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
     "Quat::from_vec4": "vec4",
     "Quat::from_array": ("vec4", _floats(4)),
     "Quat::from_slice": f"vec4({_elements(4)})",
+    "Quat::write_to_slice": rust.vector_slice_stores("xyzw"),
     "Quat::from_axis_angle": "vec4({0} * sin({1} * 0.5), cos({1} * 0.5))",
     "Quat::from_scaled_axis": (
         "(length({0}) == 0.0 ? vec4(0.0, 0.0, 0.0, 1.0) "
@@ -626,13 +632,7 @@ _UNSPELLED = {
     "Mat4::to_cols_array": "no CrossGL function converts a matrix to an array",
     "Mat4::to_rows_array": "no CrossGL function converts a matrix to an array",
     "Mat4::to_cols_array_2d": "no CrossGL function converts a matrix to an array",
-    "Mat4::write_cols_to_slice": (
-        "no CrossGL function writes a matrix's elements to an array"
-    ),
     "Quat::to_array": "no CrossGL function converts a vector to an array",
-    "Quat::write_to_slice": (
-        "no CrossGL function writes a vector's elements to an array"
-    ),
 }
 _NO_BUILT_IN = "no CrossGL built-in computes it"
 
