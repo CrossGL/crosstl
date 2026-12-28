@@ -1367,7 +1367,8 @@ class WGSLCodeGen(
             )
         )
         if size is None:
-            return None
+            # ``T a[COUNT] = {}`` is the zero value; WGSL cannot infer an empty ``array()``.
+            return None if expr.elements else f"{self.type_name_string(target_type)}()"
         if len(expr.elements) > size:
             array_type = self.type_name_string(target_type)
             raise WGSLAggregateInitializerError(

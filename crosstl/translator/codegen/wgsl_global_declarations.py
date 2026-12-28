@@ -2,6 +2,7 @@
 
 import re
 
+from ..ast import ConstantNode
 from ..refusals import WGSLRefusal
 from .wgsl_entry_resources import (
     generate_entry_opaque_resource,
@@ -11,6 +12,20 @@ from .wgsl_ray_queries import ray_query_type_name
 from .wgsl_uniform_registers import wgsl_register_block_lines
 from .wgsl_variable_initializers import initialized_buffer_variable_declaration
 from .wgsl_workgroup_locals import WORKGROUP_QUALIFIERS
+
+_CONSTANT_QUALIFIERS = frozenset({"const", "constant"})
+
+
+def constant_globals(program):
+    """The module variables of ``program`` that are declared as constants, ``constant int COUNT = 5;``."""
+    return [
+        ConstantNode(node.name, node.var_type, node.initial_value)
+        for node in getattr(program, "global_variables", None) or []
+        if getattr(node, "initial_value", None) is not None
+        and _CONSTANT_QUALIFIERS.intersection(
+            str(qualifier).lower() for qualifier in node.qualifiers or []
+        )
+    ]
 
 
 class WGSLGlobalDeclarationMixin:
@@ -184,7 +199,7 @@ class WGSLGlobalDeclarationMixin:
         if (
             initializer
             and not resource_declarations
-            and qualifier_names & {"const", "constant"}
+            and qualifier_names & _CONSTANT_QUALIFIERS
         ):
             # A module-scope constant is a WGSL ``const``: a ``var<private>`` initializer cannot read another
             # module-scope variable, so ``constant int B = A + 1;`` must not make ``A`` a variable.

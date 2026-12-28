@@ -6,11 +6,13 @@ from typing import (
     Dict,
     List,
     Optional,
+    Sequence,
     Set,
     Tuple,
 )
 
 from ..address_space_overloads import as_void_pointer
+from ..array_reference_parameters import ArrayArgument, deduced_extents
 from ..deduction_arguments import deduction_argument_type
 from ..integral_constant_arithmetic import (
     fold_integral_constant_parameter_arithmetic,
@@ -926,6 +928,7 @@ class MetalTemporaryFunctorMixin:
         argument_type_position: Optional[int] = None,
         argument_type_fallback_position: Optional[int] = None,
         deduction_failures: Optional[List[str]] = None,
+        array_arguments: Sequence[Optional[ArrayArgument]] = (),
     ) -> Optional[Dict[str, str]]:
         # Match each declared method-parameter type (which may contain the
         # template parameters) against the inferred concrete argument type and
@@ -1044,6 +1047,12 @@ class MetalTemporaryFunctorMixin:
         if any(not value for value in bindings.values()):
             return None
         explicitly_bound = set(bindings)
+        lengths = deduced_extents(parameters, array_arguments, template_parameter_set)
+        if lengths is None or any(
+            bindings.setdefault(name, length) != length
+            for name, length in lengths.items()
+        ):
+            return None
         indirect_pointee_types: List[Tuple[str, str]] = []
         for (
             declared_type,

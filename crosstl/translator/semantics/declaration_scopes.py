@@ -233,7 +233,7 @@ def separate_local_names(program, source, target) -> None:
     """Rename the locals that ``target`` would confuse with another variable of the same name."""
     separate_initializer_scopes(program, source, target)
     if str(target or "").lower() in _HLSL_TARGETS and isinstance(program, A.ShaderNode):
-        separate_pointer_names(program, _is_pointer_or_buffer)
+        separate_pointer_names(program, _is_pointer_or_buffer, passed_arrays=True)
 
 
 class BindingRenamer(ScopedRenamer):
@@ -300,10 +300,29 @@ def _repeats(names, declared):
     return is_repeated
 
 
-def separate_pointer_names(program, is_pointer=None) -> None:
+def _unlike_arrays(function):
+    """The names of arrays that ``function`` passes to calls and declares with several types."""
+    types = {}
+    for node in function.body.walk():
+        if isinstance(node, A.VariableNode) and isinstance(node.var_type, A.ArrayType):
+            types.setdefault(node.name, set()).add(repr(node.var_type))
+    names = {name for name, found in types.items() if len(found) > 1}
+    if not names:
+        return names
+    return names & {
+        argument.name
+        for node in function.body.walk()
+        if isinstance(node, A.FunctionCallNode)
+        for argument in node.arguments or []
+        if isinstance(argument, A.IdentifierNode)
+    }
+
+
+def separate_pointer_names(program, is_pointer=None, passed_arrays=False) -> None:
     """Give the locals of a function that share a name with one of its pointers names of their own.
 
-    ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each. ``is_pointer`` tells the types that count as pointers.
+    ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each.
+    ``is_pointer`` tells the types that count as pointers. With ``passed_arrays``, so do arrays of several types that calls take.
     """
     is_pointer = is_pointer or _is_pointer
     taken = None
@@ -322,6 +341,8 @@ def separate_pointer_names(program, is_pointer=None) -> None:
         ]:
             kinds.setdefault(name, []).append(pointer)
         names = {name for name, found in kinds.items() if len(found) > 1 and any(found)}
+        if passed_arrays:
+            names |= _unlike_arrays(function)
         if names:
             if taken is None:
                 taken = declared_names(program, include_reads=True)
