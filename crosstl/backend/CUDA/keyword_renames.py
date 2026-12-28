@@ -9,6 +9,7 @@ does not use: ``struct let`` next to ``struct let_`` would declare ``let_`` twic
 import re
 
 from ...translator.semantics.hub_types import type_from_name
+from ..common_ast import ASTNode
 from .complex_functions import COMPLEX_TYPES
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -25,21 +26,34 @@ def source_identifier_names(ast_node):
     texts, visited, pending = set(), set(), [ast_node]
     while pending:
         current = pending.pop()
-        kind = type(current)
-        if kind is str:
-            texts.add(current)
-        elif kind in _PLAIN:
-            continue
+        if type(current) is list:
+            values = current
+        elif isinstance(current, ASTNode):
+            key = id(current)
+            if key in visited:
+                continue
+            visited.add(key)
+            values = current.__dict__.values()
         elif isinstance(current, dict):
             pending += current.keys()
-            pending += current.values()
+            values = current.values()
         elif isinstance(current, (list, tuple, set, frozenset)):
-            pending += current
+            values = current
         elif isinstance(current, str):
             texts.add(str(current))
+            continue
         elif hasattr(current, "__dict__") and id(current) not in visited:
             visited.add(id(current))
-            pending += vars(current).values()
+            values = vars(current).values()
+        else:
+            continue
+        # Most fields are strings or other leaves. Read them without a stack round trip.
+        for value in values:
+            kind = type(value)
+            if kind is str:
+                texts.add(value)
+            elif kind not in _PLAIN:
+                pending.append(value)
     # A program repeats most of its texts, so each is read once.
     return frozenset(_IDENTIFIER.findall("\n".join(texts)))
 

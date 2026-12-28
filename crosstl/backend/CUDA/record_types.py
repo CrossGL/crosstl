@@ -7,6 +7,7 @@ import re
 from ..common_ast import (
     ArrayAccessNode,
     AssignmentNode,
+    ASTNode,
     BinaryOpNode,
     CastNode,
     EnumNode,
@@ -76,18 +77,26 @@ def walk(node):
     pending, seen = [node], set()
     while pending:
         current = pending.pop()
-        if isinstance(current, (list, tuple)):
-            values = [item for item in current if type(item) not in _PLAIN]
-        elif hasattr(current, "__dict__") and id(current) not in seen:
-            seen.add(id(current))
+        if type(current) is list:
+            if not current:
+                continue
+            values = current
+        elif isinstance(current, (list, tuple)):
+            values = tuple(current)
+        elif isinstance(current, ASTNode) or hasattr(current, "__dict__"):
+            key = id(current)
+            if key in seen:
+                continue
+            seen.add(key)
             yield current
-            values = [
-                item for item in vars(current).values() if type(item) not in _PLAIN
-            ]
+            # A pass can replace fields on the node it just received.
+            values = current.__dict__.values()
         else:
             continue
-        values.reverse()
-        pending += values
+        # Queue the children directly in reverse order, before yielding any of them.
+        for item in reversed(values):
+            if type(item) not in _PLAIN:
+                pending.append(item)
 
 
 def base_names(struct):
