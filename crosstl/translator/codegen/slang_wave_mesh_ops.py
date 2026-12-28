@@ -6,6 +6,7 @@ from ..ast import (
     UnaryOpNode,
 )
 from ..refusals import SlangRefusal
+from ..semantics.slang_traversal import TRAVERSAL_QUERIES
 from .array_utils import split_array_type_suffix
 from .slang_wave_extensions import WAVE_INTEGER_TYPE, WAVE_VALUE_TYPE
 from .slang_wave_shuffles import (
@@ -27,12 +28,17 @@ class SlangWaveMeshOpsMixin:
         )
 
     def generate_slang_ray_tracing_call_expression(self, operation, arguments):
-        result_type = self.slang_ray_tracing_result_type(operation)
-        target_reason = self.slang_ray_tracing_target_type_rejection_reason(result_type)
-        if target_reason is not None:
-            return self.slang_ray_tracing_diagnostic_expression(
-                operation, target_reason
+        # A traversal result can be part of a larger expression. For instance,
+        # M(h)[c][r] expects a scalar even though M returns a float3x4.
+        if operation not in TRAVERSAL_QUERIES:
+            result_type = self.slang_ray_tracing_result_type(operation)
+            target_reason = self.slang_ray_tracing_target_type_rejection_reason(
+                result_type
             )
+            if target_reason is not None:
+                return self.slang_ray_tracing_diagnostic_expression(
+                    operation, target_reason
+                )
 
         args = [self.generate_expression(arg) for arg in arguments]
         if operation == "TraceRay" and len(args) == 11:

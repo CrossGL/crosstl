@@ -19,6 +19,7 @@ from . import (
     gles_extensions,
     linking,
     metal_reflection,
+    optix,
     placeholders,
     probes,
     rustgpu,
@@ -154,6 +155,9 @@ def _checker(language: str, target: str) -> str:
     code = [
         Path(module.__file__).read_bytes() for module in (validators, rustgpu, tint)
     ]
+    if target == "optix":
+        versions.append(optix.fingerprint())
+        code.append(Path(optix.__file__).read_bytes())
     code.append(tint.SCRIPT.read_bytes())
     return "\n".join(versions + [hashlib.sha256(b"\0".join(code)).hexdigest()])
 
@@ -282,6 +286,13 @@ def _runs(feature: Feature, language: str) -> bool:
     )
 
 
+def _missing_validator(language: str, target: str) -> str:
+    tool = validators.missing(language, target) or validators.TOOLS[language]
+    if tool == optix.INCLUDE:
+        return f"needs the OptiX SDK headers in {optix.INCLUDE}"
+    return f"{tool} is not installed"
+
+
 def run_output(feature: Feature, language: str) -> Result:
     driver, translated = None, ""
     semantic, _ = lower(feature)
@@ -328,10 +339,9 @@ def run_output(feature: Feature, language: str) -> Result:
         translated,
     )
     if not validators.available(language, feature.target):
-        tool = (
-            validators.missing(language, feature.target) or validators.TOOLS[language]
-        )
-        return result("untested", f"{tool} is not installed")
+        return result("untested", _missing_validator(language, feature.target))
+    if feature.target == "optix" and optix.query(translated) != feature.name:
+        return result("wrong", f"translation lost the {feature.name} traversal query")
     verdict = _validated(language, translated, feature.stage, "", feature.target)
     if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
         return result("wrong", verdict.log)
@@ -440,10 +450,7 @@ def run_input(feature: Feature, language: str) -> Result:
         return result("untested", str(error))
     _keep(feature, "input", language, "probe" + probe.suffix, probe.source)
     if not validators.available(language, feature.target):
-        tool = (
-            validators.missing(language, feature.target) or validators.TOOLS[language]
-        )
-        return result("untested", f"{tool} is not installed")
+        return result("untested", _missing_validator(language, feature.target))
     feature, native = _native_verdict(feature, language, probe.source, probe.entry)
     if not native.accepted:
         driver = gles_extensions.retry(feature, language, native.log)
@@ -471,6 +478,8 @@ def run_input(feature: Feature, language: str) -> Result:
         "translated" + validators.suffix(language, feature.stage),
         translated,
     )
+    if feature.target == "optix" and optix.query(translated) != feature.name:
+        return result("wrong", f"translation lost the {feature.name} traversal query")
     verdict = _validated(language, translated, feature.stage, "", feature.target)
     if not verdict.accepted and not (driver and driver.unsupported(verdict.log)):
         return result("wrong", f"after the round trip: {verdict.log}")

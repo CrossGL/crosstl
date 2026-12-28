@@ -44,6 +44,7 @@ from .declared_types import (
     entry_dropped_function_ids,
 )
 from .opencl_intrinsics import OPENCL_FUNCTIONS
+from .slang_traversal import TRAVERSAL_QUERIES
 from .spirv_instructions import is_spirv_operation_name
 
 __all__ = [
@@ -256,6 +257,8 @@ def undeclared_function_calls(program, target=None, entry_point=None):
             continue
         if target == "rust" and name == "demote_to_helper_invocation":
             # spirv-std exposes demotion separately from fragment termination.
+            continue
+        if target == "slang" and name in TRAVERSAL_QUERIES:
             continue
         if target == "opencl" and name in OPENCL_FUNCTIONS:
             continue
