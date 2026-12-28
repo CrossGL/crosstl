@@ -262,6 +262,15 @@ def test_determinism_job_compares_hash_seeds_on_every_tier():
         "${{ " + pull_request + " && 'cgl,metal,directx,opengl,vulkan' || 'all' }}"
     )
     assert step["env"]["SEEDS"] == "${{ " + pull_request + " && '0,1' || '0,1,4242' }}"
+    assert "--report determinism.json" in step["run"]
+    upload = next(s for s in job["steps"] if "upload-artifact" in s.get("uses", ""))
+    assert upload["if"] == "${{ !cancelled() && github.event_name != 'pull_request' }}"
+    assert upload["with"]["name"] == "conformance-ci-determinism"
+    assert "--timings translation-times.json" in step["run"]
+    assert upload["with"]["path"].splitlines() == [
+        "determinism.json",
+        "translation-times.json",
+    ]
 
 
 # The plan.

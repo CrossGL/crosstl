@@ -10,7 +10,8 @@ The coverage branch splits the report further, so that no published file reaches
 
 A feature that ran on a runtime names it in its ``runtime`` field. Rows and matrix cells count probes per runtime in
 ``executions``. A supported compute probe that a runtime did not run, or ran without a verdict, lists the reasons in
-``unrun``, each starting with ``on <runtime>``. A report written with ``--execution-only`` (``"execution_only": true``) measures rows that another
+``unrun``, each starting with ``on <runtime>``. A timeout or runtime error executing a translation whose native
+probe ran successfully also records that runtime and status in ``runtime_failures``. A report written with ``--execution-only`` (``"execution_only": true``) measures rows that another
 report measures in full, only to run their probes on another runtime, as the Windows job runs the HLSL probes on
 Direct3D 12 WARP. :func:`merge` keeps the full report's verdicts and adds the execution verdicts of such a report to
 them (:func:`_with_executions`).
@@ -122,6 +123,11 @@ def _verdict(result: Result) -> dict:
         **({"detail": result.detail} if result.detail else {}),
         **({"runtime": result.runtime} if result.runtime else {}),
         **({"unrun": [result.unrun]} if result.unrun else {}),
+        **(
+            {"runtime_failures": result.runtime_failures}
+            if result.runtime_failures
+            else {}
+        ),
     }
 
 
@@ -287,6 +293,11 @@ def _with_executions(row: dict, extra: dict) -> dict:
                 feature.update(outcome="wrong", detail=other["detail"])
         elif other.get("unrun") and feature["outcome"] == "supported":
             feature = {**feature, "unrun": [*feature.get("unrun", []), *other["unrun"]]}
+            if other.get("runtime_failures") and other["outcome"] == "supported":
+                feature["runtime_failures"] = {
+                    **feature.get("runtime_failures", {}),
+                    **other["runtime_failures"],
+                }
         features.append(feature)
     score = Score()
     for feature in features:

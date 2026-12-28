@@ -206,6 +206,9 @@ REBOUND = "binds other resources than the native probe"
 # How the detail of a matrix cell's failed run says that :func:`stands_in` chose its native probe.
 STAND_IN = "The native probe is the target's own probe of the construct"
 REJECTED = "is rejected by the runtime"
+# An execution failure leaves the compiler verdict intact. Validation can time out as well, so only
+# record these statuses when they come from the execution worker after a successful native run.
+RUNTIME_FAILURES = frozenset({"timeout", "runtime-error"})
 # Harness outcomes of a translation that ran, or failed to, where its native probe ran.
 _BROKEN = {
     "memory-corruption": "writes outside its output buffer or into its input buffer",
@@ -981,7 +984,18 @@ def _judge(
         detail += stand_in
         return replace(result, outcome="wrong", detail=detail, runtime=runtime)
     if translated["outcome"] != "preserved":
-        return replace(result, unrun=_unran("the translation", translated))
+        status = translated["outcome"]
+        failed = (
+            status in RUNTIME_FAILURES
+            and translated.get("runtime") == runtime
+            and (native.get("execution") or {}).get("status") == "executed"
+            and (translated.get("execution") or {}).get("status") == status
+        )
+        return replace(
+            result,
+            unrun=_unran("the translation", translated),
+            runtime_failures={runtime: status} if failed else {},
+        )
     found = difference(
         outputs[f"{index:05d}-native"],
         outputs[f"{index:05d}-translated"],

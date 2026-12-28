@@ -294,3 +294,42 @@ def test_an_action_describes_itself_on_one_line():
     assert Action("link", "k", 5, "Title", parent="epic/metal").describe() == (
         "link      #5      under epic/metal"
     )
+
+
+def test_a_partial_update_caps_the_sample_text_and_keeps_every_item():
+    measured = {f"current/long project/case {i:05d}" for i in range(3000)}
+    missing = {f"earlier/long project/case {i:05d}" for i in range(3000)}
+    found = finding("a/1")
+    issue = issue_for(found, 1)
+    previous = replace(issue, body=items_marker(missing))
+    body = (
+        f"{MARKER.format(found.key)}\n{items_marker(measured)}\n"
+        + "affected input\n" * 4000
+        + "\n### Reproduce\n\nrun the original target"
+    )
+    current = replace(found, body=body)
+    (edit,) = engine.plan([scan(current, observed=frozenset(measured))], [previous])[0]
+    assert len(edit.body) <= 60_000
+    assert items_of(edit.body) == measured | missing
+    assert key_of(edit.body) == found.key
+    assert "### Reproduce" in edit.body
+
+
+def test_damaged_measurements_cannot_close_or_overwrite_a_report():
+    current = finding("a/1")
+    issue = replace(issue_for(current, 1), body="<!-- crosstl-tracker items=z1:bad -->")
+    for report in [scan(current), scan()]:
+        with pytest.warns(UserWarning, match="evidence is unreadable"):
+            assert engine.plan([report], [issue]) == ([], 0)
+
+
+def test_large_issue_marker_round_trip_is_exact_and_bounded(monkeypatch):
+    from tools.tracker import model
+
+    programs = {f"ours:src/folder {i}/name+µ.comp|metal" for i in range(5_000)}
+    marker = items_marker(programs)
+    assert len(marker) < 30_000
+    assert items_of(marker) == programs
+    monkeypatch.setattr(model, "_MAX_UNPACKED", 128)
+    with pytest.raises(ValueError, match="compressed issue items"):
+        items_of(marker)

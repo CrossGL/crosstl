@@ -478,6 +478,9 @@ T loadAligned<int alignment, T>(T* ptr)
     return __load_aligned(ptr, __align_attr(alignment));
 }
 
+[ForceInline]
+void storeAligned<int alignment, T>(T* ptr, T value);
+
 [require(spirv)]
 void InterlockedAddF16x2(half2* dest, half2 value, out half2 originalValue);
 
@@ -490,14 +493,28 @@ internal void enableVMMDeviceScopeCapabilityIfNeeded(constexpr MemoryScope memor
     assert "enableVMMDeviceScopeCapabilityIfNeeded" not in features
     load = features["loadAligned"]
     assert load.signature.params == (Param(Type("int"), "pointer"),)
-    assert load.spelling == load.crossgl == "loadAligned<4>"
+    assert load.spelling == "loadAligned<4>"
     assert features["InterlockedAddF16x2"].signature.params[0] == Param(
         Type("half", (2,)), "pointer"
     )
     native = probes.build(load, "slang").source
     assert "uniform int* a0;" in native
     assert "int r = loadAligned<4>(a0);" in native
-    assert "uniform int* a0;" in probes.build(load, "crossgl").source
+    store = features["storeAligned"]
+    assert "storeAligned<4>(a0, a1);" in probes.build(store, "slang").source
+    for feature, expression in ((load, "int r = a0.value;"), (store, "a0.value = a1;")):
+        source = probes.build(feature, "crossgl")
+        assert source.reads == probes.build(feature, "slang").reads
+        assert (
+            "@buffer_reference(4) @buffer_layout(std430) struct Word { int value; };"
+            in source.source
+        )
+        assert "uniform Word a0;" in source.source
+        assert "@binding(1);" in source.source and "outp @binding(2);" in source.source
+        assert source.source.count(expression) == 1
+        assert expression not in probes.build(feature, "crossgl", baseline=True).source
+    unaligned = probes.build(features["InterlockedAddF16x2"], "crossgl").source
+    assert "uniform f16vec2* a0;" in unaligned and "@buffer_reference" not in unaligned
     coherent = probes.build(features["coopVecLoadCoherent"], "slang").source
     assert "uniform float* a0;" in coherent
     assert "coopVecLoadCoherent<4, float>(a0, a1, MemoryScope.Device)" in coherent
@@ -534,6 +551,30 @@ bool hasTrait<T : ITrait>()
         probes.ProbeError, match="no probe type for the generic parameter T"
     ):
         probes.build(query, "slang")
+
+
+def test_slang_nonuniform_resource_index_probes_an_unsigned_index():
+    text = """
+//@public:
+__generic<T:__BuiltinArithmeticType>
+__intrinsic_op($(kIROp_NonUniformResourceIndex))
+[require(cpp_cuda_glsl_hlsl_spirv, nonuniformqualifier)]
+T NonUniformResourceIndex(T index);
+
+__generic<T : __BuiltinArithmeticType>
+T arithmetic(T value);
+"""
+    features = by_name(slang.parse(text, ""))
+    index = features["NonUniformResourceIndex"]
+    assert index.signature == Signature(Type("uint"), (Param(Type("uint")),))
+    assert features["arithmetic"].signature == Signature(
+        Type("float"), (Param(Type("float")),)
+    )
+    for language in ("slang", "crossgl"):
+        source = probes.build(index, language).source
+        assert "uint a0 = uin[i + 0u];" in source
+        assert "uint r = NonUniformResourceIndex(a0);" in source
+        assert "outp[i] = r;" in source
 
 
 def test_slang_descriptor_functions_are_probed_with_a_float_buffer():

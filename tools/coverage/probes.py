@@ -141,6 +141,7 @@ class _Builder:
         self.shared: list[str] = []
         # Uniforms that hold pointers to device memory, for a parameter that takes one.
         self.pointers: list[str] = []
+        self.word_references: list[str] = []
         # Variables in constant memory, for a parameter that takes the address of one.
         self.constants: list[str] = []
         # What the arguments the dialect makes itself declare before the entry point (Dialect.handle).
@@ -358,6 +359,9 @@ class _Builder:
             elif param.direction == "constant address":
                 self.constants.append(dialect.constant_memory(param.type, local))
                 arguments.append(dialect.address(local))
+            elif param.direction == "word reference":
+                self.word_references.append(local)
+                arguments.append(local)
             elif param.direction == "pointer":
                 self.pointers.append(dialect.pointer(param.type, local))
                 arguments.append(local)
@@ -377,12 +381,41 @@ class _Builder:
                     self.conditions.append((kind, local))
         return arguments, output
 
+    def _vector_memory(self, name, signature, arguments):
+        """Bound the vector offset in the local array and expose every stored lane."""
+        element = signature.params[-1].type
+        store = signature.result == VOID
+        vector = signature.params[0].type if store else signature.result
+        lanes = vector.shape[0] if vector.shape else 1
+        aligned = name.startswith(("vloada_", "vstorea_"))
+        stride = 4 if aligned and lanes == 3 else lanes
+        offset, array = arguments[-2:]
+        self.lines.append(f"{offset} = {offset} % {element.count // stride}u;")
+        start = f"{offset} * {stride}u"
+        items = [f"{array}[{start}]"]
+        items += [f"{array}[{start} + {i}u]" for i in range(1, lanes)]
+        if store:
+            kind = Type(element.scalar, vector.shape)
+            result = self.dialect.construct(kind, items) if vector.shape else items[0]
+            self.mutated = (kind, result)
+        else:
+            # The array initializer holds the first input. Copy it to the selected offset.
+            self.lines.append(f"{items[0]} = {array}[0];")
+            for item in items[1:]:
+                self.lines.append(f"{item} = {self.value(element.element)};")
+
     def body(
         self, name: str, signature: Signature, baseline: bool = False
     ) -> tuple[list[str], Type]:
         """Statements that call ``name`` once, and the element type of the output buffer."""
         dialect = self.dialect
         arguments, output = self._arguments(signature)
+        if (
+            name.startswith(("vload", "vstore"))
+            and len(signature.params) >= 2
+            and signature.params[-1].direction == "elements"
+        ):
+            self._vector_memory(name, signature, arguments)
         atomic = output is not None
         dimensions = self.receiver is not None and name == "GetDimensions"
         if self.receiver:
@@ -573,6 +606,8 @@ def build(
     buffers.append((dialect.buffer_element(output, atomic), "outp"))
     declarations = builder.declarations
     extra = {"prelude": dialect.enable(feature.extension)} if feature.extension else {}
+    if builder.word_references:
+        extra["word_references"] = builder.word_references
     if crossgl and feature.language in _STRUCTURED and output.shape == (3,):
         extra["layouts"] = {"outp": _STRUCTURED[feature.language]}
     if feature.stage == "fragment":

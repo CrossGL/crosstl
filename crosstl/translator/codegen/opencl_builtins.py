@@ -19,11 +19,12 @@ import re
 
 from .. import ast as A
 from ..semantics.hub_types import HubType, type_from_name
-from ..semantics.opencl_intrinsics import OPENCL_MATH
+from ..semantics.opencl_intrinsics import OPENCL_FUNCTIONS, OPENCL_MATH, VECTOR_MEMORY
 from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
 from .opencl_math import lower_math
 from .opencl_refusals import refuse
 from .opencl_types import BOOL, INT, UINT, CLType, scalar_name, spell, value
+from .opencl_vector_memory import lower_vector_memory
 
 __all__ = [
     "SUBGROUP_MASKS",
@@ -180,7 +181,7 @@ _BARRIERS = {
 }
 BUILTIN_FUNCTIONS = frozenset(
     {
-        *OPENCL_MATH,
+        *OPENCL_FUNCTIONS,
         *_FLOAT_UNARY,
         *_FLOAT_NARY,
         *_GENERIC_NARY,
@@ -324,6 +325,8 @@ def lower_builtin_call(gen, name, arguments):
     cast = _BIT_CAST.fullmatch(name)
     if cast is not None:
         return _bit_cast(gen, cast[1], arguments)
+    if name in VECTOR_MEMORY:
+        return lower_vector_memory(gen, name, arguments)
     if name in OPENCL_MATH and not (name == "fract" and len(arguments) == 1):
         return lower_math(gen, name, arguments)
     if name not in BUILTIN_FUNCTIONS:

@@ -110,6 +110,13 @@ class OpenCL(Dialect):
     def positive(self, value: str) -> str:
         return f"({value} > 0.0f)"
 
+    def declare_elements(self, kind: Type, name: str, value: str) -> str:
+        declaration = super().declare_elements(kind, name, value)
+        # The catalog uses up to half4, requiring 8-byte alignment for the aligned overloads.
+        if kind.scalar == "half":
+            return "__attribute__((aligned(8))) " + declaration
+        return declaration
+
     def out_argument(self, name: str) -> str:
         return f"&{name}"
 
