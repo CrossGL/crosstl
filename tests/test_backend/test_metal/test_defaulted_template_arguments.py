@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.backend.Metal.preprocessor import MetalPreprocessor
 
 PREFIX = "#include <metal_stdlib>\nusing namespace metal;\n"
 
@@ -279,3 +280,39 @@ def test_deduction_through_a_defaulted_argument_in_project_metal(
         "-o",
         str(tmp_path / "tile.air"),
     )
+
+
+def test_materialized_names_are_indexed_once_per_scan():
+    class Records(dict):
+        scans = 0
+
+        def items(self):
+            self.scans += 1
+            return super().items()
+
+    source = """
+        template <typename T, typename U = Inner<T>>
+        struct Pair { T a; U b; };
+        Pair<float, Inner_float> a;
+        Pair<float, Inner_float> b;
+        Pair<float, Inner_float> c;
+    """
+    processor = MetalPreprocessor()
+    templates = {t.name: t for t in processor._find_template_structs(source)}
+    spans = processor._find_template_declaration_spans(source)
+    records = Records(Inner_half=("Inner", ("half",)))
+    processor._materialized_struct_specializations = records
+
+    def arguments():
+        uses, _ = processor._find_explicit_template_struct_instantiations(
+            source, templates, spans, set(), {}
+        )
+        return [args for _, args, _ in uses]
+
+    assert arguments() == [["float", "Inner_float"]] * 3
+    assert records.scans == 1
+
+    # The next materialization pass can now identify the omitted default.
+    records["Inner_float"] = ("Inner", ("float",))
+    assert arguments() == [["float"]] * 3
+    assert records.scans == 2
