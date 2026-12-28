@@ -177,10 +177,19 @@ def test_threadgroup_locals_become_module_workgroup_variables(tmp_path):
 
 
 def test_threadgroup_locals_of_two_kernels_get_their_own_variables(tmp_path):
-    source = HEADER + _kernel("first_kernel") + _kernel("second_kernel", "2.0")
-    code = _translate(tmp_path, source)
+    second = _kernel("second_kernel", "2.0").replace("tile[256]", "tile[512]")
+    assert "tile[512]" in second
+    code = _translate(tmp_path, HEADER + _kernel("first_kernel") + second)
     assert re.findall(r"^var<workgroup> (\w+):", code, re.M) == ["tile_1", "tile_2"]
     assert "tile_1[lid]" in code and "tile_2[lid]" in code
+    _naga(tmp_path, code)
+
+
+def test_two_kernels_share_a_threadgroup_local_that_both_declare(tmp_path):
+    source = HEADER + _kernel("first_kernel") + _kernel("second_kernel", "2.0")
+    code = _translate(tmp_path, source)
+    (name,) = re.findall(r"^var<workgroup> (\w+): array<f32, 256>;", code, re.M)
+    assert code.count(f"{name}[lid]") == 2
     _naga(tmp_path, code)
 
 

@@ -77,3 +77,21 @@ kernel void k(device uint* o [[buffer(0)]], uint i [[thread_position_in_grid]]) 
 """)
     code = crosstl.translate(str(path), backend=target, format_output=False)
     assert "struct Word" in code, code
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_an_update_of_a_bfloat(tmp_path, target):
+    source = HEADER + """
+union Pair { uint bits; bfloat parts[2]; };
+kernel void k(device const uint* a [[buffer(0)]], device uint* o [[buffer(1)]],
+              uint i [[threadgroup_position_in_grid]]) {
+  Pair w;
+  w.bits = a[0];
+  w.parts[i + 1] += bfloat(1.5);
+  o[0] = w.bits;
+}
+"""
+    # A bfloat is the upper half of a float: 2 is 0x4000, and 3.5 is 0x4060.
+    buffers = [("I", [0x40003F00]), ("I", [0])]
+    out = kernel_values(tmp_path, source, target, buffers, 1)[1]
+    assert out == [0x40603F00]

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .bfloat16 import bfloat16_type
 from .compound_values import CompoundValueHoister
 from .hub_types import (
     INT32,
@@ -262,6 +263,10 @@ class _CompoundConversions(ScopedWalker):
 
     def assignment(self, node):
         stored, value = self.scope.infer(node.target), self.scope.infer(node.value)
+        if stored is None and self.is_bfloat_in_union(node.target):
+            result = A.BinaryOpNode(clone(node.target), node.operator[:-1], node.value)
+            set_child(node, "value", None, result)
+            node.operator = "="
         if stored is None or value is None or "b" in (stored.kind, value.kind):
             return
         computed = arithmetic_result(stored, value)
@@ -313,6 +318,13 @@ class _CompoundConversions(ScopedWalker):
             else:
                 target = target.array_expr
         return False
+
+    def is_bfloat_in_union(self, target) -> bool:
+        return (
+            self.is_union_member(target)
+            and is_pure(target, self.pure)
+            and bfloat16_type(self.scope.node_type(target)) is not None
+        )
 
     def is_kept(self, node, stored, value) -> bool:
         """Whether the target takes the assignment as it is.
