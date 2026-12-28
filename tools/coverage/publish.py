@@ -167,8 +167,9 @@ def _sources(report: dict, repository: str) -> list[str]:
 def _executed() -> list[str]:
     """What the Executed column of the table counts."""
     return [
-        "The Executed column counts the compute probes that also ran on a runtime of Core's conformance harness, "
-        "on the GPU or on Mesa's software drivers. A supported compute probe whose translation reads the native "
+        "The Executed column counts the compute probes compared on a device or software driver. "
+        "GLSL ES buffer probes run in llvmpipe's OpenGL ES 3.2 context. "
+        "A supported compute probe whose translation reads the native "
         "probe's input buffers runs next to the native probe on the same inputs, and a translation that binds "
         "other resources or writes other results is wrong. HLSL, Slang, WGSL and Rust probes run as the SPIR-V "
         "their reference compiler writes for them, and so do GLSL probes that llvmpipe's OpenGL rejects. HLSL probes "

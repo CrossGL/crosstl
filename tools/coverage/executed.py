@@ -194,6 +194,7 @@ class Kept:
             repr(result.feature),
             result.direction,
             result.into,
+            str(result.storage_offset),
             *result.sources,
         )
         return self.folder / hashlib.sha256("\0".join(parts).encode()).hexdigest()

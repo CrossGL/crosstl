@@ -277,18 +277,29 @@ def _is_kernel_argument(parameter, structs) -> bool:
     )
 
 
-def _copy_entry(function, functions, structs, global_names, is_copied) -> None:
+def _copy_entries(entries, global_names, is_copied):
+    """Function-form entries share the same visible overloads. A stage can add its own."""
+    previous = None
+    for function, functions, structs in entries:
+        if not getattr(function, "parameters", None):
+            continue
+        if functions is not previous:
+            previous = functions
+            functions_by_name = {}
+            for candidate in functions:
+                functions_by_name.setdefault(candidate.name, []).append(candidate)
+        _copy_entry(function, functions_by_name, structs, global_names, is_copied)
+
+
+def _copy_entry(function, functions_by_name, structs, global_names, is_copied) -> None:
     body = getattr(function, "body", None)
     statements = getattr(body, "statements", None)
     if not isinstance(statements, list):
         return
-    functions_by_name = {}
-    for candidate in functions:
-        functions_by_name.setdefault(candidate.name, []).append(candidate)
     written = _written_names(body, functions_by_name)
     candidates = [
         parameter
-        for parameter in getattr(function, "parameters", None) or []
+        for parameter in function.parameters
         if parameter.name in written and is_copied(parameter, structs)
     ]
     if not candidates:
@@ -318,9 +329,7 @@ def copy_written_stage_inputs(program, target) -> None:
     entries = _entries(program)
     if not entries:
         return
-    global_names = _global_names(program)
-    for function, functions, structs in entries:
-        _copy_entry(function, functions, structs, global_names, _is_input_value)
+    _copy_entries(entries, _global_names(program), _is_input_value)
 
 
 def copy_written_uniform_arguments(program) -> None:
@@ -330,6 +339,5 @@ def copy_written_uniform_arguments(program) -> None:
 
 def copy_written_kernel_arguments(program, is_copied=_is_kernel_argument) -> None:
     """Copy the by-value arguments that ``program``'s kernels write into locals."""
-    global_names = _global_names(program)
-    for function, functions, structs in _entries(program, frozenset({"compute"})):
-        _copy_entry(function, functions, structs, global_names, is_copied)
+    entries = _entries(program, frozenset({"compute"}))
+    _copy_entries(entries, _global_names(program), is_copied)

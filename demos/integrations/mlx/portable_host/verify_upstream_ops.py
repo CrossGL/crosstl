@@ -50,6 +50,7 @@ import importlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -1101,18 +1102,8 @@ def worker(args):
             np.random.seed(seed % (1 << 32))
         with metal_source(mx, name, native=host is not None):
             result, subtests = run_upstream_test(name)
-        records.append(
-            {
-                "test": name,
-                "testsRun": result.testsRun,
-                "failures": len(result.failures),
-                "errors": len(result.errors),
-                "skips": len(result.skipped),
-                "dispatchCount": host.dispatch_count - start if host else 0,
-                "seed": seed,
-                **({} if subtests is None else {"subtests": subtests}),
-            }
-        )
+        count = host.dispatch_count - start if host else 0
+        records.append(_test_record(name, result, subtests, count, seed))
         write_json(output / "upstream.json", {"tests": records})
     if audit is not None:
         (output / Path(TRACE_AUDIT).name).write_text(
@@ -1213,6 +1204,30 @@ def run_upstream_test(name):
     return result, dict(tally)
 
 
+def _test_record(name, result, subtests, count, seed):
+    record = {
+        "test": name,
+        "testsRun": result.testsRun,
+        "failures": len(result.failures),
+        "errors": len(result.errors),
+        "skips": len(result.skipped),
+        "dispatchCount": count,
+        "seed": seed,
+        **({} if subtests is None else {"subtests": subtests}),
+    }
+    # Validation happens after the whole group. Later passing tests can push the
+    # original traceback out of the stderr tail printed by report_failed_workers.
+    failures = result.errors or result.failures
+    if failures:
+        lines = failures[0][1].rstrip().splitlines()
+        reason = next(
+            (s for s in reversed(lines) if re.match(r"^[\w.]+(?:Error|Exception):", s)),
+            lines[-1] if lines else "",
+        )
+        record["diagnostic"] = " ".join(reason.split())[:400]
+    return record
+
+
 def validate_upstream(record, *, native, inventory=UPSTREAM_TESTS):
     tests = record.get("tests", [])
     if [item.get("test") for item in tests] != list(inventory):
@@ -1227,7 +1242,15 @@ def validate_upstream(record, *, native, inventory=UPSTREAM_TESTS):
             or type(count) is not int
             or (count <= 0 if dispatches else count != 0)
         ):
-            raise ValueError(f"Unchanged upstream test failed: {item.get('test')}")
+            counts = ", ".join(f"{key}={item.get(key)!r}" for key in expected)
+            required = "positive" if dispatches else "zero"
+            detail = item.get("diagnostic")
+            raise ValueError(
+                f"Unchanged upstream test failed: {item.get('test')} "
+                f"(test seed {item.get('seed')}, {counts}, dispatchCount={count!r}, "
+                f"expected skips={skips} and {required} dispatches)"
+                + (f" {detail}" if detail else "")
+            )
         upstream_subtest_shards.validate(
             item["test"], item.get("subtests"), ran=not skips
         )

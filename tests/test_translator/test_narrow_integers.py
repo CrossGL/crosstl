@@ -9,6 +9,7 @@ import crosstl
 from crosstl.translator import ast as A
 from crosstl.translator.semantics import (
     legalize_narrow_integers,
+    narrow,
 )
 from crosstl.translator.semantics.narrow import (
     NARROW_TARGETS,
@@ -125,6 +126,31 @@ def spirv_masks(output, mask):
 def test_narrow_spellings(name, kind, bits, lanes):
     narrow = narrow_from_name(name)
     assert (narrow.kind, narrow.bits, narrow.lanes) == (kind, bits, lanes)
+
+
+def test_narrow_scan_checks_only_present_declarations_and_keeps_conversions(
+    monkeypatch,
+):
+    widened = narrow.widened
+    inspected = []
+
+    def record(declared):
+        inspected.append(declared)
+        return widened(declared)
+
+    monkeypatch.setattr(narrow, "widened", record)
+    wide = A.PrimitiveType("int")
+    variable = A.VariableNode("x", wide, A.IdentifierNode("input_value"))
+    assert not narrow.mentions_narrow(variable)
+    assert inspected == [wide]
+
+    # A conversion can be the only narrow use, even without a declaration.
+    operand = A.IdentifierNode("x")
+    assert narrow.mentions_narrow(A.CastNode(operand, A.PrimitiveType("int16_t")))
+    assert narrow.mentions_narrow(
+        A.FunctionCallNode(A.IdentifierNode("uchar"), [operand])
+    )
+    assert narrow.mentions_narrow(A.VariableNode("y", A.PrimitiveType("uint8_t")))
 
 
 @pytest.mark.parametrize("name", ["int", "uint", "min16int", "min16uint", "uint4"])

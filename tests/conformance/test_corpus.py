@@ -811,7 +811,8 @@ def test_units_option_measures_only_the_named_programs(tmp_path, monkeypatch):
     ]
     measured = []
 
-    def measure(chosen, *_):
+    def measure(chosen, *_, entry_workers):
+        assert entry_workers == 1
         measured.extend(unit.path for unit in chosen)
         return []
 

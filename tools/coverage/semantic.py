@@ -83,7 +83,15 @@ CROSS_COMPILED = {
 }
 # Feature groups whose SPIR-V does not identify them: glam writes Vec3's methods in plain Rust arithmetic, so
 # ``Vec3::dot`` lowers to multiplies and adds rather than to OpDot.
-UNIDENTIFIED = {("rust", "vec3"): "glam computes it with Rust arithmetic"}
+UNIDENTIFIED = {
+    ("rust", "vec3"): "glam computes it with Rust arithmetic",
+    # The addresses and bounds checks of loads and stores lower alike. The actual memory accesses
+    # are stripped by identify(), so distinguish these operations by their CrossGL spelling.
+    (
+        "rust",
+        "byte_addressable_buffer",
+    ): "byte offsets and bounds checks do not identify a memory access",
+}
 # Instructions that only move or address values, or structure control flow. They never identify a call; the
 # unreachable block after a call that never returns, such as Rust's ``kill() -> !``, ends in OpUnreachable, and the
 # match by which spirv_std turns a ray query's intersection type into an enumeration lowers to OpSwitch.

@@ -142,6 +142,12 @@ class RustValueMixin:
         value = self.rust_workgroup_reference_place(
             name
         ) or self.lazy_static_identifier_expression(name)
+        if (
+            self.acceleration_locals
+            and name in self.acceleration_locals
+            and not self.assignment_lhs_depth
+        ):
+            return f"(&{value})"
         if self.should_clone_identifier_value(name):
             return self.clone_value_expression(value)
         return value
@@ -1001,6 +1007,8 @@ class RustValueMixin:
         else:
             type_name = str(type_name)
         self.variable_types[name] = type_name
+        if self.acceleration_locals:
+            self.acceleration_locals.discard(name)
         if scope == "local":
             self.local_variable_names.add(name)
 

@@ -29,7 +29,7 @@ void run(__global const int* in, __global int* out) {
   __local int all[13], some[6];
   event_t events[2];
   events[0] = async_work_group_copy(all, in + 2, 13, 0);
-  events[1] = async_work_group_strided_copy(some, &in[1], 6, 4, events[0]);
+  events[1] = async_work_group_strided_copy(some, &in[1], 6, 4, 0);
   wait_group_events(2, events);
   size_t id = get_local_id(0);
   for (size_t i = id; i < 13; i += 4) all[i] *= 10;
@@ -60,12 +60,12 @@ def test_copies_move_every_element_once(tmp_path, target):
     assembly = code if target == "vulkan" else execution.as_spirv(TARGETS[target], code)
     assert assembly, code
     values = [100 + n for n in range(32)]
-    buffers = [struct.pack("<32i", *values), bytes(128)]
+    buffers = [struct.pack("<32i", *values), bytes(132)]
     _, out = _run(tmp_path, env, assembly, buffers)
-    out = struct.unpack("<32i", out)
+    out = struct.unpack("<33i", out)
     assert out[:18:3] == tuple(values[1:25:4])
     assert not any(out[n] for n in range(20) if n % 3)
-    assert out[20:] == tuple(10 * value for value in values[2:14])
+    assert out[20:] == tuple(10 * value for value in values[2:15])
 
 
 def test_the_index_avoids_the_names_of_the_program(tmp_path):

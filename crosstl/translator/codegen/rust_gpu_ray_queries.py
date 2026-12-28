@@ -31,6 +31,8 @@ import re
 from ..ast import (
     ArrayAccessNode,
     BinaryOpNode,
+    BlockNode,
+    ForInNode,
     FunctionCallNode,
     IdentifierNode,
     LiteralNode,
@@ -40,6 +42,7 @@ from ..ast import (
     RayQueryOpNode,
     StructMemberNode,
     StructNode,
+    VariableNode,
     VectorType,
 )
 from ..ray_query_vocabulary import (
@@ -47,6 +50,8 @@ from ..ray_query_vocabulary import (
     ray_query_constant,
     ray_query_type_flags,
 )
+from ..semantics.declaration_scopes import BindingRenamer, FreshNames, _repeats
+from ..semantics.hub_types import iter_functions
 from .ast_walk import walk_ast_values
 from .c_reference_parameters import OUTPUT_QUALIFIERS
 
@@ -558,6 +563,37 @@ def _type_spelling(generator, type_node):
     return generator.type_name_string(type_node) if type_node is not None else ""
 
 
+def _separate_handle_names(ast, names, module_scope):
+    """Local handles own their value. A nested declaration must not change how its namesake is read."""
+    globals_ = {node.name for node in module_scope}
+    taken = None
+    for function in iter_functions(ast):
+        if not isinstance(function.body, BlockNode):
+            continue
+        outer = globals_ | {p.name for p in function.parameters or []}
+        declared = set(outer)
+        possible = set(names)
+        repeated = set()
+        for node in function.body.walk():
+            if isinstance(node, VariableNode):
+                name = node.name
+                if node.var_type is None:
+                    # An inferred local may alias another handle.
+                    possible.add(name)
+            elif isinstance(node, ForInNode) and isinstance(node.pattern, str):
+                name = node.pattern
+            else:
+                continue
+            if name in declared:
+                repeated.add(name)
+            declared.add(name)
+        if possible & repeated:
+            if taken is None:
+                taken = FreshNames(ast).taken
+            renamer = BindingRenamer(taken, _repeats(possible & repeated, outer))
+            renamer.statements(function.body.statements or [], {})
+
+
 def _refuse_queries_outside_locals(generator, ast):
     """Refuse each ``RayQuery`` that is a parameter, a return value, a struct member or a module-scope variable."""
     module_scope = list(getattr(ast, "global_variables", None) or [])
@@ -569,7 +605,15 @@ def _refuse_queries_outside_locals(generator, ast):
                 f"ray query: '{node.name}' is declared at module scope; spirv-std makes a query only as a "
                 "function local with ray_query!"
             )
+    handles = set()
     for value in walk_ast_values(ast):
+        if isinstance(value, VariableNode):
+            declared = value.var_type
+            if declared is None:
+                declared = getattr(value.initial_value, "function", None)
+            name = getattr(declared, "name", declared)
+            if isinstance(name, str) and name in ACCELERATION_STRUCTURE_TYPE_NAMES:
+                handles.add(value.name)
         if isinstance(value, StructNode):
             for member in value.members or []:
                 if is_ray_query_type(
@@ -597,6 +641,8 @@ def _refuse_queries_outside_locals(generator, ast):
                     for qualifier in getattr(parameter, "qualifiers", None) or []
                     if str(qualifier).lower() not in OUTPUT_QUALIFIERS
                 ]
+    if handles:
+        _separate_handle_names(ast, handles, module_scope)
 
 
 def prepare_rust_gpu_ray_queries(generator, ast):

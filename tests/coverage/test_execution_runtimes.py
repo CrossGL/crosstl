@@ -237,6 +237,41 @@ def test_slang_probes_run_in_the_environment_of_the_spirv_slangc_writes(
     assert result.runtime == hlsl.runtime == "vulkan-lavapipe"
 
 
+@pytest.mark.parametrize("direction", ["input", "output"])
+@pytest.mark.parametrize("written, expected", [(0, "supported"), (1, "wrong")])
+def test_native_spirv_probe_and_translation_keep_their_own_versions(
+    monkeypatch, direction, written, expected
+):
+    environments = []
+    fake_harness(monkeypatch, "preserved", written, "vulkan-lavapipe", environments)
+    # The SPIR-V pointer probes come from slangc, while CrossGL writes SPIR-V 1.0.
+    native = "; SPIR-V\n; Version: 1.5\n; reads fin\n"
+    translated = "; SPIR-V\n; Version: 1.0\n; reads fin\n"
+    probe = Result(
+        Feature("spirv", "type", "pointer-local", None),
+        direction,
+        "supported",
+        sources=(native, translated),
+    )
+    [result], used = execution.run([probe], workers=1)
+    assert environments == ["vulkan1.1", "vulkan1.2"]
+    assert result.outcome == expected
+    assert used == ["vulkan-lavapipe"]
+
+
+def test_local_size_id_requires_maintenance4_for_modern_spirv():
+    mode = "   OpExecutionModeId %main LocalSizeId %size %one %one\n"
+    module = "; SPIR-V\n; Version: 1.5\n"
+    assert execution._assembly_environment("spirv", module + mode) == "vulkan1.3"
+    assert execution._assembly_environment("spirv", module + ";" + mode) == "vulkan1.2"
+    assert (
+        execution._assembly_environment("spirv", module + 'OpName %foo "LocalSizeId"')
+        == "vulkan1.2"
+    )
+    assert execution._assembly_environment("spirv", mode) == "vulkan1.1"
+    assert execution._assembly_environment("glsl", module + mode) == "vulkan1.1"
+
+
 def _sine(language: str) -> Feature:
     # Rust's sine is a method of the Float trait; the other languages call a function.
     name, spelling = ("Float::sin", ".sin") if language == "rust" else ("sin", "")

@@ -25,6 +25,32 @@ ADD = method("IVec3::saturating_add_unsigned", INT3, INT3, UINT3)
 SUB = method("IVec3::saturating_sub_unsigned", INT3, INT3, UINT3)
 
 
+def test_float_classification_reads_both_signs_and_all_exponent_boundaries():
+    feature = method("Float::classify", Type("", opaque="FpCategory"), Type("float"))
+    values = execution.probe_inputs(feature, "fin")
+    assert values.dtype == np.float32
+    positive, negative = values[:7], values[7:14]
+    assert not np.signbit(positive).any() and np.signbit(negative).all()
+    assert np.array_equal(negative, -positive, equal_nan=True)
+    limits = np.finfo(np.float32)
+    assert positive[0] == 0
+    assert positive[1] == limits.smallest_subnormal
+    assert positive[2] == np.nextafter(limits.tiny, np.float32(0))
+    assert positive[3] == limits.tiny
+    assert positive[4] == limits.max
+    assert np.isposinf(positive[5]) and np.isnan(positive[6])
+    ordinary = execution.inputs("fin")
+    assert np.array_equal(values[14:], ordinary[14:])
+    assert np.array_equal(
+        execution.probe_inputs(feature, "iin"), execution.inputs("iin")
+    )
+    for other in (
+        method("Float::abs", Type("float"), Type("float")),
+        method("Float::classify", UINT, Type("float"), language="glsl"),
+    ):
+        assert np.array_equal(execution.probe_inputs(other, "fin"), ordinary)
+
+
 @pytest.mark.parametrize("name", ["saturating_div", "wrapping_div"])
 def test_integer_division_probes_never_trap_on_a_zero_divisor(name):
     feature = method(f"IVec3::{name}", INT3, INT3, INT3)
@@ -38,11 +64,18 @@ def test_integer_division_probes_never_trap_on_a_zero_divisor(name):
     assert np.array_equal(data, execution.probe_inputs(feature, "iin"))
 
 
-def test_checked_integer_division_still_gets_zero_divisors():
-    checked = method("IVec3::checked_div", INT3, INT3, INT3)
+def test_checked_integer_division_exercises_both_undefined_quotients():
+    checked = method("IVec3::checked_div", Type.other("Option<IVec3>"), INT3, INT3)
     data = execution.probe_inputs(checked, "iin")
-    assert np.array_equal(data, execution.inputs("iin"))
     assert 0 in data[3 : execution.THREADS + 5]
+    assert (INT_MIN, -1) in set(zip(data, data[3:]))
+    assert np.array_equal(data, execution.probe_inputs(checked, "iin"))
+    assert np.array_equal(
+        execution.inputs("iin"),
+        execution.probe_inputs(
+            method("IVec3::checked_div", INT3, INT3, INT3, language="slang"), "iin"
+        ),
+    )
 
 
 def test_the_rust_probe_reads_both_operands_from_i_and_stores_a_4_vector():
@@ -160,25 +193,49 @@ def test_a_translation_may_write_the_exact_value_of_a_function_rust_gpu_approxim
     assert execution.functions(method(f"Vec3::{name}", INT3, INT3)) is None
 
 
+def test_checked_word_comparison_rejects_false_none_and_different_nan_payloads():
+    # Native rust-gpu can return None for a valid zero sum. The exact result is required, including the tag.
+    pad = execution._UNWRITTEN
+    native = np.array([0, 0, 0, 0, pad], dtype=np.uint32)
+    exact = np.array([0, 0, 0, 1], dtype=np.uint32)
+    correct = np.append(exact, np.uint32(pad))
+    assert not execution.difference(native, correct, exact, checked_vector=True)
+    assert "word 3" in execution.difference(native, native, exact, checked_vector=True)
+    for i in range(len(correct)):
+        corrupt = correct.copy()
+        corrupt[i] ^= np.uint32(1)
+        assert f"word {i}" in execution.difference(
+            native, corrupt, exact, checked_vector=True
+        )
+    # -1 and -2 both encode float NaNs but remain different integer results.
+    a, b = np.array([0xFFFFFFFF, 0xFFFFFFFE], dtype=np.uint32).reshape(2, 1)
+    assert not execution.difference(a, b)
+    assert "word 0" in execution.difference(a, b, checked_vector=True)
+
+
 @pytest.mark.parametrize(
     "name, second, sign",
     [
         ("checked_add", INT3, 1),
         ("checked_sub", INT3, -1),
         ("checked_add_unsigned", UINT3, 1),
+        ("checked_sub_unsigned", UINT3, -1),
     ],
 )
-def test_a_translation_may_write_the_checked_sum_where_rust_gpu_returns_none(
-    name, second, sign
-):
+def test_checked_sums_require_every_component_and_the_option_tag(name, second, sign):
     feature = method(f"IVec3::{name}", Type.other("Option<IVec3>"), INT3, second)
     words = execution.exact_words(feature, "spirv", "")
-    signed = execution.inputs("iin")
-    other, start = (signed, 3) if second == INT3 else (execution.inputs("uin"), 0)
-    for i in (0, 9, 63):
-        for k in range(3):
-            exact = int(signed[i + k]) + sign * int(other[i + start + k])
-            assert words[4 * i + k].astype(np.int32) == exact
-        assert words[4 * i + 3] == execution._UNWRITTEN
+    signed = execution.probe_inputs(feature, "iin")
+    other, start = (
+        (signed, 3) if second == INT3 else (execution.probe_inputs(feature, "uin"), 0)
+    )
+    assert set(words[3::4]) == {0, 1}
+    for i in range(execution.THREADS):
+        exact = [
+            int(signed[i + k]) + sign * int(other[i + start + k]) for k in range(3)
+        ]
+        valid = all(INT_MIN <= value <= INT_MAX for value in exact)
+        expected = [*exact, 1] if valid else [0, 0, 0, 0]
+        assert words[4 * i : 4 * i + 4].view(np.int32).tolist() == expected
     unsigned = method(f"UVec3::{name}", Type.other("Option<UVec3>"), UINT3, second)
     assert execution.exact_words(unsigned, "spirv", "") is None
