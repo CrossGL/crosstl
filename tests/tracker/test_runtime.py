@@ -59,7 +59,8 @@ def test_execution_faults_survive_the_report_without_changing_compiler_scores():
     assert finding.key == f"runtime/pair/glsl/spirv/{DEVICE}"
     assert items_of(finding.body) == {"function/sin", "function/cos"}
     assert (
-        "--backend spirv --pairs published/coverage.json --feature cos" in finding.body
+        f"--backend spirv --pairs published/coverage.json --runtimes {DEVICE} --feature cos"
+        in finding.body
     )
     assert "`features/`" in finding.body and "`features/pairs/`" in finding.body
     assert "--execute --keep probes --output replay.json" in finding.body

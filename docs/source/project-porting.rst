@@ -2293,6 +2293,29 @@ compound assignments produce
 operators retain their ownership. Integer, half-only and binary64 arithmetic,
 stored operand words and the other arithmetic profiles are unchanged.
 
+HLSL sources can select the same policy for explicit runtime products.
+For example, a project matching the Direct3D 11 signed flush-to-zero rule
+for multiplication can use the following setting.
+
+.. code-block:: toml
+
+   [project.source_options.directx]
+   binary32_multiplication_profile = "rne-flush"
+
+The default leaves native multiplication in place, consistent with DXC's
+default ``-denorm any``. For single-file translation pass
+``source_options={"binary32_multiplication_profile": "rne-flush"}`` to
+``translate``. Use ``"rne-gradual"`` to retain subnormals instead. Both
+explicit modes add integer code and prevent contraction at the product.
+
+For HLSL the policy covers binary32 scalar and matching vector ``*``,
+including scalar splats, and ``*=`` on simple float variables with a
+side-effect-free right operand. Unknown operand types, mismatched vector
+widths and unproven compound updates produce
+``project.translate.hlsl-multiplication-profile-unsupported``.
+Matrix operations, overloaded operators, constant expressions, other
+arithmetic and intrinsic expansions keep their existing lowering.
+
 Reports, manifests and runtime packages retain ``binary32MultiplicationProfile``
 and validate it against resolved source, target and path-specific options.
 Saved CrossGL retains the implementation. This profile introduces an explicit
@@ -2776,6 +2799,25 @@ lanes. Such a matrix becomes the vector of the lane's two elements, and a produc
 reads the elements of the other lanes. The kernel requires subgroups of exactly
 32 lanes: the host has to ask for that width where the target can state it, and
 the shader does nothing on a device that runs it with another one.
+
+For native SPIR-V, select the target ``vulkan-khr-cooperative-matrix``.
+The project writes its assembly under ``vulkan/`` and records the requested
+profile in ``provenance.targetProfile``. Use separate invocations and output
+directories for different Vulkan profiles. Changing the profile invalidates a
+translation checkpoint.
+
+All invocations in a subgroup must reach each dynamic cooperative matrix
+instruction together. CrossTL checks enclosing branches, loop exits and the
+arguments at each call to a helper. A loop with a specialization constant
+bound and an induction variable can satisfy this rule. A break depending on
+``gl_LocalInvocationIndex`` can leave some lanes behind on the next iteration.
+
+When participation cannot be proved, translation stops with
+``project.translate.spirv-cooperative-matrix-unverified``. The diagnostic
+records the operation, ``uniformity`` and ``controllingExpression`` under
+``details.cooperativeMatrix``. Structural validation alone cannot detect this
+condition. A successful translation still requires the host to check that the
+device supports the requested matrix shapes, types and subgroup scope.
 
 Two optional target policies are available through project source options:
 

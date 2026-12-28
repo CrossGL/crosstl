@@ -9,6 +9,9 @@ GLSL's two variables are arrays of ``int`` (GLSL 4.60 section 7.1.5), while HLSL
 ``[u32; 1]``. For GLSL the parameter is therefore a local variable of its own type, which starts as word 0 of
 ``gl_SampleMaskIn`` unless it is ``out``, and is written to word 0 of ``gl_SampleMask`` where the entry point returns
 unless it is an input.
+
+HLSL and Slang expose a single uint on SV_Coverage. Keep an output array local
+to the entry point, then copy word zero to that scalar at every return.
 """
 
 from __future__ import annotations
@@ -17,9 +20,11 @@ import copy
 
 from .. import ast as A
 from ..codegen.generic_pointer_spaces import program_function_nodes
-from ..refusals import SlangRefusal
+from ..refusals import DirectXRefusal, SlangRefusal
+from .hlsl_unsigned_system_values import TARGETS as HLSL_TARGETS
 from .hub_types import call_name
 from .rewrite import call, child_slots, get_child, set_child
+from .stage_varyings import stage_name
 from .storage_blocks import _walk
 
 __all__ = [
@@ -198,11 +203,16 @@ def place_slang_mask_word(function, parameter):
     array = parameter.param_type
     if not isinstance(array, A.ArrayType):
         return
+    _place_mask_word(function, parameter, array, "slang")
+
+
+def _place_mask_word(function, parameter, array, target):
     size = getattr(array.size, "value", array.size)
     if str(size) != "1" or not _is_scalar(array.element_type):
-        raise SlangRefusal(
-            "Slang SV_Coverage requires a single 32-bit integer mask word"
-        )
+        reason = "SV_Coverage requires a single 32-bit integer mask word"
+        if target == "slang":
+            raise SlangRefusal(f"Slang {reason}")
+        raise DirectXRefusal(f"DirectX {reason}")
 
     local = parameter.name
     (name,) = entry_local_names(function, local, "_word")
@@ -232,11 +242,14 @@ def place_slang_mask_word(function, parameter):
 def separate_inout_sample_masks(program, target) -> None:
     """Split the sample masks of ``program``'s fragment entry points for a ``target`` with two variables."""
     glsl = target in _GLSL_TARGETS
-    if not glsl and target not in _TARGETS:
+    hlsl = target in HLSL_TARGETS
+    if not glsl and not hlsl and target not in _TARGETS:
         return
     names = _NAMES | _INPUT_NAMES if glsl or target == "slang" else _NAMES
-    functions = {f.name: f for f in program_function_nodes(program)}
+    functions = None
     for stage in (getattr(program, "stages", None) or {}).values():
+        if hlsl and stage_name(stage) != "fragment":
+            continue
         function = getattr(stage, "entry_point", None)
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
@@ -247,8 +260,18 @@ def separate_inout_sample_masks(program, target) -> None:
             )
             if attribute is None:
                 continue
-            index = function.parameters.index(parameter)
+            if hlsl and not (
+                isinstance(parameter.param_type, A.ArrayType)
+                and "out" in {str(q).lower() for q in parameter.qualifiers or []}
+            ):
+                continue
+            if functions is None:
+                functions = {f.name: f for f in program_function_nodes(program)}
             _hold_changing_results(function.body, parameter.name, function, functions)
+            if hlsl:
+                _place_mask_word(function, parameter, parameter.param_type, target)
+                continue
+            index = function.parameters.index(parameter)
             if glsl:
                 _place_glsl_mask(function, index, parameter, attribute)
                 continue

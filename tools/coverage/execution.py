@@ -1,4 +1,4 @@
-"""Run supported compute probes on a GPU runtime and compare what they compute with the native probe.
+"""Run supported compute probes on a device and compare what they compute with the native probe.
 
 A translation the reference tool accepts can still compute something else. Where Core's conformance harness
 (``tests/conformance``) has a runtime for a language, the native probe and CrossTL's translation run there on the
@@ -9,7 +9,9 @@ translation that turns those buffers into something else, such as pointers in a 
 probe's place.
 
 Slang, WGSL and Rust normally run as the SPIR-V that the language's reference compiler (slangc, naga or rust-gpu)
-writes for them, on the harness's Vulkan runtime. Selected WGSL probes run directly on WebGPU. HLSL probes on a
+writes for them, on the harness's Vulkan runtime. Selected WGSL probes run directly on WebGPU. A WGSL workgroup
+reference that naga 30 cannot lower to valid SPIR-V can also run there while its translation runs on Vulkan.
+HLSL probes on a
 host without the harness's Direct3D 12 runtime run as the SPIR-V DXC writes. The two go through the same compiler, so a
 difference between them comes from the translation. A probe the compiler cannot
 lower keeps its validation result, and so does one whose SPIR-V declares a 16-bit float, because lavapipe skips
@@ -68,15 +70,15 @@ is the exact saturated sum or difference (:func:`saturations`). For checked vect
 result into ``None``, so both the components and the tag must equal the exact checked result (:func:`checked_sums`).
 rust-gpu also lowers ``f32``'s ``cbrt``, ``exp_m1``,
 ``ln_1p`` and ``powi`` to less precise instructions that are undefined for a negative base, so a translated word matches
-there when it is the function's exact value within :data:`_FUNCTION_ERROR` (:func:`functions`). Any other word still
-differs.
+there when it is the function's exact value within :data:`_FUNCTION_ERROR` (:func:`functions`). For a negative
+base, ``cbrt`` and ``powi`` must meet this bound even when the native probe writes the same word.
 
 The two probes of a translation matrix cell come from different compilers, which may compute a function that need not
 round correctly, such as ``normalize``, in other steps, and may lose the sign of a zero. Vulkan allows both, so a cell's
 floats match within a few rounding errors there (:func:`rounding`).
 
 A cell of the translation matrix (:mod:`.pairs`) translates a native probe in one language into another. The two run
-on the same runtime only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
+on the same device in a matrix cell only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
 for HLSL and glslang for GLSL, on the Vulkan runtime. A translation out of Metal, CUDA, HIP, OpenCL C or Mojo has no
 native probe that runs there. The target's probe stands in when it has the same semantics, with CUDA and OpenCL C numeric
 widths supplied independently of the Vulkan device (:func:`stands_in`). Those languages, apart from Metal,
@@ -95,14 +97,24 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import executed, gles_compute, lanes, lowering, ray_addresses, tint, validators
+from . import (
+    executed,
+    gles_compute,
+    lanes,
+    lowering,
+    opencl_compute,
+    ray_addresses,
+    tint,
+    validators,
+)
 from .model import Feature, Result, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .storage_probes import BufferProbe, buffer_probe
+from .storage_writes import expected as expected_storage_write
 
 # Row comparators with their own native host. Each decides which two-source compute probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
-_DIRECT = {"gles": gles_compute}
+_DIRECT = {"gles": gles_compute, "opencl": opencl_compute}
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
 SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spvasm"}
@@ -234,6 +246,7 @@ RUNTIME_FAILURES = frozenset({"timeout", "runtime-error"})
 _BROKEN = {
     "memory-corruption": "writes outside its output buffer or into its input buffer",
     "driver-rejected": REJECTED,
+    "diverged": DIVERGED,
 }
 # How much of the runtime's message for a rejected translation its diagnostic quotes, after the first line.
 _QUOTED_LINES = 6
@@ -448,6 +461,15 @@ def runs(language: str) -> bool:
     return language in _DIRECT or language in SUFFIXES or language in VIA_SPIRV
 
 
+def reserves_input_slot(language: str) -> bool:
+    """Only fixed-slot hosts bind an unread input before the output.
+
+    OpenCL dispatches by positional kernel arguments. Adding a buffer to a
+    no-input probe would also change the signatures used by its device tests.
+    """
+    return language == "gles" or language in SUFFIXES or language in VIA_SPIRV
+
+
 def languages(result: Result) -> tuple[str, str]:
     """The languages of ``result``'s native probe and of its translation: the feature's own for a row's result, and
     the cell's source and target for a translation matrix result (:mod:`.pairs`), whose native probe is the target's
@@ -537,6 +559,28 @@ def inputs(buffer: str, atomic: bool = False):
             if buffer != "fin" or word == _UNWRITTEN:
                 words[element::8] = word
     return data
+
+
+def direct_inputs(name: str, buffer: str):
+    """Inputs for native buffer readbacks that can verify the short-circuit probe's unwritten lanes."""
+    import numpy as np
+
+    if name == "short-circuit-logic":
+        # Exercise zero divisors, both sides of || and both paths that leave the output untouched.
+        if buffer == "fin":
+            return np.resize(np.array([2, -1, 2, 2, 1, -1], np.float32), THREADS + SPAN)
+        if buffer == "iin":
+            return np.resize(np.array([1, 0, -1, 2, 0, 1], np.int32), THREADS + SPAN)
+    return inputs(buffer)
+
+
+def short_circuit_writes(kind: str, words) -> bool:
+    """Require the exact pattern, including untouched lanes 3 and 4 in each block of six."""
+    import numpy as np
+
+    one, two = np.array([1.0, 2.0], np.float32).view(np.uint32)
+    expected = np.array([one, two, two, _UNWRITTEN, _UNWRITTEN, two], np.uint32)
+    return kind == "float" and np.array_equal(words, np.resize(expected, THREADS))
 
 
 def probe_inputs(feature: Feature, buffer: str):
@@ -730,14 +774,36 @@ def functions(feature: Feature):
         or signature.result != Type("float")
     ):
         return None
-    x = inputs("fin")[:THREADS].astype(np.float64)
+    x = probe_inputs(feature, "fin")[:THREADS].astype(np.float64)
     if name == "powi":
-        exact = x ** inputs("iin")[:THREADS]
+        exact = x ** probe_inputs(feature, "iin")[:THREADS]
     else:
         exact = {"cbrt": np.cbrt, "exp_m1": np.expm1, "ln_1p": np.log1p}[name](
             np.where((name == "ln_1p") & (x < -1.0), np.nan, x)
         )
     return exact.astype(np.float32).view(np.uint32)
+
+
+def _negative_power_error(feature: Feature, translated, exact) -> str:
+    """Require the mathematical result where rust-gpu's floating-point Pow has undefined behavior."""
+    if feature.language != "rust" or feature.name not in ("Float::cbrt", "Float::powi"):
+        return ""
+
+    import numpy as np
+
+    negative = probe_inputs(feature, "fin")[: len(exact)] < 0
+    actual = translated[: len(exact)].view(np.float32)
+    expected = exact.view(np.float32).astype(np.float64)
+    wrong = negative & ~np.isclose(actual, expected, rtol=_FUNCTION_ERROR, atol=0)
+    if not wrong.any():
+        return ""
+    word = int(np.argmax(wrong))
+    return (
+        f"{DIVERGED}'s mathematical definition\n"
+        f"rust-gpu lowers {feature.name} to GLSL.std.450 Pow, undefined for a negative base. "
+        f"At word {word} the translation writes {int(translated[word]):#010x}, "
+        f"expected {int(exact[word]):#010x}."
+    )
 
 
 def _elementwise_float(kind: Type) -> bool:
@@ -834,8 +900,9 @@ def difference(
             )
         if floating and exact_within:
             values = exact.view(np.float32).astype(np.float64)
-            error = np.abs(written.view(np.float32) - values)
-            differ[:count] &= ~(error <= exact_within * np.abs(values))
+            differ[:count] &= ~np.isclose(
+                written.view(np.float32), values, rtol=exact_within, atol=0
+            )
     if floating and within is not None:
         wide = [np.where(np.isfinite(f), f, np.nan).astype(np.float64) for f in floats]
         largest = np.fmax(np.fmax(np.abs(wide[0]), np.abs(wide[1])), _LARGEST_DOT)
@@ -871,17 +938,32 @@ def _case(
     slots=None,
     omitted_input=False,
     receiver: BufferProbe | None = None,
+    storage_write=None,
 ):
     import numpy as np
 
     from tests.conformance.cases import Case
 
+    if receiver and identity.endswith("-translated"):
+        receiver, data = receiver.translated(data)
+
     def check(_, output):
         capture[identity] = np.array(output)
         if receiver and identity.endswith("-native"):
             return receiver.check_native(output)
+        if storage_write is not None and output[0] != 0:
+            return False, {
+                "reason": "the storage probe must also write zero to outp[0]"
+            }
         return True, {}
 
+    threads, out_count = THREADS, THREADS * WORDS
+    if receiver:
+        threads, out_count = receiver.threads, receiver.out_count
+    elif storage_write is not None:
+        # Write-only image templates store to a fixed texel. A second lane would race
+        # the first. Guard the output immediately after the one zero they also write.
+        threads = out_count = 1
     return Case(
         id=identity,
         cls="coverage",
@@ -889,10 +971,11 @@ def _case(
         rule="coverage probe",
         inputs=data,
         out_dtype=np.uint32,
-        threads=receiver.threads if receiver else THREADS,
+        threads=threads,
         group=group,
-        out_count=receiver.out_count if receiver else THREADS * WORDS,
+        out_count=out_count,
         writable_inputs=receiver.writable_inputs if receiver else (),
+        storage_write=storage_write,
         check=check,
         constants=constants,
         slots=slots,
@@ -922,11 +1005,13 @@ def rebinding(
     input_count: int = 1,
     native_slots: tuple[int, ...] | None = None,
     translated_slots: tuple[int, ...] | None = None,
+    translated_input_count: int | None = None,
     omitted: str = "",
 ) -> str:
     """Why the harness cannot bind the ``translated`` probe the way it binds the ``native`` one, or an empty string
     when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
     both get a constants block. ``input_count`` is the number of storage inputs the host supplies to both probes.
+    ``translated_input_count`` replaces that count for a translation that binds just a queue's counter.
     A kernel's translated storage slots can differ from its stand-in's when the kernel declares global constants.
     """
     from tests.conformance.interface import (
@@ -946,7 +1031,11 @@ def rebinding(
                 runs_as,
                 1,
                 constants,
-                input_count=input_count,
+                input_count=(
+                    translated_input_count
+                    if role == "translated" and translated_input_count is not None
+                    else input_count
+                ),
                 slots=slots,
                 omitted_input=role == omitted,
             )
@@ -1000,14 +1089,22 @@ def _execute(
     for index, result in chunk:
         omitted = ""
         receiver = buffer_probe(result, via_spirv=via_spirv)
+        names = input_buffers(result.sources[0])
         data = (
             receiver.inputs()
             if receiver
-            else tuple(
-                probe_inputs(result.feature, name)
-                for name in input_buffers(result.sources[0])
-            )
+            else tuple(probe_inputs(result.feature, name) for name in names)
         )
+        write = None
+        if runs_as in ("spirv", "glsl") and (
+            expected := expected_storage_write(result.feature)
+        ):
+            if names != ("fin",):
+                skipped[index] = (
+                    "its single-texel store requires a single float input buffer"
+                )
+                continue
+            data[0][0], write = expected
         if via_spirv:
             # A matrix cell's native HLSL probe runs with the memory layout Direct3D gives its buffers, which is
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that
@@ -1111,6 +1208,7 @@ def _execute(
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
                 receiver=receiver,
+                storage_write=write,
             )
             # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
             if (
@@ -1130,6 +1228,7 @@ def _execute(
             input_count=len(data),
             native_slots=native_slots,
             translated_slots=slots,
+            translated_input_count=len(slots) - 1 if receiver else None,
             omitted=omitted,
         )
     if not cases:
@@ -1188,14 +1287,17 @@ def _judge(
     index: int,
     *,
     floating: bool = False,
+    webgpu_words=None,
 ) -> Result:
     """``result`` with the verdict of its run, or with the reason the run gave none in ``unrun``."""
     if not native or not translated:
         role = "its translation" if native else "its native probe"
         return replace(result, unrun=f"the harness recorded no run of {role}")
-    if native["outcome"] != "preserved":
+    if webgpu_words is None and native["outcome"] != "preserved":
         return replace(result, unrun=_unran("its native probe", native))
     runtime = native["runtime"]
+    if webgpu_words is not None:
+        runtime = _MIXED + runtime
     if lowered and translated["outcome"] == "driver-rejected":
         return replace(
             result,
@@ -1204,13 +1306,17 @@ def _judge(
     compilers = " and ".join(
         dict.fromkeys(
             validators.TOOLS[spoken]
-            for spoken in languages(result)
+            for spoken in (
+                languages(result) if webgpu_words is None else (result.into,)
+            )
             if spoken != "spirv"
         )
     )
     where = f"on {runtime}" + (
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""
     )
+    if translated["outcome"] == "interface-changed":
+        rebound = translated.get("message") or rebound
     stand_in = ""
     if result.reference:
         stand_in = f"\n{STAND_IN}, because no {result.feature.language} probe runs on this runtime."
@@ -1235,8 +1341,11 @@ def _judge(
         status = translated["outcome"]
         failed = (
             status in RUNTIME_FAILURES
-            and translated.get("runtime") == runtime
-            and (native.get("execution") or {}).get("status") == "executed"
+            and translated.get("runtime") == native["runtime"]
+            and (
+                webgpu_words is not None
+                or (native.get("execution") or {}).get("status") == "executed"
+            )
             and (translated.get("execution") or {}).get("status") == status
         )
         return replace(
@@ -1246,10 +1355,14 @@ def _judge(
         )
     # These readbacks include additional buffers. Compare their mixed words exactly.
     receiver = buffer_probe(result, via_spirv=via_spirv)
+    native_words = (
+        webgpu_words if webgpu_words is not None else outputs[f"{index:05d}-native"]
+    )
     if receiver:
         within = None
+        native_words = receiver.comparable_words(native_words)
     found = difference(
-        outputs[f"{index:05d}-native"],
+        native_words,
         outputs[f"{index:05d}-translated"],
         exact,
         within,
@@ -1257,6 +1370,13 @@ def _judge(
         floating=floating,
         checked_vector=is_checked_vector(result.feature),
     )
+    if exact is not None:
+        found = (
+            _negative_power_error(
+                result.feature, outputs[f"{index:05d}-translated"], exact
+            )
+            or found
+        )
     if found:
         first, _, rest = found.partition("\n")
         if receiver:
@@ -1344,7 +1464,7 @@ def _pass(
 # naga 30 writes ArrayStride on these Workgroup arrays, which spirv-val rejects under
 # VUID-StandaloneSpirv-None-10684. Both WGSL programs still have to pass naga and Tint.
 # These six constructs have a WGSL reference with one input and one invocation per workgroup.
-# Keep specialization-array-size on the direct WGSL rows only.
+# Only the native WGSL rows and WGSL source pairs have the specialization-array-size reference.
 _WGSL_SHARED_ARRAYS = frozenset(
     {
         "barrier-in-loop",
@@ -1359,7 +1479,7 @@ _WGSL_WORKGROUP_ARRAYS = _WGSL_SHARED_ARRAYS | {"specialization-array-size"}
 
 
 def _webgpu(result: Result) -> bool:
-    """Compare two WGSL shaders directly. Different reference languages still meet in SPIR-V."""
+    """Compare two WGSL shaders directly on WebGPU."""
     feature = result.feature
     if result.into:
         if not (
@@ -1377,8 +1497,11 @@ def _webgpu(result: Result) -> bool:
     )
 
 
+_WEBGPU = "webgpu-vulkan"
+
+
 def _run_webgpu(result: Result) -> Result:
-    runtime = "webgpu-vulkan"
+    runtime = _WEBGPU
     words = None
     if result.feature.name != "subgroupElect":
         # Every workgroup probe reads one scalar at i. Send its bits without rounding a
@@ -1405,14 +1528,80 @@ def _run_webgpu(result: Result) -> Result:
     )
 
 
+# A mixed check reports one replayable runtime for the pair of devices.
+_MIXED = _WEBGPU + "-to-"
+
+
+def _mixed_wgsl(result: Result) -> bool:
+    """One WGSL input buffer, one output word per invocation and a Vulkan translation."""
+    return (
+        result.feature.language == "wgsl"
+        and result.into in _ON_VULKAN
+        and result.into != "wgsl"
+        and not result.reference
+        and result.feature.category == "compute"
+        and result.feature.name in _WGSL_WORKGROUP_ARRAYS
+        and len(input_buffers(result.sources[0])) == 1
+    )
+
+
+def _judge_wgsl_pair(result, records, index, floating) -> tuple[Result, bool]:
+    """Return the judgment and whether Dawn supplied the native readback.
+
+    Keep the exact Vulkan artifacts and the translation's verdict. Only replace a
+    missing reference readback for naga's Workgroup ArrayStride validation error.
+    """
+    import numpy as np
+
+    native, translated = records[:2]
+    diagnostic = _quoted(native) if native and native["outcome"] == "invalid" else ""
+    if not translated or not all(
+        text in diagnostic
+        for text in ("[VUID-StandaloneSpirv-None-10684]", "Workgroup", "ArrayStride")
+    ):
+        return _judge(result, *records, index, floating=floating), False
+    (name,) = input_buffers(result.sources[0])
+    # Use the full buffers, including the Vulkan input span and every output guard.
+    bits = probe_inputs(result.feature, name).view(np.uint32).tolist()
+    values, error = tint.readback(result.sources[0], bits, THREADS * WORDS)
+    if values is None:
+        reason = _unran("its native probe", native)
+        message = f"{reason}\nThe {_WEBGPU} reference was unavailable ({error})."
+        return replace(result, unrun=message), False
+
+    checked = _judge(
+        result,
+        *records,
+        index,
+        floating=floating,
+        webgpu_words=np.asarray(values, dtype=np.uint32),
+    )
+    compiler = (
+        "SPIR-V"
+        if result.into == "spirv"
+        else f"SPIR-V from {validators.TOOLS[result.into]}"
+    )
+    note = (
+        f"Dawn/Tint ran the WGSL reference on {_WEBGPU}. "
+        f"The translation uses {compiler} on {native['runtime']}. "
+        f"spirv-val rejected naga's native module.\n{diagnostic}"
+    )
+    return (
+        replace(checked, detail="\n".join(filter(None, (checked.detail, note)))),
+        True,
+    )
+
+
 def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     """Execute every :func:`executable` result where a runtime is available; return the results and the runtimes.
 
     ``runtimes`` is the harness's selection: ``available``, or a comma-separated list of runtime ids. A translation
-    matrix result runs with its native probe, or the probe that stands in for it, as SPIR-V when :func:`runs_pair` or
-    :func:`stands_in` allows it. A result the selected runtime did not run, or ran without a verdict, says why in
-    ``unrun``.
+    matrix result normally runs as SPIR-V with its native probe or the probe that stands in for it. A mixed
+    WGSL pair also accepts the recorded WebGPU-to-Vulkan runtime name. A result the selected runtime did not run,
+    or ran without a verdict, says why in ``unrun``.
     """
+    # A recorded mixed runtime selects both the source and target devices on replay.
+    runtimes = runtimes.replace(_MIXED, _WEBGPU + ",")
     results = list(results)
     # Direct runtimes use their own device checks and do not share the conformance execution cache.
     selected = runtimes.split(",")
@@ -1421,9 +1610,11 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
         for language, host in _DIRECT.items()
         if runtimes == "available" or host.RUNTIME in selected
     }
-    separate = {host.RUNTIME for host in _DIRECT.values()}
+    webgpu = runtimes == "available" or _WEBGPU in selected
+    separate = {host.RUNTIME for host in _DIRECT.values()} | {_WEBGPU}
     runtimes = ",".join(r for r in selected if r not in separate) or "none"
     kept = _kept(runtimes) if runtimes != "none" else None
+    mixed = set()
     by_language: dict[tuple[str, str], list[tuple[int, Result]]] = {}
     used = set()
     for index, result in enumerate(results):
@@ -1440,11 +1631,19 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
                 direct[result.feature.language].append((index, result))
             continue
         # Keep direct WebGPU comparisons out of the SPIR-V harness's execution cache.
-        if runtimes == "available" and _webgpu(result):
+        if webgpu and _webgpu(result):
             results[index] = _run_webgpu(result)
             used.add(results[index].runtime)
             continue
-        again = kept.lookup(result, languages(result)) if kept else None
+        if runtimes == "none":
+            continue
+        if webgpu and _mixed_wgsl(result):
+            mixed.add(index)
+        again = (
+            kept.lookup(result, languages(result))
+            if kept and index not in mixed
+            else None
+        )
         if again:
             results[index] = again
             used.add(again.runtime)
@@ -1500,12 +1699,21 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
                 judged = results[index]
                 if index in found:
                     *records, floating = found[index]
-                    judged = _judge(judged, *records, index, floating=floating)
+                    if index in mixed:
+                        judged, readback = _judge_wgsl_pair(
+                            judged, records, index, floating
+                        )
+                        if readback:
+                            # A translation failure also needs the mixed runtime on replay.
+                            where[index] = _MIXED + where[index]
+                            used.add(_WEBGPU)
+                    else:
+                        judged = _judge(judged, *records, index, floating=floating)
                 # A run that gave no verdict ends with a reason; a later pass's reason for not running it wins.
                 reason = "" if judged.runtime else skipped.get(index, judged.unrun)
                 if reason:
                     judged = replace(judged, unrun=f"on {where[index]}, {reason}")
-                if kept:
+                if kept and index not in mixed:
                     kept.store(results[index], languages(judged), judged)
                 results[index] = judged
     if kept:
@@ -1569,14 +1777,18 @@ def idle(results: list[Result]) -> list[str]:
     the caller reports it on its own. Neither is one whose probes another language's stand in for: each of its
     translations may bind its buffers elsewhere and stay unrun, and the target's row shows a missing runtime.
     """
-    # A WebGPU readback alone cannot establish that the ordinary WGSL runtime is available.
-    needs_naga = any(
-        _label(r) == "wgsl" and executable(r) and not _webgpu(r) for r in results
-    )
+    # A WebGPU readback alone cannot establish that ordinary WGSL execution works for this row or cell.
+    needs_naga = {
+        _label(r)
+        for r in results
+        if r.feature.language == "wgsl"
+        and executable(r)
+        and not (_webgpu(r) or _mixed_wgsl(r))
+    }
     ran = {
         _label(r)
         for r in results
-        if r.runtime and not (needs_naga and r.runtime == "webgpu-vulkan")
+        if r.runtime and not (_label(r) in needs_naga and r.runtime.startswith(_WEBGPU))
     }
     skipped = set(unlowered(results))
     tried = {

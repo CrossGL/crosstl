@@ -1,1 +1,0 @@
-Metal now deduces float when a generic helper receives the result of a floating-point math builtin such as `exp` on a bfloat scalar. This preserves the intermediate precision and avoids calling a bfloat specialization with a float argument.

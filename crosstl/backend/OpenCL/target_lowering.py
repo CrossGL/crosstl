@@ -31,6 +31,7 @@ from crosstl.translator.ast import (
 )
 from crosstl.translator.host_workgroup_size import function_entry_execution_config
 from crosstl.translator.renames import renamed
+from crosstl.translator.semantics.device_private_globals import _make_names_unique
 from crosstl.translator.semantics.written_stage_inputs import (
     copy_written_kernel_arguments,
 )
@@ -908,6 +909,15 @@ def _normalize_opencl_for_loop_counter_types(functions):
             )
 
 
+def _rename_hidden_globals(program, functions, kernels):
+    """Rename each program-scope variable that a parameter of a kernel hides, since both become globals here."""
+    arguments = {
+        parameter.name for kernel in kernels for parameter in kernel.parameters or []
+    }
+    hidden = [v for v in program.global_variables or [] if v.name in arguments]
+    _make_names_unique(program, functions, hidden)
+
+
 def _kernel_stage(function, parameters=(), local_variables=()):
     """The compute stage of a kernel, which keeps ``parameters`` and declares ``local_variables``."""
     function.parameters = list(parameters)
@@ -948,9 +958,15 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
         else:
             remaining_functions.append(function)
 
-    if not target_functions or target_backend == "opencl":
+    if not target_functions:
+        return cgl_ast
+    if target_backend == "opencl":
+        # Keep the native kernel arguments and the pruned helper list.
+        cgl_ast.functions = functions
         return cgl_ast
 
+    if target_backend not in TARGETS_WITH_KERNEL_ARGUMENTS:
+        _rename_hidden_globals(cgl_ast, functions, target_functions)
     cgl_ast.functions = remaining_functions
     if target_backend in TARGETS_WITH_KERNEL_ARGUMENTS:
         for function in target_functions:

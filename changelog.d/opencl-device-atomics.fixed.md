@@ -1,1 +1,0 @@
-OpenCL C output now uses relaxed device-scope operations for 32-bit integers in global buffers, preserving atomicity across workgroups. These operations require device-scope atomics on OpenCL C 3.0 devices.

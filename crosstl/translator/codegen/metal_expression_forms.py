@@ -289,7 +289,8 @@ class MetalExpressionFormMixin:
             operand = metal_logical_not_operand(
                 operand, self.expression_result_type(expr.operand)
             )
-        operand = self.metal_narrow_vector_operand(expr.operand, operand)
+        if operator != "&":
+            operand = self.metal_narrow_vector_operand(expr.operand, operand)
         if operator == "-":
             matrix_negation = self.metal_matrix_builtins.negation(expr.operand, operand)
             if matrix_negation is not None:

@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 import shlex
 from collections import defaultdict
+from dataclasses import replace
 
 from tools.coverage import (
     causes,
@@ -29,9 +30,10 @@ from tools.coverage import (
     pairs,
     placeholders,
     publish,
+    report,
     runner,
 )
-from tools.coverage.report import successful_executions
+from tools.coverage.report import execution_verdicts
 
 from .. import text
 from ..model import LABEL, MARKER, Finding, Issue, Scan, items_marker, make_key
@@ -42,6 +44,9 @@ MATRIX = "Every language pair"
 RESULTS = "Same results"
 FIXED = "No coverage probe fails this way any more, so the issue is closed."
 _GAPS = ("refused", "wrong")
+# A target probe can stand in for the original source. pairs.stand_in chooses the
+# reference, including the different numeric widths of CUDA and OpenCL subgroups.
+_REFERENCE_BUILDER = ("tools/coverage/pairs.py",)
 # The refusal of a whole stage says that the target has no such programs, which no change to CrossTL can lift.
 _NO_STAGE = re.compile(r"-stage-unsupported\b")
 _LIBRARY = re.compile(r"[\w-]+")
@@ -212,11 +217,18 @@ def _refusal(
 
 def _observed(entries: list[dict], left: str, right: str) -> frozenset[str]:
     """A shorter feature inventory cannot establish that a missing operation now works."""
-    return frozenset(
+    observed = frozenset(
         f"{row[left]}/{row[right]}/{feature['name']}"
         for row in entries
         for feature in row["features"]
         if feature["outcome"] in ("supported", "refused", "wrong")
+    )
+    if right != "target":
+        return observed
+    return observed | frozenset(
+        f"linked/{device}/{cell['source']}/{cell['target']}/{feature['name']}"
+        for cell in entries
+        for feature, device in report.successful_links(cell)
     )
 
 
@@ -329,8 +341,17 @@ def _silent(feature: dict) -> bool:
 
 def _device_replay(source: str, target: str, feature: dict) -> list[str]:
     """Replay the matrix comparison when translation alone cannot reproduce the diagnostic."""
-    if not execution.found(feature.get("detail") or ""):
+    detail = feature.get("detail") or ""
+    check = issues.device_check(detail)
+    if not check:
         return []
+    runtime = check[1] if check[0] == "runtime" else ""
+    options = f" --runtimes {runtime} --execute" if runtime else ""
+    proof = (
+        "A compile-only result leaves the device failure unverified."
+        if runtime
+        else f"Confirm the feature's `linked` field names {text.code(check[1])} after the fix."
+    )
     return [
         "",
         "Copy `coverage.json` and the full `features/` directory, including `features/pairs/`, from this"
@@ -339,11 +360,10 @@ def _device_replay(source: str, target: str, feature: dict) -> list[str]:
         "",
         "```bash",
         f"python -m tools.coverage run --backend {target} --pairs published/coverage.json"
-        f" --feature {shlex.quote(feature['name'])} --execute --keep probes --output replay.json",
+        f" --feature {shlex.quote(feature['name'])}{options} --keep probes --output replay.json",
         "```",
         "",
-        f"Check the {text.code(source + ' to ' + target + ' ' + feature['name'])} line for the runtime diagnostic."
-        " A compile-only result leaves the device failure unverified.",
+        f"Check the {text.code(source + ' to ' + target + ' ' + feature['name'])} line for the runtime diagnostic. {proof}",
     ]
 
 
@@ -355,17 +375,14 @@ def _computes_otherwise(feature: dict) -> bool:
 
 def _failure_runtime(detail: str) -> str:
     """The runtime named by the execution harness, including on reports predating per-feature metadata."""
-    if execution.found(detail) and (
-        device := re.match(r"on ([a-z][a-z0-9-]*)(?:,| )", detail)
-    ):
-        return device[1]
-    return ""
+    check = issues.device_check(detail)
+    return check[1] if check and check[0] == "runtime" else ""
 
 
 def _matrix_item(cell: dict, feature: dict) -> str:
     item = f"{cell['source']}/{cell['target']}/{feature['name']}"
-    device = _failure_runtime(feature.get("detail") or "")
-    return f"runtime/{device}/{item}" if device else item
+    check = issues.device_check(feature.get("detail") or "")
+    return f"{check[0]}/{check[1]}/{item}" if check else item
 
 
 def legacy_summary_measured(issue: Issue, scan: Scan) -> bool:
@@ -446,10 +463,15 @@ def previous_matrix_items(
 
 
 def _construct(
-    source: str, name: str, gaps: list[tuple[dict, dict]], repository: str
+    source: str,
+    name: str,
+    gaps: list[tuple[dict, dict]],
+    repository: str,
+    mismatches: set[str],
 ) -> Finding:
     """The issue for the construct ``name`` of ``source``, which computes something else in the targets of ``gaps``."""
     key = make_key("construct", source, name)
+    items = {_matrix_item(c, f) for c, f in gaps}
     targets = [cell["target"] for cell, _ in gaps]
     cell, first = gaps[0]
     target = cell["target"]
@@ -463,7 +485,7 @@ def _construct(
         text.body(
             [
                 MARKER.format(key),
-                items_marker(_matrix_item(c, f) for c, f in gaps),
+                items_marker(items),
             ],
             [
                 [
@@ -518,8 +540,10 @@ def _construct(
             "effort:medium",
             "help wanted",
         ),
+        recheck_after=_REFERENCE_BUILDER,
         milestone=RESULTS,
         weight=len(gaps),
+        direct_evidence=not items.isdisjoint(mismatches),
     )
 
 
@@ -538,6 +562,7 @@ def _matrix_cause(
     gaps: list[tuple[dict, dict]],
     repository: str,
     observed: frozenset[str],
+    mismatches: set[str],
 ) -> Finding:
     by_source: dict[str, list[dict]] = defaultdict(list)
     for cell, feature in gaps:
@@ -638,6 +663,7 @@ def _matrix_cause(
         parent=matrix_key(target),
         milestone=MATRIX,
         weight=len(gaps),
+        direct_evidence=not items.isdisjoint(mismatches),
     )
 
 
@@ -685,12 +711,13 @@ def _matrix_tracking(
                 *text.bullets(listed, 150),
             ]
         )
-    items = {
-        _matrix_item(cell, feature)
-        for cell in cells
-        for feature in cell["features"]
-        if feature["outcome"] in _GAPS
-    }
+    items = set()
+    only_stand_ins = True
+    for cell in cells:
+        for feature in cell["features"]:
+            if feature["outcome"] in _GAPS:
+                items.add(_matrix_item(cell, feature))
+                only_stand_ins = only_stand_ins and _computes_otherwise(feature)
     marker, batched = probes.inventory_marker(items, observed)
     if batched:
         sections.append(
@@ -717,6 +744,7 @@ def _matrix_tracking(
         milestone=MATRIX,
         weight=gaps,
         structural=True,
+        recheck_after=_REFERENCE_BUILDER if only_stand_ins else (),
     )
 
 
@@ -733,18 +761,34 @@ def matrix(report: dict, repository: str) -> Scan:
             continue
         cause = causes.cause(feature, cell["source"])
         groups[(cell["target"], feature["outcome"], cause)].append((cell, feature))
+    # Only count a mismatch for a feature that ran on the named device. A different feature
+    # may account for a row's entire execution count, especially in older reports.
+    passed = set()
+    mismatches = set()
+    for cell in cells:
+        for feature, device in execution_verdicts(cell):
+            item = (
+                f"runtime/{device}/{cell['source']}/{cell['target']}/{feature['name']}"
+            )
+            if feature["outcome"] == "supported":
+                passed.add(item)
+            else:
+                detail = feature.get("detail") or ""
+                if (
+                    execution.failure(detail) == execution.DIVERGED
+                    and _failure_runtime(detail) == device
+                ):
+                    mismatches.add(item)
+    observed = _observed(cells, "source", "target") | passed
     findings = [
-        _construct(source, name, gaps, repository)
+        _construct(source, name, gaps, repository, mismatches)
         for (source, name), gaps in sorted(constructs.items())
     ]
-    observed = _observed(cells, "source", "target") | frozenset(
-        f"runtime/{device}/{cell['source']}/{cell['target']}/{feature['name']}"
-        for cell in cells
-        for feature, device in successful_executions(cell)
-    )
     small: dict[str, list] = defaultdict(list)
     for (target, outcome, cause), gaps in sorted(groups.items()):
-        finding = _matrix_cause(target, outcome, cause, gaps, repository, observed)
+        finding = _matrix_cause(
+            target, outcome, cause, gaps, repository, observed, mismatches
+        )
         findings.append(finding)
         if outcome == "refused" and len(gaps) == 1:
             small[target] += gaps
@@ -781,11 +825,21 @@ def matrix(report: dict, repository: str) -> Scan:
     )
 
 
-def scan(report: dict, repository: str, *, published: bool = False) -> list[Scan]:
+def scan(
+    report: dict,
+    repository: str,
+    *,
+    published: bool = False,
+    replayed: dict | None = None,
+) -> list[Scan]:
     """The daily tracker verifies all published sections together after extracting their findings."""
+    measured = matrix(replayed or report, repository)
+    if replayed is not None:
+        # A different output is not a passing check. Keep every existing report intact.
+        measured = replace(measured, create_only=True)
     return [
         rows(report, repository),
-        matrix(report, repository),
+        measured,
         *probes.scan(report, repository, published=published),
         *runtime.scan(report, repository, published=published),
     ]

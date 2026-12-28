@@ -20,6 +20,7 @@ from .model import (
     ATOMIC_OPERANDS,
     POINTER_SIZED,
     RAYTRACING_STAGES,
+    SCHEDULE_MASK,
     STRING,
     VOID,
     Feature,
@@ -34,6 +35,9 @@ from .rust_rotations import EXPRESSIONS as ROTATIONS
 from .rust_rotations import kernel as rotation_kernel
 
 __all__ = ["DIALECTS", "NoSpelling", "Probe", "ProbeError", "build", "spell"]
+_AMD_SCHEDULE_GROUP = Signature(
+    VOID, (Param(Type.other(SCHEDULE_MASK)), Param(Type("int")), Param(Type("int")))
+)
 _BUFFERS = {"float": "fin", "int": "iin", "uint": "uin"}
 # Fragment-shader functions whose first argument must be a shader input itself, not a value computed from one.
 _INTERPOLANTS = frozenset(
@@ -256,6 +260,15 @@ class _Builder:
             result.opaque
             and (dialect.reading(result.opaque) or dialect.holding(result.opaque))
         )
+        # LLVM's AMD scheduling group takes three immediates. The mask for all
+        # ALU instructions is 1, followed by a single instruction in group 0.
+        if signature == _AMD_SCHEDULE_GROUP:
+            if dialect.language == "crossgl":
+                return ["1", "1", "0"], None
+            if dialect.language == "mojo":
+                mask = dialect.handle(Type.other(SCHEDULE_MASK), "a0")
+                self.handles += mask.declarations
+                return [mask.argument, "1", "0"], None
         params = [p.type for p in signature.params if not self._attributes(p)]
         for kind in ([] if read else [result]) + params:
             if not self._resource(kind):
@@ -680,6 +693,18 @@ def build(
             "CrossGL has no spelling for this operation"
             + (f": {feature.note}" if feature.note else "")
         )
+    if feature.language == "slang" and feature.name == "createDynamicObject":
+        from . import slang_dynamic
+
+        if (
+            language not in ("crossgl", "slang")
+            or name != slang_dynamic.CALL
+            or feature.signature != slang_dynamic.SIGNATURE
+        ):
+            raise ProbeError("expected the Slang dynamic interface and typed payload")
+        source = slang_dynamic.kernel(dialect, baseline)
+        reads = ("int", f"-> {Type('int')!r}")
+        return Probe(language, source, dialect.entry, dialect.suffix, reads)
     if feature.language == "rust" and feature.group == "byte_addressable_buffer":
         from . import rust_byte_buffers
 
@@ -746,7 +771,11 @@ def build(
     ]
     # The conformance harness binds an input buffer at slot 0 and the output at slot 1, so a compute probe whose
     # call reads no argument still declares an input, unread, for :mod:`.execution` to run it.
-    if not buffers and feature.stage == "compute" and execution.runs(feature.language):
+    if (
+        not buffers
+        and feature.stage == "compute"
+        and execution.reserves_input_slot(feature.language)
+    ):
         buffers.append((dialect.type(Type("float")), _BUFFERS["float"]))
     atomic = signature.atomic
     buffers.append((dialect.buffer_element(output, atomic), "outp"))
@@ -791,7 +820,13 @@ def build(
             traced=builder.traced,
         )
         return Probe(language, source, dialect.entry, dialect.suffix)
-    if lanes.cooperative(feature):
+    if feature.language == "mojo" and feature.name in {
+        "named_barrier",
+        "named_barrier_arrive",
+    }:
+        # All participants must reach this barrier, even for a void probe.
+        extra["lanes"] = execution.THREADS
+    elif lanes.cooperative(feature):
         extra["lanes"] = execution.THREADS
         if lanes.divergent(feature):
             body = dialect.active(body, lanes.SKIPPED)

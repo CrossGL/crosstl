@@ -1,1 +1,0 @@
-CUDA and HIP output now use the destination type of a direct CrossGL `imageLoad` assignment to size reads, writes and byte offsets on an unformatted surface. CUDA also keeps a helper parameter’s texel format local to that function (#3920).

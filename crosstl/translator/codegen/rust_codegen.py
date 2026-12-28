@@ -56,6 +56,7 @@ from .rust_gpu_mesh import (
     lower_rust_mesh_stages,
     rust_mesh_stage_attribute,
 )
+from .rust_gpu_optix import lower_rust_optix_reports
 from .rust_gpu_per_vertex import lower_per_vertex_builtins
 from .rust_gpu_ray_queries import (
     add_rust_gpu_ray_query_imports,
@@ -475,6 +476,7 @@ class RustCodeGen(
         ast = prepare_rust_gpu_images(self, ast)
         lower_rust_gpu_constant_blocks(self, ast)
         prepare_rust_gpu_ray_queries(self, ast)
+        lower_rust_optix_reports(self, ast)
         explicit_specialization_refusals(self, ast, "Rust")
         self.rust_referenced_names = referenced_identifier_names(ast)
         self.rust_free_names = free_identifier_names(ast)

@@ -13,8 +13,8 @@ A vector of 64-bit integers becomes a structure of pairs, and its operations cal
 functions (:mod:`.wide_integer_vectors`).
 
 What the pass cannot rewrite is refused with :class:`WideIntegerUnsupportedError`: atomics on 64-bit integers, vectors
-of them as members of a structure, whose alignment WGSL cannot give them, and a call or an operand whose type is not
-known.
+of them as members of a structure, whose alignment WGSL cannot give them, a buffer whose pairs would not keep the bytes
+that HLSL gives the integers (:mod:`.wide_integer_places`), and a call or an operand whose type is not known.
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ from .hub_types import (
     type_from_name,
     type_from_node,
 )
+from .overloaded_functions import fitting_overloads
 from .rewrite import (
     call,
     child_slots,
@@ -49,6 +50,8 @@ from .rewrite import (
     is_pure,
     set_child,
 )
+from .type_aliases import resolve_type_aliases
+from .wide_integer_places import keep_places, placed_words
 from .wide_integer_vectors import LANES, STRUCTURE
 
 __all__ = ["WideIntegerUnsupportedError", "legalize_wide_integers"]
@@ -270,7 +273,34 @@ def _component(name):
 
 
 class _WideScope(TypeScope):
-    """Expression types that know the functions on 64-bit integers."""
+    """Expression types that know the functions on 64-bit integers and the structures that expressions give."""
+
+    def node_type(self, expr):
+        known = super().node_type(expr)
+        if known is not None:
+            return known
+        if isinstance(expr, A.FunctionCallNode):
+            # ``s.Load<Item>(16).key >> 32`` reads a member of the structure that a function returns.
+            return self._returned(expr)
+        if isinstance(expr, A.TernaryOpNode):
+            return self.node_type(expr.true_expr) or self.node_type(expr.false_expr)
+        if isinstance(expr, A.AssignmentNode):
+            return self.node_type(expr.target)
+        if isinstance(expr, A.CommaExpressionNode):
+            return self.node_type(expr.expressions[-1])
+        return None
+
+    def _returned(self, expr):
+        name = call_name(expr)
+        if name not in self.functions:
+            return None
+        if name not in self.overloads:
+            return self.functions[name]
+        types = {
+            repr(function.return_type): function.return_type
+            for function in fitting_overloads(self.overloads[name], expr, self)
+        }
+        return next(iter(types.values())) if len(types) == 1 else None
 
     def _infer_call(self, expr):
         name = call_name(expr)
@@ -1120,7 +1150,17 @@ def legalize_wide_integers(program, target) -> bool:
         _renamed(program, hidden)
     found = _mentions(program)
     if found:
+        # The GLSL generators declare aliases themselves, but the scope and the layouts below know only the types.
+        resolve_type_aliases(program, target, keep=False)
+        places = placed_words(program)
         WideLegalizer(program, target).run()
+        moved = keep_places(program, places)
+        if moved is not None:
+            raise WideIntegerUnsupportedError(
+                target,
+                f"'{moved.name}', whose 64-bit integers HLSL aligns to 8 bytes and the pairs of words to 4",
+                getattr(moved, "source_location", None),
+            )
     if hidden:
         _renamed(program, {new: old for old, new in hidden.items()})
     return found

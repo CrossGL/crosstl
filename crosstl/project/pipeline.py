@@ -225,6 +225,7 @@ from crosstl.translator.codegen import (
     get_backend_extension,
     get_codegen,
     normalize_backend_name,
+    target_profiles,
 )
 from crosstl.translator.codegen.array_utils import prepend_array_dimension
 from crosstl.translator.codegen.directx_codegen import DirectXSoftwareSubgroupError
@@ -305,6 +306,7 @@ from crosstl.translator.semantics.narrow_storage import (
     recording_kept_source_bytes,
     request_narrow_buffer_layout,
 )
+from crosstl.translator.semantics.subgroup_matrices import keep_native_matrices
 from crosstl.translator.semantics.word_view_fallback import (
     generate_or_view_words,
     request_word_views,
@@ -2040,6 +2042,7 @@ REPORT_ARTIFACT_PROVENANCE_FIELDS = frozenset(
         "dispatchRegion",
         "dispatchRegionProgram",
         "softwareSubgroupPolicy",
+        "targetProfile",
         "cooperativeMatrixMmaProfile",
         "binary32DivisionProfile",
         "binary16RemainderProfile",
@@ -4308,6 +4311,21 @@ def _normalized_targets(targets: Sequence[str] | str) -> list[str]:
         if normalized not in normalized_targets:
             normalized_targets.append(normalized)
     return normalized_targets
+
+
+def _project_vulkan_profile(targets):
+    """Keep the native matrix profile through planning, which keys artifacts by backend."""
+    if isinstance(targets, str):
+        targets = [targets]
+    options = target_profiles("vulkan")
+    selected = set()
+    for name in targets:
+        if normalize_backend_name(name) == "vulkan":
+            key = name.strip().lower()
+            selected.add(key if key in options else None)
+    if len(selected) > 1:
+        raise ValueError("Choose one Vulkan profile per project output directory")
+    return next(iter(selected), None)
 
 
 def _supported_target_names() -> list[str]:
@@ -10361,6 +10379,7 @@ class _ProjectTranslationWorkerContext:
     format_output: bool
     output_dir_blocked: bool
     publication_staging_token: str
+    vulkan_profile: str | None = None
 
 
 _PROJECT_TRANSLATION_WORKER_CONTEXT: _ProjectTranslationWorkerContext | None = None
@@ -10388,7 +10407,13 @@ def _run_project_translation_worker(
     try:
         report = _translate_project_impl(
             context.config,
-            targets=(request.target,),
+            targets=(
+                (
+                    context.vulkan_profile
+                    if request.target == "vulkan" and context.vulkan_profile
+                    else request.target
+                ),
+            ),
             output_dir=None,
             variants=None,
             format_output=context.format_output,
@@ -11114,6 +11139,7 @@ def _project_translation_timeout_result(
 
 def _translate_project_jobs_concurrently(
     *,
+    vulkan_profile: str | None = None,
     config: ProjectConfig,
     scan: ProjectScan,
     targets: Sequence[str],
@@ -11152,6 +11178,7 @@ def _translate_project_jobs_concurrently(
 
     context = _ProjectTranslationWorkerContext(
         config=config,
+        vulkan_profile=vulkan_profile,
         dispatch_artifact_plan=scan.dispatch_artifact_plan,
         metadata_source_matches=metadata_source_matches,
         preserve_source_suffix=frozenset(preserve_source_suffix),
@@ -11440,6 +11467,7 @@ def _project_translation_checkpoint_identity(
     scan: ProjectScan,
     targets: Sequence[str],
     *,
+    vulkan_profile: str | None = None,
     format_output: bool,
     validate: bool,
     run_toolchains: bool,
@@ -11458,6 +11486,8 @@ def _project_translation_checkpoint_identity(
         "validate": validate,
         "runToolchains": run_toolchains,
     }
+    if vulkan_profile:
+        invocation["vulkanProfile"] = vulkan_profile
     linked = linked_source_hashes(
         scan.config.root,
         [
@@ -25150,6 +25180,7 @@ def _cooperative_matrix_failure_details(
     if _translation_failure_diagnostic_code(exc) not in {
         "project.translate.directx-cooperative-matrix-unsupported",
         "project.translate.opengl-cooperative-matrix-unsupported",
+        "project.translate.spirv-cooperative-matrix-unverified",
     }:
         return {}
 
@@ -25161,6 +25192,8 @@ def _cooperative_matrix_failure_details(
     contract = {}
     fields = {
         "operation": getattr(exc, "operation", None),
+        "uniformity": getattr(exc, "uniformity", None),
+        "controllingExpression": getattr(exc, "controlling_expression", None),
         "elementType": getattr(matrix_type, "element_type", None),
         "rows": getattr(matrix_type, "rows", None),
         "columns": getattr(matrix_type, "cols", None),
@@ -27954,6 +27987,7 @@ def _crossgl_ast_for_project_target(
     include_paths: Sequence[str],
     defines: Mapping[str, str],
     source_options: Mapping[str, Any],
+    profile: str | None = None,
     source_is_materialized: bool = False,
     frozen_constants: Sequence[Mapping[str, Any]] = (),
     entry_point: str | None = None,
@@ -28015,6 +28049,7 @@ def _crossgl_ast_for_project_target(
     if word_views:
         request_word_views(ast)
     request_narrow_buffer_layout(ast, narrow_buffer_layout, target)
+    keep_native_matrices(ast, profile or target)
     apply_rule_carrying(ast, original_source_backend, target, entry_point)
     return ast
 
@@ -28597,6 +28632,7 @@ def _validate_project_dispatch_region_execution(
 
 def _generate_project_target_from_crossgl_ast(
     *,
+    profile: str | None = None,
     ast: Any,
     target: str,
     output_path: Path,
@@ -28619,7 +28655,7 @@ def _generate_project_target_from_crossgl_ast(
     provenance: dict[str, Any] | None = None,
     index_ranges: str | None = None,
 ) -> str:
-    codegen = get_codegen(target)
+    codegen = get_codegen(profile or target)
     if index_ranges is not None:
         codegen.set_index_ranges(index_ranges)
     if cooperative_matrix_software_lowering is not None:
@@ -29713,8 +29749,12 @@ def _translate_project_impl(
         )
     config = _config_with_selected_variants(config, variants)
 
-    selected_targets = _normalized_targets(
-        targets if targets is not None else config.targets
+    requested_targets = targets if targets is not None else config.targets
+    selected_targets = _normalized_targets(requested_targets)
+    vulkan_profile = (
+        _project_vulkan_profile(requested_targets)
+        if "vulkan" in selected_targets
+        else None
     )
     if not selected_targets:
         selected_targets = ["cgl"]
@@ -29778,6 +29818,7 @@ def _translate_project_impl(
             _project_translation_checkpoint_identity(
                 scan,
                 selected_targets,
+                vulkan_profile=vulkan_profile,
                 format_output=format_output,
                 validate=validate,
                 run_toolchains=run_toolchains,
@@ -29792,6 +29833,7 @@ def _translate_project_impl(
     ) and translation_job_override is None:
         _translate_project_jobs_concurrently(
             config=config,
+            vulkan_profile=vulkan_profile,
             scan=scan,
             targets=selected_targets,
             dispatch_artifacts=dispatch_artifacts,
@@ -29977,7 +30019,7 @@ def _translate_project_impl(
                         "binary32_multiplication_profile"
                     )
                     if (
-                        unit.source_backend == "metal"
+                        unit.source_backend in {"metal", "directx"}
                         and multiplication_profile is not None
                     ):
                         if multiplication_profile not in ("rne-gradual", "rne-flush"):
@@ -30508,8 +30550,11 @@ def _translate_project_impl(
                             if linked_sources
                             else {}
                         )
+                    profile = vulkan_profile if target == "vulkan" else None
+                    if profile:
+                        artifact["provenance"]["targetProfile"] = profile
                     translate_kwargs: dict[str, Any] = {
-                        "backend": target,
+                        "backend": profile or target,
                         "save_shader": str(output_path),
                         "format_output": format_output,
                         "source_backend": translation_source_backend,
@@ -30528,6 +30573,7 @@ def _translate_project_impl(
                     crossgl_ast = None
                     import_crossgl_ast = functools.partial(
                         _crossgl_ast_for_project_target,
+                        profile=profile,
                         input_path=translation_input_path,
                         source_backend=translation_source_backend,
                         original_source_backend=unit.source_backend,
@@ -30744,6 +30790,7 @@ def _translate_project_impl(
                                     split_artifact["execution"] = split_execution
                                     try:
                                         split_source = _generate_project_target_or_view_words(
+                                            profile=profile,
                                             dispatch_region=dispatch_region,
                                             provenance=split_artifact["provenance"],
                                             index_ranges=index_ranges,
@@ -30855,6 +30902,7 @@ def _translate_project_impl(
                                 artifact["execution"] = execution
                                 try:
                                     generated_source = _generate_project_target_or_view_words(
+                                        profile=profile,
                                         dispatch_region=dispatch_region,
                                         provenance=artifact["provenance"],
                                         index_ranges=index_ranges,
@@ -30937,6 +30985,7 @@ def _translate_project_impl(
                                 dispatch_region, artifact.get("execution")
                             )
                         generated_source = _generate_project_target_or_view_words(
+                            profile=profile,
                             dispatch_region=dispatch_region,
                             provenance=artifact["provenance"],
                             index_ranges=index_ranges,
@@ -48488,6 +48537,11 @@ def _provenance_contract_reasons(
             reasons.append(
                 f"{prefix}.softwareSubgroupPolicy requires DirectX or OpenGL"
             )
+    if "targetProfile" in provenance and (
+        artifact.get("target") != "vulkan"
+        or provenance["targetProfile"] not in target_profiles("vulkan")
+    ):
+        reasons.append(f"{prefix}.targetProfile requires a supported Vulkan profile")
     if "cooperativeMatrixMmaProfile" in provenance:
         if artifact.get("target") not in {"directx", "opengl"}:
             reasons.append(
@@ -48545,9 +48599,9 @@ def _provenance_contract_reasons(
                 f"{prefix}.floatingContractionProfile must be rne-gradual or rne-flush"
             )
     if "binary32MultiplicationProfile" in provenance:
-        if artifact.get("sourceBackend") != "metal":
+        if artifact.get("sourceBackend") not in {"metal", "directx"}:
             reasons.append(
-                f"{prefix}.binary32MultiplicationProfile requires a Metal source"
+                f"{prefix}.binary32MultiplicationProfile requires a Metal or DirectX source"
             )
         if provenance["binary32MultiplicationProfile"] not in (
             "rne-gradual",
@@ -48758,7 +48812,7 @@ def _provenance_contract_reasons(
             )
         expected_multiplication_profile = (
             options.get("binary32_multiplication_profile")
-            if artifact["sourceBackend"] == "metal"
+            if artifact["sourceBackend"] in {"metal", "directx"}
             else None
         )
         if (

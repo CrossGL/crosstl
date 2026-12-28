@@ -11,7 +11,7 @@ import struct
 
 import pytest
 
-from . import glsl_resources, vulkan_resources
+from . import glsl_resources, storage_controls, vulkan_resources
 from .interface import InterfaceChanged, interface
 from .runtimes import RUNTIMES, Provision, provision
 
@@ -232,6 +232,47 @@ def test_images_and_samplers_a_dref_instruction_reads_compare():
             _SEPARATE
             + _DREF.replace("OpSampledImage %simg", "OpFunctionParameter %simg")
         )
+
+
+def test_single_store_keeps_texels_before_and_after_the_selected_layer():
+    record = dict(
+        type=vulkan_resources.STORAGE_IMAGE,
+        count=1,
+        dimension="2DArray",
+        format="rgba32f",
+        ordinal=0,
+    )
+    texel = struct.pack("<4f", -2.25, -2.25, -2.25, -2.25)
+    before = vulkan_resources.element_bytes(record, 0)
+    after = vulkan_resources.after_store([record], "2DArray", "rgba32f", 1, texel)
+    width, height, _ = glsl_resources.extents("2DArray", 0)
+    offset = width * height * len(texel)
+    assert after != before
+    assert after == before[:offset] + texel + before[offset + len(texel) :]
+    for layer, value in ((-1, texel), (100, texel), (1, b"short")):
+        with pytest.raises(ValueError, match="does not fit"):
+            vulkan_resources.after_store([record], "2DArray", "rgba32f", layer, value)
+
+
+def test_storage_readback_requires_the_right_descriptor_and_format():
+    record = dict(
+        type=vulkan_resources.STORAGE_IMAGE,
+        count=1,
+        dimension="2D",
+        format="rgba8",
+        ordinal=0,
+    )
+    for records in (
+        [],
+        [record, record],
+        [dict(record, count=2)],
+        [dict(record, type=vulkan_resources.SAMPLED)],
+        [dict(record, dimension="1D")],
+        [dict(record, format="rgba32f")],
+        [dict(record, format="r32ui")],
+    ):
+        with pytest.raises(InterfaceChanged, match="Expected one"):
+            vulkan_resources.after_store(records, "2D", "rgba8", 0, bytes([83]) * 4)
 
 
 def test_multisampled_images_are_cleared_and_have_one_level(tmp_path):
@@ -474,7 +515,7 @@ def _glsl(declarations, body, element="float", input="fin"):
     )
 
 
-def _run(native, translated):
+def _run(native, translated, *, storage=None):
     from tools.coverage import execution, lowering
     from tools.coverage.model import Feature, Result
 
@@ -491,7 +532,11 @@ def _run(native, translated):
         return assembly
 
     sources = tuple(assemble(text) for text in (native, translated))
-    feature = Feature("spirv", "construct", "vulkan-resources", None)
+    feature = (
+        Feature("spirv", "resource", storage, None)
+        if storage
+        else Feature("spirv", "construct", "vulkan-resources", None)
+    )
     [result], used = execution.run(
         [Result(feature, "output", "supported", sources=sources)], runtimes=runtime.id
     )
@@ -620,6 +665,14 @@ def test_resource_controls_reject_failed_compilation_and_unmeasured_results(
 def test_coverage_compares_resource_reads_on_lavapipe(native, translated, expected):
     result = _run(native, translated)
     assert result.outcome == expected, result
+
+
+@pytest.mark.skipif(
+    not _NATIVE, reason="set CROSSTL_CONFORMANCE_NATIVE=1 to execute on native runtimes"
+)
+@pytest.mark.parametrize("name, before, after", storage_controls.MUTATIONS)
+def test_lavapipe_compares_storage_writes(name, before, after):
+    storage_controls.compare_writes(_run, name, before, after)
 
 
 @pytest.mark.skipif(

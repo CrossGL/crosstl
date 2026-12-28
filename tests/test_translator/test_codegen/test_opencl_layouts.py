@@ -62,3 +62,23 @@ kernel void probe(device S* s [[buffer(0)]], uint i [[thread_position_in_grid]])
     code = translate(tmp_path, source, "probe.metal")
     assert "((i * 12u) + 4u)" in code
     assert "as_float(s[((i * 12u) + 3u)])" in code
+
+
+def test_a_bool_of_c_and_metal_takes_one_byte(tmp_path):
+    source = """struct P { bool a; bool b; int f; bool list[3]; };
+__constant__ P p;
+__constant__ P table[4];
+__constant__ bool on;
+__global__ void k(int* o, int i) { o[i] = on && p.a ? p.f + table[i].list[2] : table[i].b; }"""
+    checks = [
+        offsets("P", {"a": 0, "b": 1, "f": 4, "list": 8}, 12),
+        offsets("table_block_t", {"table[1].b": 13}, 48),
+        offsets("on_block_t", {"on": 0}, 1),
+    ]
+    translate(tmp_path, source, "k.cu", "\n".join(checks))
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct F { bool on; bool2 pair; short s; float v; };
+kernel void k(device float* o [[buffer(0)]], constant F& f [[buffer(1)]]) { o[0] = f.on ? f.v : f.pair.y ? f.s : 3; }"""
+    checks = offsets("F", {"on": 0, "pair": 2, "s": 4, "v": 8}, 12)
+    translate(tmp_path, source, "k.metal", checks)

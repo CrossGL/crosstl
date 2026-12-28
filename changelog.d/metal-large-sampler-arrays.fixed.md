@@ -1,1 +1,0 @@
-Metal output now binds texture and sampler arrays that exceed the direct binding limits through an argument buffer. Each combined sampler keeps its own texture and sampler state, including in the 225-element Vulkan Samples shader (#5937).

@@ -38,9 +38,10 @@ def imported_crossgl(
     if source_spec.reverse_codegen_factory is None:
         return None
     options = source_spec.frontend_source_options(source_options)
-    # Preserve native work-item queries on OpenCL C round trips only. Other
-    # destinations can still share the portable three-dimensional import.
-    if source_spec.name != "slang" and not (source_spec.name == target == "opencl"):
+    # Keep work-item queries and AMD scheduling hints on native round trips.
+    # Other destinations can still share the portable import.
+    native = source_spec.name == target and target in {"opencl", "mojo"}
+    if source_spec.name != "slang" and not native:
         target = None
 
     def produce():

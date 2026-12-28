@@ -1,1 +1,0 @@
-Rust input and output now preserve acceleration structures constructed from a `u64` device address or a pair of `u32` words, including handles passed to inline ray queries. Local handles remain valid when a block or branch assigns them after declaration or a nested declaration hides them.

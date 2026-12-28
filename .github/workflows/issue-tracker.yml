@@ -70,7 +70,7 @@ jobs:
           fi
           python3 -m tools.tracker.artifacts "$out" | tee -a "$out/sources.txt" "$GITHUB_STEP_SUMMARY"
 
-      - name: Replay older fuzz crashes in an isolated worker
+      - name: Replay older fuzz crashes and rejected shaders in isolated workers
         run: |
           set -euo pipefail
           folder="$RUNNER_TEMP/measured/fuzz"
@@ -80,6 +80,14 @@ jobs:
                ! python3 -m tools.tracker.replay_fuzz "$folder" "$GITHUB_SHA" "$packages"; then
               mv "$folder" "$RUNNER_TEMP/unverified-fuzz"
               echo "::warning::Could not verify the fuzz campaign. Its issues are unchanged."
+            fi
+          fi
+          measured="$RUNNER_TEMP/measured"
+          if [ -f "$measured/coverage/coverage.json" ]; then
+            mkdir -p "$packages"
+            if ! python3 -m tools.tracker.replay_coverage "$measured/coverage/coverage.json" \
+                "$GITHUB_SHA" "$packages" "$measured/matrix-replay.json"; then
+              echo "::warning::Could not replay older compiler failures. Keeping the measured diagnoses."
             fi
           fi
 

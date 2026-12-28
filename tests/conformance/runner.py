@@ -81,6 +81,7 @@ class Cell:
     artifact: Path | None = None
     binary: Path | None = None
     abi: dict = field(default_factory=dict)
+    expected_storage: bytes | None = None
 
 
 def translate(case, target, route, root):
@@ -174,6 +175,21 @@ def prepare(
         cell.outcome = "harness-error" if route == "reference" else "interface-changed"
         base["message"] = str(error)
         return cell
+    if case.storage_write is not None and target in ("spirv", "glsl"):
+        from . import vulkan_resources
+
+        try:
+            resources = abi.get("resources", [])
+            if target == "glsl":
+                resources = vulkan_resources.storage_from_glsl(resources)
+            cell.expected_storage = vulkan_resources.after_store(
+                resources, *case.storage_write
+            )
+        except InterfaceChanged as error:
+            cell.outcome = "interface-changed"
+            base["message"] = str(error)
+            return cell
+        abi["read_storage"] = True
     binary = directory / ("shader" + BINARIES[target])
     validations, reflection = validate(
         artifact,
@@ -262,6 +278,30 @@ def evaluate(cell, job, size, result):
         if any(case.readings.values())
         else "observed"
     )
+    storage = {}
+    if cell.expected_storage is not None and unchanged and guarded:
+        path = directory / "storage.bin"
+        if not path.is_file():
+            return {
+                "outcome": "harness-error",
+                "execution": result,
+                "message": "Storage readback is missing",
+            }
+        actual = path.read_bytes()
+        expected = cell.expected_storage
+        storage["storageSHA256"] = digest(actual)
+        if actual != expected:
+            matched, outcome = False, "diverged"
+            first = next(
+                (i for i, (a, b) in enumerate(zip(actual, expected)) if a != b),
+                min(len(actual), len(expected)),
+            )
+            storage["message"] = (
+                f"Storage resource differs at byte {first}: expected {expected[first:first+4].hex()}, "
+                f"read {actual[first:first+4].hex()}"
+            )
+            # A failed native comparison needs a reason even if the output buffer matched.
+            detail = {"reason": storage["message"], **detail}
     if not (unchanged and guarded):
         outcome = "memory-corruption"
     return dict(
@@ -273,6 +313,7 @@ def evaluate(cell, job, size, result):
         outputGuardIntact=guarded,
         outputSHA256=digest(output + extra),
         **({"writableInputs": list(case.writable_inputs)} if writable else {}),
+        **storage,
     )
 
 

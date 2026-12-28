@@ -40,9 +40,14 @@ def _result(name, target):
     )
 
 
-@pytest.mark.parametrize("name", [APPEND, INCREMENT])
 @pytest.mark.parametrize(
-    "target,slot", [("glsl", 9), ("slang", 9), ("spirv", 2), ("wgsl", 2)]
+    "name,target,slot",
+    [
+        (name, target, slot)
+        for name in (APPEND, INCREMENT)
+        for target, slot in (("glsl", 9), ("slang", 9), ("spirv", 2), ("wgsl", 2))
+    ]
+    + [(APPEND, "rust", 2)],
 )
 def test_counter_matrix_preserves_every_word(monkeypatch, name, target, slot):
     fake_harness(monkeypatch, "preserved", 0, "vulkan-lavapipe")
@@ -101,12 +106,95 @@ def test_counter_matrix_preserves_every_word(monkeypatch, name, target, slot):
     assert not results[-1].runtime and "native probe" in results[-1].unrun
 
 
+def _isolated_counter():
+    return """OpEntryPoint GLCompute %main "main"
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %outp Binding 1
+OpDecorate %counter Binding 2
+"""
+
+
+def test_increment_compares_only_after_checking_the_complete_native_queue(monkeypatch):
+    fake_harness(monkeypatch, "preserved", 0, "vulkan-lavapipe")
+    monkeypatch.setattr(execution.lowering, "can_lower", lambda _: True)
+    monkeypatch.setattr(
+        execution,
+        "as_spirv",
+        lambda lang, *_a, **_kw: _shader(2) if lang == "hlsl" else _isolated_counter(),
+    )
+    # A missing write of the old index, a lost increment, damage to the second
+    # counter word and an invalid source queue must all be observable.
+    faults = ("none", "result", "counter", "guard", "native queue")
+
+    def dispatch(cases, *_args, **_kwargs):
+        records = []
+        for case in cases:
+            index, role = case.id.split("-")
+            fault = faults[int(index)]
+            if role == "native":
+                assert case.slots == (0, 8, 2, 1) and case.writable_inputs == (1, 2)
+                queue = case.inputs[1].copy()
+                if fault == "native queue":
+                    queue[0] += 1
+                words = np.array([1, *queue.view(np.uint32), 2, 43], np.uint32)
+            else:
+                assert case.slots == (2, 1) and case.writable_inputs == (0,)
+                assert len(case.inputs) == 1 and case.inputs[0].tolist() == [1, 43]
+                words = np.array([1, 2, 43], np.uint32)
+                if fault in faults[1:4]:
+                    words[int(index) - 1] ^= np.uint32(0x80000000)
+            ok, _ = case.check(case.inputs, words)
+            records.append(
+                {
+                    "case": case.id,
+                    "runtime": "vulkan-lavapipe",
+                    "outcome": "preserved" if ok else "diverged",
+                }
+            )
+        return records
+
+    monkeypatch.setattr(harness, "run_suite", dispatch)
+    results, _ = execution.run([_result(INCREMENT, "rust") for _ in faults], workers=1)
+    assert results[0].outcome == "supported" and results[0].runtime
+    for wrong in results[1:-1]:
+        assert wrong.outcome == "wrong" and execution.DIVERGED in wrong.detail
+    assert not results[-1].runtime and "native probe" in results[-1].unrun
+
+
+@pytest.mark.parametrize(
+    "shader",
+    [
+        _isolated_counter().replace("Binding 2", "Binding 3"),
+        _isolated_counter().replace("Binding 1", "Binding 0"),
+        _isolated_counter().replace("OpDecorate %counter Binding 2", ""),
+        _shader(2),
+    ],
+)
+def test_isolated_counter_requires_exact_result_and_counter_slots(tmp_path, shader):
+    native, translated = tmp_path / "native", tmp_path / "translated"
+    native.write_text(_shader(2))
+    translated.write_text(shader)
+    probe = buffer_probe(_result(INCREMENT, "rust"))
+    assert execution.rebinding(
+        "spirv",
+        native,
+        translated,
+        False,
+        input_count=3,
+        translated_input_count=1,
+        native_slots=probe.slots(False),
+        translated_slots=probe.slots(True),
+    )
+
+
 def test_only_known_matrix_layouts_get_writable_buffers():
     candidate = _result(APPEND, "glsl")
     assert buffer_probe(candidate)
     assert not buffer_probe(replace(candidate, reference="glsl"))
     assert not buffer_probe(replace(candidate, into=""))
-    assert not buffer_probe(_result(APPEND, "rust"))
+    assert not buffer_probe(_result(APPEND, "mojo"))
+    assert not buffer_probe(_result(CONSUME, "rust"))
+    assert not buffer_probe(_result(DECREMENT, "rust"))
     assert not buffer_probe(_result(CONSUME, "glsl"))
     assert not buffer_probe(replace(candidate, direction="input"))
 

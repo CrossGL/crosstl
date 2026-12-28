@@ -70,8 +70,9 @@ def for_checkout(scans: list[Scan], github: GitHub, revision: str) -> list[Scan]
         if measured not in compared:
             try:
                 paths = github.changed_paths(measured, revision)
-                compared[measured] = paths is not None and all(map(_unrelated, paths))
-                if not compared[measured]:
+                unchanged = paths is not None and all(map(_unrelated, paths))
+                compared[measured] = unchanged, paths
+                if not unchanged:
                     print(f"Checking coverage from {measured} for new issues only.")
             except (GitHubError, LookupError, ValueError, AttributeError, TypeError):
                 print(
@@ -80,7 +81,8 @@ def for_checkout(scans: list[Scan], github: GitHub, revision: str) -> list[Scan]
                 compared[measured] = None
         if compared[measured] is None:
             continue
-        if compared[measured]:
+        unchanged, paths = compared[measured]
+        if unchanged:
             current.append(source)
             continue
         # On an active branch the latest successful measurement may never coincide with the daily run.
@@ -89,11 +91,15 @@ def for_checkout(scans: list[Scan], github: GitHub, revision: str) -> list[Scan]
             f"Measured at [`{measured[:12]}`](https://github.com/{github.repository}/commit/{measured}). "
             "Later changes may affect this result. Reproduce it on `main` before starting a fix.\n\n"
         )
-        current.append(
-            replace(
-                source,
-                create_only=True,
-                findings=[replace(f, body=note + f.body) for f in source.findings],
-            )
-        )
+        historical = []
+        for finding in source.findings:
+            if finding.recheck_after and (
+                paths is None
+                or any(path.startswith(finding.recheck_after) for path in paths)
+            ):
+                if finding.independent is None:
+                    continue
+                finding = finding.independent
+            historical.append(replace(finding, body=note + finding.body))
+        current.append(replace(source, create_only=True, findings=historical))
     return current

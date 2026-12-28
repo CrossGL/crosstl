@@ -1,11 +1,9 @@
-"""``T::default()`` for the value types the Rust importer knows, written as an explicit CrossGL zero value.
+"""Explicit CrossGL constructors for Rust defaults.
 
-``#[derive(Default)]`` gives every field of a struct its own default, and glam vectors, matrices and the scalar
-primitives default to zero (``false`` for ``bool``). The importer writes that value out component by component:
-``Pair::default()`` becomes ``Pair(0.0, 0)``, ``Vec3::default()`` becomes ``vec3(0.0, 0.0, 0.0)`` and an array
-field becomes an initializer list, which every generator reads as an ordinary constructor. A type with a
-hand-written ``impl Default`` keeps its own function: the importer resolves that call as an associated impl
-function before it reaches this mixin. Generic structs and member types without a known zero are left alone.
+Each field of a struct with ``#[derive(Default)]`` receives its own default. glam matrices and
+quaternions use the identity, while vectors and scalar primitives start at zero. Arrays repeat
+their element default. A hand-written ``impl Default`` resolves as an associated function before
+it reaches this mixin. Generic structs and members without known defaults are left alone.
 """
 
 from __future__ import annotations
@@ -59,30 +57,40 @@ class RustDefaultValueMixin:
         variant = self.variant_type(type_name)
         if variant is not None and variant.kind != "Option":
             return None
-        if self.crossgl_zero_value(type_name) is None:
+        if self._value_constructor(type_name, default=True) is None:
             return None
         return type_name
 
     def format_default_value_call(self, function_name, args):
-        """The CrossGL zero value of a ``T::default()`` call :meth:`default_value_type` resolves, else ``None``."""
+        """The CrossGL value of a ``T::default()`` call :meth:`default_value_type` resolves, else ``None``."""
         type_name = self.default_value_type(function_name, args)
         if type_name is None:
             return None
-        value = self.crossgl_zero_value(type_name)
+        value = self._value_constructor(type_name, default=True)
         self.add_value_type(value, type_name)
         return value
 
     def crossgl_zero_value(self, type_name, depth=0):
-        """The CrossGL expression of ``type_name``'s default value, or ``None`` when it has no known zero."""
+        """Inactive variant fields are always zero, including matrices and quaternions."""
+        return self._value_constructor(type_name, depth, default=False)
+
+    def _value_constructor(self, type_name, depth=0, *, default):
+        """A Rust default or an explicit zero, or ``None`` for an unknown type."""
         if not type_name or depth > _MAX_DEPTH:
             return None
         type_name = self.normalize_receiver_type(type_name)
         resolved = self.resolve_struct_type(type_name)
         if resolved is not None:
-            return self._struct_zero_value(type_name, resolved, depth)
+            return self._struct_value(type_name, resolved, depth, default)
+        alias = self.resolve_type_alias_target(type_name) if default else None
+        if alias and alias != type_name:
+            return self._value_constructor(alias, depth + 1, default=default)
         elements = self.tuple_type_elements(type_name)
         if elements is not None:
-            values = [self.crossgl_zero_value(item, depth + 1) for item in elements]
+            values = [
+                self._value_constructor(item, depth + 1, default=default)
+                for item in elements
+            ]
             if None in values:
                 return None
             return f"{self.map_type(type_name)}({', '.join(values)})"
@@ -91,28 +99,40 @@ class RustDefaultValueMixin:
             return f"{mapped}(0)"
         array_parts = self.split_array_type(mapped)
         if array_parts is not None:
-            return self._array_zero_value(array_parts, depth)
+            if default:
+                # Mapping Quat to vec4 loses the element's identity default.
+                source = (
+                    self.normalize_rust_array_generic_argument(type_name) or type_name
+                )
+                original = self.split_array_type(source)
+                if original is not None:
+                    array_parts = original[0], array_parts[1]
+            return self._array_value(array_parts, depth, default)
+        if default and (mapped in {"vec4", "dvec4"} or _MATRIX_RE.match(mapped or "")):
+            identity = self.format_glam_library_constant(f"{type_name}::IDENTITY")
+            if identity:
+                return identity
         return self._value_zero(mapped)
 
-    def _struct_zero_value(self, type_name, resolved, depth):
+    def _struct_value(self, type_name, resolved, depth, default):
         struct_name, substitutions = resolved
         members = self.struct_member_types.get(struct_name)
         if substitutions or not members:
             return None
         values = []
         for member_type in members.values():
-            value = self.crossgl_zero_value(member_type, depth + 1)
+            value = self._value_constructor(member_type, depth + 1, default=default)
             if value is None:
                 return None
             values.append(value)
         return f"{self.map_type(type_name)}({', '.join(values)})"
 
-    def _array_zero_value(self, array_parts, depth):
+    def _array_value(self, array_parts, depth, default):
         element_type, suffix = array_parts
         match = _ARRAY_RE.match(suffix.replace(" ", ""))
         if match is None:
             return None
-        element = self.crossgl_zero_value(element_type, depth + 1)
+        element = self._value_constructor(element_type, depth + 1, default=default)
         if element is None:
             return None
         return "{" + ", ".join([element] * int(match.group("count"))) + "}"
