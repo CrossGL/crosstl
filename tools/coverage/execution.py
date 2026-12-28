@@ -92,7 +92,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import executed, lanes, lowering, tint, validators
+from . import executed, lanes, lowering, ray_addresses, tint, validators
 from .model import Feature, Result, Type
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
@@ -322,6 +322,7 @@ def executable(result: Result) -> bool:
         result.outcome != "supported"
         or len(result.sources) != 2
         or result.feature.stage != "compute"
+        or ray_addresses.synthetic_address(result.feature)
     ):
         return False
     native = input_buffers(result.sources[0])
@@ -1118,6 +1119,12 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     used = set()
     for index, result in enumerate(results):
         if not _attempted(result) or not executable(result):
+            if result.outcome == "supported" and ray_addresses.synthetic_address(
+                result.feature
+            ):
+                results[index] = replace(
+                    result, unrun="the acceleration structure address is synthetic"
+                )
             continue
         # Keep direct WebGPU comparisons out of the SPIR-V harness's execution cache.
         if runtimes == "available" and _webgpu(result):
