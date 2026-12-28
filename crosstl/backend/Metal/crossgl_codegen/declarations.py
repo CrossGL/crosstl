@@ -296,12 +296,12 @@ class MetalDeclarationMixin:
         return inferred_type
 
     def format_array_suffix(self, var, include_declarator_arrays=True):
-        array_type = self.metal_array_type_parts(
-            self.effective_metal_variable_type(var)
-        )
-        if self.zero_extent_metal_array_type_parts(
-            self.effective_metal_variable_type(var)
-        ):
+        declared = self.effective_metal_variable_type(var)
+        array_type = self.metal_array_type_parts(declared)
+        if self.zero_extent_metal_array_type_parts(declared) or str(
+            declared or ""
+        ).rstrip().endswith("*"):
+            # ``array<T, N>* rows`` is one pointer, and its elements are the arrays.
             array_type = None
         suffix = f"[{self.format_array_extent(array_type[1])}]" if array_type else ""
         if not include_declarator_arrays:

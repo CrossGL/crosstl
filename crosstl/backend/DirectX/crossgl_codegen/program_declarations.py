@@ -418,8 +418,10 @@ class ProgramDeclarationMixin:
         precise_prefix = self.format_precise_qualifier_prefix(node)
         array_suffix = self.format_array_suffixes(node)
         variable_type = self.map_variable_type(node)
-        if array_suffix and variable_type.startswith("ConstantBuffer<"):
-            # Each descriptor points to a block with HLSL register packing, even without a register annotation.
+        if variable_type.startswith(
+            "ConstantBuffer<"
+        ) and not self.is_vk_push_constant_global(node):
+            # A block with HLSL's register packing, as a cbuffer is, even without a register annotation.
             code += f"    @ {BUFFER_LAYOUT_ATTRIBUTE}({HLSL_CBUFFER_LAYOUT})\n"
         if id(node) in self.hlsl_program_constant_global_ids:
             spread = self.spread_constant_declaration(node, self.global_variable_types)
