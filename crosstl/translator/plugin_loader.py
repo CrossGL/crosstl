@@ -5,9 +5,11 @@ from __future__ import annotations
 import importlib
 import logging
 import os
+import sys
+from importlib.machinery import PathFinder
 from typing import Iterable
 
-from .codegen.registry import BackendSpec, register_backend
+from .codegen.registry import BackendSpec, normalize_backend_name, register_backend
 from .source_registry import SOURCE_REGISTRY, SourceSpec
 
 logger = logging.getLogger(__name__)
@@ -62,10 +64,23 @@ def discover_backend_plugins(force: bool = False) -> None:
     if _DISCOVERED["done"] and not force:
         return
 
+    root = _backend_root()
     for backend in _backend_dirs():
+        directory = os.path.join(root, backend)
+        # External packages can supply specs dynamically from __init__.
+        # Only skip missing modules for the known frontends on first use.
+        builtin = not force and normalize_backend_name(backend) is not None
         for module_name in ["backend_spec", "source_spec"]:
             module_path = f"crosstl.backend.{backend}.{module_name}"
+            # Looking up the dotted module by import would first execute
+            # the frontend package, even if it has no plugin to register.
             try:
+                if (
+                    builtin
+                    and module_path not in sys.modules
+                    and PathFinder.find_spec(module_path, [directory]) is None
+                ):
+                    continue
                 module = importlib.import_module(module_path)
             except ImportError:
                 continue
