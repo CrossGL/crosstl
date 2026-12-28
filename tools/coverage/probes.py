@@ -609,6 +609,17 @@ def build(
         feature.stage == _TRACING_STAGE,
         feature.language in _TOWARD_ZERO,
     )
+    if (
+        feature.language == "rust"
+        and feature.stage == "compute"
+        and feature.group == "image"
+    ):
+        from . import rust_images
+
+        query = rust_images.kernel(feature, dialect, name, baseline)
+        if query is not None:
+            source, reads = query
+            return Probe(language, source, dialect.entry, dialect.suffix, reads)
     signature = feature.signature
     if crossgl and feature.counterpart:
         signature = feature.counterpart
