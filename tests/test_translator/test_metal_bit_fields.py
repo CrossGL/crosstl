@@ -109,6 +109,31 @@ kernel void k(device const Pair* p [[buffer(0)]], device float* o [[buffer(1)]])
     assert written == [-3.0, -3.0, -2.0, 1.0, -3.0, 1.0, -1.0]
 
 
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_an_update_computes_with_an_int(tmp_path, target):
+    source = """struct Packed { uint low : 5; uint high : 27; uint word : 32; };
+kernel void k(device Packed* p [[buffer(0)]], constant int& n [[buffer(1)]], device int* o [[buffer(2)]]) {
+    Packed a = p[0];
+    a.low /= n;
+    a.word /= n;
+    p[0].low %= n;
+    p[0].high /= 2;
+    int i = 0;
+    p[++i].high %= 4;
+    o[0] = int(a.low);
+    o[1] = int(a.word);
+    o[2] = int(p[0].low);
+    o[3] = int(p[0].high);
+    o[4] = int(p[1].high) + 10 * i;
+}
+"""
+    data = struct.pack("<4I", 30 | 9 << 5, 0xFFFFFFFE, 1 | 7 << 5, 0)
+    buffers = _words(data), ("i", [-7]), ("i", [0] * 5)
+    written = _run(tmp_path, source, target, *buffers)[-1]
+    # 30 / -7 is -4, whose low five bits are 28. The word stays a uint: 0xFFFFFFFE / 0xFFFFFFF9 is 1.
+    assert written == [28, 1, 2, 4, 13]
+
+
 @pytest.mark.parametrize("target", NARROW_TARGETS)
 def test_a_bool_shares_a_byte_with_its_neighbours(tmp_path, target):
     source = """struct Flags { bool on : 1; uchar mode : 3; bool last : 1; uint word; };
