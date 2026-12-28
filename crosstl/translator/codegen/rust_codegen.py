@@ -85,7 +85,7 @@ from .rust_gpu_tessellation import (
     refuse_rust_tessellation_entry,
     rust_tessellation_stage_attribute,
 )
-from .rust_gpu_workgroup_size import WORKGROUP_SIZE_KIND, RustWorkgroupSizeMixin
+from .rust_gpu_workgroup_size import RustWorkgroupSizeMixin
 from .rust_leading_type_arguments import split_rust_leading_type_arguments
 from .rust_literal_casts import type_negative_literal_casts
 from .rust_match_lowering import RustMatchMixin
@@ -956,15 +956,11 @@ class RustCodeGen(
                 f"{self.map_function_parameter_type_with_lifetime(param_type, reference_lifetime)}"
             )
             emitted_param_names.add(param_name)
-        for info in promoted_resource_params:
-            if info.get("kind") == WORKGROUP_SIZE_KIND:
-                local = self.rust_workgroup_size_local(
-                    info["node"].name, func, stage_node, shader_type
-                )
-            else:
-                local = self.add_rust_resource_parameter(params, info)
-            if local is not None:
-                local_alias_declarations.append(local)
+        local_alias_declarations.extend(
+            self.add_rust_entry_resources(
+                params, promoted_resource_params, func, stage_node, shader_type
+            )
+        )
 
         params_str = ", ".join(params) if params else ""
         self.retype_rust_workgroup_references()
