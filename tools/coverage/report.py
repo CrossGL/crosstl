@@ -146,6 +146,16 @@ def _pairs(
     measured = []
     for (source, target), group in sorted(grouped.items()):
         group.sort(key=lambda r: r.feature.key)
+        verdicts = []
+        # Keep up to two small probes per cell. A broken compiler must not
+        # copy an entire backend's source corpus into the published matrix.
+        remaining = 2
+        for result in group:
+            verdict = _verdict(result)
+            if remaining and result.rejected and result.outcome == "wrong":
+                verdict["rejected"] = result.rejected
+                remaining -= 1
+            verdicts.append(verdict)
         measured.append(
             {
                 "source": source,
@@ -158,7 +168,7 @@ def _pairs(
                     execute,
                 ),
                 **_score(group),
-                "features": [_verdict(r) for r in group],
+                "features": verdicts,
             }
         )
     return measured
