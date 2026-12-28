@@ -1,7 +1,11 @@
 """Explicit rounding of scalar binary32 products in CUDA and HIP sources."""
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
-from ...translator.fused_math import binary32_product_support
+from ...translator.fused_math import (
+    binary32_halving_call,
+    binary32_halving_support,
+    binary32_product_support,
+)
 from ..common_ast import (
     AssignmentNode,
     BinaryOpNode,
@@ -38,23 +42,6 @@ def _half_sign(node):
     if isinstance(node, str) and node.lower() in ("0.5f", ".5f"):
         return 0x80000000 if negative else 0
     return None
-
-
-def _half_support(name, flush):
-    """Halving is an exponent decrement except in the two smallest exponent bins."""
-    # In both bins the magnitude word counts units of 2^-149, including
-    # the implicit leading one of a normal. An odd count lands on a tie.
-    tiny = "sign" if flush else "sign | ((magnitude + ((magnitude >> 1u) & 1u)) >> 1u)"
-    return f"""
-uint {name}(uint x) {{
-    uint sign = x & 2147483648u;
-    uint magnitude = x & 2147483647u;
-    if (magnitude > 2139095040u) {{ return 2143289344u; }}
-    if (magnitude == 2139095040u) {{ return x; }}
-    if (magnitude < 16777216u) {{ return {tiny}; }}
-    return x - 8388608u;
-}}
-"""
 
 
 class ProfiledProducts(TypeReader):
@@ -131,8 +118,7 @@ class ProfiledProducts(TypeReader):
             sign = _half_sign(literal)
             if sign is not None:
                 self.halves = True
-                flip = f" ^ {sign}u" if sign else ""
-                return f"asfloat({self.half_name}(asuint(float({other})){flip}))"
+                return binary32_halving_call(self.half_name, other, negative=bool(sign))
         return self.call(left, right)
 
     def call(self, left, right):
@@ -152,4 +138,7 @@ class ProfiledProducts(TypeReader):
         if self.used:
             output[1:1] = [binary32_product_support(self.name, flush=self.flush), ""]
         if self.halves:
-            output[1:1] = [_half_support(self.half_name, self.flush), ""]
+            output[1:1] = [
+                binary32_halving_support(self.half_name, flush=self.flush),
+                "",
+            ]
