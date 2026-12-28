@@ -439,7 +439,9 @@ def test_webgpu_runs_a_host_sized_translation_and_catches_a_wrong_word(monkeypat
     assert pair.outcome == "supported" and pair.reference == "wgsl", pair.detail
     native, translated = pair.sources
     assert len(validators.host_workgroup_constants(translated)) == 3
-    changed = translated.replace("outp[i] = tile[0];", "outp[i] = 1234.0;")
+    # A single workgroup element can lower to a scalar. Perturb the store
+    # regardless of how the translation reads that element.
+    changed = translated.replace("outp[i] = ", "outp[i] = 1234.0 + ", 1)
     assert changed != translated
     (same, wrong), used = execution.run(
         [pair, replace(pair, sources=(native, changed))]
