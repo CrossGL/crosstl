@@ -1306,18 +1306,22 @@ class MetalStageIOStructMixin:
                 )
 
     def collect_function_metal_wave_lane_dependencies(self, functions):
-        direct_dependencies = {}
+        dependencies = {}
         function_calls = {}
         for func in functions or []:
             func_name = getattr(func, "name", None)
             if not func_name:
                 continue
-            direct_dependencies[func_name] = self.used_wave_stage_builtin_operations(
-                getattr(func, "body", [])
-            ) | metal_grid_quad_lane_requirements(self, func)
-            function_calls[func_name] = self.called_user_function_names(func)
+            # Overloads share their trailing context parameters. Adding a lane
+            # only to f() would give it the same signature as a plain f(uint).
+            dependencies.setdefault(func_name, set()).update(
+                self.used_wave_stage_builtin_operations(getattr(func, "body", []))
+                | metal_grid_quad_lane_requirements(self, func)
+            )
+            function_calls.setdefault(func_name, set()).update(
+                self.called_user_function_names(func)
+            )
 
-        dependencies = {name: set(deps) for name, deps in direct_dependencies.items()}
         changed = True
         while changed:
             changed = False
@@ -1331,7 +1335,7 @@ class MetalStageIOStructMixin:
         return dependencies
 
     def collect_function_metal_wave_lane_parameter_names(self, functions):
-        parameter_names = {}
+        reserved_by_name = {}
         for func in functions or []:
             func_name = getattr(func, "name", None)
             dependencies = self.function_metal_wave_lane_dependencies.get(
@@ -1339,14 +1343,19 @@ class MetalStageIOStructMixin:
             )
             if not func_name or not dependencies:
                 continue
-            reserved_names = {
+            reserved_names = reserved_by_name.setdefault(func_name, set())
+            reserved_names.update(
                 getattr(parameter, "name", None)
                 for parameter in getattr(
                     func, "parameters", getattr(func, "params", [])
                 )
                 if getattr(parameter, "name", None)
-            }
+            )
             reserved_names.update(self.metal_function_local_variable_names(func))
+
+        parameter_names = {}
+        for func_name, reserved_names in reserved_by_name.items():
+            dependencies = self.function_metal_wave_lane_dependencies[func_name]
             names = {}
             for operation, base_name in (
                 ("WaveGetLaneIndex", "crossglWaveLaneIndex"),
