@@ -161,6 +161,12 @@ def _pending(scans: Iterable[Scan], issue: Issue) -> frozenset[str] | None:
             f"Keeping #{issue.number} unchanged because its evidence is unreadable"
         )
         return None
+    if not items and issue.key.startswith("run/"):
+        from .sources.runs import previous_steps
+
+        items = previous_steps(issue.key, issue.body)
+        if items is None:
+            return None
     # Existing corpus latency issues predate separate timing evidence. A translation with no clock
     # reading must not resolve an earlier timeout when the tracker first sees those markers.
     if issue.key.startswith("latency/"):

@@ -1,7 +1,7 @@
 """Scheduled workflows that keep failing on main.
 
 A single failure can be a flaky runner. Report a job that failed in each of the last :data:`STREAK` scheduled runs
-of its workflow. Only explicit success of the same job can resolve its issue.
+of its workflow. A successful job must also have passed every step known to have failed.
 """
 
 from __future__ import annotations
@@ -57,6 +57,23 @@ def _key(path: Path, job: str) -> str:
     return make_key("run", path.stem, text.digest(job))
 
 
+def previous_steps(key: str, body: str) -> frozenset[str] | None:
+    """Older individual job reports named their failed steps only in the opening paragraph."""
+    paragraph = body.replace("\r\n", "\n").partition("\n\n")[0]
+    job = re.search(
+        r"^The job `([^`\n]+)` of .* scheduled runs on `main`(?:, in the step `([^`\n]+)`)?\.$",
+        paragraph,
+        re.MULTILINE,
+    )
+    # A grouped report without its item marker, or an edited job name, cannot establish recovery.
+    if not job or key.rpartition("/")[2] != text.digest(job[1]):
+        return None
+    steps = [job[2]] if job[2] else []
+    if mixed := paragraph.partition("\nThe runs first failed in different steps, ")[2]:
+        steps.extend(re.findall(r"`([^`\n]+)`", mixed))
+    return frozenset(text.digest(job[1], step) for step in steps)
+
+
 def _shards(path: Path) -> dict[str, tuple[str, str]]:
     """Recognize declared numbered groups, without guessing from arbitrary numbers in a job name."""
     suffix = " (${{ matrix.os }}, ${{ matrix.group }})"
@@ -101,6 +118,7 @@ def _finding(
     matrix: str = "",
     members: tuple[str, ...] = (),
     different_steps: tuple[str, ...] = (),
+    legacy: bool = False,
 ) -> Finding:
     workflow = _title(path)
     history = (
@@ -125,6 +143,9 @@ def _finding(
         key = _key(path, job)
         title = f"{workflow}: the scheduled job {job} keeps failing on main"
         markers = [MARKER.format(key)]
+        steps = (step,) if step else different_steps
+        if steps and not legacy:
+            markers.append(items_marker(text.digest(job, name) for name in steps))
         description = [
             f"The job {text.code(job)} of the [{workflow}]({history}) workflow failed in each of its last"
             f" {STREAK} scheduled runs on `main`"
@@ -169,14 +190,30 @@ def _finding(
         parent="epic/quality",
         milestone=MILESTONE,
         weight=10,
-        previous=tuple(_finding(path, name, step, repository) for name in members),
+        # Match the exact descriptions on shard reports filed before grouping.
+        previous=tuple(
+            _finding(path, name, step, repository, legacy=True) for name in members
+        ),
     )
 
 
-def _passed(jobs: list[dict]) -> set[str]:
-    """Jobs with the same display name share one issue. Every instance must have passed."""
-    names = {job["name"] for job in jobs}
-    return names - {job["name"] for job in jobs if job["conclusion"] != "success"}
+def _passed(entries: list[dict]) -> set[str]:
+    """Require explicit success for every job or step sharing the same display name."""
+    names = {entry["name"] for entry in entries}
+    return names - {
+        entry["name"] for entry in entries if entry.get("conclusion") != "success"
+    }
+
+
+def _passed_steps(jobs: list[dict], passed: set[str]) -> set[str]:
+    """A skipped step or a duplicate job missing the step cannot prove recovery."""
+    by_job: dict[str, set[str]] = {}
+    for job in jobs:
+        name = job["name"]
+        if name in passed:
+            steps = _passed(job.get("steps") or [])
+            by_job[name] = by_job.get(name, steps) & steps
+    return {text.digest(job, step) for job, steps in by_job.items() for step in steps}
 
 
 def _repeated(
@@ -231,18 +268,10 @@ def scan(
             # A green workflow can skip the affected job. A red one can pass it.
             passed = _passed(current)
             measured.update(_key(path, name) for name in passed)
+            observed = _passed_steps(current, passed)
             shards = _shards(path)
             if shards:
                 measured.add(f"{make_key('run', path.stem, 'matrix')}/")
-                # A shard can pass without running its guarded test. Observe only steps it executed.
-                for job in current:
-                    name = job["name"]
-                    if name in shards and name in passed:
-                        observed.update(
-                            text.digest(name, step["name"])
-                            for step in job.get("steps") or ()
-                            if step.get("conclusion") == "success"
-                        )
             if len(latest) == STREAK and all(
                 run["conclusion"] in _FAILED for run in latest
             ):
