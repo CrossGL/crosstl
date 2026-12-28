@@ -31,7 +31,7 @@ from tools.coverage import (
     publish,
     runner,
 )
-from tools.coverage.report import successful_executions
+from tools.coverage.report import execution_verdicts
 
 from .. import text
 from ..model import LABEL, MARKER, Finding, Issue, Scan, items_marker, make_key
@@ -447,10 +447,15 @@ def previous_matrix_items(
 
 
 def _construct(
-    source: str, name: str, gaps: list[tuple[dict, dict]], repository: str
+    source: str,
+    name: str,
+    gaps: list[tuple[dict, dict]],
+    repository: str,
+    mismatches: set[str],
 ) -> Finding:
     """The issue for the construct ``name`` of ``source``, which computes something else in the targets of ``gaps``."""
     key = make_key("construct", source, name)
+    items = {_matrix_item(c, f) for c, f in gaps}
     targets = [cell["target"] for cell, _ in gaps]
     cell, first = gaps[0]
     target = cell["target"]
@@ -464,7 +469,7 @@ def _construct(
         text.body(
             [
                 MARKER.format(key),
-                items_marker(_matrix_item(c, f) for c, f in gaps),
+                items_marker(items),
             ],
             [
                 [
@@ -522,6 +527,7 @@ def _construct(
         recheck_after=_REFERENCE_BUILDER,
         milestone=RESULTS,
         weight=len(gaps),
+        direct_evidence=not items.isdisjoint(mismatches),
     )
 
 
@@ -540,6 +546,7 @@ def _matrix_cause(
     gaps: list[tuple[dict, dict]],
     repository: str,
     observed: frozenset[str],
+    mismatches: set[str],
 ) -> Finding:
     by_source: dict[str, list[dict]] = defaultdict(list)
     for cell, feature in gaps:
@@ -640,6 +647,7 @@ def _matrix_cause(
         parent=matrix_key(target),
         milestone=MATRIX,
         weight=len(gaps),
+        direct_evidence=not items.isdisjoint(mismatches),
     )
 
 
@@ -737,18 +745,34 @@ def matrix(report: dict, repository: str) -> Scan:
             continue
         cause = causes.cause(feature, cell["source"])
         groups[(cell["target"], feature["outcome"], cause)].append((cell, feature))
+    # Only count a mismatch for a feature that ran on the named device. A different feature
+    # may account for a row's entire execution count, especially in older reports.
+    passed = set()
+    mismatches = set()
+    for cell in cells:
+        for feature, device in execution_verdicts(cell):
+            item = (
+                f"runtime/{device}/{cell['source']}/{cell['target']}/{feature['name']}"
+            )
+            if feature["outcome"] == "supported":
+                passed.add(item)
+            else:
+                detail = feature.get("detail") or ""
+                if (
+                    execution.failure(detail) == execution.DIVERGED
+                    and _failure_runtime(detail) == device
+                ):
+                    mismatches.add(item)
+    observed = _observed(cells, "source", "target") | passed
     findings = [
-        _construct(source, name, gaps, repository)
+        _construct(source, name, gaps, repository, mismatches)
         for (source, name), gaps in sorted(constructs.items())
     ]
-    observed = _observed(cells, "source", "target") | frozenset(
-        f"runtime/{device}/{cell['source']}/{cell['target']}/{feature['name']}"
-        for cell in cells
-        for feature, device in successful_executions(cell)
-    )
     small: dict[str, list] = defaultdict(list)
     for (target, outcome, cause), gaps in sorted(groups.items()):
-        finding = _matrix_cause(target, outcome, cause, gaps, repository, observed)
+        finding = _matrix_cause(
+            target, outcome, cause, gaps, repository, observed, mismatches
+        )
         findings.append(finding)
         if outcome == "refused" and len(gaps) == 1:
             small[target] += gaps

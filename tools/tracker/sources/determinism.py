@@ -168,6 +168,11 @@ def _finding(
         parent="epic/quality",
         milestone="Production ready",
         weight=len(cases),
+        direct_evidence=kind != "diagnostic"
+        and any(
+            all(not result.endswith(" <external>") for result in case.results.values())
+            for case in cases
+        ),
     )
 
 
