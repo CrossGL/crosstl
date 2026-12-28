@@ -230,6 +230,7 @@ from .metadata_call_bounds import (
 from .opengl_aggregate_assignments import OpenGLAggregateAssignmentMixin
 from .opengl_call_arguments import OpenGLCallArgumentMixin
 from .opengl_call_expressions import OpenGLCallExpressionMixin
+from .opengl_call_order import declare_call_captures
 from .opengl_compound_statements import OpenGLCompoundStatementMixin
 from .opengl_cooperative_matrix import OpenGLCooperativeMatrixMixin
 from .opengl_expression_forms import OpenGLExpressionFormMixin
@@ -8960,7 +8961,9 @@ class GLSLCodeGen(
         for copy_type, copy_name, input_name in precise_parameter_copies:
             declaration = format_c_style_array_declaration(copy_type, copy_name)
             code += f"    precise {declaration} = {input_name};\n"
-        precise_capture_insertion_index = len(code)
+        capture_index = len(code)
+        previous_call_captures = self.current_glsl_call_captures
+        self.current_glsl_call_captures = []
         code += self.generate_glsl_mutable_storage_pointer_root_declarations(func, 1)
         for declaration in self.stage_builtin_parameter_local_alias_declarations(
             func, shader_type
@@ -8996,16 +8999,8 @@ class GLSLCodeGen(
         elif isinstance(body, list):
             for stmt in body:
                 code += self.generate_statement(stmt, 1)
-        if self.current_glsl_precise_captures:
-            declarations = "".join(
-                f"    precise {format_c_style_array_declaration(capture_type, name)};\n"
-                for capture_type, name in self.current_glsl_precise_captures
-            )
-            code = (
-                code[:precise_capture_insertion_index]
-                + declarations
-                + code[precise_capture_insertion_index:]
-            )
+        code = declare_call_captures(self, code, capture_index)
+        self.current_glsl_call_captures = previous_call_captures
         self.current_glsl_precise_captures = previous_precise_captures
         self.current_sampler_parameters = previous_sampler_parameters
         self.current_texture_parameters = previous_texture_parameters
