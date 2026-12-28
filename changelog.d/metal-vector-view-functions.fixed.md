@@ -1,0 +1,2 @@
+- Metal functions that take `packed_float3*` or another pointer to three-component vectors now translate when a call passes a cast of other memory, such as `load((device packed_float3*)(floats + 4), i)`. Every target but Metal refused the call.
+- A Metal buffer of three-component vectors that the kernel or one of its functions also reads as scalars, with `(device float*)vertices`, now translates to HLSL, GLSL, SPIR-V, WGSL and Slang, which declare the buffer as scalars.
