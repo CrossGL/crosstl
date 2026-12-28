@@ -9,6 +9,45 @@ from tools.coverage.model import PAIR, Feature, Result
 from tools.coverage.storage_probes import buffer_probe
 
 
+@pytest.mark.parametrize(
+    "owner,slot", [("ByteAddressBuffer", 4), ("RWByteAddressBuffer", 8)]
+)
+@pytest.mark.parametrize("direction", ["input", "output"])
+@pytest.mark.parametrize("method", ["Load", "Load2", "Load3", "Load4", "GetDimensions"])
+def test_raw_reads_require_the_correct_byte_address_and_width(
+    owner, slot, direction, method
+):
+    feature = Feature("hlsl", "method", f"{owner}.{method}", None)
+    row = Result(feature, direction, "supported")
+    probe = buffer_probe(row)
+    assert probe == buffer_probe(row, via_spirv=False)
+    assert probe.slots(False) == (0, slot, 1)
+    assert probe.slots(True) == (0, 2 if direction == "output" else slot, 1)
+    assert probe.threads == 1 and not probe.writable_inputs
+    assert not buffer_probe(replace(row, direction=PAIR, into="wgsl"))
+    assert not buffer_probe(replace(row, reference="hlsl"))
+    source, buffer = probe.inputs()
+    if method == "GetDimensions":
+        assert probe.out_count == 1
+        assert probe.check_native([buffer.nbytes])[0]
+        assert not probe.check_native([len(buffer)])[0]
+        assert not probe.check_native([source.nbytes])[0]
+        return
+    width = int(method.removeprefix("Load") or 1)
+    assert probe.out_count == width
+    offset = int(source[0])
+    assert offset > 0 and offset % 4 == 0 and offset + width <= len(buffer)
+    index = offset // 4
+    words = buffer[index : index + width]
+    assert probe.check_native(words)[0]
+    assert not probe.check_native(buffer[offset : offset + width])[0]
+    assert not probe.check_native(buffer[index + 1 : index + width + 1])[0]
+    for component in range(width):
+        wrong = words.copy()
+        wrong[component] ^= 1
+        assert not probe.check_native(wrong)[0]
+
+
 @pytest.mark.parametrize("direction,slot", [("input", 8), ("output", 2)])
 @pytest.mark.parametrize("compare", [True, False])
 def test_byte_exchanges_use_aligned_distinct_offsets(direction, slot, compare):

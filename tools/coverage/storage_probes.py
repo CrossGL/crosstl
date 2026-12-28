@@ -21,6 +21,10 @@ _DIMENSIONS = {
     "AppendStructuredBuffer.GetDimensions": 8,
     "ConsumeStructuredBuffer.GetDimensions": 8,
 }
+_BYTE_SLOTS = {"ByteAddressBuffer": 4, "RWByteAddressBuffer": 8}
+_LOAD_WIDTHS = {"Load": 1, "Load2": 2, "Load3": 3, "Load4": 4}
+# Keep even a mistaken Load4 at word index four in bounds.
+_BYTE_WORDS = (43, 0x11223344, 0x81FF0001, 0x3F800001, 0x01234567, 47, 91, 121, 151)
 # DXC, WGSL and direct SPIR-V use the first free binding. Slang and GLSL
 # put the counter immediately after the queue.
 _COUNTER = {"glsl": 9, "slang": 9, "spirv": 2, "wgsl": 2}
@@ -151,13 +155,18 @@ _WRITES = {
 
 
 @dataclass(frozen=True)
-class DimensionsProbe:
+class ReadProbe:
     receiver: int
     translated_receiver: int
+    expected: tuple[int, ...] = (7, 4)
+    description: str = "the element count and stride in bytes"
+    byte_offset: int | None = None
     threads = 1
-    out_count = 2
     writable_inputs = ()
-    description = "the element count and stride in bytes"
+
+    @property
+    def out_count(self) -> int:
+        return len(self.expected)
 
     def slots(self, translated: bool) -> tuple[int, ...]:
         return (0, self.translated_receiver if translated else self.receiver, 1)
@@ -165,6 +174,10 @@ class DimensionsProbe:
     def inputs(self):
         import numpy as np
 
+        if self.byte_offset is not None:
+            return np.array([self.byte_offset], np.uint32), np.array(
+                _BYTE_WORDS, np.uint32
+            )
         # Keep all lengths distinct so querying the dummy input or returning
         # the byte count instead of the element count cannot accidentally pass.
         return np.array([6.5, 1.5, 2.5], np.float32), np.arange(7, dtype=np.float32)
@@ -172,12 +185,14 @@ class DimensionsProbe:
     def check_native(self, words):
         import numpy as np
 
-        if not np.array_equal(words, [7, 4]):
-            return False, {"reason": "unexpected native element count or stride"}
+        if not np.array_equal(words, self.expected):
+            return False, {
+                "reason": f"unexpected native buffer readback for {self.description}"
+            }
         return True, {}
 
 
-BufferProbe = CounterProbe | ByteWriteProbe | DimensionsProbe
+BufferProbe = CounterProbe | ByteWriteProbe | ReadProbe
 
 
 def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | None:
@@ -190,6 +205,18 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
         owner, _, method = name.partition(".")
         if owner == "RWByteAddressBuffer" and method in _WRITES:
             return replace(_WRITES[method], output=result.direction == "output")
+        if owner in _BYTE_SLOTS:
+            slot = _BYTE_SLOTS[owner]
+            target = 2 if result.direction == "output" else slot
+            if method == "GetDimensions":
+                return ReadProbe(slot, target, (28,), "the buffer size in bytes")
+            if method in _LOAD_WIDTHS:
+                # ByteAddressBuffer.Load takes a byte offset divisible by four.
+                # Offset four distinguishes a word index from a byte address.
+                loaded = _BYTE_WORDS[1 : 1 + _LOAD_WIDTHS[method]]
+                return ReadProbe(
+                    slot, target, loaded, "the loaded words", byte_offset=4
+                )
     # Direct3D creates counters and structured resource views itself. Only
     # Vulkan needs the explicit slots below for those methods.
     if not via_spirv:
@@ -197,9 +224,9 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
     if name in _DIMENSIONS:
         slot = _DIMENSIONS[name]
         if result.direction == PAIR and result.into == "wgsl":
-            return DimensionsProbe(slot, slot)
+            return ReadProbe(slot, slot)
         if result.direction in DIRECTIONS and not result.into:
-            return DimensionsProbe(slot, 2 if result.direction == "output" else slot)
+            return ReadProbe(slot, 2 if result.direction == "output" else slot)
         return None
     if (
         result.direction == PAIR
