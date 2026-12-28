@@ -660,6 +660,15 @@ def _counterpart(
 
 
 def _spelled(feature: Feature) -> Feature:
+    if feature.name == "Mat4::col_mut" and feature.signature:
+        # col_mut selects a column pointer with OpPhi. VariablePointers permits that in Workgroup
+        # storage, unlike Function storage. Each probe workgroup has just one invocation.
+        receiver, *arguments = feature.signature.params
+        signature = replace(
+            feature.signature,
+            params=(Param(receiver.type, "workgroup address"), *arguments),
+        )
+        feature = replace(feature, signature=signature)
     spelled = SPELLINGS.get(feature.name, "")
     operands = None
     if isinstance(spelled, tuple):

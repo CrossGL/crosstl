@@ -2,7 +2,7 @@
 
 import pytest
 
-from tools.coverage import probes, validators
+from tools.coverage import probes, rustgpu, validators
 from tools.coverage.features import glam, rust
 from tools.coverage.model import Param, Signature, Type
 
@@ -289,7 +289,11 @@ def test_glam_slice_probes_observe_all_stores_from_one_invocation(
 
 def test_glam_column_references_are_read_through():
     source = probes.build(parse()["Mat4::col_mut"], "rust").source
-    assert "let mut a0: Mat4 = Mat4::from_cols(" in source
+    assert "VariablePointers" in rustgpu.CAPABILITIES
+    assert "#[spirv(compute(threads(1)))]" in source
+    assert "#[spirv(workgroup)] a0: &mut Mat4" in source
+    assert "*a0 = Mat4::from_cols(" in source
+    assert "let a1: usize = ((uin[i + 0]) as usize) % 4;" in source
     assert "let r: Vec4 = *(a0.col_mut(a1));" in source
 
 
