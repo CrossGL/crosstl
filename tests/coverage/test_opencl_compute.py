@@ -50,6 +50,23 @@ def test_leave_unknown_resources_and_unobserved_work_unmeasured(source):
     assert not execution.executable(pair(source, SOURCE))
 
 
+@pytest.mark.parametrize("remaining", ["", "    int x = iin[i] + 1;\n"])
+def test_a_missing_store_only_disqualifies_the_native_reference(remaining):
+    dropped = SOURCE.replace(f"    {WRITE}\n", remaining)
+    assert execution.executable(pair(output=dropped))
+    assert not execution.executable(pair(native=dropped))
+    assert not execution.executable(
+        pair(output=dropped.replace(", __global int* outp", ""))
+    )
+
+
+@pytest.mark.parametrize(
+    "body", ["int x = iin[i + 9u];", "outp[i + 1u] = iin[i];", "barrier(0);"]
+)
+def test_a_dropped_store_does_not_bypass_the_translation_bounds(body):
+    assert not execution.executable(pair(output=SOURCE.replace(WRITE, body)))
+
+
 def test_dispatch_selection_does_not_leak_onto_other_runtimes_or_pairs(monkeypatch):
     case = pair()
     assert execution.executable(case)
@@ -110,6 +127,7 @@ def test_pocl_compares_outputs_and_protects_input_storage():
         pair(native=changed),
         pair(native=partial),
         pair(output=partial),
+        pair(output=SOURCE.replace(f"    {WRITE}\n", "")),
         pair(bits, other),
         pair(output=SOURCE.replace("+ 1;", "+ missing;")),
         pair(native=SOURCE.replace("+ 1;", "+ missing;")),
@@ -124,15 +142,17 @@ def test_pocl_compares_outputs_and_protects_input_storage():
         spoiled,
         missing,
         incomplete,
+        dropped,
         integer,
         rejected,
         invalid,
         last,
     ) = results
     assert good.runtime == host.RUNTIME and good.outcome == "supported"
-    for case in bad, incomplete, integer:
+    for case in bad, incomplete, dropped, integer:
         assert case.runtime == host.RUNTIME and case.outcome == "wrong", case
         assert execution.failure(case.detail) == execution.DIVERGED
+    assert f"{execution.THREADS} output words differ" in dropped.detail
     assert "word 0" in bad.detail and "word 0" in integer.detail
     assert corrupt.outcome == "wrong"
     assert execution.failure(corrupt.detail) == execution._BROKEN["memory-corruption"]
