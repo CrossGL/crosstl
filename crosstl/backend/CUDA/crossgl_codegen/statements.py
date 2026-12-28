@@ -250,7 +250,7 @@ class CudaImportStatementMixin:
             return base_name
 
     def visit_MemberAccessNode(self, node):
-        obj = self.visit(node.object)
+        obj = grouped_operand(self, node.object)
         operator = "->" if getattr(node, "is_pointer", False) else "."
         if node.member == "x" and operator == "." and self.is_vector1_name(node.object):
             return obj
@@ -258,7 +258,7 @@ class CudaImportStatementMixin:
         return f"{obj}{operator}{member}"
 
     def visit_ArrayAccessNode(self, node):
-        array = self.visit(node.array)
+        array = grouped_operand(self, node.array)
         index = self.visit(node.index)
         return f"{array}[{index}]"
 

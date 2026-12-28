@@ -90,3 +90,54 @@ def test_grouped_assignments_reach_glsl(tmp_path, extension):
             [validator, "-S", "comp", str(shader)], capture_output=True, text=True
         )
         assert checked.returncode == 0, checked.stdout + checked.stderr
+
+
+ACCESSES = """
+    Pair a, b;
+    b.n[0] = 3; b.n[1] = 4;
+    int2 v, w;
+    w.x = 5; w.y = 6;
+    values[0] = (v = w).y + v.x;
+    values[1] = (a = b).n[1] + a.n[0];
+    p = values;
+    values[2] = (p = p + 1)[1];
+    values[3] = (p = values)[0];
+    (p = values + 4)[1] = 9;
+}
+"""
+PAIR = "typedef struct { int n[2]; } Pair;\n"
+
+
+@pytest.mark.parametrize(
+    ("extension", "head"),
+    [
+        ("cu", "__global__ void k(int* values) { int* p;"),
+        ("hip", "__global__ void k(int* values) { int* p;"),
+        ("cl", "__kernel void k(__global int* values) { __global int* p;"),
+    ],
+)
+def test_member_and_index_accesses_keep_the_assignment_grouped(
+    tmp_path, extension, head
+):
+    path = tmp_path / f"kernel.{extension}"
+    path.write_text(PAIR + head + ACCESSES)
+    code = _flat(crosstl.translate(str(path), backend="cgl", format_output=False))
+    assert "= ((v = w).y + v.x);" in code
+    assert "= ((a = b).n[1] + a.n[0]);" in code
+    assert "= (p = (p + 1))[1];" in code
+    assert "= (p = values)[0];" in code
+    assert "(p = (values + 4))[1] = 9;" in code
+
+
+@pytest.mark.parametrize(
+    ("selection", "expected"),
+    [("s2", "z"), ("lo", "xy"), ("hi", "zw"), ("odd", "yw"), ("hi.x", "z")],
+)
+def test_opencl_selections_of_an_assignment_use_letters(tmp_path, selection, expected):
+    path = tmp_path / "kernel.cl"
+    path.write_text(
+        "__kernel void k(__global int* o) { int4 v, w = (int4)(1, 2, 3, 4); int2 r;"
+        f" r = (v = w).{selection}; o[0] = r.x; }}"
+    )
+    code = _flat(crosstl.translate(str(path), backend="cgl", format_output=False))
+    assert f"r = (v = w).{expected};" in code

@@ -3234,7 +3234,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
                     or node.object.name
                 )
         else:
-            object_name = self.generate_expression(node.object)
+            object_name = self.generate_postfix_base_expression(node.object)
             if isinstance(node.object, ArrayAccessNode) and node.member == "length":
                 object_name = f"({object_name})"
 
