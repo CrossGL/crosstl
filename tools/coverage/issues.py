@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
+from ..tracker.model import ITEMS, items_marker, items_of
 from . import chart, decorations, entries, execution, ir, linking, placeholders, publish
 from .causes import Causes, causes_of, diagnostic, grouped, headline
 from .model import MATRIX_AGE_HOURS, kept_folder
@@ -658,7 +659,60 @@ def pair_labels(cell: dict) -> tuple[str, ...]:
     return (LABEL, f"backend:{cell['source']}", f"backend:{cell['target']}")
 
 
-def pair_body(cell: dict, repository: str) -> str:
+def _pair_item(name: str, detail: str) -> str:
+    check = device_check(detail)
+    return f"{check[0]}/{check[1]}/{name}" if check else name
+
+
+def _pair_gaps(cell: dict) -> set[str]:
+    return {_pair_item(f["name"], f.get("detail") or "") for f in _gaps(cell)}
+
+
+def _pair_previous(issue: Issue) -> frozenset[str] | None:
+    """Earlier pair issues have just a checklist, including each failed driver's diagnostic."""
+    body = issue.body.replace("\r\n", "\n")
+    if ITEMS.partition("{}")[0] in body:
+        try:
+            return items_of(body) or None
+        except ValueError:
+            # A damaged inventory is not proof of recovery. Do not block other routes.
+            return None
+    previous = frozenset(
+        _pair_item(name, detail)
+        for name, detail in re.findall(
+            r"^- \[[ xX]\] `([^`\n]+)` (?:refused|wrong)(?:: ([^\n]*))?$",
+            body,
+            re.MULTILINE,
+        )
+    )
+    # A legacy checklist whose tail was omitted did not record the omitted identities.
+    # Never turn that omission into a passing verdict for those probes.
+    if "more gaps are listed in the cell's page." in body:
+        return None
+    # A reopened, already complete report legitimately has no checklist.
+    return (
+        previous if previous or " supported, 0 refused, 0 wrong and " in body else None
+    )
+
+
+def _pair_pending(cell: dict, previous: frozenset[str]) -> frozenset[str]:
+    """A static verdict or another device cannot retire a failed execution or driver check."""
+    observed = {
+        f["name"]
+        for f in cell["features"]
+        if f["outcome"] in ("supported", "refused", "wrong")
+    }
+    observed.update(
+        f"{kind}/{device}/{name}" for name, (kind, device) in _row_checks(cell)
+    )
+    # A repeated diagnosis is already listed in this run's checklist, even on an older
+    # publication without reliable per-device totals.
+    return previous - observed - _pair_gaps(cell)
+
+
+def pair_body(
+    cell: dict, repository: str, pending: frozenset[str] = frozenset()
+) -> str:
     """The tracking issue body of a translation matrix cell: a summary, then its gaps grouped by category."""
     source, target = chart.name(cell["source"]), chart.name(cell["target"])
     counts = cell["counts"]
@@ -681,18 +735,50 @@ def pair_body(cell: dict, repository: str) -> str:
         f"{source} frontend or the {target} code generator; the {source} input and {target} output rows show "
         "which.",
     ]
+    if items := _pair_gaps(cell) | pending:
+        # The visible checklist can be truncated. Keep every identity for the next run.
+        lines.insert(1, items_marker(items))
+    if pending:
+        lines += ["", "### Previously failed checks awaiting another measurement", ""]
+        for item in sorted(pending)[:20]:
+            kind, _, rest = item.partition("/")
+            device, _, name = rest.partition("/")
+            if kind in ("runtime", "linked") and name:
+                check = "execution" if kind == "runtime" else "link"
+                lines.append(
+                    f"- `{publish.cell(name)}` {check} on `{publish.cell(device)}`"
+                )
+            else:
+                lines.append(f"- `{publish.cell(item)}`")
+        if len(pending) > 20:
+            lines.append(f"- {len(pending) - 20} more checks")
     return _checklist(lines, _gaps(cell), lambda feature: "", "the cell's page")
 
 
 def _pair(plan: _Plan, cell: dict) -> None:
+    issue_key = pair_key(cell)
+    issue = plan.managed.get(issue_key)
+    title = pair_title(cell)
+    gaps = cell["counts"]["refused"] + cell["counts"]["wrong"]
+    pending = frozenset()
+    if issue and issue.state == "open":
+        previous = _pair_previous(issue)
+        if previous is None:
+            return
+        pending = _pair_pending(cell, previous)
+        if pending:
+            if not gaps and pending == previous:
+                return
+            noun = "gap" if gaps == 1 else "gaps"
+            title = f"{_pair_name(cell)} translation coverage: {gaps} {noun}, {len(pending)} awaiting recheck"
     _track(
         plan,
-        pair_key(cell),
-        pair_title(cell),
-        pair_body(cell, plan.repository),
+        issue_key,
+        title,
+        pair_body(cell, plan.repository, pending),
         pair_labels(cell),
         _pair_name(cell),
-        cell["counts"]["refused"] + cell["counts"]["wrong"],
+        gaps + len(pending),
     )
 
 
@@ -943,6 +1029,17 @@ def reconcile(
         return kept
 
     known = github.managed()
+    cells = {pair_key(cell) for cell in _pair_cells(report)}
+    for issue in known:
+        if (
+            issue.key in cells
+            and issue.state == "open"
+            and _pair_previous(issue) is None
+        ):
+            log(
+                f"skip   #{issue.number} has an incomplete pair checklist. "
+                "Restore the failed checks from issue history before reconciling."
+            )
     actions = perform(plan(report, known, github.repository, new_bugs))
     if any(action.kind == "create" for action, _ in done):
         # New bug issues have numbers now. The issue list can lag behind a creation, so use this run's changes.
