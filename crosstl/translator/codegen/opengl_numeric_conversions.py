@@ -94,10 +94,10 @@ class OpenGLNumericConversionMixin:
         if union is not None:
             return union
         source_constructor = self.glsl_source_type_identifier_name(constructor)
-        if source_constructor not in self.structs_by_name:
-            return None
-        struct_node = self.structs_by_name[source_constructor]
-        if not list(getattr(struct_node, "members", []) or []):
+        # Generic specializations have instance fields but no StructNode.
+        # The type table also omits static members from ordinary structures.
+        fields = self.struct_member_types.get(source_constructor)
+        if fields is not None and not fields:
             if all(
                 self.glsl_side_effect_free_expression(argument)
                 for argument in arguments
@@ -110,6 +110,9 @@ class OpenGLNumericConversionMixin:
                 "empty-structure-construction",
                 "constructor-arguments-have-side-effects",
             )
+        struct_node = self.structs_by_name.get(source_constructor)
+        if struct_node is None:
+            return None
         if not arguments:
             registered = self.glsl_registered_default_struct_construction(
                 expr, constructor

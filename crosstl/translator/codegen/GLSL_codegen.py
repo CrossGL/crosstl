@@ -110,7 +110,6 @@ from .generic_global_types import (
     glsl_preliminary_global_variable_types,
 )
 from .generic_struct_utils import (
-    collect_generic_struct_definitions,
     collect_generic_struct_specialization_member_types,
     collect_generic_struct_specializations,
     infer_struct_constructor_type,
@@ -3243,12 +3242,8 @@ class GLSLCodeGen(
         self.generic_enum_struct_definitions = collect_generic_enum_struct_definitions(
             structs
         )
-        self.generic_struct_definitions = collect_generic_struct_definitions(
-            structs,
-            excluded_names=set(self.generic_enum_struct_definitions),
-        )
         self.generic_struct_definitions = self.glsl_instance_generic_struct_definitions(
-            self.generic_struct_definitions
+            structs
         )
         self.generic_enum_specializations = collect_generic_enum_specializations(
             ast,
