@@ -396,6 +396,8 @@ class Result:
     # In matrix comparisons with a target-language reference, kernel-scope buffer parameters
     # follow the source's program-scope constant bindings. The reference keeps its own slots.
     storage_offset: int = 0
+    # A failed matrix validation can outlive the exact shader the compiler rejected.
+    rejected: dict[str, str] | None = field(default=None, repr=False)
 
     def __post_init__(self):
         if self.outcome not in OUTCOMES:

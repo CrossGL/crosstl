@@ -215,6 +215,17 @@ A full successful rerun of each affected case resolves that report.
 A different revision can supply evidence only if the translator,
 demo files, workflow and project configuration have matching Git objects.
 
+For a compiler rejection in the translation matrix, a new publication can
+include the native probe and a SHA-256 digest of the rejected output. Each
+cell keeps up to two probes of at most 8 KiB each. The read-only collector
+retranslates up to four older probes in isolated workers. It stops starting
+workers after a minute. A changed output defers that diagnostic until the
+compiler runs again. It cannot close or modify an existing matrix issue.
+Unchanged outputs, unavailable workers and older publications without probes
+keep their original evidence. To preview a collected comparison, pass
+`--matrix-replay measured/matrix-replay.json` alongside `--coverage` and set
+`GITHUB_SHA` to the checkout used by the collector.
+
 If a source is missing or unreadable, CI warns and skips that source.
 An issue covering several inputs keeps earlier failures until a run measures
 them again. The remaining sources can still report new problems. The
