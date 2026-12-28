@@ -137,6 +137,37 @@ def test_truncated_comparison_cannot_establish_recovery(daily):
 
 
 @pytest.mark.parametrize(
+    "paths, expected",
+    [
+        (["tools/coverage/opencl.py"], False),
+        (["tools/coverage/probes.py"], False),
+        ([f"docs/{i}.md" for i in range(300)], False),
+        (["crosstl/translator/parser.py"], True),
+        (["docs/README.md"], True),
+    ],
+)
+def test_probe_builder_changes_require_an_updated_measurement(daily, paths, expected):
+    missing = feature_entry(
+        "async_work_group_copy",
+        "untested",
+        detail="no probe for parameters of type event_t",
+    )
+    row = backend_row("opencl", "output", [missing])
+    data = report(ROWS, ROWS)
+    data["backends"].append(row)
+    history = History({ROWS: changed(ROWS, *paths)})
+    scans = daily(data, history)
+    actions, _ = engine.plan(scans, [])
+    key = "probe/opencl/validator"
+    assert len(history.calls) == 1
+    assert any(a.key.startswith("refusal/") for a in actions)
+    assert any(a.key == key for a in actions) is expected
+    current = daily(data | {"commit": HEAD, "matrix": {"commit": HEAD}}, History({}))
+    [created] = [a for a in engine.plan(current, [])[0] if a.key == key]
+    assert not any(a.key == key for a in engine.plan(scans, applied([created]))[0])
+
+
+@pytest.mark.parametrize(
     "answer",
     [
         GitHubError("unavailable"),

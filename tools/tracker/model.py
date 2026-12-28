@@ -67,6 +67,8 @@ class Finding:
     structural: bool = False
     # Exact reports of individual jobs that failed again in this group, including the same step.
     previous: tuple[Finding, ...] = ()
+    # Older coverage can establish this finding only if these path prefixes are unchanged.
+    recheck_after: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

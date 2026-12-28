@@ -109,6 +109,70 @@ def test_known_exclusions_and_translation_failures_do_not_create_probe_issues():
     assert _rows(row).findings == []
 
 
+def test_unbuilt_parameter_probes_group_with_validation_and_their_ir_members():
+    from tools.coverage.dialect import Dialect, ProbeError
+    from tools.coverage.model import Type
+
+    def missing(name, parameter):
+        with pytest.raises(ProbeError) as error:
+            Dialect().type(Type("uint", opaque=parameter))
+        return _untested(name, str(error.value))
+
+    output = _row(
+        missing("async_work_group_copy", "event_t"),
+        missing("reserve_write_pipe", "write_only pipe int"),
+        missing("to_global", "__global int *"),
+        missing("get_kernel_work_group_size", "void (^block)(void)"),
+        language="opencl",
+    )
+    ir = _row(
+        {**_untested("operation"), "members": ["opencl/async_work_group_copy"]},
+        language="crossgl",
+        direction="ir",
+    )
+    scan = _rows(output, ir)
+    (finding,) = scan.findings
+    assert finding.key == "probe/opencl/validator" and finding.weight == 4
+    assert "backend:crossgl" in finding.labels
+    assert "backend:opencl" in finding.labels
+    assert (
+        "--backend opencl --direction output --feature async_work_group_copy"
+        in finding.body
+    )
+    assert "tools/coverage/dialect.py" in finding.body
+    issue = _issue(finding)
+    assert _plan(scan, issue) == []
+    names = [f["name"] for f in output["features"]]
+    checked = [_supported(name) for name in names]
+    assert (
+        _plan(_rows(_row(*checked, language="opencl", direction="input")), issue) == []
+    )
+    assert _plan(_rows(_row(*checked[:-1], language="opencl")), issue) == []
+    mixed = _row(*checked[:-1], _untested(names[-1]), language="opencl")
+    (edit,) = _plan(_rows(mixed), issue)
+    assert edit.kind == "edit" and edit.key == issue.key
+    assert items_of(edit.body) == {f"opencl/output/function/{names[-1]}"}
+    (close,) = _plan(_rows(_row(*checked, language="opencl")), issue)
+    assert close.kind == "close"
+
+
+def test_construction_reports_require_an_explicit_untested_parameter_type():
+    message = "no probe for parameters of type atomic_int"
+    row = _row(
+        _untested("missing-type", "no probe for parameters of type "),
+        _untested("truncated", message + "\ncompiler output"),
+        _untested("quoted", "unsupported device: " + message),
+        _untested("not-applicable", "no probe for this stage"),
+        feature_entry("declined", "refused", detail=message),
+        feature_entry("broken", "wrong", detail=message),
+    )
+    assert _rows(row).findings == []
+    resource = _row(_untested("image_load", message), _untested("compiler"))
+    (finding,) = _rows(resource).findings
+    assert finding.key == "probe/rust/validator" and finding.weight == 2
+    assert "backend:crossgl" not in finding.labels
+
+
 def test_native_execution_requires_the_same_probe_and_device_even_after_compilation():
     first = _supported("abs", runtime="d3d12-warp", unrun=[INVALID, INVALID])
     second = _supported("cos", unrun=[INVALID])

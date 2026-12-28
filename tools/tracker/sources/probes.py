@@ -1,7 +1,7 @@
 """Track missing native evidence separately from wrong translations and typed refusals.
 
-A validator can reject the original probe, or a runtime can fail to compare two accepted shaders. Either
-leaves the result unknown. Keep the same issue across changes in compiler wording and across the two rows that
+The builder can lack a parameter type, a validator can reject the original probe, or a runtime can fail to
+compare two accepted shaders. Keep the same issue across changes in compiler wording and across the two rows that
 use a probe. Resolve each item only when a later report actually measures that direction on that runtime.
 """
 
@@ -21,6 +21,9 @@ from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 
 _RUNTIME = re.compile(r"on ([a-z][a-z0-9-]*), (.+)")
 _MISSING = re.compile(r"([\w.+-]+(?: or [\w.+-]+)*) is not installed\b")
+# Dialect.type names the missing opaque parameter. Reserved operations, unsupported
+# stages and alternative encodings are also untested, without a gap in the builder.
+_PARAMETER = re.compile(r"no probe for parameters of type \S[^\r\n]*")
 _SCRATCH = re.compile(
     r"\b(crosstl-coverage(?:-execution|-linking|-verdicts)?)-[a-z0-9_]{8}(?=[/\\])"
 )
@@ -193,6 +196,13 @@ def _finding(
         f"The coverage workflow could not verify {text.count(len(probes), 'probe')}. "
         "A missing check leaves the result unknown. A compiler or driver limitation can also cause this."
     ]
+    construction = sum(bool(_PARAMETER.fullmatch(probe.reason)) for probe in probes)
+    if construction:
+        intro.append(
+            "The probe builder lacks an argument for one or more parameter types. "
+            "Check the selected overload and the type handling in `tools/coverage/dialect.py`. "
+            "Validate the generated input or CrossGL probe before judging the translation."
+        )
     if any(_reference_check(probe.reason) for probe in probes):
         intro.append(
             "A native reference shader ran and failed a value or buffer check. Verify the input data, "
@@ -279,6 +289,9 @@ def _finding(
             "effort:medium",
         ),
         weight=len(probes),
+        # Probe construction runs before translation. If it was the only blocker,
+        # avoid filing after a generator update until a new measurement confirms it.
+        recheck_after=("tools/coverage/",) if construction == len(probes) else (),
     )
 
 
@@ -451,9 +464,13 @@ def rows(
             detail = _stable(feature.get("detail") or "")
             probe = _Probe(language, direction, name, feature["category"], detail)
             if feature["outcome"] == "untested":
-                if detail.startswith(
-                    ("the probe itself is rejected:", "needs the OptiX SDK headers")
-                ) or _MISSING.match(detail):
+                if (
+                    detail.startswith(
+                        ("the probe itself is rejected:", "needs the OptiX SDK headers")
+                    )
+                    or _MISSING.match(detail)
+                    or _PARAMETER.fullmatch(detail)
+                ):
                     groups[make_key("probe", language, "validator")].append(probe)
                 continue
             if feature["outcome"] in _MEASURED:
