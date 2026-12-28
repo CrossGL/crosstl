@@ -124,9 +124,11 @@ _STORAGE = {
     "usize": "uint",
 }
 
+_SIGNED_BIT_QUERIES = {"bitCount", "findLSB", "findMSB"}
 _UNSIGNED_BIT_QUERIES = {"countbits", "firstbithigh", "firstbitlow"}
 _BIT_QUERIES = {
-    "glsl": {"bitCount", "findLSB", "findMSB"},
+    "glsl": _SIGNED_BIT_QUERIES,
+    "gles": _SIGNED_BIT_QUERIES,
     "hlsl": _UNSIGNED_BIT_QUERIES,
     "slang": _UNSIGNED_BIT_QUERIES,
 }

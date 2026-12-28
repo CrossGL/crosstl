@@ -114,7 +114,7 @@ scalar input and one output per invocation. When the source leaves workgroup dim
 host sets each generated size override to one, as it does for naga. Shader-defined values remain intact.
 This comparison excludes specialization constants and subgroup-size probes.
 
-For WGSL sources translated into GLSL, HLSL, Rust, Slang or SPIR-V, Vulkan checks both SPIR-V modules first.
+For WGSL sources translated into GLSL, GLSL ES, HLSL, Rust, Slang or SPIR-V, Vulkan checks both SPIR-V modules first.
 When the native module gets the workgroup `ArrayStride` validation error above, Dawn can supply the reference
 from the original WGSL for those seven constructs. The translation still goes through the Vulkan harness.
 Both receive matching buffers. The check covers every output word, including the untouched tail, and reports
@@ -320,6 +320,13 @@ If the reference compiles and the translation fails this step, the feature's `un
 identifies the target compiler and quotes up to six lines of the diagnostic. It identifies a
 target-language reference when one stands in for the source. These probes keep their original
 validation verdict and receive no execution credit.
+
+GLSL ES compute pairs run on Vulkan alongside GLSL, HLSL, Rust, Slang, SPIR-V and WGSL.
+glslang reads the original ES version and precision declarations when lowering either end.
+The runtime records the Vulkan device that performed the comparison. The separate GLSL ES
+rows still use the OpenGL ES context, and an ES probe never stands in for another source.
+Use `--execute --runtimes vulkan-lavapipe` to replay a Vulkan comparison on Linux. For a mixed
+WGSL comparison, use the recorded runtime name as described above.
 
 For CUDA, HIP and OpenCL kernels the importers reserve bindings for program-scope constants
 before the kernel's storage parameters. The matrix derives this offset from the original

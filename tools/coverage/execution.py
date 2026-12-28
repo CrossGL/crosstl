@@ -79,7 +79,7 @@ floats match within a few rounding errors there (:func:`rounding`).
 
 A cell of the translation matrix (:mod:`.pairs`) translates a native probe in one language into another. The two run
 on the same device in a matrix cell only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
-for HLSL and glslang for GLSL, on the Vulkan runtime. A translation out of Metal, CUDA, HIP, OpenCL C or Mojo has no
+for HLSL and glslang for GLSL and GLSL ES, on the Vulkan runtime. A translation out of Metal, CUDA, HIP, OpenCL C or Mojo has no
 native probe that runs there. The target's probe stands in when it has the same semantics, with CUDA and OpenCL C numeric
 widths supplied independently of the Vulkan device (:func:`stands_in`). Those languages, apart from Metal,
 leave the binding of a kernel's buffers to CrossTL, so a translation that binds them elsewhere is not wrong and only
@@ -108,7 +108,7 @@ from . import (
     validators,
     webgl,
 )
-from .model import Feature, Result, Type
+from .model import PAIR, Feature, Result, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .storage_probes import BufferProbe, buffer_probe
 from .storage_writes import expected as expected_storage_write
@@ -122,8 +122,10 @@ SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spva
 # The languages that run as the SPIR-V their reference compiler lowers them to, HLSL only where the selected runtimes
 # have none for HLSL itself.
 VIA_SPIRV = frozenset({"hlsl", "rust", "slang", "wgsl"})
-# The languages of a matrix cell that run on the Vulkan runtime.
-_ON_VULKAN = VIA_SPIRV | {"glsl", "spirv"}
+# A GLSL ES compute probe can run beside its translation on Vulkan. Its direct ES
+# row still uses the ES context, and it never substitutes for another language.
+_STAND_IN_TARGETS = VIA_SPIRV | {"glsl", "spirv"}
+_ON_VULKAN = _STAND_IN_TARGETS | {"gles"}
 # The source languages without a native probe that runs there, whose cells compare a construct's translation with the
 # target's own probe of it. Of these, only Metal states the binding of each buffer in the kernel's signature.
 _STOOD_IN = frozenset({"cuda", "hip", "metal", "mojo", "opencl"})
@@ -388,7 +390,11 @@ def executable(result: Result) -> bool:
 
 def _cell(result: Result) -> bool:
     """Whether ``result`` is a translation matrix result that runs as SPIR-V."""
-    if not result.into or result.into == result.feature.language:
+    if (
+        result.direction != PAIR
+        or not result.into
+        or result.into == result.feature.language
+    ):
         return False
     return bool(result.reference) or runs_pair(result.feature.language, result.into)
 
@@ -494,7 +500,18 @@ def runs_pair(source: str, target: str) -> bool:
 def stands_in(source: str, target: str) -> bool:
     """Whether the ``target``'s own probe of a construct stands in for the ``source``'s, which no runtime runs beside
     a translation into ``target``."""
-    return source in _STOOD_IN and target in _ON_VULKAN
+    return source in _STOOD_IN and target in _STAND_IN_TARGETS
+
+
+def _spirv_language(language: str) -> str:
+    """GLSL ES compute shaders use glslang with their original ES version and precision."""
+    return "glsl" if language == "gles" else language
+
+
+def _can_lower(languages: set[str]) -> bool:
+    return all(
+        lowering.can_lower(_spirv_language(lang)) for lang in languages - {"spirv"}
+    )
 
 
 def reads_subgroup_size(feature: Feature) -> bool:
@@ -520,6 +537,7 @@ def as_spirv(
     """
     if language == "spirv":
         return source
+    language = _spirv_language(language)
     # GLSL's entry point is main, and naga and rust-gpu take none; HLSL and Slang name theirs after [numthreads(...)],
     # and Slang may mark it with [shader("compute")].
     if language in ("glsl", "rust", "wgsl"):
@@ -1453,10 +1471,7 @@ def _pass(
     from tests.conformance import runner
 
     lowered = {spoken for _, result in items for spoken in languages(result)}
-    if not items or (
-        via_spirv
-        and not all(lowering.can_lower(spoken) for spoken in lowered - {"spirv"})
-    ):
+    if not items or (via_spirv and not _can_lower(lowered)):
         return {}, "", {}
     runs_as = "spirv" if via_spirv else language
     selection = runner.select_runtimes(runtimes, [runs_as])
@@ -1780,9 +1795,7 @@ def unlowered(results: list[Result]) -> list[str]:
             and r.into != r.feature.language
             and executable(r)
             and _attempted(r)
-            and not all(
-                lowering.can_lower(spoken) for spoken in set(languages(r)) - {"spirv"}
-            )
+            and not _can_lower(set(languages(r)))
         }
     )
 
