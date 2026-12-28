@@ -65,7 +65,7 @@ from .lambda_functions import lower_lambdas
 from .library_functions import define_library_functions
 from .local_memory_spaces import drop_block_scope_externs
 from .memory_calls import lower_memory_calls
-from .minifloats import lower_minifloats
+from .minifloats import MINIFLOAT, lower_minifloats
 from .numeric_limits import resolve_numeric_limits
 from .parameter_defaults import parameter_default_suffix
 from .pointer_casts import crossgl_cast, referenced_type
@@ -382,8 +382,12 @@ class CudaToCrossGLConverter(
                 ast_node, TypeReader(ast_node), self.refuse_import
             )
         drop_unreferenced_functions(ast_node)
-        resolve_numeric_limits(ast_node, self.parsed_functions)
-        lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)
+        if "numeric_limits" in words:
+            resolve_numeric_limits(ast_node, self.parsed_functions)
+        if any(MINIFLOAT.fullmatch(word) for word in words):
+            lower_minifloats(
+                ast_node, TypeReader(ast_node).type_of, self.parsed_functions
+            )
         define_library_functions(
             ast_node, TypeReader(ast_node).type_of, self.parsed_functions
         )
@@ -1554,6 +1558,66 @@ class CudaToCrossGLConverter(
             record.name, getattr(member, "vtype", ""), member.name
         )
 
+    CUDA_TYPE_MAPPING = {
+        "void": "void",
+        "bool": "bool",
+        "char": "i8",
+        "signed char": "i8",
+        "unsigned char": "u8",
+        "short": "i16",
+        "signed short": "i16",
+        "short int": "i16",
+        "signed short int": "i16",
+        "unsigned short": "u16",
+        "unsigned short int": "u16",
+        "int": "i32",
+        "signed": "i32",
+        "signed int": "i32",
+        "unsigned": "u32",
+        "uint": "u32",
+        "unsigned int": "u32",
+        "long": "i64",
+        "signed long": "i64",
+        "long int": "i64",
+        "signed long int": "i64",
+        "unsigned long": "u64",
+        "unsigned long int": "u64",
+        "long unsigned int": "u64",
+        "long long": "i64",
+        "signed long long": "i64",
+        "long long int": "i64",
+        "signed long long int": "i64",
+        "unsigned long long": "u64",
+        "unsigned long long int": "u64",
+        "long long unsigned int": "u64",
+        "int8_t": "i8",
+        "uint8_t": "u8",
+        "int16_t": "i16",
+        "uint16_t": "u16",
+        "int32_t": "i32",
+        "uint32_t": "u32",
+        "int64_t": "i64",
+        "uint64_t": "u64",
+        "half": "f16",
+        "__half": "f16",
+        "__half2": "vec2<f16>",
+        "__nv_bfloat16": "bfloat16",
+        "__nv_bfloat162": "vec2<bfloat16>",
+        "nv_bfloat16": "bfloat16",
+        "nv_bfloat162": "vec2<bfloat16>",
+        "float": "f32",
+        "double": "f64",
+        "size_t": "u64",
+        "ptrdiff_t": "i64",
+        "intptr_t": "i64",
+        "uintptr_t": "u64",
+        # clock_t is long on the LP64 hosts CUDA and ROCm compile device code for (C11 7.27.1).
+        "clock_t": "i64",
+        **VECTOR1_TYPE_MAPPING,
+        **VECTOR_TYPE_MAPPING,
+        "dim3": "vec3<u32>",
+    }
+
     def convert_cuda_type_to_crossgl(self, cuda_type):
         cuda_type = self.strip_dependent_template_disambiguators(cuda_type)
         cuda_type = self.strip_type_qualifiers(cuda_type)
@@ -1574,65 +1638,9 @@ class CudaToCrossGLConverter(
         if parameter_pack_type is not None:
             return parameter_pack_type
 
-        type_mapping = {
-            "void": "void",
-            "bool": "bool",
-            "char": "i8",
-            "signed char": "i8",
-            "unsigned char": "u8",
-            "short": "i16",
-            "signed short": "i16",
-            "short int": "i16",
-            "signed short int": "i16",
-            "unsigned short": "u16",
-            "unsigned short int": "u16",
-            "int": "i32",
-            "signed": "i32",
-            "signed int": "i32",
-            "unsigned": "u32",
-            "uint": "u32",
-            "unsigned int": "u32",
-            "long": "i64",
-            "signed long": "i64",
-            "long int": "i64",
-            "signed long int": "i64",
-            "unsigned long": "u64",
-            "unsigned long int": "u64",
-            "long unsigned int": "u64",
-            "long long": "i64",
-            "signed long long": "i64",
-            "long long int": "i64",
-            "signed long long int": "i64",
-            "unsigned long long": "u64",
-            "unsigned long long int": "u64",
-            "long long unsigned int": "u64",
-            "int8_t": "i8",
-            "uint8_t": "u8",
-            "int16_t": "i16",
-            "uint16_t": "u16",
-            "int32_t": "i32",
-            "uint32_t": "u32",
-            "int64_t": "i64",
-            "uint64_t": "u64",
-            "half": "f16",
-            "__half": "f16",
-            "__half2": "vec2<f16>",
-            "__nv_bfloat16": "bfloat16",
-            "__nv_bfloat162": "vec2<bfloat16>",
-            "nv_bfloat16": "bfloat16",
-            "nv_bfloat162": "vec2<bfloat16>",
-            "float": "f32",
-            "double": "f64",
-            "size_t": "u64",
-            "ptrdiff_t": "i64",
-            "intptr_t": "i64",
-            "uintptr_t": "u64",
-            # clock_t is long on the LP64 hosts CUDA and ROCm compile device code for (C11 7.27.1).
-            "clock_t": "i64",
-            **self.VECTOR1_TYPE_MAPPING,
-            **self.VECTOR_TYPE_MAPPING,
-            "dim3": "vec3<u32>",
-        }
+        type_mapping = self.CUDA_TYPE_MAPPING
+        if cuda_type in type_mapping:
+            return type_mapping[cuda_type]
         unqualified_type = self.unqualified_leading_cuda_std_type_name(cuda_type)
         if unqualified_type is not None and unqualified_type in type_mapping:
             return type_mapping[unqualified_type]
@@ -1696,9 +1704,6 @@ class CudaToCrossGLConverter(
         if template_type is not None:
             return template_type
 
-        mapped_type = type_mapping.get(cuda_type)
-        if mapped_type is not None:
-            return mapped_type
         scoped_type = self.convert_cuda_scoped_type_to_crossgl(cuda_type)
         if scoped_type is not None:
             return scoped_type
