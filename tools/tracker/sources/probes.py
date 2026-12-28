@@ -13,7 +13,16 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
-from tools.coverage import execution, ir, linking, pairs, validators
+from tools.coverage import (
+    execution,
+    gles_atomics,
+    gles_images,
+    gles_samplers,
+    ir,
+    linking,
+    pairs,
+    validators,
+)
 from tools.coverage.model import Feature
 from tools.coverage.report import execution_verdicts, link_verdicts
 
@@ -401,8 +410,64 @@ def _executing(row: dict) -> bool:
     )
 
 
+def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
+    """A linked ES reference failed one of the host's resource-specific checks."""
+    name = probe.name
+    layout = "its native probe has an invalid layout: "
+    if name in gles_atomics.OPERATIONS:
+        return (
+            probe.category == "function"
+            and message == "native atomic update differs from the expected words"
+        )
+    if name.startswith("uniform-"):
+        return probe.category == "resource" and (
+            message == "native probe did not respond to the uniform inputs"
+            or message == layout + "expected one uniform block at binding 3"
+            or bool(
+                re.fullmatch(
+                    layout + r"unexpected uniform block size of \d+ bytes", message
+                )
+            )
+        )
+    if name in gles_samplers.PROBES:
+        category = "function" if name in gles_samplers.FUNCTIONS else "resource"
+        return probe.category == category and message in {
+            "native probe did not reflect the supplied texture data or dimensions",
+            layout + "unexpected sampler type, array length or texture unit",
+        }
+    if name not in gles_images.PROBES:
+        return False
+    atomic = name in gles_images.OPERATIONS
+    if probe.category != ("function" if atomic else "resource"):
+        return False
+    if message.startswith(layout):
+        expected = "1 r32ui" if atomic else r"[12] (?:rgba32f|rgba8|r32f|r32ui)"
+        slot = 8 if atomic else 4
+        return bool(
+            re.fullmatch(
+                rf"{layout}expected {expected} image\(s\) at unit {slot}", message
+            )
+        )
+    check = "native image probe failed the host check: "
+    if message == check + execution._BROKEN["memory-corruption"]:
+        return True
+    if message != check + execution.DIVERGED:
+        return False
+    words = (
+        "The returned words differ from the previous image contents."
+        if atomic
+        else "Expected a zero output word."
+    )
+    return detail == words or bool(
+        re.fullmatch(
+            r"Image texel \(\d+, \d+\) in image \d+ is \[[^]]+\], expected \[[^]]+\]\.",
+            detail,
+        )
+    )
+
+
 def _readback_failure(
-    probe: _Probe, device: str, message: str, observed: set[str]
+    probe: _Probe, device: str, message: str, detail: str, observed: set[str]
 ) -> bool:
     """A direct host tried the reference but could not verify its output."""
     host = probe.language, device
@@ -424,7 +489,7 @@ def _readback_failure(
     if host == ("gles", "opengles-llvmpipe"):
         if replace(probe, runtime=device, check="linked").item not in observed:
             return False
-        if message in {
+        if _gles_reference_failure(probe, message, detail) or message in {
             "its native probe did not produce a valid readback",
             "the harness recorded no readback",
         }:
@@ -471,9 +536,10 @@ def _missing_checks(
         if not match:
             continue
         device, message = match.groups()
+        detail = reason.partition("\n")[2].strip()
         if observed is not None and (
             _reference_check(reason)
-            or _readback_failure(probe, device, message, observed)
+            or _readback_failure(probe, device, message, detail, observed)
         ):
             field = "runtime"
             actionable = True
@@ -481,7 +547,6 @@ def _missing_checks(
             # _judge requires a reference verdict. Earlier compilation failures have a
             # separate diagnostic only if the reference produced SPIR-V.
             field = "runtime"
-            detail = reason.partition("\n")[2].strip()
             compiler = validators.TOOLS.get(probe.language)
             actionable = (
                 probe.invalid_reference(reason)

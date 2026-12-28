@@ -366,6 +366,110 @@ def _runtime_cell(target, *features, source="spirv"):
     }
 
 
+@pytest.mark.parametrize(
+    "category,name,reason",
+    [
+        (
+            "function",
+            "atomicAdd",
+            "native atomic update differs from the expected words",
+        ),
+        (
+            "resource",
+            "uniform-buffer",
+            "native probe did not respond to the uniform inputs",
+        ),
+        (
+            "resource",
+            "uniform-bool",
+            "its native probe has an invalid layout: expected one uniform block at binding 3",
+        ),
+        (
+            "resource",
+            "uniform-buffer",
+            "its native probe has an invalid layout: unexpected uniform block size of 80 bytes",
+        ),
+        (
+            "function",
+            "textureSize",
+            "native probe did not reflect the supplied texture data or dimensions",
+        ),
+        (
+            "resource",
+            "sampled-texture",
+            "its native probe has an invalid layout: unexpected sampler type, array length or texture unit",
+        ),
+        (
+            "resource",
+            "array-of-images",
+            "its native probe has an invalid layout: expected 2 r32f image(s) at unit 4",
+        ),
+        (
+            "function",
+            "imageAtomicAdd",
+            "native image probe failed the host check: computes different results from the native probe\n"
+            "The returned words differ from the previous image contents.",
+        ),
+        (
+            "resource",
+            "storage-image",
+            "native image probe failed the host check: computes different results from the native probe\n"
+            "Image texel (0, 0) in image 0 is [0. 0. 0. 0.], expected [-2.25 -2.25 -2.25 -2.25].",
+        ),
+        (
+            "resource",
+            "read-write-image",
+            "native image probe failed the host check: writes outside its output buffer or into its input buffer",
+        ),
+    ],
+)
+def test_gles_host_checks_require_the_matching_linked_reference(category, name, reason):
+    device = "opengles-llvmpipe"
+    message = f"on {device}, {reason}"
+    failed = _supported(
+        name, category=category, linked=device, unrun=[message, message]
+    )
+
+    def scan(**changes):
+        return _rows(_row(failed | changes, language="gles"))
+
+    (finding,) = scan().findings
+    assert finding.key == f"probe/gles/runtime/{device}"
+    assert finding.weight == 1 and reason in finding.body
+    assert not _matrix(_runtime_cell("gles", failed)).findings
+    assert not scan(name="sqrt").findings
+    assert not scan(category="compute").findings
+    assert not scan(linked="").findings
+    assert not scan(runtime=device).findings
+    assert not scan(unrun=[message.replace(device, "vulkan-lavapipe")]).findings
+    issue = _issue(finding)
+    assert _plan(scan(), issue) == []
+    assert _plan(scan(unrun=[]), issue) == []
+    assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
+
+
+@pytest.mark.parametrize(
+    "name,reason",
+    [
+        ("uniform-buffer", "its native probe has an invalid layout: unknown"),
+        ("uniform-buffer", "the translation needs a different dispatch or resources"),
+        ("storage-image", "missing ES image context or input buffers"),
+        ("storage-image", "native image probe failed the host check: device lost"),
+        (
+            "storage-image",
+            "native image probe failed the host check: computes different results from the native probe",
+        ),
+        ("storage-image", "native probe did not respond to the uniform inputs"),
+    ],
+)
+def test_skips_and_incomplete_gles_host_checks_are_not_diagnoses(name, reason):
+    device = "opengles-llvmpipe"
+    feature = _supported(
+        name, category="resource", linked=device, unrun=[f"on {device}, {reason}"]
+    )
+    assert not _rows(_row(feature, language="gles")).findings
+
+
 TRANSLATED = INVALID.replace("its native probe", "the translation")
 
 
