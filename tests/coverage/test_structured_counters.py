@@ -8,7 +8,7 @@ import pytest
 from tests.conformance import runner as harness
 from tools.coverage import execution
 from tools.coverage.model import PAIR, Feature, Result
-from tools.coverage.structured_counters import CounterProbe
+from tools.coverage.vulkan_buffers import buffer_probe
 
 from .execution_cases import fake_harness
 
@@ -103,12 +103,12 @@ def test_counter_matrix_preserves_every_word(monkeypatch, name, target, slot):
 
 def test_only_known_matrix_layouts_get_writable_buffers():
     candidate = _result(APPEND, "glsl")
-    assert CounterProbe.for_result(candidate)
-    assert not CounterProbe.for_result(replace(candidate, reference="glsl"))
-    assert not CounterProbe.for_result(replace(candidate, into=""))
-    assert not CounterProbe.for_result(_result(APPEND, "rust"))
-    assert not CounterProbe.for_result(_result(CONSUME, "glsl"))
-    assert not CounterProbe.for_result(replace(candidate, direction="input"))
+    assert buffer_probe(candidate)
+    assert not buffer_probe(replace(candidate, reference="glsl"))
+    assert not buffer_probe(replace(candidate, into=""))
+    assert not buffer_probe(_result(APPEND, "rust"))
+    assert not buffer_probe(_result(CONSUME, "glsl"))
+    assert not buffer_probe(replace(candidate, direction="input"))
 
 
 @pytest.mark.parametrize(
@@ -117,7 +117,7 @@ def test_only_known_matrix_layouts_get_writable_buffers():
 @pytest.mark.parametrize("name", [APPEND, CONSUME, INCREMENT, DECREMENT])
 def test_row_counters_read_the_old_or_new_index(direction, slots, name):
     row = replace(_result(name, ""), direction=direction)
-    probe = CounterProbe.for_result(row)
+    probe = buffer_probe(row)
     assert probe.slots(False) == (0, 8, 2, 1)
     assert probe.slots(True) == slots
     source, queue, count = probe.inputs()
@@ -138,7 +138,7 @@ def test_row_counters_read_the_old_or_new_index(direction, slots, name):
         broken = words.copy()
         broken[position] ^= 1
         assert not probe.check_native(broken)[0]
-    assert not CounterProbe.for_result(replace(row, reference="hlsl"))
+    assert not buffer_probe(replace(row, reference="hlsl"))
 
 
 def test_direct_rows_have_no_extra_readback_words():

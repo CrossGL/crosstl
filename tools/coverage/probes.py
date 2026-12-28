@@ -443,6 +443,11 @@ class _Builder:
             self._vector_memory(name, signature, arguments)
         atomic = output is not None and signature.atomic
         dimensions = self.receiver is not None and name == "GetDimensions"
+        exchange = (
+            self.receiver is not None
+            and self.receiver.owner == "RWByteAddressBuffer"
+            and name in ("InterlockedExchange", "InterlockedCompareExchange")
+        )
         if self.receiver:
             name = self.receiver.call(name)
         result = signature.result
@@ -507,6 +512,16 @@ class _Builder:
             output = Type("uint", (width,)) if width > 1 else Type("uint")
             value = dialect.construct(output, arguments) if width > 1 else arguments[0]
             stores = [dialect.statement(call), dialect.store(value)]
+        elif (
+            exchange
+            and result == VOID
+            and signature.params
+            and signature.params[-1] == Param(Type("uint"), "out")
+        ):
+            # The original word is observable independently of the write. A failed
+            # compare-exchange must return it even when the buffer is unchanged.
+            output = Type("uint")
+            stores = [dialect.statement(call), dialect.store(arguments[-1])]
         elif output is not None or result.opaque:
             # Atomic calls and slice stores update the output buffer directly. Drop any return value.
             dropped = output is not None and result != VOID

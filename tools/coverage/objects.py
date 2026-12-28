@@ -327,6 +327,7 @@ class Receiver:
         kind = OBJECTS.get(owner)
         if kind is None:
             raise ProbeError(f"no probe for {owner} objects yet")
+        self.owner = owner
         self.dialect = dialect
         held = element(owner, method)
         spelling = kind.spelling.format(element=dialect.type(held) if held else "")

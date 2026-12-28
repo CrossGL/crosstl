@@ -92,6 +92,28 @@ def test_64_bit_integers_are_read_through_32_bit_buffers_in_hlsl():
     )
 
 
+@pytest.mark.parametrize("language", ["hlsl", "crossgl"])
+@pytest.mark.parametrize(
+    "name,index", [("InterlockedExchange", 2), ("InterlockedCompareExchange", 3)]
+)
+def test_byte_address_exchange_stores_original_value(language, name, index):
+    owner = "RWByteAddressBuffer"
+    word = Type("uint")
+    exchange = Feature(
+        "hlsl",
+        "method",
+        f"{owner}.{name}",
+        Signature(VOID, (Param(word),) * index + (Param(word, "out"),)),
+        group=owner,
+        crossgl=name,
+        spelling=name,
+    )
+    shader = probes.build(exchange, language).source
+    assert shader.count(f"obj.{name}(") == 1
+    assert shader.index(f"obj.{name}(") < shader.index(f"outp[i] = a{index};")
+    assert name not in probes.build(exchange, language, baseline=True).source
+
+
 SAMPLE_LEVEL = method(
     "Texture2D",
     "SampleLevel",

@@ -33,7 +33,7 @@ probe, or a translation that it compiles at a lower version than the translation
 the SPIR-V glslang writes for them, on the Vulkan runtime, and that run decides the result.
 
 Most probes run :data:`THREADS` invocations, each in a workgroup of its own. A subgroup operation runs them as
-one workgroup (:mod:`.lanes`). HLSL queue and counter probes dispatch once (:mod:`.structured_counters`).
+one workgroup (:mod:`.lanes`). HLSL buffer methods run once per affected element (:mod:`.vulkan_buffers`).
 The harness binds input buffers in declaration order at slots 0 through n-1, followed by the output at slot n.
 A SPIR-V module's names are debug information without semantic impact, which a producer may drop (SPIR-V 1.6,
 section 3.42.2, ``OpName``), and CrossTL's generator renames a buffer block's member. So the inputs of a SPIR-V
@@ -98,7 +98,7 @@ from pathlib import Path
 from . import executed, gles_compute, lanes, lowering, ray_addresses, tint, validators
 from .model import Feature, Result, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
-from .structured_counters import CounterProbe
+from .vulkan_buffers import BufferProbe, buffer_probe
 
 # Row comparators with their own native host. Each decides which two-source compute probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
@@ -870,7 +870,7 @@ def _case(
     *,
     slots=None,
     omitted_input=False,
-    counter: CounterProbe | None = None,
+    receiver: BufferProbe | None = None,
 ):
     import numpy as np
 
@@ -878,8 +878,8 @@ def _case(
 
     def check(_, output):
         capture[identity] = np.array(output)
-        if counter and identity.endswith("-native"):
-            return counter.check_native(output)
+        if receiver and identity.endswith("-native"):
+            return receiver.check_native(output)
         return True, {}
 
     return Case(
@@ -889,10 +889,10 @@ def _case(
         rule="coverage probe",
         inputs=data,
         out_dtype=np.uint32,
-        threads=1 if counter else THREADS,
+        threads=receiver.threads if receiver else THREADS,
         group=group,
-        out_count=1 if counter else THREADS * WORDS,
-        writable_inputs=(1, 2) if counter else (),
+        out_count=receiver.out_count if receiver else THREADS * WORDS,
+        writable_inputs=receiver.writable_inputs if receiver else (),
         check=check,
         constants=constants,
         slots=slots,
@@ -999,10 +999,10 @@ def _execute(
     environments = {}
     for index, result in chunk:
         omitted = ""
-        counter = CounterProbe.for_result(result) if via_spirv else None
+        receiver = buffer_probe(result) if via_spirv else None
         data = (
-            counter.inputs()
-            if counter
+            receiver.inputs()
+            if receiver
             else tuple(
                 probe_inputs(result.feature, name)
                 for name in input_buffers(result.sources[0])
@@ -1044,9 +1044,9 @@ def _execute(
                 verb = "writes" if len(failed) == 1 else "write"
                 skipped[index] = f"{' and '.join(failed)} {verb} no SPIR-V for it"
                 continue
-            # A counter probe's output is at u1, before its other writable buffers.
+            # A method probe can write u1 before its receiver in binding order.
             # Validate the full explicit interface below instead of inferring the last buffer.
-            mismatch = bound_inputs(texts) if cell and not counter else ""
+            mismatch = bound_inputs(texts) if cell and not receiver else ""
             if mismatch:
                 omitted = _omitted_input(result, texts)
                 if not omitted:
@@ -1093,8 +1093,8 @@ def _execute(
         constants = CONSTANTS if block else None
         # A subgroup operation's probes run as one workgroup (:mod:`.lanes`), every other probe one per invocation.
         group = THREADS if lanes.cooperative(result.feature) else 1
-        native_slots = counter.slots(False) if counter else None
-        slots = counter.slots(True) if counter else None
+        native_slots = receiver.slots(False) if receiver else None
+        slots = receiver.slots(True) if receiver else None
         if result.reference and result.storage_offset:
             start = result.storage_offset
             slots = tuple(range(start, start + len(data) + 1))
@@ -1110,7 +1110,7 @@ def _execute(
                 group,
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
-                counter=counter,
+                receiver=receiver,
             )
             # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
             if (
@@ -1244,10 +1244,9 @@ def _judge(
             unrun=_unran("the translation", translated),
             runtime_failures={runtime: status} if failed else {},
         )
-    # Compare the mixed queue and counter words exactly. Only the Vulkan path
-    # binds and reads these additional buffers.
-    counter = CounterProbe.for_result(result) if via_spirv else None
-    if counter:
+    # Only Vulkan binds these additional buffers. Their mixed words must match exactly.
+    receiver = buffer_probe(result) if via_spirv else None
+    if receiver:
         within = None
     found = difference(
         outputs[f"{index:05d}-native"],
@@ -1260,8 +1259,8 @@ def _judge(
     )
     if found:
         first, _, rest = found.partition("\n")
-        if counter:
-            rest += "\nReadback words are the result, three queue elements, the counter and its guard."
+        if receiver:
+            rest += f"\nReadback words are {receiver.description}."
         detail = f"{where}, the translation {first}\n{rest}{stand_in}"
         return replace(result, outcome="wrong", detail=detail, runtime=runtime)
     return replace(result, runtime=runtime)
