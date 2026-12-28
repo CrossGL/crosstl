@@ -1,4 +1,4 @@
-"""Repeatable HLSL buffer method checks for the SPIR-V execution path."""
+"""Repeatable HLSL buffer method checks for Vulkan and Direct3D."""
 
 from dataclasses import replace
 
@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from tools.coverage.model import PAIR, Feature, Result
-from tools.coverage.vulkan_buffers import buffer_probe
+from tools.coverage.storage_probes import buffer_probe
 
 
 @pytest.mark.parametrize("direction,slot", [("input", 8), ("output", 2)])

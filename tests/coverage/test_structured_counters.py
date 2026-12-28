@@ -8,7 +8,7 @@ import pytest
 from tests.conformance import runner as harness
 from tools.coverage import execution
 from tools.coverage.model import PAIR, Feature, Result
-from tools.coverage.vulkan_buffers import buffer_probe
+from tools.coverage.storage_probes import buffer_probe
 
 from .execution_cases import fake_harness
 

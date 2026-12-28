@@ -33,7 +33,7 @@ probe, or a translation that it compiles at a lower version than the translation
 the SPIR-V glslang writes for them, on the Vulkan runtime, and that run decides the result.
 
 Most probes run :data:`THREADS` invocations, each in a workgroup of its own. A subgroup operation runs them as
-one workgroup (:mod:`.lanes`). HLSL buffer methods run once per affected element (:mod:`.vulkan_buffers`).
+one workgroup (:mod:`.lanes`). HLSL buffer methods run once per affected element (:mod:`.storage_probes`).
 The harness binds input buffers in declaration order at slots 0 through n-1, followed by the output at slot n.
 A SPIR-V module's names are debug information without semantic impact, which a producer may drop (SPIR-V 1.6,
 section 3.42.2, ``OpName``), and CrossTL's generator renames a buffer block's member. So the inputs of a SPIR-V
@@ -98,7 +98,7 @@ from pathlib import Path
 from . import executed, gles_compute, lanes, lowering, ray_addresses, tint, validators
 from .model import Feature, Result, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
-from .vulkan_buffers import BufferProbe, buffer_probe
+from .storage_probes import BufferProbe, buffer_probe
 
 # Row comparators with their own native host. Each decides which two-source compute probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
@@ -999,7 +999,7 @@ def _execute(
     environments = {}
     for index, result in chunk:
         omitted = ""
-        receiver = buffer_probe(result) if via_spirv else None
+        receiver = buffer_probe(result, via_spirv=via_spirv)
         data = (
             receiver.inputs()
             if receiver
@@ -1044,7 +1044,7 @@ def _execute(
                 verb = "writes" if len(failed) == 1 else "write"
                 skipped[index] = f"{' and '.join(failed)} {verb} no SPIR-V for it"
                 continue
-            # A method probe can write u1 before its receiver in binding order.
+            # A method probe can write a result before its receiver in binding order.
             # Validate the full explicit interface below instead of inferring the last buffer.
             mismatch = bound_inputs(texts) if cell and not receiver else ""
             if mismatch:
@@ -1244,8 +1244,8 @@ def _judge(
             unrun=_unran("the translation", translated),
             runtime_failures={runtime: status} if failed else {},
         )
-    # Only Vulkan binds these additional buffers. Their mixed words must match exactly.
-    receiver = buffer_probe(result) if via_spirv else None
+    # These readbacks include additional buffers. Compare their mixed words exactly.
+    receiver = buffer_probe(result, via_spirv=via_spirv)
     if receiver:
         within = None
     found = difference(

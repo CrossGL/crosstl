@@ -1,4 +1,4 @@
-"""Storage and observable effects of HLSL buffer methods on Vulkan.
+"""Storage and observable effects of HLSL buffer methods on Vulkan and Direct3D.
 
 An append writes zero to the ordinary result buffer even when it succeeds. Compare the
 queue and counter too. One invocation makes the returned index deterministic.
@@ -180,12 +180,20 @@ class DimensionsProbe:
 BufferProbe = CounterProbe | ByteWriteProbe | DimensionsProbe
 
 
-def buffer_probe(result: Result) -> BufferProbe | None:
+def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | None:
     """Use only HLSL probes with known methods and layouts on both ends."""
     feature = result.feature
     if feature.language != "hlsl" or feature.category != "method" or result.reference:
         return None
     name = feature.name
+    if result.direction in DIRECTIONS and not result.into:
+        owner, _, method = name.partition(".")
+        if owner == "RWByteAddressBuffer" and method in _WRITES:
+            return replace(_WRITES[method], output=result.direction == "output")
+    # Direct3D creates counters and structured resource views itself. Only
+    # Vulkan needs the explicit slots below for those methods.
+    if not via_spirv:
+        return None
     if name in _DIMENSIONS:
         slot = _DIMENSIONS[name]
         if result.direction == PAIR and result.into == "wgsl":
@@ -206,7 +214,4 @@ def buffer_probe(result: Result) -> BufferProbe | None:
         receiver = 2 if output else 8
         if name in (_APPEND, _CONSUME, _INCREMENT, _DECREMENT):
             return CounterProbe(name, receiver, 3 if output else 2)
-        owner, _, method = name.partition(".")
-        if owner == "RWByteAddressBuffer" and method in _WRITES:
-            return replace(_WRITES[method], output=output)
     return None
