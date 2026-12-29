@@ -146,19 +146,37 @@ def child_values(node):
     if plan is None:
         plan = _field_plan(attributes)
     children = []
+    if not plan:
+        return children
     kinds = A.FIELD_KINDS
-    seen = ()
+    # As in child_slot_list, compare the first two fields by identity.
+    # A unary or binary expression often stores each child twice.
+    first = second = None
+    seen = None
     for field in plan:
         value = attributes[field]
         kind = kinds.get(type(value))
+        if kind == _LEAF:
+            continue
         if kind is None:
             kind = A.field_kind(value)
         if kind not in _SLOT_KINDS:
             continue
-        key = id(value)
-        if key in seen:
+        if first is None:
+            first = value
+        elif value is first:
             continue
-        seen += (key,)
+        elif second is None:
+            second = value
+        elif value is second:
+            continue
+        else:
+            if seen is None:
+                seen = set()
+            key = id(value)
+            if key in seen:
+                continue
+            seen.add(key)
         if kind == _NODE:
             children.append(getattr(node, field))
         elif kind == _LIST:

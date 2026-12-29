@@ -178,6 +178,25 @@ def test_direct_children_snapshot_preserves_slot_order_and_aliases():
     assert child_values(node)[1] is node.items[0]
 
 
+def test_child_snapshot_distinguishes_fields_from_items_after_late_aliases():
+    node = A.ASTNode()
+    a, b = _leaf("a"), _leaf("b")
+    node.left = node.left_alias = a
+    node.right = b
+    node.items = [a, b]
+    node.more = [a, b]
+    node.items_alias = node.items
+    node.more_alias = node.more
+    node.right_alias = b
+
+    # Each distinct list contributes both of its items, even if those
+    # same nodes are direct children. An alias adds no second list.
+    before = child_values(node)
+    node.items[1] = a
+    assert before == [a, b, a, b, a, b]
+    assert child_values(node) == [a, b, a, a, a, b]
+
+
 def test_rewrite_walks_release_old_extension_layouts():
     class Name(str):
         pass
