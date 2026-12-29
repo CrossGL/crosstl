@@ -87,3 +87,31 @@ def test_values(tmp_path, target):
     buffers = [("f", [0.0]), ("f", [1.0, 2.0])]
     written = kernel_values(tmp_path, RESULTS, target, buffers, 1)
     assert [*written[0]] == [307.5]
+
+
+LAMBDA_SCOPES = """#include <metal_stdlib>
+using namespace metal;
+template <typename T> uint width(uint x) { return x + sizeof(T); }
+kernel void run(device uint* out [[buffer(0)]]) {
+    ushort v = 1;
+    auto by_copy = [v = 2u](uint n) -> uint { return width<decltype(v)>(n) + v; };
+    auto by_parameter = [&](uint v) -> uint { return width<decltype(v)>(v); };
+    auto by_reference = [&](uint n) -> uint { return width<decltype(v)>(n); };
+    out[0] = by_copy(3u);
+    out[1] = by_parameter(3u);
+    out[2] = by_reference(3u);
+}
+"""
+
+
+def test_each_lambda_resolves_decltype_in_its_own_scope(tmp_path):
+    output = _translate(tmp_path, LAMBDA_SCOPES, "metal")
+    assert "decltype" not in output
+    assert "return width_uint(n) + v;" in output
+    assert "return width_uint(v);" in output
+    assert "return width_ushort(n);" in output
+
+
+def test_a_copied_value_and_a_parameter_hide_the_enclosing_declaration(tmp_path):
+    [written] = kernel_values(tmp_path, LAMBDA_SCOPES, "vulkan", [("I", [0, 0, 0])], 1)
+    assert list(written) == [9, 7, 5]

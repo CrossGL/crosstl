@@ -89,3 +89,21 @@ def test_an_unrecognized_attribute_is_not_stripped():
     source = _UPDATE.replace("always_inline", "unknown_attribute")
     lowered = lift_local_lambdas(MetalPreprocessor(), source)
     assert "[&](uint x) __attribute__((unknown_attribute)) {" in lowered
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "[&](uint v) __attribute__((unused))",
+        "[v = 2u](uint n) mutable __attribute__((aligned(8)))",
+        "[&](uint v) __attribute__((always_inline)) __attribute__((unused))",
+    ],
+)
+def test_an_unrecognized_lambda_attribute_still_delimits_a_scope(head):
+    source = f"""void f() {{
+    float v = 1;
+    auto use = {head} {{ emit<decltype(v)>(v); }};
+    use(2u);
+}}
+"""
+    assert lift_local_lambdas(MetalPreprocessor(), source) == source

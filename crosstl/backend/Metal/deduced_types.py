@@ -123,7 +123,7 @@ def _variable_types(unit: _Unit) -> Iterator[Edit]:
             if lambdas is None:
                 lambdas = unit.lambdas(start, body, end)
             if any(
-                _declares(each, name)
+                each.unsupported_attribute or _declares(each, name)
                 for each in lambdas
                 if each.start < position < each.end
             ):

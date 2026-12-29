@@ -51,6 +51,11 @@ _LAMBDA_HEAD = re.compile(
     r"__attribute__\s*\(\s*\(\s*(?:always_inline|noinline)\s*\)\s*\)\s*)*)"
     r"(?:->\s*(?P<result>[^{};()=]+?)\s*)?(?=\{)"
 )
+# Even an attribute we cannot lower introduces a scope. Its arguments may
+# contain nested parentheses, so consume them with matching_close.
+_ATTRIBUTE = re.compile(
+    r"\s*(?:(?:mutable|constexpr|noexcept)\b\s*)*__attribute__\s*\("
+)
 _ADDRESS_SPACE = re.compile(r"\b(?:thread|threadgroup|device|constant)\b")
 _HANDLE = re.compile(
     r"(?:metal::|raytracing::)*(?:texture|depth|sampler|acceleration_structure|instance_acceleration|"
@@ -78,6 +83,7 @@ class _Lambda:
     result: str
     mutable: bool
     body: str
+    unsupported_attribute: bool
 
 
 @dataclass(frozen=True)
@@ -207,7 +213,9 @@ def _without_unused_templates(preprocessor: Any, code: str, copied: set[str]) ->
 
 
 def _has_lambda(masked: str) -> bool:
-    return next(_lambda_expressions(masked, masked), None) is not None
+    return any(
+        not expr.unsupported_attribute for expr in _lambda_expressions(masked, masked)
+    )
 
 
 def _lambda_expressions(text: str, masked: str, start: int = 0):
@@ -229,6 +237,13 @@ def _lambda_expressions(text: str, masked: str, start: int = 0):
             parameters = text[opened.end() : end]
             position = end + 1
         head = _LAMBDA_HEAD.match(masked, position)
+        unsupported_attribute = head is None
+        while head is None and (attribute := _ATTRIBUTE.match(masked, position)):
+            end = matching_close(masked, attribute.end() - 1)
+            if end is None:
+                break
+            position = end + 1
+            head = _LAMBDA_HEAD.match(masked, position)
         if head is None:
             continue
         body_end = matching_close(masked, head.end())
@@ -242,6 +257,7 @@ def _lambda_expressions(text: str, masked: str, start: int = 0):
             text[head.start("result") : head.end("result")] if head["result"] else "",
             "mutable" in head["specifiers"],
             text[head.end() + 1 : body_end],
+            unsupported_attribute,
         )
 
 
@@ -371,6 +387,8 @@ class _FunctionRewrite:
 
     def run(self) -> tuple[list[str], str] | None:
         for expression in _lambda_expressions(self.text, self.masked, self.body):
+            if expression.unsupported_attribute:
+                continue
             try:
                 return self.lift(expression)
             except _NotLifted:
