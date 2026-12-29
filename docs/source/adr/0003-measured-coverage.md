@@ -480,6 +480,11 @@ For signed atomic AND, OR, XOR and exchange, each invocation updates its own pre
 and records the previous word 64 slots later. The host verifies both ranges independently.
 The two legacy spellings and the explicitly relaxed C11 calls test values without contention.
 These launches do not test synchronization between invocations.
+For probes with helper functions, types or constants before the kernel, the complete original
+program must match the source template. Both compilers receive the whole program. Each
+OpenCL program-scope constant reserves its original binding before the ES storage buffers,
+even when ES emits an ordinary constant. The host computes the first buffer slot from
+the original OpenCL declarations and checks every ES binding, name and element type.
 Only then does llvmpipe link and run the unmodified ES translation with the same inputs in a
 separate ES context. The input buffers and eight trailing guard words must remain intact.
 Every output bit counts, including the sign of zero. A result can therefore disagree with the

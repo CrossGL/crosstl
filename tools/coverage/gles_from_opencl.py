@@ -67,6 +67,12 @@ def matches(feature, partner):
     )
 
 
+def _entry(source):
+    """Inspect the signature separately. The device gets the whole program."""
+    start = source.find("__kernel ")
+    return source[start:] if start > 0 else source
+
+
 def accepts(row):
     if not (
         row.direction == PAIR
@@ -80,6 +86,20 @@ def accepts(row):
         return gles_opencl_atomics.accepts(row.feature, native, opencl_compute._KERNEL)
     if not (_construct(row.feature) or gles_opencl_functions.accepts(row.feature)):
         return False
+    if row.feature.category != "function":
+        from . import probes
+
+        # Some templates declare helpers, types or constants before the
+        # entry. Require that whole native program, including its private
+        # array accesses, pointer arguments and macro definitions.
+        try:
+            template = probes.build(row.feature, "opencl").source
+        except probes.ProbeError:
+            return False
+        if not template.startswith("__kernel "):
+            if native != template or native.count("__kernel ") != 1:
+                return False
+            native = _entry(native)
     layout = opencl_compute._interface(native)
     if row.feature.category == "function":
         return layout == gles_opencl_functions.layout(
@@ -104,7 +124,7 @@ def _per_invocation(body):
 def _interface(source, name):
     if name in gles_opencl_atomics.OPERATIONS:
         return ("iin",), "int"
-    return opencl_compute._interface(source)
+    return opencl_compute._interface(_entry(source))
 
 
 def _count(name):
@@ -192,6 +212,7 @@ def dispatch(driver, identity, job):
         source,
     )
     params = [*names, "outp"]
+    first_binding = job["first_binding"]
     # Match the template by binding, type and variable, independent of declaration order.
     # An unfamiliar buffer representation is not proof of a different binding.
     resources = source
@@ -205,7 +226,9 @@ def dispatch(driver, identity, job):
         or gles_compute._extra_resources(resources, job["feature"])
     ):
         return {"unrun": "unverified ES storage layout or workgroup"}
-    if sorted(declarations) != [(str(i), types[n], n) for i, n in enumerate(params)]:
+    if sorted(declarations) != [
+        (str(i), types[n], n) for i, n in enumerate(params, start=first_binding)
+    ]:
         return {"version": version, "wrong": execution.REBOUND}
     bounded = _per_invocation
     if job["feature"] in gles_opencl_atomics.OPERATIONS:
@@ -234,6 +257,7 @@ def dispatch(driver, identity, job):
             [data.tobytes() for data in buffers],
             initial.tobytes(),
             [None],
+            first_binding=first_binding,
         )
     except (RuntimeError, moderngl.Error) as error:
         return {"unrun": str(error)}
@@ -287,7 +311,7 @@ def _judge(row, native, other):
 
 
 def run(items, root):
-    from . import linking
+    from . import linking, pairs
 
     for start in range(0, len(items), 48):
         batch = items[start : start + 48]
@@ -320,6 +344,11 @@ def run(items, root):
                     {
                         "id": i,
                         "opencl_pair": row.sources[1],
+                        # Program constants reserve bindings before the kernel arguments.
+                        # The native source determines the offset, never the ES declarations.
+                        "first_binding": pairs._storage_offset(
+                            "opencl", row.sources[0]
+                        ),
                         "inputs": names,
                         "output": output,
                         "feature": row.feature.name,
