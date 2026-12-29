@@ -1,0 +1,1 @@
+- OpenGL output accepts `volatile` on a parameter that is passed by value, as in the `safe_mod(volatile T x, U y)` of PyTorch's kernels.
