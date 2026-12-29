@@ -3,13 +3,13 @@
 Word storage carries ``union { float f; uchar4 b; }`` as one 32-bit word. The generators write ``v.b.x = e`` as an
 update of that word, and refused ``v.b.x ^= e``. :func:`write_out_union_byte_updates` makes it
 ``v.b.x = uint8(v.b.x ^ e)`` where the statement stands alone and its place can be evaluated twice, which
-is C's meaning of it. ``v.b.x++`` is ``v.b.x += 1``.
+is C's meaning of it. ``v.b.x++`` is ``v.b.x += 1``. ``v.b.xy = e`` writes each component from a copy of ``e``.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
-from .rewrite import call, child_slots, clone, get_child
+from .rewrite import call, child_slots, clone, get_child, set_child
 from .type_aliases import resolve_program_alias_types
 from .union_word_views import (
     _UPDATES,
@@ -28,6 +28,12 @@ _TARGETS = frozenset(
 _ELEMENTS = {"i": "int8", "u": "uint8"}
 
 
+def _with_letters(place, letters):
+    """A copy of the member access ``place`` that names the components ``letters`` instead."""
+    vector = place.object_expr if hasattr(place, "object_expr") else place.vector_expr
+    return A.MemberAccessNode(clone(vector), letters)
+
+
 class _Updates(_Rewriter):
     def __init__(self, program, unions, target, members):
         super().__init__(program, unions, target)
@@ -43,6 +49,10 @@ class _Updates(_Rewriter):
             node.expression = self._written(node.expression)
         for field, key in list(child_slots(node)):
             child = get_child(node, field, key)
+            written = self._components_written(node, child)
+            if written is not None:
+                set_child(node, field, key, written)
+                child = written
             if isinstance(node, A.BlockNode) and isinstance(child, A.AssignmentNode):
                 self._written(child)
             self._walk(child)
@@ -73,6 +83,46 @@ class _Updates(_Rewriter):
             node.operator = "="
             self.changed += 1
         return node
+
+    def _components_written(self, parent, statement):
+        """The block that writes several components of such a vector one by one, where ``statement`` does that."""
+        if isinstance(statement, A.ExpressionStatementNode):
+            node = statement.expression
+        else:
+            node = statement if isinstance(parent, A.BlockNode) else None
+        if not isinstance(node, A.AssignmentNode):
+            return None
+        place, operator = node.target, node.operator
+        letters = getattr(place, "member", None) or getattr(place, "components", "")
+        if (
+            len(letters) < 2
+            or len(set(letters)) < len(letters)
+            or not (set(letters) <= set("xyzw") or set(letters) <= set("rgba"))
+            or (operator != "=" and operator not in _UPDATES)
+        ):
+            return None
+        element = self._element_of(_with_letters(place, letters[0]))
+        if element is None:
+            return None
+        value = node.value
+        if operator != "=":
+            value = A.BinaryOpNode(clone(place), operator[:-1], value)
+        self.temporaries += 1
+        while self.scope.is_declared(f"crossgl_union_bytes{self.temporaries}"):
+            self.temporaries += 1
+        name = f"crossgl_union_bytes{self.temporaries}"
+        vector = {"int8": "i8vec", "uint8": "u8vec"}[element] + str(len(letters))
+        statements = [
+            A.VariableNode(
+                name, A.NamedType(vector), initial_value=call(vector, [value])
+            )
+        ]
+        for letter, component in zip(letters, "xyzw"):
+            lane = A.MemberAccessNode(A.IdentifierNode(name), component)
+            write = A.AssignmentNode(_with_letters(place, letter), lane, "=")
+            statements.append(A.ExpressionStatementNode(write))
+        self.changed += 1
+        return A.BlockNode(statements)
 
     def _element_of(self, place):
         """The type of the byte that ``place`` names in a union's vector of four, or ``None``."""
