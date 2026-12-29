@@ -151,28 +151,6 @@ def test_translated_metal_matches_the_source_natively(tmp_path):
 
 
 REFUSED = {
-    # A use without a subscript is not rewritten to the storage.
-    "whole-alias-write": (
-        "kernel void k(device float* r [[buffer(0)]]) {"
-        " Tile tile; tile.val_frags[0] = float4(1);"
-        " thread auto& frag = tile.frag_at(0, 0); frag += 1.0f;"
-        " r[0] = tile.val_frags[0][0]; }"
-    ),
-    "address-escape": (
-        "kernel void k(device float* r [[buffer(0)]]) {"
-        " Tile tile; tile.val_frags[0] = float4(1);"
-        " thread auto& frag = tile.frag_at(0, 0); thread float4* p = &frag;"
-        " r[0] = (*p)[0]; }"
-    ),
-    # The inner `tile` would capture the alias's storage name.
-    "shadowed-receiver": (
-        "kernel void k(device float* r [[buffer(0)]]) {"
-        " Tile tile; tile.val_frags[0] = float4(1);"
-        " thread auto& frag = tile.frag_at(0, 0);"
-        " { Tile tile; tile.val_frags[0] = float4(2); frag[0] = 3.0f;"
-        " r[1] = tile.val_frags[0][0]; }"
-        " r[0] = tile.val_frags[0][0]; }"
-    ),
     "device-receiver": (
         "void f(device Tile& tile, device float* r) {"
         " thread auto& frag = tile.frag_at(0, 0); r[0] = frag[0]; }\n"

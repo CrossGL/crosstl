@@ -25,6 +25,8 @@ from ..integral_casts import (
     integral_cast_target,
     rewrite_integral_casts,
 )
+from ..name_patterns import any_name
+from ..receiver_overloads import names_by_receiver
 from .pointer_member_writes import pointer_member_is_written
 from .support import (
     IDENTIFIER_RE,
@@ -641,6 +643,12 @@ class MetalPointerPromotionMixin:
         # existing call-site specialization machinery remains authoritative.
         if struct.template_methods and not self.promote_derived_pointer_members:
             return None
+        # What a method returns a reference to, or code outside of the structure names, stays in the structure.
+        if any(
+            self._method_returns_lvalue_reference(method)
+            for method in [*struct.methods, *struct.template_methods]
+        ) or self._names_pointer_members(struct, pointer_members, code):
+            return None
         # Exactly one constructor, which must source every pointer member from a
         # pointer parameter, so a construction argument is the pointer expression.
         if len(struct.constructors) != 1:
@@ -787,6 +795,27 @@ class MetalPointerPromotionMixin:
                 if parameter in retained_parameter_names
             },
         )
+
+    def _names_pointer_members(self, struct, pointer_members, code) -> bool:
+        """Whether ``code`` names a pointer member of an object of ``struct``, as in ``view.data[i]``."""
+        if code is None:
+            return False
+        names = any_name(sorted(member.name for member in pointer_members))
+        for match in re.finditer(
+            rf"(?<![\w.>\])])([A-Za-z_]\w*)\s*(?:\.|->)\s*(?:{names})\b(?!\s*\()", code
+        ):
+            if not struct.span[0] <= match.start() < struct.span[1] and (
+                self._receiver_struct_type_at(
+                    code,
+                    match.group(1),
+                    match.start(),
+                    {struct.name},
+                    self._source_type_alias_bindings,
+                )[1]
+                is not None
+            ):
+                return True
+        return False
 
     def _promoted_struct_template_method_is_referenced(
         self,
@@ -1393,7 +1422,10 @@ class MetalPointerPromotionMixin:
             return body
 
         shadowed = set(method.parameter_names)
-        members = struct.data_member_names - shadowed
+        # Overloads for a ``const`` object and any other have names of their own, which ``self`` selects from.
+        members = (
+            struct.data_member_names | names_by_receiver(struct.methods)
+        ) - shadowed
         if not members:
             return body
         return self._qualify_member_references(

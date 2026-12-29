@@ -14,6 +14,7 @@ from typing import (
 )
 
 from ..aggregate_scalar_conversions import DEDUCED_CONVERSION, EXPLICIT_CONVERSION
+from ..receiver_overloads import RECEIVER_SUFFIX
 from ..static_member_constants import substitute_parameter_extent_static_members
 from .support import (
     IDENTIFIER_RE,
@@ -253,7 +254,7 @@ class MetalStructMethodMixin:
             for method in overloads:
                 method.free_name = (
                     f"{self._struct_member_free_name(struct_name, method.name, method.is_operator_call)}"
-                    f"__metal_receiver_{self._method_receiver_name_suffix(method)}"
+                    f"{RECEIVER_SUFFIX}{self._method_receiver_name_suffix(method)}"
                 )
 
     @staticmethod

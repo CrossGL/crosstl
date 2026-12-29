@@ -266,6 +266,20 @@ def test_incompatible_branch_keeps_all_tiles_typed(tmp_path, monkeypatch):
     assert_directx_native_16_bit_compute_validates_if_available(generated, tmp_path)
 
 
+def test_tiles_of_another_width_in_the_other_branch_move_bits(tmp_path):
+    source = SCOPED_TILE_COPY.replace(
+        """threadgroup half tile[32];
+    results[offset + 31u - lid] = stage(tile, lid, values[offset + lid]);""",
+        """threadgroup half2 tile[32];
+    tile[lid] = half2(values[offset + lid]);
+    results[offset + 31u - lid] = tile[lid].x;""",
+    )
+    generated = _hlsl(tmp_path, source)
+    assert set(_arrays(generated).values()) == {"uint16_t"}
+    assert "groupshared uint16_t2 half_tile_copy_tile[32];" in generated
+    assert_directx_native_16_bit_compute_validates_if_available(generated, tmp_path)
+
+
 def test_sort_network_moves_bits_through_pointers_swaps_and_selections(tmp_path):
     generated = _hlsl(tmp_path, SORT_NETWORK)
     arrays = _arrays(generated)

@@ -727,7 +727,9 @@ class MetalStructDeclarationMixin:
         # CrossGL reads a structure name such as ``let``, ``vec2`` or ``RWStructuredBuffer``, which a Metal program may
         # declare, as its own keyword or type, so such a structure takes a suffixed name that no other structure keeps.
         kept_names = {
-            self.sanitize_identifier(struct_node.name) for struct_node in named
+            struct_node.name
+            for struct_node in named
+            if self.sanitize_identifier(struct_node.name) == struct_node.name
         } - _TAKEN_NAMES
         for struct_node in named:
             raw_name = struct_node.name
@@ -737,6 +739,7 @@ class MetalStructDeclarationMixin:
             taken = used_names
             if base_name in _TAKEN_NAMES:
                 base_name = f"{base_name}_"
+            if base_name != raw_name:
                 taken = used_names | kept_names
             candidate = base_name
             suffix = 2

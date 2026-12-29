@@ -65,28 +65,34 @@ _INTEGER_WORDS = frozenset({"int", "short", "long", "char"})
 _COMMENT_OR_ATTRIBUTE_RE = re.compile(r"\[\[.*?\]\]|/\*.*?\*/|//[^\n]*", re.DOTALL)
 
 
+def is_unnamed_parameter(parameter: str) -> bool:
+    """Whether ``parameter`` declares a type only, as in ``T low(T)`` or ``uint32_t /*index*/``."""
+    declaration = _COMMENT_OR_ATTRIBUTE_RE.sub(" ", parameter).strip()
+    match = _NAMED_PARAMETER_RE.fullmatch(declaration)
+    words = match.group("type").split() if match is not None else []
+    return (
+        match is None
+        or set(words) <= _TYPE_WORDS
+        and (
+            match.group("name") in _INTEGER_WORDS
+            or not {"unsigned", "signed"} & set(words)
+        )
+    ) and re.fullmatch(r"[\w\s:<>,*&]+", declaration) is not None
+
+
 def with_every_parameter_named(parameters: list[str]) -> list[str]:
     """The declarations of ``parameters``, with a name for each that has none.
 
     A function that hands its parameters on needs a name for the ``uint32_t`` of ``operator()(T value, uint32_t)``.
     """
-    named = []
-    for index, parameter in enumerate(parameters):
-        # `uint32_t /*index*/` has no name either.
-        declaration = _COMMENT_OR_ATTRIBUTE_RE.sub(" ", parameter).strip()
-        match = _NAMED_PARAMETER_RE.fullmatch(declaration)
-        words = match.group("type").split() if match is not None else []
-        if (
-            match is None
-            or set(words) <= _TYPE_WORDS
-            and (
-                match.group("name") in _INTEGER_WORDS
-                or not {"unsigned", "signed"} & set(words)
-            )
-        ) and re.fullmatch(r"[\w\s:<>,*&]+", declaration):
-            parameter = f"{declaration} unnamed_{index}"
-        named.append(parameter)
-    return named
+    return [
+        (
+            f"{_COMMENT_OR_ATTRIBUTE_RE.sub(' ', parameter).strip()} unnamed_{index}"
+            if is_unnamed_parameter(parameter)
+            else parameter
+        )
+        for index, parameter in enumerate(parameters)
+    ]
 
 
 _DROPPABLE_ARGUMENT_RE = re.compile(

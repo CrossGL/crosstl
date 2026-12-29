@@ -10,6 +10,7 @@ from typing import (
 )
 
 from ..method_arity import accepts_argument_count
+from ..receiver_overloads import argument_count, overloads_for_object
 from ..static_member_constants import fold_argument_static_members
 from ..template_reference_accessors import inline_template_reference_accessor
 from .support import (
@@ -17,6 +18,7 @@ from .support import (
     MetalStructMethodError,
     _MetalBufferTypeView,
     _MetalIntegralConstantBinding,
+    _MetalReceiverContract,
     _MetalStructDefinition,
     _MetalStructMethod,
     _MetalSubscriptableType,
@@ -322,6 +324,7 @@ class MetalInternalTemplateCallMixin:
                             struct,
                             method,
                         ),
+                        enclosing_return_type=method.return_type,
                     )
                     if rewrite is not None:
                         end, replacement = rewrite
@@ -463,6 +466,7 @@ class MetalInternalTemplateCallMixin:
         if not reference_methods_by_name:
             return body
 
+        receiver = self._method_body_receiver_contract(struct, enclosing_method)
         result: List[str] = []
         cursor = 0
         while cursor < len(body):
@@ -509,13 +513,17 @@ class MetalInternalTemplateCallMixin:
             )
             if call_suffix is not None:
                 arg_open, explicit_template_arguments = call_suffix
-                if explicit_template_arguments is None:
+                if explicit_template_arguments is None and (
+                    methods := self._concrete_reference_methods(
+                        struct, name, body, arg_open, receiver
+                    )
+                ):
                     selected = self._select_direct_reference_method(
                         body,
                         struct,
                         methods,
                         arg_open,
-                        receiver_is_const=enclosing_method.is_const,
+                        receiver,
                     )
                     call_end, replacement = (
                         self._build_direct_reference_accessor_rewrite(
@@ -864,18 +872,17 @@ class MetalInternalTemplateCallMixin:
             and not template_overloads
             and explicit_template_arguments is None
         ):
-            reference_methods = [
-                candidate
-                for candidate in concrete_siblings
-                if self._method_returns_lvalue_reference(candidate)
-            ]
+            receiver = self._method_body_receiver_contract(struct, method)
+            reference_methods = self._concrete_reference_methods(
+                struct, ident, body, arg_open, receiver
+            )
             if reference_methods:
                 concrete = self._select_direct_reference_method(
                     body,
                     struct,
                     reference_methods,
                     arg_open,
-                    receiver_is_const=method.is_const,
+                    receiver,
                 )
                 return self._build_direct_reference_accessor_rewrite(
                     body,
@@ -1283,35 +1290,35 @@ class MetalInternalTemplateCallMixin:
         self,
         struct: _MetalStructDefinition,
         method_name: str,
-        code: Optional[str] = None,
-        arg_open: Optional[int] = None,
+        code: str,
+        arg_open: int,
+        receiver: Optional[_MetalReceiverContract],
     ) -> List[_MetalStructMethod]:
+        """The overloads returning references that a call may select on the object that ``receiver`` describes.
+
+        A call that none of them can take (for example one that passes a tag argument to a member template), or for
+        which the object prefers an overload that returns a value, has none and is resolved like any other.
+        """
         methods = [
             method
             for method in struct.methods
             if method.name == method_name
             and self._method_returns_lvalue_reference(method)
         ]
-        if not methods or code is None or arg_open is None:
+        count = argument_count(self, code, arg_open) if methods else None
+        if count is None:
             return methods
-        # A call no concrete reference overload can take (for example one that
-        # passes a tag argument to a member template) is resolved by the
-        # template path instead of being refused here.
-        arg_close = self._find_matching_delimiter(code, arg_open, "(", ")")
-        if arg_close is None:
-            return methods
-        count = len(
-            [
-                argument
-                for argument in self._split_top_level_commas(
-                    code[arg_open + 1 : arg_close]
-                )
-                if argument.strip()
-            ]
-        )
-        if any(self._method_accepts_arguments(method, count) for method in methods):
-            return methods
-        return []
+        methods = [
+            method
+            for method in methods
+            if self._method_accepts_arguments(method, count)
+        ]
+        preferred = overloads_for_object(self, struct, method_name, count, receiver)
+        if preferred and not any(
+            self._method_returns_lvalue_reference(method) for method in preferred
+        ):
+            return []
+        return methods
 
     def _select_direct_reference_method(
         self,
@@ -1319,91 +1326,43 @@ class MetalInternalTemplateCallMixin:
         struct: _MetalStructDefinition,
         methods: List[_MetalStructMethod],
         arg_open: int,
-        *,
-        receiver_is_const: Optional[bool],
+        receiver: Optional[_MetalReceiverContract],
     ) -> _MetalStructMethod:
+        """The one of ``methods`` that a call on the object that ``receiver`` describes selects."""
+        name = methods[0].name
+        count = argument_count(self, code, arg_open)
+        preferred = (
+            overloads_for_object(self, struct, name, count, receiver)
+            if count is not None
+            else []
+        )
+        if (
+            len(preferred) == 1
+            and any(method is preferred[0] for method in methods)
+            and not any(
+                method.name == name and self._method_accepts_arguments(method, count)
+                for method in struct.template_methods
+            )
+        ):
+            return preferred[0]
         arg_close = self._find_matching_delimiter(code, arg_open, "(", ")")
-        representative = methods[0]
-        if arg_close is None:
-            self._reject_reference_returning_method_call(
-                code, struct, representative, arg_open, arg_open
-            )
-            raise AssertionError("reference-return rejection must raise")
-
-        arguments = [
-            argument
-            for argument in self._split_top_level_commas(code[arg_open + 1 : arg_close])
-            if argument.strip()
-        ]
-        if receiver_is_const is True:
-            candidates = [
-                method
-                for method in methods
-                if not method.is_static
-                and method.is_const
-                and re.search(r"\bconst\b", method.return_type) is not None
-                and self._method_accepts_arguments(method, len(arguments))
-            ]
-        else:
-            candidates = [
-                method
-                for method in methods
-                if not method.is_static
-                and not method.is_const
-                and re.search(r"\bconst\b", method.return_type) is None
-                and self._method_accepts_arguments(method, len(arguments))
-            ]
-        if receiver_is_const is not None and len(candidates) == 1:
-            candidate = candidates[0]
-            normalized_parameters = self._normalize_template_argument_text(
-                candidate.parameters
-            )
-            competing_overloads = [
-                method
-                for method in [*struct.methods, *struct.template_methods]
-                if method is not candidate
-                and method.name == candidate.name
-                and self._method_accepts_arguments(method, len(arguments))
-            ]
-            matching_counterparts = [
-                method
-                for method in competing_overloads
-                if method.is_const != candidate.is_const
-                and not method.is_static
-                and any(method is concrete for concrete in struct.methods)
-                and self._normalize_template_argument_text(method.parameters)
-                == normalized_parameters
-            ]
-            if len(matching_counterparts) <= 1 and len(matching_counterparts) == len(
-                competing_overloads
-            ):
-                return candidate
-
         self._reject_reference_returning_method_call(
             code,
             struct,
-            candidates[0] if candidates else representative,
+            next(
+                (method for method in preferred if method in methods),
+                methods[0],
+            ),
             arg_open,
-            arg_close,
+            arg_open if arg_close is None else arg_close,
         )
         raise AssertionError("reference-return rejection must raise")
 
-    def _simple_receiver_constness(
-        self,
-        code: str,
-        struct_name: str,
-        receiver: str,
-        call_start: int,
-        *,
-        type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]] = None,
+    @staticmethod
+    def _receiver_constness(
+        contract: Optional[_MetalReceiverContract],
     ) -> Optional[bool]:
-        contract = self._receiver_contract_for_named_value(
-            code,
-            struct_name,
-            receiver,
-            call_start,
-            type_aliases=type_aliases,
-        )
+        """Whether the object that ``contract`` describes is ``const``; ``None`` when that is not known."""
         if contract is None or "constant" in contract.address_spaces:
             return None
         return contract.is_readonly

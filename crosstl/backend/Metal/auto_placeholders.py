@@ -9,15 +9,22 @@ A placeholder takes its type from the initializer ([dcl.type.auto.deduct]):
 * ``const auto x = e`` and ``constexpr auto x = e`` have the type of ``e``,
   const-qualified (a pointer or reference initializer is left un-typed).
 
-Any other placeholder spelling (references) or an initializer whose type is unknown gives the bare
+* ``auto& x = e`` names an object of the type of ``e``.
+
+Any other placeholder spelling or an initializer whose type is unknown gives the bare
 placeholder ``auto``. That records the local as declared but un-typed, so it
 still shadows outer bindings while template argument deduction from it fails
 closed instead of binding a parameter to ``auto``.
 """
 
 import re
+from dataclasses import replace
+
+from .receiver_overloads import names_by_receiver
 
 _ADDRESS_SPACE_RE = re.compile(r"\b(?:constant|device|thread|threadgroup)\b")
+_QUALIFIERS_RE = re.compile(r"\b(?:const|constant|device|thread|threadgroup)\b")
+_REFERENCE_PLACEHOLDER_RE = re.compile(r"(?:const\s+)?auto\s*&")
 _POINTER_PLACEHOLDER_RE = re.compile(r"(?P<const>const\s+)?auto\s*\*")
 
 
@@ -45,9 +52,13 @@ def deduced_auto_type(type_text, initializer_type):
             return f"const {value_type}"
         return initializer_type
     spaces = _ADDRESS_SPACE_RE.findall(spelling)
+    unplaced = " ".join(_ADDRESS_SPACE_RE.sub(" ", spelling).split())
+    if _REFERENCE_PLACEHOLDER_RE.fullmatch(unplaced) is not None:
+        named = initializer_type or ""
+        return "auto" if re.search(r"[*&\[]", named) or not named else named
     if spaces and spaces != _ADDRESS_SPACE_RE.findall(initializer_type or ""):
         return "auto"
-    spelling = " ".join(_ADDRESS_SPACE_RE.sub(" ", spelling).split())
+    spelling = unplaced
     pointer = _POINTER_PLACEHOLDER_RE.fullmatch(spelling)
     if pointer is None or not initializer_type:
         return "auto"
@@ -84,3 +95,43 @@ def record_deduced_pointer(
         receivers = receiver_types.setdefault(name, [])
         receivers.append((start, f"{element}*"))
         receivers.sort(key=lambda item: item[0])
+
+
+def deduce_receiver_types(preprocessor, code, structs, local_types):
+    """Name the structure of each ``auto`` object whose methods need its declaration.
+
+    A method that returns a reference, and overloads that only their object tells apart, are selected by the declared
+    type of the object. ``local_types`` has the types that the initializers gave.
+    """
+    selected = {
+        struct.name
+        for struct in structs
+        if names_by_receiver(struct.methods)
+        or any(map(preprocessor._method_returns_lvalue_reference, struct.methods))
+    }
+    if not selected or "auto" not in code:
+        return
+    for name, declarations in preprocessor._find_receiver_declarations(code).items():
+        for index, declaration in enumerate(declarations):
+            if declaration.declared_type != "auto":
+                continue
+            deduced = str(
+                preprocessor._resolve_declared_type_at(
+                    local_types, name, declaration.declaration_end
+                )
+                or ""
+            )
+            structure = _QUALIFIERS_RE.sub(" ", deduced.rstrip("* ")).strip()
+            if structure not in selected or deduced.count("*") > 1:
+                continue
+            pointer = "*" in deduced and "*" not in declaration.raw_type_text
+            declarations[index] = replace(
+                declaration,
+                declared_type=structure,
+                raw_type_text=re.sub(
+                    r"\bauto\b",
+                    structure + ("*" if pointer else ""),
+                    declaration.raw_type_text,
+                ),
+            )
+            preprocessor._source_analysis(code).receiver_sweeps.pop(name, None)

@@ -1277,14 +1277,18 @@ class MetalConstructorMixin:
             for member in self.constructor_assigned_members(struct_node)
         }
         initializers_by_member = {}
-        for initializer in constructor.initializers:
+        delegates = self.delegated_construction(struct_node, constructor) is not None
+        if delegates:
+            # The other constructor initializes the members.
+            members = {}
+        for initializer in () if delegates else constructor.initializers:
             target = str(initializer.target).strip()
             if target not in members:
                 raise MetalConstructorContractError(
                     owner,
                     (),
                     candidates,
-                    f"initializer target '{target}' is a base or delegating constructor",
+                    f"initializer target '{target}' is not a member of the structure",
                     getattr(initializer, "source_location", None) or location,
                 )
             if target in initializers_by_member:
@@ -1354,6 +1358,28 @@ class MetalConstructorMixin:
                 location,
             )
 
+    def delegated_construction(self, struct_node, constructor):
+        """The value of ``S(a, b)`` in ``S(float a) : S(a, b) {}``, or ``None``.
+
+        A constructor that names its own class initializes nothing else (C++14 [class.base.init]).
+        """
+        initializers = constructor.initializers or []
+        name = struct_node.name.rpartition("::")[2]
+        if (
+            len(initializers) != 1
+            or str(initializers[0].target).strip().rpartition("::")[2] != name
+            or any(
+                member.name == name
+                for member in self.constructor_assigned_members(struct_node)
+            )
+        ):
+            return None
+        value = VectorConstructorNode(
+            struct_node.name, list(initializers[0].arguments or [])
+        )
+        value.source_location = initializers[0].source_location
+        return value
+
     def constructor_scope_identifier_names(self, struct_node, constructor):
         used = {getattr(parameter, "name", None) for parameter in constructor.params}
         used.update(
@@ -1398,7 +1424,14 @@ class MetalConstructorMixin:
             str(initializer.target).strip(): initializer
             for initializer in constructor.initializers
         }
-        for member in self.constructor_assigned_members(struct_node):
+        delegated = self.delegated_construction(struct_node, constructor)
+        if delegated is not None:
+            assignment = AssignmentNode(VariableNode("", result_name), delegated)
+            assignment.source_location = delegated.source_location
+            statements.append(assignment)
+        for member in (
+            self.constructor_assigned_members(struct_node) if delegated is None else ()
+        ):
             initializer = initializer_map.get(member.name)
             array_contract = self.constructor_member_array_contract(
                 struct_node,
