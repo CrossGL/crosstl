@@ -169,6 +169,51 @@ def test_storage_image_texels_take_the_format_width(
     assert "img.read(" in rust and "img.write(" in rust
 
 
+@pytest.mark.parametrize(
+    "element_alias,array_alias",
+    [(False, False), (True, False), (False, True), (True, True)],
+)
+def test_storage_image_array_preserves_its_element_and_binding(
+    element_alias, array_alias
+):
+    image = "Image!(2D, format = r32f, sampled = false)"
+    items = ""
+    if element_alias:
+        items += f"type Pixel = {image};\n"
+        image = "Pixel"
+    array = f"[{image}; 2]"
+    if array_alias:
+        items += f"type Views = {array};\n"
+        array = "Views"
+    source = kernel(
+        f"    #[spirv(descriptor_set = 0, binding = 3)] img: &{array},",
+        """    let v: f32 = img[0].read(UVec2::new(0, 0));
+    unsafe { img[1].write(UVec2::new(0, 0), v + fin[i]); }
+    outp[i] = v;""",
+        items=items,
+    )
+    crossgl = translate(source, "cgl")
+    assert "image2D img[2] @ r32f @ set(0) @ binding(3);" in crossgl
+    assert "imageLoad(img[0], uvec2(0, 0)).x" in crossgl
+    assert "imageStore(img[1], uvec2(0, 0), vec4((v + fin[i])))" in crossgl
+    es = translate(source, "gles")
+    assert "layout(r32f, binding = 3) uniform image2D img[2];" in es
+    assert es.count("binding = 3") == 1
+    assert "imageLoad(img[0]" in es and "imageStore(img[1]" in es
+    rust = translate(crossgl, "rust", ".cgl")
+    assert "img: &[Image!(2D, format=r32f, sampled=false); 2]" in rust
+
+
+@pytest.mark.parametrize("fmt,kind", [("r32ui", "uimage2D"), ("r32i", "iimage2D")])
+def test_integer_descriptor_arrays_do_not_default_to_four_components(fmt, kind):
+    source = kernel(
+        f"    #[spirv(descriptor_set = 0, binding = 3)] img: &[Image!(2D, format = {fmt}, sampled = false); 2],",
+        "    outp[i] = img[1].read(UVec2::new(0, 0)) as f32;",
+    )
+    assert f"{kind} img[2] @ {fmt} @ set(0) @ binding(3);" in translate(source, "cgl")
+    assert f"layout({fmt}, binding = 3)" in translate(source, "gles")
+
+
 def test_sampled_texture_with_one_component_narrows_its_sample(tmp_path):
     source = kernel(
         """    #[spirv(descriptor_set = 0, binding = 3)] tex: &Image!(2D, type=f32, sampled, components = 1),
