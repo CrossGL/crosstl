@@ -50,6 +50,12 @@ def complete_declared_type(
     return text
 
 
+def local_decltype_uses(masked: str):
+    """Yield the span and name of each simple decltype in code with comments and literals masked."""
+    for match in _LOCAL_DECLTYPE_RE.finditer(masked):
+        yield match.start(), match.end(), match.group(1)
+
+
 def substitute_local_decltypes(argument: str, declared_types: Mapping[str, str]) -> str:
     """Replace each ``decltype(name)`` whose ``name`` has a known declared type."""
     if not declared_types or "decltype" not in argument:
