@@ -85,7 +85,7 @@ def run(program, report, entry_point=None) -> None:
     lower_bfloat16_values(program, report.target)
     compute_bfloat16_math(program, report.target)
     # The helpers these calls become have declared result types, which the conversions read.
-    lower_hlsl_intrinsics(program, report.target)
+    lower_hlsl_intrinsics(program, report.target, source=report.source)
     write_vector_conversions(program, report.source, report.target)
     convert_narrow_operands(program, report.source, report.target)
     lower_runtime_global_initializers(program, report.target)
