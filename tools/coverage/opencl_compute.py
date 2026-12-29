@@ -23,13 +23,14 @@ from . import (
     opencl_groups,
     opencl_integers,
     opencl_packed_dot,
+    opencl_relations,
     opencl_subgroups,
 )
 from .model import Result
 
 RUNTIME = "opencl-pocl"
 _GROUPS = frozenset(
-    "as-type common explicit-conversions geometric integer math operators relational".split()
+    "as-type common explicit-conversions geometric integer math operators".split()
 )
 # Only one invocation per group. No additional resources, pointers, vector
 # strides, dynamic storage subscripts or extension pragmas. The scalar
@@ -55,7 +56,12 @@ _REINDEX = re.compile(
     r"(?:\bi\s*(?:[+*/%|&^-]?=(?!=)|<<=|>>=|\+\+|--)|(?:\+\+|--|&)\s*i\b)"
 )
 _GUARD_WORDS = 8
-_SCALAR_CHECKS = (opencl_conversions, opencl_integers, opencl_packed_dot)
+_SCALAR_CHECKS = (
+    opencl_conversions,
+    opencl_integers,
+    opencl_packed_dot,
+    opencl_relations,
+)
 
 
 def _interface(source: str, *, require_store: bool = True):
@@ -319,10 +325,11 @@ def _compare(queue, name, group, sources, started):
         return {"wrong": execution._BROKEN["memory-corruption"]}
     if grouped:
         actual = opencl_groups.words(name, actual, execution._UNWRITTEN)
-    if kind == "float":
+    if kind == "float" and not scalar:
         detail = execution.difference(reference, actual)
     else:
-        # Integers can have the bit patterns of NaNs. Compare all their bits.
+        # Integers can have the bit patterns of NaNs. Scalar selectors
+        # must also preserve each selected bit, including the sign of zero.
         words = np.flatnonzero(reference != actual)
         detail = ""
         if len(words):

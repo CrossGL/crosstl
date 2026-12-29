@@ -337,6 +337,11 @@ Signed accumulators have their own buffer. Unsigned ones use the next packed wor
 The device compiles the complete helper, including the output probe's conditional vector
 fallback. A device that cannot compile the native packed operation supplies no readback.
 
+The scalar relational probes cover equal arguments, signed zeros, both infinities and
+unordered comparisons with a quiet NaN. The host checks both outcomes for each predicate.
+Scalar `all` and `any` read the sign bit of an integer, while `select` uses any nonzero selector.
+The two selection probes compare exact words using finite operands.
+
 To measure both directions with the pinned packages below, run
 `CROSSTL_COVERAGE_CLANG=clang-18 python -m tools.coverage run --backend opencl --execute --runtimes opencl-pocl --strict --output opencl.json`.
 

@@ -398,6 +398,12 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native packed byte dot product differs from the expected word",
         ),
         (
+            "isunordered",
+            "relational",
+            "vector_mask",
+            "native relational result differs from the expected word",
+        ),
+        (
             "work_group_reduce_max",
             "work-group",
             "work_group_barrier",
