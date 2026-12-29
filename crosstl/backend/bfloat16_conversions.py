@@ -49,6 +49,12 @@ BFLOAT16_CONVERSIONS = {
     "__halves2bfloat162": (2, lambda args: _vector([args[0], args[1]])),
     "__low2bfloat16": (1, lambda args: _component(args[0], "x")),
     "__high2bfloat16": (1, lambda args: _component(args[0], "y")),
+    # A bfloat16 is the upper half of the float of the same value.
+    "__bfloat16_as_ushort": (1, lambda args: f"u16(asuint(f32({args[0]})) >> 16u)"),
+    "__ushort_as_bfloat16": (
+        1,
+        lambda args: f"{_SCALAR}(asfloat(u32({args[0]}) << 16u))",
+    ),
 }
 
 

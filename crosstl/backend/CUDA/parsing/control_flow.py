@@ -15,6 +15,7 @@ from ..CudaAst import (
     SyncNode,
     WhileNode,
 )
+from ..matrix_instructions import matrix_instruction_call
 
 
 class CudaControlFlowMixin:
@@ -313,7 +314,8 @@ class CudaControlFlowMixin:
 
         self.eat("RPAREN")
         self.eat("SEMICOLON")
-        return CudaAsmNode(template, outputs, inputs, clobbers, is_volatile)
+        node = CudaAsmNode(template, outputs, inputs, clobbers, is_volatile)
+        return matrix_instruction_call(node) or node
 
     def consume_asm_section_delimiters(self):
         delimiter_count = 0

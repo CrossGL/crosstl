@@ -66,7 +66,11 @@ def host_functions(program):
         and not _DEVICE_QUALIFIERS
         & {str(word) for word in getattr(item, "qualifiers", None) or []}
     ]
-    found = {id(item): item for item in functions if _launches(item)}
+    found = {
+        id(item): item
+        for item in functions
+        if getattr(item, "runs_on_host", False) or _launches(item)
+    }
     size = 0
     while found and size != len(found):
         size = len(found)
@@ -74,6 +78,9 @@ def host_functions(program):
         for item in functions:
             if id(item) not in found and _calls(item) & names:
                 found[id(item)] = item
+    for item in found.values():
+        # The functions it calls, which show this, can be left out before the next question.
+        item.runs_on_host = True
     return found
 
 
