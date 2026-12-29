@@ -68,19 +68,26 @@ def _mlx_guidance(path: Path, job: str, step: str) -> tuple[str, ...]:
     ):
         return ()
     match = re.fullmatch(
-        r"MLX upstream op tests \((opengl|directx|metal), (fft|array)\)", job
+        r"MLX upstream op tests \((opengl|directx|metal), ([a-z][a-z0-9-]{0,63})\)", job
     )
     if not match:
         return ()
     route = {"opengl": "OpenGL (GLSL)", "directx": "DirectX (HLSL)", "metal": "Metal"}
+    guidance = (
+        f"- This job tests MLX Metal kernels on {route[match[1]]}. Check the CPU and native worker results separately.",
+        "- Take the run seed from the top-level `seed` in the artifact's `evidence/evidence.json`. "
+        f"Pass it as `--seed` to `verify_upstream_ops` with the same packages and `--group {match[2]}`. "
+        "The `test seed` in a worker log applies to one test.",
+    )
     if match[2] == "array":
         family, module = "gather or scatter", "gather_packages"
         detail = "The entry selects the indexing specialization. The command rebuilds it without running the array test."
-    else:
+    elif match[2] == "fft":
         family, module = "FFT", "fft_packages"
         detail = "The source entry alone omits the transform length and direction."
-    return (
-        f"- This job tests MLX Metal kernels on {route[match[1]]}. Check the CPU and native worker results separately.",
+    else:
+        return guidance
+    return guidance + (
         f"- For a native {family} translation failure, look for `Reproduce with` in the linked step. "
         f"Check out the reported MLX revision in `mlx-upstream` and run the complete `{module}` "
         f"command from the CrossTL root. Its target must be `{match[1]}`. "

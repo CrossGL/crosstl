@@ -321,8 +321,9 @@ def _repeats(names, declared):
 def separate_pointer_names(program, is_pointer=None) -> None:
     """Give the locals of a function that share a name with one of its pointers names of their own.
 
-    ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each. ``is_pointer`` tells the types that count as pointers.
-    Without it, arrays of two types with one name, whose first elements two calls point at, are named apart too.
+    ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each. So have the
+    ``threadgroup`` arrays of two blocks, which are two pieces of memory. ``is_pointer`` tells the types that count as
+    pointers. Without it, arrays of two types with one name, whose first elements two calls point at, are named apart too.
     """
     arrays = is_pointer is None
     is_pointer = is_pointer or _is_pointer
@@ -332,6 +333,7 @@ def separate_pointer_names(program, is_pointer=None) -> None:
             continue
         parameters = [p.name for p in function.parameters or []]
         types = {}
+        shared = set()
         buffers = set()
         for parameter in function.parameters or []:
             types.setdefault(parameter.name, []).append(parameter.param_type)
@@ -344,12 +346,15 @@ def separate_pointer_names(program, is_pointer=None) -> None:
         for node in function.body.walk():
             if isinstance(node, A.VariableNode):
                 types.setdefault(node.name, []).append(node.var_type)
+                if _is_shared(node):
+                    shared.add(node.name)
         names = {
             name
             for name, found in types.items()
             if len(found) > 1
             and (
-                any(map(is_pointer, found))
+                name in shared
+                or any(map(is_pointer, found))
                 or (arrays and name not in buffers and _are_other_arrays(found))
             )
         }
@@ -371,6 +376,14 @@ def _is_pointer(node):
     if isinstance(node, A.ReferenceType):
         node = node.referenced_type
     return isinstance(node, A.PointerType)
+
+
+def _is_shared(variable):
+    return any(
+        str(getattr(qualifier, "name", qualifier)).lower()
+        in ("threadgroup", "workgroup", "groupshared")
+        for qualifier in variable.qualifiers or []
+    )
 
 
 def _is_pointer_or_buffer(node):

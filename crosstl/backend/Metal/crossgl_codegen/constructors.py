@@ -1030,6 +1030,22 @@ class MetalConstructorMixin:
             }
         ]
 
+    def constructor_assigned_members(self, struct_node):
+        """The members of ``struct_node`` that a constructor names, those of its unnamed members included."""
+        members = []
+        for member in self.constructor_runtime_members(struct_node):
+            nested = (
+                self.struct_declarations.get(member.vtype)
+                if getattr(member, "anonymous_aggregate_member", False)
+                else None
+            )
+            members.extend(
+                [member]
+                if nested is None
+                else self.constructor_assigned_members(nested)
+            )
+        return members
+
     def constructor_member_array_contract(
         self,
         struct_node,
@@ -1258,7 +1274,7 @@ class MetalConstructorMixin:
 
         members = {
             member.name: member
-            for member in self.constructor_runtime_members(struct_node)
+            for member in self.constructor_assigned_members(struct_node)
         }
         initializers_by_member = {}
         for initializer in constructor.initializers:
@@ -1341,7 +1357,7 @@ class MetalConstructorMixin:
     def constructor_scope_identifier_names(self, struct_node, constructor):
         used = {getattr(parameter, "name", None) for parameter in constructor.params}
         used.update(
-            member.name for member in self.constructor_runtime_members(struct_node)
+            member.name for member in self.constructor_assigned_members(struct_node)
         )
 
         def collect_local_names(node):
@@ -1382,7 +1398,7 @@ class MetalConstructorMixin:
             str(initializer.target).strip(): initializer
             for initializer in constructor.initializers
         }
-        for member in self.constructor_runtime_members(struct_node):
+        for member in self.constructor_assigned_members(struct_node):
             initializer = initializer_map.get(member.name)
             array_contract = self.constructor_member_array_contract(
                 struct_node,
@@ -1478,7 +1494,7 @@ class MetalConstructorMixin:
                 self.struct_member_types.get(struct_node.name, {}).get(member.name)
                 or self.effective_metal_variable_type(member)
             )
-            for member in self.constructor_runtime_members(struct_node)
+            for member in self.constructor_assigned_members(struct_node)
         }
         factory.source_location = getattr(constructor, "source_location", None)
         return factory

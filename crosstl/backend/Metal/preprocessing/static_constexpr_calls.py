@@ -1046,6 +1046,12 @@ class MetalStaticConstexprCallMixin:
         if aggregate_name in active:
             return None
         active.add(aggregate_name)
+        if struct.aggregate_kind == "enum":
+            return metal_type_layout(
+                self._resolve_type_aliases_at(
+                    struct.layout_text, type_aliases, struct.span[0]
+                )
+            )
         if struct.layout_text:
             return aggregate_body_layout(
                 self,
@@ -1211,11 +1217,12 @@ class MetalStaticConstexprCallMixin:
             )
             if layout is None and layout_resolver is None:
                 layout = self._active_sizeof_layout(resolved_operand)
-            size = layout[0] if layout is not None else None
-            return str(size) if size is not None else match.group(0)
+            if layout is None:
+                return match.group(0)
+            return str(layout[0] if match.group("operator") == "sizeof" else layout[1])
 
         return re.sub(
-            r"\bsizeof\s*\(\s*(?P<operand>[^()]+?)\s*\)",
+            r"\b(?P<operator>sizeof|alignof)\s*\(\s*(?P<operand>[^()]+?)\s*\)",
             replace,
             expression,
         )
