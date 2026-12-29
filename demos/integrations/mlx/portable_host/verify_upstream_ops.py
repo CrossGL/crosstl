@@ -794,6 +794,9 @@ NO_DISPATCH_TESTS = frozenset(
         "test_conv.TestConv.test_basic_grad_shapes",
         # Checks the output types of gated-delta graphs it never evaluates.
         "test_fast_gated_delta.TestGatedDelta.test_gated_delta_dtypes",
+        # einsum_path selects a contraction order using shapes alone.
+        "test_einsum.TestEinsum.test_simple_path",
+        "test_einsum.TestEinsum.test_longer_paths",
     )
 )
 # Tests the pinned suite skips when CI is set, as too slow on its Metal

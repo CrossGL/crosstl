@@ -12,7 +12,7 @@ from ..scoped_member_types import (
     record_block_local_struct_alias,
     resolve_concrete_scoped_member_type,
 )
-from .support import MetalFunctionLocalTypeResolutionError
+from .support import MetalFunctionLocalTypeResolutionError, alias_declarator
 
 
 class MetalLocalAggregateMixin:
@@ -595,11 +595,9 @@ class MetalLocalAggregateMixin:
             return metal_type
 
         original = str(metal_type).strip()
-        base = original
-        suffix = ""
-        while base.endswith("*") or base.endswith("&"):
-            suffix = base[-1] + suffix
-            base = base[:-1].strip()
+        if not self.local_type_alias_names:
+            return original
+        base, suffix = alias_declarator(original)
 
         if base in self.local_type_alias_names:
             return f"{self.resolve_type_alias(base)}{suffix}"

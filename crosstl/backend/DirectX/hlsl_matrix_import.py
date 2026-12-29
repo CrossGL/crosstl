@@ -276,8 +276,13 @@ class HLSLMatrixImportMixin:
 
     def matrix_expression_shape(self, expr):
         """Matrix shape of the value of ``expr``; ``None`` for non-matrices, arrays and unknown types."""
-        cache = self.__dict__.setdefault("_matrix_shape_cache", {})
-        key = (id(expr), id(self.current_variable_types))
+        # Identifiers can be the very same string in different functions. Keep
+        # the current scope alive instead of remembering its recyclable id.
+        if self.__dict__.get("_matrix_shape_scope") is not self.current_variable_types:
+            self._matrix_shape_scope = self.current_variable_types
+            self._matrix_shape_cache = {}
+        cache = self._matrix_shape_cache
+        key = id(expr)
         if key not in cache:
             cache[key] = (expr, self._matrix_expression_shape(expr))
         return cache[key][1]
@@ -1228,4 +1233,5 @@ class HLSLMatrixImportMixin:
 
     def reset_matrix_import_state(self):
         self.__dict__["matrix_row_setters"] = {}
+        self._matrix_shape_scope = None
         self.__dict__["_matrix_shape_cache"] = {}

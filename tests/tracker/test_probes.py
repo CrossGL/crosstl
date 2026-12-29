@@ -13,6 +13,7 @@ from tools.tracker.sources import probes
 REJECTED = "the probe itself is rejected: unsupported intrinsic"
 INVALID = "on vulkan-lavapipe, its native probe did not run (invalid)\ninvalid layout"
 MISSING = "slangc or spirv-dis is not installed"
+COUNTER = "native counter probe failed the host check: computes different results from the native probe\n"
 
 
 def _row(*features, language="rust", direction="output"):
@@ -404,6 +405,33 @@ def _runtime_cell(target, *features, source="spirv"):
             "native atomic update differs from the expected words",
         ),
         (
+            "compute",
+            "atomic-compare-exchange",
+            "native shared atomic results differ from the expected values",
+        ),
+        (
+            "function",
+            "atomicCounter",
+            "its native probe has an invalid layout: expected one atomic counter at binding and offset zero",
+        ),
+        (
+            "function",
+            "atomicCounterIncrement",
+            "native counter probe failed the host check: writes outside its output buffer or into its input buffer",
+        ),
+        (
+            "function",
+            "atomicCounterIncrement",
+            COUNTER
+            + "From 4294967295 the returned word and counter are (4294967295, 4294967295), expected (4294967295, 0).",
+        ),
+        (
+            "function",
+            "atomicCounterDecrement",
+            COUNTER
+            + "From 0 the returned word and counter are (0, 4294967295), expected (4294967295, 4294967295).",
+        ),
+        (
             "resource",
             "uniform-buffer",
             "native probe did not respond to the uniform inputs",
@@ -467,7 +495,7 @@ def test_gles_host_checks_require_the_matching_linked_reference(category, name, 
     assert finding.weight == 1 and reason in finding.body
     assert not _matrix(_runtime_cell("gles", failed)).findings
     assert not scan(name="sqrt").findings
-    assert not scan(category="compute").findings
+    assert not scan(category="operator").findings
     assert not scan(linked="").findings
     assert not scan(runtime=device).findings
     assert not scan(unrun=[message.replace(device, "vulkan-lavapipe")]).findings
@@ -495,6 +523,28 @@ def test_skips_and_incomplete_gles_host_checks_are_not_diagnoses(name, reason):
     device = "opengles-llvmpipe"
     feature = _supported(
         name, category="resource", linked=device, unrun=[f"on {device}, {reason}"]
+    )
+    assert not _rows(_row(feature, language="gles")).findings
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "missing ES counter context or input buffers",
+        "native shared atomic results differ from the expected values",
+        COUNTER,
+        COUNTER + "From 0 the returned word and counter are (0, 0), expected",
+        COUNTER + "From 0 the returned word and counter are (0, 0), expected (1, 1).",
+        COUNTER + "From 0 the returned word and counter are (0, 1), expected (0, 1).",
+        COUNTER
+        + "From 0 the returned word and counter are (4294967296, 1), expected (0, 1).",
+        COUNTER + "From 1 the returned word and counter are (1, 0), expected (1, 2).",
+    ],
+)
+def test_gles_counter_report_requires_a_confirmed_mismatch(reason):
+    device = "opengles-llvmpipe"
+    feature = _supported(
+        "atomicCounterIncrement", linked=device, unrun=[f"on {device}, {reason}"]
     )
     assert not _rows(_row(feature, language="gles")).findings
 

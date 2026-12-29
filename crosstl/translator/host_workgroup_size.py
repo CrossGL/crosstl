@@ -199,7 +199,7 @@ def _callee(call: Any) -> str | None:
     return name.partition("<")[0].strip() if name else name
 
 
-def _children(node: Any) -> Iterable[Any]:
+def _children(node: Any) -> list | tuple:
     if isinstance(node, dict):
         return list(node.values())
     if isinstance(node, (list, tuple)):
@@ -263,11 +263,12 @@ def _node_reason(
             name = _name(attribute) or ""
             if name.lower() in _SIZE_DEPENDENT_BUILTINS and _name(node):
                 builtin_parameters.setdefault(_name(node), name)
-    qualifiers = {
-        str(item).lower() for item in getattr(node, "qualifiers", None) or []
-    } & _WORKGROUP_MEMORY_QUALIFIERS
-    if qualifiers and kind in ("VariableNode", "ParameterNode", "ArrayNode"):
-        return f"declares the {sorted(qualifiers)[0]} variable {_name(node)}"
+    if kind in ("VariableNode", "ParameterNode", "ArrayNode"):
+        qualifiers = {
+            str(item).lower() for item in getattr(node, "qualifiers", None) or []
+        } & _WORKGROUP_MEMORY_QUALIFIERS
+        if qualifiers:
+            return f"declares the {sorted(qualifiers)[0]} variable {_name(node)}"
     for name in _type_names(node):
         if name.lower().startswith(_SIZE_DEPENDENT_TYPE_PREFIXES):
             return f"uses the {name} type"
@@ -344,26 +345,26 @@ def _first_reason(root: Any, functions: dict, workgroup_variables: dict) -> str 
         if id(node) in seen:
             continue
         seen.add(id(node))
-        if not isinstance(node, _CONTAINERS):
+        if isinstance(node, _CONTAINERS):
+            stack.extend(reversed(_children(node)))
+            continue
+        if type(node).__name__ == "BinaryOpNode":
             terms = _partition_dependent_terms(node)
             if terms is not None:
                 stack.extend(reversed(terms))
                 continue
-            reason = _node_reason(
-                node, functions, workgroup_variables, builtin_parameters
-            )
-            if reason:
-                return reason
-        children = list(_children(node))
+        reason = _node_reason(node, functions, workgroup_variables, builtin_parameters)
+        if reason:
+            return reason
         if type(node).__name__ == "FunctionCallNode":
-            children.extend(functions.get(_callee(node), ()))
-        stack.extend(reversed(children))
+            # As before, inspect the arguments before following any overload.
+            stack.extend(reversed(functions.get(_callee(node), ())))
+        stack.extend(reversed(_children(node)))
     return None
 
 
-def _entry_dependence(
-    shader: Any, entry: Any, local_functions=(), local_variables=()
-) -> str | None:
+def _declarations(shader: Any, local_functions=(), local_variables=()):
+    """Index all visible helpers in declaration order and each name in workgroup memory."""
     functions: dict = {}
     for function in list(getattr(shader, "functions", None) or []) + list(
         local_functions or []
@@ -380,17 +381,17 @@ def _entry_dependence(
         } & _WORKGROUP_MEMORY_QUALIFIERS
         if qualifiers and _name(variable):
             workgroup_variables[_name(variable)] = sorted(qualifiers)[0]
-    return _first_reason(entry, functions, workgroup_variables)
+    return functions, workgroup_variables
 
 
 def workgroup_size_dependence(shader: Any, stage: Any) -> str | None:
     """Why a compute stage's results depend on its workgroup size, or ``None`` when they do not."""
-    return _entry_dependence(
+    functions, variables = _declarations(
         shader,
-        getattr(stage, "entry_point", None),
         getattr(stage, "local_functions", None),
         getattr(stage, "local_variables", None),
     )
+    return _first_reason(getattr(stage, "entry_point", None), functions, variables)
 
 
 def padded_workgroup_size_arguments(name: Any, arguments: list, unit) -> list:
@@ -489,11 +490,11 @@ def is_compute_function_entry(function: Any) -> bool:
     return _function_stage(function) == "compute"
 
 
-def _resolve_mark(entry: Any, mark: Any, config: dict, dependence) -> None:
+def _resolve_mark(entry: Any, mark: Any, config: dict, dependence, stage=None) -> None:
     """Record the host's size, or the reason a target cannot pick one, on a size-dependent entry's config."""
     if has_explicit_workgroup_size(config):
         return
-    reason = dependence()
+    reason = dependence(entry, stage)
     if reason is None:
         return
     size = mark.get("size") if isinstance(mark, dict) else None
@@ -511,7 +512,7 @@ def function_entry_execution_config(function: Any) -> dict:
     return dict(getattr(function, "execution_config", None) or {})
 
 
-def _resolve_function_entries(shader: Any, render) -> None:
+def _resolve_function_entries(shader: Any, render, dependence) -> None:
     for function in getattr(shader, "functions", None) or []:
         if not is_compute_function_entry(function):
             continue
@@ -528,12 +529,7 @@ def _resolve_function_entries(shader: Any, render) -> None:
                 if str(getattr(attribute, "name", "")).lower()
                 != HOST_WORKGROUP_SIZE_ATTRIBUTE
             ]
-            _resolve_mark(
-                function,
-                mark,
-                config,
-                lambda: _entry_dependence(shader, function),
-            )
+            _resolve_mark(function, mark, config, dependence)
         function.execution_config = config
 
 
@@ -544,6 +540,20 @@ def resolve_host_workgroup_sizes(shader: Any, render=str) -> Any:
     attribute, which ``render`` reads; their resolved metadata is recorded as the function's ``execution_config``,
     with any ``@ workgroup_size`` the function declares, for :func:`function_entry_execution_config`.
     """
+    # Keep the module index for this resolution only. A block with its own
+    # declarations has another scope, and each entry needs its own traversal.
+    module = None
+
+    def dependence(entry, stage):
+        nonlocal module
+        if getattr(stage, "local_functions", None) or getattr(
+            stage, "local_variables", None
+        ):
+            return workgroup_size_dependence(shader, stage)
+        if module is None:
+            module = _declarations(shader)
+        return _first_reason(entry, *module)
+
     stages = getattr(shader, "stages", None) or {}
     for stage in list(stages.values()):
         config = getattr(stage, "execution_config", None)
@@ -556,7 +566,8 @@ def resolve_host_workgroup_sizes(shader: Any, render=str) -> Any:
             getattr(stage, "entry_point", None),
             mark,
             config,
-            lambda stage=stage: workgroup_size_dependence(shader, stage),
+            dependence,
+            stage,
         )
-    _resolve_function_entries(shader, render)
+    _resolve_function_entries(shader, render, dependence)
     return shader

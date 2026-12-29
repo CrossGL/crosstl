@@ -247,7 +247,7 @@ class _Planner:
         layout = _SOURCE_RULES.get(declared_layout(declaration))
         return layout is not None and self.narrow_element(declaration) is not None
 
-    def __call__(self, declaration, inline, passed):
+    def __call__(self, declaration, inline):
         """A :class:`_Buffer` for a buffer whose elements hold narrow values, else ``None``."""
         found = self.narrow_element(declaration)
         if found is None:

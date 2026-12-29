@@ -282,8 +282,7 @@ def _native_verdict(
         language == "wgsl"
         and feature.name == "subgroupElect"
         and not verdict.accepted
-        and verdict.log
-        == "error: no definition in scope for identifier: `subgroupElect`"
+        and verdict.log == tint.NAGA_ELECTION_ERROR
         and tint.command()
     ):
         with tempfile.TemporaryDirectory(prefix="crosstl-tint-") as scratch:

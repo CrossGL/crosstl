@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [native, translated, input, sizes, outputCount] = JSON.parse(readFileSync(0, 'utf8'));
+const [native, translated, input, sizes, outputCount, layout] = JSON.parse(readFileSync(0, 'utf8'));
 // A mixed-language pair reads its WGSL reference here and its translation in the
 // Vulkan harness. Bind exactly the input and output lengths that Vulkan sees.
 const readbackOnly = translated === null;
@@ -12,7 +12,7 @@ const lanes = 64;
 const guard = 0xa5a5a5a5;
 // One extra word exposes a translation that writes past the last invocation.
 const count = readbackOnly ? outputCount : lanes + 1;
-if (readbackOnly && (election || !Number.isInteger(count) || count <= lanes)) {
+if (readbackOnly && ((election && !layout) || !Number.isInteger(count) || count <= lanes)) {
   throw new Error('expected a workgroup reference with trailing guards');
 }
 const size = count * Uint32Array.BYTES_PER_ELEMENT;
@@ -38,7 +38,7 @@ async function execute(code, constants = {}) {
   const output = device.createBuffer({
     size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
   });
-  const inputSize = readbackOnly ? input.length * Uint32Array.BYTES_PER_ELEMENT : 0;
+  const inputSize = readbackOnly && !election ? input.length * Uint32Array.BYTES_PER_ELEMENT : 0;
   const readback = device.createBuffer({ size: size + inputSize, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
   const entries = [{ binding: 1, resource: { buffer: output } }];
   // Election's unused input is absent in the automatic layout. For workgroup arrays, start each
@@ -61,7 +61,7 @@ async function execute(code, constants = {}) {
   pass.dispatchWorkgroups(election ? 1 : lanes);
   pass.end();
   encoder.copyBufferToBuffer(output, 0, readback, 0, size);
-  if (readbackOnly) encoder.copyBufferToBuffer(source, 0, readback, size, inputSize);
+  if (inputSize) encoder.copyBufferToBuffer(source, 0, readback, size, inputSize);
   device.queue.submit([encoder.finish()]);
   await readback.mapAsync(GPUMapMode.READ);
   const values = new Uint32Array(readback.getMappedRange()).slice();
@@ -71,7 +71,7 @@ async function execute(code, constants = {}) {
   readback.destroy();
   const error = await device.popErrorScope();
   if (error) throw error;
-  if (readbackOnly && input.some((word, i) => word !== values[count + i])) {
+  if (inputSize && input.some((word, i) => word !== values[count + i])) {
     console.error('native probe changed its input');
     process.exit(2);
   }
@@ -88,8 +88,10 @@ if (invalid !== -1 || (election && !expected.includes(1))) {
   process.exit(2);
 }
 if (readbackOnly) {
+  const words = Array.from(expected);
+  if (election) words.push(...await execute(layout));
   device.destroy();
-  process.stdout.write(JSON.stringify(Array.from(expected)), () => process.exit(0));
+  process.stdout.write(JSON.stringify(words), () => process.exit(0));
 } else {
   const actual = await execute(translated, sizes).catch((error) => {
     if (error.reason !== 'validation' && !(error instanceof GPUValidationError)) throw error;

@@ -1,3 +1,4 @@
+import struct
 from dataclasses import replace
 
 import numpy as np
@@ -89,6 +90,95 @@ def _module(inputs: tuple[str, ...], named: bool) -> str:
         "%params = OpVariable %params_pointer Uniform",
     ]
     return "\n".join(lines) + "\n"
+
+
+_HALF = Feature("spirv", "type", "half", None, group="Capability.Float16")
+_SQUARE = _module(("fin",), False) + "%16 = OpTypeFloat 16\n%1 = OpFMul %16 %v %v\n"
+
+
+def _square_words(values):
+    def half(value):
+        return struct.unpack("<e", struct.pack("<e", value))[0]
+
+    words = np.full(
+        execution.THREADS * execution.WORDS, execution._UNWRITTEN, np.uint32
+    )
+    words[: execution.THREADS] = np.array(
+        [half(half(v) ** 2) for v in values[: execution.THREADS]], np.float32
+    ).view(np.uint32)
+    return words
+
+
+@pytest.mark.parametrize(
+    "source, direction, reference, grid, shared",
+    [
+        ("spirv", "input", "", False, False),
+        ("hlsl", "output", "", True, False),
+        ("slang", "input", "", True, False),
+        ("slang", "output", "", True, True),
+        ("cuda", "pair", "hlsl", True, True),
+        ("metal", "pair", "slang", True, True),
+        ("opencl", "pair", "wgsl", False, False),
+    ],
+)
+def test_binary16_square_uses_the_native_input_and_product_rounding(
+    source, direction, reference, grid, shared
+):
+    result = Result(
+        replace(_HALF, language=source), direction, "supported", reference=reference
+    )
+    values = execution.inputs("fin")
+    original = values.copy()
+    rounded = np.trunc(original * 256) / 256
+    words = execution._half_square(result, _SQUARE, (values,))
+    np.testing.assert_array_equal(words, _square_words(rounded if grid else original))
+    if shared:
+        original[: execution.THREADS] = rounded[: execution.THREADS]
+    np.testing.assert_array_equal(values, original)
+
+
+def test_only_the_native_half_square_can_validate_a_translation(monkeypatch):
+    result = Result(_HALF, "input", "supported", sources=(_SQUARE, _SQUARE))
+    inputs = execution.inputs("fin")
+    expected = _square_words(inputs)
+    widened = expected.copy()
+    widened[: execution.THREADS] = (inputs[: execution.THREADS] ** 2).view(np.uint32)
+    fake_harness(
+        monkeypatch, "preserved", widened, "vulkan-lavapipe", native_word=expected
+    )
+    [wrong], _ = execution.run([result])
+    assert wrong.runtime == "vulkan-lavapipe"
+    assert execution.failure(wrong.detail) == execution.DIVERGED
+    for source in (
+        _SQUARE.replace("OpFMul", "OpFConvert"),
+        _SQUARE.replace("OpFMul %16", "OpFMul %scalar0"),
+        _SQUARE.replace("%scalar1 = OpTypeFloat 32", "%scalar1 = OpTypeInt 32 0"),
+    ):
+        [skipped], _ = execution.run([replace(result, sources=(source, source))])
+        assert not skipped.runtime and "does not round through" in skipped.unrun
+    fake_harness(
+        monkeypatch, "preserved", widened, "vulkan-moltenvk", native_word=expected
+    )
+    [skipped], _ = execution.run([result])
+    assert not skipped.runtime
+
+
+@pytest.mark.parametrize("word", [0, execution.THREADS - 1, execution.THREADS, -1])
+def test_half_square_reference_checks_the_active_lanes_and_unused_words(tmp_path, word):
+    data = (execution.inputs("fin"),)
+    expected = execution._half_square(
+        Result(_HALF, "output", "supported"), _SQUARE, data
+    )
+    path = tmp_path / "half.spvasm"
+    path.write_text(_SQUARE)
+    case = execution._case(
+        "00000-native", path, "spirv", data, None, {}, 1, half_square=expected
+    )
+    output = _square_words(data[0])
+    assert case.check(data, output)[0]
+    output[word] ^= np.uint32(1)
+    ok, failure = case.check(data, output)
+    assert not ok and f"word {word % len(expected)}" in failure["reason"]
 
 
 def test_spirv_inputs_are_the_storage_buffers_by_binding_and_scalar_type():

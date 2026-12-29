@@ -19,6 +19,7 @@ from ..refusals import DirectXRefusal
 from .cooperative_matrix_diagonal import (
     generate_hlsl_cooperative_matrix_diagonal_helpers,
 )
+from .cooperative_matrix_scratch import compact_kind
 from .directx_values import DirectXContextualConversionError
 from .hlsl_borrowed_subgroup_tables import (
     borrowing_helper,
@@ -496,7 +497,10 @@ class DirectXSubgroupHelperMixin:
             code += f"static uint {variable};\n"
         for value_type in value_types:
             scratch = self.hlsl_software_subgroup_scratch_name(value_type)
-            code += f"groupshared {value_type} {scratch}[{invocation_count}];\n"
+            length = invocation_count
+            if value_type == "float" and compact_kind(self, glsl=False):
+                length *= 2
+            code += f"groupshared {value_type} {scratch}[{length}];\n"
         code += "\n"
         for operation, value_type in sorted(
             self.required_hlsl_software_subgroup_helpers

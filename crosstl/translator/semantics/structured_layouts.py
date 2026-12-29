@@ -80,7 +80,16 @@ from .hub_types import (
     type_from_node,
 )
 from .member_placements import refuse_unplaced_storage_member_offsets
-from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
+from .rewrite import (
+    call,
+    child_slot_list,
+    child_slots,
+    child_values,
+    clone,
+    get_child,
+    is_pure,
+    set_child,
+)
 from .sizeof_values import bfloat_lanes
 from .stored_value_types import declared_types, stored_value_types, word_value
 from .structured_layout_arguments import ElementArgumentCopies
@@ -1836,8 +1845,7 @@ def _passed_names(node, functions, names):
                 argument = argument.left
             if isinstance(argument, A.IdentifierNode):
                 names.add(argument.name)
-    for slot_field, key in child_slots(node):
-        child = get_child(node, slot_field, key)
+    for child in child_values(node):
         if isinstance(child, A.ASTNode):
             _passed_names(child, functions, names)
     return names
@@ -1848,16 +1856,11 @@ def _lowered_buffers(program, plan_buffer):
     the program's and by ``id(stage)`` for a stage's own, and each function's buffer parameters, parameter names and
     stage key.
 
-    ``plan_buffer(declaration, inline, passed)`` plans one declaration, as :func:`_plan_buffer` does. A parameter
+    ``plan_buffer(declaration, inline)`` plans one declaration, as :func:`_plan_buffer` does. A parameter
     maps to its :class:`_Buffer`, or to ``False`` when the generator keeps its layout itself.
     """
     buffers, canonical = {}, {}
     functions = list(iter_functions(program))
-    names = {getattr(function, "name", None) for function in functions}
-    passed = set()
-    for function in functions:
-        if getattr(function, "body", None) is not None:
-            _passed_names(function.body, names, passed)
     declarations = [(None, item) for item in program.global_variables or []]
     stage_of, stages_by_key = {}, {}
     stages = getattr(program, "stages", None) or {}
@@ -1870,9 +1873,7 @@ def _lowered_buffers(program, plan_buffer):
         stage_functions.append(getattr(stage, "entry_point", None))
         stage_of.update((id(item), id(stage)) for item in stage_functions if item)
     for key, declaration in declarations:
-        plan = plan_buffer(
-            declaration, False, getattr(declaration, "name", None) in passed
-        )
+        plan = plan_buffer(declaration, False)
         if plan is not None:
             canonical.setdefault(key, set()).add(declaration.name)
         if plan:
@@ -1886,7 +1887,7 @@ def _lowered_buffers(program, plan_buffer):
             if not isinstance(name, str):
                 continue
             names.add(name)
-            plan = plan_buffer(parameter, True, False)
+            plan = plan_buffer(parameter, True)
             if plan is not None:
                 parameters[name] = plan
         scopes[id(function)] = (parameters, names, stage_of.get(id(function)))
@@ -1909,7 +1910,7 @@ def _canonicalize_buffer_calls(node, names):
     """Spell ``buffer_load(b, i)`` as ``b[i]`` and a ``buffer_store(b, i, v)`` statement as ``b[i] = v``."""
     if not names:
         return
-    for slot_field, key in list(child_slots(node)):
+    for slot_field, key in child_slot_list(node):
         child = get_child(node, slot_field, key)
         if isinstance(child, A.ExpressionStatementNode) and _buffer_call(
             child.expression, "buffer_store", 3, names
@@ -1999,8 +2000,20 @@ def legalize_structured_layouts(program, target) -> int:
         for source in sorted(set(_SOURCE_RULES.values()))
     }
 
-    def plan_buffer(declaration, inline, passed):
-        return _plan_buffer(declaration, shapes, target, inline, passed)
+    # Only the GLSL generator's own struct copies depend on whether a
+    # global buffer is passed as an argument. The other plans, including
+    # the narrow and texture plans, need no walk over call sites.
+    passed = set()
+    if target in _GENERATOR_LOWERS_STRUCTS:
+        functions = list(iter_functions(program))
+        names = {getattr(function, "name", None) for function in functions}
+        for function in functions:
+            if getattr(function, "body", None) is not None:
+                _passed_names(function.body, names, passed)
+
+    def plan_buffer(declaration, inline):
+        argument = not inline and getattr(declaration, "name", None) in passed
+        return _plan_buffer(declaration, shapes, target, inline, argument)
 
     return rewrite_buffers(program, target, plan_buffer, _Rewriter)
 
@@ -2051,16 +2064,25 @@ def rewrite_buffers(program, target, plan_buffer, rewriter_type) -> int:
     fresh = None
     for function in list(iter_functions(program)):
         parameters, names, stage = scopes.get(id(function), ({}, set(), None))
-        visible = {**buffers.get(None, {}), **buffers.get(stage, {})}
-        scope = {name: buffer for name, buffer in visible.items() if name not in names}
+        scope = buffers.get(None, {}).copy()
+        if stage is not None:
+            scope.update(buffers.get(stage, {}))
+        for name in names:
+            scope.pop(name, None)
         scope.update((name, buffer) for name, buffer in parameters.items() if buffer)
         count += sum(1 for buffer in parameters.values() if buffer)
-        declared = canonical.get(None, set()) | canonical.get(stage, set())
-        kept = {name for name in declared if name not in names} | set(parameters)
         if getattr(function, "body", None) is None:
             continue
-        fresh = _rename_hiding_locals(program, function, {*scope, *kept}, fresh)
-        _canonicalize_buffer_calls(function.body, kept)
+        # The canonical names include every rewritten buffer in scope
+        # and any others whose layout the generator keeps.
+        kept = canonical.get(None, set()).copy()
+        if stage is not None:
+            kept.update(canonical.get(stage, ()))
+        kept.difference_update(names)
+        kept.update(parameters)
+        if kept:
+            fresh = _rename_hiding_locals(program, function, kept, fresh)
+            _canonicalize_buffer_calls(function.body, kept)
         if scope or rewriter.checks_calls and parameter_plans:
             rewriter.buffers = scope
             rewriter.element_arguments.rewrite(function)

@@ -5,6 +5,7 @@ import re
 from copy import deepcopy
 from dataclasses import replace
 from functools import lru_cache
+from itertools import chain
 from typing import (
     Any,
     Callable,
@@ -257,7 +258,7 @@ from .unreferenced_constrained_templates import (
 )
 from .unused_specialization_members import prune_unreferenced_specialization_members
 from .value_argument_callers import value_argument_caller_names
-from .value_receiver_calls import functions_called_on_values
+from .value_receiver_calls import ValueMemberNames, functions_called_on_values
 from .variable_templates import (
     fold_boolean_variable_templates,
     materialize_value_variable_templates,
@@ -3344,6 +3345,15 @@ class MetalPreprocessor(
             )
             owner_contexts.append((struct, method_spans, constants))
 
+        # A later pass often sees only the original declarations. Build the
+        # local bindings only if a reference survives outside those spans.
+        references = self._struct_template_references(
+            code, struct_templates_by_name, excluded_spans
+        )
+        first = next(references, None)
+        if first is None:
+            return [], {}
+
         local_binding_owner_spans = [
             function.body_span
             for function in self._find_non_template_function_definitions(
@@ -3387,20 +3397,8 @@ class MetalPreprocessor(
             self, partial_match_type_aliases, concrete_structs_by_name
         )
         resume = 0
-        for match in named_identifiers(code, struct_templates_by_name):
-            i = match.start()
+        for i, ident, j in chain((first,), references):
             if i < resume:
-                continue
-            span = self._containing_span(i, excluded_spans)
-            if span is not None:
-                resume = span[1]
-                continue
-            ident = match.group()
-            consumed = len(ident)
-            j = i + consumed
-            while j < len(code) and code[j].isspace():
-                j += 1
-            if j >= len(code) or code[j] != "<":
                 continue
             angle_end = self._find_matching_angle(code, j)
             if angle_end is None:
@@ -3410,7 +3408,7 @@ class MetalPreprocessor(
             reference_name = re.sub(
                 r"\s*::\s*",
                 "::",
-                code[reference_start : i + consumed].strip(),
+                code[reference_start : i + len(ident)].strip(),
             )
             if "::" in reference_name:
                 globally_qualified = reference_name.startswith("::")
@@ -3915,6 +3913,7 @@ class MetalPreprocessor(
                 by_owner.setdefault(member.owner_name, []).append(member)
 
         known_names = set(by_name)
+        value_members = ValueMemberNames(known_names)
         known_owners = set(by_owner)
         # A structure whose member functions are not lowered yet calls functions from its own body.
         # A structure names its own members when it declares them, which is no call.
@@ -3938,7 +3937,9 @@ class MetalPreprocessor(
             ):
                 pending.extend(by_name.get(referenced, ()))
             function_source = code[function.span[0] : function.span[1]]
-            for referenced in functions_called_on_values(function_source, known_names):
+            for referenced in functions_called_on_values(
+                function_source, value_members
+            ):
                 pending.extend(by_name[referenced])
             for referenced in functions_called_by_structures(
                 self, function_source, member_bodies, visited_structs

@@ -592,6 +592,9 @@ class IdentifierAttributeMixin:
             type_map = self.current_variable_types
         if array_dim_map is None:
             array_dim_map = self.current_resource_array_dims
+        # A declaration can shadow a matrix or scalar used earlier in this block.
+        if type_map is self.__dict__.get("_matrix_shape_scope"):
+            self._matrix_shape_cache.clear()
         type_map[name] = getattr(node, "vtype", None)
         array_dim_map[name] = ArrayRank(getattr(node, "array_sizes", None))
 

@@ -49,6 +49,7 @@ from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
 from ..semantics.hub_types import iter_functions
 from ..semantics.rewrite import pure_user_function_names
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
+from ..semantics.vulkan_hlsl import VULKAN_HLSL
 from ..source_licenses import source_license_comments
 from . import hlsl_private_pointer_call_intervals
 from .array_utils import (
@@ -79,6 +80,8 @@ from .constant_guards import (
     guard_bool_value,
 )
 from .constant_ordering import partition_constants_by_struct_dependency
+from .cooperative_matrix_inputs import widen_fragment_inputs
+from .cooperative_matrix_scratch import compact_kind, exchange_stores, term_factors
 from .counter_loops import any_start_counter_loops
 from .directx_aggregate_initializers import DirectXAggregateInitializerMixin
 from .directx_atomic_resources import DirectXAtomicResourceMixin
@@ -274,7 +277,7 @@ from .hlsl_texture_residency import (
     hlsl_texture_resident_call,
 )
 from .hlsl_unavailable_builtins import hlsl_unavailable_builtin
-from .hlsl_vk_locations import hlsl_vk_location_prefix
+from .hlsl_vk_locations import hlsl_vk_location_prefix, vulkan_point_input
 from .hlsl_wave_extended import (
     emit_hlsl_wave_extension_helpers,
     hlsl_wave_all_equal_scalar_call,
@@ -1069,14 +1072,19 @@ class HLSLCodeGen(
             **HLSL_GLSL_SYSTEM_VALUES,
         }
 
-    def _generate_program_attempt(self, ast, target_stage, early_exits, owned=False):
-        self.hlsl_function_body_scans = HlslFunctionBodyScans(self)
-        self.hlsl_program_functions = None
+    def _lower_shared_views(self, ast, owned):
         ast = lower_resource_aggregates(
             ast,
             storage_word_views=True,
+            workgroup_float_views=True,
             workgroup_access_assertions=self.workgroup_access_assertions,
         )
+        self.software_matrix_exchange = None
+        if (
+            self.cooperative_matrix_software_lowering
+            and self.software_subgroup_width == 32
+        ):
+            ast, self.software_matrix_exchange = widen_fragment_inputs(ast)
         ast = lower_reference_aliases(ast, copy=not owned)
         ast = lower_private_vector_views(ast, "directx")
         ast = canonicalize_separate_textures(ast)
@@ -1084,6 +1092,12 @@ class HLSLCodeGen(
         # Metal helpers whose pointer parameters merely carry [[buffer(n)]]
         # attributes take the storage-pointer offset ABI instead.
         ast = lower_helper_buffer_parameters(ast, self.stage_entry_types())
+        return ast
+
+    def _generate_program_attempt(self, ast, target_stage, early_exits, owned=False):
+        self.hlsl_function_body_scans = HlslFunctionBodyScans(self)
+        self.hlsl_program_functions = None
+        ast = self._lower_shared_views(ast, owned)
         self.hlsl_type_aliases = {
             node.name: getattr(node, "var_type", None)
             for node in getattr(ast, "global_variables", []) or []
@@ -2529,7 +2543,7 @@ class HLSLCodeGen(
             )
         )
         if compute_num_workgroups_cbuffer:
-            if not cbuffers:
+            if not cbuffers and self.target_profile != VULKAN_HLSL:
                 code += "// Constant Buffers\n"
             code += compute_num_workgroups_cbuffer
 
@@ -4558,6 +4572,11 @@ class HLSLCodeGen(
                         "SamplerState", "SamplerComparisonState", 1
                     )
 
+            point = vulkan_point_input(self, p, emitted_param_names)
+            if point is not None:
+                code += point[0]
+                parameter_prologue_statements.append(point[1])
+                continue
             semantic = self.semantic_from_node(p)
             if semantic is None:
                 semantic = default_vertex_parameter_semantics.get(id(p))
@@ -6686,7 +6705,12 @@ class HLSLCodeGen(
             for operand in ("left", "right")
         ]
         count = self.hlsl_software_subgroup_invocation_count
-        lines = [f"groupshared float2 {name}[{count}];" for name in scratch]
+        kind = compact_kind(self, glsl=False)
+        if kind:
+            scratch[0] = self.hlsl_software_subgroup_scratch_name("float")
+            lines = [f"groupshared uint {scratch[1]}[{count}];"]
+        else:
+            lines = [f"groupshared float2 {name}[{count}];" for name in scratch]
         rounded = self.cooperative_matrix_mma_profile is not None
         if rounded:
             from ..fused_math import FMA_HELPER_KEYS, binary32_fma_support
@@ -6712,8 +6736,7 @@ class HLSLCodeGen(
                 f"float2 {helper}(float2 left, float2 right, float2 accumulator, uint invocation) {{",
                 "    uint lane = invocation % 32u;",
                 "    uint subgroupBase = invocation - lane;",
-                f"    {scratch[0]}[invocation] = left;",
-                f"    {scratch[1]}[invocation] = right;",
+                *exchange_stores(scratch, kind, glsl=False),
                 "    GroupMemoryBarrierWithGroupSync();",
                 (
                     "    uint2 result = asuint(accumulator);"
@@ -6785,8 +6808,7 @@ class HLSLCodeGen(
                         f"    uint {prefix}B = {inner}u * 8u + column{element};",
                     ]
                 )
-                left = f"{scratch[0]}[subgroupBase + ownerLanes[{prefix}A]][ownerElements[{prefix}A]]"
-                right = f"{scratch[1]}[subgroupBase + ownerLanes[{prefix}B]][ownerElements[{prefix}B]]"
+                left, right = term_factors(prefix, scratch, kind, glsl=False)
                 lines.extend(
                     [
                         f"    precise float {prefix} = {left} * {right};",

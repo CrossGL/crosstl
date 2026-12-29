@@ -1,6 +1,7 @@
 """Function call names, wave arguments and the identity and transport of Metal source overloads."""
 
 import re
+from functools import lru_cache
 
 from ..free_operator_names import OPERATOR_HELPER_PREFIX, operator_label
 from ..library_overloads import LIBRARY_OVERLOAD_NAMES
@@ -35,6 +36,19 @@ def names_template_parameter(type_text, function):
         if name
     }
     return not parameters.isdisjoint(re.findall(r"[A-Za-z_]\w*", str(type_text)))
+
+
+@lru_cache(maxsize=4096)
+def _overload_value_spelling(resolved):
+    """Strip Metal value qualifiers only after all context-dependent substitutions."""
+    text = re.sub(r"\s+", " ", resolved.strip())
+    while text.endswith("&"):
+        text = text[:-1].strip()
+    return re.sub(
+        r"^(?:(?:const|volatile|thread|threadgroup|device|constant)\s+)+",
+        "",
+        text,
+    )
 
 
 class MetalSourceOverloadMixin:
@@ -342,21 +356,17 @@ class MetalSourceOverloadMixin:
             and plain not in self.local_type_alias_names
             and plain not in self.type_aliases
             and plain not in self.scalar_alias_names
-            and not any(plain in scope for scope in self.template_type_bindings)
+            and (
+                not self.template_type_bindings
+                or not any(plain in scope for scope in self.template_type_bindings)
+            )
         ):
             # No alias table or template binding can rewrite this name.
             return None if plain == "auto" else plain
         resolved = self.resolve_local_type_aliases(metal_type)
         resolved = self.substitute_template_type_text(resolved)
         resolved = self.resolve_type_alias(resolved)
-        text = re.sub(r"\s+", " ", str(resolved).strip())
-        while text.endswith("&"):
-            text = text[:-1].strip()
-        text = re.sub(
-            r"^(?:(?:const|volatile|thread|threadgroup|device|constant)\s+)+",
-            "",
-            text,
-        )
+        text = _overload_value_spelling(str(resolved))
         if not text or text == "auto":
             return None
         if "decltype" in text:
@@ -889,10 +899,9 @@ class MetalSourceOverloadMixin:
             return []
         prefix = f"{self.sanitize_identifier(resolved_type)}__operator_"
         candidates = []
-        for function_name, overloads in self.user_function_overloads_by_name.items():
-            if not str(function_name).startswith(prefix):
-                continue
-            for function in overloads:
+        overloads = self.user_function_overloads_by_name
+        for function_name in self.metal_free_operator_helper_names(overloads, prefix):
+            for function in overloads[function_name]:
                 parameters = list(getattr(function, "params", []) or [])
                 if len(parameters) != 1:
                     continue
@@ -1056,11 +1065,11 @@ class MetalSourceOverloadMixin:
     def metal_free_operator_helper_names(self, overloads_by_name, prefix):
         """Return the overload names that start with ``prefix``, in mapping order.
 
-        Every binary and unary operator asks for its helper candidates, and a
-        large translation unit has thousands of functions, so scanning every
-        name per operator dominated code generation. Names are only ever added
-        to the overload mapping (or the mapping is replaced), so the mapping's
-        identity and size identify its key set and key the cached lists.
+        Binary, unary and lowered conversion operators share this scan. Cache
+        only names because overloads can be appended to an existing list and
+        resolving a conversion can depend on the current scope. A mapping is
+        replaced or extended with new names, so its identity and size suffice
+        to detect a change in the keys.
         """
         cache = getattr(self, "_metal_free_operator_helper_name_cache", None)
         if (
@@ -1075,7 +1084,7 @@ class MetalSourceOverloadMixin:
                 [
                     name
                     for name in overloads_by_name
-                    if str(name).startswith(helper_prefix)
+                    if str(name).startswith(helper_prefix) or "__operator_" in str(name)
                 ],
                 {},
             )

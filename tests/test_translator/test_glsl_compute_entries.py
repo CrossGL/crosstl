@@ -125,3 +125,71 @@ def test_multi_entry_output_matches_separate_translations(
     actual = translate_artifacts(path, "glsl", format_output=False, max_workers=workers)
     assert {item.entry_point: item.code for item in actual} == expected
     assert len(calls) == 1
+
+
+def test_compute_functions_share_their_helper_index_in_declaration_order():
+    program = parse("""shader K {
+        int seed() { return 7; }
+        int n = seed();
+        int pick(int x) { return n + x; }
+        @compute void first() { int y = pick(4); primary(); }
+        int pick(float x) { return int(x); }
+        void primary() {}
+        void specialized() {}
+        @compute void second() { unused(); }
+        void unused() {}
+    }""")
+    program.functions[5].add_annotation("explicit_specialization", ("primary", ["int"]))
+    generator = GLSLCodeGen()
+    index = batch.compute_entries(generator, program)
+    assert index is not None
+    program, index = pickle.loads(pickle.dumps((program, index)))
+    for name, expected in [
+        ("first", ["seed", "pick", "first", "pick", "primary", "specialized"]),
+        ("second", ["second", "unused"]),
+    ]:
+        view = index.view(program, name, generator)
+        assert [f.name for f in view.functions] == expected
+        assert not view.stages
+        selected = generator.entry_scoped_ast(view, name)
+        ordinary = generator.entry_scoped_ast(program, name)
+        assert [f.name for f in selected.functions] == [
+            f.name for f in ordinary.functions
+        ]
+        selected.functions[0].name = "changed"
+        assert view.functions[0].name == expected[0]
+    assert index.view(program, "absent", generator) is program
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "@compute void first() {}",
+        "@fragment void other() {}",
+        "int first(int n) { return n; }",
+    ],
+)
+def test_ambiguous_or_mixed_functions_keep_full_selection(extra):
+    program = parse(
+        "shader K { @compute void first() {} @compute void next() {} " + extra + " }"
+    )
+    assert batch.compute_entries(GLSLCodeGen(), program) is None
+
+
+def test_qualified_entry_is_not_a_specialization_in_a_shared_index():
+    program = parse("shader K { @compute void first() {} @compute void next() {} }")
+    program.functions[0].add_annotation("explicit_specialization", ("primary", ["int"]))
+    assert batch.compute_entries(GLSLCodeGen(), program) is None
+
+
+def test_no_other_entry_is_walked_when_every_function_is_a_kernel(monkeypatch):
+    program = parse("shader K { @compute void first() {} @compute void next() {} }")
+    generator = GLSLCodeGen()
+    index = batch.compute_entries(generator, program)
+
+    def unexpected_walk(*args, **kwargs):
+        pytest.fail("a helper-free entry has no shared call graph to traverse")
+
+    monkeypatch.setattr(batch, "entry_function_names", unexpected_walk)
+    assert index.view(program, "next", generator).functions == [program.functions[1]]
+    assert len(program.functions) == 2

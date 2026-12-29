@@ -211,7 +211,7 @@ def lay_out_blocks_in_words(program, target) -> int:
         if getattr(function, "body", None) is not None:
             _spell_as_elements(function.body, plans)
 
-    def plan_buffer(declaration, inline, _passed):
+    def plan_buffer(declaration, inline):
         plan = plans.get(declaration.name)
         if inline or plan is None or _block_attribute(declaration) is None:
             return None
