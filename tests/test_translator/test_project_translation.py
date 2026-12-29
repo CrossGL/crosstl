@@ -22727,6 +22727,7 @@ def test_translate_project_emits_closed_portability_report_schema(tmp_path):
     assert set(artifact["provenance"]) == (
         project_pipeline.REPORT_ARTIFACT_PROVENANCE_FIELDS
         - {
+            "constantMemoryDefaults",
             "targetProfile",
             "dispatchRegion",
             "dispatchRegionProgram",

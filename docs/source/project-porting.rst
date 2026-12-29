@@ -3675,6 +3675,27 @@ function and specialization constants in dedicated ``specializationConstants``
 records with their own counts. They are not reported as ``resources`` or
 ``resourceBindings``, nor as ordinary ``constants`` or ``scalarConstants``.
 
+CUDA and HIP projects can give a module-scope ``__constant__`` scalar a
+literal initializer and still let the host replace it. For example, given
+``__constant__ float KC = 4.0f;``, the Metal, DirectX, WGSL, OpenGL and
+Vulkan targets keep a read-only shader binding. The runtime artifact and
+binding manifests describe its initial value under
+``resourceBindings[].metadata.constantMemoryDefault``. A typical record is
+
+.. code-block:: json
+
+   {"name": "KC", "set": 0, "binding": 0, "dtype": "float32", "value": 4.0}
+
+Bind the value at the reflected slot using the target buffer layout.
+Runtime verification supplies the default for a fixture that omits
+``KC``. To replace it for one run, add an input such as
+``{"name": "KC", "dtype": "float32", "shape": [1], "values": [-2.5]}``.
+The default applies again on the next run unless that fixture also overrides
+the value. The project records literal 32-bit float, signed and unsigned
+integer defaults. Arrays and expressions keep their existing initialization.
+Standalone shader translation has no project manifest and retains the
+initializer in the shader.
+
 Build a deterministic runtime handoff package from a runtime artifact manifest:
 
 .. code-block:: bash
