@@ -44,6 +44,7 @@ from .metal_array_copies import (
 )
 from .metal_grid_quads import metal_grid_quad_lane_requirements
 from .metal_imageblocks import metal_pixel_format_type, with_raster_order_group
+from .metal_interpolants import interpolant_declaration
 from .metal_library_structs import is_metal_library_struct
 from .metal_member_attributes import attach_member_attributes
 from .metal_nested_stage_io import collect_metal_nested_stage_io_member_lowerings
@@ -187,6 +188,7 @@ class MetalStageIOStructMixin:
                     or node.name not in self.metal_stage_io_struct_names
                 ),
             )
+            member_code = interpolant_declaration(member, member_code)
             code += with_raster_order_group(self, member, member_code)
             dependencies.update(member_dependencies)
         fallback_position = self.metal_vertex_output_position_fallback_member_name(node)
@@ -523,6 +525,7 @@ class MetalStageIOStructMixin:
         semantic = self.metal_struct_member_effective_semantic(
             member, default_member_semantics, struct_name
         )
+        offset += getattr(member, "varying_offset", 0)
         return metal_varying_attribute(self, member, semantic, offset=offset)
 
     def metal_member_semantic_attribute(

@@ -20,11 +20,14 @@ from typing import Any
 
 from .external_functions import iterate_nodes
 from .MetalAst import (
+    ArrayAccessNode,
+    AssignmentNode,
     AttributeNode,
     BinaryOpNode,
     FunctionCallNode,
     MemberAccessNode,
     MethodCallNode,
+    UnaryOpNode,
 )
 from .program_contexts import replace_nodes
 
@@ -55,16 +58,47 @@ def _interpolated(vtype: Any) -> tuple[str, bool] | None:
     return match and (match["type"], match["mode"] == "no_perspective")
 
 
+def _pass_by_value(functions: list[Any], holders: set[str]) -> None:
+    """Pass the structures ``holders`` by value: Metal cannot copy an interpolant, so functions take a reference."""
+    passed = [
+        (function, parameter)
+        for function in functions
+        for parameter in function.params or []
+        if str(parameter.vtype).endswith("&")
+        and str(parameter.vtype).rstrip("& ") in holders
+    ]
+    for function, parameter in passed:
+        for node in iterate_nodes(function.body):
+            if isinstance(node, (AssignmentNode, UnaryOpNode)):
+                written = getattr(node, "left", getattr(node, "operand", None))
+                if _root_name(written) == parameter.name:
+                    return
+    for _function, parameter in passed:
+        parameter.vtype = str(parameter.vtype).rstrip("& ")
+        parameter.qualifiers = []
+        parameter.pointee_qualifiers = []
+
+
+def _root_name(node: Any) -> str | None:
+    while isinstance(node, (MemberAccessNode, ArrayAccessNode)):
+        node = node.object if isinstance(node, MemberAccessNode) else node.array
+    return getattr(node, "name", None)
+
+
 def interpolate_inputs_again(ast: Any) -> None:
     """Rewrite the interpolants of ``ast`` and the calls of their methods."""
     members: dict[str, str] = {}
     others: set[str] = set()
+    holders: set[str] = set()
     for struct in getattr(ast, "structs", None) or []:
         for member in getattr(struct, "members", None) or []:
             found = _interpolated(getattr(member, "vtype", None))
+            if str(getattr(member, "vtype", None)) in holders:
+                holders.add(struct.name)
             if found is None:
                 others.add(getattr(member, "name", None))
                 continue
+            holders.add(struct.name)
             member.vtype, flat = found
             if flat:
                 member.attributes = [
@@ -74,6 +108,7 @@ def interpolate_inputs_again(ast: Any) -> None:
             members[member.name] = member.vtype
     if not members:
         return
+    _pass_by_value(ast.functions or [], holders)
     called = set()
 
     def interpolate(node):
