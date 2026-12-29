@@ -501,7 +501,7 @@ def test_project_option(tmp_path):
 
 
 def test_what_words_cannot_hold_is_refused(tmp_path):
-    source = """struct M { uint16_t a; float16_t3x3 m; };
+    source = """struct M { uint16_t a; double3x3 m; };
 RWStructuredBuffer<M> p : register(u0);
 [numthreads(1, 1, 1)] void main(uint3 i : SV_DispatchThreadID) { p[i.x].a = 1; }"""
     with pytest.raises(
