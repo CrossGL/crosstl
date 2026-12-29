@@ -540,6 +540,8 @@ class GLSLCodeGen(
         self.glsl_module_generated_identifier_names = {}
         self.glsl_module_used_identifier_names = set()
         self.glsl_type_identifier_names = {}
+        self.enum_type_names = set()
+        self.enum_struct_type_names = set()
         self.glsl_generic_enum_constructor_names = {}
         self.glsl_compile_time_global_node_ids = set()
         self.glsl_compile_time_bitcast_substitution_node_ids = set()

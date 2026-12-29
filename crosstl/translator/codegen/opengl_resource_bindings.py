@@ -88,6 +88,22 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
             vtype_str = self.convert_type_node_to_string(vtype)
         else:
             vtype_str = str(vtype)
+        # An unshadowed numeric spelling needs neither generic parsing nor
+        # alias traversal. Check the active scope on each call: a later local
+        # declaration can replace a built-in name even in the same function.
+        mapped_type = self.type_mapping.get(vtype_str)
+        if (
+            mapped_type is not None
+            and "<" not in vtype_str
+            and vtype_str not in self.current_type_aliases
+            and vtype_str not in self.current_generic_function_substitutions
+            and vtype_str not in self.glsl_type_identifier_names
+            and vtype_str not in self.enum_type_names
+            and vtype_str not in self.enum_struct_type_names
+            and target_arithmetic_type(mapped_type) is not None
+        ):
+            return mapped_type
+
         base, arguments = (
             generic_type_parts(vtype_str) if "<" in vtype_str else (vtype_str, ())
         )
@@ -133,20 +149,6 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
             substituted_type = substitute_generic_type_name(vtype_str, substitutions)
             if substituted_type != vtype_str:
                 return self.map_type(substituted_type)
-
-        # Scalar and vector built-ins have no resource, matrix emulation
-        # or template information. Keep aliases, substitutions and user
-        # names local to the current program.
-        mapped_type = self.type_mapping.get(vtype_str)
-        if (
-            mapped_type is not None
-            and not arguments
-            and target_arithmetic_type(mapped_type) is not None
-            and vtype_str not in self.glsl_type_identifier_names
-            and vtype_str not in getattr(self, "enum_type_names", ())
-            and vtype_str not in getattr(self, "enum_struct_type_names", ())
-        ):
-            return mapped_type
 
         named_vector = crossgl_named_vector_spelling(vtype_str)
         if named_vector != vtype_str:
