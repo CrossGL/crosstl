@@ -112,3 +112,53 @@ def test_constant_lookups_match_a_fresh_prefix_in_either_order():
                 == expected
             )
     assert len(scans) == 3
+
+
+def test_call_sites_share_the_return_table_without_enumerating_it(monkeypatch):
+    source = "void run() { auto x = helper(); auto y = x; }"
+    preprocessor = MetalPreprocessor()
+    (function,) = preprocessor._find_non_template_function_definitions(source, [])
+    cache = pipeline._MetalMaterializationTypeEnvironmentCache()
+    original = {"helper": "float", **{f"other{i}": "int" for i in range(400)}}
+    table = metal_expression_types.MetalReturnTypes(original)
+    original["helper"] = "half"
+
+    def unexpected_scan(self):
+        raise AssertionError(
+            "a call site should look up only the return types it needs"
+        )
+
+    monkeypatch.setattr(
+        metal_expression_types.MetalReturnTypes, "__iter__", unexpected_scan
+    )
+    for position in (source.index("auto y"), None, source.index("auto y")):
+        result = pipeline._metal_function_type_environment(
+            preprocessor, source, function, table, cache=cache, position=position
+        )
+        assert result["x"] == "float"
+        assert ("y" in result) == (position is None)
+        result["x"] = "uint"
+    assert len(cache.environments) == 2
+
+
+def test_changed_returns_do_not_use_an_earlier_specialization():
+    source = "void run() { auto x = helper(); }"
+    preprocessor = MetalPreprocessor()
+    (function,) = preprocessor._find_non_template_function_definitions(source, [])
+    cache = pipeline._MetalMaterializationTypeEnvironmentCache()
+
+    def inferred(returns):
+        return pipeline._metal_function_type_environment(
+            preprocessor, source, function, returns, cache=cache
+        )["x"]
+
+    table = {"helper": "uint"}
+    before = metal_expression_types.MetalReturnTypes(table)
+    assert inferred(before) == inferred(table) == "uint"
+    table["helper"] = "float"
+    after = metal_expression_types.MetalReturnTypes(table)
+    assert inferred(after) == inferred(table) == "float"
+    assert inferred(before) == "uint"
+    table["helper"] = "half"
+    assert inferred(table) == "half"
+    assert inferred(after) == "float"

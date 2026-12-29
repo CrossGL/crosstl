@@ -175,6 +175,10 @@ from crosstl.project.linked_sources import (
     linked_source_hashes,
     resolved_linked_sources,
 )
+from crosstl.project.metal_chosen_kernels import (
+    are_plain_functions,
+    without_other_kernels,
+)
 from crosstl.project.metal_declaration_scopes import (
     DeclarationScan,
     declaration_scan,
@@ -183,6 +187,7 @@ from crosstl.project.metal_declaration_scopes import (
 )
 from crosstl.project.metal_declared_type_names import DeclaredTypeNames
 from crosstl.project.metal_expression_types import (
+    MetalReturnTypes,
     MetalSourceTypes,
     MetalTypeEnvironment,
     metal_expression_type,
@@ -15468,7 +15473,7 @@ def _metal_find_implicit_template_function_calls(
         constant_type_aliases,
     )
     included = list(included_spans) if included_spans is not None else None
-    known_return_types = dict(return_types or {})
+    known_return_types = MetalReturnTypes(return_types or {})
     # Deduction compares an argument's trailing defaulted template arguments with the declared defaults.
     template_structs_by_name: dict[str, Any] | None = None
     library_calls = LibraryCallVisibility(
@@ -15596,7 +15601,7 @@ class _ImplicitTemplateMaterialization:
 @dataclass
 class _MetalMaterializationTypeEnvironmentCache:
     environments: dict[
-        tuple[int, int, bool, int | None, tuple[tuple[str, str], ...]],
+        tuple[int, int, bool, int | None, object],
         MetalTypeEnvironment,
     ] = field(default_factory=dict)
     resolved_types: dict[
@@ -17848,17 +17853,22 @@ def _metal_function_type_environment(
     include_struct_members: bool = False,
     position: int | None = None,
 ) -> MetalTypeEnvironment:
-    return_type_key = tuple(
-        sorted((str(name), str(value)) for name, value in return_types.items())
-    )
-    cache_key = (
-        int(function.span[0]),
-        int(function.span[1]),
-        include_struct_members,
-        position,
-        return_type_key,
-    )
     if cache is not None:
+        # Plain mappings may change between calls, so key them by value.
+        return_type_key = (
+            return_types.token
+            if isinstance(return_types, MetalReturnTypes)
+            else tuple(
+                sorted((str(name), str(value)) for name, value in return_types.items())
+            )
+        )
+        cache_key = (
+            int(function.span[0]),
+            int(function.span[1]),
+            include_struct_members,
+            position,
+            return_type_key,
+        )
         cached_environment = cache.environments.get(cache_key)
         if cached_environment is not None:
             return cached_environment.copy()
@@ -19157,12 +19167,13 @@ def _materialize_plain_template_helper_calls(
                 materialized_names,
             )
 
-        return_types = _metal_reachable_function_return_types(
+        return_types: Mapping[str, str] = _metal_reachable_function_return_types(
             preprocessor,
             working,
             template_spans,
             reachable_function_spans,
         )
+        return_types = MetalReturnTypes(return_types)
         type_cache = _MetalMaterializationTypeEnvironmentCache()
         functions = preprocessor._find_non_template_function_definitions(
             working,
@@ -19343,7 +19354,7 @@ def _materialize_plain_template_helper_calls(
                         materialized_constant_type_aliases,
                     )
                 )
-                materialized_return_types = {
+                materialized_return_types: Mapping[str, str] = {
                     function.name: return_type
                     for function in materialized_functions
                     if (
@@ -19354,6 +19365,7 @@ def _materialize_plain_template_helper_calls(
                         )
                     )
                 }
+                materialized_return_types = MetalReturnTypes(materialized_return_types)
                 materialized_type_cache = _MetalMaterializationTypeEnvironmentCache()
                 for function in materialized_functions:
                     if function.name != materialized_name:
@@ -22250,7 +22262,7 @@ def _unresolved_metal_standalone_template_type_records(
     declared_type_names = DeclaredTypeNames(
         preprocessor, source, _masked_metal_non_code_text(source), template_spans
     )
-    return_types = {
+    return_types: Mapping[str, str] = {
         str(function.name): return_type
         for function in functions
         if (
@@ -22261,6 +22273,7 @@ def _unresolved_metal_standalone_template_type_records(
             )
         )
     }
+    return_types = MetalReturnTypes(return_types)
     type_cache = _MetalMaterializationTypeEnvironmentCache()
 
     def append_record(function: Any, type_text: str, offset: int) -> None:
@@ -22751,7 +22764,7 @@ def _metal_materialization_cache_key(
     unit: ProjectTranslationUnit,
     target: str,
     variant: str | None,
-    entry_point: str | None,
+    entry_points: Collection[str],
     source: str,
     expanded_discovery_source: str,
     discovery_preprocessor: Any,
@@ -22774,7 +22787,7 @@ def _metal_materialization_cache_key(
             ["path", _metal_materialization_cache_token(os.fspath(unit.path))],
             ["target", _metal_materialization_target_class(target, source_options)],
             ["variant", _metal_materialization_cache_token(variant)],
-            ["entryPoint", _metal_materialization_cache_token(entry_point)],
+            ["entryPoints", _metal_materialization_cache_token(sorted(entry_points))],
             ["source", _metal_materialization_text_token(source)],
             [
                 "expandedDiscoverySource",
@@ -22844,19 +22857,6 @@ def _retain_metal_materialization(
             text_size -= len(dropped.text)
 
 
-def _is_plain_metal_function(preprocessor, source: str, name: str | None) -> bool:
-    """Whether ``name`` is a function of ``source`` outside of templates, which needs no instantiation of a kernel."""
-    if name is None:
-        return False
-    templates = preprocessor._find_template_declaration_spans(source)
-    return any(
-        definition.name == name
-        for definition in preprocessor._find_non_template_function_definitions(
-            source, templates
-        )
-    )
-
-
 def _project_template_materialization_for_artifact(
     *,
     unit: ProjectTranslationUnit,
@@ -22867,7 +22867,7 @@ def _project_template_materialization_for_artifact(
     include_paths: Sequence[str],
     source_options: Mapping[str, Any],
     target_artifact: str | None = None,
-    entry_point: str | None = None,
+    entry_points: Sequence[str] = (),
     source: str | None = None,
     fail_closed: bool = False,
 ) -> ProjectTemplateMaterializedSource | None:
@@ -23033,7 +23033,7 @@ def _project_template_materialization_for_artifact(
             unit=unit,
             target=target,
             variant=variant,
-            entry_point=entry_point,
+            entry_points=entry_points,
             source=source,
             expanded_discovery_source=expanded_discovery_source,
             discovery_preprocessor=discovery_preprocessor,
@@ -23072,17 +23072,26 @@ def _project_template_materialization_for_artifact(
     all_source_instantiations = preprocessor._find_project_template_instantiations(
         preprocessed
     )
-    source_instantiations = [
-        instantiation
-        for instantiation in all_source_instantiations
-        if instantiation.host_name == entry_point
-    ]
-    if not source_instantiations and not _is_plain_metal_function(
-        preprocessor, preprocessed, entry_point
-    ):
-        # The whole source, or an entry that this source does not define: every one of them stays.
-        entry_point = None
-        source_instantiations = all_source_instantiations
+    entry_names = set(entry_points)
+    hosts = {instantiation.host_name for instantiation in all_source_instantiations}
+    source_instantiations = all_source_instantiations
+    # For the whole source, and for an entry that this source does not define, every one of them stays.
+    entries_defined = bool(entry_names) and are_plain_functions(
+        preprocessor, preprocessed, entry_names - hosts
+    )
+    if entries_defined:
+        chosen = without_other_kernels(preprocessor, preprocessed, entry_names)
+        if chosen != preprocessed:
+            preprocessed = chosen
+            templates = preprocessor._find_template_functions(preprocessed)
+            all_source_instantiations = (
+                preprocessor._find_project_template_instantiations(preprocessed)
+            )
+        source_instantiations = [
+            instantiation
+            for instantiation in all_source_instantiations
+            if instantiation.host_name in entry_names
+        ]
     # A concrete functor is materialized below or, in a source without function templates, when the unit is parsed.
     # Diagnose any residue after specialization, not before it has run.
     unsupported_type_records = unresolved_type_records
@@ -23324,7 +23333,7 @@ def _project_template_materialization_for_artifact(
     preprocessed = preprocessor._materialize_project_template_instantiations(
         preprocessed,
         fail_closed_static_assertions=True,
-        host_names={entry_point} if entry_point is not None else None,
+        host_names=entry_names if entries_defined else None,
     )
     preprocessed = lift_local_lambdas(preprocessor, preprocessed)
 
@@ -24223,11 +24232,11 @@ def materialize_metal_source_for_target(
     include_paths: Sequence[str] = (),
     defines: Mapping[str, str] | None = None,
     source_options: Mapping[str, Any] | None = None,
-    entry_point: str | None = None,
+    entry_points: Sequence[str] = (),
 ) -> ProjectTemplateMaterializedSource | None:
     """Materialize reachable Metal specializations for a direct translation.
 
-    ``entry_point`` leaves out what only other kernels need, which a file of hundreds of instantiations is mostly.
+    ``entry_points`` leave out what only other kernels need, which a file of hundreds of instantiations is mostly.
     """
 
     normalized_target = normalize_backend_name(target) or target.strip().lower()
@@ -24260,7 +24269,7 @@ def materialize_metal_source_for_target(
         include_paths=tuple(include_paths),
         source_options=options,
         source=source,
-        entry_point=entry_point,
+        entry_points=entry_points,
         fail_closed=True,
     )
     if materialized is not None and materialized.blocked:
@@ -30393,7 +30402,9 @@ def _translate_project_impl(
                             include_paths=include_paths,
                             source_options=source_options,
                             target_artifact=artifact.get("path"),
-                            entry_point=selected_entry_point,
+                            entry_points=(
+                                [selected_entry_point] if selected_entry_point else ()
+                            ),
                         )
                     )
                 except Exception as exc:  # noqa: BLE001

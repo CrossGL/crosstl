@@ -27,7 +27,7 @@ def member_of_member_type(
 ) -> str | None:
     """The type of ``object.member.rest`` where ``member`` is an object of a concrete struct, or ``None``."""
     match = _FIRST_MEMBER_RE.match(expr)
-    if match is None or not struct_field_types or not structs_by_name:
+    if match is None or struct_field_types is None or not structs_by_name:
         return None
     receiver = match["object"] + ("->" if match["access"] == "->" else "")
     declared = (struct_field_types.get(receiver) or {}).get(match["member"])

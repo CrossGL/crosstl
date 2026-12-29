@@ -6,6 +6,7 @@ one with the ``limitation`` label, is a decision and is never reopened. Issues a
 
 from __future__ import annotations
 
+import re
 import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import replace
@@ -27,6 +28,8 @@ from .model import (
 
 # New issues per run. The rest wait for the next run, highest impact first, so watchers are not flooded.
 NEW_ISSUES = 25
+# The workflow includes this preview and the issue changes in one job summary.
+_PREVIEW_LIMIT = 200
 # GitHub allows 100 sub-issues for one parent.
 CHILDREN = 100
 _PRIORITY = {"priority:high": 0, "priority:medium": 1, "priority:low": 2}
@@ -230,6 +233,14 @@ def plan(
     scans: Iterable[Scan], issues: Iterable[Issue], new: int = NEW_ISSUES
 ) -> tuple[list[Action], int]:
     """The actions that bring ``issues`` in line with ``scans``, and how many new issues wait for a later run."""
+    actions, deferred = _plan(scans, issues, new)
+    return actions, len(deferred)
+
+
+def _plan(
+    scans: Iterable[Scan], issues: Iterable[Issue], new: int
+) -> tuple[list[Action], list[Finding]]:
+    """Return the actions and the new findings left after applying the limit, in filing order."""
     scans = list(scans)
     managed, copies = by_key(issues)
     wanted: dict[str, Finding] = {}
@@ -259,7 +270,8 @@ def plan(
         for issue in copies
         if issue.key in wanted or any(scan.owns(issue.key) for scan in scans)
     ]
-    created = waiting = 0
+    created = 0
+    deferred = []
     for finding in sorted(wanted.values(), key=_rank):
         for key in finding.references:
             linked = managed.get(key)
@@ -315,7 +327,7 @@ def plan(
                 )
             )
         elif finding.file:
-            waiting += 1
+            deferred.append(finding)
     for issue in sorted(managed.values(), key=lambda i: i.number):
         if issue.state != "open" or issue.key in wanted:
             continue
@@ -342,7 +354,7 @@ def plan(
                 actions.append(
                     Action("edit", issue.key, issue.number, issue.title, body)
                 )
-    return actions, waiting
+    return actions, deferred
 
 
 def links(parents: dict[int, tuple[str, ...]], issues: Iterable[Issue]) -> list[Action]:
@@ -412,6 +424,49 @@ def _outdated(action: Action, commit: str, github: GitHub) -> bool:
         return False
 
 
+def _preview(
+    deferred: list[Finding], sources: dict[str, Scan], log: Callable[[str], None]
+) -> None:
+    """Index deferred issues without copying titles, diagnostics or artifact paths into the job summary."""
+    log(f"{len(deferred)} more new issues wait for a later run")
+    log("Filing order Priority Evidence     Weight Revision     Issue key")
+    for rank, finding in enumerate(deferred[:_PREVIEW_LIMIT], 1):
+        scan = sources[finding.key]
+        priority = next(
+            (p.removeprefix("priority:") for p in _PRIORITY if p in finding.labels),
+            "-",
+        )
+        evidence = "direct" if finding.direct_evidence else "other"
+        if scan.create_only:
+            evidence = "historical"
+        commit = scan.commit
+        revision = (
+            commit[:12]
+            if isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit)
+            else "-"
+        )
+        weight = finding.weight
+        if type(weight) is not int or not 0 <= weight < 100_000_000:
+            weight = "-"
+        key = finding.key
+        if len(key) > 100 or not re.fullmatch(
+            r"\w[\w.+-]*(?:/\w[\w.+-]*)*", key, re.ASCII
+        ):
+            key = "-"
+        log(
+            f"deferred {rank:>3} {priority:<8} {evidence:<10} "
+            f"{weight:>8} {revision:<12} {key}"
+        )
+    if len(deferred) > _PREVIEW_LIMIT:
+        log(
+            f"{len(deferred) - _PREVIEW_LIMIT} more deferred issues are outside this preview"
+        )
+    log(
+        "Use --show KEY with the measured artifact and the source options in .github/TESTING.md."
+    )
+    log("For scheduled jobs, --runs reads the latest workflow history.")
+
+
 def reconcile(
     scans: list[Scan],
     github: GitHub,
@@ -422,8 +477,8 @@ def reconcile(
 ) -> list[Action]:
     """Plan, and carry the plan out when ``apply`` is set; returns the actions."""
     known = github.managed()
-    commits = {finding.key: scan.commit for scan in scans for finding in scan.findings}
-    planned, waiting = plan(scans, known, new)
+    sources = {finding.key: scan for scan in scans for finding in scan.findings}
+    planned, deferred = _plan(scans, known, new)
     actions: list[Action] = []
     done = []
     blocked = set()
@@ -449,7 +504,8 @@ def reconcile(
                 if action.kind == "edit":
                     blocked.add(action.key)
                 continue
-        if _outdated(action, commits.get(action.key, ""), github):
+        source = sources.get(action.key)
+        if _outdated(action, source.commit if source else "", github):
             log(f"{'skip':<9} #{action.number} was fixed after the measured commit")
             continue
         actions.append(action)
@@ -471,8 +527,8 @@ def reconcile(
         apply=apply,
         log=log,
     )
-    if waiting:
-        log(f"{waiting} more new issues wait for a later run")
+    if deferred:
+        _preview(deferred, sources, log)
     return actions
 
 

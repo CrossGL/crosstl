@@ -366,6 +366,10 @@ class WarpLegalizer:
     def run(self):
         if not self.mentions(self.program):
             return False
+        # enum_values reads this module's entries through sized_enums.
+        from .enum_values import enumerator_names
+
+        self.uniform_globals |= enumerator_names(self.program)
         for constant in getattr(self.program, "constants", None) or []:
             self.scope.declare(constant.name, constant.const_type)
             self.uniform_globals.add(constant.name)

@@ -242,14 +242,17 @@ def _function_lists(program):
 
 
 def _referenced_names(node, skip):
-    """The identifier and callee names used under ``node``, not descending into the nodes in ``skip``."""
+    """The identifier and callee names used under ``node``, not descending into the nodes in ``skip``.
+
+    A name with type arguments, ``pick<f32>``, counts as the name of its generic function too.
+    """
     names = set()
     for child in _nodes(node, skip):
         if isinstance(child, A.IdentifierNode) and isinstance(child.name, str):
             names.add(child.name)
         elif isinstance(child, A.FunctionCallNode) and isinstance(child.function, str):
             names.add(child.function)
-    return names
+    return names | {name.split("<", 1)[0] for name in names if "<" in name}
 
 
 def _dead_functions(program, function_entries=False, selected=None):

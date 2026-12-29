@@ -131,6 +131,96 @@ def test_a_dry_run_changes_nothing():
     assert lines == ["create    new     title of a/1"]
 
 
+def test_deferred_index_reports_the_remaining_plan_without_extra_reads_or_writes():
+    high = (LABEL, "bug", "priority:high")
+    first = finding("conformance/x", labels=high, direct_evidence=True, weight=3)
+    next_case = finding("matrix/hlsl/abc", labels=high, direct_evidence=True)
+    job = finding("run/demo/abc", labels=high, weight=10)
+    older = finding("matrix/glsl/def", labels=high, direct_evidence=True, weight=2)
+    probe = finding("probe/rust/validator", weight=19)
+    observed = finding("a/existing")
+    settled = finding("a/decided")
+    prior = [
+        issue_for(observed, 1),
+        issue_for(settled, 2, state="closed", reason="not_planned"),
+    ]
+    scans = [
+        scan(
+            probe,
+            settled,
+            observed,
+            job,
+            next_case,
+            first,
+            finding("a/tiny", file=False),
+            finding("a/summary", structural=True),
+            commit="b" * 40,
+        ),
+        scan(older, create_only=True, commit="c" * 40),
+    ]
+    expected, waiting = engine.plan(scans, prior, new=1)
+    assert waiting == 4
+    assert summary(expected) == [("create", "a/summary"), ("create", first.key)]
+
+    class SingleRead(Repository):
+        def managed(self):
+            assert not hasattr(self, "read")
+            self.read = True
+            return super().managed()
+
+    for apply in (False, True):
+        repository = SingleRead(prior)
+        lines = []
+        assert (
+            engine.reconcile(scans, repository, new=1, apply=apply, log=lines.append)
+            == expected
+        )
+        assert len(repository.issues) == len(prior) + (2 if apply else 0)
+        assert [s.split() for s in lines if s.startswith("deferred ")] == [
+            ["deferred", "1", "high", "direct", "1", "b" * 12, next_case.key],
+            ["deferred", "2", "high", "other", "10", "b" * 12, job.key],
+            ["deferred", "3", "high", "historical", "2", "c" * 12, older.key],
+            ["deferred", "4", "low", "other", "19", "b" * 12, probe.key],
+        ]
+        assert any("--show KEY" in s for s in lines)
+
+    # Each run computes its own queue. A recovered finding does not carry over.
+    lines = []
+    actions = engine.reconcile(
+        [scan(probe, observed, job, owned=())],
+        Repository(repository.issues),
+        new=1,
+        log=lines.append,
+    )
+    assert summary(actions) == [("create", job.key)]
+    assert [s.split()[-1] for s in lines if s.startswith("deferred ")] == [probe.key]
+
+
+def test_deferred_index_bounds_untrusted_fields_and_preserves_the_total():
+    unsafe = "\n```\n::warning::/private/runner\n"
+    keys = [unsafe, "matrix/" + "x" * 5000, "probe/../private", "/private/log"]
+    hidden = [
+        replace(finding(key, weight=10**50), title=unsafe, body=unsafe) for key in keys
+    ]
+    many = [finding(f"matrix/rust/{n:03}") for n in range(210)]
+    lines = []
+    assert (
+        engine.reconcile(
+            [scan(*many, *hidden, commit=unsafe)], Repository(), new=0, log=lines.append
+        )
+        == []
+    )
+    index = [line.split() for line in lines if line.startswith("deferred ")]
+    assert len(index) == 200
+    assert all(row[-3:] == ["-", "-", "-"] for row in index[:4])
+    assert index[-1][-1] == "matrix/rust/195"
+    assert "214 more new issues wait for a later run" in lines
+    assert "14 more deferred issues are outside this preview" in lines
+    assert all(
+        "\n" not in line and "private" not in line and len(line) < 180 for line in lines
+    )
+
+
 def test_an_issue_whose_finding_is_gone_is_closed_only_when_its_source_measured_it():
     kept, gone = finding("a/kept"), finding("a/gone")
     issues = [issue_for(kept, 1), issue_for(gone, 2)]

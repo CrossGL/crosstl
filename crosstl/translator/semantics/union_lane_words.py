@@ -12,14 +12,19 @@ union as 32-bit words (:mod:`..codegen.spirv_union_storage`) and refused each la
 :func:`read_union_lanes` writes them so where every use of a view is one lane that is read, or assigned in a statement
 of its own with an index that can be evaluated twice. Byte order is little-endian, which ``@union_layout`` requires.
 A union with any other use keeps its views, and the generator names the one it cannot carry.
+
+A direct copy between half lanes transfers the stored bits. Even a round trip through a wider floating-point
+type can quiet a signaling NaN or replace its payload. Use word operations for those copies on HLSL and GLSL
+too, leaving ordinary lane accesses to their generators.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
-from ..codegen.union_layout import LANE_ELEMENTS
+from ..codegen.union_layout import LANE_ELEMENTS, valid_union_lane_layout
 from .hub_types import call_name, element_type_node
 from .rewrite import call, child_slots, clone, get_child, set_child
+from .union_word_views import _TARGETS as _WORD_TARGETS
 from .union_word_views import (
     _attribute,
     _int,
@@ -70,7 +75,10 @@ def _lane_views(struct):
         element = LANE_ELEMENTS.get(_type_name(member.member_type.element_type))
         if element is None or element[0] not in _LANES:
             continue
-        if _int(member.member_type.size) == layout[0] * 8 // element[1]:
+        lanes = layout[0] * 8 // element[1]
+        if _int(member.member_type.size) == lanes and valid_union_lane_layout(
+            struct, member
+        ):
             views[member.name] = element
     return views
 
@@ -85,6 +93,7 @@ class _Uses(_Rewriter):
         self.reads, self.writes, self.kept = [], [], set()
         self.lanes = set()
         self.statements = set()
+        self.copies = {}
 
     def _view(self, node):
         """``(union, element, bits)`` of the lane view ``node`` names."""
@@ -164,6 +173,16 @@ class _Uses(_Rewriter):
             self.kept.add(view[0])
             return
         self.writes.append((assignment, view))
+        value = assignment.value
+        if (
+            view[1] == "float16"
+            and assignment.operator == "="
+            and isinstance(value, A.ArrayAccessNode)
+            and _side_effect_free(value)
+        ):
+            source = self._view(value.array_expr)
+            if source is not None and source[1] == "float16":
+                self.copies[id(assignment)] = (view[0], source[0])
 
 
 def _place(access, bits, words):
@@ -231,12 +250,12 @@ def _word_member(struct):
     names = {member.name for member in struct.members}
     for member in struct.members:
         held = member.member_type
-        if count == 1 and _type_name(held) == "uint":
+        if count == 1 and _type_name(held) in ("uint", "u32"):
             return member.name, count
         if (
             count > 1
             and isinstance(held, A.ArrayType)
-            and _type_name(held.element_type) == "uint"
+            and _type_name(held.element_type) in ("uint", "u32")
             and _int(held.size) == count
         ):
             return member.name, count
@@ -257,7 +276,10 @@ def _word_member(struct):
 
 def read_union_lanes(program, target) -> int:
     """Read and write the lane views of ``program``'s unions through words; returns the rewritten uses."""
-    if target not in TARGETS or not isinstance(program, A.ShaderNode):
+    lower_lanes = target in TARGETS
+    if (not lower_lanes and target not in _WORD_TARGETS) or not isinstance(
+        program, A.ShaderNode
+    ):
         return 0
     unions = [
         node
@@ -265,28 +287,51 @@ def read_union_lanes(program, target) -> int:
         if _attribute(node, "union_layout") is not None
     ]
     views = {struct.name: _lane_views(struct) for struct in unions}
-    views = {name: members for name, members in views.items() if members}
+    views = {
+        name: members
+        for name, members in views.items()
+        if members and (lower_lanes or ("float16", 16) in members.values())
+    }
     if not views:
         return 0
-    known = _Unions(program)
+    known = _Unions(program, plans=lower_lanes)
     uses = _Uses(program, known, target, views)
     uses.run_program()
+    copies = {
+        key: owners
+        for key, owners in uses.copies.items()
+        if uses.kept.isdisjoint(owners)
+    }
+    if not lower_lanes and not copies:
+        return 0
+    needed = (
+        views
+        if lower_lanes
+        else {owner for owners in copies.values() for owner in owners}
+    )
     words = {
         name: _word_member(known.structs[name])
         for name in views
-        if name not in uses.kept
+        if name in needed and name not in uses.kept
     }
     changed = 0
     # A lane read inside the index or value of another use comes later in the walk, so inner uses change first.
     for parent, field, key, access, (union, element, bits) in reversed(uses.reads):
-        if union in words:
+        if lower_lanes and union in words and id(parent) not in copies:
             set_child(parent, field, key, _read(access, element, bits, words[union]))
             changed += 1
     for assignment, (union, element, bits) in uses.writes:
-        if union in words:
+        if id(assignment) in copies:
+            destination, source = copies[id(assignment)]
+            raw, shift = _place(assignment.value, bits, words[source])
+            assignment.value = _binary(raw, ">>", shift)
+            _write(assignment, "uint16", bits, words[destination])
+            changed += 1
+        elif lower_lanes and union in words:
             _write(assignment, element, bits, words[union])
             changed += 1
-    for name in words:
-        struct = known.structs[name]
-        struct.members = [m for m in struct.members if m.name not in views[name]]
+    if lower_lanes:
+        for name in words:
+            struct = known.structs[name]
+            struct.members = [m for m in struct.members if m.name not in views[name]]
     return changed

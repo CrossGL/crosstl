@@ -47,7 +47,7 @@ from ..codegen.hlsl_entry_arguments import (
 )
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
-from ..codegen.union_layout import union_size
+from ..codegen.union_layout import union_size, valid_union_lane_layout
 from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
@@ -111,7 +111,7 @@ from .pointer_addresses import (
     refuse_addresses,
 )
 from .reference_targets import aim_references
-from .rewrite import child_slots, get_child, is_pure, set_child
+from .rewrite import child_slot_list, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
@@ -1556,6 +1556,7 @@ def _opened_unions(program):
         and union_size(struct)
         and all(_fits(m.member_type, union_size(struct)) for m in struct.members)
         and not all(_is_word_value(m.member_type) for m in struct.members)
+        and all(valid_union_lane_layout(struct, m) for m in struct.members)
     }
     if not unions:
         return []
@@ -1708,7 +1709,7 @@ def _moved_buffers(program, function, helpers=None):
 
 def _index_buffer_calls(node, names):
     """Write ``buffer_load(name, i)`` and ``buffer_store(name, i, v)`` below ``node`` as subscripts."""
-    for field, key in list(child_slots(node)):
+    for field, key in child_slot_list(node):
         child = get_child(node, field, key)
         _index_buffer_calls(child, names)
         if not (

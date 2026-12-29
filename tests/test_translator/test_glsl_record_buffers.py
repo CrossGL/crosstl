@@ -1,7 +1,5 @@
 """A multi-kernel file must retain each entry's buffer layout when skipping a failed typed pass."""
 
-from contextlib import nullcontext
-
 import pytest
 
 import crosstl
@@ -171,31 +169,21 @@ def test_hlsl_uses_only_each_entrys_own_storage_argument(tmp_path, monkeypatch, 
         crosstl.translate(path, backend="hlsl", format_output=False)
 
 
+_ALIASED = "{ const int* src = outp; const Pair* p = reinterpret_cast<const Pair*>(src); outp[0] = p[0].left; }"
+
+
 @pytest.mark.parametrize(
-    "other, error",
+    "other",
     [
-        ("outp[0] = 1;", None),
-        (
-            "if (false) { const Pair* p = reinterpret_cast<const Pair*>("
-            "reinterpret_cast<const char*>(src) + 8); outp[0] = p[0].right; }",
-            None,
-        ),
-        ("if (false) { write_left(reinterpret_cast<const Pair*>(src), outp); }", None),
-        (
-            "{ const int* src = outp; const Pair* p = reinterpret_cast<const Pair*>(src); outp[0] = p[0].left; }",
-            PointerReinterpretationError,
-        ),
+        "outp[0] = 1;",
+        "if (false) { const Pair* p = reinterpret_cast<const Pair*>("
+        "reinterpret_cast<const char*>(src) + 8); outp[0] = p[0].right; }",
+        "if (false) { write_left(reinterpret_cast<const Pair*>(src), outp); }",
+        _ALIASED,
     ],
 )
-def test_a_mixed_file_keeps_the_ordinary_form(tmp_path, monkeypatch, other, error):
-    path = tmp_path / "mixed.cu"
-    path.write_text(
-        _RECORD
-        + _CALL
-        + 'extern "C" __global__ void second(const void* src, int* outp) {'
-        + other
-        + "}"
-    )
+def test_a_mixed_file_keeps_the_ordinary_form(tmp_path, monkeypatch, other):
+    path = _mixed_file(tmp_path, other)
     choose = translator.needs_word_views
     seen = []
 
@@ -205,7 +193,25 @@ def test_a_mixed_file_keeps_the_ordinary_form(tmp_path, monkeypatch, other, erro
         return selected
 
     monkeypatch.setattr(translator, "needs_word_views", check)
-    # An invalid sibling must retain the original typed pointer diagnostic.
-    with pytest.raises(error) if error else nullcontext():
-        crosstl.translate(path, backend="glsl", entry_point="left", format_output=False)
+    crosstl.translate(path, backend="glsl", entry_point="left", format_output=False)
     assert seen == [False]
+
+
+def test_an_invalid_kernel_keeps_its_typed_pointer_diagnostic(tmp_path):
+    path = _mixed_file(tmp_path, _ALIASED)
+    with pytest.raises(PointerReinterpretationError):
+        crosstl.translate(
+            path, backend="glsl", entry_point="second", format_output=False
+        )
+
+
+def _mixed_file(tmp_path, other):
+    path = tmp_path / "mixed.cu"
+    path.write_text(
+        _RECORD
+        + _CALL
+        + 'extern "C" __global__ void second(const void* src, int* outp) {'
+        + other
+        + "}"
+    )
+    return path

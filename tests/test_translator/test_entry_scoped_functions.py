@@ -8,7 +8,13 @@ import pytest
 
 import crosstl
 from crosstl._crosstl import EntryPointSelectionUnsupportedError
-from crosstl.translator.codegen.entry_selection import EntryPointSelectionError
+from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
+from crosstl.translator.codegen.entry_selection import (
+    EntryPointSelectionError,
+    scope_to_entry,
+)
+from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
+from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 
 # A header's helpers next to two entries: "broken" calls a function no file declares.
 SOURCE = """
@@ -115,3 +121,43 @@ def test_each_entry_becomes_an_artifact(tmp_path):
     artifacts = crosstl.translate_entries(str(path), "wgsl", ["First", "Second"])
     assert _written(artifacts["First"], "outer", "otherOnly") == ["outer"]
     assert _written(artifacts["Second"], "outer", "otherOnly") == ["otherOnly"]
+
+
+class _Uncopied:
+    def __deepcopy__(self, memo):
+        raise AssertionError("a function of another entry was copied")
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        lambda program, name: GLSLCodeGen().entry_scoped_ast(program, name),
+        lambda program, name: HLSLCodeGen().entry_scoped_ast(program, name),
+        lambda program, name: MetalCodeGen().entry_scoped_ast(program, name),
+        scope_to_entry,
+    ],
+    ids=["glsl", "hlsl", "metal", "others"],
+)
+def test_the_functions_of_other_entries_are_not_copied(scope):
+    """MLX's gemv.metal has 144 kernels: copying all of them for each one took most of the time."""
+    kernels = [
+        f"compute k{n} {{ RWStructuredBuffer<int> values @binding({n});"
+        f" int own{n}(int x) {{ return shared(x) + {n}; }}"
+        f" void main() {{ values[0] = own{n}(1); }} }}"
+        for n in range(2)
+    ]
+    program = crosstl.translator.parse(
+        "shader S { int shared(int x) { return x * 2; } " + " ".join(kernels) + " }"
+    )
+    stages = [stage for _type, stage in program.stages.items()]
+    for stage, name in zip(stages, ("first", "second")):
+        stage.entry_point.name = name
+    for function in stages[1].local_functions:
+        function.mark = _Uncopied()
+    scoped = scope(program, "first")
+    ((_type, stage),) = scoped.stages.items()
+    assert stage.entry_point.name == "first"
+    assert [f.name for f in stage.local_functions] == ["own0"]
+    assert [f.name for f in scoped.functions] == ["shared"]
+    assert stage is not stages[0]
+    assert len(list(program.stages.items())) == 2
