@@ -10,6 +10,7 @@ from ..CudaAst import (
     VariableNode,
 )
 from ..keyword_renames import spells_built_in_type
+from ..ptx_half import half_bits_assignment
 
 
 class CudaImportStatementMixin:
@@ -209,6 +210,10 @@ class CudaImportStatementMixin:
         return expression
 
     def visit_CudaAsmNode(self, node):
+        assignment = half_bits_assignment(self, node)
+        if assignment is not None:
+            self.emit(assignment)
+            return
         volatility = " volatile" if node.is_volatile else ""
         self.refuse_import(
             f"CUDA inline PTX asm{volatility}({node.template}): CrossGL has no inline assembly"
