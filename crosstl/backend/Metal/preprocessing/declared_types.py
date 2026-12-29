@@ -1011,7 +1011,7 @@ class MetalDeclaredTypeMixin:
     ) -> Dict[str, List[Tuple[int, str]]]:
         # Map each bare local/parameter name to the POSITION-ORDERED list of its
         # declared types. Two declaration shapes contribute:
-        #   * scalar/vector locals: `T name;` / `T name = ...;` where T is a
+        #   * scalar/vector locals: `T name;`, `T name = ...;` or `T name{...};` where T is a
         #     recognized Metal scalar/vector type.
         #   * union/struct locals: `bool4_or_uint update;` and any `Name var;`
         #     whose type names a struct/union declared in this source — recorded
@@ -1036,7 +1036,7 @@ class MetalDeclaredTypeMixin:
             r"(?P<type>(?:const\s+|constexpr\s+|thread\s+|threadgroup\s+)*"
             r"(?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*"
             r"(?:\s*<[^;\n={}()]+>)?)\s+"
-            r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?=[=;,])",
+            r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?=[=;,{])",
             re.MULTILINE,
         )
         for match in pattern.finditer(code):
@@ -1053,6 +1053,10 @@ class MetalDeclaredTypeMixin:
                 continue
             raw_type = match.group("type")
             normalized = self._normalize_inferred_type(raw_type)
+            if code.startswith(
+                "{", match.end()
+            ) and not self._is_metal_scalar_or_vector_type(normalized):
+                continue
             if (
                 not self._is_metal_scalar_or_vector_type(normalized)
                 and normalized not in recognized_aggregates

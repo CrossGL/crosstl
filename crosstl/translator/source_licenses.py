@@ -55,11 +55,12 @@ SOURCE_LICENSES = {
 }
 
 
-def source_license_comments(ast, target="directx"):
+def source_license_comments(ast, target="directx", *, walk=None):
     """Render each explicitly required notice once in the target comment syntax."""
     notices = set()
     if hasattr(ast, "walk"):
-        for node in ast.walk():
+        nodes = ast.walk() if walk is None else walk(ast)
+        for node in nodes:
             notices.update(node.annotations.get("source_licenses", ()))
     prefix = {"mojo": "#", "vulkan": ";"}.get(target, "//")
     return "".join(

@@ -34,6 +34,34 @@ kernel void half_tile_copy(const device half* values [[buffer(0)]],
 }
 """
 
+# Like Metal sort kernels, the branches use the same name for distinct
+# workgroup arrays. The helper takes an indexed threadgroup pointer.
+SCOPED_TILE_COPY = """#include <metal_stdlib>
+using namespace metal;
+
+METAL_FUNC half stage(threadgroup half* tile [[threadgroup(0)]], uint lid, half value) {
+  tile[lid] = value;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  thread half staged[2];
+  staged[lid & 1u] = lid < 32u ? tile[31u - lid] : half(NAN);
+  return staged[lid & 1u];
+}
+
+kernel void half_tile_copy(const device half* values [[buffer(0)]],
+                           device half* results [[buffer(1)]],
+                           uint lid [[thread_index_in_threadgroup]],
+                           uint group [[threadgroup_position_in_grid]]) {
+  uint offset = group * 32u;
+  if ((group & 1u) == 0u) {
+    threadgroup half tile[32];
+    results[offset + 31u - lid] = stage(tile, lid, values[offset + lid]);
+  } else {
+    threadgroup half tile[32];
+    results[offset + lid] = stage(tile, lid, values[offset + 31u - lid]);
+  }
+}
+"""
+
 SORT_NETWORK = """#include <metal_stdlib>
 using namespace metal;
 
@@ -192,6 +220,49 @@ def test_workgroup_and_private_copies_move_bits(tmp_path):
     assert "half_tile_copy_tile[(31u - lid)];" in generated
     assert ": asuint16(__crossgl_round_half1(" in generated
     _assert_bit_moves(generated, tmp_path)
+
+
+def test_branch_local_tiles_and_their_helper_move_bits(tmp_path):
+    generated = _hlsl(tmp_path, SCOPED_TILE_COPY)
+    assert _arrays(generated) == {
+        "half_tile_copy_tile": "uint16_t",
+        "half_tile_copy_tile_": "uint16_t",
+        "staged": "uint16_t",
+    }
+    _assert_bit_moves(generated, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "first_branch",
+    [
+        pytest.param(
+            """threadgroup half tile[32];
+    tile[lid] = values[offset + lid];
+    ++tile[lid];
+    results[offset + 31u - lid] = stage(tile, lid, tile[lid]);""",
+            id="unsupported-increment",
+        ),
+        pytest.param(
+            """threadgroup half2 tile[32];
+    tile[lid] = half2(values[offset + lid]);
+    results[offset + 31u - lid] = tile[lid].x;""",
+            id="different-element-width",
+        ),
+    ],
+)
+def test_incompatible_branch_keeps_all_tiles_typed(tmp_path, monkeypatch, first_branch):
+    source = SCOPED_TILE_COPY.replace(
+        """threadgroup half tile[32];
+    results[offset + 31u - lid] = stage(tile, lid, values[offset + lid]);""",
+        first_branch,
+    )
+    generated = _hlsl(tmp_path, source)
+    assert set(_arrays(generated).values()) == {"float16_t"}
+    monkeypatch.setattr(
+        directx_codegen, "lower_half_private_storage", lambda ast, map_type: ast
+    )
+    assert generated == _hlsl(tmp_path, source)
+    assert_directx_native_16_bit_compute_validates_if_available(generated, tmp_path)
 
 
 def test_sort_network_moves_bits_through_pointers_swaps_and_selections(tmp_path):

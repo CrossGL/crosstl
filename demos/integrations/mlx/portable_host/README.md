@@ -2397,8 +2397,8 @@ package, upload its retained operands and keep its output guards, and a
 gradient without a weight must leave its `gw` placeholder unwritten; launches
 over more than 65,536 row elements keep their extents and digests. The tests
 compare the values with MLX's composed normalization.
-The `modules` group runs whole-module tests beyond the core operations
-(`MODULE_TESTS`): fourteen `test_losses` tests, nine `test_einsum` tests,
+The `modules` group runs 53 tests beyond the core operations
+(`MODULE_TESTS`). It covers fourteen `test_losses` tests, all twelve `test_einsum` tests,
 `test_init`'s `test_orthogonal`, `test_sparse_zeros_per_row` and
 `test_uniform`, fifteen `test_linalg` tests (Cholesky, LU, QR, SVD, inverses,
 determinants, solves, cross products and the real and complex norms),
@@ -2409,10 +2409,11 @@ determinants, solves, cross products and the real and complex norms),
 with a reference gradient composed from axis scatters of (4, 7, 4096) outputs,
 which the host splits into launches. The linear-algebra factorizations run on
 the MLX CPU stream, as upstream directs; their operands, products and checks
-run through the host. The other tests of these modules are not part of the
-group: `test_fft`'s transform tests run in the `fft` group, `test_init`'s
-identity and sparse initializers need scatters of more element types, and the
-einsum test sweep needs long-column reductions.
+run through the host. Two einsum tests, `test_simple_path` and `test_longer_paths`,
+use operand shapes to plan contractions without evaluating them. Both tests must
+pass with zero dispatches. The other ten einsum tests must each dispatch native
+work. The `fft` group runs `test_fft`'s transform tests. The identity and sparse
+initializers in `test_init` need scatters of more element types.
 The `fft` group runs `test_fft`'s transform tests through `fft.inc`, a port of
 `fft.cpp`: `FFT::eval_gpu` plans every 1-D transform as `plan_fft` does and
 names each launch by fft.cpp's pipeline hash name, whose translated entry has
@@ -2584,6 +2585,13 @@ separate process checks that a missing comparison package is refused before
 dispatch. On Metal the native run dispatches 10,074 translated kernels, 29 of
 them indexing kernels, 192 arg reductions and 6 steel GEMM kernels; the whole
 verification takes about 17 minutes.
+
+For a failed group, compare the CPU and native workers' `upstream.json` files.
+The worker log shows the first failure and names up to two more failed tests
+with their seeds. OpenGL linker limits include the requested and available
+storage blocks. An assertion that prints a function address names the MLX
+operation only when the worker can match it to a live function in `mlx.core`.
+Check the worker's retained stderr for the full traceback.
 
 `View` follows `mlx/backend/gpu/primitives.cpp`: views that keep the element
 size, narrow a contiguous last axis or start from a row-contiguous array share

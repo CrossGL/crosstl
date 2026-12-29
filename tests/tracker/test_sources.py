@@ -818,6 +818,33 @@ def test_a_missing_failure_step_cannot_erase_a_measured_one(workflow, unknown_fi
     assert (close.kind, close.number) == ("close", 1)
 
 
+def test_frontend_compilers_recover_only_after_their_own_samples_pass():
+    path = ROOT / ".github/workflows/full-tests.yml"
+    assert path in runs.scheduled(path.parent)
+    nvcc, hipcc = "Native frontend (nvcc)", "Native frontend (hipcc)"
+    samples = "Compile samples with hipcc"
+    failed = [job(nvcc, step="Compile samples with nvcc"), job(hipcc, step=samples)]
+    actions, _ = engine.plan([repeat(path, failed)], [])
+    opened = engine.applied([], [(a, n, n) for n, a in enumerate(actions, 1)])
+    assert len(opened) == 2
+    original = next(i for i in opened if hipcc in i.title)
+    assert engine.plan([repeat(path, failed[::-1])], opened) == ([], 0)
+
+    for step in ("Install hipcc 5.7.1", "Verify the compiler"):
+        outage = repeat(path, [job(hipcc, step=step)])
+        (edit,), _ = engine.plan([outage], opened)
+        assert edit.kind == "edit" and edit.key == original.key
+        assert items_of(original.body) < items_of(edit.body)
+        issues = engine.applied(opened, [(edit, original.number, original.id)])
+        recovered = job(hipcc, "success", step)
+        skipped = {"name": samples, "conclusion": "skipped"}
+        recovered["steps"].append(skipped)
+        assert engine.plan([repeat(path, [recovered])], issues) == ([], 0)
+        skipped["conclusion"] = "success"
+        (closed,), _ = engine.plan([repeat(path, [recovered])], issues)
+        assert closed.kind == "close" and closed.key == original.key
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("mixed", [False, True])
 def test_green_jobs_must_run_every_reported_step(workflow, mixed, legacy):

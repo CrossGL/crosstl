@@ -52,6 +52,7 @@ from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
 from .declaration_scopes import separate_pointer_names
+from .descriptor_array_views import untraced_view
 from .float_atomics import floats_need_words
 from .host_threadgroup_memory import EXTENT_MACROS, declare_macro_sized_memory
 from .hub_types import call_name, element_type_node, iter_structs, type_from_node
@@ -116,13 +117,14 @@ from .shared_pointer_offsets import declare_shared_memory_first
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
 from .unreached_views import drop_unreached_views
-from .workgroup_pointer_outputs import pass_workgroup_arrays
+from .workgroup_pointer_outputs import pass_workgroup_arrays, record_shared_arrays
 
 __all__ = [
     "TARGETS",
     "WORD_VIEWS",
     "has_struct_pointers",
     "index_struct_pointers",
+    "indexed_struct_program",
     "lower_memory_pointers",
 ]
 
@@ -1791,15 +1793,6 @@ def _move_local(program, function, parameter, pointer):
     return name
 
 
-def _refuse_views(program, target):
-    """Refuse the reinterpreted pointers left in ``program``, which SPIR-V output reads as the buffer's own elements."""
-    for function in program_function_nodes(program):
-        if isinstance(getattr(function, "body", None), A.BlockNode):
-            for node in function_body_nodes(function):
-                if _is_view(node):
-                    _refuse_view(node, _LANGUAGES.get(target, "GLSL"), target)
-
-
 def _refuse_reference(parameter, target):
     raise PointerReinterpretationError(
         f"{_LANGUAGES.get(target, 'GLSL')} output cannot bring the changes of the pointer '{parameter.name}', which "
@@ -2015,8 +2008,9 @@ def lowered_program(work, target, source, blocks=frozenset()):
         work
     )  # A pointer names its buffer, so ``src`` of two kernels has to be two names.
     separate_pointer_names(work)
-    if source == "cuda" and target in {"vulkan", "spirv", "opengl", "glsl"}:
-        pass_workgroup_arrays(work)
+    shared_arrays = None
+    if source == "cuda" and target in {"vulkan", "spirv", "opengl", "glsl", "directx"}:
+        shared_arrays = pass_workgroup_arrays(work)
     aim_references(work)
     _point_references(work)
     _index_pointer_parameters(work)
@@ -2037,6 +2031,8 @@ def lowered_program(work, target, source, blocks=frozenset()):
                 _declare_words(lowering)
                 declare_shared_memory_first(work, target)
                 drop_unused_unions(work)
+                if shared_arrays and target == "directx":
+                    record_shared_arrays(work, shared_arrays, lowering.groups)
                 return work
             except _Needs as needed:
                 needs = needed.needs
@@ -2076,11 +2072,16 @@ def has_struct_pointers(program, placed=True) -> bool:
     return False
 
 
+def indexed_struct_program(program, target, source=""):
+    """A private copy with pointers written as indices, or ``None`` if there is no such rewrite."""
+    if not isinstance(program, A.ShaderNode) or not _mentions_pointers(program, True):
+        return None
+    return lowered_program(copy.deepcopy(program), target, source)
+
+
 def index_struct_pointers(program, target, source="") -> bool:
     """Write the pointers of ``program`` as indices for a target that keeps the others; whether it was possible."""
-    if not isinstance(program, A.ShaderNode) or not _mentions_pointers(program, True):
-        return False
-    lowered = lowered_program(copy.deepcopy(program), target, source)
+    lowered = indexed_struct_program(program, target, source)
     if lowered is None:
         return False
     vars(program).update(vars(lowered))
@@ -2187,6 +2188,8 @@ def lower_memory_pointers(program, target, source="") -> None:
     elif lost is not None:
         _refuse_reference(lost, target)
     elif views_only and target not in _OWN_REFUSALS:
-        _refuse_views(program, target)
+        view = untraced_view(program, target)
+        if view is not None:
+            _refuse_view(view, _LANGUAGES.get(target, "GLSL"), target)
     elif target == "slang":
         _refuse_pointer_arrays(program, target)

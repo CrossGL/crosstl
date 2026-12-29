@@ -7,12 +7,14 @@ from typing import (
     Any,
     Dict,
     Iterable,
+    Iterator,
     List,
     Mapping,
     Optional,
     Tuple,
 )
 
+from ..identifier_scan import named_identifiers
 from ..namespaced_specializations import specialization_namespaces
 from ..return_type_enablers import return_type_enabler_condition
 from ..struct_head_specifiers import skip_struct_head_specifiers
@@ -313,6 +315,28 @@ class MetalTemplateInstantiationMixin:
             )
             pos = body_end
         return templates
+
+    def _struct_template_references(
+        self,
+        code: str,
+        names: Mapping[str, _MetalTemplateStruct],
+        excluded_spans: List[Tuple[int, int]],
+    ) -> Iterator[Tuple[int, str, int]]:
+        """Yield the start, name and opening angle of each possible struct template use."""
+        resume = 0
+        for match in named_identifiers(code, names):
+            start = match.start()
+            if start < resume:
+                continue
+            span = self._containing_span(start, excluded_spans)
+            if span is not None:
+                resume = span[1]
+                continue
+            angle = match.end()
+            while angle < len(code) and code[angle].isspace():
+                angle += 1
+            if angle < len(code) and code[angle] == "<":
+                yield start, match.group(), angle
 
     def _find_template_structs(
         self, code: str, *, include_forward_declarations: bool = False

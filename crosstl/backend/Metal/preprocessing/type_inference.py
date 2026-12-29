@@ -230,7 +230,9 @@ class MetalTypeInferenceMixin:
         if not normalized or "*" in normalized:
             return None
         parts = self._scalar_and_width(normalized)
-        if parts is None or parts[1] not in (2, 3, 4):
+        # A wide Metal vector lowers to a record of scalar lanes. Subscript
+        # deduction still sees the original scalar element type.
+        if parts is None or parts[1] < 2:
             return None
         return parts[0]
 

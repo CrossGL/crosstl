@@ -26,6 +26,7 @@ from ..half import legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
 from ..lower import Lowerer
+from ..metal_double_copies import copy_double_words
 from ..mixed_operands import widen_mixed_operands
 from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
@@ -113,3 +114,9 @@ def run(program, report, entry_point=None) -> None:
         limit_unrolling(program, report.source, report.target)
     # The functions that passes add have parameters and locals too.
     rename_resource_shadows(program, report.target)
+    if (
+        report.target == "metal"
+        and report.source in {"cuda", "hip"}
+        and report.may_use_part("double", "f64")
+    ):
+        copy_double_words(program)

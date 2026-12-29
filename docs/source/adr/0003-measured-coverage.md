@@ -94,8 +94,15 @@ debug information that a producer may drop, so a SPIR-V probe's inputs are its s
 by the scalar type of each runtime array. For HLSL, Slang, WGSL and Rust the harness normally
 compiles both probes to SPIR-V with the language's reference compiler (DXC, slangc,
 naga or rust-gpu) and runs both on lavapipe. On a backend row, a probe keeps its validation result if the
-compiler cannot lower it, if its SPIR-V declares a 16-bit float (lavapipe skips rounding through it), or if
+compiler cannot lower it, if its SPIR-V declares a 16-bit float without a checked reference, or if
 rust-gpu omits the probe's unused input. The matrix can independently verify that last case as described below.
+
+lavapipe can drop a float-to-half conversion immediately widened back to float. The scalar `half` probe
+instead multiplies two half operands. For this probe on lavapipe, require a native SPIR-V binary16 multiply
+and compare its readback against the host's binary16 conversion and product before checking the translation.
+Both comparisons include every inactive word. HLSL and Slang native probes truncate to a 2⁻⁸ grid first.
+Where one stands in for another language or checks CrossGL's Slang output, feed both shaders values on
+that grid so they square the same numbers. An incorrect reference leaves the translation unmeasured.
 
 naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
 translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
@@ -114,11 +121,17 @@ scalar input and one output per invocation. When the source leaves workgroup dim
 host sets each generated size override to one, as it does for naga. Shader-defined values remain intact.
 This comparison excludes specialization constants and subgroup-size probes.
 
-For WGSL sources translated into GLSL, HLSL, Rust, Slang or SPIR-V, Vulkan checks both SPIR-V modules first.
+For WGSL sources translated into GLSL, GLSL ES, HLSL, Rust, Slang or SPIR-V, Vulkan checks both SPIR-V modules first.
 When the native module gets the workgroup `ArrayStride` validation error above, Dawn can supply the reference
 from the original WGSL for those seven constructs. The translation still goes through the Vulkan harness.
 Both receive matching buffers. The check covers every output word, including the untouched tail, and reports
 the naga diagnostic alongside the result. A missing or incomplete reference leaves the comparison unmeasured.
+
+When naga reports that `subgroupElect` is undefined, Dawn runs the original WGSL election and Vulkan runs
+the translation. A separate calibration shader records the subgroup width and lane index for every invocation
+on both devices. Compare only if both layouts have the same contiguous lanes, the guards are intact and
+the reference elects exactly one active lane per subgroup. Check the original, unmodified shaders' output
+words including inactive lanes and the trailing guard. A different width or assignment leaves the pair unmeasured.
 
 A mixed comparison records both devices as one runtime, for example `webgpu-vulkan-to-vulkan-lavapipe`.
 Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. Selecting only
@@ -204,6 +217,13 @@ owns one output word. The host checks every native update against a 32-bit calcu
 wraparound and both outcomes of compare-and-swap. These probes measure final values only and make
 no claim about contention, ordering or the previous value returned by an operation.
 
+Four signed atomic constructs each use a shared cell with a single invocation per workgroup.
+The host verifies the expression that combines the previous and final values, including both
+outcomes of compare-and-swap. The three atomic counter probes dispatch just one invocation in
+total per initial value. The worker reflects the active counter binding and size, then checks
+both the returned word and the final counter against a host calculation, including wraparound
+at zero and the maximum unsigned word. These probes do not measure synchronization.
+
 The eight unsigned image atomic functions also return the previous texel value. Each invocation
 owns one distinct interior texel in a fresh R32UI image. The host verifies the linked image unit,
 the uploaded data, every returned word and all image contents after the dispatch. A write to a
@@ -222,8 +242,13 @@ expected mip dimensions. For sampling, each component must track a known change 
 between launches, with independent changes to the two textures of an array. Fetch coordinates
 and mip indices stay in bounds and projective coordinates have a nonzero divisor.
 
-These checks use one invocation per workgroup and exclude other loose uniforms and textures, shared
-memory and atomic counters. Graphics and WebGL probes retain their link verdicts.
+For 3D textures, layered 2D textures, cube maps, cube arrays and texel buffers, the host
+computes the expected nearest texel for each invocation. The cube probes exercise three faces
+without a tie for the major axis. Texel buffer coordinates cover all eight elements. Both the
+sampler and image paths query the active driver for each linked unit, including array elements.
+
+These checks exclude other loose uniforms, textures, shared memory and counters. Graphics and
+WebGL probes retain their link verdicts.
 Select this runtime directly with `--execute --runtimes opengles-llvmpipe`.
 
 The native OpenCL and GLSL ES checks for `short-circuit-logic` repeat six input pairs. They cover
@@ -320,6 +345,13 @@ If the reference compiles and the translation fails this step, the feature's `un
 identifies the target compiler and quotes up to six lines of the diagnostic. It identifies a
 target-language reference when one stands in for the source. These probes keep their original
 validation verdict and receive no execution credit.
+
+GLSL ES compute pairs run on Vulkan alongside GLSL, HLSL, Rust, Slang, SPIR-V and WGSL.
+glslang reads the original ES version and precision declarations when lowering either end.
+The runtime records the Vulkan device that performed the comparison. The separate GLSL ES
+rows still use the OpenGL ES context, and an ES probe never stands in for another source.
+Use `--execute --runtimes vulkan-lavapipe` to replay a Vulkan comparison on Linux. For a mixed
+WGSL comparison, use the recorded runtime name as described above.
 
 For CUDA, HIP and OpenCL kernels the importers reserve bindings for program-scope constants
 before the kernel's storage parameters. The matrix derives this offset from the original

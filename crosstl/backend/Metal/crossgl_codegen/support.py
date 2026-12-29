@@ -1,8 +1,20 @@
 """Exceptions and patterns shared by the members of the Metal to CrossGL converter."""
 
 import re
+from functools import lru_cache
 
 _PLAIN_TYPE_NAME = re.compile(r"[A-Za-z_]\w*")
+
+
+@lru_cache(maxsize=4096)
+def alias_declarator(text):
+    """Separate the spelling from its trailing pointers and references before looking up the base in scope."""
+    base = text.strip()
+    suffix = ""
+    while base.endswith(("*", "&")):
+        suffix = base[-1] + suffix
+        base = base[:-1].strip()
+    return base, suffix
 
 
 class MetalCallableAliasLoweringError(ValueError):

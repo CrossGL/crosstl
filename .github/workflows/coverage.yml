@@ -204,7 +204,7 @@ jobs:
           version: ${{ env.SLANG_VERSION }}
           sha256: ${{ env.SLANG_SHA256 }}
 
-      # Exercise each compiler's buffer bindings and use cosine in place of sine to test the comparator.
+      # Check buffer bindings, a sine-to-cosine substitution and a reversed subgroup election.
       - name: Check SPIR-V interfaces and readbacks on lavapipe
         timeout-minutes: 3
         env:
@@ -217,6 +217,7 @@ jobs:
           'tests/coverage/test_execution_runtimes.py::test_the_reference_compiler_keeps_the_harness_interface[hlsl]'
           'tests/coverage/test_execution_runtimes.py::test_the_reference_compiler_keeps_the_harness_interface[slang]'
           'tests/coverage/test_execution_runtimes.py::test_the_reference_compiler_keeps_the_harness_interface[wgsl]'
+          tests/coverage/test_wgsl_election.py::test_election_rejects_an_inverted_vulkan_result
 
       # slangc writes CUDA source for the Slang functions only CUDA has, and nvcc compiles it.
       - name: Install nvcc 13.0
@@ -357,6 +358,7 @@ jobs:
           python -m tools.pytest_required -q -rs
           tests/conformance/test_glsl_resources.py::test_coverage_compares_resource_reads_on_llvmpipe
           tests/conformance/test_glsl_resources.py::test_llvmpipe_compares_storage_writes
+          tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_reads_every_pixel
           tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts
           tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes

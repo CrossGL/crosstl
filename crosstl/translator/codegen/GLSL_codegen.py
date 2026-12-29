@@ -81,6 +81,7 @@ from .comma_expressions import (
     is_comma_expression,
 )
 from .constant_ordering import partition_constants_by_struct_dependency
+from .cooperative_matrix_inputs import widen_fragment_inputs
 from .enum_utils import (
     collect_enum_struct_variant_fields,
     collect_enum_type_names,
@@ -2836,17 +2837,28 @@ class GLSLCodeGen(
             name = name[len("hlsl_") :]
         return name == "wavesize"
 
-    def _generate_program_attempt(self, ast, target_stage, early_exits):
+    def _lower_shared_views(self, ast):
         ast = lower_resource_aggregates(
             ast,
+            workgroup_float_views=True,
             storage_pointer_parameters=True,
             workgroup_access_assertions=self.workgroup_access_assertions,
         )
+        self.software_matrix_exchange = None
+        if (
+            self.cooperative_matrix_software_lowering
+            and self.software_subgroup_width == 32
+        ):
+            ast, self.software_matrix_exchange = widen_fragment_inputs(ast)
         ast = lower_reference_aliases(ast)
         ast = lower_private_vector_views(ast, "opengl")
         # Shared arrays cannot alias another element type, so views of
         # another width share one array of 32-bit words.
         ast = lower_glsl_groupshared_word_views(ast)
+        return ast
+
+    def _generate_program_attempt(self, ast, target_stage, early_exits):
+        ast = self._lower_shared_views(ast)
         separate_ast = ast
         ast, self.combined_sampler_records = lower_combined_sampler_pairs(
             ast, self.LOWERING_REFUSAL_TYPE.label
@@ -3447,6 +3459,7 @@ class GLSLCodeGen(
             self.glsl_resource_binding_layouts_supported(version_line)
         )
         self.glsl_vulkan_resources.activate(self, version_line)
+        extra_lines = self.glsl_vulkan_resources.es_precisions(extra_lines)
         exact_subgroup_width = self.glsl_stage_exact_subgroup_width(ast, target_stage)
         self.current_glsl_exact_subgroup_width = exact_subgroup_width
         self.set_glsl_stage_group_vote_suffix(ast, target_stage)
@@ -4990,10 +5003,21 @@ class GLSLCodeGen(
                     replay_intervals[id(expression)] = bounds
                 expression._glsl_control_flow_intervals = NodeFacts(bounds)
 
+        def assigned_field_key(target):
+            # Before emission the function's locals are only available in the
+            # lexical map. A field named p must invalidate owner.p (including
+            # nested fields), not the z component of a hypothetical vector.
+            if not isinstance(target, MemberAccessNode):
+                return None
+            with self.glsl_lexical_source_type_scope(
+                lexical_source_types(target.object)
+            ):
+                return self.glsl_declared_struct_member_interval_key(target)
+
         def target_interval_keys(target):
             if isinstance(target, UnaryOpNode) and self.map_operator(target.op) == "&":
                 return target_interval_keys(target.operand)
-            field_key = self.glsl_declared_struct_member_interval_key(target)
+            field_key = assigned_field_key(target)
             if field_key is not None:
                 return {field_key}
             if isinstance(target, ArrayAccessNode):
@@ -5730,7 +5754,7 @@ class GLSLCodeGen(
                         target.object,
                         component_index,
                     )
-                    field_key = self.glsl_declared_struct_member_interval_key(target)
+                    field_key = assigned_field_key(target)
                     if field_key is not None:
                         key = field_key
                         component_index = None

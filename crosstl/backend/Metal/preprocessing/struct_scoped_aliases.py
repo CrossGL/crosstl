@@ -68,6 +68,7 @@ class MetalStructScopedAliasMixin:
         template_spans = self._find_template_declaration_spans(code)
         namespace_spans = self._find_namespace_spans(code)
         definitions: List[_MetalStructDefinition] = []
+        enclosing: List[_MetalStructDefinition] = []
         for match in re.finditer(r"\b(?P<aggregate_kind>struct|class|union)\s+", code):
             start = match.start()
             if self._containing_span(start, template_spans) is not None:
@@ -104,12 +105,11 @@ class MetalStructScopedAliasMixin:
                 span_end = trailing + 1
 
             body = code[body_start + 1 : body_end_after - 1]
+            # Declarations arrive in source order. A scope that has closed
+            # cannot enclose this definition or any of the following ones.
+            enclosing = [owner for owner in enclosing if start < owner.span[1]]
             parent = min(
-                (
-                    definition
-                    for definition in definitions
-                    if definition.span[0] < start < definition.span[1]
-                ),
+                enclosing,
                 key=lambda definition: definition.span[1] - definition.span[0],
                 default=None,
             )
@@ -168,6 +168,7 @@ class MetalStructScopedAliasMixin:
                     ),
                 )
             )
+            enclosing.append(definitions[-1])
         return definitions
 
     def _collect_struct_scope_type_aliases(self, body: str) -> Dict[str, str]:

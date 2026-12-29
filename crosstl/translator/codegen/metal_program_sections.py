@@ -83,7 +83,9 @@ class MetalProgramSectionMixin:
     ):
         """The program's prelude: license comments, includes, namespaces, enum constants, constants, structs and stage-IO helpers."""
         code = "\n"
-        code += source_license_comments(ast, "metal")
+        code += source_license_comments(
+            ast, "metal", walk=self.metal_render_walks.structural_nodes
+        )
         if getattr(self, "metal_safe_math", False):
             code += METAL_SAFE_MATH_PRAGMA + "\n"
         preprocessors = getattr(ast, "preprocessors", []) or []

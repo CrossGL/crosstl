@@ -17,6 +17,7 @@ from .slang_value_calls import (
     slang_array_constructor_type,
 )
 from .slang_varying_locations import (
+    can_return_fragment_output,
     entry_parameter_location_prefix,
 )
 from .slang_wave_shuffles import (
@@ -72,7 +73,9 @@ class SlangFunctionPartsMixin:
                 ):
                     # A value-returning signature would invalidate the original bare
                     # returns. Slang can carry fragment outputs on out parameters.
-                    if self.contains_return_statement(body_statements):
+                    if not can_return_fragment_output(
+                        self, parameter, parameter_semantic, shader_type, param_list
+                    ) or self.contains_return_statement(body_statements):
                         break
                     ret_type_name = self.slang_parameter_type_name(parameter)
                     ret_type = self.convert_type(ret_type_name)
@@ -259,11 +262,18 @@ class SlangFunctionPartsMixin:
                             f"Slang entry parameter '{param.name}' has the reference type "
                             f"{param_type}, which a Slang entry point cannot take"
                         )
-                    if shader_type is not None and self.slang_entry_bindings.declare(
-                        param, declaration, param_type_name
-                    ):
-                        emitted_param_names.add(param.name)
-                        continue
+                    if shader_type is not None:
+                        # A uint4 store may occupy four, eight or sixteen bytes.
+                        # Keep the view on the entry parameter or its hoisted binding.
+                        declaration = (
+                            self.slang_storage_image_format_prefix(param_type, param)
+                            + declaration
+                        )
+                        if self.slang_entry_bindings.declare(
+                            param, declaration, param_type_name
+                        ):
+                            emitted_param_names.add(param.name)
+                            continue
                     declaration = (
                         entry_parameter_location_prefix(
                             self, param, semantic, shader_type

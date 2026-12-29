@@ -27,10 +27,12 @@ from copy import deepcopy
 
 from ..ast import (
     AssignmentNode,
+    AttributeNode,
     ExpressionStatementNode,
     IdentifierNode,
     MemberAccessNode,
     NamedType,
+    ParameterNode,
     PrimitiveType,
     VariableNode,
     VectorType,
@@ -194,7 +196,20 @@ def _rewrite_entry(ast, stage, entry, rewritten, taken):
             continue
         signature, builtins = rewritten[id(struct)]
         signature_name = _fresh(f"{parameter.name}_signature", taken)
-        prologue += _prologue(parameter.name, signature_name, struct, builtins)
+        sources = dict(builtins)
+        for member, builtin in builtins.items():
+            if builtin == "gl_PointCoord":
+                # Lift the value out of the field so the entry can read the Vulkan built-in.
+                name = _fresh(f"{parameter.name}_{member}", taken)
+                parameters.append(
+                    ParameterNode(
+                        name,
+                        VectorType(PrimitiveType("float"), 2),
+                        attributes=[AttributeNode(builtin, [])],
+                    )
+                )
+                sources[member] = name
+        prologue += _prologue(parameter.name, signature_name, struct, sources)
         if signature is not None:
             parameter.name = signature_name
             parameter.param_type = NamedType(signature.name)
@@ -204,7 +219,7 @@ def _rewrite_entry(ast, stage, entry, rewritten, taken):
         entry.body.statements[:0] = prologue
 
 
-def lower_hlsl_builtin_input_members(ast, builtin_types=None):
+def lower_hlsl_builtin_input_members(ast, builtin_types=None, *, vulkan=False):
     """``ast``, or a copy whose entry structures read their intrinsic-only built-in members in the entry body.
 
     ``builtin_types`` maps each built-in the target reads through an intrinsic to its CrossGL type as ``(scalar,
@@ -213,6 +228,8 @@ def lower_hlsl_builtin_input_members(ast, builtin_types=None):
     """
     if builtin_types is None:
         builtin_types = _BUILTIN_TYPES
+    if vulkan:
+        builtin_types = {**builtin_types, "gl_PointCoord": ("float", 2)}
     if not _candidates(ast, builtin_types):
         return ast
     ast = deepcopy(ast)
