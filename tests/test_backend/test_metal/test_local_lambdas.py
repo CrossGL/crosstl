@@ -328,3 +328,35 @@ typedef float Weight;
     result = lift_local_lambdas(MetalPreprocessor(), source)
     assert "inline int go_lambda(const device float* x)" in result
     assert "int n = go_lambda(local);" in result
+
+
+@pytest.mark.parametrize(
+    "keyword", ["if", "for", "while", "switch", "if  \t constexpr", "if\nconstexpr"]
+)
+def test_control_declarations_end_at_their_statement(keyword):
+    header = "int n = 2; n; --n" if keyword == "for" else "int n = 2"
+    text = f"{keyword} \t({header}) {{ use(n); }} after();"
+    assert visible_declarations(text, 0, text.index("use"))["n"].type_text == "int"
+    assert "n" not in visible_declarations(text, 0, text.index("after"))
+
+
+def test_only_control_headers_and_lambda_parameters_need_parenthesis_scans(monkeypatch):
+    from crosstl.backend.Metal import local_scope_declarations as scopes
+
+    seen = []
+    original = scopes.matching_close
+
+    def track(text, opening):
+        if text[opening] == "(":
+            seen.append(opening)
+        return original(text, opening)
+
+    monkeypatch.setattr(scopes, "matching_close", track)
+    text = (
+        "fn(other(x)); gift(x); _if(x); before_if(x); xwhile(x); "
+        "dispatch(forward(x)); " * 64
+        + "if constexpr (int flag = 1) { auto twice = [=] (int value) { return value + flag; }; }"
+    )
+    visible = scopes.visible_declarations(text, 0, text.index("return"))
+    assert {"value", "flag"} <= visible.keys()
+    assert seen == [text.index("(int flag"), text.index("(int value")]
