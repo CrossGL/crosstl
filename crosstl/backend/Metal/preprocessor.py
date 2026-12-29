@@ -334,6 +334,7 @@ class MetalPreprocessor(
 
     macro_dialect = METAL_MACROS
     toolkit_headers = METAL_HEADERS
+    has_include_next = True
 
     def __init__(
         self,
@@ -4008,8 +4009,10 @@ class MetalPreprocessor(
             text, line_num, in_expression, file_path, disabled_macros
         )
 
-    def _handle_include(self, rest: str, file_path: Optional[str]) -> Optional[str]:
-        included = super()._handle_include(rest, file_path)
+    def _handle_include(
+        self, rest: str, file_path: Optional[str], after_current: bool = False
+    ) -> Optional[str]:
+        included = super()._handle_include(rest, file_path, after_current)
         if included is not None or self.strict:
             return included
         include_target = rest.strip()

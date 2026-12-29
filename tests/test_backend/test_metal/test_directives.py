@@ -57,7 +57,7 @@ def test_import_respects_inactive_branches(tmp_path):
     assert "FragData" not in processed
 
 
-@pytest.mark.parametrize("directive", ['#ident "v1"', "#include_next <metal_stdlib>"])
+@pytest.mark.parametrize("directive", ['#ident "v1"', "#assert machine(arm64)"])
 def test_unknown_active_directives_are_refused(tmp_path, directive):
     with pytest.raises(MetalPreprocessorDirectiveError) as raised:
         preprocess(tmp_path, f"{directive}\nkernel void k() {{}}\n")

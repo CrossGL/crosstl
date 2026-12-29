@@ -25,7 +25,7 @@ class _GLSLDirectivePreprocessor(HLSLPreprocessor):
     macro_dialect = GLSL_MACROS
 
     def _handle_include(
-        self, rest: str, file_path: Optional[str]
+        self, rest: str, file_path: Optional[str], after_current: bool = False
     ) -> Optional[Tuple[str, str]]:
         match = re.match(r"\s*([<\"])([^>\"]+)[>\"]", rest)
         if not match:

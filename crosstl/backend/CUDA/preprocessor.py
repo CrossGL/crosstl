@@ -26,6 +26,8 @@ class CudaPreprocessor(HLSLPreprocessor):
 
     macro_dialect = CPP_MACROS
     toolkit_headers = CUDA_HEADERS
+    has_include_next = True
+    sibling_keeps_include_position = False
 
     DEVICE_PASS_DEFINES = {
         "__NVCC__": "1",
@@ -81,9 +83,11 @@ class CudaPreprocessor(HLSLPreprocessor):
         processed = super().preprocess(code, file_path=file_path)
         return processed.replace(PRESERVED_INCLUDE_SENTINEL, "#include ")
 
-    def _handle_include(self, rest: str, file_path: Optional[str]):
+    def _handle_include(
+        self, rest: str, file_path: Optional[str], after_current: bool = False
+    ):
         include_assertions(self.macros, rest)
-        included = super()._handle_include(rest, file_path)
+        included = super()._handle_include(rest, file_path, after_current)
         if included is not None or self.strict:
             return included
         include_target = rest.strip()

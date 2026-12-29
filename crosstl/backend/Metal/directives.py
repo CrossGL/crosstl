@@ -75,13 +75,15 @@ class MetalDirectiveMixin:
             return "include", rest
         return directive, rest
 
-    def _handle_include(self, rest: str, file_path: str | None):
+    def _handle_include(
+        self, rest: str, file_path: str | None, after_current: bool = False
+    ):
         importing = getattr(self, "_import_directive_pending", False)
         self._import_directive_pending = False
         entered = getattr(self, "_entered_source_files", None)
         if entered is None:
             entered = self._entered_source_files = set()
-        included = super()._handle_include(rest, file_path)
+        included = super()._handle_include(rest, file_path, after_current)
         if isinstance(included, tuple):
             text, candidate = included
             # A system header that is not on the include path stays as a preserved ``#include <...>`` line.
