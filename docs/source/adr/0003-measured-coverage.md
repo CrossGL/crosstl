@@ -104,6 +104,13 @@ Both comparisons include every inactive word. HLSL and Slang native probes trunc
 Where one stands in for another language or checks CrossGL's Slang output, feed both shaders values on
 that grid so they square the same numbers. An incorrect reference leaves the translation unmeasured.
 
+On Vulkan lavapipe, the floating-point classification probes from GLSL, HLSL, Slang and SPIR-V
+exercise both signs of zero, the smallest and largest normal numbers, infinity and quiet NaN.
+OpenGL llvmpipe checks the native GLSL rows with the same inputs. Each invocation writes the first
+component of its boolean vector. The host checks these masks against the binary32 input bits before
+crediting the translation. A bad reference leaves the result unmeasured and directs the probe report
+to the first mismatched lane. Other operations keep their ordinary inputs.
+
 naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
 translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
 WGSL programs but emits SPIR-V with an invalid `ArrayStride` decoration (`VUID-StandaloneSpirv-None-10684`).

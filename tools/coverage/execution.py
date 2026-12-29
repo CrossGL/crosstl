@@ -100,6 +100,7 @@ from pathlib import Path
 
 from . import (
     executed,
+    float_predicates,
     gles_compute,
     lanes,
     lowering,
@@ -995,6 +996,7 @@ def _case(
     receiver: BufferProbe | None = None,
     storage_write=None,
     half_square=None,
+    classification=None,
 ):
     import numpy as np
 
@@ -1024,6 +1026,8 @@ def _case(
                         f"expected {int(half_square[i]):#010x} ({rule})"
                     )
                 }
+        if classification is not None:
+            return float_predicates.check_native(classification, output, _UNWRITTEN)
         if storage_write is not None and output[0] != 0:
             return False, {
                 "reason": "the storage probe must also write zero to outp[0]"
@@ -1155,6 +1159,7 @@ def _execute(
     from tests.conformance import runner
 
     runs_as = "spirv" if via_spirv else language
+    runtime = selection[runs_as][0][0].id if selection.get(runs_as) else ""
     suffix, cases, outputs, lowered = SUFFIXES[runs_as], [], {}, set()
     rebound, comparisons, skipped = {}, {}, {}
     # Each case's Vulkan environment, by the case's identity.
@@ -1168,6 +1173,7 @@ def _execute(
             if receiver
             else tuple(probe_inputs(result.feature, name) for name in names)
         )
+        classification = float_predicates.prepare(result, runtime, names, data, THREADS)
         write = None
         if runs_as in ("spirv", "glsl") and (
             expected := expected_storage_write(result.feature)
@@ -1294,6 +1300,7 @@ def _execute(
                 receiver=receiver,
                 storage_write=write,
                 half_square=square if role == "native" else None,
+                classification=classification if role == "native" else None,
             )
             # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
             if (
