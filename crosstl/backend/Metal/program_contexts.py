@@ -509,6 +509,11 @@ def replace_nodes(root, replaced):
             if not isinstance(value, (list, tuple)) and not hasattr(value, "__dict__"):
                 continue
             if isinstance(value, tuple):
+                if not any(
+                    isinstance(item, (list, tuple)) or hasattr(item, "__dict__")
+                    for item in value
+                ):
+                    continue  # words, such as those of an ``alignas``
                 value = list(value)
             new = None if isinstance(value, list) else replaced(value)
             value = value if new is None else new
@@ -516,7 +521,8 @@ def replace_nodes(root, replaced):
                 holder[key] = value
             else:
                 setattr(holder, key, value)
-            stack.append(value)
+            if not isinstance(value, str):
+                stack.append(value)
 
 
 def pass_context_resources(ast):

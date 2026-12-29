@@ -673,17 +673,22 @@ class OpenGLStageMemberMixin:
             return {}
 
         type_name = self.type_node_name(getattr(func, "return_type", None))
-        maps = {}
+        flattened, _whole = self.stage_output_locals(func, type_name)
+        return dict.fromkeys(flattened, member_map)
+
+    def stage_output_locals(self, func, type_name):
+        """The locals of the output structure ``type_name`` that a stage entry writes as its outputs, and those that
+        stay variables of the structure."""
         body = getattr(func, "body", [])
         statements = getattr(body, "statements", body if isinstance(body, list) else [])
-        for stmt in statements:
-            if not isinstance(stmt, VariableNode):
-                continue
-            if self.type_node_name(getattr(stmt, "var_type", None)) == type_name:
-                maps[stmt.name] = member_map
-        for name in stage_outputs_used_whole(self, func, type_name, maps):
-            del maps[name]
-        return maps
+        names = [
+            stmt.name
+            for stmt in statements
+            if isinstance(stmt, VariableNode)
+            and self.type_node_name(getattr(stmt, "var_type", None)) == type_name
+        ]
+        whole = stage_outputs_used_whole(self, func, type_name, names)
+        return [name for name in names if name not in whole], whole
 
     def function_return_type(self, func):
         return_type = getattr(func, "return_type", None)

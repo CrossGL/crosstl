@@ -33,6 +33,7 @@ from ..reference_arrays import point_reference_arrays
 from ..static_array_members import hoist_static_array_members
 from ..struct_packing import lower_struct_packing
 from ..texture_atomics import generate_texture_atomic_support_code
+from ..trailing_arrays import point_trailing_arrays
 from ..unscoped_enums import (
     unscoped_enumerator_owners,
 )
@@ -301,6 +302,7 @@ class MetalProgramRenderingMixin:
             if isinstance(enum, EnumNode):
                 self.register_metal_enum_arithmetic_contract(enum)
         self.metal_enum_index_values = enumerator_index_values(enums)
+        point_trailing_arrays(self, functions)
         point_reference_arrays(self, functions)
         self.metal_fetched_struct_names = framebuffer_fetch_struct_names(
             functions,

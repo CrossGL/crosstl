@@ -372,7 +372,7 @@ def _calls(code, receivers):
 
 def _rewrite_query_operations(code):
     queries = set(_QUERY_VARIABLE.findall(code))
-    params = set(_PARAMS_VARIABLE.findall(code))
+    params = {f"{_PREFIX}intersection_params", *_PARAMS_VARIABLE.findall(code)}
     for start, receiver, method, arguments, end in _calls(code, queries):
         if method == "reset":
             statement = re.compile(r"\s*;").match(code, end)
@@ -416,7 +416,12 @@ def _reset_statement(receiver, arguments, params):
     rest = arguments[2:]
     named = re.search(r"\w+", rest[-1]) if rest else None
     if named and (len(rest) == 2 or named.group() in params):
-        flags = f"{rest.pop()}.flags"
+        given = rest.pop()
+        # ``intersection_params()`` sets no option.
+        if not re.fullmatch(
+            rf"{_PREFIX}intersection_params\s*(?:\(\s*\)|\{{\s*\}})", given
+        ):
+            flags = f"{given}.flags"
     if rest:
         mask = rest.pop(0)
     if len(arguments) < 2 or rest:
