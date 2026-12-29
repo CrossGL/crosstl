@@ -22,6 +22,7 @@ from ..common_ast import (
     BinaryOpNode,
     CastNode,
     FunctionCallNode,
+    FunctionNode,
     InitializerListNode,
     MemberAccessNode,
     PostfixOpNode,
@@ -35,6 +36,7 @@ from ..common_ast import (
 __all__ = ["ObjectChanges", "nodes", "texts"]
 
 _WORD = re.compile(r"\w+")
+_TYPE_NAME = re.compile(r"(?:\w+\s*::\s*)*[A-Za-z_]\w*")
 _TYPE_FUNCTION = re.compile(r"\bdecltype\b|_reference")
 _FIRST_EXTENT = re.compile(r"\[[^\[\]]*\]")
 _VECTOR = re.compile(r"[a-z]+[1-4]")
@@ -85,18 +87,88 @@ def _name_and_type(declaration):
     )
 
 
-def _type_aliases(program):
-    """``{name: types}`` of the aliases in ``program``, with those in functions, structures and templates."""
-    aliases = {}
-    for node in nodes(program):
+def _alias_type(node) -> str:
+    extents = "".join(
+        f"[{extent if isinstance(extent, str) else ''}]"
+        for extent in getattr(node, "array_sizes", None) or []
+    )
+    return f"{node.alias_type}{getattr(node, 'declarator_type_suffix', '') or extents}"
+
+
+class _Aliases:
+    """The type aliases that are in scope at each node of a program."""
+
+    def __init__(self, program):
+        # The aliases in scope at a node, by its id, for the functions read so far.
+        self.at, self.read = {}, set()
+        self.everywhere, self.of_program = {}, {}
+        inside = {
+            id(node)
+            for owner in nodes(program)
+            if isinstance(owner, FunctionNode)
+            or isinstance(getattr(owner, "members", None), list)
+            for node in nodes(owner)
+        }
+        for node in nodes(program):
+            if isinstance(node, TypeAliasNode):
+                self.everywhere.setdefault(str(node.name), []).append(_alias_type(node))
+                if id(node) not in inside:
+                    self.of_program[str(node.name)] = _alias_type(node), None
+
+    def spelled(self, vtype, function=None, node=None) -> str:
+        """``vtype`` as ``node`` of ``function`` means it, with the types that its aliases stand for.
+
+        Without a node, the type is the one of a parameter or a result.
+        """
+        if not self.everywhere:
+            text = str(vtype)
+        else:
+            if function is not None and id(function) not in self.read:
+                self.read.add(id(function))
+                self._read(function.body, self.of_program)
+            text = self._resolved(str(vtype), self.at.get(id(node), self.of_program))
+        return f"{text}&" if _TYPE_FUNCTION.search(text) else text
+
+    def _read(self, node, scope):
+        """Note the scope at each node under ``node`` and return the one behind it."""
+        if isinstance(node, (list, tuple)):
+            inner = scope
+            for item in node:
+                inner = self._read(item, inner)
+            return scope
+        if not isinstance(node, ASTNode):
+            return scope
+        self.at[id(node)] = scope
         if isinstance(node, TypeAliasNode):
-            extents = "".join(
-                f"[{extent if isinstance(extent, str) else ''}]"
-                for extent in getattr(node, "array_sizes", None) or []
-            )
-            suffix = getattr(node, "declarator_type_suffix", "") or extents
-            aliases.setdefault(str(node.name), []).append(f"{node.alias_type}{suffix}")
-    return aliases
+            return {**scope, str(node.name): (_alias_type(node), scope)}
+        for value in vars(node).values():
+            self._read(value, scope)
+        return scope
+
+    def _resolved(self, text, scope) -> str:
+        def meaning(match):
+            name = match[0]
+            if name in scope:
+                alias, outer = scope[name]
+                # An alias of the program can use those before it, and none uses itself.
+                return self._resolved(alias, self._without(name, outer))
+            last = name.rpartition("::")[2].strip()
+            if last == name or last not in self.everywhere:
+                return name
+            # ``Data::Ref``, whose structure is not looked up: a reference is the type that can change more.
+            others = [
+                self._resolved(alias, self._without(last, None))
+                for alias in self.everywhere[last]
+            ]
+            return max(others, key=lambda text: _memory_type(text) is not None)
+
+        return _TYPE_NAME.sub(meaning, text)
+
+    def _without(self, name, scope):
+        scope = self.of_program if scope is None else scope
+        if name not in scope or scope[name][1] is not None:
+            return scope
+        return {key: alias for key, alias in scope.items() if key != name}
 
 
 def _bare_name(name) -> str:
@@ -139,29 +211,16 @@ class ObjectChanges:
 
     @cached_property
     def aliases(self):
-        return _type_aliases(self.program)
+        return _Aliases(self.program)
 
     def may_change(self, function, variable) -> bool:
         """Whether ``function`` may change its ``variable``, itself or through another function."""
         self.visited = set()
-        vtype = self.spelled(variable.vtype).replace("&", "")
+        vtype = self.spelled(variable.vtype, function, variable).replace("&", "")
         return self.of(function, variable.name, vtype)
 
-    def spelled(self, vtype, known=()) -> str:
-        """``vtype`` with the types that its aliases stand for."""
-
-        def meaning(match):
-            name = match[0]
-            if name in known or name not in self.aliases:
-                return name
-            types = [
-                self.spelled(alias, (*known, name)) for alias in self.aliases[name]
-            ]
-            # Two scopes can give a name different types; a reference or a pointer is the one that can change more.
-            return max(types, key=lambda text: _memory_type(text) is not None)
-
-        text = _WORD.sub(meaning, str(vtype))
-        return f"{text}&" if _TYPE_FUNCTION.search(text) else text
+    def spelled(self, vtype, function=None, node=None) -> str:
+        return self.aliases.spelled(vtype, function, node)
 
     def has_references(self, vtype, known=()) -> bool:
         """Whether the structure ``vtype`` keeps a reference to another object."""
@@ -196,6 +255,9 @@ class _Uses:
             for _owner, _key, text in texts(self.function.body)
         )
 
+    def _spelled(self, vtype, node) -> str:
+        return self.changes.spelled(vtype, self.function, node)
+
     def _changed_by(self, node) -> bool:
         if isinstance(node, AssignmentNode):
             return self._part(node.left) is not None or self._gives_address(node.right)
@@ -205,14 +267,14 @@ class _Uses:
         if isinstance(node, FunctionCallNode):
             return self._changed_by_call(node)
         if isinstance(node, RangeForNode):
-            reference = "&" in self.changes.spelled(node.vtype)
+            reference = "&" in self._spelled(node.vtype, node)
             return reference and self._part(node.iterable) is not None
         if isinstance(node, ReturnNode):
             returned = self.changes.spelled(self.function.return_type)
             return self._bound(returned, node.value)
         if isinstance(node, ASTNode) and hasattr(node, "vtype"):
             value = getattr(node, "value", None)
-            vtype = self.changes.spelled(node.vtype)
+            vtype = self._spelled(node.vtype, node)
             other = None if isinstance(value, InitializerListNode) else value
             named = _memory_type(vtype) if self._part(other) is not None else None
             if named is None or "[" in vtype or "auto" in vtype:
@@ -250,7 +312,7 @@ class _Uses:
             or name in self.changes.members
             or name in self.changes.undefined
             # ``change<int&>(hits)``
-            or "&" in self.changes.spelled(call.name)
+            or "&" in self._spelled(call.name, call)
             or any(
                 getattr(node, "name", None) == name and hasattr(node, "vtype")
                 for node in nodes(self.function)
@@ -318,7 +380,7 @@ class _Uses:
             return self._element(expression.operand) if expression.op == "*" else None
         if isinstance(expression, CastNode):
             part = self._part(expression.expression)
-            target = self.changes.spelled(expression.target_type)
+            target = self._spelled(expression.target_type, expression)
             if part is None or "&" in target:
                 return part and target.replace("&", "").strip()
             return part if "[" in part else None

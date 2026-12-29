@@ -411,3 +411,82 @@ __device__ int plus(int x) { return x + 1; }
 __device__ int step() { static int hits = 7; return plus(hits); }
 """
     assert translate(source + in_a_kernel("out[0] = step();"), target)
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+@pytest.mark.parametrize(
+    "outside, body, expected",
+    [
+        (
+            "__device__ void q() { using T = int&; }",
+            "using T = int; T t = s; return t++;",
+            [7, 7],
+        ),
+        (
+            "__device__ void q() { using T = int; }",
+            "using T = int&; T t = s; return t++;",
+            [7, 8],
+        ),
+        ("using T = int&;", "using T = int; T t = s; return t++;", [7, 7]),
+        ("using T = int;", "using T = int&; T t = s; return t++;", [7, 8]),
+        ("using T = int&;", "{ using T = int; T t = s; t++; } return s;", [7, 7]),
+        ("using T = int;", "{ using T = int&; } T t = s; return t++;", [7, 7]),
+        (
+            "using T = int;",
+            "using U = T; { using T = int&; U t = s; t++; } return s;",
+            [7, 7],
+        ),
+        ("using T = int;", "T t = s; using T = int&; return t++;", [7, 7]),
+        (
+            "struct A { using T = int&; }; struct B { using T = int; };",
+            "B::T t = s; return t++;",
+            [7, 7],
+        ),
+        (
+            "struct A { using T = int; }; struct B { using T = int&; };",
+            "B::T t = s; return t++;",
+            [7, 8],
+        ),
+        (
+            "using T = int; __device__ int f(T x) { return x++; }",
+            "using T = int&; return f(s);",
+            [7, 7],
+        ),
+    ],
+)
+def test_an_alias_is_the_one_in_scope(
+    tmp_path, translate, target, outside, body, expected
+):
+    source = f"{outside}\n__device__ int step() {{ static int s = 7; {body} }}\n"
+    code = translate(source + in_a_kernel("out[0] = step(); out[1] = step();"), target)
+    caller = (
+        "float* o; void compute_main() { int v[2]; k(v); o[0] = v[0]; o[1] = v[1]; }"
+    )
+    assert run_on_host(tmp_path, f"{code}\n{caller}", {"o": [0, 0]})["o"] == expected
+
+
+def test_an_alias_of_another_function_does_not_move_the_variable(translate):
+    source = """
+__device__ void q() { using T = int&; }
+__device__ int step() { static int hits = 7; using T = int; T t = hits; return t++; }
+"""
+    assert translate(source + in_a_kernel("out[0] = step();"), "metal")
+
+
+@pytest.mark.parametrize(
+    "outside, body",
+    [
+        ("using T = int&;", "using U = T; { using T = int; U t = s; t++; } return s;"),
+        ("using T = int&;", "{ using T = int; } T t = s; return t++;"),
+        ("using T = int;", "{ using T = int&; T t = s; t++; } T u = s; return u++;"),
+        (
+            "using T = int&; __device__ int f(T x) { return x++; }",
+            "using T = int; return f(s);",
+        ),
+    ],
+)
+def test_a_reference_alias_in_scope_moves_the_variable(translate, outside, body):
+    # The importers themselves mix up some of these aliases, so the values are not compared.
+    source = f"{outside}\n__device__ int step() {{ static int s = 7; {body} }}\n"
+    code = translate(source + in_a_kernel("out[0] = step();"))
+    assert re.search(r"var<(device|storage, read_write)> (step_)?s: ", code)
