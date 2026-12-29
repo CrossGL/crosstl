@@ -14,7 +14,8 @@ subgroup holds the same value for it:
 
 * entry parameters bound to a workgroup or subgroup system value
   (``gl_WorkGroupID``, ``gl_SubgroupID`` and the like) or to read-only
-  ``constant`` memory;
+  ``constant`` memory or storage covered by the checked immutable binding
+  contract.
 * helper parameters whose argument is subgroup-uniform at every call from a
   reachable function;
 * locals each of whose declarations has a subgroup-uniform initializer and
@@ -23,7 +24,7 @@ subgroup holds the same value for it:
 
 Expressions combine such names with literals, side-effect-free operators,
 conversions, a few pure builtins, pure user functions and element reads of
-read-only ``constant`` memory at uniform positions. The analysis is
+immutable memory at uniform positions. The analysis is
 conservative: anything else is treated as varying.
 """
 
@@ -46,6 +47,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .uniform_returns import storage_load_call
 
 # System values every invocation of a software subgroup shares.
 SUBGROUP_UNIFORM_SEMANTICS = frozenset(
@@ -207,6 +209,9 @@ class _Uniformity:
                 return False
             if name in self.user_functions:
                 known = name in self.pure
+            elif storage_load_call(name, node.arguments):
+                resource, index = node.arguments
+                return resource.name in self.constant_roots and self.expression(index)
             else:
                 known = name in _PURE_BUILTINS or _CONVERSIONS.fullmatch(name)
             return bool(known) and all(
@@ -238,7 +243,14 @@ def _written_names(function, functions, walk_ast, map_operator):
 
 
 def _local_uniformity(
-    function, parameters, functions, pure, walk_ast, map_operator, written
+    function,
+    parameters,
+    functions,
+    pure,
+    walk_ast,
+    map_operator,
+    written,
+    immutable_storage,
 ):
     """The ``_Uniformity`` of ``function`` given its uniform ``parameters``."""
     all_parameters = {parameter.name for parameter in function.parameters or []}
@@ -254,6 +266,12 @@ def _local_uniformity(
         if isinstance(node, VariableNode):
             declarations.setdefault(node.name, []).append(node)
     names = set(parameters) - written
+    if immutable_storage:
+        # A moved or shadowed view of immutable storage can still
+        # point at different elements across lanes.
+        immutable = (immutable_storage & all_parameters) - written - declarations.keys()
+        constant_roots.update(immutable)
+        names.update(immutable)
     while True:
         uniformity = _Uniformity(names, constant_roots, pure, functions, map_operator)
         added = {
@@ -274,12 +292,21 @@ def _local_uniformity(
         names |= added
 
 
-def subgroup_uniformity(ast, entries, walk_ast, map_operator, pure=frozenset()):
+def subgroup_uniformity(
+    ast,
+    entries,
+    walk_ast,
+    map_operator,
+    pure=frozenset(),
+    *,
+    immutable_storage=frozenset(),
+):
     """Map ``id(function)`` to the ``_Uniformity`` of each reachable function.
 
     ``entries`` are the code generator's ``(stage, function, config)``
     records; only compute entries seed the analysis. ``pure`` names user
     overload sets that only compute a value from their arguments.
+    Only the selected entry owns the validated immutable storage bindings.
     """
     functions = {}
     for node in walk_ast(ast):
@@ -322,6 +349,7 @@ def subgroup_uniformity(ast, entries, walk_ast, map_operator, pure=frozenset()):
                 walk_ast,
                 map_operator,
                 written[key],
+                immutable_storage if key in root_ids else frozenset(),
             )
             for key, function in reachable.items()
         }

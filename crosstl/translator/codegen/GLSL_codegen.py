@@ -2884,6 +2884,7 @@ class GLSLCodeGen(
                     self.glsl_software_subgroup_stage_entries(ast, target_stage),
                     self.walk_ast,
                     self.map_operator,
+                    immutable_storage=self.glsl_immutable_storage_names,
                 )
             ast = converge_subgroup_guarded_returns(
                 ast, self.walk_ast, self.map_operator
