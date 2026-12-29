@@ -341,12 +341,50 @@ def _essl(name: str, source: str, scratch: str) -> Verdict:
 _GLES_VERSION = re.compile(r"\A(?:\s|//[^\n]*\n)*#\s*version\s+3[012]0\s+es\b")
 
 
+_ES_PATCH_STAGES = ("tessellation-control", "tessellation-evaluation")
+
+
+def gles_patch_source(
+    source: str, stage: str, scratch: str
+) -> tuple[str, Verdict | None]:
+    """Use the same stage as the project host for a guarded ES hull/domain pair.
+
+    glslang can accept an empty ES translation unit when both stage guards
+    are inactive. Check the raw file too so a malformed conditional cannot
+    disappear during stage selection. Do not inject reserved GL_ names.
+    """
+    if (
+        stage not in _ES_PATCH_STAGES
+        or "GL_TESS_" not in source
+        or not _GLES_VERSION.match(source)
+    ):
+        return source, None
+    from crosstl.project.pipeline import _toolchain_smoke_stdin
+
+    original = Path(scratch, "guarded." + GLSL_STAGES[stage])
+    original.write_text(source, encoding="utf-8")
+    selected = _toolchain_smoke_stdin("opengl", ["-S", GLSL_STAGES[stage]], original)
+    if selected != source:
+        syntax = run([*command("glslangValidator"), original.name], scratch)
+        if not syntax.accepted:
+            return "", syntax
+    return selected, None
+
+
 def _gles(name: str, source: str, stage: str, target: str, scratch: str) -> Verdict:
     """Check a shader with glslang as GLSL ES 3.00, 3.10 or 3.20, as its ``#version`` line names."""
     if not _GLES_VERSION.match(source):
         return Verdict(
             False, "error: the shader does not begin with #version 300, 310 or 320 es"
         )
+    if stage in _ES_PATCH_STAGES:
+        selected, error = gles_patch_source(source, stage, scratch)
+        if error:
+            return error
+        if selected != source:
+            name = "selected." + GLSL_STAGES[stage]
+            Path(scratch, name).write_text(selected, encoding="utf-8")
+        return _glsl(name, selected, stage, target, scratch, link=True)
     return _glsl(name, source, stage, target, scratch)
 
 
@@ -600,7 +638,9 @@ COMPILE_ARGUMENTS = {
 }
 
 
-def _glsl(name: str, source: str, stage: str, target: str, scratch: str) -> Verdict:
+def _glsl(
+    name: str, source: str, stage: str, target: str, scratch: str, *, link: bool = False
+) -> Verdict:
     # GL_EXT_ray_tracing and GL_EXT_mesh_shader exist only for SPIR-V 1.4 and later, so those shaders are checked
     # for Vulkan, as are probes whose feature only GLSL for Vulkan has.
     if stage in SPIRV_1_4_STAGES:
@@ -612,6 +652,8 @@ def _glsl(name: str, source: str, stage: str, target: str, scratch: str) -> Verd
     sized = host_sized_glsl(source)
     if sized != source:
         Path(scratch, name).write_text(sized)
+    if link:
+        environment.append("-l")
     return run([*command("glslangValidator"), *environment, name], scratch)
 
 
