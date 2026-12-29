@@ -23,13 +23,13 @@ from __future__ import annotations
 
 from .. import ast as A
 from .constant_calls import program_evaluators
+from .enumerators import enumerations, is_scalar_enumeration
 from .hub_types import INT32, type_from_node
 from .rewrite import child_slots, get_child, set_child
 from .sized_enums import lower_sized_enums
 
 __all__ = [
     "enum_values",
-    "enumerator_names",
     "integer_value",
     "lower_enum_values",
     "scalar_enum_names",
@@ -53,14 +53,6 @@ _OPERATORS = {
     "&": lambda a, b: a & b,
 }
 _SIGNS = {"-": lambda a: -a, "+": lambda a: a, "~": lambda a: ~a}
-
-
-def _enums(program):
-    return [
-        node
-        for node in getattr(program, "structs", None) or []
-        if isinstance(node, A.EnumNode)
-    ]
 
 
 def integer_value(node, values):
@@ -122,7 +114,7 @@ def enum_values(program) -> dict:
     """``{"E::A": value}`` for every enumerator whose value is a constant integer expression."""
     values = {}
     initializers = _Initializers(program)
-    for enum in _enums(program):
+    for enum in enumerations(program):
         next_value, own = 0, {}
         for variant in getattr(enum, "variants", None) or []:
             value = next_value
@@ -139,29 +131,12 @@ def enum_values(program) -> dict:
     return values
 
 
-def _is_scalar_enum(enum):
-    """Whether ``enum`` has no payload variants, so each of its values is an integer."""
-    return not any(
-        getattr(variant, "fields", None) or getattr(variant, "data", None)
-        for variant in getattr(enum, "variants", None) or []
-    )
-
-
 def scalar_enum_names(program) -> frozenset:
     """The names of the program's enums without payload variants: their values are integers, not aggregates."""
     return frozenset(
-        enum.name for enum in _enums(program) if enum.name and _is_scalar_enum(enum)
-    )
-
-
-def enumerator_names(program) -> frozenset:
-    """``E::A`` for every enumerator of an enum without payloads; each is a constant expression (C++17 10.2)."""
-    return frozenset(
-        f"{enum.name}::{variant.name}"
-        for enum in _enums(program)
-        if enum.name and _is_scalar_enum(enum)
-        for variant in getattr(enum, "variants", None) or []
-        if getattr(variant, "name", None)
+        enum.name
+        for enum in enumerations(program)
+        if enum.name and is_scalar_enumeration(enum)
     )
 
 
@@ -175,7 +150,7 @@ def lower_enum_values(program, target, *, source="") -> int:
     """Fold enumerator array extents and rewrite conversions to enum types for ``target``; returns the count."""
     if str(target or "").lower() in _CARRYING or not isinstance(program, A.ShaderNode):
         return 0
-    enums = {enum.name: enum for enum in _enums(program) if enum.name}
+    enums = {enum.name: enum for enum in enumerations(program) if enum.name}
     if not enums:
         return 0
     for enum in enums.values():

@@ -34,6 +34,7 @@ from contextlib import contextmanager
 from .. import ast as A
 from .binding_constants import SPECIALIZATION_INDEX_ATTRIBUTES
 from .builtin_input_reads import stage_entries
+from .enumerators import enumerator_names
 from .hub_types import call_name, is_pure_callee, iter_functions
 from .rewrite import child_values, clone
 from .static_locals import zero_value
@@ -236,7 +237,7 @@ class _Program:
             self.functions.setdefault(function.name, []).append(function)
         self.uniform = {
             constant.name for constant in getattr(program, "constants", None) or []
-        }
+        } | enumerator_names(program)
         for scope in (program, *_stages(program)):
             for variable in (
                 getattr(scope, "global_variables", None)

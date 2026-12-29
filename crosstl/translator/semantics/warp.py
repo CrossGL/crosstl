@@ -53,6 +53,7 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..host_workgroup_size import is_compute_function_entry
+from .enumerators import enumerator_names
 from .hub_types import (
     HubType,
     TypeScope,
@@ -366,6 +367,7 @@ class WarpLegalizer:
     def run(self):
         if not self.mentions(self.program):
             return False
+        self.uniform_globals |= enumerator_names(self.program)
         for constant in getattr(self.program, "constants", None) or []:
             self.scope.declare(constant.name, constant.const_type)
             self.uniform_globals.add(constant.name)

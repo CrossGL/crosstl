@@ -15,10 +15,8 @@ import pytest
 import crosstl
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
-from crosstl.translator.semantics.enum_values import (
-    enumerator_names,
-    scalar_enum_names,
-)
+from crosstl.translator.semantics.enum_values import scalar_enum_names
+from crosstl.translator.semantics.enumerators import enumerator_names
 
 PROGRAM = textwrap.dedent("""
     shader main {

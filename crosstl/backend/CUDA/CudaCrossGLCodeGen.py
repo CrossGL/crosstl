@@ -17,6 +17,7 @@ from ..thread_hierarchy import (
     normalize_threadgroup_size_option,
 )
 from ..union_initializers import construct_unions
+from .anonymous_members import reach_anonymous_members
 from .array_extents import IntegerConstants
 from .array_pointers import pointed_array
 from .bit_fields import lower_bit_fields
@@ -401,6 +402,8 @@ class CudaToCrossGLConverter(
         matrices = self.collect_generated_matrix_helper_types(ast_node)
         hoist_static_members(ast_node, matrices)
         hoist_static_functions(ast_node, matrices)
+        # Static member functions are functions by now, and those that no kernel calls go too.
+        drop_unreferenced_functions(ast_node)
         lower_record_operators(
             ast_node,
             self.refuse_import,
@@ -408,6 +411,7 @@ class CudaToCrossGLConverter(
             derived=flatten_base_structures(ast_node, self.refuse_import),
         )
         lower_struct_methods(ast_node, self.refuse_import)
+        reach_anonymous_members(ast_node, TypeReader(ast_node), self.refuse_import)
         lower_bit_fields(ast_node, TypeReader(ast_node), self.refuse_import)
         hoist_static_locals(
             ast_node,

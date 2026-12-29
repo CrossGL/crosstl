@@ -13,7 +13,10 @@ for compute capability 8.9. Imported verbatim, such a helper makes every target 
 no kernel of this unit evaluates it. :func:`drop_unreferenced_functions` removes those functions before the import
 renders the program.
 
-Only a program that defines a kernel is pruned; one without a kernel is a library, and every function stays.
+Only a program that defines a kernel is pruned; one without a kernel is a library, and every function stays. A kernel
+template with internal linkage (``template <...> static __global__``) that the unit neither launches nor instantiates
+goes too, as llama.cpp's header of matrix products leaves one in the file that only quantizes, unless every kernel is
+such a template. A structure template that nothing names is instantiated nowhere, so it goes with its member functions.
 A function with external linkage (a plain ``__device__`` or ``__host__`` function) always stays, because another
 unit can call it, and so does an operator or conversion function, which a use need not name. Uses are counted by
 name, so every overload stays unless all uses are direct calls on records with one exact reference overload.
@@ -27,8 +30,9 @@ import re
 from collections import Counter
 from typing import Iterable
 
-from ..common_ast import FunctionCallNode, FunctionNode
+from ..common_ast import FunctionCallNode, FunctionNode, StructNode
 from .CudaAst import CudaAsmNode
+from .function_templates import template_parameters
 from .host_functions import host_functions, launched_names
 from .record_reference_calls import exact_record_overload
 from .template_instances import TypeReader
@@ -41,7 +45,7 @@ _USE_EMITTED_QUALIFIERS = frozenset(
 )
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 # The top-level lists of the CUDA program node and of the HIP program node.
-_PROGRAM_LISTS = ("functions", "kernels", "statements")
+_PROGRAM_LISTS = ("functions", "kernels", "structs", "statements")
 
 
 def _qualifiers(function) -> set[str]:
@@ -60,13 +64,13 @@ def _is_kernel(function) -> bool:
 
 def _is_use_emitted(function) -> bool:
     """Whether C++ emits ``function`` only where its unit uses it."""
+    template = bool(
+        getattr(function, "template_parameters", None)
+        or getattr(function, "generics", None)
+    )
     if _is_kernel(function):
-        return False
-    if getattr(function, "template_parameters", None) or getattr(
-        function, "generics", None
-    ):
-        return True
-    return bool(_qualifiers(function) & _USE_EMITTED_QUALIFIERS)
+        return template and "static" in _qualifiers(function)
+    return template or bool(_qualifiers(function) & _USE_EMITTED_QUALIFIERS)
 
 
 def _is_plain_name(name) -> bool:
@@ -76,6 +80,18 @@ def _is_plain_name(name) -> bool:
         and _IDENTIFIER.fullmatch(name) is not None
         and not name.startswith("operator")
     )
+
+
+def _is_candidate(item) -> bool:
+    """Whether ``item`` is left out of the program unless something names it."""
+    if isinstance(item, FunctionNode):
+        return _is_plain_name(getattr(item, "name", None)) and _is_use_emitted(item)
+    return isinstance(item, StructNode) and bool(template_parameters(item))
+
+
+def _called(item) -> str:
+    """The name that a use of ``item`` spells: ``traits`` for the specialization ``traits<T, 4>``."""
+    return str(item.name).partition("<")[0].strip()
 
 
 def _names_in(node, skip_name_of=None, selected=None) -> set[str]:
@@ -133,17 +149,32 @@ def _program_items(program) -> Iterable[object]:
 def drop_unreferenced_functions(program) -> None:
     """Remove, in place, the use-emitted functions of ``program`` that no kernel or kept declaration reaches."""
     items = list(_program_items(program))
-    if not any(isinstance(item, FunctionNode) and _is_kernel(item) for item in items):
-        return
-    candidates = [
-        item
+    kernels = {
+        id(item)
         for item in items
-        if isinstance(item, FunctionNode)
-        and _is_plain_name(getattr(item, "name", None))
-        and _is_use_emitted(item)
-    ]
-    if not candidates:
+        if isinstance(item, FunctionNode) and _is_kernel(item)
+    }
+    if not kernels:
         return
+    candidates = [item for item in items if _is_candidate(item)]
+    dropped = _unreached(program, candidates)
+    if kernels <= dropped:
+        # Every kernel is a template for another file to launch: they all stay, with what they call.
+        dropped = _unreached(
+            program, [item for item in candidates if id(item) not in kernels]
+        )
+    if not dropped:
+        return
+    for attribute in _PROGRAM_LISTS:
+        value = getattr(program, attribute, None)
+        if isinstance(value, list):
+            value[:] = [item for item in value if id(item) not in dropped]
+
+
+def _unreached(program, candidates) -> set[int]:
+    """The ids of the ``candidates`` that nothing else in ``program`` names, directly or through another one."""
+    if not candidates:
+        return set()
     candidate_ids = {id(candidate) for candidate in candidates}
     host = host_functions(program)
     counts = Counter(item.name for item in candidates)
@@ -182,16 +213,10 @@ def drop_unreferenced_functions(program) -> None:
         changed = False
         for candidate in candidates:
             if id(candidate) in live or (
-                candidate.name not in live_names and id(candidate) not in exact
+                _called(candidate) not in live_names and id(candidate) not in exact
             ):
                 continue
             live.add(id(candidate))
             live_names |= _names_in(candidate, skip_name_of=candidate, selected=resolve)
             changed = True
-    dropped = candidate_ids - live
-    if not dropped:
-        return
-    for attribute in _PROGRAM_LISTS:
-        value = getattr(program, attribute, None)
-        if isinstance(value, list):
-            value[:] = [item for item in value if id(item) not in dropped]
+    return candidate_ids - live

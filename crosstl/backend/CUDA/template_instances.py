@@ -70,7 +70,7 @@ from .numeric_limits import NUMERIC_LIMITS
 from .parameter_packs import expanded, pack_length
 from .record_reference_calls import exact_record_overload
 from .record_templates import RecordTemplates, is_record_template, strip_declarator
-from .record_types import walk
+from .record_types import walk, with_anonymous_members
 from .std_array_types import array_parts, extents_spelling
 from .type_traits import fold_traits, has_types, keep_chosen_branches, names_traits
 
@@ -930,7 +930,9 @@ class TypeReader:
     def add_record(self, record):
         """Know the members and member functions of the structure ``record``."""
         members = getattr(record, "members", None) or []
-        self.members[str(record.name)] = dict(map(_parameter, members))
+        self.members[str(record.name)] = with_anonymous_members(
+            dict(map(_parameter, members)), self.members
+        )
         methods = self.methods[str(record.name)] = {}
         for item in [
             *members,

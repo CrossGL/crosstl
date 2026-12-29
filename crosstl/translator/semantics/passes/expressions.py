@@ -52,6 +52,7 @@ from ..union_byte_updates import write_out_union_byte_updates
 from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_union_word_views
 from ..unused_templates import drop_unused_templates
+from ..unused_unions import drop_unused_unions
 from ..value_checks import check_values
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
@@ -100,6 +101,7 @@ def run(program, report, entry_point=None) -> None:
         # An enumeration that is a number now has a number's zero.
         zero_empty_scalar_initializers(program, report.target)
     lower_local_references(program, report.target)
+    drop_unused_unions(program, report.target)
     write_out_union_byte_updates(program, report.target)
     split_union_word_views(program, report.target)
     read_union_lanes(program, report.target)

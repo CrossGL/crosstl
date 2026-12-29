@@ -15,7 +15,7 @@ import re
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .enum_values import enumerator_names
+from .enumerators import enumerator_names
 from .hub_types import iter_functions
 from .rewrite import child_slots, get_child
 

@@ -1,4 +1,4 @@
-"""One entry of a Metal file full of instantiations, as MLX's and llama.cpp's are, is read without the others."""
+"""Entries of a Metal file full of instantiations, as MLX's and llama.cpp's are, are read without the others."""
 
 import pytest
 
@@ -21,21 +21,24 @@ NAMES = ("scale_int", "scale_uint", "scale_float")
 
 
 @pytest.mark.parametrize(
-    "entry, kept",
+    "entries, kept",
     (
-        ("scale_uint", ("scale_uint",)),
-        ("plain", ()),
-        ("bare", ()),
-        ("absent", NAMES),
-        (None, NAMES),
+        (("scale_uint",), ("scale_uint",)),
+        (("scale_float", "scale_int"), ("scale_int", "scale_float")),
+        (("plain", "scale_uint"), ("scale_uint",)),
+        (("plain",), ()),
+        (("bare", "plain"), ()),
+        (("absent",), NAMES),
+        (("absent", "scale_uint"), NAMES),
+        ((), NAMES),
     ),
 )
-def test_only_the_instantiation_of_the_entry_is_read(tmp_path, entry, kept):
+def test_only_the_instantiations_of_the_entries_are_read(tmp_path, entries, kept):
     text = materialize_metal_source_for_target(
         source=SOURCE,
         file_path=tmp_path / "scale.metal",
         target="opengl",
-        entry_point=entry,
+        entry_points=entries,
     ).text
     assert tuple(name for name in NAMES if f'"{name}"' in text) == kept
 
@@ -45,5 +48,6 @@ def test_only_the_instantiation_of_the_entry_is_read(tmp_path, entry, kept):
 def test_every_way_to_ask_for_an_entry_gives_the_same(tmp_path, target, entry):
     path = tmp_path / "scale.metal"
     path.write_text(SOURCE, encoding="utf-8")
-    several = crosstl.translate_entries(str(path), target, [*NAMES, "plain", "bare"])
-    assert crosstl.translate(str(path), target, entry_point=entry) == several[entry]
+    alone = crosstl.translate(str(path), target, entry_point=entry)
+    for entries in ([*NAMES, "plain", "bare"], ["scale_uint", "plain", "bare"]):
+        assert crosstl.translate_entries(str(path), target, entries)[entry] == alone

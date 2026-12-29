@@ -68,6 +68,7 @@ from ..common_ast import (
 from .CudaAst import AtomicOperationNode, CudaBuiltinNode, SharedMemoryNode
 from .keyword_renames import source_identifier_names
 from .parameter_defaults import parameter_default
+from .record_types import with_anonymous_members
 
 __all__ = ["StructMethodDialect", "lower_struct_methods"]
 
@@ -395,6 +396,8 @@ class _StructMethodLowering:
             }
             for name, struct in self.records.items()
         }
+        for name, fields in self.fields.items():
+            self.fields[name] = with_anonymous_members(fields, self.fields)
         self.static_fields = {
             name: {
                 str(member.name)

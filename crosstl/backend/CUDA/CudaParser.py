@@ -7,6 +7,7 @@ from crosstl.translator.loop_controls import (
 )
 from crosstl.translator.refusals import CudaSyntaxError
 
+from .anonymous_members import name_anonymous_members
 from .comparison_tokens import mark_comparisons
 from .CudaAst import (
     BreakNode,
@@ -24,7 +25,7 @@ from .namespace_qualifiers import (
     refuse_namespace_member_collisions,
     strip_namespace_qualifiers,
 )
-from .nested_records import name_anonymous_records, place_records
+from .nested_records import name_anonymous_records, name_typedef_records, place_records
 from .parsing.aliases import CudaAliasMixin
 from .parsing.control_flow import CudaControlFlowMixin
 from .parsing.expressions import CudaExpressionMixin
@@ -385,11 +386,16 @@ class CudaParser(
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
             tokens, kind=lambda token: token[0], value=lambda token: token[1]
         )
-        tokens = name_anonymous_records(
-            tokens,
-            lambda token: token[1],
-            lambda text: CudaLexer(text).tokenize()[:-1],
-        )
+        for name_records in (
+            name_typedef_records,
+            name_anonymous_members,
+            name_anonymous_records,
+        ):
+            tokens = name_records(
+                tokens,
+                lambda token: token[1],
+                lambda text: CudaLexer(text).tokenize()[:-1],
+            )
         tokens = place_records(
             tokens,
             lambda token: token[1],

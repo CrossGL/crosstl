@@ -703,6 +703,8 @@ class HipToCrossGLConverter(
         share_switch_declarations(ast_node)
         hoist_static_members_of_statements(ast_node)
         hoist_static_functions_of_statements(ast_node)
+        # Static member functions are functions by now, and those that no kernel calls go too.
+        drop_unreferenced_functions(ast_node)
         lower_hip_struct_methods(
             ast_node,
             self.refuse_import,

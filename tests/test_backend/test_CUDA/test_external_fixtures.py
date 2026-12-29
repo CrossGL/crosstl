@@ -3461,37 +3461,27 @@ def test_cuda_samples_dxtc_bitfield_struct_members_parse_and_codegen():
     """
 
     ast = parse_cuda(source)
-    color16, block = ast.structs
-    crossgl, message = cuda_import_partial_output(
-        CudaToCrossGLConverter().generate, ast
-    )
-
-    # The parser drops the bit-field widths and flattens both anonymous aggregates, so neither record keeps the
-    # storage the source gives it: Color16's b, g and r share one 16-bit word, and BlockDXT1's row and indices
-    # overlap. Both are refused instead of being written with members that do not share storage.
-    assert "CUDA union 'Color16': member 'b' belongs to an anonymous struct" in message
-    assert (
-        "CUDA struct 'BlockDXT1' has anonymous union members 'row', 'indices'"
-        in message
-    )
-
-    assert [(member.vtype, member.name) for member in color16.members] == [
+    fields, color16, rows, block = ast.structs
+    assert [(member.vtype, member.name) for member in fields.members] == [
         ("unsigned short", "b"),
         ("unsigned short", "g"),
         ("unsigned short", "r"),
-        ("unsigned short", "u"),
     ]
     assert [(member.vtype, member.name) for member in block.members] == [
         ("Color16", "col0"),
         ("Color16", "col1"),
-        ("unsigned char[4]", "row"),
-        ("unsigned int", "indices"),
+        (rows.name, "cgl_union1"),
     ]
-    assert "u16 b;" in crossgl
-    assert "u16 g;" in crossgl
-    assert "u16 r;" in crossgl
-    assert "u16 u;" in crossgl
-    assert " : 5" not in crossgl
+    crossgl = CudaToCrossGLConverter().generate(ast)
+
+    # Color16's b, g and r share one 16-bit word with u, and BlockDXT1's row shares its bytes with indices.
+    assert "@union_layout(2, 2, little_endian, cuda) struct Color16 {" in crossgl
+    assert f"@union_member_layout(0, 2, 2) {fields.name} cgl_struct0;" in crossgl
+    assert "u16 cgl_bits0;" in crossgl
+    assert "@union_member_layout(0, 2, 2) u16 u;" in crossgl
+    assert f"@union_layout(4, 4, little_endian, cuda) struct {rows.name} {{" in crossgl
+    assert "@union_member_layout(0, 4, 1) array<u8, 4> row;" in crossgl
+    assert "@union_member_layout(0, 4, 4) u32 indices;" in crossgl
     assert_crossgl_reparse(crossgl)
 
 
