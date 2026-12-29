@@ -16,6 +16,7 @@ MISSING = "slangc or spirv-dis is not installed"
 COUNTER = "native counter probe failed the host check: computes different results from the native probe\n"
 IMAGE = "native image probe failed the host check: computes different results from the native probe\n"
 SHARED = "native shared probe failed the host check: computes different results from the native probe\n"
+PIXELS = "native fragment pixels differ from the expected framebuffer"
 
 
 def _row(*features, language="rust", direction="output"):
@@ -571,6 +572,9 @@ def _runtime_cell(target, *features, source="spirv"):
             "shared-2d-array",
             "native shared probe failed the host check: writes outside its output buffer or into its input buffer",
         ),
+        ("stage", "fragment", PIXELS),
+        ("graphics", "front-facing", PIXELS),
+        ("control-flow", "discard", PIXELS),
         (
             "function",
             "atomicCounter",
@@ -730,6 +734,26 @@ def test_unverified_shared_memory_exchanges_are_not_diagnoses(reason):
     feature = _supported(
         "shared-memory",
         category="compute",
+        linked=device,
+        unrun=[f"on {device}, {reason}"],
+    )
+    assert not _rows(_row(feature, language="gles")).findings
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "the translation needs a different fragment interface",
+        "missing ES fragment context",
+        "native fragment pixels differ",
+        PIXELS + "\nunrelated diagnostic",
+    ],
+)
+def test_unverified_fragment_pixels_are_not_diagnoses(reason):
+    device = "opengles-llvmpipe"
+    feature = _supported(
+        "fragment-coordinate",
+        category="graphics",
         linked=device,
         unrun=[f"on {device}, {reason}"],
     )

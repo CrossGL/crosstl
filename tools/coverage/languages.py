@@ -76,7 +76,8 @@ class GLSL(Dialect):
             "    uint i = 0u;",
         ]
         lines += [f"    {line}" for line in body]
-        return "\n".join(lines + ["    color = vec4(0.0);", "}"]) + "\n"
+        color = parts.get("fragment_color", "vec4(0.0)")
+        return "\n".join(lines + [f"    color = {color};", "}"]) + "\n"
 
     def geometry(self, buffers: list[Buffer], body: list[str], **parts) -> str:
         lines = [

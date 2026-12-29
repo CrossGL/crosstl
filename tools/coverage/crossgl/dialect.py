@@ -152,8 +152,8 @@ class CrossGL(Dialect):
         return f"input.{name}"
 
     def fragment(self, buffers: list[Buffer], body: list[str], **parts) -> str:
-        # The stage inputs and the colour are those of every native fragment probe, so that the translation has
-        # the host interface of the native probe: no input but the feature's and a constant colour.
+        # Keep the native probe's interface. Direct draws can expose a computed colour.
+        color = parts.get("fragment_color", "vec4(0.0)")
         inputs = parts.get("inputs", ())
         lines = ["shader Probe {"]
         lines += [f"    {line}" for line in parts.get("prelude", ())]
@@ -178,7 +178,7 @@ class CrossGL(Dialect):
         ]
         lines += [f"            {line}" for line in body]
         lines += [
-            "            output.color = vec4(0.0);",
+            f"            output.color = {color};",
             "            return output;",
             "        }",
             "    }",

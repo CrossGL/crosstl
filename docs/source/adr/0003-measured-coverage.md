@@ -350,6 +350,15 @@ zero divisors and both ways to enter the second branch. Lanes 3 and 4 of every g
 initial output words. A native probe that deviates from this pattern cannot serve as a reference.
 Once the reference matches, a missing or extra write in the translation counts as a wrong result.
 
+The ES worker draws selected fragment stages before compute dispatches. It renders a 4 by 4
+viewport inside a 6 by 6 RGBA32F framebuffer with both triangle windings. A host calculation
+checks every component, including discarded pixels, the border, fragment coordinates, flat
+interpolation and both attachments of the multiple-output probe. The native shader must agree
+with this calculation before the translated shader can earn a readback.
+For direct ES derivatives, three smooth input planes have distinct, nonzero slopes along each
+axis. Per-pixel outputs expose every signed derivative or absolute width and an independent
+varying in alpha. Pair and IR checks keep the original buffer-based probes.
+
 The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a
 fused multiply-add gives the same value. Constants should sum exactly before an input joins the sum, because Mesa
