@@ -191,7 +191,7 @@ class Binding(NamedTuple):
     ``view`` a whole storage buffer. ``null`` passes nothing.
     ``shared`` is a pointer into a local variable that another pointer argument points into too: the parameter
     ``root`` holds the variable, and each of them passes its indices. A pointer into a ``constant`` argument that is
-    no buffer takes the object, or its array, by value.
+    no buffer takes the object, or its array, by value, and so does a ``fixed`` one into a local constant.
     ``moved`` is a pointer passed by reference that the helper changes, whose indices are ``inout``. Where a call
     passes one pointer to several such parameters, ``indices`` names the one whose indices the others share.
     """
@@ -203,6 +203,7 @@ class Binding(NamedTuple):
     constant: bool = False
     moved: bool = False
     indices: str = ""
+    fixed: bool = False
 
 
 class Instance:
@@ -226,6 +227,13 @@ class Instance:
             for name in _members(place)
             if name is not None
         }
+
+    def is_fixed(self, place):
+        """Whether ``place`` is a part of a local constant, also of one that a caller passed."""
+        binding = self.bindings.get(place.root)
+        if binding is not None:
+            return binding.fixed
+        return self.info.constants.get(place.root, False)
 
 
 def _stages(program):
@@ -824,8 +832,13 @@ class PointerLowering:
             elif place.path and place.path[-1][0] == INDEX:
                 raise _Unlowerable(name)
         key = self.types.key(declared)
-        constant = place.space == "constant"
-        return Binding(kind, type_key=key, constant=constant), declared, place
+        binding = Binding(
+            kind,
+            type_key=key,
+            constant=place.space == "constant",
+            fixed=instance.is_fixed(place),
+        )
+        return binding, declared, place
 
     def _bind_shared(self, instance, callee, name, place, holders):
         """Bind one of several pointers into one local variable: the first passes the variable, each its indices."""
@@ -839,6 +852,7 @@ class PointerLowering:
             raise _Unlowerable(name)
         holder = holders.setdefault(place.root, name)
         binding = Binding("shared", holder, place.shape, self.types.key(value_type))
+        binding = binding._replace(fixed=instance.is_fixed(place))
         declared = value_type if holder == name else callee.pointers[name]
         return binding, declared, place
 

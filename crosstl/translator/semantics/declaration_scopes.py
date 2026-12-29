@@ -322,29 +322,43 @@ def separate_pointer_names(program, is_pointer=None) -> None:
     """Give the locals of a function that share a name with one of its pointers names of their own.
 
     ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each. ``is_pointer`` tells the types that count as pointers.
+    Without it, arrays of two types with one name, whose first elements two calls point at, are named apart too.
     """
+    arrays = is_pointer is None
     is_pointer = is_pointer or _is_pointer
     taken = None
     for function in iter_functions(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
         parameters = [p.name for p in function.parameters or []]
-        kinds = {}
-        for name, pointer in [
-            *((p.name, is_pointer(p.param_type)) for p in function.parameters or []),
+        types = {}
+        for name, declared in [
+            *((p.name, p.param_type) for p in function.parameters or []),
             *(
-                (node.name, is_pointer(node.var_type))
+                (node.name, node.var_type)
                 for node in function.body.walk()
                 if isinstance(node, A.VariableNode)
             ),
         ]:
-            kinds.setdefault(name, []).append(pointer)
-        names = {name for name, found in kinds.items() if len(found) > 1 and any(found)}
+            types.setdefault(name, []).append(declared)
+        names = {
+            name
+            for name, found in types.items()
+            if len(found) > 1
+            and (any(map(is_pointer, found)) or (arrays and _are_other_arrays(found)))
+        }
         if names:
             if taken is None:
                 taken = declared_names(program, include_reads=True)
             renamer = ScopedRenamer(taken, _repeats(names, parameters))
             renamer.statements(function.body.statements or [], {})
+
+
+def _are_other_arrays(types):
+    """Whether one of ``types`` is an array and another one of them a type of its own."""
+    return any(isinstance(node, A.ArrayType) for node in types) and (
+        len({repr(node) for node in types}) > 1
+    )
 
 
 def _is_pointer(node):
