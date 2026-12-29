@@ -12,13 +12,33 @@ LANGUAGES = frozenset({"glsl", "hlsl", "slang", "spirv", "wgsl", "rust"})
 _INTERPOLATION = {
     "flat-interpolation": "Flat",
     "noperspective-interpolation": "NoPerspective",
+    "sample-interpolation": "Sample",
+    "centroid-interpolation": "Centroid",
 }
+_SAMPLE_BUILTINS = {
+    "sample-index": ("Input", "BuiltIn", "SampleId", 1),
+    "sample-mask-input": ("Input", "BuiltIn", "SampleMask", 1),
+    "sample-mask": ("Output", "BuiltIn", "SampleMask", 1),
+}
+_STANDARD_SAMPLES = {"sample-interpolation", "centroid-interpolation"}
+_SAMPLES = {*_SAMPLE_BUILTINS, *_STANDARD_SAMPLES}
+_SAMPLE_CLEAR = (-51, -52, -53, -54)
+# Vulkan standard sample locations for VK_SAMPLE_COUNT_4_BIT, in sample index order.
+_SAMPLE_LOCATIONS = ((0.375, 0.125), (0.875, 0.375), (0.125, 0.625), (0.625, 0.875))
+_INT32 = (("OpTypeInt", ["32", "0"]), ("OpTypeInt", ["32", "1"]))
+_ROUTES = {"layer": "Layer", "viewport-index": "ViewportIndex"}
+_INTEGER_INPUTS = {"PrimitiveId", "SampleId", *_ROUTES.values()}
+_DEPTH = ("fragment-depth", "conservative-depth")
 PROBES = {
     **dict.fromkeys(_INTERPOLATION, "graphics"),
     "fragment": "stage",
     "discard": "control-flow",
     "front-facing": "graphics",
     "primitive-id": "graphics",
+    "point-coordinate": "graphics",
+    **dict.fromkeys(_DEPTH, "graphics"),
+    **dict.fromkeys(_ROUTES, "graphics"),
+    **dict.fromkeys(_SAMPLE_BUILTINS, "graphics"),
     "fragment-coordinate": "graphics",
     "multiple-render-targets": "graphics",
 }
@@ -26,6 +46,12 @@ NOT_SELECTED = "no Vulkan runtime was selected for a fragment draw"
 
 
 def _supported(language: str, target: str, name: str) -> bool:
+    # The regular DirectX and WGSL templates have no rasterized point input.
+    # A Vulkan-only DXC output profile does not supply the native HLSL half.
+    if name == "point-coordinate" and language in ("hlsl", "wgsl"):
+        return False
+    if language == "wgsl" and (name == "conservative-depth" or name in _ROUTES):
+        return False
     if language == "rust":
         return (
             name in rustgpu.FRAGMENT_PROFILES
@@ -79,12 +105,46 @@ def _primitive(x: int, y: int) -> int:
     return 2 * (x // 2) + int(2 * (x % 2) + y >= 3)
 
 
+def _sample_pixels(name: str):
+    # The reader emits one plane per sample. Full sample shading restricts
+    # the incoming coverage mask to the current invocation's sample bit.
+    for sample, (dx, dy) in enumerate(_SAMPLE_LOCATIONS):
+        for y in range(4):
+            for x in range(4):
+                if name == "centroid-interpolation" and (x, sample) not in (
+                    (0, 2),
+                    (3, 1),
+                ):
+                    # Only one of the standard samples lies inside each edge strip.
+                    yield _SAMPLE_CLEAR
+                    continue
+                if name in _STANDARD_SAMPLES:
+                    yield ((x + dx) / 4, (y + dy) / 4, 0, 1)
+                    continue
+                if name == "sample-mask" and sample != 0:
+                    # The probe writes mask 1. Untouched samples retain the
+                    # multisample input clear, not any readback plane's clear.
+                    yield _SAMPLE_CLEAR
+                    continue
+                uv = (0.625, 0.25) if x < 2 else (0.125, 0.875)
+                value = (
+                    sample
+                    if name == "sample-index"
+                    else int(name == "sample-mask-input" and sample == 0)
+                )
+                yield (*uv, value, 1)
+
+
 def expected(name: str):
-    """Expected RGBA32F words in attachment, row, column and channel order."""
+    """RGBA32F words in attachment, row, column and channel order, then any depth plane."""
     import numpy as np
 
+    if name in _SAMPLES:
+        return (
+            np.asarray(list(_sample_pixels(name)), dtype="<f4").reshape(-1).view("<u4")
+        )
     values = []
-    for attachment in range(2 if name == "multiple-render-targets" else 1):
+    for attachment in range(2 if name in ("multiple-render-targets", "layer") else 1):
         for y in range(4):
             for x in range(4):
                 u, v = (x + 0.5) / 4, (y + 0.5) / 4
@@ -93,6 +153,17 @@ def expected(name: str):
                     u, v = ((0, 0), (0, 1), (0.5, 0), (1, 0))[_primitive(x, y)]
                 if name == "discard" and x < 2:
                     values.extend((-11, -12, -13, -14))
+                elif name in _ROUTES:
+                    # Both quads write into one image for separate viewports.
+                    # A layer draw writes each quad into its own image plane.
+                    side = x // 2
+                    if name == "layer" and side != attachment:
+                        values.extend((-11, -12, -13, -14))
+                    else:
+                        values.extend((u, v, side, 1))
+                elif name == "point-coordinate":
+                    # Centered 4x4 point coordinates, plus the separate UV varying.
+                    values.extend((u, v, 0.625, 1))
                 elif name == "primitive-id":
                     values.extend((u, v, _primitive(x, y), 1))
                 elif name == "fragment-coordinate":
@@ -101,6 +172,9 @@ def expected(name: str):
                     values.extend((v, u, 1, 1))
                 else:
                     values.extend((u, v, 0, 1))
+    if name in _DEPTH:
+        # The fragment writes uv.x * 0.5 + 0.25, regardless of raster depth.
+        values.extend([0.3125, 0.4375, 0.5625, 0.6875] * 4)
     return np.asarray(values, dtype="<f4").view("<u4")
 
 
@@ -114,14 +188,36 @@ def _uv_location(source: str, language: str) -> int:
     return 0
 
 
+def _sample_mask(opcode, args, definitions):
+    # Exactly one 32-bit word covers four samples. Neither a scalar nor a
+    # specialization-dependent length describes this interface.
+    if opcode != "OpTypeArray" or definitions[args[0]] not in _INT32:
+        return False
+    operation, length = definitions[args[1]]
+    return (
+        operation == "OpConstant"
+        and length[1:] == ["1"]
+        and definitions[length[0]] in _INT32
+    )
+
+
 def entry(text: str, name: str, uv_location: int = 0) -> str:
     """Reject added descriptors and changed stage interfaces before creating a pipeline."""
     from tests.conformance.interface import InterfaceChanged
 
     entries = re.findall(r'^\s*OpEntryPoint (\w+) %\S+ "([^"]+)"(.*)$', text, re.M)
     modes = re.findall(r"^\s*OpExecutionMode(?:Id)? %\S+ (\S+)", text, re.M)
-    if len(entries) != 1 or entries[0][0] != "Fragment" or modes != ["OriginUpperLeft"]:
-        raise InterfaceChanged("Expected one upper-left fragment entry")
+    required_modes = ["OriginUpperLeft"]
+    if name in _DEPTH:
+        required_modes.append("DepthReplacing")
+    if name == "conservative-depth":
+        required_modes.append("DepthGreater")
+    if (
+        len(entries) != 1
+        or entries[0][0] != "Fragment"
+        or sorted(modes) != sorted(required_modes)
+    ):
+        raise InterfaceChanged(f"Expected one fragment entry with {required_modes}")
     _, symbol, slots = entries[0]
 
     # Naga preserves offsets on local structures and DXC can mark the
@@ -164,12 +260,20 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
         if opcode != "OpTypePointer" or args[0] != kind:
             raise InterfaceChanged("Expected a fragment interface pointer")
         opcode, args = definitions[args[1]]
-        if opcode == "OpTypeBool":
+        tag, value = location[key]
+        integer_input = tag == "BuiltIn" and value in _INTEGER_INPUTS
+        if location[key] == ("BuiltIn", "SampleMask"):
+            if not _sample_mask(opcode, args, definitions):
+                raise InterfaceChanged("Expected a one-word sample mask array")
+            width = 1
+        elif opcode == "OpTypeBool":
             width = 0
+        elif integer_input and (opcode, args) in _INT32:
+            width = 1
         elif (
-            location[key] == ("BuiltIn", "PrimitiveId")
-            and opcode == "OpTypeInt"
-            and args in (["32", "0"], ["32", "1"])
+            location[key] == ("BuiltIn", "FragDepth")
+            and opcode == "OpTypeFloat"
+            and args == ["32"]
         ):
             width = 1
         elif opcode == "OpTypeVector" and definitions[args[0]] == (
@@ -179,9 +283,11 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
             width = int(args[1])
         else:
             raise InterfaceChanged("Unexpected fragment interface type")
-        if location[key] == ("BuiltIn", "PrimitiveId"):
+        if kind == "Input" and (
+            integer_input or location[key] == ("BuiltIn", "SampleMask")
+        ):
             if interpolation.pop(key, None) != "Flat":
-                raise InterfaceChanged("Expected flat primitive ID")
+                raise InterfaceChanged(f"Expected flat {location[key][1]}")
         elif kind == "Input" and location[key][0] == "Location":
             if interpolation.pop(key, None) != _INTERPOLATION.get(name):
                 raise InterfaceChanged(f"Expected {name} fragment UV interpolation")
@@ -197,8 +303,16 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
         ("Input", "Location", str(uv_location), 2),
         ("Output", "Location", "0", 4),
     ]
+    if name in _ROUTES:
+        wanted.append(("Input", "BuiltIn", _ROUTES[name], 1))
+    if name in _SAMPLE_BUILTINS:
+        wanted.append(_SAMPLE_BUILTINS[name])
     if name == "front-facing":
         wanted.append(("Input", "BuiltIn", "FrontFacing", 0))
+    if name in _DEPTH:
+        wanted.append(("Output", "BuiltIn", "FragDepth", 1))
+    if name == "point-coordinate":
+        wanted.append(("Input", "BuiltIn", "PointCoord", 2))
     if name == "primitive-id":
         wanted.append(("Input", "BuiltIn", "PrimitiveId", 1))
     if name == "fragment-coordinate":
@@ -210,25 +324,46 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
     return symbol
 
 
-def _vertex(root: Path, location: int, variable_w: bool):
+def _vertex(root: Path, location: int, variant: str):
     """Build the common vertex stage once, then validate the exact binary passed to Vulkan."""
     from tests.conformance import vulkan_draw
 
-    stem = f"tiles-{location}-{'varying' if variable_w else 'fixed'}"
-    source, binary = root / f"{stem}.vert", root / f"{stem}.spv"
-    source.write_text(vulkan_draw.vertex(location, variable_w=variable_w))
+    stem = f"tiles-{location}-{variant}"
+    return _fixture(
+        root / f"{stem}.vert",
+        (
+            vulkan_draw.point_vertex(location)
+            if variant == "point-coordinate"
+            else vulkan_draw.vertex(
+                location,
+                variable_w=variant == "noperspective-interpolation",
+                conservative_depth=variant == "conservative-depth",
+                multisample=variant == "multisample",
+                centroid=variant == "centroid-interpolation",
+                route=variant if variant in _ROUTES else "",
+            )
+        ),
+    )
+
+
+def _fixture(source: Path, shader: str):
+    """Build and validate the exact vertex or sample reader module used by the driver."""
+    root = source.parent
+    binary = source.with_suffix(".spv")
+    source.write_text(shader)
+    label = "vertex" if source.suffix == ".vert" else "sample reader"
     for tool, args in (
         ("glslangValidator", ["-V", source, "-o", binary]),
         ("spirv-val", [binary]),
     ):
         command = validators.command(tool)
         if not command:
-            return None, f"the vertex fixture requires {tool}"
+            return None, f"the {label} fixture requires {tool}"
         verdict = validators.run(
             [*command, "--target-env", validators.SPIRV_ENVIRONMENT, *args], str(root)
         )
         if not verdict.accepted:
-            return None, f"the vertex fixture failed {tool}\n{verdict.log[:400]}"
+            return None, f"the {label} fixture failed {tool}\n{verdict.log[:400]}"
     return binary, ""
 
 
@@ -260,6 +395,18 @@ def _supported_module(assembly: str, profile: str, name: str = "fragment") -> bo
     required = {"Shader"}
     if name == "primitive-id":
         required.add("Geometry")
+    # Slang's SPIR-V 1.5 uses the dedicated capabilities. The vertex
+    # fixture requires the corresponding Vulkan 1.2 feature in both cases.
+    if name == "layer":
+        required.add("ShaderLayer" if "ShaderLayer" in capabilities else "Geometry")
+    if name == "viewport-index":
+        required.add(
+            "ShaderViewportIndex"
+            if "ShaderViewportIndex" in capabilities
+            else "MultiViewport"
+        )
+    if name in ("sample-index", "sample-interpolation"):
+        required.add("SampleRateShading")
     if profile:
         if profile != rustgpu.FRAGMENT_PROFILES.get(name):
             return False
@@ -282,6 +429,13 @@ def _module(
         # Check the template semantic before relying on its Vulkan location.
         code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
         uv = re.findall(r"\bFLOAT2\s+\w+\s*:\s*(\w+)", code.upper())
+        if name == "point-coordinate" and language == "slang":
+            if uv.count("SV_POINTCOORD") != 1:
+                return None, {
+                    "outcome": "interface-changed",
+                    "message": "Expected one SV_PointCoord input",
+                }
+            uv.remove("SV_POINTCOORD")
         if uv not in (["TEXCOORD"], ["TEXCOORD0"]):
             return None, {
                 "outcome": "interface-changed",
@@ -326,7 +480,32 @@ def _module(
                 "fragment draw needs additional Vulkan capabilities or extensions"
             ),
         }
-    return (binary, symbol), {}
+    geometry = bool(re.search(r"^\s*OpCapability Geometry$", assembly, re.M))
+    return (binary, symbol, geometry), {}
+
+
+def _alternate_centroid(words, inputs):
+    # Vulkan permits another interpolation position inside both the pixel and
+    # its triangle. Such draws are inconclusive, never a numerical match. The
+    # untouched samples and non-UV channels still have to match bit for bit.
+    for i, (pixel, wanted) in enumerate(
+        zip(words.reshape(-1, 4), inputs.reshape(-1, 4))
+    ):
+        if (pixel == wanted).all():
+            continue
+        # Only a covered sample has a zero third component.
+        if wanted[2] != 0 or (pixel[2:] != wanted[2:]).any():
+            return False
+        y, x = divmod(i % 16, 4)
+        u, v = map(float, pixel[:2].view("<f4"))
+        # The quad occupies 1/16 of the image and its diagonal separates
+        # the top two covered samples from the bottom two.
+        local = (u - (0.9375 if x == 3 else 0.0)) * 16
+        if not (0 <= local <= 1 and y <= 4 * v <= y + 1):
+            return False
+        if (y < 2 and local + v > 1) or (y >= 2 and local + v < 1):
+            return False
+    return True
 
 
 def _readback(job, record, key, outputs, name, runtime):
@@ -344,14 +523,30 @@ def _readback(job, record, key, outputs, name, runtime):
     if len(data) != inputs.nbytes:
         return dict(outcome="harness-error", message="incomplete fragment readback")
     words = np.frombuffer(data, "<u4")
-    outputs[key] = words
-    if key.endswith("-native") and not np.array_equal(words, inputs):
-        i = int(np.flatnonzero(words != inputs)[0])
-        target, pixel = divmod(i // 4, 16)
-        reason = (
-            f"color {target} pixel ({pixel%4}, {pixel//4}) component {i%4}: "
-            f"expected {inputs[i]:#010x}, observed {words[i]:#010x}"
+    differs = not np.array_equal(words, inputs)
+    if (
+        name == "centroid-interpolation"
+        and differs
+        and _alternate_centroid(words, inputs)
+    ):
+        return dict(
+            outcome="unavailable",
+            message="centroid position differs within the covered triangle",
+            execution=record,
         )
+    outputs[key] = words
+    if key.endswith("-native") and differs:
+        i = int(np.flatnonzero(words != inputs)[0])
+        if name in _DEPTH and i >= 64:
+            pixel = i - 64
+            label = f"depth pixel ({pixel%4}, {pixel//4})"
+        else:
+            target, pixel = divmod(i // 4, 16)
+            plane = "sample" if name in _SAMPLES else "color"
+            if name == "layer":
+                plane = "layer"
+            label = f"{plane} {target} pixel ({pixel%4}, {pixel//4}) component {i%4}"
+        reason = f"{label}: expected {inputs[i]:#010x}, observed {words[i]:#010x}"
         return dict(
             outcome="diverged",
             numericalMatch=False,
@@ -382,19 +577,37 @@ def run(items, selection, root: Path):
     runtime, device = available[0]
     root.mkdir()
     vertices = {}
+    reader = None
     modules, jobs, records, outputs = {}, {}, {}, {}
     for i, row in items:
         name = row.feature.name
+        if name in _SAMPLES and reader is None:
+            reader = _fixture(root / "samples.frag", vulkan_draw.SAMPLE_READER)
         source = row.feature.language
         for side, language, text in zip(
             ("native", "translated"), (source, row.into or source), row.sources
         ):
             label = f"{i:05d}-{side}"
             location = _uv_location(source, language)
-            fixture = (location, name == "noperspective-interpolation")
+            variant = (
+                name
+                if name in (
+                    "noperspective-interpolation",
+                    "centroid-interpolation",
+                    "conservative-depth",
+                    "point-coordinate",
+                    *_ROUTES,
+                )
+                else "fixed"
+            )
+            if name in _SAMPLE_BUILTINS:
+                variant = "multisample"
+            fixture = (location, variant)
             if fixture not in vertices:
                 vertices[fixture] = _vertex(root, *fixture)
             vertex, reason = vertices[fixture]
+            if name in _SAMPLES and not reader[0]:
+                vertex, reason = reader
             profile = row.rust_profile if language == "rust" else ""
             key = (language, text, name, location, profile)
             if not vertex:
@@ -413,7 +626,7 @@ def run(items, selection, root: Path):
                     records[f"{i:05d}-translated"] = {"outcome": "unavailable"}
                     break
                 continue
-            binary, symbol = module
+            binary, symbol, geometry = module
             job = vulkan_draw.stage(
                 root / label,
                 runtime,
@@ -422,7 +635,12 @@ def run(items, selection, root: Path):
                 symbol,
                 2 if name == "multiple-render-targets" else 1,
                 vulkan_memory_model=profile in rustgpu.FRAGMENT_FLAGS,
-                geometry_shader=name == "primitive-id",
+                geometry_shader=geometry,
+                depth=name in _DEPTH,
+                point=name == "point-coordinate",
+                sample_reader=reader[0] if name in _SAMPLES else None,
+                standard_samples=name in _STANDARD_SAMPLES,
+                route=name if name in _ROUTES else "",
             )
             jobs[job] = (label, name)
     if jobs:
