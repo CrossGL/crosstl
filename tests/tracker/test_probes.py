@@ -401,6 +401,20 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
     "name,group,unchecked,reason",
     [
         (
+            "modf",
+            "math",
+            "mod",
+            "native OpenCL math results differ from the expected pair\n"
+            "Native word 9 is 0x00000000, expected -0 within 0.",
+        ),
+        (
+            "remquo",
+            "math",
+            "remainder",
+            "native OpenCL math results differ from the expected pair\n"
+            "Native word 1 is 0x00000000, expected 2 within 0.",
+        ),
+        (
             "as_float",
             "as-type",
             "as_half",
