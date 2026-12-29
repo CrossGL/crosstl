@@ -69,45 +69,47 @@ _HLSL_INPUT = (
     "float4 main(float2 uv : TEXCOORD0, {parameter}) : SV_Target {{\n"
     "    return float4({value});\n}}\n"
 )
-# Each program as the declarations ahead of the entry point and the entry point.
-_HLSL = {
-    "barycentric-coordinate": (
-        "",
-        _HLSL_INPUT.format(
-            parameter="float3 bary : SV_Barycentrics", value="bary, uv.x"
-        ),
+_HLSL_INPUTS = {
+    "barycentric-coordinate": _HLSL_INPUT.format(
+        parameter="float3 bary : SV_Barycentrics", value="bary, uv.x"
     ),
-    "shading-rate": (
-        "",
-        _HLSL_INPUT.format(
-            parameter="uint rate : SV_ShadingRate", value="uv, float(rate), 1.0"
-        ),
+    "shading-rate": _HLSL_INPUT.format(
+        parameter="uint rate : SV_ShadingRate", value="uv, float(rate), 1.0"
     ),
-    "view-index": (
-        "",
-        _HLSL_INPUT.format(
-            parameter="uint view : SV_ViewID", value="uv, float(view), 1.0"
-        ),
-    ),
-    "stencil-export": (
-        "struct FragmentOutput {\n    float4 color : SV_Target;\n    uint stencil : SV_StencilRef;\n};\n\n",
-        "FragmentOutput main(float2 uv : TEXCOORD0) {\n    FragmentOutput output;\n"
-        "    output.color = float4(uv, 0.0, 1.0);\n"
-        f"    output.stencil = uint({_STENCIL});\n    return output;\n}}\n",
+    "view-index": _HLSL_INPUT.format(
+        parameter="uint view : SV_ViewID", value="uv, float(view), 1.0"
     ),
 }
 
 
-def _hlsl(stage: str = "") -> dict[str, Template]:
-    """The HLSL programs; Slang's name their stage with ``stage`` on the entry point."""
-    return {
-        name: Template(program=types + stage + entry, entry="main")
-        for name, (types, entry) in _HLSL.items()
+def _hlsl(stage: str, stencil_mode: str) -> dict[str, Template]:
+    """DXC and Slang require an explicit stencil replacement mode for SPIR-V."""
+    programs = {
+        name: Template(program=stage + entry, entry="main")
+        for name, entry in _HLSL_INPUTS.items()
     }
+    programs["stencil-export"] = Template(
+        program=(
+            "struct FragmentOutput {\n    float4 color : SV_Target;\n    uint stencil : SV_StencilRef;\n};\n\n"
+            f"{stage}FragmentOutput main(float2 uv : TEXCOORD0) {{\n"
+            f"{stencil_mode}"
+            "    FragmentOutput output;\n"
+            "    output.color = float4(uv, 0.0, 1.0);\n"
+            f"    output.stencil = uint({_STENCIL});\n    return output;\n}}\n"
+        ),
+        entry="main",
+    )
+    return programs
 
 
-HLSL = _hlsl()
-SLANG = _hlsl('[shader("fragment")]\n')
+HLSL = _hlsl("", "#ifdef __spirv__\n    vk::ext_execution_mode(5027);\n#endif\n")
+SLANG = _hlsl(
+    '[shader("fragment")]\n',
+    "    __target_switch {\n"
+    "    case spirv: spirv_asm { OpExecutionMode __entryPoint StencilRefReplacingEXT; }; break;\n"
+    "    default: break;\n"
+    "    }\n",
+)
 
 _METAL_HEADER = (
     "#include <metal_stdlib>\nusing namespace metal;\n\n"
