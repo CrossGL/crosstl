@@ -40,12 +40,14 @@ _SPELLED = {
     "inverseSqrt": ("rsqrt",),
     "inversesqrt": ("rsqrt",),
     "isnormal": ("abs", "isfinite"),
+    "metal_u3a_u3arint": ("rint", "round"),
     "length_squared": ("dot",),
     "lerp": ("mix",),
     "mix": ("lerp",),
     "powr": ("pow",),
 }
 _HLSL_SPELLED = {
+    "atomicAdd": ("InterlockedAdd",),
     "bitCount": ("countbits",),
     "bitfieldReverse": ("reversebits",),
     "copysign": ("asfloat", "asuint"),
@@ -72,19 +74,26 @@ _TARGET_SPELLED = {
     ),
     "slang": {
         **_HLSL_SPELLED,
+        "DebugBreak": ("debugBreak",),
+        "MaybeReorderThread": ("ReorderThread",),
         "fwidthCoarse": ("fwidth_coarse",),
         "fwidthFine": ("fwidth_fine",),
+        "nonuniformEXT": ("NonUniformResourceIndex",),
         "saturate": ("clamp",),
         "unpackSnorm2x16": ("unpackSnorm2x16ToFloat",),
         "unpackSnorm4x8": ("unpackSnorm4x8ToFloat",),
         "unpackUnorm2x16": ("unpackUnorm2x16ToFloat",),
         "unpackUnorm4x8": ("unpackUnorm4x8ToFloat",),
+        "workgroupBarrier": ("GroupMemoryBarrierWithGroupSync",),
+        "workgroupExecutionBarrier": ("GroupMemoryBarrierWithGroupSync",),
     },
     "wgsl": {
         "bitCount": ("countOneBits",),
         "bitfieldExtract": ("extractBits",),
         "bitfieldInsert": ("insertBits",),
         "bitfieldReverse": ("reverseBits",),
+        "clz": ("countLeadingZeros",),
+        "ctz": ("countTrailingZeros",),
         "dFdx": ("dpdx",),
         "dFdxCoarse": ("dpdxCoarse",),
         "dFdxFine": ("dpdxFine",),
@@ -124,9 +133,14 @@ class _VariableRenamer(ScopedRenamer):
             super().visit(node, renames)
 
 
+def written_names(name, target):
+    """The functions that the output for ``target`` calls for a call of the function ``name``."""
+    spelled = _TARGET_SPELLED.get(target, {})
+    return {name, *_SPELLED.get(name, ()), *spelled.get(name, ())}
+
+
 def _called(function, target):
     names = set()
-    spelled = _TARGET_SPELLED.get(target, {})
     pending = [(function.body, None)]
     while pending:
         node, declared = pending.pop()
@@ -134,8 +148,7 @@ def _called(function, target):
             declared = node.name
         if isinstance(node, A.FunctionCallNode):
             name = call_name(node)
-            written = {name, *_SPELLED.get(name, ()), *spelled.get(name, ())}
-            names.update(written - {declared})
+            names.update(written_names(name, target) - {declared})
         pending += [
             (get_child(node, field, key), declared)
             for field, key in child_slot_list(node)
