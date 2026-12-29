@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..ast import ForInNode, FunctionCallNode, MeshOpNode, VariableNode
+from .precise_evaluation import declaration_is_precise
 
 __all__ = ["HlslFunctionBodyScan", "HlslFunctionBodyScans", "scan_function_body"]
 
@@ -36,6 +37,7 @@ class HlslFunctionBodyScan:
     call_names: tuple
     dispatch_mesh_args: tuple
     identifier_names: frozenset
+    precise_declaration: bool
 
 
 def _parameters(func):
@@ -47,6 +49,7 @@ def scan_function_body(
 ):
     """Scan ``func``'s body once with ``walk``; ``call_name`` spells a call's callee."""
     names, dispatch_mesh_args = [], []
+    precise = any(declaration_is_precise(param) for param in _parameters(func) or ())
     identifiers = {
         getattr(param, "name", None)
         for param in _parameters(func) or []
@@ -65,6 +68,10 @@ def scan_function_body(
             if getattr(node, "operation", None) == "DispatchMesh":
                 dispatch_mesh_args.append(getattr(node, "arguments", []))
         elif isinstance(node, VariableNode):
+            if not precise and (
+                getattr(node, "qualifiers", None) or getattr(node, "attributes", None)
+            ):
+                precise = declaration_is_precise(node)
             name = getattr(node, "name", None)
             if name:
                 identifiers.add(name)
@@ -73,7 +80,7 @@ def scan_function_body(
             if pattern:
                 identifiers.add(pattern)
     return HlslFunctionBodyScan(
-        tuple(names), tuple(dispatch_mesh_args), frozenset(identifiers)
+        tuple(names), tuple(dispatch_mesh_args), frozenset(identifiers), precise
     )
 
 
