@@ -429,7 +429,10 @@ def _folded(call, layouts, types, function, unions):
         if size is not None:
             return str(size)
     text = operand_type(arguments[0], layouts, types, function)
-    if text is None or (index == 0 and layouts.is_common(text)):
+    # No other pass knows a member without an object, as in ``sizeof(Block::size)``.
+    named = arguments[0]
+    member = isinstance(named, str) and "::" in named and text != named
+    if text is None or (index == 0 and not member and layouts.is_common(text)):
         return call
     placed = layouts.layout(text)
     result = unions.query(text, index) if placed is None else placed[index]

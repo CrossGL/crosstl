@@ -1307,6 +1307,12 @@ class TypeReader:
         return aliases
 
     def declared_type(self, name, caller):
+        """The type of the variable ``name`` in ``caller``, or of the member that ``Block::size`` names."""
+        owner, _, member = name.rpartition("::")
+        # The HIP parser lists a nested structure among the members, without a type.
+        vtype = self.members.get(owner.strip(), {}).get(member.strip())
+        if vtype:
+            return vtype
         # The nodes are kept, not their types, which a pass may rewrite between two questions.
         known = self._declarations.get(id(caller))
         if known is None or known[0] is not caller:

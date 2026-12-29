@@ -129,6 +129,9 @@ def _refuse_kernel_libraries(program, report, entry_point) -> None:
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    # This refusal does not depend on what a pass writes, so it comes before the time that the passes take.
+    if report.may_use(("__trap",)):
+        refuse_device_traps(program, report, entry_point)
     drop_host_functions(program, report.target)
     lower_exported_opencl_math(program, report)
     if report.may_use(INLINE_REQUIREMENT_ATTRIBUTES):
@@ -230,8 +233,6 @@ def run(program, report, entry_point=None) -> None:
             record_undeclared_identifiers(program, report.target, entry_point)
             refuse_undeclared_functions(program, report.target, entry_point)
         _refuse_kernel_libraries(program, report, entry_point)
-        if report.may_use(("__trap",)):
-            refuse_device_traps(program, report, entry_point)
         resolve_external_functions(program, report.target, entry_point)
     lower_double_math_constants(program, report.target)
     type_untyped_declarations(program, report.target)

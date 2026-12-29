@@ -26,6 +26,7 @@ from ..common_ast import (
     MemberAccessNode,
     ReturnNode,
     StructNode,
+    UnaryOpNode,
     VariableNode,
 )
 from .member_definitions import Tokens
@@ -156,6 +157,7 @@ class _Reach:
         nodes = [*walk(function.body)]
         for node in nodes:
             self.initializers(node)
+            self.member_pointers(node)
         uses = [
             node
             for node in nodes
@@ -194,6 +196,19 @@ class _Reach:
             for name, vtype in fields.items()
             if name.startswith(ANONYMOUS_PREFIXES)
         }
+
+    def member_pointers(self, node):
+        """Refuse ``&Block::d``: the member is one of another structure now, and so the type of the pointer differs."""
+        if not isinstance(node, UnaryOpNode) or node.op != "&":
+            return
+        if not isinstance(node.operand, str):
+            return
+        owner, scoped, name = node.operand.rpartition("::")
+        if scoped and name.strip() in self.paths.get(self.record_of(owner), {}):
+            self.refuse(
+                f"{self.language} function '{self.function.name}' takes a pointer to '{node.operand}', a member of an "
+                "unnamed union"
+            )
 
     # Initializers ------------------------------------------------------------------------------------------------
     def initializers(self, node):
