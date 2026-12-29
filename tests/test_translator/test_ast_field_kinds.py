@@ -152,6 +152,28 @@ def test_direct_children_snapshot_preserves_slot_order_and_aliases():
     assert child_values(node)[1] is node.items[0]
 
 
+def test_rewrite_walks_release_old_extension_layouts():
+    class Name(str):
+        pass
+
+    def visit(index):
+        node = A.ASTNode()
+        field = Name(f"extension_{index}")
+        node.__dict__[field] = _leaf("item")
+        node.alias = node.__dict__[field]
+        assert child_slot_list(node) == [(field, None)]
+        assert list(child_slots(node)) == [(field, None)]
+        assert child_values(node) == [node.alias]
+        return weakref.ref(field)
+
+    first = visit(0)
+    for index in range(1, 1025):
+        visit(index)
+    gc.collect()
+    assert first() is None
+    visit(0)
+
+
 def test_single_child_snapshot_tracks_field_kind_changes():
     node = A.ASTNode()
     node.item = None
