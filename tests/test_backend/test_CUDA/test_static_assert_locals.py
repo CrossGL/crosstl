@@ -19,6 +19,13 @@ HOLDS = [
     "constexpr bool ok = 7; static_assert(ok == 1, 'n');",
     "constexpr bool no = false; static_assert(!no, 'n');",
     "static_assert(twice<2>() == 4, 'n');",
+    "constexpr unsigned char N = 257; static_assert(N * sizeof(int) == 4, 'n');",
+    "constexpr int N = (unsigned char)257; static_assert(N * sizeof(int) == 4, 'n');",
+    "constexpr int N = static_cast<unsigned short>(65538); static_assert(N == 2, 'n');",
+    "constexpr signed char N = 255; constexpr int M = N + 2; static_assert(M == 1, 'n');",
+    "constexpr unsigned char N = -1; static_assert(N == 255, 'n');",
+    "constexpr int N = (bool)7; static_assert(N == 1, 'n');",
+    "constexpr char N = 100; static_assert(N == 100, 'n');",
 ]
 FAILS = [
     ("constexpr int N = 3; static_assert(N == 4, 'four');", r"four \(condition"),
@@ -26,6 +33,29 @@ FAILS = [
     (
         "constexpr int N = 4; { constexpr int N = 3; static_assert(N == 4, 'inner'); }",
         r"inner \(condition",
+    ),
+    (
+        "constexpr unsigned char N = 257; static_assert(N * sizeof(int) == 1028, 'narrow');",
+        r"narrow \(condition",
+    ),
+    (
+        "constexpr int N = (unsigned char)257; static_assert(N * sizeof(int) == 1028, 'cast');",
+        r"cast \(condition",
+    ),
+    # These depend on a width or a sign that is not known here.
+    ("constexpr char N = 200; static_assert(N == 200, 'n');", "N is not an integer"),
+    (
+        "constexpr unsigned N = 0xFFFFFFFFu; constexpr unsigned M = N + 2; static_assert(M == 1, 'n');",
+        "M is not an integer",
+    ),
+    # Reading a volatile object is no constant expression.
+    (
+        "const volatile int N = 4; static_assert(N * sizeof(int) == 16, 'n');",
+        "N is not an integer",
+    ),
+    (
+        "const volatile int N = 4; static_assert(N * sizeof(int) == 15, 'n');",
+        "N is not an integer",
     ),
     # Not a constant expression in C++ either.
     ("int N = 3; static_assert(N == 3, 'n');", "N is not an integer constant"),
@@ -67,3 +97,16 @@ def test_the_constant_itself_stays_as_it_was(translate, target):
     assert translate(plain + " static_assert(N == 3, 'n');", target) == translate(
         plain, target
     )
+
+
+@pytest.mark.parametrize(
+    "declaration, size",
+    [
+        ("constexpr unsigned char N = 257;", 1),
+        ("constexpr int N = (unsigned char)258;", 2),
+        ("const unsigned short N = 65539;", 3),
+    ],
+)
+def test_an_array_size_is_converted_too(translate, declaration, size):
+    code = translate(f"{declaration} int a[N]; a[0] = 3; o[1] = a[0];", "metal")
+    assert f"int a[{size}];" in code

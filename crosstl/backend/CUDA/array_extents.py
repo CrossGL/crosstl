@@ -105,6 +105,11 @@ _CAST_CALLS = re.compile(
 )
 # The largest extent folded: a 32-bit signed int, the widest array index every target takes.
 _MAX_EXTENT = 2**31 - 1
+_MAX_UNSIGNED = 2**32 - 1
+_NARROW_BITS = {
+    **dict.fromkeys(("char", "int8_t", "uint8_t"), 8),
+    **dict.fromkeys(("short", "int16_t", "uint16_t"), 16),
+}
 
 
 class IntegerConstants:
@@ -210,7 +215,12 @@ def _binary(op, left, right):
             "|": lambda: a | b,
             "^": lambda: a ^ b,
         }[op]()
-    if unsigned and value < 0:
+    if (
+        not (0 if unsigned else -_MAX_EXTENT - 1)
+        <= value
+        <= (_MAX_UNSIGNED if unsigned else _MAX_EXTENT)
+    ):
+        # Whether this wraps depends on the width of the operands, which is not kept.
         raise _NotConstant
     return value, unsigned
 
@@ -351,11 +361,30 @@ class _TextEvaluator:
         return value
 
 
-def _cast_unsigned(type_text):
-    words = set(str(type_text).replace("<", " ").replace(">", " ").split())
-    if not words or not words <= (_INTEGRAL_WORDS | {"static_cast"}) - {"auto"}:
+def _converted(value, type_text):
+    """The ``(value, unsigned)`` of ``value`` converted to an integral type ([conv.integral], [conv.bool])."""
+    words = set(str(type_text).split()) - _DECLARATION_QUALIFIERS
+    if words == {"bool"}:
+        return int(bool(value)), False
+    if not words or not words <= _INTEGRAL_WORDS - {"auto"}:
         raise _NotConstant
-    return bool(words & _UNSIGNED_WORDS)
+    unsigned = bool(words & _UNSIGNED_WORDS)
+    bits = next((_NARROW_BITS[word] for word in words if word in _NARROW_BITS), None)
+    if bits is not None:
+        value %= 1 << bits
+        if not unsigned and value >> (bits - 1):
+            if words == {"char"}:
+                # Whether it has a sign depends on the host.
+                raise _NotConstant
+            value -= 1 << bits
+        return value, unsigned
+    if (
+        not (0 if unsigned else -_MAX_EXTENT - 1)
+        <= value
+        <= (_MAX_UNSIGNED if unsigned else _MAX_EXTENT)
+    ):
+        raise _NotConstant
+    return value, unsigned
 
 
 def _call_value(function, arguments, constants):
@@ -378,18 +407,6 @@ def _call_value(function, arguments, constants):
     if result is None:
         raise _NotConstant
     return _converted(result[0], function.return_type)
-
-
-def _converted(value, type_text):
-    words = [
-        word for word in str(type_text).split() if word not in _DECLARATION_QUALIFIERS
-    ]
-    if words == ["bool"]:
-        return int(bool(value)), False
-    unsigned = _cast_unsigned(" ".join(words))
-    if not (0 if unsigned else -_MAX_EXTENT) <= value <= _MAX_EXTENT:
-        raise _NotConstant
-    return value, unsigned
 
 
 def _returned(statements, constants):
@@ -436,10 +453,7 @@ def _evaluate_node(node, constants):
         return _evaluate_node(branch, constants)
     if isinstance(node, CastNode):
         value, _ = _evaluate_node(node.expression, constants)
-        unsigned = _cast_unsigned(node.target_type)
-        if unsigned and value < 0:
-            raise _NotConstant
-        return value, unsigned
+        return _converted(value, node.target_type)
     if isinstance(node, FunctionCallNode) and isinstance(node.name, str):
         function = getattr(constants, "functions", {}).get(
             node.name.strip().rsplit("::", 1)[-1]
@@ -452,10 +466,7 @@ def _evaluate_node(node, constants):
         if match is None:
             raise _NotConstant
         value, _ = _evaluate_node(node.args[0], constants)
-        unsigned = _cast_unsigned(match.group("type"))
-        if unsigned and value < 0:
-            raise _NotConstant
-        return value, unsigned
+        return _converted(value, match.group("type"))
     raise _NotConstant
 
 
@@ -477,7 +488,7 @@ def integral_constant_declaration_value(node, constants):
     if "*" in vtype or "&" in vtype or "[" in vtype or "<" in vtype:
         return None
     words = set(vtype.split()) | qualifiers
-    if not {"const", "constexpr"} & words:
+    if not {"const", "constexpr"} & words or "volatile" in words:
         return None
     type_words = set(vtype.split()) - _DECLARATION_QUALIFIERS
     if not type_words or not type_words <= _INTEGRAL_WORDS | {"bool"}:
@@ -485,12 +496,12 @@ def integral_constant_declaration_value(node, constants):
     folded = fold_integer_constant(value, constants)
     if folded is None:
         return None
-    if "bool" in type_words:
-        return int(folded[0] != 0), False
-    unsigned = bool(type_words & _UNSIGNED_WORDS)
-    if unsigned and folded[0] < 0:
+    if type_words == {"auto"}:
+        return folded
+    try:
+        return _converted(folded[0], " ".join(type_words))
+    except _NotConstant:
         return None
-    return folded[0], unsigned or (folded[1] and "auto" in type_words)
 
 
 def declare_enumerators(constants, node):
