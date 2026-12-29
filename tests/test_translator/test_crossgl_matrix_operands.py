@@ -134,3 +134,24 @@ def test_declared_return_shape_and_shadowing():
             "mat2 pick(vec2 a) { return mat2(1.0); } mat3 pick(vec3 b) { return mat3(1.0); }",
         )
     )
+
+
+@pytest.mark.parametrize("body", ["m = m / mat2(1.0);", "m /= mat2(1.0);"])
+def test_wgsl_keeps_its_matrix_division_diagnostic_before_emission(
+    tmp_path, monkeypatch, body
+):
+    from crosstl import _crosstl
+    from crosstl.translator.refusals import WGSLRefusal
+
+    def fail(*args, **kwargs):
+        pytest.fail("invalid matrix division reached code generation")
+
+    monkeypatch.setattr(_crosstl, "_generate_target_code", fail)
+    source = tmp_path / "division.cgl"
+    source.write_text(shader(body))
+    with pytest.raises(WGSLRefusal, match="matrix of the same type") as checked:
+        crosstl.check(source.read_text(), backend="wgsl")
+    with pytest.raises(WGSLRefusal) as translated:
+        crosstl.translate(source, backend="wgsl")
+    assert checked.value.project_diagnostic_code == "project.translate.wgsl-refused"
+    assert str(checked.value) == str(translated.value)

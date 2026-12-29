@@ -298,6 +298,14 @@ class WGSLRefusal(TranslationRefusal):
     code = f"{CODE_PREFIX}wgsl-refused"
     default_target = "wgsl"
 
+    @classmethod
+    def matrix_operands(cls, operator):
+        """The same diagnostic for a known mismatch before lowering and one found during emission."""
+        return cls(
+            f"WGSL target lowers matrix {operator} only with a scalar or with a "
+            "matrix of the same type; convert the operand first"
+        )
+
 
 class SlangRefusal(TranslationRefusal):
     """A construct the Slang emitter refuses."""

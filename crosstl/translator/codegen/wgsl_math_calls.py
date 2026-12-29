@@ -222,10 +222,7 @@ class WGSLMathCallMixin:
         return f"mat{columns}x{rows}<{element}>({', '.join(parts)})"
 
     def refuse_matrix_scalar_binary(self, expr):
-        raise WGSLRefusal(
-            f"WGSL target lowers matrix {expr.operator} only with a scalar or with a "
-            "matrix of the same type; convert the operand first"
-        )
+        raise WGSLRefusal.matrix_operands(expr.operator)
 
     def matrix_scalar_operand(self, expr, element_type):
         """The scalar ``expr`` as WGSL of the matrix element type, or ``None`` when it does not convert to it."""

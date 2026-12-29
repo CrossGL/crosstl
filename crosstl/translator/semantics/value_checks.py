@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..refusals import WGSLRefusal
 from .builtin_function_names import BUILTIN_FUNCTION_NAMES
 from .declared_types import entry_dropped_function_ids
 from .hub_types import (
@@ -232,6 +233,14 @@ class _CheckedValues(ShapeWalker):
             return
         shape = arithmetic_result_shape(node.operator.removesuffix("="), left, right)
         if shape is None:
+            # WGSL already diagnoses mismatched matrices in its column-wise
+            # division helpers. Keep that refusal for both public entry points.
+            if (
+                self.target == "wgsl"
+                and node.operator in {"/", "/="}
+                and left[0] == right[0] == "matrix"
+            ):
+                raise WGSLRefusal.matrix_operands(node.operator)
             raise MatrixOperandError(node, left, right, self.target)
         if assignment:
             if shape[:-1] != left[:-1]:
