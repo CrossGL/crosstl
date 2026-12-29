@@ -26,6 +26,7 @@ from ..parameter_defaults import merge_declared_defaults
 from ..record_views import read_record_views
 from ..reference_parameters import ReferenceParameters
 from ..union_layout_import import anonymous_union_members
+from ..wmma import lower_wmma
 
 
 class CudaImportDeclarationMixin:
@@ -64,6 +65,8 @@ class CudaImportDeclarationMixin:
         adjust_array_parameters(node)
         read_record_views(node)
         self.reference_parameters = ReferenceParameters(node)
+        if "fragment" in self.source_identifier_names:
+            lower_wmma(self, node)
         merge_declared_defaults(getattr(node, "functions", None))
         if hasattr(node, "functions") and node.functions:
             for func in node.functions:

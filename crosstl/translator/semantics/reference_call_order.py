@@ -33,6 +33,7 @@ from .statement_split import StatementSplitter
 from .written_stage_inputs import INTRINSIC_OUTPUT_ARGUMENTS
 
 __all__ = [
+    "FunctionWrites",
     "ReferenceCallOrderError",
     "argument_reference",
     "evaluate_writes_before_references",
@@ -148,7 +149,7 @@ class _Write:
         self.type = type_
 
 
-class _Functions:
+class FunctionWrites:
     """What the functions of a program write through their parameters."""
 
     def __init__(self, program):
@@ -561,7 +562,7 @@ def evaluate_writes_before_references(program, target) -> int:
     """Evaluate arguments that write what the same call refers to before it; returns how many calls changed."""
     if target in _REFERRING or not isinstance(program, A.ShaderNode):
         return 0
-    functions = _Functions(program)
+    functions = FunctionWrites(program)
     if not functions.written:
         return 0
     calls = _Calls(program, target, functions)

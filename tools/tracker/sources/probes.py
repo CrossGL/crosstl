@@ -7,6 +7,7 @@ use a probe. Resolve each item only when a later report actually measures that d
 
 from __future__ import annotations
 
+import math
 import re
 import shlex
 from collections import defaultdict
@@ -17,6 +18,7 @@ from tools.coverage import (
     execution,
     gles_atomics,
     gles_counters,
+    gles_image_functions,
     gles_images,
     gles_samplers,
     gles_shared,
@@ -459,6 +461,27 @@ def _gles_counter_mismatch(name: str, detail: str) -> bool:
     )
 
 
+def _rgba_mismatch(detail: str) -> bool:
+    """The image functions bind a single RGBA32F image. Require both complete texels."""
+    match = re.fullmatch(
+        r"Image texel \(\d+, \d+\) in image 0 is \[([^\]]+)\], expected \[([^\]]+)\]\.",
+        detail,
+    )
+    if not match:
+        return False
+    try:
+        found, expected = (
+            tuple(map(float, vector.split())) for vector in match.groups()
+        )
+    except ValueError:
+        return False
+    return (
+        len(found) == len(expected) == 4
+        and all(map(math.isfinite, expected))
+        and found != expected
+    )
+
+
 def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
     """A linked ES reference failed one of the host's resource-specific checks."""
     name = probe.name
@@ -511,9 +534,12 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
     if name not in gles_images.PROBES:
         return False
     atomic = name in gles_images.OPERATIONS
-    if probe.category != ("function" if atomic else "resource"):
+    function = name in gles_images.FUNCTIONS
+    if probe.category != ("function" if atomic or function else "resource"):
         return False
     if message.startswith(layout):
+        if function:
+            return message == layout + "expected 1 rgba32f image(s) at unit 8"
         expected = "1 r32ui" if atomic else r"[12] (?:rgba32f|rgba8|r32f|r32ui)"
         slot = 8 if atomic else 4
         return bool(
@@ -526,6 +552,8 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
         return True
     if message != check + execution.DIVERGED:
         return False
+    if function:
+        return detail == gles_image_functions.MISMATCH[name] or _rgba_mismatch(detail)
     words = (
         "The returned words differ from the previous image contents."
         if atomic

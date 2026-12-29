@@ -20,7 +20,6 @@ from ..CUDA.directed_rounding import (
     insert_directed_rounding_functions,
 )
 from ..CUDA.distinct_locals import separate_local_types
-from ..CUDA.function_names import write_function_names
 from ..CUDA.function_templates import (
     collect_function_templates,
     generic_prefix,
@@ -681,7 +680,6 @@ class HipToCrossGLConverter(
         )
         drop_generated_matrix_functions(self, ast_node.statements)
         name_standard_functions(ast_node)
-        write_function_names(ast_node)
         separate_local_types(ast_node)
         # A lambda expression takes the types of what it captures along.
         DeducedTypes(TypeReader(ast_node), self.parsed_functions).run(ast_node)

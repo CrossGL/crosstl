@@ -24,12 +24,14 @@ from ..conditional_types import (
     select_nested_conditional_types,
 )
 from ..constructor_bodies import constructor_body_start
+from ..declarator_lists import positioned_declarators
 from ..integral_binding_visibility import (
     IntegralBindingTable,
     indexed_visible_bindings,
 )
 from ..local_decltypes import (
     complete_declared_type,
+    substitute_local_decltypes,
     substitute_local_decltypes_in,
 )
 from ..member_declarator_lists import split_bit_fields, split_member_declarator_list
@@ -440,19 +442,20 @@ class MetalLocalDeclarationMixin:
             memo = self._local_data_member_memo
             parsed = memo.get(stripped, _UNPARSED)
             if parsed is _UNPARSED:
-                name = self._declared_local_name(stripped)
-                member = (
-                    None
-                    if name is None
-                    else self._parse_ordered_data_member(name, stripped)
-                )
-                parsed = None if member is None else (name, member)
+                members = []
+                for offset, text in positioned_declarators(stripped):
+                    name = self._declared_local_name(text)
+                    if name is None:
+                        continue
+                    member = self._parse_ordered_data_member(name, text)
+                    if member is not None:
+                        members.append((offset, name, member))
+                parsed = tuple(members)
                 if len(memo) >= LOCAL_DATA_MEMBER_MEMO_LIMIT:
                     memo.clear()
                 memo[stripped] = parsed
-            if parsed is None:
-                continue
-            yield declaration_position, parsed[0], parsed[1]
+            for offset, name, member in parsed:
+                yield declaration_position + offset, name, member
 
     def _substitute_local_integral_constant_array_extents(self, code: str) -> str:
         template_spans = self._find_template_declaration_spans(code)
@@ -564,6 +567,30 @@ class MetalLocalDeclarationMixin:
             if best is not None:
                 visible[name] = best
         return visible
+
+    def _substitute_declared_types_at(
+        self,
+        spelling: str,
+        aliases: Dict[str, List[_MetalTypeAliasBinding]],
+        bindings: Dict[str, List[_MetalIntegralConstantBinding]],
+        position: int,
+    ) -> str:
+        """Look up a local at the expression and its type at the declaration."""
+        if "decltype" not in spelling:
+            return spelling
+        visible = self._local_integral_constant_bindings_at(
+            bindings, position, names=set(IDENTIFIER_RE.findall(spelling))
+        )
+        declared = {}
+        for name, binding in visible.items():
+            if binding.declared_type is None or binding.type_alias or binding.function:
+                continue
+            target = self._canonicalize_type_aliases_at(
+                binding.declared_type, aliases, binding.declaration_position
+            )
+            if target is not None:
+                declared[name] = target
+        return substitute_local_decltypes(spelling, declared)
 
     def _resolve_template_argument_types_at(
         self,

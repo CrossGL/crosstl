@@ -7,6 +7,7 @@ block), or the ``@ buffer_layout(...)`` it names, with the ``@ offset`` and ``@ 
 of them somewhere:
 
 * a ``matCx2<f32>`` keeps its columns 8 bytes apart, where std140 and HLSL packing give each column 16 bytes;
+* nested two-row matrices, including arrays, can lose that layout when Naga lowers the uniform to SPIR-V;
 * WGSL has no row-major matrices, so a ``@ row_major`` member declared ``matCxR`` reads its rows as columns;
 * HLSL packing puts ``vec3 b`` after ``float a`` at byte 4, and the member after ``float f[2]`` at byte 20; WGSL
   aligns the ``vec3<f32>`` to 16 bytes and pads the array to 32;
@@ -276,6 +277,15 @@ def _wgsl_scalar_offsets(layout_type, base, offsets, nested=False, root=False):
     cursor = minimum = 0
     member_nested = not root
     for _name, member in layout_type.members:
+        # Naga 30 splits two-row matrices into columns at the uniform
+        # block boundary. Beneath a struct it can index a matrix as
+        # separate fields or leave an 8-byte matrix stride in an array.
+        if member_nested:
+            element = member
+            while element.kind == "array":
+                element = element.element
+            if element.kind == "matrix" and element.components == 2:
+                return False
         align, size = _wgsl_align_size(member, member_nested)
         offset = align_to(cursor, align)
         # A struct or array member of a uniform struct is aligned to a multiple of 16, and the member after a
@@ -294,7 +304,7 @@ def _wgsl_scalar_offsets(layout_type, base, offsets, nested=False, root=False):
 
 
 def typed_layout_matches(layout_type, placements, layout):
-    """Whether the typed WGSL struct of a block puts every scalar at the byte its declared layout gives it."""
+    """Whether the typed uniform preserves every declared scalar offset through WGSL and SPIR-V."""
     declared = [
         offset
         for placement in placements

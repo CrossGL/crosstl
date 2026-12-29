@@ -100,7 +100,7 @@ def _constants(feature):
 
 def accepts(result: Result) -> bool:
     """Only kernels with a known storage layout and workgroup size have a reference."""
-    from . import execution, gles_shared
+    from . import execution, gles_image_functions, gles_shared
 
     if result.feature.name in gles_shared.PROBES:
         return gles_shared.accepts(result.feature) and gles_shared.safe(
@@ -108,6 +108,11 @@ def accepts(result: Result) -> bool:
         )
 
     feature = result.feature
+    if (
+        feature.name in gles_image_functions.SIGNATURES
+        and not gles_image_functions.accepts(feature)
+    ):
+        return False
     if feature.name in gles_images.LAYERED and (
         feature.category != "resource"
         or feature.signature

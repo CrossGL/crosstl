@@ -103,7 +103,8 @@ def test_only_the_direct_slang_unpack_has_this_reference(change):
 @pytest.mark.parametrize("index", [0, 1, 126, 127, 128, 1023])
 def test_native_low_and_high_words_and_guards_are_checked(tmp_path, index):
     data = (execution.inputs("uin"),)
-    expected = execution._half_unpack(_RESULT, _ASSEMBLY, data)
+    reference = execution._half_reference(_RESULT, _ASSEMBLY, data)
+    expected = reference[0]
     path = tmp_path / "probe.spvasm"
     path.write_text(_ASSEMBLY)
     case = execution._case(
@@ -114,7 +115,7 @@ def test_native_low_and_high_words_and_guards_are_checked(tmp_path, index):
         None,
         {},
         1,
-        half_unpack=expected,
+        half_reference=reference,
     )
     assert case.check(data, expected.copy())[0]
     assert not case.check(data, expected[:-1])[0]

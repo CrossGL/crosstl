@@ -1,2 +1,1 @@
-CUDA and HIP `if constexpr` in member functions of class templates, constants of one name in several blocks,
-`static_assert` with `constexpr` functions in HIP, and `__func__` now translate.
+CUDA and HIP now translate `if constexpr` in member functions of class templates and constants with the same name in separate blocks. HIP also handles `static_assert` with `constexpr` functions.

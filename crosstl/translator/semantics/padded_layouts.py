@@ -35,8 +35,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .. import ast as A
+from .builtin_definitions import define_builtin_functions
 from .hub_types import call_name, iter_functions
 from .member_placements import refuse_unplaced_storage_member_offsets
+from .narrow_storage import split_refused_elements
 from .rewrite import call, child_slots, get_child, is_pure, set_child
 from .structured_layout_arguments import ElementArgumentCopies
 from .structured_layouts import (
@@ -59,16 +61,23 @@ from .structured_layouts import (
     legalize_structured_layouts,
 )
 
-__all__ = ["legalize_buffer_layouts", "pad_structured_layouts"]
+__all__ = ["PLACED_MEMBERS", "legalize_buffer_layouts", "pad_structured_layouts"]
+
+# The annotation of the generated structures: HLSL places what they hold where the source does.
+PLACED_MEMBERS = "placed_members"
 
 # The attributes a padded member keeps. HLSL packs every vector, and the others are interface semantics.
 _STORAGE_ATTRIBUTES = frozenset({"row_major", "column_major"})
 
 
-def legalize_buffer_layouts(program, target) -> int:
+def legalize_buffer_layouts(program, target, source="") -> int:
     """Give every buffer with a declared layout a form of ``target`` with that layout; returns how many changed."""
-    padded = pad_structured_layouts(program, target)
-    return padded + legalize_structured_layouts(program, target)
+    changed = pad_structured_layouts(program, target)
+    split = split_refused_elements(program, source, target)
+    if split:
+        # A double read from two words is joined by a function that some targets lack.
+        define_builtin_functions(program, target, source)
+    return changed + split + legalize_structured_layouts(program, target)
 
 
 @dataclass
@@ -780,6 +789,8 @@ def pad_structured_layouts(program, target) -> int:
     for declaration, buffer in planned:
         _retype(declaration, buffer.storage)
     for source in structures.values():
+        for struct in source.declared:
+            struct.annotations[PLACED_MEMBERS] = True
         program.structs.extend(source.declared)
     rewriter = _Rewriter(program, target, parameter_plans)
     for function in iter_functions(program):

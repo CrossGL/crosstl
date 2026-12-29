@@ -34,10 +34,11 @@ _BUFFER_ATTRIBUTES = frozenset({"buffer", "binding"})
 
 
 def _structs(program):
+    """The structures and the enumerations of ``program`` by name."""
     return {
         node.name: node
         for node in _walk(program)
-        if isinstance(node, A.StructNode) and isinstance(node.name, str)
+        if isinstance(node, (A.StructNode, A.EnumNode)) and isinstance(node.name, str)
     }
 
 
@@ -63,6 +64,8 @@ def _plain_struct(name, structs, seen=None):
     seen = set() if seen is None else seen
     if struct is None:
         return False
+    if isinstance(struct, A.EnumNode):
+        return not any(variant.fields for variant in struct.variants)
     if name in seen:
         # Another member has this type too: it is read there.
         return True

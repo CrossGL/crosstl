@@ -191,7 +191,7 @@ class Binding(NamedTuple):
     ``view`` a whole storage buffer. ``null`` passes nothing.
     ``shared`` is a pointer into a local variable that another pointer argument points into too: the parameter
     ``root`` holds the variable, and each of them passes its indices. A pointer into a ``constant`` argument that is
-    no buffer takes the object, or its array, by value.
+    no buffer takes the object, or its array, by value, and so does a ``fixed`` one into a local constant.
     ``moved`` is a pointer passed by reference that the helper changes, whose indices are ``inout``. Where a call
     passes one pointer to several such parameters, ``indices`` names the one whose indices the others share.
     """
@@ -203,6 +203,7 @@ class Binding(NamedTuple):
     constant: bool = False
     moved: bool = False
     indices: str = ""
+    fixed: bool = False
 
 
 class Instance:
@@ -226,6 +227,13 @@ class Instance:
             for name in _members(place)
             if name is not None
         }
+
+    def is_fixed(self, place):
+        """Whether ``place`` is a part of a local constant, also of one that a caller passed."""
+        binding = self.bindings.get(place.root)
+        if binding is not None:
+            return binding.fixed
+        return self.info.constants.get(place.root, False)
 
 
 def _stages(program):
@@ -824,8 +832,13 @@ class PointerLowering:
             elif place.path and place.path[-1][0] == INDEX:
                 raise _Unlowerable(name)
         key = self.types.key(declared)
-        constant = place.space == "constant"
-        return Binding(kind, type_key=key, constant=constant), declared, place
+        binding = Binding(
+            kind,
+            type_key=key,
+            constant=place.space == "constant",
+            fixed=instance.is_fixed(place),
+        )
+        return binding, declared, place
 
     def _bind_shared(self, instance, callee, name, place, holders):
         """Bind one of several pointers into one local variable: the first passes the variable, each its indices."""
@@ -839,14 +852,17 @@ class PointerLowering:
             raise _Unlowerable(name)
         holder = holders.setdefault(place.root, name)
         binding = Binding("shared", holder, place.shape, self.types.key(value_type))
+        binding = binding._replace(fixed=instance.is_fixed(place))
         declared = value_type if holder == name else callee.pointers[name]
         return binding, declared, place
 
     def _local_array(self, instance, place):
-        """The fixed-size array whose elements the local pointer ``place`` moves over, or ``None``."""
+        """The fixed-size array or the vector that the local pointer ``place`` moves over, or ``None``."""
         if not place.path or place.path[-1][0] != INDEX:
             return None
         holder = self._typed(instance, place.root, place.path[:-1])
+        if isinstance(holder, A.VectorType):
+            return holder
         if not isinstance(holder, A.ArrayType) or not self.has_constant_size(holder):
             return None
         return holder
@@ -1043,6 +1059,9 @@ class PointerLowering:
             return null_place(pointee)
         if place.type is not None and self.types.same(place.type, pointee):
             return place
+        component = self._first_component(place, pointee)
+        if component is not None:
+            return component
         if self.target not in _VIEW_TARGETS or place.space not in (
             "global",
             "entry",
@@ -1054,6 +1073,26 @@ class PointerLowering:
                 raise _Unlowerable("a view of an inout parameter")
             raise self._needs_view(instance, place)
         return self._view_from(place, pointee)
+
+    def _first_component(self, place, pointee):
+        """The first component of the local vector ``place``, if ``pointee`` is the type of its components.
+
+        ``(thread float*)&vector`` steps over the components, as over the elements of an array. In an array of vectors
+        or in a structure it could step on to what follows, which takes a view of the bytes. OpenCL C and Mojo keep the
+        address (:mod:`.component_addresses`).
+        """
+        if (
+            self.target in _OWN_REFUSALS
+            or place.space != "local"
+            or place.viewed
+            or place.path
+            or not isinstance(place.type, A.VectorType)
+        ):
+            return None
+        component = self.types.element(place.type)
+        if component is None or not self.types.same(component, pointee):
+            return None
+        return place.extended(INDEX, (), component)
 
     def movable(self, instance, place):
         """``place`` as an element of the memory around it, so that a pointer to it can move.

@@ -10,8 +10,10 @@ from crosstl.backend.Rust.RustAst import (
     BlockNode,
     ClosureNode,
     ClosureParameterNode,
+    FunctionCallNode,
     FunctionNode,
     LetNode,
+    MemberAccessNode,
     ReturnNode,
     ShaderNode,
     VariableNode,
@@ -685,6 +687,38 @@ def test_rust_gpu_compute_shader_method_turbofish_codegen():
     result = parse_and_generate(code)
 
     assert "collect<Vec<_>>();" in result
+
+
+def test_external_builder_calls_format_each_receiver_once(monkeypatch):
+    formatted = []
+    original = RustToCrossGLConverter.generate_expression
+
+    def count(self, expr):
+        if isinstance(expr, FunctionCallNode) and isinstance(
+            expr.name, MemberAccessNode
+        ):
+            method = expr.name.member
+            if method.startswith("set"):
+                formatted.append(method)
+        return original(self, expr)
+
+    monkeypatch.setattr(RustToCrossGLConverter, "generate_expression", count)
+    chain = "source.set0(0).set1(1).set2(2).set3(3).set4(4).set5(5)"
+    code = """
+        struct Pack { value: u32 }
+        impl Pack {
+            fn read(&self) -> u32 { self.value }
+        }
+        fn build(source: Builder, pack: Pack) {
+            let next = CHAIN;
+            let value = pack.read();
+        }
+    """.replace("CHAIN", chain)
+    result = parse_and_generate(code)
+
+    assert sorted(formatted) == [f"set{i}" for i in range(6)]
+    assert f"let next = {chain};" in result
+    assert "uint value = Pack_read(pack);" in result
 
 
 def test_rust_gpu_ash_builder_chain_codegen_reparse_without_timeout():

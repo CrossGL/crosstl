@@ -52,6 +52,26 @@ def test_the_c_like_targets_compile(tmp_path, target):
     assert result.accepted, result.log
 
 
+def test_opencl_preserves_const_across_calls_and_writes_a_private_copy(tmp_path):
+    path = tmp_path / "kernel.comp"
+    # Only through() and changed() see the constant directly. total() must
+    # accept both the array through() passes on and changed()'s writable copy.
+    path.write_text(
+        PLAIN.replace("total(K) + through(K)", "through(local)").replace(
+            "total(local);", "through(local);"
+        )
+    )
+    code = crosstl.translate(str(path), backend="opencl", format_output=False)
+    assert "float through(const float w[3])" in code
+    assert "float total(const float w[3])" in code
+    assert "float changed(const float w_value[3])" in code
+    assert "float w[3];" in code
+    if validators.available("opencl"):
+        result = validators.validate("opencl", code, "compute")
+        assert result.accepted, result.log
+        assert "discards qualifiers" not in result.log
+
+
 def test_parameters_without_constants_stay_as_they_are(tmp_path):
     path = tmp_path / "kernel.comp"
     path.write_text(

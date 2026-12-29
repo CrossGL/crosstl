@@ -390,12 +390,14 @@ class CudaParser(
             lambda token: token[1],
             lambda text: CudaLexer(text).tokenize()[:-1],
         )
+        self.source_type_names = {}
         tokens = place_records(
             tokens,
             lambda token: token[1],
             lambda token, text: (token[0], text, *token[2:]),
             lambda text: CudaLexer(text).tokenize()[:-1],
             plain=True,
+            source_names=self.source_type_names,
         )
         tokens = mark_comparisons(
             tokens, lambda token: token[1], lambda token: ("LESS_EQUAL", *token[1:])
@@ -406,6 +408,7 @@ class CudaParser(
         self.pragma_pack = PragmaPack()
         self.type_aliases = set()
         self.namespace_aliases = {}
+        self.wmma_namespaces = set()
         self.struct_names = self.collect_struct_names()
         self.user_function_names = self.collect_user_function_names()
         self.block_depth = 0

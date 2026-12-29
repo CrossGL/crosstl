@@ -23,6 +23,7 @@ from ..struct_head_specifiers import (
 )
 from .support import (
     IDENTIFIER_RE,
+    _MetalIntegralConstantBinding,
     _MetalStructDefinition,
     _MetalTemplateFunction,
     _MetalTypeAliasBinding,
@@ -721,6 +722,7 @@ class MetalStructScopedAliasMixin:
         owner_spans: List[Tuple[int, int]],
         *,
         skip_spans: Optional[List[Tuple[int, int]]] = None,
+        local_bindings: Optional[Dict[str, List[_MetalIntegralConstantBinding]]] = None,
     ) -> Dict[str, List[_MetalTypeAliasBinding]]:
         declarations = memoized(
             self._source_analysis(code).values,
@@ -749,6 +751,10 @@ class MetalStructScopedAliasMixin:
         namespace_spans = self._find_namespace_spans(code)
         namespace_scopes = {(start, end) for start, end, _namespace in namespace_spans}
         for declaration_position, alias, target in raw_aliases:
+            if local_bindings and "decltype" in target:
+                target = self._substitute_declared_types_at(
+                    target, aliases, local_bindings, declaration_position
+                )
             resolved_target = self._resolve_type_aliases_at(
                 target,
                 aliases,
