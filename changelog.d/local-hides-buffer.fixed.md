@@ -1,0 +1,1 @@
+A local array that hides a buffer parameter (`uint values[2]` in a function that takes `buffer uint values[]`) keeps its own `length()` in every target. Slang and WGSL output measured the buffer, and other targets refused such functions.
