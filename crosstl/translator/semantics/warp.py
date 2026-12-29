@@ -1233,7 +1233,10 @@ class WarpLegalizer:
         """
         declared = set()
         writes = []
-        _collect_writes(body, declared, writes)
+        # The tree is stable only for this fixed point. Later barrier
+        # checks must see the current loop body, including any rewrites.
+        jump_paths = set() if self.may_exit else None
+        _collect_writes(body, declared, writes, jump_paths)
         self.locals = frozenset(declared)
         self.bindings = local_bindings(body)
         self.nonuniform = set()
@@ -1245,7 +1248,7 @@ class WarpLegalizer:
         while True:
             before = len(self.nonuniform)
             for _, node, children in writes:
-                self._writes(node, children, False)
+                self._writes(node, children, False, jump_paths)
             if len(self.nonuniform) == before:
                 return self.nonuniform
 
@@ -1286,7 +1289,7 @@ class WarpLegalizer:
                     continue
                 self._mark_storage(operand)
 
-    def _writes(self, node, children, divergent):
+    def _writes(self, node, children, divergent, jump_paths):
         if isinstance(node, A.VariableNode):
             if divergent or (
                 node.initial_value is not None
@@ -1320,7 +1323,7 @@ class WarpLegalizer:
             nested = (
                 divergent
                 or not self._uniform_expression(node.condition)
-                or self.divergent_exit(node.body)
+                or self.divergent_exit(node.body, jump_paths)
             )
         elif isinstance(node, A.SwitchNode):
             nested = divergent or not self._uniform_expression(node.expression)
@@ -1328,9 +1331,9 @@ class WarpLegalizer:
             # A loop can evaluate its condition again after only some
             # invocations broke out. An if evaluates its condition once.
             once = field == "condition" and isinstance(node, A.IfNode)
-            self._writes(child, subtree, divergent if once else nested)
+            self._writes(child, subtree, divergent if once else nested, jump_paths)
 
-    def divergent_exit(self, body):
+    def divergent_exit(self, body, jump_paths=None):
         """True when a jump out of ``body`` or its turn sits under a non-uniform condition (strict mode only).
 
         A break or continue in a loop of ``body`` stays in it. Where barriers wait for the invocations that have not
@@ -1338,8 +1341,12 @@ class WarpLegalizer:
         """
         if not self.strict or not self.may_exit:
             return False
+        if isinstance(body, list):
+            return any(self.divergent_exit(item, jump_paths) for item in body)
 
         def search(node, divergent, escapes):
+            if not escapes or (jump_paths is not None and id(node) not in jump_paths):
+                return False
             if isinstance(node, escapes) and divergent:
                 return True
             if isinstance(node, A.IfNode):
@@ -1361,29 +1368,38 @@ class WarpLegalizer:
         return body is not None and search(body, False, tuple(self.escapes))
 
 
-def _collect_writes(node, declared, writes, field=None):
-    """Keep paths to potential writes, in structural order, for one fixed point.
+def _collect_writes(node, declared, writes, jump_paths, field=None):
+    """Keep paths to writes and jumps for one fixed point. Return whether a jump was found.
 
     Only the tree shape is stable. Each round must check expressions and divergent
     exits on the original nodes with the facts known at that point in the walk.
     """
+    has_jump = False
     if isinstance(node, list):
         for item in node:
-            _collect_writes(item, declared, writes, field)
-        return
+            if _collect_writes(item, declared, writes, jump_paths, field):
+                has_jump = True
+        return has_jump
     if not isinstance(node, A.ASTNode):
-        return
+        return False
     if isinstance(node, A.VariableNode):
         declared.add(node.name)
     children = []
     for name, key in child_slot_list(node):
-        _collect_writes(get_child(node, name, key), declared, children, name)
+        if _collect_writes(
+            get_child(node, name, key), declared, children, jump_paths, name
+        ):
+            has_jump = True
     if (
         children
         or isinstance(node, (A.VariableNode, A.AssignmentNode))
         or (isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"))
     ):
         writes.append((field, node, children))
+    if jump_paths is not None and (has_jump or isinstance(node, _ESCAPES)):
+        jump_paths.add(id(node))
+        return True
+    return False
 
 
 def _storage_base(node):
