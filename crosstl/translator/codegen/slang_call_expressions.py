@@ -45,6 +45,7 @@ from .slang_value_calls import (
     slang_empty_value_constructor,
 )
 from .slang_value_resizes import slang_resize_constructor
+from .slang_vertex_id import slang_vertex_index
 from .slang_wave_shuffles import (
     as_type_target,
 )
@@ -117,6 +118,8 @@ class SlangCallExpressionMixin:
         node,
     ):
         """Render a function call."""
+        if node.annotations.get("slang_vertex_index"):
+            return slang_vertex_index(self, node)
         node = slang_constant_arguments(self, self.slang_precise_bit_cast(node))
         func_expr = getattr(node, "function", None)
         if func_expr is None:

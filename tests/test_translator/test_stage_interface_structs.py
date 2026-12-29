@@ -431,6 +431,7 @@ def test_slang_vertex_stage_reads_inputs_and_returns_outputs(tmp_path):
     assert re.search(
         r"float3\s+shade\s*\(\s*float3\s+p,\s*int\s+cgl_VertexID\s*\)", code
     )
+    assert "return p * float(crosstl_vertex_index(cgl_VertexID));" in code
     assert re.search(
         r"void\s+place\s*\(\s*float3\s+p,\s*inout\s+VertexOutput\s+output\s*\)", code
     )
