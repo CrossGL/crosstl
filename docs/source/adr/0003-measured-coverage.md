@@ -310,6 +310,12 @@ results against the whole group or each prefix, including the exclusive scan's i
 integer-valued floats keep all intermediate sums exact. A nonzero vote is true. An unwritten output
 still fails the check. A changed group size or an unfamiliar local-memory layout stays compile-only.
 
+The six subgroup queries, broadcast and two shuffle probes require a verified subgroup of 64
+consecutive lanes. A separate dispatch checks lane IDs and the shape of the subgroup. The host
+also queries the width and count of both compiled kernels. Missing extensions, an unfamiliar
+lane layout or a different subgroup shape leave the check unmeasured. Non-uniform subgroup
+arithmetic and votes require additional extensions and stay compile-only on this host.
+
 For scalar float conversions to signed and unsigned 8-, 16- and 32-bit integers, the host also checks
 the native result independently. It exercises both odd and even halfway values and stays in range
 for unsaturated conversions. Saturating conversions also see the destination limits, values outside

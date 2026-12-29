@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from . import opencl_subgroups
+
 MISMATCH = "native work-item or workgroup result differs from the host grid"
 
 # The indexed probes query dimension 1 on a one-dimensional, zero-offset grid.
@@ -21,6 +23,7 @@ _QUERIES = {
 }
 _VOTES = {"work_group_all", "work_group_any"}
 _OPERATIONS = {
+    **opencl_subgroups.OPERATIONS,
     "work-item": {*_QUERIES, "get_global_linear_id"},
     "work-group": (
         _VOTES
@@ -43,7 +46,7 @@ _ENTRY = re.compile(
     r"\}\n?"
 )
 _EXPRESSION = re.compile(
-    r"\b(?:get_\w+|work_group_\w+|cgl_rule_wgc_\w+|a0|r|u?int|ulong|[0-9]+u?)\b"
+    r"\b(?:get_\w+|work_group_\w+|cgl_rule_wgc_\w+|min|max|a0|r|u?int|ulong|[0-9]+u?)\b"
     r"|!=|[ (),+-]"
 )
 
@@ -53,6 +56,12 @@ def checked(name, group):
         isinstance(group, str)
         and isinstance(name, str)
         and name in _OPERATIONS.get(group, ())
+    )
+
+
+def mismatch(group):
+    return (
+        opencl_subgroups.MISMATCH if group in opencl_subgroups.OPERATIONS else MISMATCH
     )
 
 
@@ -100,6 +109,24 @@ def _layout(source, name, group, size, *, native):
             return False
     elif prelude:
         return False
+    # An out-of-range source lane would make a broadcast undefined, even
+    # though its argument and output buffers still have valid addresses.
+    if "work_group_broadcast" in result or "workgroupBroadcast" in result:
+        source_lane = re.fullmatch(
+            r"(?:work_group_broadcast|cgl_rule_wgc_workgroupBroadcast_float)"
+            r"\(a0, ([0-9]{1,3})u(?:, cgl_rule_wgc_float)?\)",
+            result,
+        )
+        if not source_lane or int(source_lane[1]) >= size:
+            return False
+    subgroup = group in opencl_subgroups.OPERATIONS
+    if subgroup and not opencl_subgroups.query(name):
+        if not opencl_subgroups.bounded_exchange(result, size):
+            return False
+        result = "r"
+    elif subgroup:
+        # get_sub_group_size() computes the remaining width in the final subgroup.
+        result = result.replace(f"{size}u * 1u", f"{size}u")
     # Both expressions operate only on values. In particular neither can
     # introduce a second store, take a pointer or change the output index.
     # The linear ID expansion multiplies a parenthesized value by the
@@ -109,6 +136,8 @@ def _layout(source, name, group, size, *, native):
         return False
     if group == "work-item":
         return width == "1" and params == "__global uint* outp" and not value
+    if subgroup and opencl_subgroups.query(name):
+        return width == str(size) and params == "__global uint* outp" and not value
     kind = "int" if name in _VOTES else "float"
     return (
         width == str(size)
@@ -134,6 +163,8 @@ def prepare(name, group, size):
     """Return device inputs and expected raw words for a single dispatch."""
     import numpy as np
 
+    if group in opencl_subgroups.OPERATIONS:
+        return opencl_subgroups.prepare(name, size)
     indices = np.arange(size)
     if group == "work-item":
         if name == "get_global_linear_id":

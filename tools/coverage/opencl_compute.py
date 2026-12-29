@@ -17,7 +17,7 @@ from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
-from . import opencl_atomics, opencl_conversions, opencl_groups
+from . import opencl_atomics, opencl_conversions, opencl_groups, opencl_subgroups
 from .model import Result
 
 RUNTIME = "opencl-pocl"
@@ -221,6 +221,7 @@ def _compare(queue, name, group, sources, started):
     expected = None
     conversion = opencl_conversions.checked(name, group)
     grouped = opencl_groups.checked(name, group)
+    subgroup = grouped and group in opencl_subgroups.OPERATIONS
     local_size = 1
     if group in opencl_atomics.OPERATIONS:
         try:
@@ -234,8 +235,10 @@ def _compare(queue, name, group, sources, started):
             opencl_atomics.OPERATIONS[group][name], initial[:-_GUARD_WORDS]
         )
     elif grouped:
-        if group == "work-group":
+        if group != "work-item":
             local_size = execution.THREADS
+        if subgroup and not opencl_subgroups.available(queue, name, local_size):
+            return {"unrun": opencl_subgroups.UNAVAILABLE}
         # The bounded integral float inputs also give exact output words.
         kind = "uint"
         inputs, expected = opencl_groups.prepare(name, group, execution.THREADS)
@@ -249,6 +252,10 @@ def _compare(queue, name, group, sources, started):
         names, kind = _interface(native)
         inputs = [_input(name, group, buffer) for buffer in names]
     try:
+        if subgroup and not opencl_subgroups.compatible(
+            queue, _kernel(queue, native), local_size
+        ):
+            return {"unrun": opencl_subgroups.UNAVAILABLE}
         reference = _dispatch(queue, native, inputs, initial, local_size)
     except cl.Error as error:
         return {"unrun": f"native probe failed: {str(error)[:350]}"}
@@ -257,7 +264,7 @@ def _compare(queue, name, group, sources, started):
     if grouped:
         reference = opencl_groups.words(name, reference, execution._UNWRITTEN)
         if not np.array_equal(reference, expected):
-            return {"unrun": opencl_groups.MISMATCH}
+            return {"unrun": opencl_groups.mismatch(group)}
     elif conversion:
         if not np.array_equal(reference, expected[: execution.THREADS]):
             return {"unrun": opencl_conversions.MISMATCH}
@@ -277,6 +284,10 @@ def _compare(queue, name, group, sources, started):
         return {"unrun": "native probe did not produce a complete bounded output"}
     started()
     try:
+        if subgroup and not opencl_subgroups.compatible(
+            queue, _kernel(queue, translated), local_size
+        ):
+            return {"unrun": opencl_subgroups.UNAVAILABLE}
         actual = _dispatch(queue, translated, inputs, initial, local_size)
     except cl.Error as error:
         if error.code not in (

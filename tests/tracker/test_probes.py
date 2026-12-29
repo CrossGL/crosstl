@@ -397,6 +397,12 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "get_num_sub_groups",
             "native work-item or workgroup result differs from the host grid",
         ),
+        (
+            "sub_group_shuffle_xor",
+            "cl_khr_subgroup_shuffle",
+            "sub_group_reduce_add",
+            "native subgroup result differs from the verified lane layout",
+        ),
     ],
 )
 def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, reason):
@@ -420,6 +426,12 @@ def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, 
     assert not _plan(scan(), issue)
     assert not _plan(scan(unrun=[]), issue)
     assert not _plan(scan(unrun=[], runtime="vulkan-lavapipe"), issue)
+    unavailable = scan(
+        unrun=[
+            f"on {device}, cannot verify a single PoCL subgroup with consecutive lane IDs"
+        ]
+    )
+    assert not unavailable.findings and not _plan(unavailable, issue)
     assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
 
 

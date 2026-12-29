@@ -543,10 +543,10 @@ def _readback_failure(
     elif host == ("opencl", "opencl-pocl"):
         from tools.coverage import opencl_conversions, opencl_groups
 
-        if message == opencl_groups.MISMATCH:
-            return probe.category == "function" and opencl_groups.checked(
-                probe.name, probe.group
-            )
+        if opencl_groups.checked(
+            probe.name, probe.group
+        ) and message == opencl_groups.mismatch(probe.group):
+            return probe.category == "function"
         if message == opencl_conversions.MISMATCH:
             return probe.category == "function" and opencl_conversions.checked(
                 probe.name, probe.group
