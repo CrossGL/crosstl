@@ -194,6 +194,21 @@ whose checker may have changed or an unavailable device cannot establish a
 wrong result. The daily filing limit and the keys of existing issues stay
 the same.
 
+The issue changes summary lists up to 200 deferred findings in filing
+order. Each row gives the priority, evidence, ranking weight, measured
+revision and issue key. `direct` marks a verified regression or failed
+comparison. `historical` marks an older measurement that can only open
+new issues. A dash means that field is unavailable. Each run recomputes
+the list from its measurements and the issues already filed.
+
+Download the run's `measured` artifact and extract it into `measured/`.
+To inspect one report, copy its key into the relevant command below.
+For example, run
+`python -m tools.tracker file --coverage measured/coverage/coverage.json --show matrix/slang/`
+to preview Slang matrix reports. Scheduled jobs use
+`python -m tools.tracker file --runs --show run/` and read the current
+GitHub Actions history, which may have changed since the listed revision.
+
 When the source also fails a numerical check, its result normally keeps
 the translated result out of the first group. An exception applies if
 strict and relaxed translations return identical output with more wrong
