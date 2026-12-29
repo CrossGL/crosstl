@@ -1,0 +1,1 @@
+A CUDA, HIP or Metal kernel that turns the address of a buffer or an array into a number is refused with a clear error. HLSL, GLSL, Slang and Rust output did not compile. The last bits of such an address, `(size_t)p & 15`, translate inside kernels as well as in their helper functions.

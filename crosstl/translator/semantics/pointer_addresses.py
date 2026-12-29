@@ -37,6 +37,7 @@ __all__ = [
 _LANGUAGES = {
     "directx": "HLSL",
     "hlsl": "HLSL",
+    "rust": "Rust",
     "slang": "Slang",
     "vulkan": "SPIR-V",
     "spirv": "SPIR-V",
@@ -49,6 +50,8 @@ _INTEGER_TYPES = {"i32", "i64", "u32", "u64"} | frozenset(
         ("", "u"), ("int", "int32_t", "int64", "int64_t", "long")
     )
 )
+# As a value, an array is the address of its first element. The pointer argument of a CUDA kernel is read as an array.
+_ADDRESSES = (A.PointerType, A.ArrayType)
 _KEEPS_LOW_BITS = frozenset({"|", "&", "^", "+", "-"})
 
 
@@ -99,11 +102,16 @@ def _selected(node):
 class AddressWriter:
     """The part of the function writer that writes the low bits of addresses."""
 
+    def reads_low_bits(self, node):
+        """Whether ``node`` is ``address & mask`` or ``address % size``."""
+        selected = _selected(node)
+        return selected is not None and self._reads_address(selected)
+
     def low_bits(self, node):
         """``address & mask`` in the type of ``node``, or ``None`` when ``node`` reads no address."""
-        selected = _selected(node)
-        if selected is None or not self._reads_address(selected):
+        if not self.reads_low_bits(node):
             return None
+        selected = _selected(node)
         mask = node.right if selected is node.left else node.left
         bits = A.BinaryOpNode(
             self._low(selected), node.operator, _uint(self.node(mask))
@@ -234,7 +242,7 @@ def address_conversion(program, target, source):
     """
     if _language(target) is None or str(source).lower() == "slang":
         return None
-    members = _pointer_members(program)
+    members, buffers = _pointer_members(program), _global_buffers(program)
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
@@ -249,7 +257,7 @@ def address_conversion(program, target, source):
                 conversions.append((node, value))
         if not conversions:
             continue
-        pointers = _pointer_names(function, declarations)
+        pointers = _pointer_names(function, declarations, buffers)
         for node, value in conversions:
             if _is_pointer(value, pointers, members):
                 return node
@@ -281,22 +289,31 @@ def _pointer_members(program):
     pointers, others = set(), set()
     for structure in getattr(program, "structs", None) or []:
         for member in getattr(structure, "members", None) or []:
-            is_pointer = isinstance(getattr(member, "member_type", None), A.PointerType)
+            is_pointer = isinstance(getattr(member, "member_type", None), _ADDRESSES)
             (pointers if is_pointer else others).add(member.name)
     return pointers - others
 
 
-def _pointer_names(function, declarations):
+def _global_buffers(program):
+    """The names of the storage buffers that ``program`` declares outside its functions."""
+    return {
+        variable.name
+        for variable in getattr(program, "global_variables", None) or []
+        if storage_buffer(variable, "var_type") is not None
+    }
+
+
+def _pointer_names(function, declarations, buffers):
     names, others = set(), set()
     for parameter in function.parameters or []:
-        is_pointer = isinstance(parameter.param_type, A.PointerType) or (
+        is_pointer = isinstance(parameter.param_type, _ADDRESSES) or (
             storage_buffer(parameter, "param_type") is not None
         )
         (names if is_pointer else others).add(parameter.name)
     for node in declarations:
-        is_pointer = isinstance(node.var_type, A.PointerType)
+        is_pointer = isinstance(node.var_type, _ADDRESSES)
         (names if is_pointer else others).add(node.name)
-    return names - others
+    return (names | buffers) - others
 
 
 def _is_pointer(node, pointers, members):

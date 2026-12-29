@@ -1,24 +1,35 @@
-"""``volatile`` buffers that a program only reaches with atomic operations.
+"""``volatile`` where it says nothing: on buffers that only atomic operations reach, and on a function's own values.
 
 OpenCL C 1.2 declares the operand of its atomic functions ``volatile __global uint*``, so its programs write the
 qualifier wherever a buffer counts something. It keeps a compiler from merging or leaving out plain reads and writes.
 An atomic operation is never merged or left out for another thread's sake, so without a plain access the qualifier
 says nothing. HLSL has none for a buffer, and the atomic functions of CUDA take no pointer with it.
 :func:`drop_atomic_volatile` removes it there and leaves it on every other buffer.
+
+Nothing else can read or write a parameter by value or a local of a function. C++ and Metal programs still write
+``volatile T x``, to keep their compiler from reordering arithmetic. GLSL has no such parameter and OpenCL C output no
+such local, so :func:`drop_value_volatile` removes the qualifier.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
+from ..codegen.generic_pointer_spaces import function_body_nodes
 from ..codegen.memory_qualifier_names import memory_qualifier_name
-from .hub_types import call_name, iter_functions
+from .hub_types import call_name, iter_functions, iter_structs
 from .rewrite import child_slots, get_child
 
-__all__ = ["drop_atomic_volatile", "is_only_indexed"]
+__all__ = ["drop_atomic_volatile", "drop_value_volatile", "is_only_indexed"]
 
 # CUDA and HIP output takes the qualifier away in each atomic call. The atomic functions of Metal and OpenCL C take it.
 _KEEPS = frozenset({"", "cgl", "crossgl", "cuda", "hip", "metal", "opencl"})
 _VOLATILE = "volatile"
+_CROSSGL = frozenset({"", "cgl", "crossgl"})
+# Parameters by reference, and memory that other threads reach.
+_SHARED = frozenset(
+    {"out", "inout", "threadgroup", "groupshared", "shared", "workgroup"}
+    | {"device", "constant"}
+)
 
 
 def _is_volatile(value) -> bool:
@@ -157,3 +168,41 @@ def drop_atomic_volatile(program, target) -> None:
                 continue
             for values in holders:
                 values[:] = [value for value in values if not _is_volatile(value)]
+
+
+def drop_value_volatile(program, target) -> None:
+    """Remove ``volatile`` from the values that the functions of ``program`` hold themselves."""
+    if str(target or "").lower() in _CROSSGL or not isinstance(program, A.ShaderNode):
+        return
+    structures = {structure.name for structure in iter_structs(program)}
+    entries = {id(stage.entry_point) for stage in (program.stages or {}).values()}
+    for function in iter_functions(program):
+        generic = {
+            getattr(parameter, "name", parameter)
+            for parameter in function.generic_params or []
+        }
+        # The parameters of an entry point are its inputs and resources.
+        values = [] if id(function) in entries else [*(function.parameters or [])]
+        if isinstance(function.body, A.BlockNode):
+            values += function_body_nodes(function)
+        for value in values:
+            if not isinstance(value, (A.ParameterNode, A.VariableNode)):
+                continue
+            kind = getattr(value, "param_type", None) or getattr(
+                value, "var_type", None
+            )
+            if not _is_value_type(kind, structures | generic) or _SHARED.intersection(
+                value.qualifiers or []
+            ):
+                continue
+            for held in list(_holders(value)):
+                held[:] = [name for name in held if not _is_volatile(name)]
+
+
+def _is_value_type(kind, names):
+    if isinstance(kind, A.ArrayType):
+        # An array without a size is a buffer or a pointer.
+        return kind.size is not None and _is_value_type(kind.element_type, names)
+    return isinstance(kind, (A.PrimitiveType, A.VectorType, A.MatrixType)) or (
+        isinstance(kind, A.NamedType) and kind.name in names
+    )
