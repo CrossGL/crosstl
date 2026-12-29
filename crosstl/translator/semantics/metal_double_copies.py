@@ -21,6 +21,7 @@ from .metal_double_conversions import (
     conversion_operand,
     convert_double_words,
 )
+from .metal_double_minmax import EXTREMA, select_double_words
 from .scoped_walk import ScopedWalker, parameter_type
 
 __all__ = ["copy_double_words"]
@@ -76,7 +77,7 @@ class _NotACopy(Exception):
 class _Copies(ScopedWalker):
     """Propagate a word from a declared name through subscript and selection."""
 
-    def __init__(self, program, source_backend):
+    def __init__(self, program, source_backend, forwarders):
         super().__init__(program)
         self.source_backend = source_backend
         self.scaled_indices = {}
@@ -88,6 +89,9 @@ class _Copies(ScopedWalker):
         self.types = set()
         self.stores = 0
         self.comparisons = {}
+        self.extrema = {}
+        self.forwarders = forwarders
+        self.word_returns = {id(node) for node in forwarders.values()}
         self.conversions = {}
 
     def record(self, node, field, *, local=False):
@@ -131,21 +135,24 @@ class _Copies(ScopedWalker):
             if names[function.name] != 1 or function.body is None:
                 raise _NotACopy
             self.signatures[function.name] = signature
+            if function.name in self.forwarders:
+                if not self.record(function, "return_type"):
+                    raise _NotACopy
             for parameter in params:
                 self.record(parameter, "param_type")
 
     def kind(self, node):
         return self.kinds.get(id(node))
 
-    def is_scalar_cast(self, node, names):
-        # The CUDA and HIP readers write an explicit cast
-        # as a call to the scalar constructor. A user name has no such proof.
+    def is_scalar_call(self, node, names, arity=1):
+        # The CUDA and HIP readers also write scalar casts as calls.
+        # A user function or a local of the same name has no such proof.
         if not isinstance(node, A.FunctionCallNode):
             return False
         name = call_name(node)
         return (
             name in names
-            and len(node.arguments) == 1
+            and len(node.arguments) == arity
             and not node.generic_suffix_present
             and name not in self.function_names
             and name not in self.scope.structs
@@ -161,19 +168,34 @@ class _Copies(ScopedWalker):
         if isinstance(node, A.MemberAccessNode) and _kind(self.scope.node_type(node)):
             raise _NotACopy
         if isinstance(node, A.FunctionCallNode):
-            signature = self.signatures.get(call_name(node))
+            name = call_name(node)
+            signature = self.signatures.get(name)
             if signature is not None:
                 if signature != [self.kind(arg) for arg in node.arguments]:
                     raise _NotACopy
+                if name in self.forwarders:
+                    self.kinds[id(node)] = _VALUE
                 return
         if not any(self.kind(child) for child in node.child_nodes()):
             return
-        if self.is_scalar_cast(node, UNSIGNED64_NAMES):
+        if (
+            self.is_scalar_call(node, EXTREMA, 2)
+            and isinstance(node.function, A.IdentifierNode)
+            and all(self.kind(arg) == _VALUE for arg in node.arguments)
+        ):
+            self.extrema[id(node)] = node
+            self.kinds[id(node)] = _VALUE
+            return
+        if isinstance(node, A.ReturnNode) and id(node) in self.word_returns:
+            if id(node.value) not in self.extrema:
+                raise _NotACopy
+            return
+        if self.is_scalar_call(node, UNSIGNED64_NAMES):
             if self.kind(node.arguments[0]) != _INDEX_PRODUCT:
                 raise _NotACopy
             self.scaled_indices[id(node)] = node
             return
-        if self.is_scalar_cast(node, _FLOAT_CASTS):
+        if self.is_scalar_call(node, _FLOAT_CASTS):
             load = node.arguments[0]
             if (
                 self.kind(load) == _VALUE
@@ -230,7 +252,7 @@ class _Copies(ScopedWalker):
             if node.operator != "=" or not isinstance(node.target, A.ArrayAccessNode):
                 raise _NotACopy
             target, source = self.kind(node.target), self.kind(node.value)
-            if target == _VALUE and self.is_scalar_cast(node.value, {"double", "f64"}):
+            if target == _VALUE and self.is_scalar_call(node.value, {"double", "f64"}):
                 bits = _zero_bits(node.value.arguments[0])
                 if bits is None:
                     raise _NotACopy
@@ -261,7 +283,7 @@ class _Copies(ScopedWalker):
         # (e.g. an E4M3 decoder) in an explicit single-precision cast.
         if target == _VALUE and source is None:
             widen = True
-            if self.is_scalar_cast(node.value, _FLOAT_CASTS):
+            if self.is_scalar_call(node.value, _FLOAT_CASTS):
                 operand = node.value.arguments[0]
                 if not isinstance(operand, A.FunctionCallNode):
                     return None
@@ -323,15 +345,15 @@ def copy_double_words(program, source_backend):
     """Use unsigned 64-bit storage for proven operations."""
     if not isinstance(program, A.ShaderNode):
         return
-    drop_unused_double_overloads(program)
+    forwarders = drop_unused_double_overloads(program)
     doubles = {id(node) for node in program.walk() if _double(node)}
     if not doubles:
         return
-    check = _Copies(program, source_backend)
+    check = _Copies(program, source_backend, forwarders or {})
     try:
         check.collect()
         check.run_program()
-        # Structure members, casts and return types need a separate proof.
+        # Reject any remaining member, cast or unproven return type.
         if check.types != doubles:
             raise _NotACopy
     except _NotACopy:
@@ -342,6 +364,7 @@ def copy_double_words(program, source_backend):
     if check.stores or check.comparisons or check.conversions or check.scaled_indices:
         check.rewrite()
         compare_double_words(program, check.comparisons)
+        select_double_words(program, check.extrema)
         convert_double_words(
             program, check.conversions, source_backend, check.scaled_indices
         )
