@@ -18,6 +18,7 @@ from collections.abc import Container, Iterable, Iterator
 from typing import Any
 
 __all__ = [
+    "has_dependent_member",
     "name_elided_static_members",
     "record_elided_static_member",
     "static_member_owners",
@@ -26,6 +27,22 @@ __all__ = [
 _USE_RE = re.compile(
     r"(?<![\w.:>])(?:::\s*)?(?P<owner>[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)\s*::\s*(?P<member>[A-Za-z_]\w*)\b(?!\s*[(<:])"
 )
+
+
+def has_dependent_member(preprocessor: Any, struct: Any, member: Any) -> bool:
+    """Keep constants still needed to declare or initialize another member."""
+
+    for other in struct.data_members:
+        if other is member:
+            continue
+        # Lifting an array out of its structure still needs the original
+        # extent, even when all qualified uses of the constant were folded.
+        for expression in (other.array_suffix, other.default):
+            if expression and preprocessor._static_initializer_dependencies(
+                expression, [member.name]
+            ):
+                return True
+    return False
 
 
 def record_elided_static_member(

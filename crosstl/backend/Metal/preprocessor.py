@@ -71,6 +71,7 @@ from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
 from .elided_static_members import (
+    has_dependent_member,
     name_elided_static_members,
     record_elided_static_member,
     static_member_owners,
@@ -1579,19 +1580,7 @@ class MetalPreprocessor(
                     continue
                 key = (qualified_name, member.name)
                 candidate_members[key] = (struct, member, initializer)
-                # A retained member initializer that still depends on this field
-                # makes removing the declaration unsafe.  Materialized structs
-                # normally substitute such dependencies before this phase.
-                for other in struct.data_members:
-                    if (
-                        other is member
-                        or other.default is None
-                        or member.name not in self._static_initializer_dependencies(
-                            other.default,
-                            [member.name],
-                        )
-                    ):
-                        continue
+                if has_dependent_member(self, struct, member):
                     blocked_members.add(key)
                     hard_blocked_members.add(key)
 

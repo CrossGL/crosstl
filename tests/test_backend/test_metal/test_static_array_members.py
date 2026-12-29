@@ -93,3 +93,21 @@ def test_the_arrays_of_an_explicit_specialization(tmp_path):
     assert f"{six.group(1)}[c][i % 2]" in code
     assert f"{four.group(1)}[c][i % 1]" in code
     assert code.count("[2][2]") == 1
+
+
+def test_a_static_extent_survives_a_qualified_read(tmp_path):
+    code = translate(
+        tmp_path,
+        """
+        struct Weights {
+            static constexpr constant int width = 3;
+            static constexpr constant float data[width] = {1, 2, 3};
+            static int size() { return width; }
+        };
+        kernel void read(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+            out[i] = Weights::data[i % Weights::width];
+        }
+        """,
+    )
+    assert "constant float Weights_data[3]" in code
+    assert "Weights_data[i % 3]" in code
