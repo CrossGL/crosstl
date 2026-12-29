@@ -361,8 +361,18 @@ a color projection and the short-circuit sentinel. For vector comparisons,
 casting Boolean lanes directly to floats avoids adding a conditional helper.
 Matrix columns, both outputs of `modf` and packed words have separate witnesses.
 Raw word transfers preserve signed zeros and carry nonfinite inputs to
-classification functions. The pair needs matching signatures. Functions
-needing approximate bounds remain outside this comparison.
+classification functions. The pair needs matching signatures.
+
+For high-precision math, draw the same projected WebGL source in Chromium
+and on the target's Mesa context before relying on its result. Each original
+must meet the existing host arithmetic bounds. The two native draws must
+also agree within those bounds in both directions, with an exact fourth
+channel. A missing original or a difference outside the bounds leaves the
+device comparison unmeasured. The translation must match the original on
+its target context exactly. Both programs keep their actual input layouts,
+a loose float array on WebGL and a reflected uniform block on the translated
+program. The report records the browser, both drivers and how many native
+components differed.
 
 For `dFdx`, `dFdy` and `fwidth`, the first draw retains the uniform argument.
 A second draw varies just that argument with both fragment coordinates.
