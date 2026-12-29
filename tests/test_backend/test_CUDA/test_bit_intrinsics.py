@@ -324,8 +324,10 @@ def test_fdivide_is_a_division(tmp_path, language):
 @pytest.mark.parametrize(
     "language, tool, arguments",
     [
-        ("cuda", "nvcc", ["-std=c++17"]),
-        ("hip", "hipcc", ["--offload-arch=gfx1100", "-std=c++17"]),
+        pytest.param("cuda", "nvcc", ["-std=c++17"], id="cuda"),
+        pytest.param(
+            "hip", "hipcc", ["--offload-arch=gfx1100", "-std=c++17"], id="hip"
+        ),
     ],
 )
 def test_the_round_trip_compiles(tmp_path, language, tool, arguments):

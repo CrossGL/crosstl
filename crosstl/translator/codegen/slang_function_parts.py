@@ -17,12 +17,14 @@ from .slang_value_calls import (
     slang_array_constructor_type,
 )
 from .slang_varying_locations import (
+    can_return_fragment_output,
     entry_parameter_location_prefix,
 )
 from .slang_wave_shuffles import (
     slang_subgroup_parameter_alias,
 )
 from .stage_utils import (
+    exports_stencil_reference,
     is_fragment_output_parameter,
     requests_early_fragment_tests,
 )
@@ -72,7 +74,9 @@ class SlangFunctionPartsMixin:
                 ):
                     # A value-returning signature would invalidate the original bare
                     # returns. Slang can carry fragment outputs on out parameters.
-                    if self.contains_return_statement(body_statements):
+                    if not can_return_fragment_output(
+                        self, parameter, parameter_semantic, shader_type, param_list
+                    ) or self.contains_return_statement(body_statements):
                         break
                     ret_type_name = self.slang_parameter_type_name(parameter)
                     ret_type = self.convert_type(ret_type_name)
@@ -259,11 +263,18 @@ class SlangFunctionPartsMixin:
                             f"Slang entry parameter '{param.name}' has the reference type "
                             f"{param_type}, which a Slang entry point cannot take"
                         )
-                    if shader_type is not None and self.slang_entry_bindings.declare(
-                        param, declaration, param_type_name
-                    ):
-                        emitted_param_names.add(param.name)
-                        continue
+                    if shader_type is not None:
+                        # A uint4 store may occupy four, eight or sixteen bytes.
+                        # Keep the view on the entry parameter or its hoisted binding.
+                        declaration = (
+                            self.slang_storage_image_format_prefix(param_type, param)
+                            + declaration
+                        )
+                        if self.slang_entry_bindings.declare(
+                            param, declaration, param_type_name
+                        ):
+                            emitted_param_names.add(param.name)
+                            continue
                     declaration = (
                         entry_parameter_location_prefix(
                             self, param, semantic, shader_type
@@ -334,6 +345,8 @@ class SlangFunctionPartsMixin:
         params_str,
         ret_type,
         semantic_str,
+        semantic,
+        parameters,
     ):
         """Write the stage decorations, the signature and the body or the declaration."""
         result = ""
@@ -343,6 +356,7 @@ class SlangFunctionPartsMixin:
         ):
             result += self.generate_slang_builtin_output_struct(builtin_return_rewrite)
             result += "\n\n"
+        stencil_export = False
         if shader_type and emit_stage_decorations:
             self.validate_slang_stage_attributes(node, shader_type)
             result += self.generate_slang_stage_numthreads(
@@ -350,6 +364,10 @@ class SlangFunctionPartsMixin:
             )
             result += self.generate_slang_stage_attributes(node, shader_type)
             shader_stage = self.slang_shader_stage_name(shader_type)
+            if shader_stage == "fragment":
+                stencil_export = exports_stencil_reference(
+                    self, ret_type, semantic, parameters, self.slang_semantic_key
+                )
             if shader_stage == "fragment" and requests_early_fragment_tests(
                 node, getattr(self, "current_slang_stage_node", None)
             ):
@@ -377,6 +395,7 @@ class SlangFunctionPartsMixin:
                     fragment_output_rewrite,
                     local_alias_declarations,
                     not shader_type and ret_type != "void",
+                    stencil_export=stencil_export,
                 )
             finally:
                 self.leave_slang_precise_function(previous_precise_state)

@@ -14,6 +14,7 @@ REJECTED = "the probe itself is rejected: unsupported intrinsic"
 INVALID = "on vulkan-lavapipe, its native probe did not run (invalid)\ninvalid layout"
 MISSING = "slangc or spirv-dis is not installed"
 COUNTER = "native counter probe failed the host check: computes different results from the native probe\n"
+SHARED = "native shared probe failed the host check: computes different results from the native probe\n"
 
 
 def _row(*features, language="rust", direction="output"):
@@ -375,6 +376,83 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
     assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
 
 
+@pytest.mark.parametrize(
+    "name,group,unchecked,reason",
+    [
+        (
+            "convert_char_sat_rte",
+            "explicit-conversions",
+            "convert_long_sat_rte",
+            "native conversion differs from the expected integer words",
+        ),
+        (
+            "mul_hi",
+            "integer",
+            "upsample",
+            "native signed integer result differs from the expected word",
+        ),
+        (
+            "dot_acc_sat_4x8packed_su_int",
+            "cl_khr_integer_dot_product",
+            "dot_acc_sat",
+            "native packed byte dot product differs from the expected word",
+        ),
+        (
+            "isunordered",
+            "relational",
+            "vector_mask",
+            "native relational result differs from the expected word",
+        ),
+        (
+            "work_group_reduce_max",
+            "work-group",
+            "work_group_barrier",
+            "native work-item or workgroup result differs from the host grid",
+        ),
+        (
+            "get_global_linear_id",
+            "work-item",
+            "get_num_sub_groups",
+            "native work-item or workgroup result differs from the host grid",
+        ),
+        (
+            "sub_group_shuffle_xor",
+            "cl_khr_subgroup_shuffle",
+            "sub_group_reduce_add",
+            "native subgroup result differs from the verified lane layout",
+        ),
+    ],
+)
+def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, reason):
+    device = "opencl-pocl"
+    message = f"on {device}, {reason}"
+    failed = _supported(name, group=group, unrun=[message])
+
+    def scan(**changes):
+        return _rows(_row(failed | changes, language="opencl"))
+
+    (finding,) = scan().findings
+    assert finding.key == "probe/opencl/runtime/opencl-pocl"
+    assert message in finding.body
+    assert not _matrix(_runtime_cell("opencl", failed)).findings
+    assert not scan(name=unchecked).findings
+    assert not scan(group="as-type").findings
+    assert not scan(category="operator").findings
+    assert not scan(unrun=[message.replace(device, "vulkan-lavapipe")]).findings
+    assert not scan(runtime=device).findings
+    issue = _issue(finding)
+    assert not _plan(scan(), issue)
+    assert not _plan(scan(unrun=[]), issue)
+    assert not _plan(scan(unrun=[], runtime="vulkan-lavapipe"), issue)
+    unavailable = scan(
+        unrun=[
+            f"on {device}, cannot verify a single PoCL subgroup with consecutive lane IDs"
+        ]
+    )
+    assert not unavailable.findings and not _plan(unavailable, issue)
+    assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
+
+
 def _matrix(*cells):
     return probes.matrix(
         coverage_report() | {"matrix": {"commit": "m"}, "pairs": cells}, "o/r"
@@ -408,6 +486,16 @@ def _runtime_cell(target, *features, source="spirv"):
             "compute",
             "atomic-compare-exchange",
             "native shared atomic results differ from the expected values",
+        ),
+        (
+            "compute",
+            "barrier-in-loop",
+            SHARED + "The results differ from the other lane's shared values.",
+        ),
+        (
+            "compute",
+            "shared-2d-array",
+            "native shared probe failed the host check: writes outside its output buffer or into its input buffer",
         ),
         (
             "function",
@@ -523,6 +611,27 @@ def test_skips_and_incomplete_gles_host_checks_are_not_diagnoses(name, reason):
     device = "opengles-llvmpipe"
     feature = _supported(
         name, category="resource", linked=device, unrun=[f"on {device}, {reason}"]
+    )
+    assert not _rows(_row(feature, language="gles")).findings
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "the translation needs a different dispatch or resources",
+        SHARED,
+        SHARED + "The results differ from the other lane",
+        SHARED + "Expected a zero output word.",
+        "native shared atomic results differ from the expected values",
+    ],
+)
+def test_unverified_shared_memory_exchanges_are_not_diagnoses(reason):
+    device = "opengles-llvmpipe"
+    feature = _supported(
+        "shared-memory",
+        category="compute",
+        linked=device,
+        unrun=[f"on {device}, {reason}"],
     )
     assert not _rows(_row(feature, language="gles")).findings
 
@@ -1057,6 +1166,87 @@ def test_device_diagnostics_are_bounded_and_cannot_escape_code_fences():
 def test_expected_exclusions_and_translated_faults_do_not_open_probe_reports(reason):
     row = _row(_supported("sqrt", unrun=[f"on vulkan-lavapipe, {reason}"]))
     assert _rows(row).findings == []
+
+
+_PIPELINE = (
+    "on metal-apple, its native probe did not run (driver-rejected)\n"
+    'Metal pipeline: Error Domain=CompilerError Code=2 "Compilation failed" '
+    "UserInfo={NSLocalizedDescription=Compilation failed}"
+)
+
+
+def _metal(*features, direction="input"):
+    return dict(
+        _row(
+            _supported("sin", runtime="metal-apple"),
+            *features,
+            language="metal",
+            direction=direction,
+        ),
+        runtime="metal-apple",
+        validator="metal",
+    )
+
+
+def test_metal_pipeline_rejections_form_one_reference_issue_until_both_directions_run():
+    failed = _supported("interleave", unrun=[_PIPELINE])
+    scan = _rows(_metal(failed), _metal(failed, direction="output"))
+    (finding,) = scan.findings
+    assert finding.key == "probe/metal/runtime/metal-apple"
+    assert "enhancement" in finding.labels and "bug" not in finding.labels
+    assert "native Metal compute pipeline" in finding.title
+    assert "native reference source" in finding.body
+    assert _PIPELINE in finding.body
+    assert "--feature interleave --execute --runtimes metal-apple" in finding.body
+    assert items_of(finding.body) == {
+        f"runtime/metal-apple/metal/{direction}/function/interleave"
+        for direction in ("input", "output")
+    }
+    issue = _issue(finding)
+    passed = _supported("interleave", runtime="metal-apple")
+    assert not _plan(scan, issue)
+    assert not _plan(_rows(_metal(passed)), issue)
+    for other in (
+        _supported("interleave"),
+        _supported("interleave", runtime="vulkan-lavapipe"),
+        _supported("interleave", runtime="metal-apple", unrun=[_PIPELINE]),
+        _supported("interleave", unrun=["on metal-apple, unsupported pipeline"]),
+    ):
+        assert not _plan(
+            _rows(_metal(passed), _metal(other, direction="output")), issue
+        )
+    fixed = _rows(_metal(passed), _metal(passed, direction="output"))
+    assert [a.kind for a in _plan(fixed, issue)] == ["close"]
+
+
+def test_metal_pipeline_failures_need_a_live_apple_row_and_exact_stage_diagnostic():
+    failed = _supported("atomic_max", unrun=[_PIPELINE])
+    row = _metal(failed)
+    for other in (
+        dict(row, validator="dxc"),
+        dict(row, language="hlsl"),
+        dict(row, offered=False),
+        dict(row, executes=False),
+        dict(row, executed=2),
+        dict(row, executions={}),
+        dict(row, runtime="vulkan-lavapipe"),
+        dict(_row(failed, language="metal"), validator="metal"),
+        _metal(dict(failed, runtime_failures={"metal-apple": "timeout"})),
+        _metal(dict(failed, outcome="untested")),
+        _metal(dict(failed, outcome="wrong")),
+    ):
+        assert not _rows(other).findings
+    assert not _matrix(_runtime_cell("metal", failed)).findings
+    for reason in (
+        _PIPELINE.replace("native probe", "translation"),
+        _PIPELINE.replace("metal-apple", "vulkan-lavapipe"),
+        _PIPELINE.replace("Metal pipeline", "Metal driver compile"),
+        _PIPELINE.replace("CompilerError", "UnsupportedFeature"),
+        _PIPELINE.replace("Code=2", "Code=3"),
+        _PIPELINE + "\nunsupported on this GPU family",
+        _PIPELINE.partition("\n")[0],
+    ):
+        assert not _rows(_metal(dict(failed, unrun=[reason]))).findings
 
 
 def test_missing_native_and_translated_execution_are_distinct_reports():

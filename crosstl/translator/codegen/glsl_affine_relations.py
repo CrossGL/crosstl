@@ -38,7 +38,7 @@ by ``min(S + E) <= S <= max(S - E)``.
 from __future__ import annotations
 
 from itertools import combinations, product
-from typing import Any
+from typing import Any, NamedTuple
 
 from ..ast import (
     ArrayAccessNode,
@@ -159,6 +159,15 @@ def _exact_comparison(left, right) -> bool:
     return signed_bits > unsigned_bits
 
 
+class _Accesses(NamedTuple):
+    """Reads and possible writes in one expression or control-flow region."""
+
+    reads: list[tuple[int, int]]
+    written: set[int]
+    # Calls can affect the value of an expression without writing a tracked local.
+    has_effects: bool
+
+
 class _Relations:
     """Affine forms of tracked locals at every read of one function."""
 
@@ -226,7 +235,19 @@ class _Relations:
 
     def _immutable_parameters(self, body: Any, escaped: set[str]) -> set[int]:
         """Untracked integer parameters that no statement can change."""
-        written: set[Any] = set()
+        # Every eligible scalar parameter is already tracked. Only a
+        # reference can have an integer value domain but no scalar width.
+        candidates = {
+            key
+            for key, declaration in self.declarations.items()
+            if declaration["kind"] == "parameter"
+            and key not in self.tracked
+            and declaration["name"] in self.unique
+            and declaration["name"] not in escaped
+            and isinstance(declaration.get("source_type"), ReferenceType)
+        }
+        if not candidates:
+            return candidates
         for node in _walk(body):
             if isinstance(node, AssignmentNode):
                 targets = [getattr(node, "target", getattr(node, "left", None))]
@@ -236,22 +257,19 @@ class _Relations:
                 isinstance(node, FunctionCallNode)
                 and self.codegen.glsl_integer_scalar_cast_call(node) is None
             ):
-                targets = list(getattr(node, "arguments", None) or [])
+                targets = getattr(node, "arguments", None) or ()
             else:
                 continue
             for target in targets:
                 root = _root(target)
                 if root is not None:
-                    written.add(self.references.get(id(root)))
+                    candidates.discard(self.references.get(id(root)))
+                    if not candidates:
+                        return candidates
         return {
             key
-            for key, declaration in self.declarations.items()
-            if declaration["kind"] == "parameter"
-            and key not in self.tracked
-            and key not in written
-            and declaration["name"] in self.unique
-            and declaration["name"] not in escaped
-            and self._value_domain(declaration.get("source_type")) is not None
+            for key in candidates
+            if self._value_domain(self.declarations[key]["source_type"]) is not None
         }
 
     def _escaped_names(self, body: Any) -> set[str]:
@@ -298,9 +316,11 @@ class _Relations:
 
     # Writes ------------------------------------------------------------------
 
-    def _written(self, region: Any) -> set[int]:
-        """Tracked locals any write or call argument in ``region`` may change."""
+    def _accesses(self, region: Any, *, collect_reads=True) -> _Accesses:
+        """The tracked reads and possible writes of a region, and whether a call or write occurs."""
         keys: set[int] = set()
+        reads = []
+        effect = False
 
         def add(node: Any) -> None:
             root = _root(node)
@@ -311,9 +331,17 @@ class _Relations:
                 keys.add(key)
 
         for node in _walk(region):
-            if isinstance(node, AssignmentNode):
+            if isinstance(node, IdentifierNode):
+                if not collect_reads:
+                    continue
+                key = self.references.get(id(node))
+                if key in self.tracked:
+                    reads.append((id(node), key))
+            elif isinstance(node, AssignmentNode):
+                effect = True
                 add(getattr(node, "target", getattr(node, "left", None)))
             elif _increment(self.codegen, node) is not None:
+                effect = True
                 add(node.operand)
             elif isinstance(node, (VariableNode, ArrayNode)):
                 if id(node) in self.tracked:
@@ -321,41 +349,33 @@ class _Relations:
             elif isinstance(node, FunctionCallNode):
                 if self.codegen.glsl_integer_scalar_cast_call(node) is not None:
                     continue
+                effect = True
                 for argument in getattr(node, "arguments", None) or []:
                     add(argument)
-        return keys
+        return _Accesses(reads, keys, effect)
 
-    def _has_writes(self, expression: Any) -> bool:
-        for node in _walk(expression):
-            if isinstance(node, AssignmentNode) or _increment(self.codegen, node):
-                return True
-            if (
-                isinstance(node, FunctionCallNode)
-                and self.codegen.glsl_integer_scalar_cast_call(node) is None
-            ):
-                return True
-        return False
+    def _written(self, region: Any) -> set[int]:
+        return self._accesses(region, collect_reads=False).written
 
     # Expressions -------------------------------------------------------------
 
-    def _record(self, expression: Any, env: dict) -> None:
-        for node in _walk(expression):
-            if isinstance(node, IdentifierNode):
-                key = self.references.get(id(node))
-                if key in self.tracked and key in env:
-                    self.reads[id(node)] = (env, key, tuple(self.facts))
+    def _record(self, accesses: _Accesses, env: dict, *, compound=False) -> dict:
+        """Bind reads after seeing all the possible writes in the same expression."""
+        # Reads may happen before or after the writes. Keep separate
+        # unknowns at the reads and on exit from the expression.
+        written = accesses.written
+        changed = bool(written) and (accesses.has_effects or compound)
+        during = self._kill(env, written) if changed else env
+        for node_id, key in accesses.reads:
+            if key in during:
+                self.reads[node_id] = (during, key, tuple(self.facts))
+        return self._kill(env, written) if changed else env
 
     def _expression(self, expression: Any, env: dict) -> dict:
         """Record the reads in ``expression`` and return the state after it."""
         if expression is None or isinstance(expression, (str, int, float, bool)):
             return env
-        if not self._has_writes(expression):
-            self._record(expression, env)
-            return env
-        written = self._written(expression)
-        # Reads may happen before or after the writes inside the expression.
-        self._record(expression, self._kill(env, written))
-        return self._kill(env, written)
+        return self._record(self._accesses(expression), env)
 
     def _result_width(self, node: Any) -> int | None:
         domain = self._scalar_width(self.codegen.glsl_source_expression_type(node))
@@ -446,9 +466,12 @@ class _Relations:
                 if isinstance(target, IdentifierNode)
                 else None
             )
-            if key not in self.tracked or self._has_writes(value):
+            if key not in self.tracked:
                 return None
-            self._record(value, env)
+            accesses = self._accesses(value)
+            if accesses.has_effects:
+                return None
+            self._record(accesses, env)
             operator = self.codegen.map_operator(
                 getattr(node, "operator", getattr(node, "op", "="))
             )
@@ -485,19 +508,25 @@ class _Relations:
             )
         return result
 
+    def _condition(self, condition: Any, env: dict):
+        """Only a condition without side effects can state facts in the guarded body."""
+        accesses = self._accesses(condition)
+        guard = None if accesses.has_effects else condition
+        return self._record(accesses, env), guard
+
     def _if(self, node: Any, env: dict) -> dict:
         condition = getattr(node, "if_condition", node.condition)
-        env = self._expression(condition, env)
+        env, guard = self._condition(condition, env)
         taken = literal_guard_value(condition, {}, self.codegen.map_operator)
         then_body = getattr(node, "if_body", None)
         else_ifs = list(zip(node.else_if_conditions or [], node.else_if_bodies or []))
         else_body = getattr(node, "else_body", None)
         if taken is True:
-            return self._guarded(then_body, condition, env)
-        outcomes = [] if taken is False else [self._guarded(then_body, condition, env)]
+            return self._guarded(then_body, guard, env)
+        outcomes = [] if taken is False else [self._guarded(then_body, guard, env)]
         for else_condition, body in else_ifs:
-            env = self._expression(else_condition, env)
-            outcomes.append(self._guarded(body, else_condition, env))
+            env, guard = self._condition(else_condition, env)
+            outcomes.append(self._guarded(body, guard, env))
         outcomes.append(self._statement(else_body, env))
         return self._join(outcomes)
 
@@ -531,7 +560,7 @@ class _Relations:
 
     def _guard_facts(self, condition: Any, env: dict) -> list[tuple]:
         """Facts ``(terms, constant)``, meaning ``sum + constant <= 0``."""
-        if condition is None or self._has_writes(condition):
+        if condition is None:
             return []
         facts, pending = [], [condition]
         while pending:
@@ -606,12 +635,12 @@ class _Relations:
                 result = dict(env)
                 result[id(node)] = self._unknown()
                 return result
-            if self._has_writes(value):
-                env = self._expression(value, env)
+            accesses = self._accesses(value)
+            env = self._record(accesses, env)
+            if accesses.has_effects:
                 result = dict(env)
                 result[id(node)] = self._value(value)
                 return result
-            self._record(value, env)
             return self._assign(id(node), value, "=", env)
         if isinstance(node, ExpressionStatementNode):
             return self._statement(node.expression, env)
@@ -630,9 +659,7 @@ class _Relations:
             return self._expression(node.value, env)
         if hasattr(node, "body") or hasattr(node, "statements"):
             # Other compound statements may run their parts in any order.
-            written = self._written(node)
-            self._record(node, self._kill(env, written))
-            return self._kill(env, written)
+            return self._record(self._accesses(node), env, compound=True)
         return self._expression(node, env)
 
     # Queries -----------------------------------------------------------------

@@ -8,8 +8,8 @@ says that ``x`` is a ``half``, whose results SPIR-V and WGSL output round with :
 :func:`instantiate_typed_calls` therefore gives every call whose type arguments include such a type its instance as a
 function of its own, and does the same for the calls in that function. The type arguments are the ones the call names
 or its arguments deduce (C++ [temp.deduct.call]); an explicit specialization for them is called where the program has
-one. The overloads that a target's passes tell apart (:func:`.overloaded_functions.rename_small_overloads`) need every
-generic function instantiated that calls them. Of several generic functions that accept a call, the one with the most specific parameters is taken. Calls whose
+one. The overloads that a target's passes tell apart (:func:`.overloaded_functions.rename_small_overloads` and
+``rename_enum_overloads``) need every generic function instantiated that calls them. Of several generic functions that accept a call, the one with the most specific parameters is taken. Calls whose
 type arguments are not known here are left to the generators. A literal argument without a suffix is a ``double`` in
 the C family's sources, and says nothing about a type argument in others.
 
@@ -30,15 +30,18 @@ from .hub_types import HubType, type_from_node
 from .narrow_generic_calls import (
     NarrowGenericCalls,
     _Binding,
+    _binding_from_value,
     _is_narrow,
     explicit_call_parts,
 )
 from .overloaded_functions import (
     _EXACT,
     _argument_type,
+    _Enumeration,
     _rank,
     _signature,
-    widens_overloads,
+    enumeration_types,
+    separates_overloads,
 )
 from .rewrite import call, clone, set_child
 from .scoped_walk import ScopedWalker, program_stages
@@ -75,13 +78,16 @@ def instantiate_typed_calls(program, source, target, uses_types=True) -> int:
                 (generic if function.generic_params else plain).add(function.name)
     if not generic:
         return 0
+    enumerations = enumeration_types(program)
     if any(
-        widens_overloads(functions, target) for functions, _ in _function_lists(program)
+        separates_overloads(functions, target, enumerations)
+        for functions, _ in _function_lists(program)
     ):
         types = None
     elif not (types or generic & plain):
         return 0
     calls = _TypedCalls(program, source, target, types)
+    calls.scope.enumerations = enumerations
     calls.run_program()
     calls.finish()
     return calls.added
@@ -230,7 +236,18 @@ class _Instances(NarrowGenericCalls):
     def _argument_binding(self, argument):
         if isinstance(literal_value(argument), float):
             return None
-        return super()._argument_binding(argument)
+        scope = self.legalizer.scope
+        if not scope.enumerations[0]:
+            return super()._argument_binding(argument)
+        known = _argument_type(argument, scope)
+        if isinstance(known, _Enumeration):
+            return self._type_binding(A.NamedType(str(known)))
+        binding = super()._argument_binding(argument)
+        if binding is None and isinstance(known, HubType):
+            # An operator promoted an enumerator whose declared type has
+            # no HubType of its own.
+            return _binding_from_value(known)
+        return binding
 
     def _bindings(self, primary, node, explicit):
         """Also binds a value parameter to the number a call names for it, as in ``power<T, 2>(x)``."""

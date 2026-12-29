@@ -22,7 +22,7 @@ from tools.coverage import (
     validators,
 )
 from tools.coverage.features import wgsl
-from tools.coverage.model import Feature, Result
+from tools.coverage.model import PAIR, Feature, Result
 
 WEBGPU = Path(tint.__file__).with_name("webgpu")
 SUBGROUPS = (
@@ -338,7 +338,13 @@ def test_webgpu_keeps_ordinary_probes_pairs_and_explicit_runtimes_on_spirv(
 ):
     category = "function" if name == "abs" else "compute"
     feature = Feature("wgsl", category, name, None)
-    result = Result(feature, "input", "supported", sources=("fin", "fin"), into=into)
+    result = Result(
+        feature,
+        PAIR if into else "input",
+        "supported",
+        sources=("fin", "fin"),
+        into=into,
+    )
     error = "VUID-StandaloneSpirv-None-10684"
 
     def run_spirv(language, items, selection, root, workers, via_spirv):

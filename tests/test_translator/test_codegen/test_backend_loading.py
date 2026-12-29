@@ -66,6 +66,50 @@ def test_metadata_and_translation_only_load_the_selected_generator(tmp_path):
     )
 
 
+def test_first_translation_preserves_depth_bias_and_gather_channel(tmp_path):
+    source = tmp_path / "compare.cgl"
+    source.write_text("""shader Compare {
+            fragment {
+                uniform texture2D depth;
+                uniform comparison_sampler cmp;
+                vec4 main(vec4 position @ gl_FragCoord) @ gl_FragColor {
+                    float value = textureCompare(depth, cmp, position.xy, 0.5, 1.0);
+                    return value + textureGatherCompare(depth, cmp, position.xy, 0.5, 1);
+                }
+            }
+        }""")
+    for target in ("directx", "mojo"):
+        _fresh(
+            """
+            import sys
+            from crosstl import translate
+            from crosstl.translator.semantics.texture_operands import (
+                COMPARE_BIAS, GATHER_COMPARE_COMPONENT, texture_operand_targets,
+            )
+
+            assert "crosstl.translator.codegen.directx_codegen" not in sys.modules
+            assert "crosstl.translator.codegen.mojo_codegen" not in sys.modules
+            assert "crosstl.translator.codegen.mojo_texture_runtime" not in sys.modules
+            for feature in (COMPARE_BIAS, GATHER_COMPARE_COMPONENT):
+                targets = texture_operand_targets(feature)
+                assert {"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "mojo"} <= targets
+                assert "wgsl" not in targets
+
+            emitted = translate(sys.argv[1], backend=sys.argv[2], format_output=False)
+            if sys.argv[2] == "directx":
+                assert "depth.SampleCmpBias(cmp, position.xy, 0.5, 1.0)" in emitted
+                assert "depth.GatherCmpGreen(cmp, position.xy, 0.5)" in emitted
+            else:
+                assert "_crossgl_sample[True]" in emitted and "bias, depth)[0]" in emitted
+                assert "_crossgl_gather[True]" in emitted and "component, depth)" in emitted
+                fragment = emitted.split("def fragment_main(", 1)[1]
+                assert "0.5, 1.0)" in fragment and "0.5, 1)" in fragment
+            """,
+            source,
+            target,
+        )
+
+
 def test_external_plugins_and_bundled_frontend_specs(tmp_path):
     # An external package can create a module in __init__ rather than on disk.
     external = tmp_path / "Example"

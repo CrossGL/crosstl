@@ -26,10 +26,11 @@ from __future__ import annotations
 
 import re
 
-from ..ast import IdentifierNode, ParameterNode
+from ..ast import FunctionNode, IdentifierNode, ParameterNode
 from ..refusals import WGSLRefusal
 
 __all__ = [
+    "frexp_modf_prototype",
     "is_two_argument_frexp_or_modf",
     "wgsl_frexp_modf_call",
     "wgsl_frexp_modf_helpers",
@@ -48,6 +49,21 @@ def is_two_argument_frexp_or_modf(codegen, call):
         and len(call.arguments) == 2
         and not codegen.is_user_function_name(function.name)
     )
+
+
+def frexp_modf_prototype(codegen, call):
+    """The function that such a ``call`` calls, or ``None``: ``value`` by value, and the other argument written."""
+    if not is_two_argument_frexp_or_modf(codegen, call):
+        return None
+    types = [codegen.expression_type(argument) for argument in call.arguments]
+    if None in types:
+        return None
+    name = call.function.name
+    parameters = [
+        ParameterNode("value", types[0]),
+        ParameterNode(WRITTEN_MEMBERS[name], types[1], qualifiers=["out"]),
+    ]
+    return FunctionNode(name, types[0], parameters)
 
 
 def wgsl_frexp_modf_call(codegen, call):

@@ -22,7 +22,7 @@ def test_crossgl_probe_reads_buffers_and_stores_the_result():
     assert "outp[i] = r;" in source
 
 
-@pytest.mark.parametrize("language", ["hlsl", "slang", "glsl"])
+@pytest.mark.parametrize("language", ["hlsl", "slang", "glsl", "gles"])
 @pytest.mark.parametrize(
     "intrinsic,spelling",
     [
@@ -32,7 +32,7 @@ def test_crossgl_probe_reads_buffers_and_stores_the_result():
     ],
 )
 def test_bit_queries_check_signedness_before_assignment(language, intrinsic, spelling):
-    glsl = language == "glsl"
+    glsl = language in ("glsl", "gles")
     name = spelling if glsl else intrinsic
     width = 3 if glsl else 2
     result = Type("int" if glsl else "uint", (width,))
@@ -281,7 +281,10 @@ def test_16_bit_scalars_are_read_and_stored_through_32_bit_buffers():
     assert "RWStructuredBuffer<int2> outp : register(u1);" in source
     # An HLSL probe converts a 16-bit argument from a value binary16 holds (probes._TOWARD_ZERO); this feature is
     # GLSL's, so it reads the input itself.
-    assert "half2 a0 = half2((half)fin[i + 0u], (half)fin[i + 1u]);" in source
+    assert (
+        "float16_t2 a0 = float16_t2((float16_t)fin[i + 0u], (float16_t)fin[i + 1u]);"
+        in source
+    )
     assert "int16_t2 r = asint16(a0);" in source
     assert "outp[i] = (int2)r;" in source
     assert "int16_t a0 = (int16_t)iin[i + 0u];" in probes.build(asuint16, "hlsl").source

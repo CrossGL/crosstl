@@ -47,7 +47,7 @@ from ..codegen.hlsl_entry_arguments import (
 )
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
-from ..codegen.union_layout import union_size
+from ..codegen.union_layout import union_size, valid_union_lane_layout
 from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
@@ -111,11 +111,11 @@ from .pointer_addresses import (
     refuse_addresses,
 )
 from .reference_targets import aim_references
-from .rewrite import child_slots, get_child, is_pure, set_child
+from .rewrite import child_slot_list, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
-from .workgroup_pointer_outputs import pass_workgroup_arrays
+from .workgroup_pointer_outputs import pass_workgroup_arrays, record_shared_arrays
 
 __all__ = [
     "TARGETS",
@@ -1268,11 +1268,12 @@ def _mentions_pointers(program, structured_parameters):
     return False
 
 
-def _writes_shared_references(program):
-    """Whether a helper writes through a reference to buffer or workgroup memory.
+def _copies_shared_references(program, target):
+    """Whether ``target`` would copy the buffer or workgroup memory that a helper takes by reference.
 
     HLSL and GLSL copy an ``inout`` argument in and out, which also writes back the parts of the object that the
-    helper leaves alone, over what other invocations wrote to them in the meantime.
+    helper leaves alone, over what other invocations wrote to them in the meantime. The GLSL generator names the memory
+    where the helper only reads it. HLSL's copies it back all the same, and a barrier in the helper does not reach it.
     """
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
@@ -1283,6 +1284,12 @@ def _writes_shared_references(program):
             if memory_parameter_kind(parameter, False) == "reference"
         }
         if references and writes_to(function, references):
+            return True
+        if target == "directx" and any(
+            parameter.name in references
+            and {str(q).lower() for q in parameter.qualifiers or []} & _WORKGROUP_SPACES
+            for parameter in function.parameters
+        ):
             return True
     return False
 
@@ -1556,6 +1563,7 @@ def _opened_unions(program):
         and union_size(struct)
         and all(_fits(m.member_type, union_size(struct)) for m in struct.members)
         and not all(_is_word_value(m.member_type) for m in struct.members)
+        and all(valid_union_lane_layout(struct, m) for m in struct.members)
     }
     if not unions:
         return []
@@ -1706,15 +1714,15 @@ def _moved_buffers(program, function, helpers=None):
     return [(buffer, storage.element) for buffer, storage in found if storage]
 
 
-def _index_buffer_calls(node, name):
+def _index_buffer_calls(node, names):
     """Write ``buffer_load(name, i)`` and ``buffer_store(name, i, v)`` below ``node`` as subscripts."""
-    for field, key in list(child_slots(node)):
+    for field, key in child_slot_list(node):
         child = get_child(node, field, key)
-        _index_buffer_calls(child, name)
+        _index_buffer_calls(child, names)
         if not (
             isinstance(child, A.FunctionCallNode)
             and call_name(child) in ("buffer_load", "buffer_store")
-            and getattr(child.arguments[0], "name", None) == name
+            and getattr(child.arguments[0], "name", None) in names
         ):
             continue
         element = A.ArrayAccessNode(*child.arguments[:2])
@@ -1728,9 +1736,13 @@ def _index_pointer_parameters(program):
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
-        for parameter in function.parameters or []:
-            if isinstance(parameter.param_type, A.PointerType):
-                _index_buffer_calls(function.body, parameter.name)
+        names = {
+            parameter.name
+            for parameter in function.parameters or []
+            if isinstance(parameter.param_type, A.PointerType)
+        }
+        if names:
+            _index_buffer_calls(function.body, names)
 
 
 _HOLDERS = {
@@ -1766,23 +1778,35 @@ def _point_moved_buffers(program):
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
-        for buffer, element in _moved_buffers(program, function, helpers):
-            pointer = A.PointerType(element, address_space="device")
-            _index_buffer_calls(
-                function.body, _move_local(program, function, buffer.name, pointer)
-            )
+        moved = [
+            (buffer.name, A.PointerType(element, address_space="device"))
+            for buffer, element in _moved_buffers(program, function, helpers)
+        ]
+        if not moved:
+            continue
+        # When entries share a spelling, keep the original sequence of
+        # rewrites. Only distinct names can be substituted simultaneously.
+        distinct = len({name for name, _ in moved}) == len(moved)
+        batches = (moved,) if distinct else ((item,) for item in moved)
+        for batch in batches:
+            names = _move_locals(program, function, batch)
+            _index_buffer_calls(function.body, names)
 
 
-def _move_local(program, function, parameter, pointer):
-    """Let a local of type ``pointer`` move in place of the parameter named ``parameter``; returns its name."""
+def _move_locals(program, function, parameters):
+    """Rename the moved parameters in one walk, leaving the new initializers untouched."""
     taken = _global_names(program) | {
         getattr(node, "name", None) for node in function_body_nodes(function)
     }
-    name = _unique(f"{parameter}_moved", taken)
-    _rename_identifiers(function.body, {parameter: name})
-    local = A.VariableNode(name, pointer, A.IdentifierNode(parameter))
-    function.body.statements = [local, *function.body.statements]
-    return name
+    renames, declarations = {}, []
+    for parameter, pointer in parameters:
+        name = _unique(f"{parameter}_moved", taken)
+        renames[parameter] = name
+        declarations.append(A.VariableNode(name, pointer, A.IdentifierNode(parameter)))
+    _rename_identifiers(function.body, renames)
+    # The first parameter used to be prepended first, so it ends up last.
+    function.body.statements = [*reversed(declarations), *function.body.statements]
+    return set(renames.values())
 
 
 def _refuse_reference(parameter, target):
@@ -1975,7 +1999,7 @@ class _Attempts:
             if not isinstance(parameter.param_type, A.PointerType):
                 return False
             pointer = copy.deepcopy(parameter.param_type)
-            _move_local(self.work, function, needed.name, pointer)
+            _move_locals(self.work, function, [(needed.name, pointer)])
             self._forget(function)
             return True
         if needed.info.entry:
@@ -2000,8 +2024,9 @@ def lowered_program(work, target, source, blocks=frozenset()):
         work
     )  # A pointer names its buffer, so ``src`` of two kernels has to be two names.
     separate_pointer_names(work)
-    if source == "cuda" and target in {"vulkan", "spirv", "opengl", "glsl"}:
-        pass_workgroup_arrays(work)
+    shared_arrays = None
+    if source == "cuda" and target in {"vulkan", "spirv", "opengl", "glsl", "directx"}:
+        shared_arrays = pass_workgroup_arrays(work)
     aim_references(work)
     _point_references(work)
     _index_pointer_parameters(work)
@@ -2022,6 +2047,8 @@ def lowered_program(work, target, source, blocks=frozenset()):
                 _declare_words(lowering)
                 declare_shared_memory_first(work, target)
                 drop_unused_unions(work)
+                if shared_arrays and target == "directx":
+                    record_shared_arrays(work, shared_arrays, lowering.groups)
                 return work
             except _Needs as needed:
                 needs = needed.needs
@@ -2121,7 +2148,7 @@ def lower_memory_pointers(program, target, source="") -> None:
         )
         pointers = moved or _mentions_pointers(program, target not in _PASSES_BUFFERS)
         if target in _ON_REQUEST:
-            needed = _writes_shared_references(program)
+            needed = _copies_shared_references(program, target)
         else:
             needed = (
                 opened
@@ -2150,7 +2177,7 @@ def lower_memory_pointers(program, target, source="") -> None:
         and program.annotations.get("narrow_buffer_layout") != "source"
     ):
         misread = _misread(program, target, source)
-        if misread is lost is None and not _writes_shared_references(program):
+        if misread is lost is None and not _copies_shared_references(program, target):
             program.annotations[WORD_VIEWS] = False
             return
     for work in _forms(program, target):

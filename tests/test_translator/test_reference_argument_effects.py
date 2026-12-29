@@ -233,8 +233,9 @@ kernel void run(device uint* o [[buffer(0)]]) {
   uint c = 0; do { c++; } while (c < 5 && (add(n, nx(n)) & 7) != 2); o[k++] = c; o[k++] = n;
   for (uint i = add(c, nx(c)); i < 100000 && add(n, nx(n)) != 5; i = add(i, nx(i))) { c += n; } o[k++] = c;
   switch (add(n, nx(n)) & 3) { case 0: o[k++] = get(n, nx(n)); break; case 1: { o[k++] = add(n, nx(n)); break; } default: o[k++] = tget(n, nx(n)); }
-  o[k++] = 1; uint t[3] = {1, 2, 3}; uint i = 1;
-  t[i] = get(i, nx(i)); o[k++] = t[1]; o[k++] = i;
+  // The right side sets i to 8 before the subscript is evaluated.
+  o[k++] = 1; uint t[9] = {1, 2, 3, 0, 0, 0, 0, 0, 0}; uint i = 1;
+  t[i] = get(i, nx(i)); o[k++] = t[1]; o[k++] = i; o[48] = t[8];
   bool b = n > 3 && get(n, nx(n)) > 3 || add(n, nx(n)) > 2; o[k++] = b ? n : 0;
   uint2 v = uint2(get(n, nx(n)), n); o[k++] = v.x; o[k++] = v.y;
   const uint w = add(n, nx(n)); o[k++] = w;
@@ -291,7 +292,7 @@ PLACES_VALUES = [
     0,
     0,
     0,
-    0,
+    88,
     0,
     9,
 ]

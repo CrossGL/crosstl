@@ -44,6 +44,7 @@ from . import (
     runner,
     spirv_fallback,
     spirv_input,
+    storage_writes,
     validators,
 )
 from .model import MATRIX_AGE_HOURS, PAIR, Feature, Result, Score, Type
@@ -654,13 +655,14 @@ def run_pair(
             driver = gles_extensions.retry(partner, target, rejected)
         if not driver:
             return result("untested", f"the target's own probe is rejected: {rejected}")
+    options = runner.probe_options(feature)
     try:
         translated = runner.translate(
             probe.source,
             probe.suffix,
             runner.OUTPUT_BACKENDS[target],
             runner.INPUT_BACKENDS[source],
-            **runner.probe_options(feature),
+            **options,
         )
     except runner.Refused as error:
         return result("refused", str(error))
@@ -707,7 +709,17 @@ def run_pair(
         if ignored:
             return result("wrong", ignored)
     if stage != "compute":
-        return result("supported")
+        checked = result("supported")
+        if (
+            execution.vulkan_fragments.accepts(checked)
+            and execution.vulkan_fragments.supports(partner)
+            and feature.language == source
+            and partner.language == target
+            and partner.name == feature.name
+            and stage == feature.stage
+        ):
+            return replace(checked, sources=(probe.source, translated))
+        return checked
     if execution.runs_pair(source, target):
         return replace(result("supported"), sources=(probe.source, translated))
     native = stand_in(feature, source, target, partner)
@@ -717,5 +729,7 @@ def run_pair(
             sources=(native, translated),
             reference=target,
             storage_offset=_storage_offset(source, probe.source),
+            storage_format=options.get("storage_image_formats", {}).get("img")
+            or storage_writes.surface_format(feature),
         )
     return result("supported")

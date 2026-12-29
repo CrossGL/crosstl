@@ -18882,6 +18882,15 @@ def test_direct_mesh_ir_node_lowers_to_spirv_std_calls():
     assert dispatch_expr == "unsafe { spirv_std::arch::emit_mesh_tasks_ext(1, 1, 1) }"
 
 
+def test_direct_glsl_task_call_has_no_implicit_payload_without_an_entry():
+    codegen = RustCodeGen()
+    codegen.current_shader_type = "task"
+    launch = FunctionCallNode(IdentifierNode("EmitMeshTasksEXT"), [2, 1, 1])
+    assert codegen.generate_expression(launch) == (
+        "unsafe { spirv_std::arch::emit_mesh_tasks_ext(2, 1, 1) }"
+    )
+
+
 def test_rust_geometry_stage_in_hlsl_stream_form_is_refused(tmp_path):
     code = """
     shader RustGeometryExpansion {

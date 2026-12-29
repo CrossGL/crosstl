@@ -1,2 +1,3 @@
 - Metal calls that change a variable they also pass by reference give the right values in every target: `mix(seed, next(seed))`, `const` references and `const` methods such as `rng.peek(rng.next())`, and pointers to variables. The argument that writes is evaluated before the call.
 - WGSL output evaluates the operands before a comma expression first, and takes a `? :` whose branches have side effects as the value of a buffer element.
+- Rust output preserves writes when a Metal function receives two references to the same variable. A comparison that uses a floating-point assignment also keeps the assigned type.

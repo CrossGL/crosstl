@@ -419,7 +419,7 @@ class CudaToCrossGLConverter(
         ast_node.functions[0:0] = construct_unions(
             [*ast_node.structs, *(getattr(ast_node, "typedefs", None) or [])],
             [*ast_node.functions, *ast_node.kernels],
-            source_identifier_names(ast_node),
+            lambda: source_identifier_names(ast_node),
             variables=ast_node.global_variables,
         )
         drop_block_scope_externs(ast_node, "CUDA", self.refuse_import)

@@ -52,6 +52,22 @@ _ADDRESS_SPACES = frozenset(
 )
 _QUALIFIERS = _ADDRESS_SPACES | {"const", "volatile"}
 _TOKEN_RE = re.compile(r"[A-Za-z_]\w*|\S")
+# Fundamental type keywords cannot name a user-declared function type.
+# Keep aliases such as uint32_t out of this set.
+_FUNDAMENTAL_TYPES = frozenset(
+    {
+        "bool",
+        "char",
+        "short",
+        "int",
+        "long",
+        "float",
+        "double",
+        "signed",
+        "unsigned",
+        "void",
+    }
+)
 _FUNCTION_TYPEDEF = (
     r"\btypedef\s+(?P<result>[^;(){{}}]+?)\s*(?:\(\s*\*?\s*{name}\s*\)|\b{name})\s*\("
 )
@@ -176,7 +192,7 @@ def _function_type_parameters(
     pre: Any, name: str, source: str
 ) -> tuple[str, ...] | None:
     """The parameter types of the function type that ``name`` is a typedef or alias of."""
-    if not re.fullmatch(r"[A-Za-z_]\w*", name):
+    if name in _FUNDAMENTAL_TYPES or not re.fullmatch(r"[A-Za-z_]\w*", name):
         return None
     for pattern in (_FUNCTION_TYPEDEF, _FUNCTION_ALIAS):
         match = re.search(pattern.format(name=name), source)

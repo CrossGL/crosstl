@@ -211,3 +211,56 @@ def test_integer_render_target_is_accepted(tmp_path):
         "spirv-asm",
     )
     assert "OpTypeVector %uint 4" in spirv
+
+
+@pytest.mark.parametrize("locations", [(0, 1), (2, 0), (1, 3), (3,)])
+def test_rust_fragment_output_parameters_keep_attachment_numbers(tmp_path, locations):
+    # slangc numbers a returned color after every explicit output. SV_TargetN
+    # alone does not place the return at Location N, even for a single output.
+    outputs = dict(zip(("color", "extra"), locations))
+    parameters = ", ".join(
+        f"#[spirv(location = {index})] {name}: &mut Vec4"
+        for name, index in outputs.items()
+    )
+    body = "*color = Vec4::new(uv.x, uv.y, 0.0, 1.0);"
+    if "extra" in outputs:
+        body += " *extra = Vec4::new(uv.y, uv.x, 1.0, 1.0);"
+    source = f"""#![no_std]
+use spirv_std::glam::*;
+use spirv_std::spirv;
+#[spirv(fragment)]
+pub fn main(uv: Vec2, {parameters}) {{ {body} }}
+"""
+    code = _slang(tmp_path, source, ".rs")
+    assert "void main(" in code
+    for name, index in outputs.items():
+        assert (
+            f"[[vk::location({index})]] out float4 {name} : SV_Target{index}" in _flat(
+                code
+            )
+        )
+    assembly = _slangc(tmp_path, code, "fragment", "spirv-asm")
+    assert _spirv_locations(assembly) == {"uv": 0, **outputs}
+
+
+@pytest.mark.parametrize(
+    "attribute, expected",
+    [
+        ("gl_FragColor", ") : SV_Target {"),
+        ("location(0)", ") : SV_Target0 {"),
+        ("gl_FragColor2", "[[vk::location(2)]] out float4 color : SV_Target2"),
+        ("SV_Target3", "[[vk::location(3)]] out float4 color : SV_Target3"),
+    ],
+)
+def test_only_target_zero_can_be_returned_implicitly(tmp_path, attribute, expected):
+    source = """
+    shader Main {
+        fragment {
+            void main(vec2 uv @location(0), out vec4 color @ATTACHMENT) {
+                color = vec4(uv, 0.0, 1.0);
+            }
+        }
+    }
+    """
+    code = _slang(tmp_path, source.replace("ATTACHMENT", attribute), ".cgl")
+    assert expected in _flat(code)
