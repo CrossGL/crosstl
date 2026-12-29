@@ -1,8 +1,8 @@
 """One deterministic signed atomic update per OpenCL work-item.
 
-Read the final value of the caller's slot and the word returned by legacy
-updates in separate ranges. A load alone cannot demonstrate a write,
-a weak exchange may fail spuriously, and flags have a different ABI.
+Read the final value of the caller's slot and the word returned by each
+signed update or load in separate ranges. A weak exchange may fail
+spuriously, and flags have a different ABI.
 Helper functions and operations on shared slots need a separate launch check.
 """
 
@@ -28,6 +28,8 @@ _C11.update(
     {
         "atomic_exchange": "xchg",
         "atomic_exchange_explicit": "xchg",
+        "atomic_load": "load",
+        "atomic_load_explicit": "load",
         "atomic_store": "xchg",
         "atomic_store_explicit": "xchg",
         "atomic_init": "xchg",
@@ -35,6 +37,13 @@ _C11.update(
     }
 )
 OPERATIONS = {"atomic": _LEGACY, "c11-atomic": _C11}
+
+
+def _word_result(group, name):
+    return name in OPERATIONS.get(group, {}) and (
+        group == "atomic"
+        or name.startswith(("atomic_fetch_", "atomic_exchange", "atomic_load"))
+    )
 
 
 def returns_word(feature):
@@ -46,27 +55,67 @@ def returns_word(feature):
         or feature.spelling
         or feature.extension
         or feature.target
+        or not _word_result(feature.group, feature.name)
     ):
         return False
-    operation = _LEGACY.get(feature.name)
-    if not operation or feature.group != "atomic" or feature.counterpart:
-        return False
+    operation = OPERATIONS[feature.group][feature.name]
     word = Type("int")
-    args = () if operation in ("inc", "dec") else (Param(word),)
+    args = () if operation in ("inc", "dec", "load") else (Param(word),)
     spelling = {
         "inc": "atomicAdd({0}, 1)",
         "dec": "atomicSub({0}, 1)",
         "xchg": "atomicExchange",
     }.get(operation, "atomic" + operation.title())
-    return feature.crossgl == spelling and feature.signature == Signature(
-        word, (Param(word, "inout"), *args)
+    signed = Signature(word, (Param(word, "inout"), *args))
+    if feature.group == "atomic":
+        return (
+            not feature.counterpart
+            and feature.crossgl == spelling
+            and feature.signature == signed
+        )
+    if feature.name.endswith("_explicit"):
+        args = (*args, Param(Type("uint", opaque="memory_order"), "const"))
+    else:
+        # Only the explicit calls take relaxed order. Defaults keep their
+        # original OpenCL operation and its sequentially consistent order.
+        spelling = "opencl_" + feature.name
+    slot = Param(Type("int", opaque="atomic_int"), "inout")
+    return (
+        feature.counterpart == signed
+        and feature.crossgl == spelling
+        and feature.signature == Signature(word, (slot, *args))
     )
 
 
-def stores(call, baseline, threads):
+def result_store(feature):
+    if not returns_word(feature):
+        return ""
+    if feature.group == "atomic":
+        return "plain"
+    return (
+        "atomic_store_explicit"
+        if feature.name.endswith("_explicit")
+        else "atomic_store"
+    )
+
+
+def stores(kind, language, call, baseline, threads):
     """Preserve the update at i and keep the second index in the baseline."""
     value = "0" if baseline else call
-    return [f"int original = {value};", f"outp[i + {threads}u] = original;"]
+    slot = f"outp[i + {threads}u]"
+    if kind == "plain":
+        store = f"{slot} = original;"
+    elif kind == "atomic_store":
+        store = (
+            f"atomic_store(&{slot}, original);"
+            if language == "opencl"
+            else f"opencl_atomic_store({slot}, original);"
+        )
+    elif language == "opencl":
+        store = f"atomic_store_explicit(&{slot}, original, memory_order_relaxed);"
+    else:
+        store = f"atomicStore({slot}, original);"
+    return [f"int original = {value};", store]
 
 
 # Accept only the scalar loads and direct slot update emitted by these probes.
@@ -91,9 +140,19 @@ def _operation(body, returned, *, native):
     tail = body[update.end() :]
     if returned and update["result"]:
         index = rf"(?:i \+ {THREADS}u|\(i \+ {THREADS}u\))"
-        if tail and not re.fullmatch(
-            rf"    outp\[{index}\] = (?:original|[01]);\n", tail
-        ):
+        if returned == "plain":
+            store = rf"    outp\[{index}\] = (?:original|[01]);\n"
+        else:
+            order = (
+                r", memory_order_relaxed(?:, memory_scope_device)?"
+                if returned == "atomic_store_explicit"
+                else ""
+            )
+            store = (
+                rf"    {returned}\((?:\(volatile __global atomic_int\*\))?"
+                rf"&outp\[{index}\], (?:original|[01]){order}\);\n"
+            )
+        if tail and not re.fullmatch(store, tail):
             return None
         if native and not tail:
             return None
@@ -120,7 +179,8 @@ def same_storage(feature, native, crossgl):
     """The C11 signed atomic and the signed word used as its storage on PoCL."""
     if feature.group != "c11-atomic" or feature.name not in _C11:
         return False
-    inputs = ("int", "int") if _C11[feature.name] == "cmpxchg" else ("int",)
+    count = {"cmpxchg": 2, "load": 0}.get(_C11[feature.name], 1)
+    inputs = ("int",) * count
     return native == (
         *inputs,
         f"-> atomic {Type('int', opaque='atomic_int')!r}",
@@ -132,7 +192,7 @@ def accepts(feature, native, translated):
     operation = OPERATIONS[feature.group].get(feature.name)
     if not operation or not native or not translated:
         return False
-    inputs = "" if operation in ("inc", "dec") else "__global int* iin, "
+    inputs = "" if operation in ("inc", "dec", "load") else "__global int* iin, "
     signed = inputs + "__global int* outp"
     output = (
         inputs + "__global atomic_int* outp"
@@ -141,9 +201,11 @@ def accepts(feature, native, translated):
     )
     if native[2] != output or translated[2] not in (output, signed):
         return False
-    returned = returns_word(feature)
-    if feature.signature and feature.name in _LEGACY and not returned:
-        return False
+    returned = result_store(feature)
+    if not returned and _word_result(feature.group, feature.name):
+        # A load with a discarded result cannot prove anything about a launch.
+        if feature.signature or operation == "load":
+            return False
     before = _operation(native[3], returned, native=True)
     after = _operation(translated[3], returned, native=False)
     return (
@@ -161,6 +223,8 @@ def prepare(operation, initial):
     old = initial.view(np.int32)
     # Both orders and signs for min/max, equal and unequal operands for compare-exchange.
     old[:] = np.resize([3, 7, -1, 9, 5, -6, 11, 0], len(old))
+    if operation == "load":
+        return [], initial.copy()
     if operation in ("inc", "dec"):
         return [], (old + (1 if operation == "inc" else -1)).view(np.uint32)
     data = np.resize(np.array([3, 5, -2, 9, -7, 0, 11, 42], np.int32), len(old) + 1)

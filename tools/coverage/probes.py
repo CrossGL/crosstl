@@ -477,7 +477,7 @@ class _Builder:
         signature: Signature,
         baseline: bool = False,
         *,
-        atomic_result: bool = False,
+        atomic_result: str = "",
         address_query: bool = False,
         webgl_draw: bool = False,
         array_shape: tuple[int, ...] = (),
@@ -619,7 +619,9 @@ class _Builder:
             output, previous = self._stored(signature.params[-1].type, arguments[-1])
             stores = [dialect.statement(call), *previous]
         elif atomic_result:
-            stores = opencl_atomics.stores(call, baseline, execution.THREADS)
+            stores = opencl_atomics.stores(
+                atomic_result, dialect.language, call, baseline, execution.THREADS
+            )
             return self.lines + stores, output
         elif output is not None or result.opaque:
             # Atomic calls and slice stores update the output buffer directly. Drop any return value.
@@ -899,9 +901,9 @@ def build(
         baseline,
         webgl_draw=bool(fragment_color and feature.language == "webgl"),
         atomic_result=(
-            not uniforms
-            and language in ("opencl", "crossgl")
-            and opencl_atomics.returns_word(feature)
+            opencl_atomics.result_store(feature)
+            if not uniforms and language in ("opencl", "crossgl")
+            else ""
         ),
         array_shape=(
             glam_arrays.dimensions(signature.result, execution.WORDS)

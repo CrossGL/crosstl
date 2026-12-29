@@ -371,9 +371,11 @@ The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU de
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global
 invocation ID. For signed integer atomic probes, the output is preloaded and each work-item updates
-its own slot. Legacy signed updates store the returned value in a separate slot. The host checks
-that word against the original preload, independently of the operation's final value. Increment
-and decrement need no additional input buffer. The host verifies the device's
+its own slot. Legacy signed updates and C11 signed fetches, exchanges and loads store the
+returned word in a separate slot. The host checks it against the original preload, independently
+of the operation's final value. Loads must leave the entire first range unchanged. A C11 probe
+uses the same ordering for the second store as the original operation.
+Loads, increments and decrements need no additional input buffer. The host verifies the device's
 atomic word size and alignment and checks native results against signed integer arithmetic before
 comparing the translation. These checks cover the resulting values. Contention and memory ordering
 require separate tests. Weak exchanges, loads without a visible result and operations on flags remain

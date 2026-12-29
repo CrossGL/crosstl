@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from tools.coverage import features, probes, runner
+from tools.coverage import execution, features, probes, runner
 from tools.coverage.features.opencl import _EXPLICIT_ATOMICS, DEFAULT_ATOMICS
 
 pytestmark = pytest.mark.skipif(
@@ -52,12 +52,13 @@ def test_atomic_operations_match_native_readback(runtime, operations, count):
         program = cl.Program(context, native.source + "\n" + generated).build(
             options=["-cl-std=CL3.0"]
         )
-        cases[name] = (program, native.entry, "iin" in native.source)
+        returns_word = feature.signature.result.scalar == "int"
+        cases[name] = (program, native.entry, "iin" in native.source, returns_word)
     assert len(cases) == len(operations) == count
     data = np.array([3, 5, -2, 9, -7, 0, 11, 42, -8], np.int32)
     values = _buffer(cl, context, data)
     with cl.CommandQueue(context) as queue:
-        for name, (program, reference, reads) in cases.items():
+        for name, (program, reference, reads, returns_word) in cases.items():
             initial = np.array([3, 7, -1, 9, 5, -6, 11, 0], np.int32)
             if "flag" in name:
                 initial &= 1
@@ -65,12 +66,23 @@ def test_atomic_operations_match_native_readback(runtime, operations, count):
                 # On a match the specification also allows a spurious failure.
                 initial = data[:-1] + 1
             args = [values] if reads else []
+            # Dispatch the same eight work-items. The shared probe layout
+            # puts previous values at the offset used by the full-size run.
+            second = slice(execution.THREADS, execution.THREADS + len(initial))
+            seeded = np.full(second.stop + 8, -71, np.int32)
+            seeded[: len(initial)] = initial
+            expected = seeded.copy()
+            if returns_word:
+                expected[second] = initial
             results = []
             for entry in (reference, "compute_main"):
-                target = _buffer(cl, context, initial)
-                result = np.empty_like(initial)
+                target = _buffer(cl, context, seeded)
+                result = np.empty_like(seeded)
                 cl.Kernel(program, entry)(queue, initial.shape, (1,), *args, target)
                 cl.enqueue_copy(queue, result, target).wait()
+                np.testing.assert_array_equal(
+                    result[len(initial) :], expected[len(initial) :], err_msg=name
+                )
                 results.append(result)
             np.testing.assert_array_equal(*results, err_msg=name)
 
