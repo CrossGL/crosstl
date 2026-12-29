@@ -204,7 +204,15 @@ def lower_hip_struct_methods(program, refuse, builtin=()):
         if isinstance(statement, StructNode)
     )
     loops = any(isinstance(node, RangeForNode) for node in walk(statements))
-    if not method_names and not operators and not loops:
+    if (
+        not method_names
+        and not operators
+        and not loops
+        and not any(
+            getattr(statement, "hoisted_static_functions", None)
+            for statement in statements
+        )
+    ):
         return
     records, function_count = [], 0
     for statement in statements:

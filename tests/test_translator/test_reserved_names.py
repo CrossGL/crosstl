@@ -51,3 +51,39 @@ def test_shadows_reserve_declarations_uses_and_helpers_in_one_walk(monkeypatch):
     shadow = program.functions[1]
     assert shadow.parameters[0].name == "image_4"
     assert scopes.read_names(shadow) == {"image_4", "image_1"}
+
+
+def test_name_walk_distinguishes_equal_lists_and_skips_late_aliases():
+    class Arguments(list):
+        pass
+
+    use = IdentifierNode("read")
+    root = IdentifierNode("value")
+    root.first = []
+    root.second = [use]
+    root.third = Arguments([use])
+    root.fourth = Arguments()
+    root.third_alias = root.third
+    root.first_alias = root.first
+    root.fourth_alias = root.fourth
+    root.second_alias = root.second
+    root.annotation_alias = root.annotations
+    actual = list(scopes._children(root))
+    expected = [root.first, root.second, root.third, root.fourth]
+    assert list(map(id, actual)) == list(map(id, expected))
+
+
+def test_name_walk_rereads_changed_fields_and_excludes_callees():
+    from crosstl.translator.ast import FunctionCallNode, StageMap
+
+    call = FunctionCallNode(IdentifierNode("excluded"), [IdentifierNode("payload")])
+    call.extension = "placeholder"
+    call.parent = IdentifierNode("owner")
+    assert scopes.read_names(call) == {"payload"}
+    call.extension = StageMap()
+    call.extension.append("compute", IdentifierNode("first"))
+    call.extension.append("compute", IdentifierNode("second"))
+    call.extension_alias = call.extension
+    assert scopes.read_names(call) == {"payload", "first", "second"}
+    expected = [call.arguments, call.generic_args, call.extension]
+    assert list(map(id, scopes._children(call))) == list(map(id, expected))

@@ -150,3 +150,36 @@ def test_the_struct_field_views_equal_the_eager_views():
         assert list(lazy.items()) == list(eager.items())
     assert preprocessor._lazy_struct_field_types_at({}, structs, 0) == {}
     assert preprocessor._lazy_struct_field_types_at(declarations, {}, 0) == {}
+
+
+def test_member_inference_visits_only_the_receiver_of_a_lookup():
+    calls = []
+
+    def entry(name):
+        calls.append(name)
+        return name, {"field": "float"}
+
+    preprocessor = MetalPreprocessor()
+    view = LazyTypeView({"unrelated": [], "item": []}, entry)
+    assert preprocessor._struct_member_field_type("a + b", view) is None
+    assert preprocessor._struct_member_field_type("unknown.field", view) is None
+    assert calls == []
+    assert preprocessor._struct_member_field_type("item.field", view) == "float"
+    assert calls == ["item"]
+    assert preprocessor._struct_member_field_type("item.other", view) is None
+    assert calls == ["item"]
+
+
+def test_missing_nested_member_does_not_require_any_receiver():
+    from crosstl.backend.Metal.member_path_types import member_of_member_type
+
+    calls = []
+    preprocessor = MetalPreprocessor()
+    view = _view(calls)
+    assert (
+        member_of_member_type(
+            preprocessor, "absent.field.x", {}, {}, view, {"Pair": object()}
+        )
+        is None
+    )
+    assert calls == []

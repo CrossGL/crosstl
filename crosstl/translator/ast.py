@@ -153,30 +153,19 @@ def field_kind(value):
     return kind
 
 
-# The fields a node with a given attribute layout (its attribute names, in order) may hold children in. The nodes of
-# a program have a few dozen layouts, so one lookup of the layout replaces a test of every attribute's name.
-_CHILD_FIELDS = {}
-
-
 def _child_node_list(node):
     """A new list of ``node``'s direct structural children, in :meth:`ASTNode.child_nodes` order."""
     children = []
-    attributes = node.__dict__
-    fields = _CHILD_FIELDS.get(tuple(attributes))
-    if fields is None:
-        layout = tuple(attributes)
-        fields = _CHILD_FIELDS[layout] = tuple(
-            name for name in layout if name not in AST_CHILD_FIELD_EXCLUSIONS
-        )
     # Unary and binary nodes account for most walks. Retain their fields
     # by identity, and record ids only for additional distinct fields.
     first = second = None
     yielded = ()
     kinds = FIELD_KINDS
-    for field_name in fields:
-        value = attributes[field_name]
-        if not value:
-            # Most attributes are unset, or are empty lists, and a node is always true.
+    # Each node can gain or lose fields. Read its current items in order without
+    # building a layout tuple or retaining field names after the walk.
+    exclusions = AST_CHILD_FIELD_EXCLUSIONS
+    for field_name, value in node.__dict__.items():
+        if field_name in exclusions or not value:
             continue
         kind = kinds.get(type(value))
         if kind is None:

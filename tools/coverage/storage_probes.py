@@ -1,4 +1,4 @@
-"""Storage and observable effects of HLSL buffer methods on Vulkan and Direct3D.
+"""Storage and observable effects of buffer probes on Vulkan and Direct3D.
 
 An append writes zero to the ordinary result buffer even when it succeeds. Compare the
 queue and counter too. One invocation makes the returned index deterministic.
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
+from . import gles_vulkan
 from .model import DIRECTIONS, PAIR, Result
 
 _APPEND = "AppendStructuredBuffer.Append"
@@ -286,11 +287,52 @@ class ReadProbe(_BufferLayout):
         return True, {}
 
 
-BufferProbe = CounterProbe | ByteWriteProbe | ReadProbe
+@dataclass(frozen=True)
+class ConstantProbe(_BufferLayout):
+    operation: str
+
+    threads = out_count = gles_vulkan.THREADS
+    writable_inputs: tuple[int, ...] = ()
+    description = "two sets of 64 binary32 values computed with different constants"
+    rotated: bool = False
+
+    def alternate(self, data: bytes):
+        # Cycle two words to replace both scale and bias. No upload depends
+        # on the reflected offsets, which are separately checked.
+        return replace(self, rotated=True), data[8:] + data[:8]
+
+    def slots(self, translated: bool) -> tuple[int, ...]:
+        return (0, 1)
+
+    def inputs(self):
+        import numpy as np
+
+        # Small multiples of 1/8 make both the product and the sum exact.
+        return ((np.arange(self.threads, dtype=np.float32) - 32) * 0.125,)
+
+    def check_native(self, words):
+        import numpy as np
+
+        from .execution import CONSTANTS
+
+        constants = np.frombuffer(CONSTANTS, "<f4")
+        first, *rest = gles_vulkan.OFFSETS[self.operation]
+        shift = 2 if self.rotated else 0
+        scale = constants[first // 4 + shift]
+        bias = constants[rest[0] // 4 + shift] if rest else 0
+        expected = self.inputs()[0] * scale + bias
+        if not np.array_equal(words, expected.view(np.uint32)):
+            return False, {"reason": f"unexpected native {self.operation} readback"}
+        return True, {}
+
+
+BufferProbe = CounterProbe | ByteWriteProbe | ReadProbe | ConstantProbe
 
 
 def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | None:
-    """Use only HLSL probes with known methods and layouts on both ends."""
+    """Use only probes with known operations and layouts on both ends."""
+    if via_spirv and gles_vulkan.accepts(result):
+        return ConstantProbe(result.feature.name)
     feature = result.feature
     if feature.language != "hlsl" or feature.category != "method" or result.reference:
         return None

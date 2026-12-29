@@ -17,6 +17,7 @@ from .array_utils import (
 )
 from .crossgl_vector_names import crossgl_named_vector_type
 from .enum_utils import enum_struct_fields
+from .generic_struct_utils import collect_generic_struct_definitions
 from .glsl_buffer_references import (
     buffer_reference_block_head,
     place_buffer_reference_member,
@@ -771,7 +772,12 @@ class OpenGLInterfaceBlockMixin:
                 if self.glsl_static_struct_member(member):
                     members.pop(getattr(member, "name", None), None)
 
-    def glsl_instance_generic_struct_definitions(self, definitions):
+    def glsl_instance_generic_struct_definitions(self, structs):
+        definitions = collect_generic_struct_definitions(
+            structs,
+            excluded_names=self.generic_enum_struct_definitions,
+            include_empty=True,
+        )
         filtered = {}
         for name, definition in (definitions or {}).items():
             filtered[name] = {

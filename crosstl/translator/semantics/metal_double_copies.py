@@ -1,4 +1,4 @@
-"""Pass binary64 data through Metal kernels that only move it.
+"""Pass binary64 data through Metal kernels that only move or compare it.
 
 Metal has no double type. A scalar can still travel from an eight-byte
 buffer slot or kernel argument to another slot unchanged, even when it
@@ -13,6 +13,7 @@ from copy import copy
 
 from .. import ast as A
 from .hub_types import call_name, element_type_node, iter_functions
+from .metal_double_comparisons import COMPARISONS, compare_double_words
 from .scoped_walk import ScopedWalker, parameter_type
 
 __all__ = ["copy_double_words"]
@@ -56,6 +57,7 @@ class _Copies(ScopedWalker):
         self.declarations = []
         self.types = set()
         self.stores = 0
+        self.comparisons = {}
 
     def record(self, node, field):
         declared = getattr(node, field, None)
@@ -117,6 +119,20 @@ class _Copies(ScopedWalker):
             if self.kind(node.array_expr) == _BUFFER and not self.kind(node.index_expr):
                 self.kinds[id(node)] = _VALUE
                 return
+        if isinstance(node, A.BinaryOpNode):
+            left, right = self.kind(node.left), self.kind(node.right)
+            if node.operator in COMPARISONS and left == right == _VALUE:
+                self.comparisons[id(node)] = node
+                return
+            if node.operator in {"+", "-"} and left == _BUFFER and right is None:
+                offset = self.scope.infer(node.right)
+                if (
+                    offset is not None
+                    and offset.kind in {"i", "u"}
+                    and offset.lanes == 1
+                ):
+                    self.kinds[id(node)] = _BUFFER
+                    return
         if isinstance(node, A.TernaryOpNode):
             if (
                 not self.kind(node.condition)
@@ -146,6 +162,12 @@ class _Copies(ScopedWalker):
         raise _NotACopy
 
     def visit_declaration(self, node):
+        if _kind(node.var_type) == _BUFFER:
+            if self.kind(node.initial_value) != _BUFFER:
+                raise _NotACopy
+            self.types.add(id(element_type_node(node.var_type)))
+            self.declarations.append((node, "var_type", node.var_type))
+            return
         self.visit(node)
 
     def rewrite(self):
@@ -164,7 +186,7 @@ class _Copies(ScopedWalker):
 
 
 def copy_double_words(program):
-    """Use unsigned 64-bit storage only for copies between matching types."""
+    """Use unsigned 64-bit storage for proven word copies and comparisons."""
     if not isinstance(program, A.ShaderNode):
         return
     doubles = {id(node) for node in program.walk() if _double(node)}
@@ -173,11 +195,12 @@ def copy_double_words(program):
     check = _Copies(program)
     try:
         check.collect()
-        # A local, structure member, cast or return type needs a separate proof.
+        check.run_program()
+        # A scalar local, structure member, cast or return type needs a separate proof.
         if check.types != doubles:
             return
-        check.run_program()
     except _NotACopy:
         return
-    if check.stores:
+    if check.stores or check.comparisons:
         check.rewrite()
+        compare_double_words(program, check.comparisons)

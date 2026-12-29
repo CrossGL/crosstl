@@ -684,6 +684,8 @@ class MetalHlslValueMixin:
         arguments with the target component type.
         """
         rendered = [self.generate_expression_with_expected(arg, None) for arg in args]
+        if len(args) == 1 and self.current_metal_half_conversions is not None:
+            self.record_metal_half_conversion(metal_type, args[0])
         if len(args) < 2 or self.is_matrix_value_type(metal_type):
             return rendered
         target_width = self.vector_value_width(metal_type)
@@ -694,6 +696,8 @@ class MetalHlslValueMixin:
             arg_type = self.expression_result_type(arg)
             if arg_type is None:
                 continue
+            if self.current_metal_half_conversions is not None:
+                self.record_metal_half_conversion(metal_type, arg, arg_type)
             width = self.vector_value_width(arg_type)
             if width is None or width < 2:
                 continue
@@ -701,6 +705,33 @@ class MetalHlslValueMixin:
             if component is not None and component != target_component:
                 rendered[index] = f"{target_component}{width}({rendered[index]})"
         return rendered
+
+    def record_metal_half_conversion(self, target, argument, argument_type=None):
+        """Track narrowing followed by widening while local types are in scope.
+
+        Constructors render inside out, so float(half(x)) counts. Widening a
+        half buffer load for a float computation and storing the result as
+        half instead has no observable half intermediate.
+        """
+        conversions = self.current_metal_half_conversions
+        if not conversions and target in {"half", "half2", "half3", "half4"}:
+            component, source = "half", "float"
+        elif len(conversions) == 1 and target in {
+            "float",
+            "float2",
+            "float3",
+            "float4",
+        }:
+            component, source = "float", "half"
+        else:
+            return
+        if argument_type is None:
+            argument_type = self.expression_result_type(argument)
+        if (
+            argument_type is not None
+            and self.vector_component_type(argument_type) == source
+        ):
+            conversions.add(component)
 
     def metal_matrix_binary_result_type(self, operator, left_type, right_type):
         """Result type of an arithmetic operation with a matrix operand.

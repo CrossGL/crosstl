@@ -1,0 +1,1 @@
+Metal output now uses precise binary32 `sinpi` and `cospi` for portable calls and restores zero signs from integer bits. Explicit Metal math namespaces and native half calls retain their own implementations.

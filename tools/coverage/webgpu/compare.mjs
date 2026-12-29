@@ -1,12 +1,12 @@
-// Read a native WGSL probe or compare it with a WGSL translation on one Vulkan adapter.
+// Read one side of a matrix pair or compare two WGSL programs on one Vulkan adapter.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const [native, translated, input, sizes, outputCount, layout] = JSON.parse(readFileSync(0, 'utf8'));
-// A mixed-language pair reads its WGSL reference here and its translation in the
-// Vulkan harness. Bind exactly the input and output lengths that Vulkan sees.
-const readbackOnly = translated === null;
+// Bind exactly the input and output lengths that the Vulkan harness sees.
+const translationOnly = native === null;
+const readbackOnly = translationOnly || translated === null;
 const election = input === null;
 const lanes = 64;
 const guard = 0xa5a5a5a5;
@@ -71,6 +71,7 @@ async function execute(code, constants = {}) {
   readback.destroy();
   const error = await device.popErrorScope();
   if (error) throw error;
+  if (translationOnly) return values;
   if (inputSize && input.some((word, i) => word !== values[count + i])) {
     console.error('native probe changed its input');
     process.exit(2);
@@ -78,14 +79,18 @@ async function execute(code, constants = {}) {
   return values.subarray(0, count);
 }
 
-const expected = await execute(native);
-const invalid = expected.findIndex((value, i) => {
-  if (i >= lanes || (election && i % 3 === 0)) return value !== guard;
-  return election ? value !== 0 && value !== 1 : value === guard;
-});
-if (invalid !== -1 || (election && !expected.includes(1))) {
-  console.error('invalid native readback' + (invalid === -1 ? '' : ' at lane ' + invalid));
-  process.exit(2);
+// An incomplete reference cannot establish a verdict. For the translation,
+// return unwritten lanes, changed guards and the input buffer to the comparator.
+const expected = await execute(translationOnly ? translated : native);
+if (!translationOnly) {
+  const invalid = expected.findIndex((value, i) => {
+    if (i >= lanes || (election && i % 3 === 0)) return value !== guard;
+    return election ? value !== 0 && value !== 1 : value === guard;
+  });
+  if (invalid !== -1 || (election && !expected.includes(1))) {
+    console.error('invalid native readback' + (invalid === -1 ? '' : ' at lane ' + invalid));
+    process.exit(2);
+  }
 }
 if (readbackOnly) {
   const words = Array.from(expected);

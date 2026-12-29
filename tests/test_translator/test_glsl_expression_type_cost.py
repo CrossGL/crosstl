@@ -11,6 +11,7 @@ import pytest
 import crosstl.translator.codegen.opengl_call_arguments as call_arguments
 import crosstl.translator.codegen.opengl_resource_bindings as bindings
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
+from crosstl.translator.codegen.opengl_values import OpenGLArithmeticConversionError
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 
@@ -43,6 +44,67 @@ def test_type_arguments_after_alias_resolution_and_substitution():
         generator.map_type("T")
     generator.current_generic_function_substitutions = {"T": "vec<float, 2>"}
     assert generator.map_type("T") == "vec2"
+
+
+@pytest.mark.parametrize("profile", [None, "gles"])
+def test_value_type_info_resolves_and_maps_each_query_once(monkeypatch, profile):
+    generator = GLSLCodeGen(target_profile=profile)
+    generator.current_type_aliases = {}
+    normalization, mapping = [], []
+    normalize = generator.glsl_normalized_source_type
+    map_type = generator.map_type
+
+    def normalized(name):
+        normalization.append(name)
+        return normalize(name)
+
+    def mapped(name):
+        mapping.append(name)
+        return map_type(name)
+
+    monkeypatch.setattr(generator, "glsl_normalized_source_type", normalized)
+    monkeypatch.setattr(generator, "map_type", mapped)
+    for source, target, signed in [
+        ("short", "int", True),
+        ("ushort", "uint", False),
+        ("float", "float", None),
+    ]:
+        normalization.clear()
+        mapping.clear()
+        generator.current_type_aliases["Count"] = f"const {source} &"
+        info = generator.glsl_value_type_info("Count")
+        assert info["source"] == source
+        assert info["family"] == info["mapped"] == target
+        assert normalization == ["Count"]
+        assert mapping == [source]
+        if signed is None:
+            assert info["narrow"] is None
+        else:
+            assert info["narrow"] == {
+                "signed": signed,
+                "bits": 16,
+                "width": 1,
+                "mapped": target,
+            }
+
+
+def test_alias_cycles_through_qualifiers_still_name_the_chain():
+    generator = GLSLCodeGen()
+    generator.current_type_aliases = {"A": "const B &", "B": "volatile A"}
+    with pytest.raises(
+        bindings.OpenGLRefusal, match="Cyclic OpenGL type alias: A -> B -> A"
+    ):
+        generator.glsl_value_type_info("A")
+
+
+def test_string_subclasses_with_type_information_still_use_the_node_name():
+    class NamedType(str):
+        name = "Count"
+
+    generator = GLSLCodeGen()
+    generator.current_type_aliases = {"Count": "short"}
+    assert generator.map_type(NamedType("float")) == "int"
+    assert generator.map_type("float") == "float"
 
 
 def _program(expression):
@@ -157,6 +219,51 @@ def test_mapped_numeric_types_keep_aliases_and_user_names_in_scope():
     generator.enum_type_names.clear()
     generator.glsl_type_identifier_names["uint"] = "uint_record"
     assert generator.map_type("uint") == "uint_record"
+
+
+@pytest.mark.parametrize("profile", [None, "gles"])
+def test_binary_conversion_queries_map_each_operand_once_in_its_scope(
+    monkeypatch, profile
+):
+    generator = GLSLCodeGen(target_profile=profile)
+    mapped = []
+    map_type = generator.map_type
+
+    def count(name):
+        mapped.append(name)
+        return map_type(name)
+
+    monkeypatch.setattr(generator, "map_type", count)
+    for left, right, operator, common, targets in [
+        ("short", "short", "+", "int", ("int", "int")),
+        ("int", "uint", "+", "uint", ("uint", "uint")),
+        ("half", "int2", "+", "half2", ("float", "half2")),
+        ("half", "float", "+", "float", ("float", "float")),
+        ("bfloat16", "bfloat16", "*", "bfloat16", ("float", "float")),
+        ("int64_t", "uint64_t", "<<", "int64_t", ("int64_t", "uint")),
+    ]:
+        generator.current_type_aliases = {
+            "L": f"const {left} &",
+            "R": f"volatile {right}",
+        }
+        for query, expected in [
+            (generator.glsl_common_arithmetic_type, common),
+            (generator.glsl_binary_operand_conversion_types, targets),
+        ]:
+            mapped.clear()
+            assert query("L", "R", operator) == expected
+            assert mapped == [left, right]
+
+
+def test_resolved_operands_keep_source_names_in_conversion_refusals():
+    generator = GLSLCodeGen()
+    generator.current_type_aliases = {"L": "float4", "R": "uint3"}
+    assert generator.glsl_common_arithmetic_type("L", "R", "+") is None
+    with pytest.raises(OpenGLArithmeticConversionError) as caught:
+        generator.glsl_binary_operand_conversion_types("L", "R", "+", fail_closed=True)
+    assert caught.value.reason == "vector-width-mismatch"
+    assert caught.value.operand_types == ("L", "R")
+    assert caught.value.operator == "+"
 
 
 def test_plain_numeric_types_skip_resource_and_matrix_resolution(monkeypatch):

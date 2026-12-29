@@ -2,18 +2,21 @@
 
 import json
 
+
 # A 4x4 viewport gives exact binary32 pixel-center coordinates (x + 0.5)/4,
 # (y + 0.5)/4. The first two triangles face forward and the last two face
 # backward. No pixel center lies on an internal triangle edge.
-VERTEX = """#version 450
-layout(location = 0) out vec2 uv;
+def vertex(location=0):
+    """Supply the same UV at the host's requested varying location."""
+    return f"""#version 450
+layout(location = {location}) out vec2 uv;
 const ivec2 corners[12] = ivec2[12](
     ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(0, 1), ivec2(1, 0), ivec2(1, 1),
     ivec2(1, 0), ivec2(1, 1), ivec2(2, 0), ivec2(2, 0), ivec2(1, 1), ivec2(2, 1));
-void main() {
+void main() {{
     uv = vec2(corners[gl_VertexIndex]) * vec2(0.5, 1.0);
     gl_Position = vec4(uv * 2.0 - 1.0, 0.375, 1.0);
-}
+}}
 """
 
 

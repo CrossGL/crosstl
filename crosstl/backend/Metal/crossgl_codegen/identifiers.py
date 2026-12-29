@@ -145,11 +145,13 @@ class MetalIdentifierMixin:
         enum_owner = (getattr(self, "unscoped_enumerator_owners", None) or {}).get(name)
         if enum_owner is not None and not self.unscoped_enumerator_is_shadowed(name):
             return f"{enum_owner}::{self.sanitize_identifier(name)}"
-        scoped = str(name).rsplit("::", 1)
-        if len(scoped) == 2 and tuple(scoped) in (
-            getattr(self, "enumerator_names", None) or ()
-        ):
-            # E::A of a declared enum is CrossGL's own spelling.
+        scoped = str(name).split("::")[-2:]
+        if str(name).count("::") > 1:
+            scoped[0] = (
+                self.member_alias_target(str(name).rpartition("::")[0]) or scoped[0]
+            )
+        if tuple(scoped) in (getattr(self, "enumerator_names", None) or ()):
+            # E::A of a declared enum is CrossGL's own spelling. `S::Kind::A` names the enum through an alias in S.
             return f"{scoped[0]}::{self.sanitize_identifier(scoped[1])}"
         runtime_enumerator = str(name).removeprefix("metal::")
         if runtime_enumerator in METAL_RUNTIME_ENUMERATORS:
@@ -256,6 +258,10 @@ class MetalIdentifierMixin:
         return resolved_struct, member_name
 
     def struct_member_alias_owner(self, qualified_name):
+        target = self.member_alias_target(qualified_name)
+        return target if target in self.struct_name_map else None
+
+    def member_alias_target(self, qualified_name):
         # `Tile::Frag_t::kElems` names a static member of the struct that the
         # member alias `Tile::Frag_t` denotes ([class.qual]); follow the alias
         # chain from a visible concrete struct, or give up with None.
@@ -268,8 +274,7 @@ class MetalIdentifierMixin:
         target = self.resolve_concrete_struct_member_aliases(owner, f"::{aliases}")
         if target is None:
             return None
-        target = self.normalized_metal_type(self.resolve_type_alias(target))
-        return target if target in self.struct_name_map else None
+        return self.normalized_metal_type(self.resolve_type_alias(target))
 
     def static_struct_member_type(self, name):
         array = static_array_constant(self, name)

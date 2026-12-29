@@ -31,10 +31,24 @@ class SlangStageParametersMixin:
         fragment_output_rewrite,
         local_alias_declarations,
         returns_value=False,
+        stencil_export=False,
     ):
         """The braced body of a function whose ``signature`` :meth:`generate_function` has built."""
         result = f"{signature}\n{{\n"
         self.indent_level += 1
+
+        if stencil_export:
+            # slangc decorates SV_StencilRef but omits the required execution mode.
+            # Select by compilation target so non-SPIR-V output remains unchanged.
+            result += """    __target_switch
+    {
+    case spirv:
+        spirv_asm { OpExecutionMode __entryPoint StencilRefReplacingEXT; };
+        break;
+    default:
+        break;
+    }
+"""
 
         if builtin_return_rewrite is not None and builtin_return_rewrite["mode"] in {
             "local",

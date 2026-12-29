@@ -17,6 +17,17 @@ from .initializer_shapes import ShapeWalker, refuse_initializer_shape_mismatches
 from .lane_reads import type_spelling
 from .scoped_walk import parameter_type
 
+# Only the vector operands share a width. The last argument to refract
+# is a scalar ratio even for a vector incident ray and normal.
+_GEOMETRY_ARITIES = {
+    "dot": 2,
+    "distance": 2,
+    "cross": 2,
+    "reflect": 2,
+    "refract": 3,
+    "faceforward": 3,
+}
+
 
 class InvalidConversionError(TranslationDiagnostic):
     """An implicit conversion would change the width of a vector."""
@@ -41,15 +52,18 @@ class InvalidArgumentError(TranslationDiagnostic):
 
     code = CODE_PREFIX + "crossgl-invalid-argument"
 
-    def __init__(self, call, name, value, position, target):
+    def __init__(self, call, name, value, position, target, *, expected_lanes=None):
         self.source_location = getattr(call, "source_location", None)
         self.function_name = name
         self.argument_position = position
         self.source_type = _type_name(value)
-        super().__init__(
-            f"no matching overload of '{name}' accepts '{self.source_type}' for argument {position}",
-            target=target,
-        )
+        message = f"no matching overload of '{name}' accepts '{self.source_type}' for argument {position}"
+        if expected_lanes is not None:
+            expected = (
+                "a scalar" if expected_lanes == 1 else f"{expected_lanes} components"
+            )
+            message += f", expected {expected}"
+        super().__init__(message, target=target)
 
 
 def _type_name(value):
@@ -130,8 +144,34 @@ class _CheckedValues(ShapeWalker):
         elif isinstance(node, A.FunctionCallNode):
             self._check_arguments(node)
 
+    def _geometry_arguments(self, call, name):
+        # Only constrain known vector widths. Scalar broadcasts and results
+        # whose width is selected by the surrounding expression stay implicit.
+        width = None
+        for position, argument in enumerate(call.arguments, 1):
+            value = self._vector(argument)
+            if value is None:
+                continue
+            if name == "refract" and position == 3:
+                width = 1
+            if width is not None and width != value.lanes:
+                raise InvalidArgumentError(
+                    call, name, value, position, self.target, expected_lanes=width
+                )
+            width = value.lanes
+
     def _check_arguments(self, call):
         name = call_name(call)
+        if name in _GEOMETRY_ARITIES:
+            if (
+                len(call.arguments or ()) == _GEOMETRY_ARITIES[name]
+                and name not in self.scope.functions
+                and name not in self.scope.structs
+                and not self.scope.is_declared(name)
+                and not call.generic_args
+            ):
+                self._geometry_arguments(call, name)
+            return
         overloads = self.signatures.get(name)
         if (
             not overloads

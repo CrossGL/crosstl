@@ -32,6 +32,7 @@ from ..ast import (
     VariableNode,
     WhileNode,
 )
+from ..semantics.vulkan_hlsl import VULKAN_HLSL
 from . import hlsl_private_pointer_call_intervals
 from .array_utils import (
     parse_array_type,
@@ -1399,7 +1400,8 @@ class DirectXResourceArrayMixin:
         return count
 
     def resource_array_count(self, size):
-        if size is None:
+        # Even a fixed Vulkan descriptor array occupies a single binding.
+        if size is None or self.target_profile == VULKAN_HLSL:
             return 1
         resolved_size = self.literal_int_value(size, self.literal_int_constants)
         if resolved_size is not None:

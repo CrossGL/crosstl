@@ -120,6 +120,8 @@ _WGSL_NAMES.update(
     }
 )
 
+_GLSL_BUILTIN = "glsl_builtin_name"
+
 # Lower-cased GLSL and HLSL spellings.
 _SPELLINGS = {
     "gl_position": "position",
@@ -224,6 +226,10 @@ class _Rewriter:
             spelling = self._spelling(attribute, context, direction, node)
             if spelling is not None and spelling != getattr(attribute, "name", None):
                 attributes[index] = _attribute(spelling)
+                # Only a generated PSIZE represents the point-size built-in.
+                # Preserve that identity until the stage outputs are gathered.
+                if spelling == "PSIZE":
+                    attributes[index].add_annotation(_GLSL_BUILTIN, "gl_PointSize")
                 self.rewritten += 1
 
     def _spelling(self, attribute, context, direction, node=None):
@@ -355,6 +361,8 @@ def glsl_builtin_name(attribute):
     raw = str(getattr(attribute, "name", "") or "")
     if raw.startswith("gl_"):
         return raw
+    if raw == "PSIZE" and isinstance(attribute, A.AttributeNode):
+        return attribute.get_annotation(_GLSL_BUILTIN)
     lowered = raw.lower()
     if lowered == "builtin":
         canonical = _WGSL_NAMES.get(str(_argument_name(attribute) or "").lower())

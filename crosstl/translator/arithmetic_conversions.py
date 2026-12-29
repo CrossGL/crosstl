@@ -241,6 +241,9 @@ def arithmetic_type(source_type: str, target_type: str) -> Optional[ArithmeticTy
     target = target_arithmetic_type(target_type)
     if target is None:
         return None
+    # The canonical source and target already share all immutable metadata.
+    if type(source_type) is str and source_type == target.source_type:
+        return target
     source_integer = source_integer_shape(source_type)
     if (
         source_integer is not None
@@ -267,34 +270,20 @@ def arithmetic_type(source_type: str, target_type: str) -> Optional[ArithmeticTy
     )
 
 
+_SCALAR_NAMES = {shape: name for name, shape in _TARGET_SCALAR_TYPES.items()}
+_VECTOR_PREFIXES = {shape: name for name, shape in _TARGET_VECTOR_TYPES.items()}
+
+
 def arithmetic_type_name(kind: ArithmeticScalarKind, bits: int, lanes: int = 1) -> str:
     """Render a canonical GLSL-family type for semantic arithmetic metadata."""
 
-    scalar_name = {
-        (ArithmeticScalarKind.BOOLEAN, 1): "bool",
-        (ArithmeticScalarKind.SIGNED_INTEGER, 32): "int",
-        (ArithmeticScalarKind.UNSIGNED_INTEGER, 32): "uint",
-        (ArithmeticScalarKind.SIGNED_INTEGER, 64): "int64_t",
-        (ArithmeticScalarKind.UNSIGNED_INTEGER, 64): "uint64_t",
-        (ArithmeticScalarKind.FLOATING, 32): "float",
-        (ArithmeticScalarKind.FLOATING, 64): "double",
-    }.get((kind, bits))
-    if scalar_name is None:
+    names = _SCALAR_NAMES if lanes == 1 else _VECTOR_PREFIXES
+    name = names.get((kind, bits))
+    if name is None:
         raise CrossGLRefusal(
             f"Unsupported arithmetic scalar kind/width: {kind.value}/{bits}"
         )
-    if lanes == 1:
-        return scalar_name
-    vector_prefix = {
-        "bool": "bvec",
-        "int": "ivec",
-        "uint": "uvec",
-        "int64_t": "i64vec",
-        "uint64_t": "u64vec",
-        "float": "vec",
-        "double": "dvec",
-    }[scalar_name]
-    return f"{vector_prefix}{lanes}"
+    return name if lanes == 1 else f"{name}{lanes}"
 
 
 def promoted_integer_type_name(operand: ArithmeticType) -> Optional[str]:

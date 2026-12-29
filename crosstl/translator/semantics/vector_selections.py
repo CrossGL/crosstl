@@ -23,7 +23,7 @@ from __future__ import annotations
 from .. import ast as A
 from .hub_types import BOOL, HubType, call_name
 from .memory_places import literal_int
-from .rewrite import call, child_slots, get_child, set_child
+from .rewrite import call, get_child, set_child
 from .scoped_walk import ScopedWalker
 
 __all__ = ["lower_vector_selections"]
@@ -62,18 +62,8 @@ class _VectorSelections(ScopedWalker):
         # The Rust generator writes ``?:`` lane by lane and converts each value there.
         self.converts_values = target != "rust"
 
-    def _walk(self, node):
-        if isinstance(node, A.VariableNode):
-            # The walker declares a variable instead of visiting it; its initializer is rewritten first.
-            for field, key in list(child_slots(node)):
-                self._walk(get_child(node, field, key))
-            self.visit(node)
-            self.scope.declare(node.name, node.var_type)
-            return
-        super()._walk(node)
-
-    def visit(self, node):
-        for field, key in list(child_slots(node)):
+    def visit_slots(self, node, slots):
+        for field, key in slots:
             child = get_child(node, field, key)
             replacement = self._selection(child)
             if replacement is not None:
