@@ -997,6 +997,12 @@ class OpenGLFunctionSignatureMixin:
     def register_glsl_function_graph_scope(self, function, *, stage_context=None):
         if function is not None:
             self.glsl_function_stage_contexts[id(function)] = stage_context
+            if not getattr(
+                function, "_glsl_resource_source_name", None
+            ) and not getattr(function, "_generic_source_name", None):
+                self.glsl_generic_helper_names.setdefault(
+                    getattr(function, "name", None), set()
+                ).add(self.glsl_function_declaration_name(function))
 
     def glsl_function_graph_key(
         self,

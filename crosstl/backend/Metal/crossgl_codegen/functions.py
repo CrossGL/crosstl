@@ -39,6 +39,7 @@ from ..MetalAst import (
 )
 from ..ordered_atomics import fenced_atomic_statement
 from ..sparse_color import import_sparse_color_assignment
+from ..texture_atomics import is_texture_fence, render_texture_atomic
 from ..threadgroup_initializers import without_threadgroup_zero
 from ..vote_masks import vote_mask_default_initializer
 
@@ -536,6 +537,9 @@ class MetalFunctionMixin:
         code = ""
         for stmt in map(without_threadgroup_zero, body):
             code += "    " * indent
+            if is_texture_fence(self, stmt):
+                code = code[: len(code) - 4 * indent]
+                continue
             fenced_atomic = fenced_atomic_statement(self, stmt, indent, is_main)
             if fenced_atomic is not None:
                 code += fenced_atomic
@@ -740,8 +744,11 @@ class MetalFunctionMixin:
                 lowered_mesh_call = self.generate_metal_mesh_statement(
                     stmt, indent, is_main
                 ) or self.generate_metal_object_statement(stmt, is_main)
+                texel_atomic = render_texture_atomic(self, stmt, is_main, scalar=True)
                 if lowered_mesh_call is not None:
                     code += lowered_mesh_call
+                elif texel_atomic is not None:
+                    code += f"{texel_atomic};\n"
                 else:
                     code += f"{self.generate_expression(stmt, is_main)};\n"
             elif isinstance(stmt, PostfixOpNode):

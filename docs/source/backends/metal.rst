@@ -294,6 +294,20 @@ A project can set the formats per source file.
     [project.source_options.metal.source_patterns."store.metal"]
     storage_image_formats = { color = "rgba8", count = "r32ui" }
 
+Texels Of Cube Textures
+-----------------------
+
+Metal reads and writes a texel of a ``texturecube`` by its face, which HLSL,
+GLSL, SPIR-V and WGSL have no operation for. A cube texture that a program only
+reads or writes that way translates to a two-dimensional array texture with six
+layers per cube, in the order of the faces. The host binds an array view of its
+cube texture (``MTLTextureType2DArray``, ``VK_IMAGE_VIEW_TYPE_2D_ARRAY``,
+``D3D12_SRV_DIMENSION_TEXTURE2DARRAY`` or ``glTextureView``). A program that also
+samples the texture is refused.
+
+A texture whose texels are changed atomically (``atomic_fetch_add`` and its kin,
+Metal 3.1) is declared with the format ``r32ui`` or ``r32i``.
+
 Implementation Notes
 --------------------
 
