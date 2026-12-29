@@ -1213,12 +1213,12 @@
     },
     "u_denorm|cuda|hlsl|relaxed|translated|vulkan1.1|d3d12-warp": {
       "inputSHA256": "ed265f341fd68634c312fb7d3c8490d24649d0f4981927441951cc4d21db7d37",
-      "outcome": "diverged",
+      "outcome": "preserved",
       "sourceSHA256": "f193dc401653626382200e080ef53c62fd1633f1a83c6669e75b72e583f098cb"
     },
     "u_denorm|cuda|hlsl|strict|translated|vulkan1.1|d3d12-warp": {
       "inputSHA256": "ed265f341fd68634c312fb7d3c8490d24649d0f4981927441951cc4d21db7d37",
-      "outcome": "diverged",
+      "outcome": "preserved",
       "sourceSHA256": "f193dc401653626382200e080ef53c62fd1633f1a83c6669e75b72e583f098cb"
     },
     "u_float3_stride|cuda|hlsl|relaxed|translated|vulkan1.1|d3d12-warp": {

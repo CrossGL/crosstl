@@ -1302,12 +1302,12 @@
     },
     "u_denorm|cuda|metal|relaxed|translated|vulkan1.1|metal-apple": {
       "inputSHA256": "ed265f341fd68634c312fb7d3c8490d24649d0f4981927441951cc4d21db7d37",
-      "outcome": "diverged",
+      "outcome": "preserved",
       "sourceSHA256": "905913080315f586cd16fb6d274770dd3fd378c4882889fe8bb790f157a9e6fc"
     },
     "u_denorm|cuda|metal|strict|translated|vulkan1.1|metal-apple": {
       "inputSHA256": "ed265f341fd68634c312fb7d3c8490d24649d0f4981927441951cc4d21db7d37",
-      "outcome": "diverged",
+      "outcome": "preserved",
       "sourceSHA256": "905913080315f586cd16fb6d274770dd3fd378c4882889fe8bb790f157a9e6fc"
     },
     "u_float3_stride|cuda|metal|relaxed|translated|vulkan1.1|metal-apple": {
