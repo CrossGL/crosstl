@@ -124,6 +124,7 @@ from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .storage_probes import BufferProbe, SlangWordProbe, VulkanESProbe, buffer_probe
 from .storage_writes import expected as expected_storage_write
+from .storage_writes import image_update
 
 # Row comparators with their own native host. Each decides which two-source probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
@@ -1363,12 +1364,14 @@ def _case(
     half_reference=None,
     receiver: BufferProbe | None = None,
     storage_write=None,
+    update=None,
     classification=None,
 ):
     import numpy as np
 
     from tests.conformance.cases import Case
 
+    reads_storage = storage_write is not None or update is not None
     if receiver and identity.endswith("-translated"):
         receiver, data = receiver.translated(data)
 
@@ -1400,7 +1403,7 @@ def _case(
                 }
         if classification is not None:
             return float_predicates.check_native(classification, output, _UNWRITTEN)
-        if storage_write is not None and output[0] != 0:
+        if reads_storage and output[0] != 0:
             return False, {
                 "reason": "the storage probe must also write zero to outp[0]"
             }
@@ -1409,8 +1412,8 @@ def _case(
     threads, out_count = THREADS, THREADS * WORDS
     if receiver:
         threads, out_count = receiver.threads, receiver.out_count
-    elif storage_write is not None:
-        # Write-only image templates store to a fixed texel. A second lane would race
+    elif reads_storage:
+        # Storage image templates store to a fixed texel. A second lane would race
         # the first. Guard the output immediately after the one zero they also write.
         threads = out_count = 1
     return Case(
@@ -1426,6 +1429,7 @@ def _case(
         writable_inputs=receiver.writable_inputs if receiver else (),
         address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
         storage_write=storage_write,
+        image_update=update,
         check=check,
         constants=constants,
         slots=slots,
@@ -1557,16 +1561,20 @@ def _execute(
             result, runtime, names, data, THREADS, WORDS, _UNWRITTEN
         )
         classification = float_predicates.prepare(result, runtime, names, data, THREADS)
-        write = None
+        write = update = None
         if runs_as in ("spirv", "glsl") and (
-            expected := expected_storage_write(result.feature)
+            (expected := expected_storage_write(result.feature))
+            or (update := image_update(result.feature))
         ):
             if names != ("fin",):
                 skipped[index] = (
                     "its single-texel store requires a single float input buffer"
                 )
                 continue
-            data[0][0], write = expected
+            if update:
+                data[0][0] = update[1]
+            else:
+                data[0][0], write = expected
         if via_spirv:
             # A matrix cell's native HLSL probe runs with the memory layout Direct3D gives its buffers, which is
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that
@@ -1751,6 +1759,7 @@ def _execute(
                 half_reference=half_reference if role == "native" else None,
                 receiver=receiver,
                 storage_write=view,
+                update=update,
                 classification=classification if role == "native" else None,
             )
             # Supply the same texels when the target widens a 1D image to a single row.

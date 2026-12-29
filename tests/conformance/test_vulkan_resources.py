@@ -254,6 +254,58 @@ def test_single_store_keeps_texels_before_and_after_the_selected_layer():
             vulkan_resources.after_store([record], "2DArray", "rgba32f", layer, value)
 
 
+@pytest.mark.parametrize("count", (1, 2))
+def test_storage_update_uses_the_first_image_and_guards_both(count, tmp_path):
+    record = dict(
+        type=vulkan_resources.STORAGE_IMAGE,
+        count=count,
+        dimension="2D",
+        format="r32f",
+        ordinal=3,
+        set=0,
+        binding=4,
+    )
+    vulkan_resources.manifest([record], tmp_path)
+    before = (tmp_path / "resource0.bin").read_bytes()
+    expected = bytearray(before)
+    (value,) = struct.unpack_from("<f", before)
+    offset = len(before) // count * (count - 1)
+    struct.pack_into("<f", expected, offset, value + 0.75)
+    assert before != expected
+    assert vulkan_resources.after_image_update([record], count, 0.75) == expected
+    for changed in (
+        [],
+        [record, record],
+        [dict(record, count=3 - count)],
+        [dict(record, format="rgba32f")],
+        [dict(record, dimension="2DArray")],
+        [dict(record, type=vulkan_resources.SAMPLED)],
+    ):
+        with pytest.raises(InterfaceChanged):
+            vulkan_resources.after_image_update(changed, count, 0.75)
+
+
+def test_storage_update_binds_the_scalar_host_view_for_unformatted_float_images():
+    record = dict(
+        type=vulkan_resources.STORAGE_IMAGE,
+        count=2,
+        dimension="2D",
+        ordinal=0,
+        format="rgba32f",
+        element="float",
+        implicit_format=True,
+    )
+    explicit = dict(record, format="r32f", implicit_format=False)
+    integer = dict(record, format="rgba32ui", element="uint")
+    with pytest.raises(InterfaceChanged):
+        vulkan_resources.after_image_update([integer], 2, 0.75)
+    assert integer["format"] == "rgba32ui"
+    assert vulkan_resources.after_image_update([record], 2, 0.75) == (
+        vulkan_resources.after_image_update([explicit], 2, 0.75)
+    )
+    assert record["format"] == "r32f"
+
+
 def test_storage_readback_requires_the_right_descriptor_and_format():
     record = dict(
         type=vulkan_resources.STORAGE_IMAGE,

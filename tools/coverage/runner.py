@@ -111,6 +111,13 @@ def probe_options(feature: Feature) -> dict:
         and feature.name == "integer-storage-image"
     ):
         return {"storage_image_formats": {"img": "r32ui"}}
+    # A Metal float texture and an OpenCL C image take their channel
+    # count from the host. Use the scalar view of the read/write fixture.
+    if feature.language in ("metal", "opencl") and feature.name in (
+        "read-write-image",
+        "array-of-images",
+    ):
+        return {"storage_image_formats": {"img": "r32f"}}
     # HLSL's normalized probe already carries [[vk::image_format("rgba8")]].
     if (
         feature.language in ("metal", "opencl")

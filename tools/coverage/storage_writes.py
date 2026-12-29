@@ -1,4 +1,4 @@
-"""Host expectations for the write-only storage resource templates."""
+"""Host expectations for storage resource templates."""
 
 from __future__ import annotations
 
@@ -28,6 +28,17 @@ def surface_format(feature: Feature) -> str:
     ):
         return "rgba8ui"
     return ""
+
+
+def image_update(feature: Feature) -> tuple[int, float] | None:
+    """The descriptor count and exact addend for a read followed by a store."""
+    if feature.category != "resource":
+        return None
+    if feature.name == "read-write-image":
+        return 1, 0.75
+    if feature.name == "array-of-images":
+        return 2, 0.75
+    return None
 
 
 def expected(feature: Feature) -> tuple[float, tuple[str, str, int, bytes]] | None:
