@@ -70,27 +70,6 @@ kernel void k(device float4* o [[buffer(0)]], texture2d<float> first [[texture(0
 }
 """
 
-# Other resources: a depth texture with its comparison sampler, a cube, an array, a storage image and buffers.
-SCENE = _HEADER + """
-struct Shadow { depth2d<float> map; sampler cmp; float bias; };
-struct Env { texturecube<float> cube; sampler s; };
-struct Scene { Shadow shadow; Env env; texture2d_array<float> layers; texture2d<float, access::write> out; };
-struct Args { constant float4* lights; device float4* results; uint count; };
-float lit(Shadow s, float3 p) { return s.map.sample_compare(s.cmp, p.xy, p.z - s.bias, level(0)); }
-float4 sky(thread const Env& e, float3 d) { return e.cube.sample(e.s, d, level(1)); }
-float4 total(Args a) { float4 t = 0; for (uint i = 0; i < a.count; i++) t += a.lights[i]; a.results[0] = t; return t; }
-kernel void k(depth2d<float> map [[texture(0)]], texturecube<float> cube [[texture(1)]],
-  texture2d_array<float> layers [[texture(2)]], texture2d<float, access::write> out [[texture(3)]],
-  sampler cmp [[sampler(0)]], sampler s [[sampler(1)]], constant float4* lights [[buffer(0)]],
-  device float4* results [[buffer(1)]], constant uint& n [[buffer(2)]], uint2 id [[thread_position_in_grid]]) {
-  Scene scene { {map, cmp, 0.01}, {cube, s}, layers, out };
-  Args args { lights, results, n };
-  float4 c = sky(scene.env, float3(id.x, id.y, 1)) * lit(scene.shadow, float3(0.5));
-  c += scene.layers.sample(s, float2(0.5), 1, level(0)) + total(args);
-  scene.out.write(c, id);
-}
-"""
-
 CHOSEN = _HEADER + _IMAGE + """
 float4 look(Image i) { return i.tex.sample(i.s, float2(0.5), level(0)); }
 kernel void k(device float4* o [[buffer(0)]], texture2d<float> a [[texture(0)]], sampler s [[sampler(0)]],

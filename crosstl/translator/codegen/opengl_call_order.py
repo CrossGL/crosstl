@@ -5,11 +5,6 @@ defer a simple load (including an inout copy-in or out subscript) until after
 the evaluation of the last argument. Declare scratch locals at function entry
 but perform the assignments in a comma expression at the call itself, including
 in loops and conditional expressions.
-
-A Metal reference (``inout`` with an address space) names its argument for the
-whole call: in ``after(s, next(s))`` the function sees what ``next`` wrote. GLSL
-copies ``s`` in before it calls ``next``, so the other arguments up to the last
-one that writes ``s`` are evaluated before the call.
 """
 
 from ..ast import (
@@ -21,11 +16,8 @@ from ..ast import (
     UnaryOpNode,
 )
 from ..semantics.hub_types import call_name
-from ..semantics.memory_places import root_name
-from ..semantics.rewrite import iter_subtree_nodes
 from .array_utils import format_c_style_array_declaration
 from .opengl_values import OpenGLMappedOverloadError
-from .spirv_value_result_arguments import is_source_reference
 
 
 def declare_call_captures(gen, code, index):
@@ -86,78 +78,14 @@ def _temporary(gen, value_type):
     return name
 
 
-def _written_roots(gen, argument):
-    """The variables that calls, assignments and steps anywhere in ``argument`` write."""
-    for node in iter_subtree_nodes(argument):
-        if isinstance(node, FunctionCallNode):
-            for function in gen.glsl_function_overloads_by_name.get(
-                call_name(node), ()
-            ):
-                for param, given in zip(
-                    getattr(function, "parameters", None) or (), node.args
-                ):
-                    if {"out", "inout"}.intersection(
-                        gen.glsl_parameter_qualifiers(param)
-                    ):
-                        yield root_name(given)
-        elif isinstance(node, UnaryOpNode) and node.operator in {"++", "--"}:
-            yield root_name(node.operand)
-        elif isinstance(node, AssignmentNode):
-            yield root_name(node.target)
-
-
-def _call_with_references(gen, callee, function, arguments, rendered):
-    """The call with what writes the arguments of its references evaluated first, or ``None``."""
-    parameters = getattr(function, "parameters", None) or ()
-    if len(parameters) != len(arguments):
-        return None
-    references = {
-        i: root_name(argument)
-        for i, argument in enumerate(arguments)
-        if is_source_reference(parameters[i])
-    }
-    if not references:
-        return None
-    written = [set(_written_roots(gen, argument)) for argument in arguments]
-    last = max(
-        (
-            i
-            for i, roots in enumerate(written)
-            if any(root in roots for at, root in references.items() if at != i)
-        ),
-        default=None,
-    )
-    if last is None:
-        return None
-    steps = []
-    rendered = list(rendered)
-    for i in range(last + 1):
-        if i in references or isinstance(arguments[i], LiteralNode):
-            continue
-        if {"out", "inout"}.intersection(gen.glsl_parameter_qualifiers(parameters[i])):
-            return None
-        value_type = gen.map_type(gen.type_name_string(parameters[i].param_type))
-        if not value_type or value_type == "void" or "[]" in value_type:
-            return None
-        saved = _temporary(gen, value_type)
-        steps.append(f"{saved} = {rendered[i]}")
-        rendered[i] = saved
-    steps.append(f"{callee}({', '.join(rendered)})")
-    return f"({', '.join(steps)})"
-
-
 def ordered_call(gen, callee, function, arguments, rendered):
     """Stabilize leading local reads only, never move one past an earlier effect."""
     if (
         len(arguments) < 2
         or len(arguments) != len(rendered)
         or gen.current_glsl_call_captures is None
+        or not isinstance(arguments[0], (IdentifierNode, ArrayAccessNode, LiteralNode))
     ):
-        return None
-    call = _call_with_references(gen, callee, function, arguments, rendered)
-    if call is not None:
-        return call
-    if not isinstance(arguments[0], (IdentifierNode, ArrayAccessNode, LiteralNode)):
         return None
     if function is None and callee not in {"min", "max", "clamp"}:
         # Only these built-ins are known here to take values. Never turn

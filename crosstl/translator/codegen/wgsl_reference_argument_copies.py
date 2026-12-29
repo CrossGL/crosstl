@@ -1,14 +1,11 @@
 """Copy-in/copy-out for by-reference arguments that WGSL cannot pass as pointers.
 
-GLSL and HLSL pass ``inout``/``out`` arguments by copy-in/copy-out, and
+GLSL, HLSL and Metal pass ``inout``/``out`` arguments by copy-in/copy-out, and
 the argument may be any l-value: ``bump(values[i])``, ``bump(s.count)``,
 ``bump(buffer.data[3])``, or a module-scope variable. All arguments are
 evaluated once, left to right, when the call starts; an ``inout`` argument is
 copied into the parameter then, and the l-value it designates receives the
-parameter's value when the call returns (GLSL 4.60 section 6.1.1). A Metal
-reference (``inout`` with an address space) names the l-value for the whole
-call, so it is copied in after every argument with a call is evaluated: in
-``add(v[i], next(v))`` the function sees what ``next`` wrote.
+parameter's value when the call returns (GLSL 4.60 section 6.1.1).
 
 Core WGSL only takes a ``ptr<function, T>`` argument that is a whole
 function-scope variable or a pointer parameter (WGSL 11.3.1). Those keep the
@@ -66,7 +63,6 @@ from ..ast import (
     WhileNode,
 )
 from ..refusals import WGSLRefusal
-from .spirv_value_result_arguments import is_source_reference
 from .wgsl_loop_continuing import WGSLContinuingLoopNode
 from .wgsl_must_use import WGSL_MUST_USE_BUILTINS
 from .wgsl_parameter_lowering import lvalue_root, reference_parameter_qualifier
@@ -388,19 +384,13 @@ class WGSLReferenceArgumentCopiesMixin:
             if index not in copied and self.contains_copied_reference_call(argument)
         ]
         last_nested = max(nested, default=-1)
-        named = {index for index in copied if is_source_reference(parameters[index])}
-        last_copied = len(parameters) if named else max(copied)
-        arguments, copy_ins, copy_outs = [], [], []
+        last_copied = max(copied)
+        arguments, copy_outs = [], []
         for index, argument in enumerate(call.arguments):
             parameter = parameters[index] if index < len(parameters) else None
             if index in copied:
                 argument = self.copy_in_reference_argument(
-                    argument,
-                    parameter,
-                    walk,
-                    reference_roots,
-                    copy_ins if index in named else walk.prelude,
-                    copy_outs,
+                    argument, parameter, walk, reference_roots, copy_outs
                 )
             elif (
                 index in nested
@@ -412,7 +402,6 @@ class WGSLReferenceArgumentCopiesMixin:
                     argument, parameter, walk, reference_roots, index < last_nested
                 )
             arguments.append(argument)
-        walk.prelude.extend(copy_ins)
         lowered = replaced(call, arguments=arguments)
         if statement:
             walk.prelude.append(ExpressionStatementNode(lowered))
@@ -459,7 +448,7 @@ class WGSLReferenceArgumentCopiesMixin:
         return IdentifierNode(name)
 
     def copy_in_reference_argument(
-        self, argument, parameter, walk, reference_roots, copy_ins, copy_outs
+        self, argument, parameter, walk, reference_roots, copy_outs
     ):
         qualifier = reference_parameter_qualifier(parameter)
         validate_writable_module_root(
@@ -468,7 +457,7 @@ class WGSLReferenceArgumentCopiesMixin:
         lvalue = self.stable_reference_lvalue(argument, walk, reference_roots)
         name = self.next_reference_copy_name(REFERENCE_COPY_PREFIX)
         initial = lvalue if qualifier == "inout" else None
-        copy_ins.append(VariableNode(name, parameter.param_type, initial))
+        walk.prelude.append(VariableNode(name, parameter.param_type, initial))
         copy_outs.append(AssignmentNode(lvalue, IdentifierNode(name)))
         return IdentifierNode(name)
 

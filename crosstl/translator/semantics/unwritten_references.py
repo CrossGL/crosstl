@@ -13,7 +13,7 @@ A parameter keeps its reference where
 
 * the function writes it, takes its address, or passes it on to a function that does or to a built-in function that is
   not known to only read,
-* a call passes the same variable to another reference parameter that is written, or changes it in another argument,
+* a call passes the same variable to another reference parameter that is written,
 * its argument is not a variable of the calling function: other functions can change those of the module, and other
   invocations those in ``threadgroup`` and ``device`` memory,
 * its type is not plain data, or has large arrays, which are not worth a copy for each call.
@@ -117,10 +117,9 @@ class _References:
         self.shared = set()  # Those whose argument others can change.
         self.passed = {}  # (callee, position) -> the callers' parameters it is given
         self.pairs = set()  # (callee, two positions) that a call gives one variable
-        # (caller, two positions) -> the (callee, two positions) it passes them to
-        self.forwarded = {}
-        # (parameter, the one of a call in another argument, the caller's parameters that have to be one variable)
-        self.disturbed = set()
+        self.forwarded = (
+            {}
+        )  # (caller, two positions) -> the (callee, two positions) it passes them to
 
     def _takes_copy(self, function, position):
         parameter = function.parameters[position]
@@ -226,9 +225,6 @@ class _References:
                 self.passed.setdefault(place, set()).add(parameters[root])
             elif root not in local and not self._is_value(argument):
                 self.shared.add(place)
-            if root is not None:
-                for other in arguments[:position] + arguments[position + 1 :]:
-                    self._read_other_argument(caller, place, root, parameters, other)
         ordered = sorted(roots)
         for index, first in enumerate(ordered):
             for second in ordered[index + 1 :]:
@@ -242,50 +238,6 @@ class _References:
                     self.forwarded.setdefault((caller, *ends), set()).add(
                         (callee, first, second)
                     )
-
-    def _read_other_argument(self, caller, place, root, parameters, argument):
-        """Note what in another ``argument`` of a call can change the variable ``root`` that ``place`` is given."""
-
-        def same(expression):
-            """Whether the two are one variable: ``True``, ``False`` or the caller's parameters that decide it."""
-            name = root_name(expression)
-            if name == root:
-                return True
-            if name in parameters and root in parameters:
-                return (
-                    caller,
-                    *sorted((parameters[name][1], parameters[root][1])),
-                )
-            return False
-
-        def note(expression, written=None):
-            pair = same(expression)
-            if pair:
-                self.disturbed.add((place, written, None if pair is True else pair))
-
-        for node in iter_subtree_nodes(argument):
-            if isinstance(node, A.AssignmentNode):
-                note(node.target)
-            elif isinstance(node, A.UnaryOpNode):
-                if str(node.operator) in _WRITING_OPERATORS:
-                    note(node.operand)
-            elif isinstance(node, _OPERATIONS):
-                for inner in iter_subtree_nodes(node):
-                    note(inner)
-            elif isinstance(node, A.FunctionCallNode):
-                given = list(node.arguments or [])
-                callee = (call_name(node), len(given))
-                group = self.groups.get(callee)
-                if group is not None:
-                    for position in group.references:
-                        note(given[position], (callee, position))
-                    continue
-                if not self._only_reads(node):
-                    for inner in iter_subtree_nodes(node):
-                        note(inner)
-                for position in INTRINSIC_OUTPUT_ARGUMENTS.get(callee[0], ()):
-                    if position < len(given):
-                        note(given[position])
 
     @staticmethod
     def _is_value(argument):
@@ -328,11 +280,6 @@ class _References:
         for callee, first, second in self.pairs:
             if {(callee, first), (callee, second)} & self.written:
                 kept |= {(callee, first), (callee, second)}
-        for place, other, pair in self.disturbed:
-            if (other is None or other in self.written) and (
-                pair is None or pair in self.pairs
-            ):
-                kept.add(place)
         self._spread(kept, self.passed)
         return kept
 
