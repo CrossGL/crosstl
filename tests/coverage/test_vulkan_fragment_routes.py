@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 from tests.conformance import runtimes
-from tools.coverage import execution, lowering, runner, validators, vulkan_fragments
+from tools.coverage import execution, lowering, runner, validators, vulkan_draws
 from tools.coverage.model import PAIR, Result
 
 from .construct_grammar import construct_feature
@@ -23,7 +23,7 @@ def test_each_route_requires_its_own_capability_and_a_real_template(
     name, legacy, dedicated
 ):
     shader = "OpCapability Shader\n"
-    accepts = vulkan_fragments._supported_module
+    accepts = vulkan_draws._supported_module
     assert not accepts(shader, "", name)
     for capability in (legacy, dedicated):
         module = shader + f"OpCapability {capability}\n"
@@ -36,28 +36,28 @@ def test_each_route_requires_its_own_capability_and_a_real_template(
     feature = construct_feature("glsl", name)
     row = Result(feature, "input", "supported", sources=("reference", "translation"))
     assert execution.executable(row)
-    assert not vulkan_fragments.accepts(
+    assert not vulkan_draws.accepts(
         replace(row, feature=replace(feature, language="wgsl"))
     )
-    assert not vulkan_fragments.accepts(replace(row, direction=PAIR, into="wgsl"))
+    assert not vulkan_draws.accepts(replace(row, direction=PAIR, into="wgsl"))
 
 
 def test_unwritten_regions_of_both_layers_keep_the_clear_color(tmp_path):
     runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
     record = {"status": "executed", "runtime": runtime.id, "device": runtime.expect}
-    words = vulkan_fragments.expected("layer")
+    words = vulkan_draws.expected("layer")
     assert len(words) == 128
     for plane, x in [(0, 3), (1, 0)]:
         wrong = words.copy()
         wrong[64 * plane + 4 * x] = 0
         (tmp_path / "pixels.bin").write_bytes(wrong.tobytes())
-        evidence = vulkan_fragments._readback(
+        evidence = vulkan_draws._readback(
             tmp_path / "execute.json", record, "00000-native", {}, "layer", runtime
         )
         assert evidence["outcome"] == "diverged"
         assert f"layer {plane} pixel ({x}, 0)" in evidence["comparison"]["reason"]
     (tmp_path / "pixels.bin").write_bytes(words[:64].tobytes())
-    evidence = vulkan_fragments._readback(
+    evidence = vulkan_draws._readback(
         tmp_path / "execute.json", record, "00000-native", {}, "layer", runtime
     )
     assert evidence["outcome"] == "harness-error"

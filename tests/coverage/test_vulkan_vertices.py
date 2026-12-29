@@ -16,7 +16,7 @@ from tools.coverage import (
     runner,
     rustgpu,
     validators,
-    vulkan_fragments,
+    vulkan_draws,
     vulkan_vertices,
 )
 from tools.coverage.model import PAIR, Result
@@ -34,7 +34,7 @@ def _row(language="glsl", name="vertex"):
     [
         (name, lang)
         for name in sorted(vulkan_vertices.PROBES)
-        for lang in sorted(vulkan_fragments.LANGUAGES)
+        for lang in sorted(vulkan_draws.LANGUAGES)
         if not (name in vulkan_vertices.PARAMETERS and lang == "wgsl")
         and not (name == "draw-index" and lang == "hlsl")
         and not (name == "point-size" and lang in ("wgsl", "hlsl"))
@@ -127,8 +127,8 @@ def test_naga_only_keeps_clip_space_for_the_vertex_capture(monkeypatch):
         lambda *a, **kw: SimpleNamespace(returncode=0, stdout="assembly"),
     )
     lowering.lower("wgsl", "", stage="vertex")
-    vulkan_fragments._lower("wgsl", "", "")
-    vulkan_fragments._lower("wgsl", "", "", "vertex")
+    vulkan_draws._lower("wgsl", "", "")
+    vulkan_draws._lower("wgsl", "", "", "vertex")
     assert [("--keep-coordinate-space" in c) for c in commands] == [False, False, True]
 
 
@@ -189,7 +189,7 @@ def test_directx_indexed_position_semantic_cannot_move_to_another_slot(
     tmp_path, language
 ):
     source = "float4 main(float4 p : POSITION1) : SV_Position {return p;} // float4 p : POSITION0"
-    module, reason = vulkan_fragments._module(
+    module, reason = vulkan_draws._module(
         tmp_path / "bad", language, source, "vertex", 0, ""
     )
     assert module is None and reason["outcome"] == "interface-changed"
@@ -286,7 +286,7 @@ def test_capture_readback_includes_unwritten_pixels(tmp_path):
         words = expected.copy()
         words[i] = 0
         (tmp_path / "pixels.bin").write_bytes(words.tobytes())
-        result = vulkan_fragments._readback(
+        result = vulkan_draws._readback(
             tmp_path / "execute.json",
             record,
             "00000-native",
@@ -420,7 +420,7 @@ OpDecorate %11 BuiltIn Base{kind}
 def test_draw_parameters_are_not_an_unconditional_extension():
     shader = "OpCapability Shader\nOpCapability DrawParameters\n"
     extended = shader + 'OpExtension "SPV_KHR_shader_draw_parameters"\n'
-    accepts = vulkan_fragments._supported_module
+    accepts = vulkan_draws._supported_module
     assert accepts(extended, "", "instance-index", parameters=True, language="spirv")
 
     def spirv(text):
@@ -455,7 +455,7 @@ def test_directx_semantics_depend_on_the_source_layout(
     tmp_path, language, source, wrong
 ):
     text = f"float4 main(float4 p : {wrong}) : SV_Position {{return p;}}"
-    module, reason = vulkan_fragments._module(
+    module, reason = vulkan_draws._module(
         tmp_path / "bad", language, text, "vertex", 0, "", source
     )
     assert module is None and reason["outcome"] == "interface-changed"

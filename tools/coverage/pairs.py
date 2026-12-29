@@ -782,8 +782,8 @@ def run_pair(
     if stage != "compute":
         checked = result("supported")
         if (
-            execution.vulkan_fragments.accepts(checked)
-            and execution.vulkan_fragments.supports(partner)
+            execution.vulkan_draws.accepts(checked)
+            and execution.vulkan_draws.supports(partner)
             and feature.language == source
             and partner.language == target
             and partner.name == feature.name

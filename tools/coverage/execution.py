@@ -122,7 +122,7 @@ from . import (
     slang_dst,
     tint,
     validators,
-    vulkan_fragments,
+    vulkan_draws,
     webgl,
     webgl_pairs,
 )
@@ -401,7 +401,7 @@ def executable(result: Result) -> bool:
     """
     if result.outcome != "supported" or len(result.sources) != 2:
         return False
-    if vulkan_fragments.accepts(result):
+    if vulkan_draws.accepts(result):
         return True
     if result.feature.language == "webgl":
         if result.into in webgl_pairs.DEVICES:
@@ -2639,7 +2639,7 @@ def run(
             if result.feature.language in direct:
                 direct[result.feature.language].append((index, result))
             continue
-        if vulkan_fragments.accepts(result):
+        if vulkan_draws.accepts(result):
             draws.append((index, result))
             continue
         if opengl_counter_pairs.applies(result):
@@ -2690,7 +2690,7 @@ def run(
                 if checked.runtime:
                     used.update((webgl.RUNTIME, webgl_pairs.DEVICES[checked.into]))
         if draws:
-            records, device, skipped = vulkan_fragments.run(
+            records, device, skipped = vulkan_draws.run(
                 draws, runtimes, Path(scratch, "draws")
             )
             used.add(device)
@@ -2878,13 +2878,13 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         for r in results
         if r.feature.language == "wgsl"
         and executable(r)
-        and not (_webgpu(r) or _mixed_wgsl(r) or vulkan_fragments.accepts(r))
+        and not (_webgpu(r) or _mixed_wgsl(r) or vulkan_draws.accepts(r))
     }
 
     # A vertex capture, a fragment draw and a compute dispatch use different
     # pipelines. A result from one cannot prove that the others ran.
     def path(r):
-        return _label(r), r.feature.stage if vulkan_fragments.accepts(r) else ""
+        return _label(r), r.feature.stage if vulkan_draws.accepts(r) else ""
 
     ran = {
         path(r)
@@ -2900,6 +2900,6 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         and executable(r)
         and r.unrun != webgl_pairs.NOT_SELECTED
         and _attempted(r)
-        and r.unrun != vulkan_fragments.NOT_SELECTED
+        and r.unrun != vulkan_draws.NOT_SELECTED
     }
     return sorted({label for label, _ in tried - ran if label not in skipped})

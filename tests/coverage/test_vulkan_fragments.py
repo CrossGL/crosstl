@@ -13,7 +13,7 @@ from tools.coverage import (
     probes,
     runner,
     validators,
-    vulkan_fragments,
+    vulkan_draws,
 )
 from tools.coverage.model import Result
 
@@ -62,7 +62,7 @@ def test_a_name_alone_cannot_request_a_fragment_draw():
         dict(language="metal"),
         dict(language="gles"),
     ):
-        assert not vulkan_fragments.accepts(
+        assert not vulkan_draws.accepts(
             replace(row, feature=replace(row.feature, **changes))
         )
     assert not execution.executable(replace(row, reference="wgsl"))
@@ -74,10 +74,10 @@ def test_a_name_alone_cannot_request_a_fragment_draw():
 def test_conservative_depth_has_no_native_wgsl_template():
     draw = _row("conservative-depth")
     assert execution.executable(draw)
-    assert not vulkan_fragments.accepts(
+    assert not vulkan_draws.accepts(
         replace(draw, feature=replace(draw.feature, language="wgsl"))
     )
-    assert not vulkan_fragments.accepts(replace(draw, direction="pair", into="wgsl"))
+    assert not vulkan_draws.accepts(replace(draw, direction="pair", into="wgsl"))
 
 
 def test_a_draw_and_compute_cannot_stand_in_for_each_other():
@@ -91,7 +91,7 @@ def test_a_draw_and_compute_cannot_stand_in_for_each_other():
         ]
     [unchosen], devices = execution.run([draw], "d3d12-warp")
     assert not devices and not unchosen.runtime
-    assert unchosen.unrun == vulkan_fragments.NOT_SELECTED
+    assert unchosen.unrun == vulkan_draws.NOT_SELECTED
     assert not execution.idle([unchosen])
 
 
@@ -130,9 +130,9 @@ OpDecorate %3 Location 0
     ],
 )
 def test_fragment_abi_is_checked_before_pipeline_creation(before, after):
-    assert vulkan_fragments.entry(_INTERFACE, "fragment") == "main"
+    assert vulkan_draws.entry(_INTERFACE, "fragment") == "main"
     with pytest.raises(InterfaceChanged):
-        vulkan_fragments.entry(_INTERFACE.replace(before, after), "fragment")
+        vulkan_draws.entry(_INTERFACE.replace(before, after), "fragment")
 
 
 @pytest.mark.parametrize(
@@ -146,7 +146,7 @@ def test_fragment_abi_is_checked_before_pipeline_creation(before, after):
 )
 def test_only_the_requested_interpolation_mode_on_the_uv_is_accepted(name, mode, other):
     marker = f"OpDecorate %2 {mode}\n"
-    assert vulkan_fragments.entry(_INTERFACE + marker, name) == "main"
+    assert vulkan_draws.entry(_INTERFACE + marker, name) == "main"
     for wrong in (
         "",
         marker * 2,
@@ -156,7 +156,7 @@ def test_only_the_requested_interpolation_mode_on_the_uv_is_accepted(name, mode,
         marker + "OpDecorate %2 Centroid\n",
     ):
         with pytest.raises(InterfaceChanged):
-            vulkan_fragments.entry(_INTERFACE + wrong, name)
+            vulkan_draws.entry(_INTERFACE + wrong, name)
 
 
 @pytest.mark.parametrize("signed", [0, 1])
@@ -176,7 +176,7 @@ OpDecorate %9 Flat
 %11 = OpTypePointer Input %10
 %9 = OpVariable %11 Input
 """
-    assert vulkan_fragments.entry(assembly, name) == "main"
+    assert vulkan_draws.entry(assembly, name) == "main"
     for changed in (
         _INTERFACE,
         assembly.replace("OpTypeInt 32", "OpTypeInt 16"),
@@ -186,9 +186,9 @@ OpDecorate %9 Flat
         assembly.replace("OpVariable %11 Input", "OpVariable %11 Output"),
     ):
         with pytest.raises(InterfaceChanged):
-            vulkan_fragments.entry(changed, name)
+            vulkan_draws.entry(changed, name)
     with pytest.raises(InterfaceChanged):
-        vulkan_fragments.entry(assembly, "fragment")
+        vulkan_draws.entry(assembly, "fragment")
 
 
 def test_fragment_depth_requires_the_output_and_the_replacing_mode():
@@ -199,18 +199,18 @@ OpDecorate %9 BuiltIn FragDepth
 %10 = OpTypePointer Output %4
 %9 = OpVariable %10 Output
 """
-    assert vulkan_fragments.entry(assembly, "fragment-depth") == "main"
+    assert vulkan_draws.entry(assembly, "fragment-depth") == "main"
     greater = assembly + "OpExecutionMode %1 DepthGreater\n"
-    assert vulkan_fragments.entry(greater, "conservative-depth") == "main"
+    assert vulkan_draws.entry(greater, "conservative-depth") == "main"
     with pytest.raises(InterfaceChanged):
-        vulkan_fragments.entry(greater, "fragment-depth")
+        vulkan_draws.entry(greater, "fragment-depth")
     for changed in (
         assembly,
         greater.replace("DepthGreater", "DepthLess"),
         greater.replace(mode, ""),
     ):
         with pytest.raises(InterfaceChanged):
-            vulkan_fragments.entry(changed, "conservative-depth")
+            vulkan_draws.entry(changed, "conservative-depth")
     for changed in (
         _INTERFACE + mode,
         assembly.replace(mode, ""),
@@ -220,9 +220,9 @@ OpDecorate %9 BuiltIn FragDepth
         assembly.replace("%9 = OpVariable %10 Output", "%9 = OpVariable %10 Input"),
     ):
         with pytest.raises(InterfaceChanged):
-            vulkan_fragments.entry(changed, "fragment-depth")
+            vulkan_draws.entry(changed, "fragment-depth")
     with pytest.raises(InterfaceChanged):
-        vulkan_fragments.entry(assembly, "fragment")
+        vulkan_draws.entry(assembly, "fragment")
 
 
 @pytest.mark.parametrize(
@@ -243,7 +243,7 @@ def test_missing_or_malformed_pixels_cannot_be_comparisons(tmp_path, name, lengt
     if length is not None:
         (tmp_path / "pixels.bin").write_bytes(bytes(length))
     outputs = {}
-    evidence = vulkan_fragments._readback(
+    evidence = vulkan_draws._readback(
         tmp_path / "execute.json", record, "00000-native", outputs, name, runtime
     )
     assert evidence["outcome"] == "harness-error"
@@ -262,7 +262,7 @@ def test_no_reference_means_no_comparison(monkeypatch, failure):
         }
         return {0: (record, record, {})}, "vulkan-lavapipe", {}
 
-    monkeypatch.setattr(vulkan_fragments, "run", rejected)
+    monkeypatch.setattr(vulkan_draws, "run", rejected)
     [row], _ = execution.run([_row()], "vulkan-lavapipe")
     assert row.outcome == "supported" and not row.runtime
     assert f"its native probe did not run ({failure})" in row.unrun
@@ -280,7 +280,7 @@ def test_lavapipe_detects_one_wrong_pixel_wrong_facing_and_changed_bindings():
         pytest.skip("the pinned GLSL and SPIR-V compilers are required")
     rows = [
         runner.run_output(construct_feature("glsl", name), "glsl")
-        for name in vulkan_fragments.PROBES
+        for name in vulkan_draws.PROBES
     ]
     assert all(r.sources and r.outcome == "supported" for r in rows)
     front = next(r for r in rows if r.feature.name == "front-facing")
@@ -470,12 +470,10 @@ def test_points_need_a_native_fragment_input_in_each_language(language):
     assert execution.executable(draw)
     assert execution.executable(replace(draw, direction="output"))
     for missing in ("hlsl", "wgsl", "hlsl-vulkan"):
-        assert not vulkan_fragments.accepts(
+        assert not vulkan_draws.accepts(
             replace(draw, feature=replace(draw.feature, language=missing, target=""))
         )
-        assert not vulkan_fragments.accepts(
-            replace(draw, direction="pair", into=missing)
-        )
+        assert not vulkan_draws.accepts(replace(draw, direction="pair", into=missing))
 
 
 def test_point_coordinate_requires_an_independent_vec2_builtin():
@@ -483,7 +481,7 @@ def test_point_coordinate_requires_an_independent_vec2_builtin():
 OpDecorate %9 BuiltIn PointCoord
 %9 = OpVariable %7 Input
 """
-    assert vulkan_fragments.entry(assembly, "point-coordinate") == "main"
+    assert vulkan_draws.entry(assembly, "point-coordinate") == "main"
     for wrong in (
         _INTERFACE,
         assembly.replace("PointCoord", "FragCoord"),
@@ -494,9 +492,9 @@ OpDecorate %9 BuiltIn PointCoord
         + "%10 = OpTypePointer Input %6\n",
     ):
         with pytest.raises(InterfaceChanged):
-            vulkan_fragments.entry(wrong, "point-coordinate")
+            vulkan_draws.entry(wrong, "point-coordinate")
     with pytest.raises(InterfaceChanged):
-        vulkan_fragments.entry(assembly, "fragment")
+        vulkan_draws.entry(assembly, "fragment")
 
 
 @pytest.mark.parametrize(
@@ -510,7 +508,7 @@ OpDecorate %9 BuiltIn PointCoord
 )
 def test_slang_point_and_uv_semantics_are_checked_separately(tmp_path, parameters):
     source = f"float4 main({parameters}) : SV_Target {{return 1.0;}}"
-    module, evidence = vulkan_fragments._module(
+    module, evidence = vulkan_draws._module(
         tmp_path / "bad", "slang", source, "point-coordinate", 0, ""
     )
     assert module is None and evidence["outcome"] == "interface-changed"
@@ -580,7 +578,7 @@ OpDecorate %9 BuiltIn {builtin}
     flat = "OpDecorate %9 Flat\n"
     if storage == "Input":
         assembly += flat
-    assert vulkan_fragments.entry(assembly, name) == "main"
+    assert vulkan_draws.entry(assembly, name) == "main"
     for changed in (
         _INTERFACE,
         assembly.replace("OpTypeInt 32", "OpTypeInt 16"),
@@ -594,7 +592,7 @@ OpDecorate %9 BuiltIn {builtin}
         ),
     ):
         with pytest.raises(InterfaceChanged):
-            vulkan_fragments.entry(changed, name)
+            vulkan_draws.entry(changed, name)
     if not index:
         for changed in (
             assembly.replace("OpConstant", "OpSpecConstant"),
@@ -602,7 +600,7 @@ OpDecorate %9 BuiltIn {builtin}
             assembly.replace("OpTypeArray %10", "OpTypeArray %4"),
         ):
             with pytest.raises(InterfaceChanged):
-                vulkan_fragments.entry(changed, name)
+                vulkan_draws.entry(changed, name)
         other = "sample-mask" if name == "sample-mask-input" else "sample-mask-input"
         with pytest.raises(InterfaceChanged):
-            vulkan_fragments.entry(assembly, other)
+            vulkan_draws.entry(assembly, other)

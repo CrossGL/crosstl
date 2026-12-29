@@ -408,7 +408,7 @@ def _native_rejection(
 
 def _runs(feature: Feature, language: str) -> bool:
     """Whether :mod:`.execution` can run ``feature``'s probes in ``language``, or :mod:`.linking` link them."""
-    if feature.language == language and execution.vulkan_fragments.supports(feature):
+    if feature.language == language and execution.vulkan_draws.supports(feature):
         return True
     return (feature.stage == "compute" and execution.runs(language)) or linking.links(
         feature, language

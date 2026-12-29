@@ -54,9 +54,9 @@ def test_single_target_draw_reports_both_compilers_and_the_vertex_tool(monkeypat
         "dxc",
     } <= data["validators"].keys()
     assert data["pairs"][0]["executions"] == {"vulkan-lavapipe": 1}
-    assert not execution.vulkan_fragments.tools([cell])
+    assert not execution.vulkan_draws.tools([cell])
     failed = replace(cell, runtime_failures={"vulkan-lavapipe": "timeout"})
-    assert "glslangValidator" in execution.vulkan_fragments.tools([failed])
+    assert "glslangValidator" in execution.vulkan_draws.tools([failed])
 
 
 def test_warp_only_hlsl_row_adds_no_diagnostic_for_an_unrequested_draw():
