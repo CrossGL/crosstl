@@ -108,6 +108,7 @@ class _Probe:
     source: str = ""
     check: str = ""
     group: str = ""
+    reference_compiler: str = ""
 
     def uniform_failure(self) -> bool:
         """This reference uses uniform arrays instead of the input row's storage buffers."""
@@ -135,7 +136,20 @@ class _Probe:
 
     @property
     def checker(self) -> str:
-        return self.source if self.invalid_reference() else self.language
+        # Four targets share one Slang reference and one independent host
+        # calculation. Keep the per-target markers for recovery, even when
+        # the same failed reference prevents all four comparisons.
+        if self.invalid_reference() or (
+            self.source == "slang"
+            and self.category == "function"
+            and self.name == "dst"
+            and self.language in {"gles", "glsl", "hlsl", "rust"}
+            and self.reference_compiler == "slangc (HLSL) then dxc"
+            and self.runtime == "vulkan-lavapipe"
+            and _reference_check(self.reason)
+        ):
+            return self.source
+        return self.language
 
     @property
     def item(self) -> str:
@@ -876,6 +890,7 @@ def matrix(
                 feature["category"],
                 reason,
                 source=cell["source"],
+                reference_compiler=feature.get("reference_compiler", ""),
             )
             if tool := timed_out(cell, feature):
                 groups[make_key("pair-check", tool)].append(
