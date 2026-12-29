@@ -750,6 +750,7 @@ class SlangProgramSymbolsMixin:
             "textureCompareLod",
             "textureCompareLodOffset",
             "textureCompareGrad",
+            "textureCompareGradOffset",
             "textureCompareOffset",
             "textureGatherCompare",
             "textureGatherCompareOffset",

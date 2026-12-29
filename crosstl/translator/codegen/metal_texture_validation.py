@@ -918,7 +918,8 @@ class MetalTextureValidationMixin:
         ) and not self.is_plain_depth_read(func_name, args)
 
     # ``depthcube_array`` is absent: CrossGL's ``texture(t, P, ref)`` on it passes the reference after a full
-    # coordinate (GLSL's samplerCubeArrayShadow overload), so the coordinate size cannot tell a plain read.
+    # coordinate (GLSL's samplerCubeArrayShadow overload), so the coordinate size cannot tell a plain read;
+    # ``is_plain_cube_array_read`` does.
     DEPTH_SAMPLE_COORDINATE_SIZES = {
         "depth2d<": 2,
         "depth2d_array<": 3,
@@ -962,11 +963,27 @@ class MetalTextureValidationMixin:
             None,
         )
         coord_index = 2 if self.texture_call_uses_explicit_sampler(args) else 1
+        if texture_type.startswith("depthcube_array<"):
+            return self.is_plain_cube_array_read(func_name, args, coord_index)
         if size is None or len(args) <= coord_index:
             return False
         if func_name.startswith("textureGrad"):
             return True
         return self.expression_component_count(args[coord_index]) == size
+
+    def is_plain_cube_array_read(self, func_name, args, coord_index):
+        """Whether ``texture`` or ``textureLod`` of a ``depthcube_array`` reads its depth.
+
+        ``texture(t, P, x)`` compares with ``x``. ``texture(t, s, P, x)`` names a sampler that does not compare, so ``x``
+        is a bias, and so is every form with too few operands for a reference a plain read.
+        """
+        operands = len(args) - coord_index - 1
+        if operands < 0 or func_name not in {"texture", "textureLod", "textureGrad"}:
+            return False
+        needed = {"texture": 0, "textureLod": 1, "textureGrad": 2}[func_name]
+        if operands == needed:
+            return True
+        return func_name == "texture" and operands == 1 and coord_index == 2
 
     def packed_shadow_compare_coord_args(self, texture_type, coord):
         texture_type = self.resource_base_type(texture_type)
