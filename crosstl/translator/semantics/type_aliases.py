@@ -28,6 +28,7 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .builtin_type_names import vector_type_name
 from .hub_types import type_from_name, type_from_node
+from .sizeof_values import is_sizeof_call, operand_spelling
 
 __all__ = [
     "TypeAliasUnsupportedError",
@@ -458,7 +459,11 @@ class _Resolver:
             while isinstance(operand, A.ArrayAccessNode):
                 operand = operand.array_expr
             if isinstance(operand, A.IdentifierNode) and operand.name in env:
-                spelled = self.constructor(operand.name, env)
+                if is_sizeof_call(node):
+                    # Any spelling names a type there, also one without a constructor (``vec2<bfloat16>``).
+                    spelled = operand_spelling(env[operand.name])
+                else:
+                    spelled = self.constructor(operand.name, env)
                 operand.name = spelled
                 operand.identifier = spelled
 
