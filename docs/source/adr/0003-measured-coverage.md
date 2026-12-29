@@ -324,6 +324,13 @@ the generated kernel and compiles the complete translation. A native disagreemen
 unmeasured and goes to the OpenCL probe report. A disagreement with a verified reference goes to
 the corresponding input or output bug report.
 
+The signed scalar integer probes also use negative arguments, the limits of a 32-bit word,
+overflowing saturating operations and products with nonzero high words. The host calculates
+the result with unbounded integers before comparing the final 32 bits. For `mul24` and `mad24`,
+both factors are signed 24-bit values and the product and sum fit in a signed word. The host
+checks the six scalar helpers emitted for bit counts, rotation and halving addition before
+launching those round trips. The 64-bit result of `upsample` does not fit this check.
+
 To measure both directions with the pinned packages below, run
 `CROSSTL_COVERAGE_CLANG=clang-18 python -m tools.coverage run --backend opencl --execute --runtimes opencl-pocl --strict --output opencl.json`.
 

@@ -541,16 +541,15 @@ def _readback_failure(
             return True
         partial = "its native probe leaves output lanes unwritten"
     elif host == ("opencl", "opencl-pocl"):
-        from tools.coverage import opencl_conversions, opencl_groups
+        from tools.coverage import opencl_compute, opencl_groups
 
         if opencl_groups.checked(
             probe.name, probe.group
         ) and message == opencl_groups.mismatch(probe.group):
             return probe.category == "function"
-        if message == opencl_conversions.MISMATCH:
-            return probe.category == "function" and opencl_conversions.checked(
-                probe.name, probe.group
-            )
+        scalar = opencl_compute.scalar_check(probe.name, probe.group)
+        if scalar and message == scalar.MISMATCH:
+            return probe.category == "function"
         if message == "native atomic update did not produce the expected changes":
             from tools.coverage import opencl_atomics
 

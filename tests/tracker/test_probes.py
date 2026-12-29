@@ -386,6 +386,12 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native conversion differs from the expected integer words",
         ),
         (
+            "mul_hi",
+            "integer",
+            "upsample",
+            "native signed integer result differs from the expected word",
+        ),
+        (
             "work_group_reduce_max",
             "work-group",
             "work_group_barrier",
