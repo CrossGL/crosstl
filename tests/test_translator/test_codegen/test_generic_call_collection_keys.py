@@ -130,4 +130,4 @@ def test_storage_widened_primary_instantiation_stays_apart_from_a_specialization
     assert narrow != "bump_u32", code
     assert _callee_for_buffer(code, "q") == "bump_u32", code
     body = re.search(rf"\b{narrow}\([^)]*\)\s*\{{(.*?)\}}", code, re.S).group(1)
-    assert re.search(r"\b1\b", body) and not re.search(r"\b5u\b", body), code
+    assert re.search(r"\b1u?\b", body) and not re.search(r"\b5u\b", body), code

@@ -69,6 +69,8 @@ class Finding:
     structural: bool = False
     # The translator or a measured output failed a direct check. A failing job alone is insufficient.
     direct_evidence: bool = field(default=False, kw_only=True)
+    # A corroborated failure can sort first among equal findings of its own workflow.
+    order_prefix: str = field(default="", kw_only=True)
     # Exact reports of individual jobs that failed again in this group, including the same step.
     previous: tuple[Finding, ...] = ()
     # If these paths changed, earlier coverage can still establish the independent part of a group.

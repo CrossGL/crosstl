@@ -97,10 +97,14 @@ by name in the resulting module. These checks need the vendor compilers
 but no GPU. They do not measure device execution.
 
 Scheduled and manual Complete Test Suite runs also use the pinned `nvcc`
-to compile native CUDA samples and round trips. The Native frontend job
-requires every selected test to run and saves failing pytest diagnostics
-in the `frontend-smoke-nvcc` artifact. A failure leaves the independent
-coverage publication running.
+and `hipcc` to compile native samples, round trips and generated kernels.
+The output checks include union layout, globals, native vector names and
+layered cube surfaces. The Native frontend jobs require every selected
+test to run and save failing pytest diagnostics
+in `frontend-smoke-nvcc` or `frontend-smoke-hipcc`. The HIP job sets
+`HCC_AMDGPU_TARGET=gfx1100` for a host without an AMD device. The tracker
+reports repeated failures separately for each compiler. Coverage can still
+publish independently.
 
 Linux coverage uses Tint and Dawn on Vulkan to check WGSL subgroup
 election and workgroup arrays. It also checks that an inverted vote, a
@@ -108,6 +112,11 @@ changed first lane and a write past the last lane all fail comparison.
 For the HLSL, Slang and WGSL routes through SPIR-V, Linux coverage
 checks buffer bindings and workgroup sizes, and runs shaders on
 lavapipe to verify that replacing sine with cosine changes the result.
+
+For the eight Slang traversal queries the same job fetches the pinned OptiX
+9.1.0 headers into the runner's temporary directory. It requires slangc and
+nvcc to compile all 16 input and output probes and checks their closest-hit
+PTX before measuring coverage. No ray tracing device is exercised.
 
 Scheduled and manual Linux coverage runs also validate complete WGSL
 round trips with Naga after uploading the coverage measurements. The
@@ -170,6 +179,12 @@ failures keep the original example until the report changes. A passing
 job that skipped the affected step cannot resolve the issue. If only one
 run identified a failing step, that step must still pass on a later run.
 
+When the next scheduled run is still running, an identical job and step
+that already failed again can move an eligible report ahead of tied
+reports from the same workflow. This requires unique job and step names
+on first attempts from the same repository and branch. An unfinished run
+cannot create a new finding, change a diagnosis or close an issue.
+
 The daily tracker reads the published coverage branch and the newest
 completed scheduled or manual run on `main` with usable artifacts for each
 of Corpus and Fuzz. A run that failed its checks can still supply results.
@@ -189,6 +204,21 @@ the number of affected cases. A job failure, an older coverage snapshot
 whose checker may have changed or an unavailable device cannot establish a
 wrong result. The daily filing limit and the keys of existing issues stay
 the same.
+
+The issue changes summary lists up to 200 deferred findings in filing
+order. Each row gives the priority, evidence, ranking weight, measured
+revision and issue key. `direct` marks a verified regression or failed
+comparison. `historical` marks an older measurement that can only open
+new issues. A dash means that field is unavailable. Each run recomputes
+the list from its measurements and the issues already filed.
+
+Download the run's `measured` artifact and extract it into `measured/`.
+To inspect one report, copy its key into the relevant command below.
+For example, run
+`python -m tools.tracker file --coverage measured/coverage/coverage.json --show matrix/slang/`
+to preview Slang matrix reports. Scheduled jobs use
+`python -m tools.tracker file --runs --show run/` and read the current
+GitHub Actions history, which may have changed since the listed revision.
 
 When the source also fails a numerical check, its result normally keeps
 the translated result out of the first group. An exception applies if

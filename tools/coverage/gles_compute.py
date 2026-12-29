@@ -7,13 +7,13 @@ import struct
 from dataclasses import replace
 from pathlib import Path
 
-from . import gles_atomics, gles_images, gles_samplers
+from . import bit_queries, gles_atomics, gles_counters, gles_images, gles_samplers
 from .model import Result
 
 RUNTIME = "opengles-llvmpipe"
 
 # The coverage templates bind scalar inputs, then a single output array. Only known probes
-# receive a std140 block or textures. Exclude other resources, synchronization and larger groups.
+# receive a std140 block, texture, counter or shared cell. Exclude synchronization and larger groups.
 # In particular, a barrier followed by a constant write cannot test ordering with a single lane.
 _EXTRA = re.compile(
     r"\b(uniform|shared|atomic\w*|subgroup\w*|sampler\w*|image\w*"
@@ -49,6 +49,14 @@ def _shape(source: str, kind: str) -> tuple[int, int]:
 def _extra_resources(source, feature, *, native=False):
     if feature in gles_atomics.OPERATIONS:
         source = gles_atomics.checked_header(source, feature, native=native)
+        if source is None:
+            return True
+    if feature in gles_atomics.SHARED or feature in gles_counters.PROBES:
+        shared = feature in gles_atomics.SHARED
+        if not gles_atomics.single_lane(source, shared=shared):
+            return True
+        remaining = gles_atomics.shared_remaining if shared else gles_counters.remaining
+        source = remaining(source, feature, native=native)
         if source is None:
             return True
     if feature in gles_images.PROBES:
@@ -91,11 +99,32 @@ def _constants(feature):
 
 
 def accepts(result: Result) -> bool:
-    """Only native one-invocation kernels with a known storage layout have a reference."""
-    from . import execution
+    """Only kernels with a known storage layout and workgroup size have a reference."""
+    from . import execution, gles_shared
 
+    if result.feature.name in gles_shared.PROBES:
+        return gles_shared.accepts(result.feature) and gles_shared.safe(
+            result.sources[0], result.feature.name
+        )
+
+    feature = result.feature
+    if feature.name in gles_images.LAYERED and (
+        feature.category != "resource"
+        or feature.signature
+        or feature.counterpart
+        or feature.target
+        or feature.stage != "compute"
+    ):
+        return False
     source = result.sources[0]
     inputs = execution.input_buffers(source)
+    if feature.name in bit_queries.GLES and (
+        not bit_queries.es_row(result)
+        or inputs != ("iin",)
+        or not re.search(r"\bint\s+iin\s*\[\s*\]\s*;", source)
+        or not re.search(r"\bivec3\s+outp\s*\[\s*\]\s*;", source)
+    ):
+        return False
     return bool(
         result.feature.target != "vulkan"
         and inputs
@@ -124,7 +153,7 @@ def _interface(source: str, count: int) -> bool:
 
 
 def _dispatch(context, shader, inputs, initial, constants, *, groups=None):
-    """Run one invocation per group. Keep fresh storage for every dispatch, including the reference."""
+    """Keep fresh storage for every dispatch, including the reference."""
     from . import execution
 
     buffers = []
@@ -168,6 +197,7 @@ def _readbacks(
     expected_size=None,
     *,
     sampled=None,
+    driver=None,
     output=False,
 ):
     import moderngl
@@ -176,7 +206,7 @@ def _readbacks(
     try:
         size = None
         if sampled:
-            slots = gles_samplers.units(shader, sampled, output)
+            slots = gles_samplers.units(driver, shader, sampled, output)
             if slots is None:
                 raise _UniformMismatch(
                     "unexpected sampler type, array length or texture unit"
@@ -184,6 +214,7 @@ def _readbacks(
             return (
                 gles_samplers.readbacks(
                     context,
+                    driver,
                     sampled,
                     slots,
                     lambda: _dispatch(context, shader, inputs, initial, None),
@@ -214,17 +245,25 @@ def compare(
     sources: list[str], names: list[str], feature: str, *, output=False, driver=None
 ) -> dict:
     """Compare the linked sources. A missing or invalid reference never establishes a wrong translation."""
-    from . import execution
+    from . import execution, gles_shared
 
     try:
         import moderngl
         import numpy as np
     except ImportError as error:
         return {"unrun": str(error)}
+
     native, translated = sources
+    if feature in gles_shared.PROBES:
+        return gles_shared.compare(sources, names, feature)
     if not _interface(translated, len(names)) or _extra_resources(translated, feature):
         return {"unrun": "the translation needs a different dispatch or resources"}
+    if feature in gles_samplers.PROBES and driver is None:
+        return {"unrun": "missing ES sampler context"}
     image = feature in gles_images.PROBES
+    counter = feature in gles_counters.PROBES
+    if counter and (driver is None or tuple(names) != ("fin",)):
+        return {"unrun": "missing ES counter context or input buffers"}
     if image and (driver is None or tuple(names) != gles_images.input_names(feature)):
         return {"unrun": "missing ES image context or input buffers"}
     # Attach to the GLES context the worker already made current. A standalone context would
@@ -232,17 +271,32 @@ def compare(
     role = "its native probe"
     try:
         context = moderngl.get_context()
-        if image:
-            if detail := gles_images.difference(context, driver, native, feature):
-                return {"unrun": f"native image probe failed the host check: {detail}"}
+        if image or counter:
+            check = gles_images.difference if image else gles_counters.difference
+            if detail := check(context, driver, native, feature):
+                kind = "image" if image else "counter"
+                return {"unrun": f"native {kind} probe failed the host check: {detail}"}
             role = "the translation"
-            detail = gles_images.difference(
-                context, driver, translated, feature, output=output
+            detail = (
+                gles_images.difference(
+                    context, driver, translated, feature, output=output
+                )
+                if image
+                else gles_counters.difference(context, driver, translated, feature)
             )
             return {"wrong": detail} if detail else {"matched": True}
         atomic = feature in gles_atomics.OPERATIONS
         sampled = feature if feature in gles_samplers.PROBES else None
-        if sampled:
+        bit_reference = None
+        if feature in bit_queries.GLES:
+            values = execution.inputs("iin")
+            bit_reference = bit_queries.es_words(
+                feature, values, execution.THREADS, execution._UNWRITTEN
+            )
+            if bit_reference is None:
+                return {"unrun": "unexpected ES bit query input size"}
+            inputs = [values.tobytes()]
+        elif sampled:
             inputs = [gles_samplers.inputs(sampled, names).tobytes()]
         elif atomic:
             if tuple(names) != ("uin",):
@@ -264,17 +318,35 @@ def compare(
         end = count * 4
         constants = _constants(feature)
         references, size = _readbacks(
-            context, native, inputs, data, constants, sampled=sampled
+            context, native, inputs, data, constants, sampled=sampled, driver=driver
         )
         for reference, touched in references:
             if touched or reference[end:] != data[end:]:
                 return {"unrun": "its native probe did not produce a valid readback"}
             words = np.frombuffer(reference, dtype=np.uint32, count=count)
-            if feature == "short-circuit-logic":
+            if bit_reference is not None:
+                ok, detail = bit_queries.check_native(bit_reference, words)
+                if not ok:
+                    return {
+                        "unrun": (
+                            "its native probe did not produce a valid readback\n"
+                            + detail["reason"]
+                        )
+                    }
+            elif feature == "short-circuit-logic":
                 if not execution.short_circuit_writes(kind, words):
                     return {
                         "unrun": (
                             "native conditional writes differ from the expected pattern"
+                        )
+                    }
+            elif feature in gles_atomics.SHARED:
+                values = np.frombuffer(inputs[0], dtype=np.int32, count=count)
+                expected = gles_atomics.shared_expected(feature, values)
+                if not np.array_equal(words.view(np.float32), expected):
+                    return {
+                        "unrun": (
+                            "native shared atomic results differ from the expected values"
                         )
                     }
             elif atomic:
@@ -317,6 +389,7 @@ def compare(
             constants,
             size,
             sampled=sampled,
+            driver=driver,
             output=output,
         )
     except _UniformMismatch as error:

@@ -3726,6 +3726,7 @@ class TestHipParser:
 
         assert isinstance(reduction_kernel, KernelNode)
         assert reduction_kernel.name == "reduction_kernel"
+        assert "static" in reduction_kernel.qualifiers
         assert reduction_kernel.attributes == ["__launch_bounds__(BlockSize)"]
         assert reduction_kernel.params[0]["type"] == "float *"
 

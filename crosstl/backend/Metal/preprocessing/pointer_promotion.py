@@ -857,6 +857,8 @@ class MetalPointerPromotionMixin:
                     )
             else:
                 replacement = f"{member.type_text} {member.name}{member.array_suffix}"
+                if member.width:
+                    replacement += f" : {member.width}"
                 if member.default is not None:
                     if member.initializer_style == "direct-list":
                         replacement += f"{{{member.default}}}"

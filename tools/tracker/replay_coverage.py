@@ -38,7 +38,14 @@ def _job(cell: dict, feature: dict) -> dict | None:
         return None
     source = runner.INPUT_BACKENDS.get(cell["source"])
     target = runner.OUTPUT_BACKENDS.get(cell["target"])
-    if not source or not target:
+    if (
+        not source
+        or not target
+        or not all(
+            isinstance(feature.get(field), str) and feature[field]
+            for field in ("category", "name")
+        )
+    ):
         return None
     return {
         "kind": "coverage",
@@ -46,7 +53,9 @@ def _job(cell: dict, feature: dict) -> dict | None:
         "source": probe["source"],
         "importer": source,
         "backend": target,
-        "source_options": runner.SOURCE_OPTIONS.get(source),
+        "source_options": (
+            runner.reported_import_options(cell["source"], feature) or None
+        ),
     }
 
 

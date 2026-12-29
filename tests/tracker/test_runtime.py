@@ -108,6 +108,49 @@ def test_only_the_matching_feature_and_runtime_can_resolve_a_fault():
     assert close.kind == "close"
 
 
+@pytest.mark.parametrize(
+    ("source", "target", "name", "compilers"),
+    [
+        ("gles", "hlsl", "bitCount", "glslangValidator and dxc"),
+        ("slang", "gles", "firstbithigh", "slangc and glslangValidator"),
+    ],
+)
+def test_es_pair_mismatches_need_the_same_vulkan_comparison_to_close(
+    source, target, name, compilers
+):
+    def scan(result, *, counted=True):
+        pairs = report._pairs([result], [(source, target)], True)
+        if not counted:
+            pairs[0].pop("executions")
+        data = {"commit": COMMIT, "backends": [], "pairs": pairs}
+        return [coverage.matrix(data, "o/r")]
+
+    feature = Feature(source, "function", name, None)
+    good = Result(feature, PAIR, "supported", into=target, runtime=DEVICE)
+    bad = replace(
+        good,
+        outcome="wrong",
+        detail=f"on {DEVICE} as SPIR-V from {compilers}, the translation {execution.DIVERGED}",
+    )
+    actions, waiting = engine.plan(scan(bad), [])
+    summary, defect = actions
+    assert not waiting and summary.key == f"matrix/{target}"
+    assert defect.key.startswith(f"matrix/{target}/")
+    assert f"--runtimes {DEVICE}" in defect.body
+    for action in actions:
+        assert items_of(action.body) == {f"runtime/{DEVICE}/{source}/{target}/{name}"}
+    issues = engine.applied([], [(summary, 1, 1), (defect, 2, 2)])
+    for unverified in (
+        scan(bad),
+        scan(good, counted=False),
+        scan(replace(good, runtime="")),
+        scan(replace(good, runtime="opengles-llvmpipe")),
+    ):
+        assert engine.plan(unverified, issues) == ([], 0)
+    closed, waiting = engine.plan(scan(good), issues)
+    assert not waiting and [a.kind for a in closed] == ["close", "close"]
+
+
 def test_each_runtime_and_measurement_keeps_its_own_evidence():
     data = matrix(failed("sin"))
     row = {

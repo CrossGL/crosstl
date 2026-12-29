@@ -8,6 +8,7 @@ from ..ast import (
     AttributeNode,
     CooperativeMatrixOpNode,
     CooperativeMatrixType,
+    EnumNode,
     FunctionCallNode,
     FunctionNode,
     IdentifierNode,
@@ -102,6 +103,13 @@ from .written_function_names import (
     refuse_written_foreign_calls,
 )
 from .written_type_names import refuse_written_foreign_types
+
+
+def _variant_paths(declaration):
+    """Qualified names that reference an enum without a separate type node."""
+    if isinstance(declaration, EnumNode):
+        for variant in declaration.variants or []:
+            yield f"{declaration.name}::{variant.name}"
 
 
 class MetalProgramEntryMixin:
@@ -235,6 +243,11 @@ class MetalProgramEntryMixin:
         if not struct_names:
             return
 
+        enum_owners = {
+            path: declaration.name
+            for declaration in declarations
+            for path in _variant_paths(declaration)
+        }
         roots = self.entry_scoped_functions(ast, entry_function)
         roots.extend(getattr(ast, "global_variables", []) or [])
         roots.extend(getattr(ast, "constants", []) or [])
@@ -246,7 +259,9 @@ class MetalProgramEntryMixin:
         retained_names = set()
         pending_names = set()
         for root in roots:
-            pending_names.update(self.entry_struct_references(root, struct_names))
+            pending_names.update(
+                self.entry_struct_references(root, struct_names, enum_owners)
+            )
         while pending_names:
             name = pending_names.pop()
             if name in retained_names:
@@ -255,7 +270,9 @@ class MetalProgramEntryMixin:
             for declaration in declarations:
                 if getattr(declaration, "name", None) == name:
                     pending_names.update(
-                        self.entry_struct_references(declaration, struct_names)
+                        self.entry_struct_references(
+                            declaration, struct_names, enum_owners
+                        )
                         - retained_names
                     )
 
@@ -270,7 +287,7 @@ class MetalProgramEntryMixin:
                 ],
             )
 
-    def entry_struct_references(self, root, struct_names):
+    def entry_struct_references(self, root, struct_names, enum_owners):
         references = set()
         type_attributes = (
             "return_type",
@@ -289,6 +306,8 @@ class MetalProgramEntryMixin:
                 name = getattr(node, "name", None)
                 if name in struct_names:
                     references.add(str(name))
+                elif name in enum_owners:
+                    references.add(enum_owners[name])
             for attribute in type_attributes:
                 type_value = getattr(node, attribute, None)
                 if type_value is None:
@@ -317,7 +336,11 @@ class MetalProgramEntryMixin:
         if root is None:
             return ()
         walk = getattr(root, "walk", None)
-        return walk() if callable(walk) else self.iter_ast_nodes(root)
+        return (
+            self.metal_render_walks.structural_nodes(root)
+            if callable(walk)
+            else self.iter_ast_nodes(root)
+        )
 
     def entry_identifier_references(self, root):
         return {
@@ -333,6 +356,8 @@ class MetalProgramEntryMixin:
             getattr(declaration, "variable_name", None),
         )
         names = {str(name)} if name else set()
+        # Keep the constants that an enumerator initializer uses too.
+        names.update(_variant_paths(declaration))
         if include_members:
             names.update(
                 str(member.name)
@@ -452,20 +477,16 @@ class MetalProgramEntryMixin:
     def collect_metal_atomic_fence_calls(self, ast):
         if "atomicThreadFence" in self.user_function_names:
             return []
-        walk = getattr(ast, "walk", None)
-        nodes = walk() if callable(walk) else self.iter_ast_nodes(ast)
         return [
             node
-            for node in nodes
+            for node in self.entry_ast_nodes(ast)
             if isinstance(node, FunctionCallNode)
             and self.function_call_name(node) == "atomicThreadFence"
         ]
 
     def collect_metal_resource_memory_contracts(self, ast):
-        walk = getattr(ast, "walk", None)
-        nodes = walk() if callable(walk) else self.iter_ast_nodes(ast)
         contracts = []
-        for node in nodes:
+        for node in self.entry_ast_nodes(ast):
             raw_type = getattr(node, "param_type", getattr(node, "var_type", None))
             if not self.metal_resource_memory_contract_is_emittable(node, raw_type):
                 continue
@@ -531,7 +552,7 @@ class MetalProgramEntryMixin:
             return False
         return any(
             isinstance(node, (CooperativeMatrixType, CooperativeMatrixOpNode))
-            for node in walk()
+            for node in self.metal_render_walks.structural_nodes(ast)
         )
 
     def generate_preprocessor_directive(self, directive):

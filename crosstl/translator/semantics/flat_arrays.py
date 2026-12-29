@@ -17,6 +17,7 @@ index of the row, and leaves the array as it is.
 
 from __future__ import annotations
 
+from collections import Counter
 from math import prod
 
 from .. import ast as A
@@ -25,7 +26,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_structs
 from .memory_places import literal_int, pointee_type
 from .returned_pointers import TARGETS
-from .rewrite import call, child_slots, get_child, set_child
+from .rewrite import call, child_slot_list, get_child, set_child
 from .scoped_walk import program_stages
 from .static_locals import zero_value
 
@@ -235,6 +236,10 @@ class _Arrays:
             {}
         )  # The array that each parameter takes, by the parameter's id.
         scopes = [self._scope(function, shared) for function in functions]
+        # All members, shared declarations, parameters and locals have been
+        # seen. Only their nested arrays can acquire a use in the next walk.
+        if not self.found:
+            return
         for function, names in zip(functions, scopes):
             if isinstance(getattr(function, "body", None), A.BlockNode):
                 self.function, self.names = function, names
@@ -302,11 +307,11 @@ class _Arrays:
                 for node in function_body_nodes(function)
                 if isinstance(node, A.VariableNode)
             ]
-            used = [node.name for node in (*parameters, *local)]
+            used = Counter(node.name for node in (*parameters, *local))
             for node in local:
                 outer = names.get(node.name)
                 array = self._declare(node, names)
-                if used.count(node.name) > 1:
+                if used[node.name] > 1:
                     for shadowed in filter(None, (outer, array)):
                         shadowed.kept = True
         return names
@@ -320,7 +325,7 @@ class _Arrays:
 
     def _read(self, node, parent):
         self._read_values(node)
-        for field, key in list(child_slots(node)):
+        for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             if isinstance(child, A.ASTNode):
                 if self._is_row_address(node, child):

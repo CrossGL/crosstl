@@ -24,19 +24,30 @@ class HipStatementMixin:
     def visit_ContinueNode(self, node):
         self.emit("continue;")
 
+    def emit_scoped_body(self, body):
+        """Restore the surrounding type aliases at the end of a block, branch or loop body."""
+        self.indent_level += 1
+        self.push_type_alias_scope()
+        try:
+            if isinstance(body, list):
+                for stmt in body:
+                    self.emit_statement(stmt)
+            elif body:
+                self.emit_statement(body)
+        finally:
+            self.pop_type_alias_scope()
+            self.indent_level -= 1
+
     def visit_BlockNode(self, node):
         """A nested ``{ ... }`` stays a CrossGL block, with its own variable and name scopes."""
         self.emit("{")
-        self.indent_level += 1
         self.push_variable_type_scope()
         self.push_identifier_name_scope()
         try:
-            for stmt in node.statements:
-                self.emit_statement(stmt)
+            self.emit_scoped_body(node.statements)
         finally:
             self.pop_identifier_name_scope()
             self.pop_variable_type_scope()
-            self.indent_level -= 1
         self.emit("}")
         return ""
 
@@ -45,24 +56,11 @@ class HipStatementMixin:
         condition = self.visit(node.condition)
         self.emit(f"if ({condition}) {{")
 
-        self.indent_level += 1
-        if hasattr(node, "if_body") and node.if_body:
-            if isinstance(node.if_body, list):
-                for stmt in node.if_body:
-                    self.emit_statement(stmt)
-            else:
-                self.emit_statement(node.if_body)
-        self.indent_level -= 1
+        self.emit_scoped_body(getattr(node, "if_body", None))
 
         if hasattr(node, "else_body") and node.else_body:
             self.emit("} else {")
-            self.indent_level += 1
-            if isinstance(node.else_body, list):
-                for stmt in node.else_body:
-                    self.emit_statement(stmt)
-            else:
-                self.emit_statement(node.else_body)
-            self.indent_level -= 1
+            self.emit_scoped_body(node.else_body)
 
         self.emit("}")
 
@@ -90,14 +88,7 @@ class HipStatementMixin:
 
         self.emit(f"{node.loop_attribute}for ({init}; {condition}; {update}) {{")
 
-        self.indent_level += 1
-        if hasattr(node, "body") and node.body:
-            if isinstance(node.body, list):
-                for stmt in node.body:
-                    self.emit_statement(stmt)
-            else:
-                self.emit_statement(node.body)
-        self.indent_level -= 1
+        self.emit_scoped_body(getattr(node, "body", None))
 
         self.emit("}")
         if scoped_init:
@@ -108,14 +99,7 @@ class HipStatementMixin:
         iterable = self.visit(node.iterable)
         self.emit(f"{node.loop_attribute}for {node.name} in {iterable} {{")
 
-        self.indent_level += 1
-        if hasattr(node, "body") and node.body:
-            if isinstance(node.body, list):
-                for stmt in node.body:
-                    self.emit_statement(stmt)
-            else:
-                self.emit_statement(node.body)
-        self.indent_level -= 1
+        self.emit_scoped_body(getattr(node, "body", None))
 
         self.emit("}")
 
@@ -124,14 +108,7 @@ class HipStatementMixin:
         condition = self.visit(node.condition)
         self.emit(f"{node.loop_attribute}while ({condition}) {{")
 
-        self.indent_level += 1
-        if hasattr(node, "body") and node.body:
-            if isinstance(node.body, list):
-                for stmt in node.body:
-                    self.emit_statement(stmt)
-            else:
-                self.emit_statement(node.body)
-        self.indent_level -= 1
+        self.emit_scoped_body(getattr(node, "body", None))
 
         self.emit("}")
 
@@ -140,14 +117,7 @@ class HipStatementMixin:
         condition = self.visit(node.condition)
         self.emit(f"{node.loop_attribute}do {{")
 
-        self.indent_level += 1
-        if hasattr(node, "body") and node.body:
-            if isinstance(node.body, list):
-                for stmt in node.body:
-                    self.emit_statement(stmt)
-            else:
-                self.emit_statement(node.body)
-        self.indent_level -= 1
+        self.emit_scoped_body(getattr(node, "body", None))
 
         self.emit(f"}} while ({condition});")
 
@@ -157,6 +127,16 @@ class HipStatementMixin:
         self.emit(f"switch ({expression}) {{")
 
         self.indent_level += 1
+        self.push_type_alias_scope()
+        try:
+            self.emit_switch_cases(node)
+        finally:
+            self.pop_type_alias_scope()
+            self.indent_level -= 1
+        self.emit("}")
+
+    def emit_switch_cases(self, node):
+        """Case labels share the enclosing switch scope until a nested block opens."""
         ordered_cases = getattr(node, "ordered_cases", None)
         if ordered_cases is not None:
             for case in ordered_cases:
@@ -178,9 +158,6 @@ class HipStatementMixin:
                 for stmt in node.default_case:
                     self.emit_statement(stmt)
                 self.indent_level -= 1
-
-        self.indent_level -= 1
-        self.emit("}")
 
     def visit_CaseNode(self, node):
         value = self.visit(node.value)

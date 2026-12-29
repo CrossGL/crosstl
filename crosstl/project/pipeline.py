@@ -135,13 +135,13 @@ from crosstl.integral_literals import (
 from crosstl.project import preprocessed_locations
 from crosstl.project.directx_toolchain import (
     directx_target_profiles_for_source,
-    dxc_compiler_arguments_for_source,
     dxc_file_path,
     dxc_host_workgroup_size_check_arguments,
     dxc_library_command_tool,
     dxc_long_path_command,
     dxc_profile_for_source,
     dxc_specialization_check_arguments,
+    dxc_validation_arguments_for_source,
     hlsl_requires_native_16bit_types,
     minimum_shader_model,
 )
@@ -175,6 +175,10 @@ from crosstl.project.linked_sources import (
     linked_source_hashes,
     resolved_linked_sources,
 )
+from crosstl.project.metal_chosen_kernels import (
+    are_plain_functions,
+    without_other_kernels,
+)
 from crosstl.project.metal_declaration_scopes import (
     DeclarationScan,
     declaration_scan,
@@ -183,6 +187,7 @@ from crosstl.project.metal_declaration_scopes import (
 )
 from crosstl.project.metal_declared_type_names import DeclaredTypeNames
 from crosstl.project.metal_expression_types import (
+    MetalReturnTypes,
     MetalSourceTypes,
     MetalTypeEnvironment,
     metal_expression_type,
@@ -313,6 +318,7 @@ from crosstl.translator.semantics.narrow_storage import (
     request_narrow_buffer_layout,
 )
 from crosstl.translator.semantics.subgroup_matrices import keep_native_matrices
+from crosstl.translator.semantics.vulkan_hlsl import VULKAN_HLSL, request_vulkan_hlsl
 from crosstl.translator.semantics.word_view_fallback import (
     generate_or_view_words,
     request_word_views,
@@ -1753,7 +1759,7 @@ SOFTWARE_SUBGROUP_APPLICABILITY_SOURCE_OPTION = "software_subgroup_applicability
 DISPATCH_REGION_SOURCE_OPTION = "dispatch_region"
 METAL_BOOLEAN_CONVERSION_OPTION = "binary32_boolean_conversion_profile"
 STORAGE_IMAGE_FORMATS_OPTION = "storage_image_formats"
-STORAGE_IMAGE_FORMAT_SOURCES = frozenset({"directx", "metal"})
+STORAGE_IMAGE_FORMAT_SOURCES = frozenset({"directx", "metal", "opencl"})
 COOPERATIVE_MATRIX_SOFTWARE_LOWERING_SOURCE_OPTION = (
     "cooperative_matrix_software_lowering"
 )
@@ -14266,7 +14272,12 @@ def _runtime_text_references(
     matches: list[tuple[int, int, str, str, str]] = []
     for line_number, line in enumerate(text.splitlines(), start=1):
         for backend, kind, pattern, fallback_symbol in rules:
-            for match in pattern.finditer(line):
+            # Almost every rule misses. Avoid allocating a match iterator on
+            # misses, but keep all matches in rule order on a hit.
+            first = pattern.search(line)
+            if first is None:
+                continue
+            for match in pattern.finditer(line, first.start()):
                 matches.append(
                     (
                         line_number,
@@ -14924,6 +14935,16 @@ class _MetalTemplateAliasReference:
     relocated_fallback: bool = False
 
 
+def _scalar_argument_type(type_text: str | None) -> str | None:
+    """The scalar type ``type_text`` names, ``""`` for another type, and ``None`` without one."""
+    if not type_text:
+        return None
+    text = re.sub(r"\s*&+\s*$", "", type_text)
+    if _strip_metal_type_qualifiers(text) in {"bfloat", "bfloat16", "bfloat16_t"}:
+        return "bfloat"
+    return _metal_template_scalar_type(text) or ""
+
+
 def _calls_with_other_types(
     preprocessor: Any,
     source: str,
@@ -14937,6 +14958,14 @@ def _calls_with_other_types(
     ``T(ceil_div(i, 2))`` of a ``uint i`` calls ``ceil_div<uint>``, whatever the ``T`` of the caller is.
     """
     found: set[str] = set()
+    # ``lib::ceil_div(i, 2)`` calls the ``ceil_div`` of ``templates_by_name`` as well.
+    names = {name: name for name in templates_by_name}
+    for name, template in templates_by_name.items():
+        scopes = (template.namespace or "").split("::")
+        for index, scope in enumerate(scopes):
+            if scope and "::" not in name:
+                names["::".join([*scopes[index:], name])] = name
+    called = {name: templates_by_name[known] for name, known in names.items()}
     template_spans = preprocessor._find_template_declaration_spans(source)
     for function in preprocessor._find_non_template_function_definitions(
         source, template_spans
@@ -14946,7 +14975,7 @@ def _calls_with_other_types(
         calls = _plain_template_helper_call_sites(
             preprocessor,
             source,
-            templates_by_name,
+            called,
             template_spans,
             [function.body_span],
         )
@@ -14956,7 +14985,7 @@ def _calls_with_other_types(
             preprocessor, source, function, {}, cache=cache
         )
         for name, arguments, span, explicit_arguments in calls:
-            if explicit_arguments or name in found:
+            if explicit_arguments or names[name] in found:
                 continue
             visible = _metal_call_type_environment(
                 preprocessor,
@@ -14970,22 +14999,26 @@ def _calls_with_other_types(
                 include_struct_members=False,
             )
             declared = _metal_function_parameter_declarations(
-                preprocessor, _metal_template_header(templates_by_name[name])
+                preprocessor, _metal_template_header(called[name])
             )
+            given: dict[str, set[str | None]] = {}
             for argument, (type_text, _name, _variadic) in zip(arguments, declared):
-                assumed = _metal_template_scalar_type(
-                    parameters.get(_strip_metal_type_qualifiers(type_text), "")
-                )
-                given = _metal_template_scalar_type(
-                    _metal_expression_type(preprocessor, argument, visible, {}) or ""
-                )
-                if (
-                    assumed is not None
-                    and given is not None
-                    and assumed != given
-                    and re.fullmatch(r"\d+", argument.strip()) is None
-                ):
-                    found.add(name)
+                types = given.setdefault(_strip_metal_type_qualifiers(type_text), set())
+                if re.fullmatch(r"\d+", argument.strip()):
+                    types.add("literal")
+                else:
+                    types.add(
+                        _scalar_argument_type(
+                            _metal_expression_type(preprocessor, argument, visible, {})
+                        )
+                    )
+            for parameter, types in given.items():
+                assumed = _scalar_argument_type(parameters.get(parameter))
+                # ``ceil_div(7, 2)`` calls ``ceil_div<int>``. Beside another argument a
+                # literal decides nothing here.
+                deduced = {"int"} if types == {"literal"} else types - {None, "literal"}
+                if assumed is not None and deduced - {"", assumed}:
+                    found.add(names[name])
     return found
 
 
@@ -15440,7 +15473,7 @@ def _metal_find_implicit_template_function_calls(
         constant_type_aliases,
     )
     included = list(included_spans) if included_spans is not None else None
-    known_return_types = dict(return_types or {})
+    known_return_types = MetalReturnTypes(return_types or {})
     # Deduction compares an argument's trailing defaulted template arguments with the declared defaults.
     template_structs_by_name: dict[str, Any] | None = None
     library_calls = LibraryCallVisibility(
@@ -15568,7 +15601,7 @@ class _ImplicitTemplateMaterialization:
 @dataclass
 class _MetalMaterializationTypeEnvironmentCache:
     environments: dict[
-        tuple[int, int, bool, int | None, tuple[tuple[str, str], ...]],
+        tuple[int, int, bool, int | None, object],
         MetalTypeEnvironment,
     ] = field(default_factory=dict)
     resolved_types: dict[
@@ -17820,17 +17853,22 @@ def _metal_function_type_environment(
     include_struct_members: bool = False,
     position: int | None = None,
 ) -> MetalTypeEnvironment:
-    return_type_key = tuple(
-        sorted((str(name), str(value)) for name, value in return_types.items())
-    )
-    cache_key = (
-        int(function.span[0]),
-        int(function.span[1]),
-        include_struct_members,
-        position,
-        return_type_key,
-    )
     if cache is not None:
+        # Plain mappings may change between calls, so key them by value.
+        return_type_key = (
+            return_types.token
+            if isinstance(return_types, MetalReturnTypes)
+            else tuple(
+                sorted((str(name), str(value)) for name, value in return_types.items())
+            )
+        )
+        cache_key = (
+            int(function.span[0]),
+            int(function.span[1]),
+            include_struct_members,
+            position,
+            return_type_key,
+        )
         cached_environment = cache.environments.get(cache_key)
         if cached_environment is not None:
             return cached_environment.copy()
@@ -19129,12 +19167,13 @@ def _materialize_plain_template_helper_calls(
                 materialized_names,
             )
 
-        return_types = _metal_reachable_function_return_types(
+        return_types: Mapping[str, str] = _metal_reachable_function_return_types(
             preprocessor,
             working,
             template_spans,
             reachable_function_spans,
         )
+        return_types = MetalReturnTypes(return_types)
         type_cache = _MetalMaterializationTypeEnvironmentCache()
         functions = preprocessor._find_non_template_function_definitions(
             working,
@@ -19315,7 +19354,7 @@ def _materialize_plain_template_helper_calls(
                         materialized_constant_type_aliases,
                     )
                 )
-                materialized_return_types = {
+                materialized_return_types: Mapping[str, str] = {
                     function.name: return_type
                     for function in materialized_functions
                     if (
@@ -19326,6 +19365,7 @@ def _materialize_plain_template_helper_calls(
                         )
                     )
                 }
+                materialized_return_types = MetalReturnTypes(materialized_return_types)
                 materialized_type_cache = _MetalMaterializationTypeEnvironmentCache()
                 for function in materialized_functions:
                     if function.name != materialized_name:
@@ -22222,7 +22262,7 @@ def _unresolved_metal_standalone_template_type_records(
     declared_type_names = DeclaredTypeNames(
         preprocessor, source, _masked_metal_non_code_text(source), template_spans
     )
-    return_types = {
+    return_types: Mapping[str, str] = {
         str(function.name): return_type
         for function in functions
         if (
@@ -22233,6 +22273,7 @@ def _unresolved_metal_standalone_template_type_records(
             )
         )
     }
+    return_types = MetalReturnTypes(return_types)
     type_cache = _MetalMaterializationTypeEnvironmentCache()
 
     def append_record(function: Any, type_text: str, offset: int) -> None:
@@ -22723,7 +22764,7 @@ def _metal_materialization_cache_key(
     unit: ProjectTranslationUnit,
     target: str,
     variant: str | None,
-    entry_point: str | None,
+    entry_points: Collection[str],
     source: str,
     expanded_discovery_source: str,
     discovery_preprocessor: Any,
@@ -22746,7 +22787,7 @@ def _metal_materialization_cache_key(
             ["path", _metal_materialization_cache_token(os.fspath(unit.path))],
             ["target", _metal_materialization_target_class(target, source_options)],
             ["variant", _metal_materialization_cache_token(variant)],
-            ["entryPoint", _metal_materialization_cache_token(entry_point)],
+            ["entryPoints", _metal_materialization_cache_token(sorted(entry_points))],
             ["source", _metal_materialization_text_token(source)],
             [
                 "expandedDiscoverySource",
@@ -22816,19 +22857,6 @@ def _retain_metal_materialization(
             text_size -= len(dropped.text)
 
 
-def _is_plain_metal_function(preprocessor, source: str, name: str | None) -> bool:
-    """Whether ``name`` is a function of ``source`` outside of templates, which needs no instantiation of a kernel."""
-    if name is None:
-        return False
-    templates = preprocessor._find_template_declaration_spans(source)
-    return any(
-        definition.name == name
-        for definition in preprocessor._find_non_template_function_definitions(
-            source, templates
-        )
-    )
-
-
 def _project_template_materialization_for_artifact(
     *,
     unit: ProjectTranslationUnit,
@@ -22839,7 +22867,7 @@ def _project_template_materialization_for_artifact(
     include_paths: Sequence[str],
     source_options: Mapping[str, Any],
     target_artifact: str | None = None,
-    entry_point: str | None = None,
+    entry_points: Sequence[str] = (),
     source: str | None = None,
     fail_closed: bool = False,
 ) -> ProjectTemplateMaterializedSource | None:
@@ -23005,7 +23033,7 @@ def _project_template_materialization_for_artifact(
             unit=unit,
             target=target,
             variant=variant,
-            entry_point=entry_point,
+            entry_points=entry_points,
             source=source,
             expanded_discovery_source=expanded_discovery_source,
             discovery_preprocessor=discovery_preprocessor,
@@ -23044,17 +23072,26 @@ def _project_template_materialization_for_artifact(
     all_source_instantiations = preprocessor._find_project_template_instantiations(
         preprocessed
     )
-    source_instantiations = [
-        instantiation
-        for instantiation in all_source_instantiations
-        if instantiation.host_name == entry_point
-    ]
-    if not source_instantiations and not _is_plain_metal_function(
-        preprocessor, preprocessed, entry_point
-    ):
-        # The whole source, or an entry that this source does not define: every one of them stays.
-        entry_point = None
-        source_instantiations = all_source_instantiations
+    entry_names = set(entry_points)
+    hosts = {instantiation.host_name for instantiation in all_source_instantiations}
+    source_instantiations = all_source_instantiations
+    # For the whole source, and for an entry that this source does not define, every one of them stays.
+    entries_defined = bool(entry_names) and are_plain_functions(
+        preprocessor, preprocessed, entry_names - hosts
+    )
+    if entries_defined:
+        chosen = without_other_kernels(preprocessor, preprocessed, entry_names)
+        if chosen != preprocessed:
+            preprocessed = chosen
+            templates = preprocessor._find_template_functions(preprocessed)
+            all_source_instantiations = (
+                preprocessor._find_project_template_instantiations(preprocessed)
+            )
+        source_instantiations = [
+            instantiation
+            for instantiation in all_source_instantiations
+            if instantiation.host_name in entry_names
+        ]
     # A concrete functor is materialized below or, in a source without function templates, when the unit is parsed.
     # Diagnose any residue after specialization, not before it has run.
     unsupported_type_records = unresolved_type_records
@@ -23296,7 +23333,7 @@ def _project_template_materialization_for_artifact(
     preprocessed = preprocessor._materialize_project_template_instantiations(
         preprocessed,
         fail_closed_static_assertions=True,
-        host_names={entry_point} if entry_point is not None else None,
+        host_names=entry_names if entries_defined else None,
     )
     preprocessed = lift_local_lambdas(preprocessor, preprocessed)
 
@@ -24195,11 +24232,11 @@ def materialize_metal_source_for_target(
     include_paths: Sequence[str] = (),
     defines: Mapping[str, str] | None = None,
     source_options: Mapping[str, Any] | None = None,
-    entry_point: str | None = None,
+    entry_points: Sequence[str] = (),
 ) -> ProjectTemplateMaterializedSource | None:
     """Materialize reachable Metal specializations for a direct translation.
 
-    ``entry_point`` leaves out what only other kernels need, which a file of hundreds of instantiations is mostly.
+    ``entry_points`` leave out what only other kernels need, which a file of hundreds of instantiations is mostly.
     """
 
     normalized_target = normalize_backend_name(target) or target.strip().lower()
@@ -24232,7 +24269,7 @@ def materialize_metal_source_for_target(
         include_paths=tuple(include_paths),
         source_options=options,
         source=source,
-        entry_point=entry_point,
+        entry_points=entry_points,
         fail_closed=True,
     )
     if materialized is not None and materialized.blocked:
@@ -28108,6 +28145,7 @@ def _crossgl_ast_for_project_target(
     request_narrow_buffer_layout(ast, narrow_buffer_layout, target)
     keep_native_matrices(ast, profile or target)
     request_draw_bases(ast, profile)
+    request_vulkan_hlsl(ast, profile or target)
     apply_rule_carrying(ast, original_source_backend, target, entry_point)
     return ast
 
@@ -30364,7 +30402,9 @@ def _translate_project_impl(
                             include_paths=include_paths,
                             source_options=source_options,
                             target_artifact=artifact.get("path"),
-                            entry_point=selected_entry_point,
+                            entry_points=(
+                                [selected_entry_point] if selected_entry_point else ()
+                            ),
                         )
                     )
                 except Exception as exc:  # noqa: BLE001
@@ -38222,6 +38262,24 @@ def _runtime_adapter_target(
 
 
 def _runtime_adapter_action(adapter: Mapping[str, Any]) -> dict[str, Any]:
+    provenance = adapter.get("provenance")
+    if (
+        adapter.get("target") == "directx"
+        and isinstance(provenance, Mapping)
+        and provenance.get("targetProfile") == VULKAN_HLSL
+    ):
+        return {
+            "kind": "compile-vulkan-hlsl",
+            "severity": "warning",
+            "message": (
+                "Compile the hlsl-vulkan source with DXC -spirv for Vulkan. "
+                "The DirectX runtime adapter requires DXIL."
+            ),
+            "target": adapter.get("target"),
+            "adapter": adapter.get("id"),
+            "binding": adapter.get("binding"),
+            "packagePath": adapter.get("packagePath"),
+        }
     return {
         "kind": "wire-runtime-adapter",
         "severity": "note",
@@ -38939,7 +38997,7 @@ def _runtime_loader_directx_commands(
         return []
     command_path = _runtime_loader_package_command_path(package_path)
     source = _runtime_loader_directx_source(adapter, package_root=package_root)
-    compiler_arguments = dxc_compiler_arguments_for_source(source)
+    compiler_arguments = dxc_validation_arguments_for_source(source)
     entry_profiles = _runtime_loader_directx_entry_profiles(
         adapter, package_root=package_root
     )
@@ -39014,7 +39072,7 @@ def _runtime_loader_target_load_metadata(
         return metadata
     if normalized_target == "directx":
         source = _runtime_loader_directx_source(adapter, package_root=package_root)
-        compiler_arguments = dxc_compiler_arguments_for_source(source)
+        compiler_arguments = dxc_validation_arguments_for_source(source)
         metadata = {
             "runtime": "directx",
             "artifactFormat": adapter.get("artifactFormat"),
@@ -39275,7 +39333,8 @@ def _runtime_loader_manifest_blockers(
         _runtime_loader_manifest_action(action)
         for action in actions
         if action.get("adapter") == adapter_id
-        and action.get("kind") == "resolve-host-interface-metadata"
+        and action.get("kind")
+        in ("resolve-host-interface-metadata", "compile-vulkan-hlsl")
     ]
 
 
@@ -59477,7 +59536,7 @@ def _directx_dxc_smoke_commands(
     except OSError:
         source = ""
     compiler_arguments = (
-        *dxc_compiler_arguments_for_source(source),
+        *dxc_validation_arguments_for_source(source),
         *dxc_host_workgroup_size_check_arguments(source),
         *dxc_specialization_check_arguments(source),
     )

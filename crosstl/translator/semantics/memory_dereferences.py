@@ -26,7 +26,12 @@ from .rewrite import child_slot_list, get_child, set_child
 from .scoped_walk import ScopedWalker
 from .structured_layouts import declared_layout
 
-__all__ = ["TARGETS", "index_buffer_dereferences", "index_memory_dereferences"]
+__all__ = [
+    "TARGETS",
+    "dereference_vector_pointers",
+    "index_buffer_dereferences",
+    "index_memory_dereferences",
+]
 
 TARGETS = frozenset(
     {"directx", "hlsl", "opengl", "glsl", "rust", "slang", "spirv", "vulkan", "wgsl"}
@@ -184,6 +189,28 @@ class _BufferDereferences(_Dereferences):
         if place is None or getattr(place[0], "name", None) not in self.names:
             return None
         return place
+
+
+class _VectorPointers(_Dereferences):
+    """The components read or written through a pointer to a vector."""
+
+    def _element(self, node):
+        if not isinstance(node, A.PointerAccessNode):
+            return None
+        pointer = node.pointer_expr
+        while isinstance(pointer, A.UnaryOpNode) and pointer.operator in ("++", "--"):
+            pointer = pointer.operand
+        pointed = self.scope.node_type(A.UnaryOpNode("*", pointer))
+        if not isinstance(pointed, A.VectorType):
+            return None
+        vector = A.UnaryOpNode("*", node.pointer_expr)
+        return A.MemberAccessNode(vector, node.member)
+
+
+def dereference_vector_pointers(program, target) -> None:
+    """Write ``p->yx`` as ``(*p).yx`` for CUDA and HIP, whose vectors have no swizzles that ``->`` could name."""
+    if target in ("cuda", "hip"):
+        _VectorPointers(program).run_program()
 
 
 def index_buffer_dereferences(program, names) -> int:

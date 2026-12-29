@@ -1306,7 +1306,7 @@ class OpenGLWorkgroupPointerMixin:
                 qualifiers.add(str(attr_name).lower())
 
         parts = []
-        if "const" in qualifiers:
+        if self.glsl_const_local(node, qualifiers):
             parts.append("const")
         if (
             "precise" in qualifiers

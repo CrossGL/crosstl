@@ -25,8 +25,13 @@ from demos.integrations.mlx.portable_host.gather_workloads import words
 from tests.ci_helpers import assert_paths_covered
 
 # Workloads that fit one launch; the wide workloads split into several.
-SINGLE = [case for case in workloads.cases() if case["layout"] not in workloads.WIDE]
+SINGLE = [
+    case
+    for case in workloads.cases()
+    if case["layout"] not in workloads.WIDE and "rowCuts" not in case
+]
 WIDE = list(workloads.wide_cases())
+ORDERED = list(workloads.ordered_cases())
 
 
 def test_axis_scatter_retains_existing_workloads_and_adds_signed_layouts():
@@ -42,8 +47,9 @@ def test_axis_scatter_retains_existing_workloads_and_adds_signed_layouts():
     assert digest.hexdigest() == (
         "b45dd7465484e9604282442e9ce6ef87902be69d3a2a541c51d34c7a4020a64d"
     )
-    signed, floating, wide = cases[56:84], cases[84:112], cases[112:]
-    assert len(cases) == len({case["id"] for case in cases}) == 132
+    signed, floating, wide = cases[56:84], cases[84:112], cases[112:132]
+    assert len(cases) == len({case["id"] for case in cases}) == 134
+    assert cases[132:] == ORDERED
     assert floating == list(workloads.float_cases())
     assert wide == WIDE and SINGLE == cases[:112]
     assert {(case["operation"], case["layout"]) for case in floating} == {
@@ -997,7 +1003,11 @@ def launches(case):
     )
     post = math.prod(indices.shape[axis + 1 :])
     keep = [i for i in range(source.ndim) if i != axis]
-    for slab, rows in layout.launch_plan(list(indices.shape), axis):
+    if "rowCuts" in case and math.prod(indices.shape[:axis]) > 1:
+        entry = entry.removesuffix("cc") + "ncnc"
+    for slab, rows in layout.launch_plan(
+        list(indices.shape), axis, case.get("rowCuts", ())
+    ):
         start = [part.start or 0 for part in slab]
         lead = [
             len(range(*part.indices(indices.shape[i]))) for i, part in enumerate(slab)
@@ -1157,14 +1167,32 @@ def test_axis_scatter_wide_validation_bounds_storage_and_launch_axes():
             layout.validate(entry, trial, outputs, launch)
 
 
-def test_axis_scatter_audit_composes_split_launches(tmp_path, monkeypatch):
+@pytest.mark.parametrize("case", ORDERED, ids=lambda case: case["id"])
+def test_axis_scatter_rejects_competing_writes_in_one_dispatch(tmp_path, case):
+    # A lucky readback matching the last update cannot prove determinism.
+    event = scatter_event(tmp_path, case)
+    with pytest.raises(ValueError, match="replacements depend on thread order"):
+        scatter_axis_evidence.audit_event(np, event)
+
+
+@pytest.mark.parametrize(
+    "case,count",
+    [
+        (
+            next(
+                case
+                for case in WIDE
+                if case["layout"] == "wide-split" and case["operation"] == "sum"
+            ),
+            6,
+        ),
+        (ORDERED[0], 2),
+        (ORDERED[1], 3),
+    ],
+)
+def test_axis_scatter_audit_composes_split_launches(tmp_path, monkeypatch, case, count):
     from demos.integrations.mlx.portable_host import verify_bitwise
 
-    case = next(
-        case
-        for case in WIDE
-        if case["layout"] == "wide-split" and case["operation"] == "sum"
-    )
     monkeypatch.setattr(workloads, "cases", lambda: iter([case]))
     monkeypatch.setattr(verify_bitwise, "verify_native_identity", lambda *_: None)
     *tiles, (out, expected) = launches(case)
@@ -1182,10 +1210,11 @@ def test_axis_scatter_audit_composes_split_launches(tmp_path, monkeypatch):
         "dispatchStart": 0,
         "dispatchCount": len(trace),
     }
-    assert len(trace) == 6
+    assert len(trace) == count
+    assert words(np, out) == words(np, expected)
     assert scatter_axis_evidence.validate(np, [record], trace) == {
         "target": "metal",
-        "scatterDispatchCount": 6,
+        "scatterDispatchCount": count,
     }
     for fault in ("order", "missing", "initial"):
         events = json.loads(json.dumps(trace))

@@ -17,6 +17,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from ..semantics.vulkan_hlsl import VULKAN_HLSL
 from . import hlsl_private_pointer_variants
 from .array_utils import (
     _UnsignedLiteralInt,
@@ -157,6 +158,9 @@ class DirectXPointerVariantMixin:
         uniform = self.hlsl_compute_num_workgroups_uniform
         if not uniform:
             return ""
+        if self.target_profile == VULKAN_HLSL:
+            # BuiltIn NumWorkgroups (24) comes from the dispatch itself.
+            return f"[[vk::ext_builtin_input(24)]] static const uint3 {uniform['member_name']};\n"
 
         space = None
         binding = self.next_available_resource_register(

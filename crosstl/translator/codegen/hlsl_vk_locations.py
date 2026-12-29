@@ -17,7 +17,12 @@ such as ``VECTOR0``. The direction and placement markers other importers write b
 import re
 
 from ..semantics.blend_sources import BLEND_SOURCE
+from ..semantics.builtin_input_reads import stage_entries
+from ..semantics.builtin_values import BuiltinValueUnsupportedError
+from ..semantics.hub_types import iter_functions, iter_structs
+from ..semantics.vulkan_hlsl import VULKAN_HLSL
 from ..validation import HLSL_SEMANTIC_METADATA_BASE_NAMES
+from .hlsl_builtin_input_members import _type_key
 
 _UPPER_CASE_USER_SEMANTIC = re.compile(r"[A-Z_][A-Z0-9_]*")
 
@@ -79,13 +84,94 @@ def hlsl_vk_location_prefix(codegen, node, indent=""):
     A blend source keeps its Vulkan location and index, which its render target number does not show. Returns ``""``
     when ``node`` needs no location.
     """
+    if getattr(codegen, "target_profile", None) == VULKAN_HLSL:
+        for attribute in getattr(node, "attributes", None) or []:
+            if attribute.name == "gl_PointSize":
+                return f'{indent}[[vk::builtin("PointSize")]]\n'
     blend_source = (
         node.get_annotation(BLEND_SOURCE) if hasattr(node, "get_annotation") else None
     )
     if blend_source is not None:
         location, source = blend_source
         return f"#ifdef __spirv__\n{indent}[[vk::location({location}), vk::index({source})]]\n#endif\n"
-    index = hlsl_location_with_declared_semantic(codegen, node)
+    # DXC allocates SPIR-V locations in declaration order, even for
+    # TEXCOORDn. A SPIR-V input may declare location 3 before location 0.
+    index = (
+        codegen.hlsl_location_attribute_index(node)
+        if getattr(codegen, "target_profile", None) == VULKAN_HLSL
+        else hlsl_location_with_declared_semantic(codegen, node)
+    )
     if index is None:
         return ""
     return f"#ifdef __spirv__\n{indent}[[vk::location({index})]]\n#endif\n"
+
+
+def _has_builtin(node, name):
+    return any(a.name == name for a in getattr(node, "attributes", None) or [])
+
+
+def vulkan_point_input(codegen, parameter, names):
+    """The module declaration and entry-point initializer for a lifted point coordinate.
+
+    DXC counts an ext_builtin_input parameter as an unlocated user input
+    if other parameters have explicit locations. A static const input reads
+    the same SPIR-V BuiltIn (16) without consuming a location.
+    """
+    if codegen.target_profile != VULKAN_HLSL or not _has_builtin(
+        parameter, "gl_PointCoord"
+    ):
+        return None
+    taken = set(codegen.global_variable_types) | set(codegen.function_return_types)
+    point = codegen.hlsl_unique_local_identifier("crossglPointCoord", names | taken)
+    name = codegen.hlsl_declaration_identifier_name(parameter.name)
+    return (
+        f"[[vk::ext_builtin_input(16)]] static const float2 {point};\n",
+        f"float2 {name} = {point};",
+    )
+
+
+def validate_vulkan_points(program):
+    """Check Vulkan point built-ins after lifting structure inputs to entry parameters."""
+    allowed = set()
+    outputs = set()
+    for kind, entry, _, _ in stage_entries(program):
+        if entry is None:
+            continue
+        if kind == "vertex":
+            outputs.add(getattr(entry.return_type, "name", None))
+        if kind != "fragment":
+            continue
+        points = [p for p in entry.parameters or [] if _has_builtin(p, "gl_PointCoord")]
+        if len(points) > 1:
+            raise BuiltinValueUnsupportedError(
+                f"Multiple PointCoord inputs on fragment entry '{entry.name}'",
+                VULKAN_HLSL,
+            )
+        if points and _type_key(points[0].param_type) == ("float", 2):
+            allowed.add(id(points[0]))
+    for function in iter_functions(program):
+        for parameter in function.parameters or []:
+            if (
+                _has_builtin(parameter, "gl_PointCoord")
+                and id(parameter) not in allowed
+            ):
+                raise BuiltinValueUnsupportedError(
+                    "Vulkan PointCoord requires a float2 fragment input", VULKAN_HLSL
+                )
+    for struct in iter_structs(program):
+        members = getattr(struct, "members", None) or []
+        sizes = [m for m in members if _has_builtin(m, "gl_PointSize")]
+        if sizes and (
+            len(sizes) != 1
+            or struct.name not in outputs
+            or _type_key(sizes[0].member_type) != ("float", None)
+        ):
+            raise BuiltinValueUnsupportedError(
+                "Vulkan PointSize requires one float member of the vertex output",
+                VULKAN_HLSL,
+            )
+        if any(_has_builtin(member, "gl_PointCoord") for member in members):
+            raise BuiltinValueUnsupportedError(
+                "Vulkan PointCoord requires a float2 fragment input structure member",
+                VULKAN_HLSL,
+            )

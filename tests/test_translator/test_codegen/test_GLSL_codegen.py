@@ -6526,7 +6526,7 @@ def test_structured_buffer_fixed_width_aliases_lower_to_standard_ssbo_types():
     assert "int64_t signedValue = signedValues[index];" in generated
     assert (
         "counts[index] = bitfieldExtract(uint((int(count) + "
-        "int(bitfieldExtract(uint(1u), 0, 16)))), "
+        "int(1u))), "
         "0, 16);" in generated
     )
     for invalid_token in ("uint16_t", "size_t"):
@@ -6604,10 +6604,7 @@ def _assert_glsl_mixed_scalar_vector_arithmetic_by_context(tmp_path):
         in generated
     )
     assert "u64vec2 vectorSum = (u64vec2(ivec2((-1), 2)) + wide);" in generated
-    assert (
-        "ivec3 promotedNarrow = (narrowSigned + "
-        "int(bitfieldExtract(uint(2u), 0, 16)));" in generated
-    )
+    assert "ivec3 promotedNarrow = (narrowSigned + " "int(2u));" in generated
     assert (
         "bvec3 ordered = lessThan(i64vec3(gl_GlobalInvocationID), "
         "i64vec3(stride));" in generated
@@ -6968,7 +6965,7 @@ def test_structured_buffer_alias_array_helpers_expand_to_data_array_parameters()
     assert (
         "writeCount(counts[0].data, counts[1].data, which, index, "
         "bitfieldExtract(uint((int(count) + "
-        "int(bitfieldExtract(uint(1u), 0, 16)))), 0, 16));" in generated
+        "int(1u))), 0, 16));" in generated
     )
     assert "readCount(counts, which, index)" not in generated
     assert "readOffset(offsets, which, index)" not in generated
@@ -13491,6 +13488,7 @@ def test_opengl_materialized_generic_pointer_array_element_mutation_validates_na
         result[0] = row[0];
     }
 
+    #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
     instantiate_kernel("run_float", run, float)
     """
     shader_path = tmp_path / "generic-pointer-array-element-mutation.metal"
@@ -21694,9 +21692,9 @@ def test_glsl_narrow_integer_aliases_lower_to_standard_glsl_integer_types():
     generated_code = generate_code(parse_code(tokenize_code(shader)))
 
     assert "int signedScalar(int input_)" in generated_code
-    assert "int one = bitfieldExtract(1, 0, 8);" in generated_code
+    assert "int one = 1;" in generated_code
     assert "uint unsignedScalar(uint input_)" in generated_code
-    assert "uint one = bitfieldExtract(uint(1u), 0, 8);" in generated_code
+    assert "uint one = 1u;" in generated_code
     assert "ivec2 signedPair(ivec2 input_)" in generated_code
     assert "ivec2 inc = bitfieldExtract(ivec2(1, 2), 0, 8);" in generated_code
     assert "uvec3 unsignedTriple(uvec3 input_)" in generated_code
@@ -22015,7 +22013,7 @@ def test_glsl_fixed_width_nested_array_aliases_lower_to_standard_glsl_types():
         "int64_t readPayload(AliasGridPayload payload, int row, int col)"
         in generated_code
     )
-    assert "uint(1u)" in generated_code
+    assert "int(1u)" in generated_code
     assert "uint64_t(2u)" in generated_code
     assert "int64_t(payload.bytes[row][col])" in generated_code
     assert "int64_t(payload.offsets[row][col])" in generated_code
@@ -22425,7 +22423,9 @@ def test_for_statement_preserves_declaration_initializers():
 
     generated_code = GLSLCodeGen().generate(crosstl.translator.parse(shader))
 
-    assert "const float weights[2];" in generated_code
+    # GLSL has no const variable without a value (GLSL 4.60 section 4.3.3).
+    assert "    float weights[2];" in generated_code
+    assert "const float weights" not in generated_code
     assert "for (int i = 0; (i < 2); (i++))" in generated_code
     assert "for (i = 0; (i < 4); (i++))" in generated_code
     # ``fixed`` is reserved for future use in GLSL and is escaped.
@@ -45819,9 +45819,9 @@ def test_opengl_preserves_metal_arithmetic_conversion_order(tmp_path):
     assert "return (value + float(offset));" in normalized
     assert "double(value)" not in normalized
     assert "double(offset)" not in normalized
-    assert "return bitfieldExtract(uint(70000u), 0, 16);" in normalized
-    assert "return int(bitfieldExtract(uint(70000u), 0, 16));" in normalized
-    assert "return (bitfieldExtract(uint(65536u), 0, 16) != 0u);" in normalized
+    assert "return 4464u;" in normalized
+    assert "return int(4464u);" in normalized
+    assert "return (0u != 0u);" in normalized
     assert "return bitfieldExtract((-value), 0, 16);" in normalized
     assert "return int(bitfieldExtract(uint((~int(value))), 0, 16));" in normalized
     assert "return (!(value != 0u));" in normalized

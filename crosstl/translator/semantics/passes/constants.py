@@ -16,7 +16,7 @@ from ..integer_dot_products import lower_integer_dot_products
 from ..integer_math import lower_integer_math
 from ..intrinsic_named_functions import resolve_intrinsic_named_functions
 from ..local_extents import fold_local_extents
-from ..metal_math_spellings import write_squared_lengths
+from ..metal_math_spellings import SQUARED_LENGTHS, write_squared_lengths
 from ..predefined_constants import lower_predefined_constants
 from ..stage_constants import (
     hoist_stage_specialization_constants,
@@ -50,7 +50,8 @@ def run(program, report, entry_point=None) -> None:
     fold_stage_layout_counts(program, report.target)
     resolve_intrinsic_named_functions(program)
     rename_colliding_functions(program)
-    write_squared_lengths(program, report.target)
+    if report.may_use(SQUARED_LENGTHS):
+        write_squared_lengths(program, report.target)
     lower_integer_dot_products(program, report.target)
     define_builtin_functions(program, report.target, report.source)
     lower_integer_math(program, report.target)
@@ -58,5 +59,6 @@ def run(program, report, entry_point=None) -> None:
     hoist_stage_private_variables(program, report.target)
     assign_stage_values_in_entry_points(program, report.target)
     assign_global_values_in_entry_points(program, report.target)
-    hoist_static_locals(program, report.target)
+    if report.may_use_part("static"):
+        hoist_static_locals(program, report.target)
     lower_device_private_globals(program, report.target)

@@ -5,6 +5,7 @@ import re
 from copy import deepcopy
 from dataclasses import replace
 from functools import lru_cache
+from itertools import chain
 from typing import (
     Any,
     Callable,
@@ -20,6 +21,7 @@ from typing import (
 
 from crosstl.backend.DirectX.macro_expansion import HAS_INCLUDE_MACROS, METAL_MACROS
 from crosstl.backend.DirectX.preprocessor import HLSLPreprocessor, Macro
+from crosstl.backend.toolkit_headers import METAL_HEADERS
 from crosstl.translator.refusals import MetalSourceRefusal
 
 from .address_space_overloads import (
@@ -71,6 +73,7 @@ from .elided_static_members import (
     name_elided_static_members,
     record_elided_static_member,
 )
+from .enum_declarations import enumerator_types
 from .enumerator_values import enumerator_values
 from .explicit_operator_calls import shorten_explicit_operator_calls
 from .explicit_specialization_aliases import (
@@ -102,6 +105,7 @@ from .integral_constant_tags import (
     library_tag_value_type,
 )
 from .library_alias_templates import expand_library_alias_templates
+from .lifted_member_types import lift_member_types
 from .local_aggregate_carriers import (
     dependent_vector_template_names,
     local_aggregate_template_names,
@@ -119,6 +123,7 @@ from .method_struct_carriers import (
 )
 from .mpp_matmul2d import lower_matmul2d_operations, validate_cooperative_tensor_layout
 from .named_constant_types import NamedConstantTypes
+from .namespace_enums import unqualified_enumerations
 from .namespaced_specialization_bodies import (
     namespaced_specialization_body,
     record_namespaced_specializations,
@@ -180,7 +185,6 @@ from .preprocessing.support import (
     METAL_ENTRY_FUNCTION_RE,
     METAL_PREDEFINED_MACROS,
     METAL_STRING_EXPRESSION_PATTERN,
-    MLX_INSTANTIATE_KERNEL_RE,
     PRESERVED_INCLUDE_SENTINEL,
     SCAN_STOP_RE,
     SOURCE_ANALYSIS_CACHE_LIMIT,
@@ -249,6 +253,7 @@ from .template_template_parameters import (
     flatten_template_template_parameters,
     template_argument_user_names,
 )
+from .trait_base_values import declare_inherited_values
 from .typedef_declarators import normalize_typedef_declarators
 from .unreachable_constrained_callers import unreachable_caller_scope
 from .unreferenced_constrained_templates import (
@@ -257,7 +262,7 @@ from .unreferenced_constrained_templates import (
 )
 from .unused_specialization_members import prune_unreferenced_specialization_members
 from .value_argument_callers import value_argument_caller_names
-from .value_receiver_calls import functions_called_on_values
+from .value_receiver_calls import ValueMemberNames, functions_called_on_values
 from .variable_templates import (
     fold_boolean_variable_templates,
     materialize_value_variable_templates,
@@ -328,6 +333,7 @@ class MetalPreprocessor(
     """Small Metal preprocessor used before lexing imported source files."""
 
     macro_dialect = METAL_MACROS
+    toolkit_headers = METAL_HEADERS
 
     def __init__(
         self,
@@ -393,6 +399,7 @@ class MetalPreprocessor(
             str, Tuple[str, Tuple[str, ...]]
         ] = {}
         self._materialized_struct_specialization_namespaces: Dict[str, str] = {}
+        self.lowered_member_namespaces: Dict[str, str] = {}
         self._materialized_struct_primary_templates: Dict[str, _MetalTemplateStruct] = (
             {}
         )
@@ -444,6 +451,7 @@ class MetalPreprocessor(
         # and the structs, file-scope aliases and templates parsed from it.
         self._active_sizeof_source = ""
         self._enumerator_values: Dict[str, int] = {}
+        self._enumerator_types: Dict[str, str] = {}
         self._sizeof_context_cache: Dict[str, Tuple[object, ...]] = {}
         self._integral_constant_binary_operators: Set[str] = set()
         self._integral_constant_contract_verified = False
@@ -494,7 +502,9 @@ class MetalPreprocessor(
         code = mark_pragma_packed_structs(self, code)
         code = normalize_typedef_declarators(code)
         code = flatten_template_template_parameters(self, code)
-        return distinct_struct_homonyms(code)
+        code = lift_member_types(distinct_struct_homonyms(code))
+        code = declare_inherited_values(code)
+        return unqualified_enumerations(code)
 
     def name_function_specializations(self, code: str) -> str:
         """Write the omitted arguments of explicit specializations and note the ones in a namespace."""
@@ -517,6 +527,7 @@ class MetalPreprocessor(
         code = self._instantiated_aliases.expand(code)
         self._named_constant_types = NamedConstantTypes(self, code)
         self._enumerator_values = enumerator_values(self, code)
+        self._enumerator_types = enumerator_types(code)
         return code
 
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
@@ -528,6 +539,7 @@ class MetalPreprocessor(
         self._lexical_scope_lookup_cache.clear()
         self._materialized_struct_specializations.clear()
         self._materialized_struct_specialization_namespaces.clear()
+        self.lowered_member_namespaces.clear()
         self._materialized_struct_primary_templates.clear()
         self._known_member_function_return_types.clear()
         self._instantiated_aliases = None
@@ -546,6 +558,7 @@ class MetalPreprocessor(
         self.deduced_conversions.clear()
         self._active_sizeof_source = ""
         self._enumerator_values = {}
+        self._enumerator_types = {}
         self._sizeof_context_cache = {}
         self._integral_constant_binary_operators.clear()
         self._integral_constant_contract_verified = False
@@ -2697,6 +2710,10 @@ class MetalPreprocessor(
         literal_type = self._infer_literal_type(expr)
         if literal_type is not None:
             return literal_type
+        if expr not in local_variable_types:
+            enumeration = self._enumerator_types.get(re.sub(r"\s*::\s*", "::", expr))
+            if enumeration is not None:
+                return enumeration
         # A unary sign preserves these numeric literal types. Do not infer
         # user-defined operators or compound expressions from their first token.
         if expr[0] in {"+", "-"}:
@@ -3344,6 +3361,15 @@ class MetalPreprocessor(
             )
             owner_contexts.append((struct, method_spans, constants))
 
+        # A later pass often sees only the original declarations. Build the
+        # local bindings only if a reference survives outside those spans.
+        references = self._struct_template_references(
+            code, struct_templates_by_name, excluded_spans
+        )
+        first = next(references, None)
+        if first is None:
+            return [], {}
+
         local_binding_owner_spans = [
             function.body_span
             for function in self._find_non_template_function_definitions(
@@ -3387,20 +3413,8 @@ class MetalPreprocessor(
             self, partial_match_type_aliases, concrete_structs_by_name
         )
         resume = 0
-        for match in named_identifiers(code, struct_templates_by_name):
-            i = match.start()
+        for i, ident, j in chain((first,), references):
             if i < resume:
-                continue
-            span = self._containing_span(i, excluded_spans)
-            if span is not None:
-                resume = span[1]
-                continue
-            ident = match.group()
-            consumed = len(ident)
-            j = i + consumed
-            while j < len(code) and code[j].isspace():
-                j += 1
-            if j >= len(code) or code[j] != "<":
                 continue
             angle_end = self._find_matching_angle(code, j)
             if angle_end is None:
@@ -3410,7 +3424,7 @@ class MetalPreprocessor(
             reference_name = re.sub(
                 r"\s*::\s*",
                 "::",
-                code[reference_start : i + consumed].strip(),
+                code[reference_start : i + len(ident)].strip(),
             )
             if "::" in reference_name:
                 globally_qualified = reference_name.startswith("::")
@@ -3915,6 +3929,7 @@ class MetalPreprocessor(
                 by_owner.setdefault(member.owner_name, []).append(member)
 
         known_names = set(by_name)
+        value_members = ValueMemberNames(known_names)
         known_owners = set(by_owner)
         # A structure whose member functions are not lowered yet calls functions from its own body.
         # A structure names its own members when it declares them, which is no call.
@@ -3938,7 +3953,9 @@ class MetalPreprocessor(
             ):
                 pending.extend(by_name.get(referenced, ()))
             function_source = code[function.span[0] : function.span[1]]
-            for referenced in functions_called_on_values(function_source, known_names):
+            for referenced in functions_called_on_values(
+                function_source, value_members
+            ):
                 pending.extend(by_name[referenced])
             for referenced in functions_called_by_structures(
                 self, function_source, member_bodies, visited_structs
@@ -4084,31 +4101,6 @@ def _unresolved_metal_host_name_diagnostics(
                 details={"expression": expression.strip()},
             )
         )
-
-    for match in MLX_INSTANTIATE_KERNEL_RE.finditer(source):
-        if preprocessor._containing_span(match.start(), excluded_spans) is not None:
-            continue
-        open_paren = source.find("(", match.start(), match.end())
-        arguments, consumed = preprocessor._parse_macro_args(source, open_paren)
-        if not consumed or not arguments:
-            continue
-        if _static_metal_host_name(preprocessor, arguments[0]):
-            continue
-        diagnostics.append(
-            SourceEntryDiscoveryDiagnostic(
-                severity="warning",
-                code="source.entry-discovery.unresolved-host-name",
-                message=(
-                    "Metal instantiate_kernel name cannot be resolved to a static "
-                    "entry-point name."
-                ),
-                location=_source_entry_location(
-                    source, match.start(), open_paren + consumed
-                ),
-                missing_capabilities=("source.entry-point-name-resolution",),
-                details={"expression": arguments[0].strip()},
-            )
-        )
     return diagnostics
 
 
@@ -4173,20 +4165,6 @@ def _discover_preprocessed_metal_entries(source: str):
             declaration
         ) and not preprocessor._host_name_from_attributes(declaration):
             continue
-        instantiate_match = MLX_INSTANTIATE_KERNEL_RE.search(declaration)
-        if instantiate_match is not None:
-            open_paren = declaration.find(
-                "(", instantiate_match.start(), instantiate_match.end()
-            )
-            arguments, consumed = preprocessor._parse_macro_args(
-                declaration, open_paren
-            )
-            if (
-                not consumed
-                or not arguments
-                or not _static_metal_host_name(preprocessor, arguments[0])
-            ):
-                continue
         stage = _metal_entry_stage(preprocessor, declaration) or template_entries.get(
             instantiation.function_name
         )

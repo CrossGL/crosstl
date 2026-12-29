@@ -13,6 +13,7 @@ import subprocess
 import pytest
 
 import crosstl
+from tests.kernel_value_helpers import kernel_values
 
 SHADER = """shader P {
     struct S { float x; float y; }
@@ -50,6 +51,20 @@ SIDE_EFFECT_CASES = {
     "nested index declaration": "int u[4]; u[0] = 1; float a = t[u[k++]]; outp[i] = a;",
     "for initializer": "for (float a = t[k++]; a < 0.0; a += 1.0) { } outp[i] = 1.0;",
     "assignment value": "float a = (t[k++] = 2.0); outp[i] = a;",
+    "vector member": "vec2 w[2]; w[0] = vec2(1.0); outp[i] = w[k++].y;",
+    "vector swizzle": "vec2 w[2]; w[0] = vec2(1.0); vec2 a = w[k++].yx; outp[i] = a.x;",
+    "swizzle assignment read": (
+        "vec2 w[2]; vec2 a = (w[k++].yx = vec2(3.0, 4.0)); outp[i] = a.x;"
+    ),
+    "swizzle assignment call index": (
+        "vec2 w[2]; outp[i] = (w[next()].xy = vec2(3.0, 4.0)).x;"
+    ),
+    "swizzle compound value": (
+        "vec2 w[2]; w[0] = vec2(1.0); outp[i] = (w[k++].yx += vec2(2.0)).x;"
+    ),
+    "indexed assignment value": (
+        "vec2 w[2]; float a = (w[k++] = vec2(3.0, 4.0))[1]; outp[i] = a;"
+    ),
     "assignment value statement": "float a; a = (t[k--] = 2.0); outp[i] = a;",
 }
 
@@ -151,3 +166,45 @@ def test_pure_index_declarations_still_translate(tmp_path, body):
     spirv = _spirv(tmp_path, body)
     assert _stores_to(spirv, _main_body(spirv), "k") == 1
     _validate(tmp_path, spirv)
+
+
+def test_swizzle_and_subscript_read_back_the_assigned_element(tmp_path):
+    source = SHADER.replace(
+        "BODY",
+        """
+        vec4 w[4];
+        w[0] = vec4(1.0, 2.0, 3.0, 4.0);
+        w[1] = vec4(5.0, 6.0, 7.0, 8.0);
+        w[2] = vec4(9.0);
+        w[3] = vec4(10.0);
+        float x = (w[k++].yx += vec2(10.0, 20.0)).x;
+        float y = (w[k++] = vec4(30.0, 40.0, 50.0, 60.0))[1];
+        outp[0] = x; outp[1] = y; outp[2] = float(k);
+        outp[3] = w[0].x; outp[4] = w[1].x; outp[5] = w[2].x;
+        """,
+    )
+    (values,) = kernel_values(
+        tmp_path, source, "vulkan", [("f", [-1.0] * 7)], 1, suffix=".cgl"
+    )
+    assert list(values) == [12.0, 40.0, 2.0, 21.0, 30.0, 9.0, -1.0]
+
+
+def test_vector_buffer_reads_evaluate_the_index_call_and_increment_once(tmp_path):
+    source = SHADER.replace(
+        "buffer float* outp;", "buffer float* outp; buffer vec4* rows;"
+    ).replace(
+        "BODY",
+        """
+        vec2 first = rows[next()].yx;
+        float second = rows[k++].y;
+        outp[0] = first.x; outp[1] = first.y;
+        outp[2] = second; outp[3] = float(k);
+        """,
+    )
+    # Four distinct rows keep even a repeated read in bounds.
+    rows = [1.0, 6.0, 3.0, 4.0, 5.0, 9.0, 7.0, 8.0] + [10.0] * 4 + [11.0] * 4
+    result, unchanged = kernel_values(
+        tmp_path, source, "vulkan", [("f", [-1.0] * 5), ("f", rows)], 1, suffix=".cgl"
+    )
+    assert list(result) == [6.0, 1.0, 9.0, 2.0, -1.0]
+    assert list(unchanged) == rows

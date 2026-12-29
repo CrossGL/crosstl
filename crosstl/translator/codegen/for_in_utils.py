@@ -191,6 +191,8 @@ def generate_typed_array_for_in(generator, node, indent, *, target):
         generator.current_identifier_aliases[pattern] = name
         if glsl and mapped_type != generator.map_type(element_type):
             initializer = f"{mapped_type}({initializer})"
+        if readonly and glsl:
+            readonly = generator.glsl_computed_const_allowed()
         declaration = format_c_style_array_declaration(mapped_type, name)
         code += f"{prefix}        {'const ' if readonly else ''}{declaration} = {initializer};\n"
     previous_bindings = getattr(generator, "current_for_in_reference_bindings", {})

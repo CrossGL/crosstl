@@ -6,6 +6,7 @@ from ..ast import (
     VariableNode,
 )
 from .c_narrow_integer_vectors import generic_narrow_vector_spelling
+from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER
 from .hip_tables import HIP_FP16_VECTOR_TYPES
 
 
@@ -33,7 +34,10 @@ class HipVectorTypeMixin:
         for helper in self.helper_functions.values():
             helpers.extend(helper.splitlines())
             helpers.append("")
-        self.code_lines[5:5] = helpers
+        # The guarded runtime includes vary in length. Keep all helpers
+        # outside the device-header guard and after hip_fp16.h.
+        start = self.code_lines.index(MATRIX_HELPERS_MARKER)
+        self.code_lines[start:start] = helpers
 
     def require_hip_ray_runtime_helpers(self):
         helper_name = "cgl_ray_runtime_helpers"

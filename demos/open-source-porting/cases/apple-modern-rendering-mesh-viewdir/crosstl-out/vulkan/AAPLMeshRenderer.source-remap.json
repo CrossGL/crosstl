@@ -5,10 +5,10 @@
       "generated": {
         "column": 1,
         "endColumn": 1,
-        "endLine": 273,
-        "endOffset": 7132,
+        "endLine": 271,
+        "endOffset": 7060,
         "file": "crosstl-out/vulkan/AAPLMeshRenderer.spvasm",
-        "length": 7132,
+        "length": 7060,
         "line": 1,
         "offset": 0
       },

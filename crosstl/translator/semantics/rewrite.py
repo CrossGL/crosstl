@@ -64,6 +64,7 @@ _NODE, _LIST, _STAGES, _DICT = A.FIELD_NODE, A.FIELD_LIST, A.FIELD_STAGES, A.FIE
 # The fields a node with a given attribute layout (its attribute names, in order) may hold children in: every
 # attribute but the :data:`SKIPPED_FIELDS`. A program's nodes have a few dozen layouts, and most of a node's
 # attributes are types and metadata the walk skips, so one lookup of the layout replaces a test per attribute.
+_FIELD_PLAN_LIMIT = 256
 _FIELD_PLANS: dict[tuple, tuple] = {}
 
 
@@ -71,9 +72,12 @@ def _field_plan(attributes):
     layout = tuple(attributes)
     plan = _FIELD_PLANS.get(layout)
     if plan is None:
-        plan = _FIELD_PLANS[layout] = tuple(
-            field for field in layout if field not in SKIPPED_FIELDS
-        )
+        plan = tuple(field for field in layout if field not in SKIPPED_FIELDS)
+        # Extensions can add a unique field to every node. Limit retention
+        # on misses so repeated walks only pay for a dictionary lookup.
+        if len(_FIELD_PLANS) >= _FIELD_PLAN_LIMIT:
+            _FIELD_PLANS.clear()
+        _FIELD_PLANS[layout] = plan
     return plan
 
 
@@ -322,6 +326,8 @@ def is_pure(expr, pure_functions=frozenset()) -> bool:
         return True
     if isinstance(expr, A.MemberAccessNode):
         return is_pure(expr.object_expr, pure_functions)
+    if isinstance(expr, A.PointerAccessNode):
+        return is_pure(expr.pointer_expr, pure_functions)
     if isinstance(expr, A.SwizzleNode):
         return is_pure(expr.vector_expr, pure_functions)
     if isinstance(expr, A.ArrayAccessNode):

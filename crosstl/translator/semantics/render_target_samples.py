@@ -14,7 +14,7 @@ from .. import ast as A
 from .hub_types import call_name, iter_functions
 from .rewrite import call, child_slots, get_child, set_child
 
-__all__ = ["lower_render_target_samples"]
+__all__ = ["RENDER_TARGET_SAMPLE_CALLS", "lower_render_target_samples"]
 
 _UNCHANGED = frozenset({"", "cgl", "crossgl"})
 # Function -> the targets that have it.
@@ -24,6 +24,7 @@ _NATIVE = {
     ),
     "get_num_samples": frozenset({"metal"}),
 }
+RENDER_TARGET_SAMPLE_CALLS = frozenset(_NATIVE)
 
 
 def lower_render_target_samples(program, target) -> int:

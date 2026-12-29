@@ -12,6 +12,7 @@ from typing import (
     Tuple,
 )
 
+from ..aggregate_layouts import without_functions
 from ..name_patterns import any_name
 from ..pattern_cache import pattern as _cached_pattern
 from ..qualified_alias_rules import QualifiedAliasRules
@@ -68,9 +69,12 @@ class MetalStructScopedAliasMixin:
         template_spans = self._find_template_declaration_spans(code)
         namespace_spans = self._find_namespace_spans(code)
         definitions: List[_MetalStructDefinition] = []
+        enclosing: List[_MetalStructDefinition] = []
         for match in re.finditer(r"\b(?P<aggregate_kind>struct|class|union)\s+", code):
             start = match.start()
             if self._containing_span(start, template_spans) is not None:
+                continue
+            if re.search(r"\benum\s+$", code[max(0, start - 32) : start]):
                 continue
             name_start, head_alignments = skip_struct_head_specifiers(code, match.end())
             name, consumed = self._read_identifier(code, name_start)
@@ -104,12 +108,11 @@ class MetalStructScopedAliasMixin:
                 span_end = trailing + 1
 
             body = code[body_start + 1 : body_end_after - 1]
+            # Declarations arrive in source order. A scope that has closed
+            # cannot enclose this definition or any of the following ones.
+            enclosing = [owner for owner in enclosing if start < owner.span[1]]
             parent = min(
-                (
-                    definition
-                    for definition in definitions
-                    if definition.span[0] < start < definition.span[1]
-                ),
+                enclosing,
                 key=lambda definition: definition.span[1] - definition.span[0],
                 default=None,
             )
@@ -139,7 +142,11 @@ class MetalStructScopedAliasMixin:
             natural_alignment = alignment_is_natural(head_alignments)
             nested = any("{" in member.type_text for member in ordered_members)
             layout_text = (
-                body if natural_alignment and (nested or not layout_supported) else ""
+                without_functions(
+                    body, body_start + 1, [*methods, *template_methods, *constructors]
+                )
+                if natural_alignment and (nested or not layout_supported)
+                else ""
             )
             layout_supported = layout_supported and natural_alignment
             definitions.append(
@@ -168,6 +175,7 @@ class MetalStructScopedAliasMixin:
                     ),
                 )
             )
+            enclosing.append(definitions[-1])
         return definitions
 
     def _collect_struct_scope_type_aliases(self, body: str) -> Dict[str, str]:
@@ -686,6 +694,27 @@ class MetalStructScopedAliasMixin:
             )
         return aliases
 
+    @staticmethod
+    def _scan_local_type_aliases(code: str) -> Tuple[Tuple[int, str, str], ...]:
+        """Raw declarations only. Owner and visibility filters vary by pass."""
+        aliases = []
+        for keyword, pattern in (
+            (
+                "using",
+                r"\busing\s+(?P<alias>[A-Za-z_]\w*)\s*=\s*(?P<target>[^;{}]+?)\s*;",
+            ),
+            (
+                "typedef",
+                r"\btypedef\s+(?P<target>[^;{}]+?)\s+(?P<alias>[A-Za-z_]\w*)\s*;",
+            ),
+        ):
+            if keyword in code:
+                aliases.extend(
+                    (match.start(), match["alias"], match["target"])
+                    for match in re.finditer(pattern, code, re.DOTALL)
+                )
+        return tuple(sorted(aliases))
+
     def _collect_local_type_alias_bindings(
         self,
         code: str,
@@ -693,30 +722,16 @@ class MetalStructScopedAliasMixin:
         *,
         skip_spans: Optional[List[Tuple[int, int]]] = None,
     ) -> Dict[str, List[_MetalTypeAliasBinding]]:
-        raw_aliases: List[Tuple[int, str, str]] = []
-
-        for match in re.finditer(
-            r"\busing\s+(?P<alias>[A-Za-z_]\w*)\s*=\s*" r"(?P<target>[^;{}]+?)\s*;",
-            code,
-            re.DOTALL,
-        ):
-            if self._containing_span(match.start(), owner_spans) is None:
-                continue
-            raw_aliases.append(
-                (match.start(), match.group("alias"), match.group("target"))
-            )
-
-        for match in re.finditer(
-            r"\btypedef\s+(?P<target>[^;{}]+?)\s+" r"(?P<alias>[A-Za-z_]\w*)\s*;",
-            code,
-            re.DOTALL,
-        ):
-            if self._containing_span(match.start(), owner_spans) is None:
-                continue
-            raw_aliases.append(
-                (match.start(), match.group("alias"), match.group("target"))
-            )
-
+        declarations = memoized(
+            self._source_analysis(code).values,
+            "local_type_aliases",
+            lambda: self._scan_local_type_aliases(code),
+        )
+        raw_aliases = [
+            alias
+            for alias in declarations
+            if self._containing_span(alias[0], owner_spans) is not None
+        ]
         if not raw_aliases:
             return {}
         ignored_spans = sorted(
@@ -733,7 +748,7 @@ class MetalStructScopedAliasMixin:
         lexical_scopes = self._find_lexical_brace_scopes(code)
         namespace_spans = self._find_namespace_spans(code)
         namespace_scopes = {(start, end) for start, end, _namespace in namespace_spans}
-        for declaration_position, alias, target in sorted(raw_aliases):
+        for declaration_position, alias, target in raw_aliases:
             resolved_target = self._resolve_type_aliases_at(
                 target,
                 aliases,

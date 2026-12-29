@@ -18,8 +18,9 @@ defines those operations without such relaxations. Rule carrying marks the progr
   ``floatN`` arguments of one type, as ``metal::precise::<name>``. The pragma does not change which overload a
   plain call selects: the library picks the fast ones from the compile options at preprocessing time.
 
-A plain binary32 ``fmod`` call takes the precise overload even without ``fp_ieee`` to preserve a negative zero
-dividend. An explicit ``fast::fmod`` keeps its namespace. Neither choice changes the mode of other arithmetic.
+Even without ``fp_ieee``, plain binary32 ``fmod`` uses the precise overload to preserve a negative zero dividend,
+and ``sinpi`` and ``cospi`` use it to keep the integer and half-integer results of the portable functions. Explicit
+``fast::`` calls keep their namespace. Neither choice changes the mode of other arithmetic.
 
 ``metal::precise`` declares only ``float`` overloads, so calls on ``half`` and on other types keep their plain
 spelling. Under ``-fno-fast-math`` the plain ``float`` overloads are the precise ones, so the output computes the

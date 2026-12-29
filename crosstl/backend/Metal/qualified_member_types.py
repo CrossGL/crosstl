@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from typing import Any, Sequence
 
+from .member_vector_widths import vector_width_edits
 from .qualified_alias_rules import QualifiedAliasRules
 
 _QUALIFIED_NAME_RE = re.compile(
@@ -45,7 +46,9 @@ def resolve_qualified_struct_member_types(
 ) -> str:
     """Return ``code`` with resolvable qualified struct type names replaced.
 
-    Only text inside non-template function bodies is considered, comments,
+    Named Metal vector widths in member parameters and concrete functions
+    are resolved alongside the qualified names. For a qualified name,
+    only text inside non-template function bodies is considered, comments,
     literals and local ``using``/``typedef`` alias declarations (which the
     alias bindings already resolve) are skipped, and a replacement is made only
     when the qualified name resolves to the name of one of ``structs``.  A qualified name followed
@@ -54,12 +57,14 @@ def resolve_qualified_struct_member_types(
     """
     if "::" not in code or not structs:
         return code
+    replacements = vector_width_edits(
+        preprocessor, code, structs, type_aliases, excluded_spans
+    )
     struct_names = {struct.name for struct in structs}
     if not any(struct.type_aliases for struct in structs):
-        return code
+        return preprocessor._apply_text_replacements(code, replacements)
     ignored = preprocessor._find_comment_and_literal_spans(code)
     rules = QualifiedAliasRules(preprocessor, structs)
-    replacements: list[tuple[int, int, str]] = []
     for function in preprocessor._find_non_template_function_definitions(
         code, list(excluded_spans)
     ):
