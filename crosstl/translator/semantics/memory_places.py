@@ -446,6 +446,9 @@ class FunctionMemory:
             {}
         )  # Other variable -> (space, type); a type of None is not known.
         self.workgroup_locals = {}
+        self.constants = (
+            {}
+        )  # Variable -> whether each of its declarations is ``const``.
         self.arrays = {}  # The pointer variables that are arrays -> the array types.
         self.definitions = {}  # Pointer variable -> the expressions assigned to it.
         self.stepped = set()
@@ -571,6 +574,8 @@ class FunctionMemory:
             self.storage[name] = ("mixed", None)
         elif workgroup:
             self.workgroup_locals[name] = node
+        self.constants.setdefault(name, True)
+        self.constants[name] &= "const" in qualifiers
 
     def _note_writes(self, node):
         if isinstance(node, A.AssignmentNode):

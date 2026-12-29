@@ -49,10 +49,15 @@ from ..common_ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .array_extents import (
+    fold_integer_constant,
+    integral_constant_declaration_value,
+)
 from .computed_places import ComputedPlaces
 from .keyword_renames import source_identifier_names
 from .parameter_defaults import parameter_default
 from .record_ranges import lower_record_ranges, returns_pointer
+from .record_sizes import Layouts
 from .record_types import (
     RecordTypes,
     best_overload,
@@ -232,6 +237,8 @@ class _Operators:
         self.implicit = {}
         self.results = {}
         self.changed = False
+        # The integral constants that the extents of the arrays in the current block may name.
+        self.constants = Layouts(program, language).constants
         self.caller, self.owner, self.scope = None, None, {}
 
     # The functions of the program -------------------------------------------------------------------------------
@@ -316,9 +323,13 @@ class _Operators:
 
     # Statements ----------------------------------------------------------------------------------------------------
     def statement_list(self, body):
-        if isinstance(body, list):
+        if not isinstance(body, list):
+            return self.statement(body)
+        self.constants.push()
+        try:
             return [self.statement(item) for item in body]
-        return self.statement(body)
+        finally:
+            self.constants.pop()
 
     def statement(self, node):
         if isinstance(node, tuple) and len(node) == 2:
@@ -365,6 +376,9 @@ class _Operators:
         if not reference and "extern" not in (getattr(node, "qualifiers", None) or []):
             value = self.initial_value(str(node.vtype), value)
         node.value = value
+        self.constants.declare(
+            node.name, integral_constant_declaration_value(node, self.constants)
+        )
 
     def returned(self, value):
         if value is None:
@@ -507,7 +521,10 @@ class _Operators:
 
     def elements(self, vtype, element, value):
         """``value`` as the initializer of the array ``vtype`` of structures."""
-        record = self.types.records.get(self.types.record_of(element) or "")
+        innermost = element
+        while "[" in innermost:
+            innermost = self.types.element(innermost)
+        record = self.types.records.get(self.types.record_of(innermost) or "")
         if record is None or not self.is_set(element):
             if self.constructors(element) is not None and isinstance(
                 value, InitializerListNode
@@ -516,9 +533,12 @@ class _Operators:
                     self.initial_value(element, item) for item in value.elements
                 ]
             return value
-        extent = re.search(r"\[\s*(\d+)\s*\]|\[\s*\]", vtype)
-        count = None if extent is None else extent[1] or 0
-        if value is None and extent is not None and extent[1]:
+        extent = re.search(r"\[\s*([^\[\]]*?)\s*\]", vtype)
+        count = None
+        if extent is not None:
+            known = fold_integer_constant(extent[1], self.constants)
+            count = known[0] if known else None if extent[1] else 0
+        if value is None and count:
             value = InitializerListNode([])
         if (
             not isinstance(value, InitializerListNode)
@@ -526,14 +546,14 @@ class _Operators:
                 isinstance(item, DesignatedInitializerNode) for item in value.elements
             )
             or count is None
-            or int(count) > _MAX_ARRAY
+            or count > _MAX_ARRAY
         ):
             self.refuse(
                 f"declares an array of '{record.name}' without a value for each element, whose members have default "
                 "values or whose constructor each element would call"
             )
             return value
-        missing = int(count) - len(value.elements)
+        missing = count - len(value.elements)
         value.elements = [
             self.initial_value(element, item)
             for item in [*value.elements, *[None] * missing]

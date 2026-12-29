@@ -73,6 +73,7 @@ from ..subgroup_matrices import (
 )
 from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
+from ..table_arguments import pass_tables_by_value
 from ..template_assertions import resolve_template_assertions
 from ..text_literals import write_character_literals, write_text_arguments
 from ..tuple_fields import refuse_tuple_fields
@@ -214,6 +215,7 @@ def run(program, report, entry_point=None) -> None:
         report.target,
         uses_types=report.may_use_part("half", "f16", "float16", "double", "f64"),
     )
+    pass_tables_by_value(program, report.target)
     resolve_unsized_parameters(program, report.target)
     rename_enum_overloads(program, report.target)
     rename_overloaded_functions(program, report.target)

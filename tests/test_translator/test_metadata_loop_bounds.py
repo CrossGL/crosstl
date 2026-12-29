@@ -190,7 +190,6 @@ def test_uncontracted_runtime_bound_remains_rejected(tmp_path, target):
         ("j += 32", "j += axis_size"),
         ("j = 0", "j = lane"),
         ("j += 32", "j *= 2"),
-        ("uint j = 0", "volatile uint j = 0"),
         ("constant size_t&", "constant volatile size_t&"),
         ("uint result = 0;", "uint result = 0; uint axis_size = lane;"),
         ("uint result = 0;", "uint result = 0; const uint axis_size = 4294967295u;"),
@@ -204,6 +203,16 @@ def test_metadata_does_not_prove_other_expressions_or_mutable_values(
         _loop_config(tmp_path, target, source=source), format_output=False
     ).to_json()
     assert payload["summary"]["translatedCount"] == 0, payload
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_volatile_counter_is_a_local_like_any_other(tmp_path, target):
+    # No other invocation can write it, so what holds for ``uint j`` holds here too.
+    source = SOURCE.replace("uint j = 0", "volatile uint j = 0")
+    payload = translate_project(
+        _loop_config(tmp_path, target, source=source), format_output=False
+    ).to_json()
+    assert payload["summary"]["translatedCount"] == 1, payload["diagnostics"]
 
 
 @pytest.mark.parametrize("target", TARGETS)

@@ -5,7 +5,7 @@
 OpCapability Shader
 %1 = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450
-OpEntryPoint GLCompute %11 "AddKernel" %23
+OpEntryPoint GLCompute %11 "AddKernel" %25
 OpExecutionMode %11 LocalSize 1 1 1
 OpName %14 "aBuffer"
 OpMemberName %14 0 "a"
@@ -13,8 +13,8 @@ OpName %16 "a"
 OpName %17 "bBuffer"
 OpMemberName %17 0 "b"
 OpName %19 "b"
-OpName %23 "gl_GlobalInvocationID"
-OpName %25 "global_idx"
+OpName %21 "global_idx"
+OpName %25 "gl_GlobalInvocationID"
 OpDecorate %14 BufferBlock
 OpMemberDecorate %14 0 Offset 0
 OpDecorate %13 ArrayStride 4
@@ -25,7 +25,7 @@ OpMemberDecorate %17 0 Offset 0
 OpMemberDecorate %17 0 NonWritable
 OpDecorate %19 DescriptorSet 0
 OpDecorate %19 Binding 1
-OpDecorate %23 BuiltIn GlobalInvocationId
+OpDecorate %25 BuiltIn GlobalInvocationId
 %2 = OpTypeVoid
 %3 = OpTypeBool
 %4 = OpTypeInt 32 1
@@ -40,26 +40,26 @@ OpDecorate %23 BuiltIn GlobalInvocationId
 %15 = OpTypePointer Uniform %14
 %17 = OpTypeStruct %13
 %18 = OpTypePointer Uniform %17
-%20 = OpTypeInt 32 0
-%21 = OpTypeVector %20 3
-%22 = OpTypePointer Input %21
-%24 = OpTypePointer Function %4
+%20 = OpTypePointer Function %4
+%22 = OpTypeInt 32 0
+%23 = OpTypeVector %22 3
+%24 = OpTypePointer Input %23
 %30 = OpConstant %4 0
 %31 = OpTypePointer Uniform %5
 %16 = OpVariable %15 Uniform
 %19 = OpVariable %18 Uniform
-%23 = OpVariable %22 Input
+%25 = OpVariable %24 Input
 %11 = OpFunction %2 None %10
 %12 = OpLabel
-%25 = OpVariable %24 Function
-%26 = OpLoad %21 %23
-%27 = OpCompositeExtract %20 %26 0
+%21 = OpVariable %20 Function
+%26 = OpLoad %23 %25
+%27 = OpCompositeExtract %22 %26 0
 %28 = OpBitcast %4 %27
-OpStore %25 %28
-%29 = OpLoad %4 %25
+OpStore %21 %28
+%29 = OpLoad %4 %21
 %32 = OpAccessChain %31 %16 %30 %29
 %33 = OpLoad %5 %32
-%34 = OpLoad %4 %25
+%34 = OpLoad %4 %21
 %35 = OpAccessChain %31 %19 %30 %34
 %36 = OpLoad %5 %35
 %37 = OpFAdd %5 %33 %36

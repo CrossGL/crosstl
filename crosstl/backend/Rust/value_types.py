@@ -12,6 +12,7 @@ from .RustAst import (
     BinaryOpNode,
     BreakNode,
     CastNode,
+    ClosureNode,
     ContinueNode,
     DereferenceNode,
     ForNode,
@@ -716,6 +717,20 @@ class RustValueTypeMixin:
         if builtin_return_type is not None:
             return builtin_return_type
 
+        # An external method cannot match a local impl. Formatting its untyped
+        # receiver here recursively generates every prefix of a builder chain.
+        # Closures can allocate names while formatting their parameters.
+        receiver = member_access.object
+        if (
+            receiver_type is None
+            and isinstance(receiver, FunctionCallNode)
+            and isinstance(receiver.name, MemberAccessNode)
+            and not any(isinstance(arg, ClosureNode) for arg in receiver.args)
+            and not self.method_call_may_need_special_format(
+                method_name, expression.args
+            )
+        ):
+            return None
         obj = self.generate_expression(member_access.object)
         self.learn_receiver_type(obj, member_access.object)
         match = self.lookup_impl_method_receiver_match(obj, method_name)

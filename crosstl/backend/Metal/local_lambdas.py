@@ -25,11 +25,12 @@ a capture, an argument or the result is not known.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any, Callable
 
 from .deduced_types import write_deduced_types
+from .local_decltypes import complete_declared_type, local_decltype_uses
 from .local_scope_declarations import (
     ScopeDeclaration,
     matching_close,
@@ -47,7 +48,7 @@ _DECLARATION = re.compile(
 # Clang takes ``__attribute__`` on either side of the specifiers ([expr.prim.lambda] has no such form).
 _LAMBDA_HEAD = re.compile(
     r"\s*(?P<specifiers>(?:(?:mutable|constexpr|noexcept)\b\s*|"
-    r"__attribute__\s*\(\(\s*\w+(?:\s*,\s*\w+)*\s*\)\)\s*)*)"
+    r"__attribute__\s*\(\s*\(\s*(?:always_inline|noinline)\s*\)\s*\)\s*)*)"
     r"(?:->\s*(?P<result>[^{};()=]+?)\s*)?(?=\{)"
 )
 _ADDRESS_SPACE = re.compile(r"\b(?:thread|threadgroup|device|constant)\b")
@@ -439,7 +440,47 @@ class _FunctionRewrite:
 
     # One lambda
 
+    def with_declared_types(self, expression: _Lambda) -> _Lambda:
+        """Resolve decltype(local) before a capture turns a value into a reference parameter."""
+        if "decltype" not in expression.body:
+            return expression
+        body = expression.body
+        masked = self.preprocessor._mask_comments_and_literals(body)
+        visible = visible_declarations(self.masked, self.body, expression.start)
+        _, _, initialized = _capture_list(expression.captures)
+        parameters = {d.name for d in _parameter_declarations(expression.parameters)}
+        nested = list(_lambda_expressions(body, masked))
+        for start, end, name in reversed(list(local_decltype_uses(masked))):
+            source = visible.get(name)
+            if (
+                source is None
+                or source.kind != "variable"
+                or name in parameters
+                or name in initialized
+            ):
+                continue
+            if any(inner.start <= start < inner.end for inner in nested):
+                continue
+            local = visible_declarations(masked, 0, start)
+            if name in local:
+                continue
+            declared = complete_declared_type(
+                source.type_text + source.pointer, source.extents
+            )
+            if declared is None:
+                continue
+            # A local alias of the same spelling might mean something else
+            # in the lifted function. Leave dependent spellings unresolved.
+            if any(
+                token in local or token in parameters or token in visible
+                for token in _IDENTIFIER.findall(declared)
+            ):
+                continue
+            body = body[:start] + declared + body[end:]
+        return replace(expression, body=body)
+
     def lift(self, expression: _Lambda) -> tuple[list[str], str]:
+        expression = self.with_declared_types(expression)
         declared = _DECLARATION.search(self.masked, 0, expression.start)
         invoked = re.compile(r"\s*\(").match(self.masked, expression.end)
         callee = None

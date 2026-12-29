@@ -1,0 +1,1 @@
+Resolve `decltype` template arguments for each Metal local declared in a comma-separated list. A declaration such as `Tile<float, 1, 2> a, b` could hide the type of `a` and include its name in the type of `b`.

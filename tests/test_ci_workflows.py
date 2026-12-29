@@ -273,6 +273,25 @@ def test_webgl_browser_checks_use_the_restored_feature_catalog():
     assert check["env"]["CROSSTL_COVERAGE_CACHE"] == "${{ runner.temp }}/coverage-cache"
 
 
+def test_linux_coverage_checks_optix_before_measuring_slang():
+    steps = _workflows()["coverage.yml"]["jobs"]["linux"]["steps"]
+    nvcc = next(
+        i
+        for i, step in enumerate(steps)
+        if step.get("uses") == "./.github/actions/install-nvcc"
+    )
+    check = next(
+        step for step in steps if "NVIDIA/optix-dev.git" in step.get("run", "")
+    )
+    measure = next(step for step in steps if step.get("name") == "Measure coverage")
+    assert nvcc < steps.index(check) < steps.index(measure)
+    assert "if" not in check and not check.get("continue-on-error")
+    script = check["run"].replace("\\\n", " ")
+    assert re.search(r"NVIDIA/optix-dev\.git\s+[0-9a-f]{40}\b", script)
+    assert "tools.pytest_required -q -rs tests/coverage/test_slang_optix.py" in script
+    assert re.search(r"CROSSTL_COVERAGE_OPTIX_INCLUDE=.*>>.*GITHUB_ENV", script)
+
+
 def test_linux_coverage_executes_slang_device_addresses_on_the_host():
     steps = _workflows()["coverage.yml"]["jobs"]["linux"]["steps"]
     check = next(

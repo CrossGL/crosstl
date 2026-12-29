@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 
 from crosstl.backend.HIP.HipAst import (
+    AssignmentNode,
     BinaryOpNode,
     FunctionCallNode,
     MemberAccessNode,
@@ -33,6 +34,7 @@ from crosstl.backend.HIP.HipAst import (
 )
 from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 
+from ..assignment_operands import grouped_operand
 from .conversions import CONVERSION_RE
 
 __all__ = [
@@ -192,7 +194,7 @@ class OpenCLVectorComponentMixin:
         base_lanes = self.opencl_crossgl_lanes(base_type)
         if base_lanes is not None and base_lanes > 4:
             if len(indices) == 1 and indices[0] is not None:
-                return f"{self.visit(base)}[{indices[0]}]"
+                return f"{grouped_operand(self, base)}[{indices[0]}]"
             raise OpenCLVectorComponentUnsupportedError(
                 f"component selection '.{member}' selects several components of an OpenCL C vector of "
                 f"{base_lanes} components, which CrossGL holds as an array and cannot swizzle"
@@ -208,7 +210,7 @@ class OpenCLVectorComponentMixin:
                 f"assignment to '.{member}', which selects a component more than once"
             )
         letters = "".join(_LETTERS[index] for index in indices)
-        return f"{self.visit(base)}.{letters}"
+        return f"{grouped_operand(self, base)}.{letters}"
 
     def opencl_crossgl_lanes(self, crossgl_type):
         """Component count of a CrossGL scalar or vector type (8 and 16 for array-held vectors), else None."""
@@ -255,6 +257,8 @@ class OpenCLVectorComponentMixin:
                 return self.opencl_vector_type_of(
                     self.opencl_crossgl_scalar(base_type), len(indices)
                 )
+        if isinstance(expression, AssignmentNode):
+            return self.opencl_expression_crossgl_type(expression.left)
         if isinstance(expression, FunctionCallNode) and isinstance(
             expression.name, str
         ):

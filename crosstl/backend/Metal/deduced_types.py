@@ -115,8 +115,6 @@ def write_deduced_types(preprocessor: Any, code: str) -> str:
 
 
 def _variable_types(unit: _Unit) -> Iterator[Edit]:
-    from .local_lambdas import _parameter_declarations
-
     for start, body, end in unit.functions():
         text = unit.masked[start:end]
         lambdas = None
@@ -125,21 +123,37 @@ def _variable_types(unit: _Unit) -> Iterator[Edit]:
             if lambdas is None:
                 lambdas = unit.lambdas(start, body, end)
             if any(
-                name == parameter.name
+                _declares(each, name)
                 for each in lambdas
                 if each.start < position < each.end
-                for parameter in _parameter_declarations(each.parameters)
             ):
                 continue
-            variable = visible_declarations(text, body - start, position).get(name)
+            visible = visible_declarations(text, body - start, position)
+            variable = visible.get(name)
             if variable is None or variable.kind == "definition":
                 continue
             written = f"{variable.type_text}{variable.pointer}"
             if written == "auto":
                 written = unit.type_of(name, start + position)
             written = complete_declared_type(written, variable.extents)
-            if written is not None:
+            if written is None:
+                continue
+            # An alias in an inner block can give the names in the type another meaning.
+            before = visible_declarations(text, body - start, variable.position)
+            if all(
+                visible.get(token) == before.get(token)
+                for token in re.findall(r"[A-Za-z_]\w*", written)
+            ):
                 yield start + position, start + match.end(), written
+
+
+def _declares(expression: Any, name: str) -> bool:
+    """Whether a lambda has a parameter ``name`` or a capture of that name with an initializer."""
+    from .local_lambdas import _parameter_declarations
+
+    return bool(re.search(rf"(?<!\w){name}\s*=", expression.captures)) or name in {
+        each.name for each in _parameter_declarations(expression.parameters)
+    }
 
 
 def _result_types(unit: _Unit) -> Iterator[Edit]:
