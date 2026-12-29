@@ -51,8 +51,9 @@ class _NotACopy(Exception):
 class _Copies(ScopedWalker):
     """Propagate a word from a declared name through subscript and selection."""
 
-    def __init__(self, program):
+    def __init__(self, program, source_backend):
         super().__init__(program)
+        self.source_backend = source_backend
         self.kinds = {}
         self.signatures = {}
         self.function_names = set()
@@ -173,25 +174,29 @@ class _Copies(ScopedWalker):
         # particular, never infer the precision of an intervening expression.
         if not isinstance(node.value, A.ArrayAccessNode):
             return None
+        if target == _VALUE and source is None:
+            widen, operand = True, node.value
+        elif target is None and source == _VALUE:
+            widen, operand = False, node.target
+        else:
+            return None
+        scalar = conversion_operand(self.scope, operand, self.source_backend)
+        if scalar is None:
+            return None
         # Metal resolves user functions before the builtins used by the
         # conversion helpers. Do not call a user overload by accident.
-        if target == _VALUE and source is None:
-            scalar = conversion_operand(self.scope, node.value)
-            if scalar is None or not self.function_names.isdisjoint(
-                {"findMSB", "clz", "crosstl_findMSB_uint"}
-            ):
-                return None
-            if scalar == "float" and "asuint" in self.function_names:
-                return None
-            return True, scalar
-        if target is None and source == _VALUE:
-            scalar = conversion_operand(self.scope, node.target)
-            if scalar is None or (
-                scalar == "float" and "asfloat" in self.function_names
-            ):
-                return None
-            return False, scalar
-        return None
+        if widen and not self.function_names.isdisjoint(
+            {"findMSB", "clz", "crosstl_findMSB_uint"}
+        ):
+            return None
+        if (
+            scalar == "float"
+            and ("asuint" if widen else "asfloat") in self.function_names
+        ):
+            return None
+        if scalar in {"half", "bfloat16"} and "as_type" in self.function_names:
+            return None
+        return widen, scalar
 
     def visit_declaration(self, node):
         if _kind(node.var_type) == _BUFFER:
@@ -217,14 +222,14 @@ class _Copies(ScopedWalker):
                 node.vtype = word
 
 
-def copy_double_words(program):
+def copy_double_words(program, source_backend):
     """Use unsigned 64-bit storage for proven operations."""
     if not isinstance(program, A.ShaderNode):
         return
     doubles = {id(node) for node in program.walk() if _double(node)}
     if not doubles:
         return
-    check = _Copies(program)
+    check = _Copies(program, source_backend)
     try:
         check.collect()
         check.run_program()
@@ -234,9 +239,9 @@ def copy_double_words(program):
     except _NotACopy:
         # Another entry in the translation unit may require unsupported
         # arithmetic. Only retry after entry selection drops unreachable code.
-        program.metal_retry_double_words = True
+        program.metal_double_retry_source = source_backend
         return
     if check.stores or check.comparisons:
         check.rewrite()
         compare_double_words(program, check.comparisons)
-        convert_double_words(program, check.conversions)
+        convert_double_words(program, check.conversions, source_backend)

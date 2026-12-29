@@ -122,4 +122,4 @@ def run(program, report, entry_point=None) -> None:
         and report.source in {"cuda", "hip"}
         and report.may_use_part("double", "f64")
     ):
-        copy_double_words(program)
+        copy_double_words(program, report.source)

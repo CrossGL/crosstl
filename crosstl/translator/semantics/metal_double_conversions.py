@@ -13,7 +13,7 @@ from .rewrite import call
 __all__ = ["convert_double_words", "conversion_operand"]
 
 
-def conversion_operand(scope, node):
+def conversion_operand(scope, node, source_backend):
     if not isinstance(node, A.ArrayAccessNode):
         return None
     declared = scope.node_type(node)
@@ -21,6 +21,10 @@ def conversion_operand(scope, node):
         return None
     if declared.name in {"float", "f32"}:
         return "float"
+    if declared.name in {"half", "f16"}:
+        return "half"
+    if source_backend == "cuda" and declared.name == "bfloat16":
+        return "bfloat16"
     integer = INTEGER_REPRESENTATIONS.get(declared.name)
     if integer is None:
         return None
@@ -30,55 +34,90 @@ def conversion_operand(scope, node):
     return "int" if signed else "uint"
 
 
-# A normal significand needs 29 more fraction bits. For a subnormal, move
-# the leading one to bit 23 and decrease the biased exponent accordingly.
-_WIDEN = """
-uint64_t NAME(float value) {
-    uint bits = asuint(value);
-    uint64_t sign = uint64_t(bits & 0x80000000u) << 32u;
-    uint exponent = (bits >> 23u) & 255u;
-    uint fraction = bits & 0x7fffffu;
-    uint power = exponent + 896u;
-    if (exponent == 0u) {
+# Exponent and fraction widths of the source or destination word.
+_FLOATS = {"float": (8, 23), "half": (5, 10), "bfloat16": (8, 7)}
+
+
+def _from_float(scalar, source_backend):
+    exponent_bits, fraction_bits = _FLOATS[scalar]
+    sign = 1 << (exponent_bits + fraction_bits)
+    special = (1 << exponent_bits) - 1
+    bias_delta = 1023 - (special >> 1)
+    mask = (1 << fraction_bits) - 1
+    load = "asuint(value)" if scalar == "float" else "uint(as_type<ushort>(value))"
+    nan = f"fraction |= {1 << (fraction_bits - 1)}u;"
+    if scalar == "half" and source_backend == "cuda":
+        # CUDA's __half::operator float() goes through __half2float,
+        # which maps a NaN to the positive float word 0x7fffffff.
+        nan = "return (uint64_t(0x7fffffffu) << 32u) | uint64_t(0xe0000000u);"
+    # For a subnormal, move the leading one to the implicit bit and
+    # decrease the biased exponent by the distance moved.
+    return f"""
+uint64_t NAME({scalar} value) {{
+    uint bits = {load};
+    uint64_t sign = uint64_t(bits & {sign}u) << {63 - exponent_bits - fraction_bits}u;
+    uint exponent = (bits >> {fraction_bits}u) & {special}u;
+    uint fraction = bits & {mask}u;
+    uint power = exponent + {bias_delta}u;
+    if (exponent == 0u) {{
         if (fraction == 0u) return sign;
-        uint distance = 23u - uint(findMSB(fraction));
-        power = 897u - distance;
-        fraction = (fraction << distance) & 0x7fffffu;
-    }
-    if (exponent == 255u) {
+        uint distance = {fraction_bits}u - uint(findMSB(fraction));
+        power = {bias_delta + 1}u - distance;
+        fraction = (fraction << distance) & {mask}u;
+    }}
+    if (exponent == {special}u) {{
         power = 2047u;
-        if (fraction != 0u) fraction |= 0x400000u;
-    }
-    return sign | (uint64_t(power) << 52u) | (uint64_t(fraction) << 29u);
-}
+        if (fraction != 0u) {nan}
+    }}
+    return sign | (uint64_t(power) << 52u) | (uint64_t(fraction) << {52 - fraction_bits}u);
+}}
 """
 
-# The smallest binary32 subnormal has exponent -149. A value below
-# 2**-150 rounds to zero. For exponents -150 through -127 shift the
-# significand into units of 2**-149 before rounding once. Include the
-# hidden bit in the sum to propagate carries into the exponent field.
-_NARROW = """
-float NAME(uint64_t bits) {
-    uint sign = uint(bits >> 32u) & 0x80000000u;
+
+def _to_float(scalar, source_backend):
+    exponent_bits, fraction_bits = _FLOATS[scalar]
+    sign = 1 << (exponent_bits + fraction_bits)
+    special = (1 << exponent_bits) - 1
+    infinity = special << fraction_bits
+    bias_delta = 1023 - (special >> 1)
+    distance = 52 - fraction_bits
+    quiet = infinity | (1 << (fraction_bits - 1))
+    nan = f"sign | {quiet}u | uint(fraction >> {distance}u)"
+    if source_backend == "cuda" and scalar != "float":
+        # CUDA's __double2half and __double2bfloat16 both produce 0x7fff.
+        nan = "0x7fffu"
+
+    def result(word):
+        if scalar == "float":
+            return f"asfloat({word})"
+        return f"as_type<{scalar}>(uint16_t({word}))"
+
+    # Shift into units of the destination's smallest subnormal before
+    # rounding. Going through float can turn a near tie into an exact tie.
+    # Including the implicit bit in the sum carries into the exponent.
+    first_normal = bias_delta + 1
+    return f"""
+{scalar} NAME(uint64_t bits) {{
+    uint sign = uint(bits >> {63 - exponent_bits - fraction_bits}u) & {sign}u;
     uint exponent = uint(bits >> 52u) & 2047u;
     uint64_t implicit = uint64_t(1u) << 52u;
     uint64_t fraction = bits & (implicit - 1u);
-    if (exponent == 2047u && fraction != 0u) {
-        return asfloat(sign | 0x7fc00000u | uint(fraction >> 29u));
-    }
-    if (exponent >= 1151u) return asfloat(sign | 0x7f800000u);
-    if (exponent < 873u) return asfloat(sign);
-    uint distance = exponent < 897u ? 926u - exponent : 29u;
+    if (exponent == 2047u && fraction != 0u) {{
+        return {result(nan)};
+    }}
+    if (exponent >= {bias_delta + special}u) return {result(f"sign | {infinity}u")};
+    if (exponent < {bias_delta - fraction_bits}u) return {result("sign")};
+    uint distance = exponent < {first_normal}u ? {first_normal + distance}u - exponent : {distance}u;
     uint64_t significand = implicit | fraction;
     uint kept = uint(significand >> distance);
     uint64_t half_ulp = uint64_t(1u) << (distance - 1u);
     uint64_t tail = significand & ((half_ulp << 1u) - 1u);
-    if (tail > half_ulp || (tail == half_ulp && (kept & 1u) != 0u)) {
+    if (tail > half_ulp || (tail == half_ulp && (kept & 1u) != 0u)) {{
         kept += 1u;
-    }
-    uint base = exponent < 897u ? 0u : (exponent - 897u) << 23u;
-    return asfloat(sign | (base + kept));
-}
+    }}
+    uint base = exponent < {first_normal}u ? 0u : (exponent - {first_normal}u) << {fraction_bits}u;
+    return {result("sign | (base + kept)")};
+}}
 """
 
 
@@ -169,7 +208,7 @@ def _to_integer(scalar):
     )
 
 
-def convert_double_words(program, conversions):
+def convert_double_words(program, conversions, source_backend):
     """Insert one conversion per proven load and share each helper definition."""
     if not conversions:
         return
@@ -186,8 +225,9 @@ def convert_double_words(program, conversions):
             operation = ("from_" if widen else "to_") + scalar
             name = _unique("cgl_binary64_" + operation, taken)
             names[conversion] = name
-            if scalar == "float":
-                template = _WIDEN if widen else _NARROW
+            if scalar in _FLOATS:
+                build = _from_float if widen else _to_float
+                template = build(scalar, source_backend)
             else:
                 template = _from_integer(scalar) if widen else _to_integer(scalar)
             source = template.replace("NAME", name)
