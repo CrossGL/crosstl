@@ -125,3 +125,88 @@ def test_a_member_function_is_called_on_the_result_of_another(tmp_path, suffix):
     """
     values = kernel_values(tmp_path, source, "opengl", [("i", [0])], 1, suffix=suffix)
     assert list(values[0]) == [8]
+
+
+@pytest.mark.parametrize("target", ("opengl", "vulkan", "directx"))
+def test_cuda_bfloat_aliases_have_the_sdk_size_and_alignment(tmp_path, target):
+    source = """
+#include <cuda_bf16.h>
+template <typename T> __device__ int bytes() { return sizeof(T); }
+__global__ void k(int *o) {
+  o[0] = sizeof(nv_bfloat16);
+  o[1] = sizeof(nv_bfloat162);
+  o[2] = alignof(nv_bfloat16);
+  o[3] = alignof(nv_bfloat162);
+  o[4] = bytes<nv_bfloat16>();
+  o[5] = bytes<nv_bfloat162>();
+}
+"""
+    values = kernel_values(tmp_path, source, target, [("i", [-1] * 7)], 1, suffix=".cu")
+    assert list(values[0]) == [2, 4, 2, 4, 2, 4, -1]
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    ("using nv_bfloat16 = double;", "long long nv_bfloat16;", "int nv_bfloat16[2];"),
+)
+def test_a_local_name_hides_the_cuda_bfloat_alias(tmp_path, declaration):
+    source = f"""
+#include <cuda_bf16.h>
+__global__ void k(int *o) {{
+  {declaration}
+  o[0] = sizeof(nv_bfloat16);
+}}
+"""
+    metal = crossgl(tmp_path, source, ".cu", "metal")
+    assert "o[0] = 8;" in metal
+
+
+def test_without_the_cuda_header_the_alias_belongs_to_the_program(tmp_path):
+    source = """
+using nv_bfloat16 = unsigned int;
+__global__ void k(int *o) { o[0] = sizeof(nv_bfloat16); }
+"""
+    assert "o[0] = 4;" in crossgl(tmp_path, source, ".cu", "metal")
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    ("using nv_bfloat16 = double;", "long long nv_bfloat16;", "int nv_bfloat16[2];"),
+)
+def test_sizeof_finds_a_cuda_alias_again_when_a_block_ends(tmp_path, declaration):
+    source = f"""
+#include <cuda_bf16.h>
+__global__ void k(int *o) {{
+  o[0] = sizeof(nv_bfloat16);
+  {{
+    {declaration}
+    o[1] = sizeof(nv_bfloat16);
+  }}
+  o[2] = sizeof(nv_bfloat16);
+}}
+"""
+    metal = crossgl(tmp_path, source, ".cu", "metal")
+    for index, width in enumerate((2, 8, 2)):
+        assert f"o[{index}] = {width};" in metal
+
+
+@pytest.mark.parametrize("target", ("vulkan", "directx", "opengl"))
+def test_nested_bfloat_alias_and_variable_sizes(tmp_path, target):
+    source = """
+#include <cuda_bf16.h>
+__global__ void k(int *o) {
+  o[0] = sizeof(nv_bfloat162);
+  {
+    using nv_bfloat162 = long long;
+    o[1] = sizeof(nv_bfloat162);
+    {
+      int nv_bfloat162[3];
+      o[2] = sizeof(nv_bfloat162);
+    }
+    o[3] = sizeof(nv_bfloat162);
+  }
+  o[4] = sizeof(nv_bfloat162);
+}
+"""
+    values = kernel_values(tmp_path, source, target, [("i", [-1] * 6)], 1, suffix=".cu")
+    assert list(values[0]) == [4, 8, 12, 8, 4, -1]
