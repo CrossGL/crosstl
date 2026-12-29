@@ -107,6 +107,7 @@ from . import (
     bit_queries,
     executed,
     float_predicates,
+    float_results,
     gles_compute,
     gles_vulkan,
     half_words,
@@ -1336,6 +1337,7 @@ def _case(
     capture,
     group: int,
     *,
+    paired=None,
     bit_query=None,
     slots=None,
     omitted_input=False,
@@ -1379,6 +1381,16 @@ def _case(
                 }
         if classification is not None:
             return float_predicates.check_native(classification, output, _UNWRITTEN)
+        if paired is not None:
+            # Apply the matrix's existing bound for approximate functions to
+            # the native reference only. Translation comparison stays unchanged.
+            return float_results.check_native(
+                paired,
+                capture[identity],
+                THREADS * WORDS,
+                _UNWRITTEN,
+                _ROUNDING * _LARGEST_DOT,
+            )
         if storage_write is not None and output[0] != 0:
             return False, {
                 "reason": "the storage probe must also write zero to outp[0]"
@@ -1535,6 +1547,7 @@ def _execute(
         bit_query = bit_queries.prepare(
             result, runtime, names, data, THREADS, WORDS, _UNWRITTEN
         )
+        paired = float_results.prepare(result, runtime, names, data, THREADS)
         classification = float_predicates.prepare(result, runtime, names, data, THREADS)
         write = None
         if runs_as in ("spirv", "glsl") and (
@@ -1716,6 +1729,7 @@ def _execute(
                 constants,
                 outputs,
                 group,
+                paired=paired if role == "native" else None,
                 bit_query=bit_query if role == "native" else None,
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
