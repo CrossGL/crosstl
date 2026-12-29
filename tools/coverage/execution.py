@@ -415,6 +415,8 @@ def executable(result: Result) -> bool:
         return False
     if vulkan_draws.accepts(result):
         return True
+    if opengl_pairs.applies(result):
+        return opengl_pairs.accepts(result)
     if result.feature.language == "webgl":
         if result.into in webgl_pairs.DEVICES:
             return webgl_pairs.accepts(result)
@@ -433,8 +435,6 @@ def executable(result: Result) -> bool:
         result.feature
     ):
         return False
-    if opengl_pairs.applies(result):
-        return opengl_pairs.accepts(result)
     if gles_vulkan.accepts(result):
         return input_buffers(result.sources[0]) == ("fin",)
     if host := DIRECT_PAIRS.get((result.feature.language, result.into)):
@@ -2979,7 +2979,7 @@ def _label(result: Result) -> str:
         return "gles (Vulkan)"
     own = result.feature.language
     if opengl_pairs.applies(result):
-        return f"{own} to {result.into} (atomic counters)"
+        return f"{own} to {result.into} ({opengl_pairs.label(result)})"
     return f"{own} to {result.into}" if result.into and result.into != own else own
 
 
