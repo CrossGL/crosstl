@@ -51,6 +51,7 @@ from ..ast import (
     iter_ast_child_nodes,
 )
 from ..refusals import WGSLRefusal
+from .type_query_memo import scoped_type_query
 from .wgsl_conditional_effects import parameter_writes_caller
 from .wgsl_loop_continuing import as_statement, for_header_items
 from .wgsl_value_side_effects import (
@@ -114,6 +115,7 @@ class WGSLConditionalTemporariesMixin:
             return TernaryOpNode(expr.left, _boolean(True), expr.right)
         return None
 
+    @scoped_type_query
     def needs_branching(self, value):
         """Whether ``value`` or an expression in it is a conditional that only ``if``/``else`` can evaluate."""
         stack, seen = list(iter_ast_child_nodes(value)), set()

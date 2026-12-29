@@ -19,6 +19,8 @@ from .operator_spellings import c_family_operator_spelling
 _SCALAR_TYPES = frozenset(
     {"float", "double", "half", "float16_t", "int", "uint", "bool"}
 )
+# Slang converts one of these to another where it is used.
+CONVERTIBLE_NUMBERS = frozenset({"int", "uint", "half", "float", "double"})
 
 
 class SlangValueTypesMixin:

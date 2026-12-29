@@ -54,6 +54,7 @@ from .relational_builtins import lower_relational_builtins, wgsl_logical_not_ope
 from .sampler_pairs import canonicalize_separate_textures, separate_texture_names
 from .spirv_union_storage import lower_union_storage
 from .stage_utils import normalize_stage_name, requested_stage_name
+from .type_query_memo import scoped_type_query
 from .wgsl_array_constructors import (
     wgsl_array_constructor,
     wgsl_array_constructor_type,
@@ -2080,6 +2081,7 @@ class WGSLCodeGen(
         visit(root)
         return dict(sorted(specializations.items()))
 
+    @scoped_type_query
     def expression_type(self, expr):
         if isinstance(expr, WaveOpNode):
             return wgsl_wave_result_type(self, expr)

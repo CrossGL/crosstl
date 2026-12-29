@@ -954,6 +954,15 @@ class MetalStatementMixin:
         found = types[index] if index < len(types) else None
         return found if self.is_pointer(found) else None
 
+    def matrix_element_type(self, expected_type, member_types, index):
+        """The type of the matrix member at ``index``, or of a column of the matrix ``expected_type``."""
+        matrix = self.metal_matrix_type_parts(expected_type)
+        if matrix is not None:
+            return f"{matrix[0]}{matrix[2]}"
+        types = list(member_types.values())
+        found = types[index] if index < len(types) else None
+        return found if self.metal_matrix_type_parts(found) else None
+
     def generate_initializer_list(
         self, node, is_main=False, expected_type=None, expected_array=False
     ):
@@ -1009,12 +1018,20 @@ class MetalStatementMixin:
                         element_type = expected_type
                 elif isinstance(element, InitializerListNode) and not element.elements:
                     # `{}` for a pointer member is a null pointer ([dcl.init.list]/3.11).
-                    element_type = self.pointer_member_type(member_types, index)
+                    element_type = self.pointer_member_type(
+                        member_types, index
+                    ) or self.matrix_element_type(expected_type, member_types, index)
                 positional_elements.append(
                     self.generate_initializer_value(element, is_main, element_type)
                 )
 
         elements = named_elements + positional_elements
+        if (
+            not elements
+            and not expected_array
+            and self.metal_matrix_type_parts(expected_type)
+        ):
+            return f"{mapped_type}(0.0)"
         if expected_array:
             return "{" + ", ".join(elements) + "}"
         if self.metal_small_vector_type_parts(expected_type) is not None:
