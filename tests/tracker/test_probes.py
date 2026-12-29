@@ -1,11 +1,13 @@
 """A missing verdict can be investigated independently of translation defects."""
 
 from collections import Counter
+from dataclasses import replace
 
 import pytest
 
 from tests.coverage.issue_cases import backend_row, coverage_report, feature_entry
 from tools.coverage import report
+from tools.coverage.model import Feature, Result
 from tools.tracker import engine, text
 from tools.tracker.model import Issue, items_of
 from tools.tracker.sources import probes
@@ -203,6 +205,56 @@ def test_native_execution_requires_the_same_probe_and_device_even_after_compilat
         language="hlsl",
     )
     (close,) = _plan(_rows(fixed), issue)
+    assert close.kind == "close"
+
+
+def test_alternate_slang_compilers_explain_an_unmeasured_vulkan_probe(tmp_path):
+    def result(name, target):
+        feature = Feature("slang", "function", name, None, target=target)
+        return Result(feature, "input", "supported", validator="slangc", unrun=INVALID)
+
+    cuda = result("cudaBlockIdx", "cuda")
+    hlsl = result("InterlockedCompareExchangeFloatBitwise", "hlsl")
+    entries = [report._verdict(r) for r in (cuda, hlsl)]
+    assert [f["validation_target"] for f in entries] == ["cuda", "hlsl"]
+    for other in (
+        result("abs", ""),
+        replace(cuda, into="hlsl"),
+        replace(cuda, outcome="untested"),
+        replace(cuda, validator=""),
+    ):
+        assert "validation_target" not in report._verdict(other)
+
+    def row(*features):
+        return {
+            **_row(*features, language="slang", direction="input"),
+            "validator": "slangc",
+        }
+
+    data = coverage_report(row(*entries))
+    for name, contents in report.site(data).items():
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(contents)
+    scan = probes.rows(report.load(tmp_path / "coverage.json"), "o/r")
+    (finding,) = scan.findings
+    assert finding.key == "probe/slang/runtime/vulkan-lavapipe"
+    assert "checked as HLSL by dxc" in finding.body
+    assert "checked as CUDA by nvcc" in finding.body
+    assert finding.weight == 2
+    issue = _issue(finding)
+    assert not _plan(scan, issue)
+    legacy = [{k: v for k, v in f.items() if k != "validation_target"} for f in entries]
+    (old,) = _rows(row(*legacy)).findings
+    assert items_of(old.body) == items_of(finding.body)
+    for target in (None, [], "unknown", "cuda\nuntrusted"):
+        (unrelated,) = _rows(row(dict(entries[0], validation_target=target))).findings
+        assert "checked as" not in unrelated.body and "untrusted" not in unrelated.body
+    (mismatch,) = _rows(row(dict(entries[0], validator="other"))).findings
+    assert "checked as" not in mismatch.body
+    assert not _plan(_rows(row(_supported(cuda.feature.name))), issue)
+    measured = [dict(f, unrun=[], runtime="vulkan-lavapipe") for f in entries]
+    (close,) = _plan(_rows(row(*measured)), issue)
     assert close.kind == "close"
 
 
