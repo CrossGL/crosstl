@@ -15,6 +15,7 @@ from ..DirectxAst import (
     UnaryOpNode,
     VariableNode,
 )
+from ..inline_spirv_builtins import is_inline_builtin
 from ..namespaces import declared_variable_names
 from ..shader_record_import import (
     is_hlsl_shader_record,
@@ -379,7 +380,7 @@ class ProgramDeclarationMixin:
         self.record_variable_type(
             node, self.global_variable_types, self.global_resource_array_dims
         )
-        if id(node) in self.legacy_sampler_declaration_ids:
+        if id(node) in self.legacy_sampler_declaration_ids or is_inline_builtin(node):
             return ""
         record = is_hlsl_shader_record(node)
         if record is not None:

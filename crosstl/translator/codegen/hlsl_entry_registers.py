@@ -28,6 +28,7 @@ from ..ast import (
     VariableNode,
     WhileNode,
 )
+from .entry_selection import EntryReach
 from .hlsl_entry_arguments import entry_argument_owner
 from .stage_utils import collect_stage_entry_records
 
@@ -72,11 +73,21 @@ class HlslEntryResources:
         self.ast = ast
         records = collect_stage_entry_records(ast, None, codegen.stage_entry_types())
         self.entries = [entry for _, _, entry in records]
+        self._own_entries = set(self.entries)
         self.stages = [stage for _, stage, _ in records]
         self.functions = [f for f in functions if isinstance(f, FunctionNode)]
         self.sharing = set()
+        self._named_functions = {}
+        for function in self.functions:
+            self._named_functions.setdefault(function.name, []).append(function)
+        self._reach = EntryReach(
+            ast, codegen.function_call_name, codegen.entry_code_nodes
+        )
+        self._initial = None
+        self._read_by = {}
         self._uses = {}
         self._names = None
+        self._groups_using = None
         self._used_by = {}
         self._owners = {
             declaration.name: owner
@@ -92,13 +103,14 @@ class HlslEntryResources:
                 entry, "patchconstantfunc"
             )
             patch = str(patch or "").strip().strip('"')
-            roots = [entry, *(f for f in self.functions if patch and f.name == patch)]
-            names = set(self._initializer_references())
+            roots = [entry, *(self._named_functions.get(patch, ()) if patch else ())]
+            if self._initial is None:
+                self._initial = self._initializer_references()
+            names = set(self._initial)
             for root in roots:
-                reached = self.codegen.entry_reachable_function_names(self.ast, root)
                 names |= self._references(root)
-                for function in self.functions:
-                    if function.name in reached:
+                for name in self._reach.names([root]):
+                    for function in self._named_functions.get(name, ()):
                         names |= self._references(function)
             self._uses[entry] = names
         return self._uses[entry]
@@ -117,20 +129,24 @@ class HlslEntryResources:
         entry point before it has a different resource of that name. A parameter of any other function hides the
         resource.
         """
-        names = set()
-        _read_names(getattr(function, "body", None), set(), names)
-        parameters = {parameter.name for parameter in function.parameters or []}
-        if function in self.entries:
+        if function not in self._read_by:
+            names = set()
+            _read_names(getattr(function, "body", None), set(), names)
+            self._read_by[function] = names - {
+                parameter.name for parameter in function.parameters or []
+            }
+        names = self._read_by[function]
+        if function in self._own_entries:
             # A value the host passes, ``constant uint4& sizes``, is a member of a constant buffer of its own.
             declared = {
                 **self.codegen.hlsl_promoted_entry_constant_members,
                 **self.codegen.hlsl_promoted_entry_resource_parameter_names,
             }
-            return (names - parameters) | {
+            return names | {
                 declared.get(id(parameter), parameter.name)
                 for parameter in function.parameters or []
             }
-        return names - parameters
+        return names
 
     def _initializer_references(self):
         """The names that module-scope initializers read, which every entry point may use."""
@@ -181,16 +197,21 @@ class HlslEntryResources:
 
     def _users(self, resource):
         """The positions in :meth:`_separately_bound` of the compilations that use ``resource``."""
+        if self._groups_using is None:
+            # A library has hundreds of kernels and thousands of resources: look at each kernel once.
+            self._groups_using, self._groups_of = {}, {}
+            for position, group in enumerate(self._separately_bound()):
+                for entry in group:
+                    self._groups_of.setdefault(entry.name, set()).add(position)
+                    for name in self.uses(entry):
+                        self._groups_using.setdefault(name, set()).add(position)
         if resource not in self._used_by:
-            self._used_by[resource] = frozenset(
-                position
-                for position, group in enumerate(self._separately_bound())
-                if any(
-                    self.reads(entry, resource)
-                    or self._owners.get(resource) == entry.name
-                    for entry in group
-                )
-            )
+            using = [
+                self._groups_using.get(name, ())
+                for name in self._declared_names(resource)
+            ]
+            using.append(self._groups_of.get(self._owners.get(resource), ()))
+            self._used_by[resource] = frozenset().union(*using)
         return self._used_by[resource]
 
     def may_share_register(self, first, second):

@@ -106,7 +106,7 @@ def test_each_member_changes_the_observed_device_result(
         return Result(feature, "output", "supported", sources=(native, translated))
 
     # Compile the shared reference once. Each mutation replaces just one column.
-    monkeypatch.setattr(execution, "as_spirv", lru_cache(None)(execution.as_spirv))
+    monkeypatch.setattr(lowering, "lower", lru_cache(None)(lowering.lower))
     cases = [result(source.source)]
     for k in range(columns):
         swapped = source.source.replace(f"r[{k}]", f"r[{(k + 1) % columns}]")

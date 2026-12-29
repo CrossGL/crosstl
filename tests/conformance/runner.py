@@ -208,7 +208,9 @@ def prepare(
             from . import vulkan_resources
 
             vulkan_resources.bind_texture_rows(
-                abi.get("resources", []), case.row_texture_source.read_text()
+                abi.get("resources", []),
+                case.row_texture_source.read_text(),
+                target=case.row_texture_target,
             )
     except InterfaceChanged as error:
         cell.outcome = "harness-error" if route == "reference" else "interface-changed"

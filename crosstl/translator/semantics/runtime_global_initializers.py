@@ -16,6 +16,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from .. import ast as A
+from .builtin_names import is_crossgl_gl_builtin
 from .device_private_globals import (
     _callee_name,
     _entry_ids,
@@ -25,14 +26,15 @@ from .device_private_globals import (
     _reached,
 )
 from .hub_types import TypeScope, _stages, iter_functions
-from .stage_private_variables import _prepend, _walk
+from .stage_private_variables import _module_names, _prepend, _qualifiers, _walk
 from .static_locals import _constant_names, _is_constant
 
-__all__ = ["lower_runtime_global_initializers"]
+__all__ = ["assign_builtin_global_values", "lower_runtime_global_initializers"]
 
 _WGSL = frozenset({"wgsl", "webgpu"})
 _SPIRV = frozenset({"vulkan", "spirv", "spv"})
 _GLSL = frozenset({"opengl", "glsl", "webgl", "gles", "essl"})
+_PRIVATE = frozenset({"static", "private"})
 
 
 def _runs(value, names, functions, constants, target):
@@ -127,10 +129,67 @@ def lower_runtime_global_initializers(program, target) -> int:
         and variable.initial_value is not None
         and _runs(variable.initial_value, names, function_names, constants, target)
     ]
+    if not _assign_in_entry_points(program, moved, owners):
+        return 0
+    for variable in moved:
+        if _declared_type(variable) is None:
+            variable.var_type = variable.vtype = types[id(variable)]
+    return len(moved)
+
+
+def assign_builtin_global_values(program) -> int:
+    """Assign the module variables that start from a built-in input in the entry points that use them.
+
+    A program scope has no ``gl_FrontFacing``: most targets give it to an entry point as a parameter, and a stage may
+    not have it at all. A variable of a module that starts from one, directly or through a function, is a private one
+    even without ``static``, because a host could not set it.
+    """
+    if not isinstance(program, A.ShaderNode):
+        return 0
+    variables = [
+        variable
+        for variable in getattr(program, "global_variables", None) or []
+        if type(variable) is A.VariableNode and variable.initial_value is not None
+    ]
+    if not variables:
+        return 0
+    functions = [f for f in iter_functions(program) if isinstance(f, A.FunctionNode)]
+    names = {
+        node.name
+        for root in (*variables, *functions)
+        for node in _walk(root)
+        if isinstance(node, A.IdentifierNode) and is_crossgl_gl_builtin(node.name)
+    } - _module_names(program)
+    if not names:
+        return 0
+    needs = _helper_needs(functions, names)
+    moved = []
+    for variable in variables:
+        if (
+            _reached(variable.initial_value, needs, names)
+            and _qualifiers(variable) <= _PRIVATE
+            and not getattr(variable, "semantic", None)
+            and _declared_type(variable) is not None
+        ):
+            moved.append(variable)
+            # Another variable that starts from this one follows it.
+            names.add(variable.name)
+            needs = _helper_needs(functions, names)
+    if not _assign_in_entry_points(program, moved, {}):
+        return 0
+    for variable in moved:
+        variable.qualifiers = ["static"]
+        variable.is_mutable = True
+    return len(moved)
+
+
+def _assign_in_entry_points(program, moved, owners):
+    """Write the initializers of ``moved`` at the start of the entry points that use the variables; whether it could."""
+    functions = [f for f in iter_functions(program) if isinstance(f, A.FunctionNode)]
     entries = _entry_ids(program)
     if not moved or not any(id(function) in entries for function in functions):
         # A library keeps its initializers, since nothing in the output would run them.
-        return 0
+        return False
     _make_names_unique(program, functions, moved)
     order = [variable.name for variable in moved]
     helpers = [function for function in functions if id(function) not in entries]
@@ -160,9 +219,7 @@ def lower_runtime_global_initializers(program, target) -> int:
         if assignments:
             _prepend(function, assignments)
     for variable in moved:
-        if _declared_type(variable) is None:
-            variable.var_type = variable.vtype = types[id(variable)]
         variable.initial_value = None
         if hasattr(variable, "value"):
             variable.value = None
-    return len(moved)
+    return True

@@ -1,0 +1,1 @@
+- Helpers with a parameter such as `device atomic_uint&` or `threadgroup atomic_uint&` change the number itself in HLSL, OpenGL and SPIR-V output. HLSL and SPIR-V refused them, and OpenGL changed a copy.

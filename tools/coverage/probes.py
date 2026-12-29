@@ -15,8 +15,10 @@ from dataclasses import dataclass
 from . import (
     constructs,
     execution,
+    extended_arithmetic,
     glam_arrays,
     lanes,
+    opencl_results,
     optix,
     ray_addresses,
     uniform_probes,
@@ -158,12 +160,12 @@ class _Builder:
         payload: bool = False,
         tracing: bool = False,
         half_grid: bool = False,
-        struct_result: bool = False,
+        paired_output: bool = False,
     ):
         self.dialect = dialect
         # Whether a 16-bit float argument is converted from a float input on :data:`_HALF_GRID`.
         self.half_grid = half_grid
-        self.struct_result = struct_result
+        self.paired_output = paired_output
         self.receiver = receiver
         self.interpolant = interpolant
         # Whether the probe declares a payload (:data:`_PAYLOAD_STAGES`).
@@ -478,6 +480,7 @@ class _Builder:
         webgl_draw: bool = False,
         array_shape: tuple[int, ...] = (),
         check_bit_result: bool = False,
+        extended_result: bool = False,
     ) -> tuple[list[str], Type]:
         """Statements that exercise ``name``, and the element type of the output buffer."""
         dialect = self.dialect
@@ -523,6 +526,11 @@ class _Builder:
         if assigned and (not baseline or dialect.language != "crossgl"):
             self.lines += assigned[0]
         call = assigned[1] if assigned else dialect.call(name, arguments)
+        if extended_result:
+            output, stores = extended_arithmetic.stores(
+                dialect, arguments, signature, call, baseline
+            )
+            return self.lines + stores, output
         if (
             name == "concat"
             and result == tuple_of("int", 2)
@@ -553,11 +561,12 @@ class _Builder:
         elif output is None and reading:
             kind, read = reading
             output, stores = self._stored(kind, read.format(call))
-        elif self.struct_result:
-            # GLSL.std.450 FrexpStruct and ModfStruct. The two vec2s occupy disjoint
-            # lanes, so dropping either the return value or the out argument is observable.
-            output = Type("float", (4,))
-            second = dialect.cast(result, arguments[1])
+        elif self.paired_output:
+            # Keep both vec2s of GLSL.std.450 FrexpStruct and ModfStruct, or
+            # both scalar results of the OpenCL math call. Read the local that
+            # OpenCL passed by address after the call has written it.
+            output = Type("float", (4 if result.shape else 2,))
+            second = dialect.cast(result, arguments[-1].removeprefix("&"))
             stores = [
                 dialect.declare(result, "r", call),
                 dialect.store(dialect.construct(output, ["r", second])),
@@ -846,7 +855,13 @@ def build(
         feature.stage in _PAYLOAD_STAGES,
         feature.stage == _TRACING_STAGE,
         feature.language in _TOWARD_ZERO,
-        struct_result=feature.group == "glsl-std-450" and feature.name in STRUCT_FORMS,
+        paired_output=(
+            feature.group == "glsl-std-450"
+            and feature.name in STRUCT_FORMS
+            or not uniforms
+            and language in ("opencl", "crossgl")
+            and opencl_results.accepts(feature)
+        ),
     )
     if feature.language == language == "gles":
         from . import gles_image_functions
@@ -894,6 +909,11 @@ def build(
             and feature.category == "function"
             and feature.name in _BIT_QUERIES.get(feature.language, ())
             and language in (feature.language, "crossgl")
+        ),
+        extended_result=(
+            not uniforms
+            and language in ("glsl", "gles", "crossgl")
+            and extended_arithmetic.accepts(feature, building=True)
         ),
     )
     buffers = [

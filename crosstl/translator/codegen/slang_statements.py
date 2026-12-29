@@ -44,6 +44,13 @@ class SlangStatementsMixin:
             return node.name
         return None
 
+    stencil_conversion = None
+
+    def slang_return(self, value):
+        if self.stencil_conversion:
+            value = f"{self.stencil_conversion}({value})"
+        return f"return {value};"
+
     def emit_function_body_statement(self, statement, statement_index, rewrite):
         if (
             rewrite is not None
@@ -56,7 +63,7 @@ class SlangStatementsMixin:
             value = self.slang_precise_returned_value(
                 rewrite["value"], value, rewrite["return_type_name"]
             )
-            return f"{self.indent()}return {value};"
+            return f"{self.indent()}{self.slang_return(value)}"
         return self.emit_statement(statement)
 
     def emit_statement(self, node):
@@ -158,7 +165,7 @@ class SlangStatementsMixin:
             value = self.slang_precise_returned_value(
                 node.value, value, self.current_function_return_type
             )
-            return self.statement_with_prelude(prelude, f"return {value};")
+            return self.statement_with_prelude(prelude, self.slang_return(value))
         elif isinstance(node, AssignmentNode):
             return self.generate_assignment_statement(node)
         elif isinstance(node, ExpressionStatementNode):
@@ -362,7 +369,7 @@ class SlangStatementsMixin:
             return_type,
         )
         value = self.slang_precise_returned_value(node.expression, value, return_type)
-        return self.statement_with_prelude(prelude, f"return {value};")
+        return self.statement_with_prelude(prelude, self.slang_return(value))
 
     def generate_for_header_statement(self, node, atomic_value_context=None):
         if atomic_value_context is not None:

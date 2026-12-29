@@ -117,6 +117,23 @@ def _score(group: list[Result]) -> dict:
     }
 
 
+def timed_out(entry: dict, feature: dict) -> str:
+    """The checker with no verdict, independent of the reported score and diagnostic text."""
+    tool = feature.get("validation_timeout")
+    if (
+        tool
+        and tool == validators.TOOLS.get(entry.get("target") or entry.get("language"))
+        and feature.get("validator", entry.get("validator", tool)) == tool
+        and feature.get("outcome") in ("untested", "wrong")
+        and not any(
+            feature.get(key)
+            for key in ("runtime", "runtime_failures", "linked", "rejected")
+        )
+    ):
+        return tool
+    return ""
+
+
 def _verdict(result: Result) -> dict:
     """Evidence for this feature, kept separately from the row or cell totals."""
     language = result.into or result.feature.language
@@ -124,6 +141,11 @@ def _verdict(result: Result) -> dict:
         "name": result.feature.name,
         "category": result.feature.category,
         "outcome": result.outcome,
+        **(
+            {"validation_timeout": result.validation_timeout}
+            if result.validation_timeout
+            else {}
+        ),
         **({"rust_profile": result.rust_profile} if result.rust_profile else {}),
         **(
             {"validator": result.validator}

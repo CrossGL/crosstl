@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from crosstl.backend.CUDA.preprocessor import CudaPreprocessor
@@ -106,7 +108,8 @@ def test_has_include_looks_headers_up_on_the_include_path(cls, tmp_path):
     assert tokens(output) == ["found", "absent", "defined"]
 
 
-def test_has_include_next_searches_only_later_include_directories(tmp_path):
+@pytest.mark.parametrize("path_type", [str, Path])
+def test_has_include_next_searches_only_later_include_directories(tmp_path, path_type):
     first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir()
     second.mkdir()
@@ -115,12 +118,22 @@ def test_has_include_next_searches_only_later_include_directories(tmp_path):
     (second / "shared.h").write_text(probe)
     preprocessor = HLSLPreprocessor(include_paths=[str(first), str(second)])
     assert tokens(
-        preprocessor.preprocess(probe, file_path=str(first / "shared.h"))
+        preprocessor.preprocess(probe, file_path=path_type(first / "shared.h"))
     ) == ["next"]
     preprocessor = HLSLPreprocessor(include_paths=[str(first), str(second)])
     assert tokens(
-        preprocessor.preprocess(probe, file_path=str(second / "shared.h"))
+        preprocessor.preprocess(probe, file_path=path_type(second / "shared.h"))
     ) == ["last"]
+
+
+@pytest.mark.parametrize("cls", ALL, ids=lambda cls: cls.__name__)
+def test_file_may_be_named_by_a_path(tmp_path, cls):
+    (tmp_path / "scale.h").write_text("SCALE\n")
+    preprocessor = cls(include_paths=[str(tmp_path)])
+    output = preprocessor.preprocess(
+        '#include "scale.h"\n', file_path=tmp_path / "k.shader"
+    )
+    assert tokens(output) == ["SCALE"]
 
 
 @pytest.mark.parametrize("cls", SYSTEM_HEADERS, ids=lambda cls: cls.__name__)

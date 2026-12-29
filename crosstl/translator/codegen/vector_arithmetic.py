@@ -359,6 +359,8 @@ class VectorArithmeticMixin:
             if right_info:
                 return right_type
             return left_type or right_type
+        if isinstance(node, AssignmentNode):
+            return self.expression_result_type(node.target)
         if isinstance(node, UnaryOpNode):
             return self.expression_result_type(node.operand)
         if isinstance(node, TernaryOpNode):

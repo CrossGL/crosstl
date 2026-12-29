@@ -14,6 +14,7 @@ waits for that binding (unreachable_constrained_callers.py), in the next.
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import re
 from typing import Any
@@ -23,7 +24,11 @@ from .preprocessing.support import (
     SPECIALIZATIONS_PER_EXPLICIT_INSTANTIATION,
 )
 
-__all__ = ["allow_written_specializations", "constrained_call_references"]
+__all__ = [
+    "allow_written_specializations",
+    "constrained_call_references",
+    "spans_without_calls",
+]
 
 
 def constrained_call_references(
@@ -88,3 +93,29 @@ def allow_written_specializations(
         DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
         + SPECIALIZATIONS_PER_EXPLICIT_INSTANTIATION * count,
     )
+
+
+def spans_without_calls(
+    calls: list[Any],
+    body_spans: list[tuple[int, int]],
+    template_spans: list[tuple[int, int]],
+    structs: list[Any],
+) -> list[tuple[int, int]]:
+    """``template_spans`` and those of ``body_spans`` that hold none of ``calls``, which need no types of locals.
+
+    A call reads the variables of its own function, of its class and of the file. Libraries share headers with
+    hundreds of helpers of which a program's kernels call a few constrained ones.
+    """
+    positions = sorted(call.span[0] for call in calls)
+    owners = []  # The outermost structures.
+    for span in sorted(struct.span for struct in structs):
+        if not owners or owners[-1][1] <= span[0]:
+            owners.append(span)
+    unread = []
+    for start, end in body_spans:
+        owner = bisect.bisect_right(owners, (start, end)) - 1
+        if bisect.bisect_left(positions, start) == bisect.bisect_left(
+            positions, end
+        ) and (owner < 0 or owners[owner][1] <= start):
+            unread.append((start, end))
+    return sorted(template_spans + unread)

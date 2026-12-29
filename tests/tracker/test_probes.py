@@ -401,6 +401,20 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
     "name,group,unchecked,reason",
     [
         (
+            "modf",
+            "math",
+            "mod",
+            "native OpenCL math results differ from the expected pair\n"
+            "Native word 9 is 0x00000000, expected -0 within 0.",
+        ),
+        (
+            "remquo",
+            "math",
+            "remainder",
+            "native OpenCL math results differ from the expected pair\n"
+            "Native word 1 is 0x00000000, expected 2 within 0.",
+        ),
+        (
             "as_float",
             "as-type",
             "as_half",
@@ -438,6 +452,12 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native work-item or workgroup result differs from the host grid",
         ),
         (
+            "convert_float_rtp",
+            "explicit-conversions",
+            "convert_double_rtp",
+            "native signed integer conversion differs from the expected binary32 words",
+        ),
+        (
             "get_global_linear_id",
             "work-item",
             "get_num_sub_groups",
@@ -448,6 +468,25 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "cl_khr_subgroup_shuffle",
             "sub_group_reduce_add",
             "native subgroup result differs from the verified lane layout",
+        ),
+        (
+            "vstoren",
+            "vector-data-load-and-store",
+            "vstore_halfn",
+            "native vector result differs from the expected words\n"
+            "Native word 3 is 0x3f800000, expected 0x40000000.",
+        ),
+        (
+            "shuffle2",
+            "miscellaneous-vector",
+            "shuffle4",
+            "native vector result differs from the expected words",
+        ),
+        (
+            "cross",
+            "geometric",
+            "dot",
+            "native vector result differs from the expected words",
         ),
     ],
 )

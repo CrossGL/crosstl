@@ -33,6 +33,7 @@ from ..ast import (
 from .array_utils import get_array_size_from_node
 from .assignment_values import is_reevaluable_place
 from .rust_gpu_builtins import BARRIERS
+from .rust_gpu_mesh import is_mesh_line_store
 from .rust_gpu_ray_queries import rust_gpu_ray_query_declaration
 from .rust_gpu_subgroups import generate_rust_gpu_wave_op, rust_gpu_wave_result_type
 
@@ -855,4 +856,8 @@ class RustStatementMixin:
                 "the stored value cannot be read back"
             )
         assignment = self.generate_assignment(node)
+        if self.rust_mesh_modes and is_mesh_line_store(
+            self, target, getattr(node, "operator", "=")
+        ):
+            return assignment
         return f"{{ {assignment}; {self.generate_expression(target)} }}"

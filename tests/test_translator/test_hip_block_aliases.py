@@ -66,3 +66,31 @@ def test_shadowing_a_record_alias_in_one_branch(tmp_path, target):
         source_options={"threadgroup_size": (64, 1, 1)},
     )
     assert list(out) == [3 * i + (i + 6 if i % 2 else 8) for i in range(64)] + [-77] * 4
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_the_outer_scalar_alias_controls_integer_division(tmp_path, target):
+    code = """
+    __global__ void lookup(int *out) {
+        int i = int(threadIdx.x);
+        typedef int T;
+        int add = 0;
+        if (i % 2 == 1) {
+            typedef float T;
+            T inner = 5.5f;
+            add = int(inner * 2);
+        }
+        T after = i;
+        out[i] = int((after / 2) * 2) + add;
+    }
+    """
+    (out,) = kernel_values(
+        tmp_path,
+        code,
+        target,
+        [("i", [-77] * 68)],
+        1,
+        suffix=".hip",
+        source_options={"threadgroup_size": (64, 1, 1)},
+    )
+    assert list(out) == [i // 2 * 2 + 11 * (i % 2) for i in range(64)] + [-77] * 4

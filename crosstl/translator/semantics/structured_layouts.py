@@ -1298,7 +1298,11 @@ class _Rewriter:
                 )
                 return self.update(place, node.operator[0], one)
         if isinstance(node, A.FunctionCallNode):
-            return self.function_call(node)
+            result = self.function_call(node)
+            if call_name(node) in _ATOMICS and call_name(result) == "int":
+                # The previous value is not used. HLSL reads ``int(previous);`` as a declaration.
+                return result.arguments[0]
+            return result
         return self.expression(node)
 
     def update(self, place, operator, value, value_type=None):

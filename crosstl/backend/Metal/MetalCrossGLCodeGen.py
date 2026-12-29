@@ -662,8 +662,8 @@ class MetalToCrossGLConverter(
         if getattr(self, "no_contraction_scope", False):
             linkage_annotations.append("@precise")
         code += "    " * indent
-        implicit_buffer_bindings = (
-            self.apply_implicit_stage_entry_buffer_bindings(func) if stage_entry else []
+        implicit_bindings = (
+            self.apply_implicit_stage_entry_bindings(func) if stage_entry else []
         )
         previous_variable_types = self.current_variable_types
         self.current_variable_types = dict(self.global_variable_types)
@@ -758,7 +758,7 @@ class MetalToCrossGLConverter(
         finally:
             self.current_parameter_scope = previous_parameter_scope
             self.current_elided_parameter_uses = previous_elided_parameter_uses
-            for param, attributes in implicit_buffer_bindings:
+            for param, attributes in implicit_bindings:
                 param.attributes = attributes
             self.pop_identifier_scope()
             self.template_binding_shadow_scopes.pop()
@@ -1200,6 +1200,9 @@ float {scalar}(float base, float exponent) {{
             if not isinstance(attr, AttributeNode):
                 continue
             name = attr.name
+            if name == "post_depth_coverage":
+                # A layout of the stage: see generate_fragment_execution_layouts.
+                continue
             args = (
                 [self.format_metadata_argument(a) for a in attr.args]
                 if attr.args

@@ -626,12 +626,33 @@ def as_spirv(
         **({"rust_profile": rust_profile} if rust_profile else {}),
     )
     if diagnostics is not None and not assembly and log.strip():
-        diagnostics.append(_excerpt(log))
+        diagnostics.append(log)
     if language == "hlsl":
         return lowering.with_image_bindings(lowering.without_unused_counters(assembly))
     if language == "rust" and assembly:
         return lowering.without_unused_capabilities(assembly)
     return assembly
+
+
+_EMISSION_ERROR = re.compile(
+    r"^error\[(E[0-9]{4,5})\]:[^\n]*"
+    r"(?:\n[ \t]*--> probe(\.rs|\.slang):([1-9][0-9]{0,6}):([1-9][0-9]{0,5})$)?",
+    re.MULTILINE,
+)
+
+
+def _missing_module(role: str, language: str, diagnostics: list[str]) -> str:
+    """Identify an unmeasured shader without publishing paths, source lines or free-form compiler output."""
+    match = _EMISSION_ERROR.search(diagnostics[0]) if diagnostics else None
+    if not match:
+        return role
+    code, suffix, line, column = match.groups()
+    location = (
+        f", line {line}, column {column}"
+        if suffix == validators.SUFFIX[language]
+        else ""
+    )
+    return f"{role} ({code}{location})"
 
 
 def inputs(buffer: str, atomic: bool = False):
@@ -1551,29 +1572,28 @@ def _execute(
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that
             # stands in for another language's is compared under Direct3D's layout at both ends.
             cell = _cell(result)
-            translation_errors = [] if cell else None
+            roles = ("native", "translated")
+            errors = {"native": [], "translated": []}
             texts = [
                 as_spirv(
                     spoken,
                     text,
                     dx_layout=cell and (role == "native" or bool(result.reference)),
-                    diagnostics=translation_errors if role == "translated" else None,
+                    diagnostics=errors[role],
                     **(
                         {"rust_profile": result.rust_profile}
                         if spoken == "rust" and result.rust_profile
                         else {}
                     ),
                 )
-                for role, spoken, text in zip(
-                    ("native", "translated"), languages(result), result.sources
-                )
+                for role, spoken, text in zip(roles, languages(result), result.sources)
             ]
             if not all(texts):
-                if texts[0] and translation_errors:
+                if cell and texts[0] and errors["translated"]:
                     # Only compilation is known here. The reference has not run yet.
                     compiler = validators.TOOLS[result.into]
                     skipped[index] = (
-                        f"{compiler} writes no SPIR-V for the translation\n{translation_errors[0]}"
+                        f"{compiler} writes no SPIR-V for the translation\n{_excerpt(errors['translated'][0])}"
                         + (f"\n{STAND_IN}." if result.reference else "")
                     )
                     continue
@@ -1586,6 +1606,15 @@ def _execute(
                 )
                 verb = "writes" if len(failed) == 1 else "write"
                 skipped[index] = f"{' and '.join(failed)} {verb} no SPIR-V for it"
+                if result.direction != PAIR:
+                    # The same compiler builds both shaders of a row. Name each missing
+                    # module without inferring that a shader compiled on its own has run.
+                    missing = [
+                        _missing_module(role, result.feature.language, errors[role])
+                        for role, text in zip(roles, texts)
+                        if not text
+                    ]
+                    skipped[index] += "\nMissing SPIR-V: " + " and ".join(missing)
                 continue
             if (
                 cell
@@ -1636,7 +1665,9 @@ def _execute(
         if half_reference is not None:
             within, floating = None, False
         elif _cell(result):
-            within = rounding(texts)
+            # Approximate arithmetic introduced by a translation cannot relax
+            # an exact word transfer, even when its output type is float.
+            within = None if bit_query is not None else rounding(texts)
             floating = within is not None
         else:
             within = None
@@ -1722,13 +1753,14 @@ def _execute(
                 storage_write=view,
                 classification=classification if role == "native" else None,
             )
-            # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
+            # Supply the same texels when the target widens a 1D image to a single row.
             if (
                 role == "translated"
-                and result.into == "wgsl"
+                and result.into in {"wgsl", "gles"}
                 and _IMAGE_1D.search(texts[0])
             ):
                 case.row_texture_source = paths[0]
+                case.row_texture_target = result.into
             cases.append(case)
             environments[identity] = _assembly_environment(
                 language=runs_as, source=text
@@ -2096,7 +2128,7 @@ def comparison_tools(results: list[Result]) -> set[str]:
     comparisons = {
         (device, languages(result))
         for result in results
-        if result.direction == PAIR or gles_vulkan.accepts(result)
+        if result.direction == PAIR or _gles_vulkan_row(result)
         for device in (result.runtime, *result.runtime_failures)
         if device
     }
@@ -2436,7 +2468,7 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
         if (
             not result.into
             and result.feature.language in _DIRECT
-            and not gles_vulkan.accepts(result)
+            and not _gles_vulkan_row(result)
         ):
             if result.feature.language in direct:
                 direct[result.feature.language].append((index, result))
@@ -2582,8 +2614,17 @@ def _kept(runtimes: str) -> executed.Kept | None:
     return executed.open_kept(runtimes, identities)
 
 
+def _gles_vulkan_row(result: Result) -> bool:
+    """Route an eligible ES row by its profile. Compute and graphics check eligibility separately."""
+    return (
+        result.feature.language == "gles"
+        and result.feature.target == "vulkan"
+        and not result.into
+    )
+
+
 def _label(result: Result) -> str:
-    if gles_vulkan.accepts(result):
+    if _gles_vulkan_row(result):
         return "gles (Vulkan)"
     own = result.feature.language
     return f"{own} to {result.into}" if result.into and result.into != own else own
@@ -2634,7 +2675,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
                 for r in results
                 if r.feature.language != "gles"
                 or r.into
-                or gles_vulkan.accepts(r) == vulkan
+                or _gles_vulkan_row(r) == vulkan
             ]
     # A WebGPU readback alone cannot establish that ordinary WGSL execution works for this row or cell.
     needs_naga = {

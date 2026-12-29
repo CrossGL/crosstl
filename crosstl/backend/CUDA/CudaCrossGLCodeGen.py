@@ -101,7 +101,10 @@ from .texture_elements import (
 )
 from .texture_elements import TextureElementMixin, typed_texture_sampler
 from .union_layout_import import UnionLayoutContracts
-from .unreferenced_functions import drop_unreferenced_functions
+from .unreferenced_functions import (
+    drop_unreferenced_functions,
+    drop_unused_static_variants,
+)
 
 # Warp intrinsics CrossGL keeps as CUDA calls; __syncwarp is a statement (visit_SyncNode).
 CUDA_WARP_INTRINSIC_CALLS = (frozenset(SHUFFLES) | OTHER_WARP_INTRINSICS) - {
@@ -416,6 +419,7 @@ class CudaToCrossGLConverter(
             derived=flatten_base_structures(ast_node, self.refuse_import),
         )
         lower_struct_methods(ast_node, self.refuse_import)
+        drop_unused_static_variants(ast_node)
         lower_bit_fields(ast_node, TypeReader(ast_node), self.refuse_import)
         hoist_static_locals(
             ast_node,

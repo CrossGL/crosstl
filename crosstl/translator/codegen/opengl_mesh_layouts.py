@@ -23,6 +23,7 @@ from .glsl_host_workgroup_size import (
     glsl_host_workgroup_layout,
     glsl_program_host_workgroup_size_ids,
 )
+from .glsl_post_depth_coverage import post_depth_coverage_layout
 from .glsl_tessellation_modes import merge_control_stage_modes
 from .glsl_view_index import vertex_view_count_layout
 from .host_workgroup_size_ids import is_host_sized_workgroup
@@ -406,6 +407,7 @@ class OpenGLMeshLayoutMixin:
             func, {"early_fragment_tests"}, stage_layout_qualifiers, "in"
         ):
             code += "layout(early_fragment_tests) in;\n"
+        code += post_depth_coverage_layout(stage_layout_qualifiers)
         code += fragment_interlock_layout(self, func, stage_layout_qualifiers)
 
         blend_support = self.glsl_fragment_blend_support_layout_parts(

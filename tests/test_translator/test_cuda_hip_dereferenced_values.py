@@ -127,6 +127,27 @@ def test_swizzle_target_moves_the_pointer_once(tmp_path, name, operator, backend
 
 
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
+@pytest.mark.parametrize("operator", ["=", "+="])
+@pytest.mark.parametrize("name", MOVING_TARGETS)
+def test_value_of_a_swizzle_assignment_moves_the_pointer_once(
+    tmp_path, name, operator, backend
+):
+    target, written = MOVING_TARGETS[name]
+    path = tmp_path / "kernel.cl"
+    path.write_text(
+        f"__kernel void run({PARAMETERS}) {{ float2 a[4]; int i = 0;"
+        " a[1] = (float2)(1, 2); a[2] = (float2)(3, 4); __private float2 *t = a + 1;"
+        f" float2 r = ({target} {operator} (float2)(5, 6));"
+        f" f[0] = a[{written + 1}].x; f[1] = a[{written + 1}].y; f[2] = r.x; f[3] = r.y;"
+        " o[0] = (int)(t - a) - 1 + i; }"
+    )
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    x, y = [[1, 2], [3, 4]][written] if operator == "+=" else [0, 0]
+    moved = -1 if name == "back" else 1
+    assert run(tmp_path, code) == [x + 6, y + 5, y + 5, x + 6, moved]
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
 def test_value_read_through_a_moving_pointer(tmp_path, backend):
     path = tmp_path / "kernel.cl"
     path.write_text(

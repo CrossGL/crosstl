@@ -8,12 +8,13 @@ rust-gpu for Vulkan 1.2 with SPV_EXT_mesh_shader, as the coverage harness compil
 
 from __future__ import annotations
 
+import re
 import subprocess
 
 import pytest
 
 from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
-from tools.coverage import rustgpu
+from tools.coverage import rustgpu, validators
 
 from .test_codegen.test_rust_codegen import generate_code, parse_code, tokenize_code
 
@@ -129,6 +130,102 @@ def test_line_and_point_topologies(topology, index_type, mode, builtin, tmp_path
     assert f"output_primitives_ext = 1, {mode}))]" in code, code
     assert f"#[spirv({builtin})] prims:" in code
     _assert_mesh_crate_compiles(code, tmp_path)
+
+
+def _line_output(body):
+    return _rust(
+        _mesh(
+            "@ vertices out Vertex verts[2], @ indices out uvec2 idx[2], uint li @ SV_GroupIndex",
+            "SetMeshOutputCounts(2, 2); verts[0].position = vec4(0.0); " + body,
+            topology="line",
+        )
+    )
+
+
+def test_line_indices_retain_their_whole_vector_store(tmp_path):
+    code = _line_output(
+        "uint cgl_line_indices = li; uvec2 other[2]; other[0] = uvec2(0, 1); "
+        "idx[cgl_line_indices] = other[0];"
+    )
+    assert "other[0] = UVec2::new(0, 1);" in code
+    assert "let cgl_line_indices_: UVec2 = other[0];" in code
+    assert "dst = in(reg) &mut idx[cgl_line_indices as usize]" in code
+    assert code.count("OpStore {dst} %pair") == 1
+    _assert_mesh_crate_compiles(code, tmp_path)
+    module = str(tmp_path / "generated.spv")
+    validate = validators.command("spirv-val")
+    if validate:
+        subprocess.run([*validate, "--target-env", "vulkan1.2", module], check=True)
+    disassemble = validators.command("spirv-dis")
+    if disassemble:
+        asm = subprocess.check_output([*disassemble, "--raw-id", module], text=True)
+        (indices,) = re.findall(
+            r"OpDecorate (%\d+) BuiltIn PrimitiveLineIndicesEXT", asm
+        )
+        # Exactly one index into the array, with no further access to a lane.
+        (ptr,) = re.findall(
+            rf"(%\d+) = Op(?:InBounds)?AccessChain %\d+ {indices} %\d+$", asm, re.M
+        )
+        assert len(re.findall(rf"OpStore {ptr} %\d+\b", asm)) == 1
+        assert not re.search(
+            rf"(?:OpLoad|Op(?:InBounds)?AccessChain) %\d+ {ptr}\b", asm
+        )
+
+
+def test_line_assignment_value_and_following_read_use_the_local_once(tmp_path):
+    code = _line_output(
+        "uint j = 0u; idx[0] = uvec2(j++, 1u); uvec2 saved = idx[0]; "
+        "uvec2 pair = (idx[1] = saved); verts[pair.y].position = vec4(0.5);"
+    )
+    assert code.count("j += 1;") == 1
+    assert code.count("idx[0]") == code.count("idx[1]") == 1
+    assert code.count("OpStore {dst} %pair") == 2
+    assert "let idx_local: UVec2" in code
+    _assert_mesh_crate_compiles(code, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("idx[0].x = 0u", "idx[0].y = 1u"),
+        ("idx[0].y = 1u", "idx[0].x = 0u"),
+        ("idx[0][0] = 0u", "idx[0][1] = 1u"),
+        ("idx[0].g = 1u", "idx[0].r = 0u"),
+    ],
+)
+def test_adjacent_literal_endpoints_use_one_store(first, second):
+    code = _line_output(f"{first}; {second};")
+    assert "UVec2::new(0, 1)" in code
+    assert code.count("idx[0]") == code.count("OpStore {dst} %pair") == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "idx[0].x = 0u; idx[1].y = 1u;",
+        "idx[0].x = 0u; idx[0].x = 1u;",
+        "idx[li].x = 0u; idx[li].y = 1u;",
+        "idx[0].x = li; idx[0].y = 1u;",
+        "idx[0].x = uint(li); idx[0].y = 1u;",
+        "if (li == 0u) { uvec2 idx[2]; idx[0].x = 0u; idx[0].y = 1u; }",
+        "uint n = li; idx[0].x = n++; idx[0].y = 1u;",
+        "idx[0].x = 0u; uint n = li; idx[0].y = 1u;",
+        "if (li == 0u) { idx[0].x = 0u; } idx[0].y = 1u;",
+        "uvec2 other[1]; other[0].x = 0u; other[0].y = 1u;",
+    ],
+)
+def test_line_pairs_must_be_proven_in_the_same_block(body):
+    assert "OpStore {dst} %pair" not in _line_output(body)
+
+
+def test_adjacent_components_do_not_supply_a_whole_element_for_readback():
+    with pytest.raises(RustLoweringRefused, match="write-only in Vulkan"):
+        _line_output("idx[0].x = 0u; idx[0].y = 1u; idx[1] = idx[0];")
+
+
+def test_line_unknown_element_is_still_write_only():
+    with pytest.raises(RustLoweringRefused, match="write-only in Vulkan"):
+        _line_output("idx[0] = uvec2(0, 1); idx[1] = idx[li];")
 
 
 _TASK = """
@@ -426,3 +523,19 @@ def test_mesh_whole_array_call_does_not_leave_a_stale_element():
                 extra="uint next(inout uint n[3]) { n[0] += 1u; return n[0]; }",
             )
         )
+
+
+def test_nested_array_shadow_is_not_the_mesh_line_output(tmp_path):
+    code = _line_output(
+        "uint idx_1 = 1u; idx[0] = uvec2(0u, 1u); "
+        "if (li == 0u) { vec2 idx[1]; idx[0] = vec2(1.0, 0.0); "
+        "verts[0].position = vec4(idx[0].x); } "
+        "idx[1] = uvec2(idx_1, 0u);"
+    )
+    assert "let mut idx_2: [Vec2; 1]" in code
+    assert "idx_2[0] = Vec2::new(1.0, 0.0);" in code
+    assert "Vec4::new(idx_2[0].x" in code
+    assert code.count("OpStore {dst} %pair") == 2
+    assert "dst = in(reg) &mut idx[0]" in code
+    assert "dst = in(reg) &mut idx[1]" in code
+    _assert_mesh_crate_compiles(code, tmp_path)

@@ -352,6 +352,17 @@ class SlangCallExpressionMixin:
         ):
             args = self.generate_struct_constructor_arguments(callee, node.args)
             return f"{self.convert_type(callee)}({args})"
+        if isinstance(callee, str) and callee not in self.user_function_names:
+            resize = slang_resize_constructor(self, callee, node.args)
+            if resize is not None:
+                return resize
+            matrix_constructor = self.hlsl_matrix_orientation.constructor(
+                callee,
+                node.args,
+                lambda arg: self.generate_expression_with_expected(arg, None),
+            )
+            if matrix_constructor is not None:
+                return matrix_constructor
         bitcast_callee = self.slang_bitcast_intrinsic_callee(callee)
         if isinstance(callee, str) and callee in self.user_function_names:
             buffer_argument_refusal = slang_buffer_out_argument_refusal(self, node)
@@ -367,17 +378,6 @@ class SlangCallExpressionMixin:
             args = ", ".join(
                 [self.generate_expression_without_expected(arg) for arg in node.args]
             )
-        if isinstance(callee, str) and callee not in self.user_function_names:
-            resize = slang_resize_constructor(self, callee, node.args)
-            if resize is not None:
-                return resize
-            matrix_constructor = self.hlsl_matrix_orientation.constructor(
-                callee,
-                node.args,
-                lambda arg: self.generate_expression_with_expected(arg, None),
-            )
-            if matrix_constructor is not None:
-                return matrix_constructor
         callee = self.convert_type(callee)
         if (
             callee == "saturate"

@@ -274,7 +274,12 @@ def render_entries(
     index_ranges="assumed",
     max_workers=1,
 ):
-    """Import once for selected entries, or discover the kernels during import if names is None."""
+    """Import once for selected entries, or discover the kernels during import if names is None.
+
+    Some passes follow pointers through the whole program and change nothing where one kernel has a pointer that they
+    cannot follow. So a kernel that is refused beside others is translated once more alone, as its artifact must be
+    the one that :func:`crosstl.translate` returns for this entry point.
+    """
     from . import _crosstl
     from .translator.codegen import get_codegen
     from .translator.codegen.index_range_contracts import check_index_ranges
@@ -299,12 +304,32 @@ def render_entries(
             word_views=word_views,
         )
     )
-    target = import_or_view_words(import_target)
+
+    def alone(name):
+        artifacts, _entries = render_entries(
+            file_path,
+            backend,
+            source_backend,
+            [name],
+            format_output,
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
+            narrow_buffer_layout=narrow_buffer_layout,
+            index_ranges=index_ranges,
+        )
+        return artifacts[name]
+
+    try:
+        target = import_or_view_words(import_target)
+    except ValueError:
+        if names is None or len(names) < 2:
+            raise
+        return {name: alone(name) for name in names}, ()
     generator = get_codegen(target.requested_backend)
     copies = callable(getattr(generator, "entry_scoped_ast", None))
     check_index_ranges(index_ranges)
     target.index_ranges = index_ranges
-    artifacts = {}
     selected = (
         names
         if names is not None
@@ -328,11 +353,26 @@ def render_entries(
         return code
 
     batch = parallel_entries(generator, target, selected, max_workers)
-    for name in selected:
-        code = batch.get(name)
-        if code is None:
-            code = generate_entry(name)
-        artifacts[name] = _crosstl._finish_output(
-            code, target.normalized_backend, format_output, None
-        )
+
+    def render(name):
+        try:
+            code = batch.get(name)
+            return _crosstl._finish_output(
+                generate_entry(name) if code is None else code,
+                target.normalized_backend,
+                format_output,
+                None,
+            )
+        except ValueError as error:
+            if len(selected) < 2:
+                raise
+            refusal = error
+        try:
+            return alone(name)
+        except ValueError:
+            if names is None:
+                raise refusal from None
+            raise
+
+    artifacts = {name: render(name) for name in selected}
     return artifacts, target.kernel_entries

@@ -184,6 +184,7 @@ from .slang_stage_attributes import SlangStageAttributesMixin
 from .slang_stage_interface import SlangStageInterfaceMixin
 from .slang_stage_parameters import SlangStageParametersMixin
 from .slang_statements import SlangStatementsMixin
+from .slang_stencil import stencil_boundary
 from .slang_storage_instances import lower_slang_storage_instances
 from .slang_structured_atomics import structured_buffer_atomic_location
 from .slang_structured_buffers import SlangStructuredBuffersMixin
@@ -215,6 +216,7 @@ from .slang_workgroup_atomics import SlangWorkgroupAtomics, workgroup_variable_n
 from .slang_workgroup_size import SlangWorkgroupSizeConstants
 from .spirv_union_storage import lower_union_storage
 from .storage_parameter_texels import StorageParameterTexels
+from .type_query_memo import scoped_type_query
 
 _BOOLEAN_RESULT_OPERATORS = frozenset({"==", "!=", "<", "<=", ">", ">=", "&&", "||"})
 
@@ -354,6 +356,7 @@ class SlangCodeGen(
         self.helper_name_aliases = {}
         self.user_symbol_names = set()
         self.slang_variable_names = set()
+        self.stencil_names = set()
         self.slang_scalar_buffer_names = set()
         self.current_function_return_type = None
         self.current_shader_type = None
@@ -608,6 +611,7 @@ class SlangCodeGen(
             self.workgroup_size_constants = SlangWorkgroupSizeConstants(ast)
             self.helper_name_aliases = {}
             self.user_symbol_names = self.collect_user_symbol_names(ast)
+            self.stencil_names.clear()
             variables = [
                 node
                 for node in self.walk_ast(ast)
@@ -1199,16 +1203,14 @@ class SlangCodeGen(
             return f"{declaration} = {initial_expr};\n"
         return f"{declaration};\n"
 
-    def generate_struct(self, node):
+    def generate_struct(self, node, *, export_name=None, export_types=None):
         if isinstance(node, EnumNode):
             return ""
         if getattr(node, "name", None) in self.generic_enum_struct_definitions:
             return ""
         if getattr(node, "name", None) in self.glsl_buffer_block_struct_names:
             return ""
-        result = (
-            f"struct {node.name}{self.slang_dynamic_objects.bases(node.name)}\n{{\n"
-        )
+        result = f"struct {export_name or node.name}{self.slang_dynamic_objects.bases(node.name)}\n{{\n"
         self.indent_level += 1
 
         members = getattr(node, "members", [])
@@ -1241,6 +1243,8 @@ class SlangCodeGen(
                 f"struct member semantic '{node.name}.{member.name}'",
             )
             semantic_str = self.semantic_suffix(semantic)
+            if export_types is not None:
+                member_type = export_types.get(member.name, member_type)
             member_type = slang_cull_distance_member_type(self, member, member_type)
             prefix = (
                 slang_member_offset_prefix(self, node.name, member)
@@ -1359,8 +1363,21 @@ class SlangCodeGen(
             )
         else:
             self.validate_slang_ray_query_calls(node, "function", effective_param_list)
+        stencil = stencil_boundary(
+            self,
+            shader_type,
+            emit_stage_decorations,
+            ret_type,
+            semantic,
+            effective_param_list,
+        )
         params, local_alias_declarations = self.slang_function_parameter_declarations(
-            node, shader_type, stage_role, body_statements, effective_param_list
+            node,
+            shader_type,
+            stage_role,
+            body_statements,
+            effective_param_list,
+            stencil,
         )
 
         if shader_type or stage_role:
@@ -1406,8 +1423,7 @@ class SlangCodeGen(
             params_str,
             ret_type,
             semantic_str,
-            semantic,
-            effective_param_list,
+            stencil,
         )
         self.variable_types = saved_variable_types
         self.image_resource_types = saved_image_resource_types
@@ -1473,6 +1489,7 @@ class SlangCodeGen(
         )
         add_specialized_function_enums(self, specialized_functions)
 
+    @scoped_type_query
     def expression_result_type(self, expr):
         if expr is None:
             return None

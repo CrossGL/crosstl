@@ -22,6 +22,7 @@ from ..function_templates import (
 from ..helper_lanes import (
     helper_lanes_always_false,
 )
+from ..inline_spirv_builtins import read_clock
 from ..select_overload_error import (
     HLSLSelectOverloadError,
 )
@@ -137,6 +138,9 @@ class CallExpressionMixin:
             ):
                 return "false"
             return "gl_HelperInvocation"
+        if func_name == "vk::ReadClock" and len(expr.args) == 1:
+            scope = self.generate_expression(expr.args[0], is_main)
+            return read_clock(scope, self.refuse_import)
         if func_name == "sizeof":
             sizeof_value = self.generate_sizeof_expression(expr.args)
             if sizeof_value is not None:

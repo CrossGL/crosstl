@@ -1,0 +1,1 @@
+- Metal, CUDA and other inputs: HLSL and OpenGL output updates members of a union in place (`word.halves[i] += x`) without translating the program a second time. PyTorch headers that emulate atomic additions of `half` made it do so.

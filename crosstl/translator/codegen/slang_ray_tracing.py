@@ -15,6 +15,7 @@ from ..ast import (
 from ..refusals import SlangRefusal
 from ..semantics.slang_traversal import TRAVERSAL_QUERIES
 from .array_utils import split_array_type_suffix
+from .slang_value_types import CONVERTIBLE_NUMBERS
 
 _RAY_INTRINSICS = frozenset(
     {
@@ -26,7 +27,6 @@ _RAY_INTRINSICS = frozenset(
         "IgnoreHit",
     }
 )
-_NUMBERS = frozenset({"int", "uint", "half", "float", "double"})
 
 
 class SlangRayTracingMixin:
@@ -796,7 +796,10 @@ class SlangRayTracingMixin:
             return None
         if result_type == "void":
             return f"returns void but target expects {expected_type}"
-        if expected_type == result_type or {expected_type, result_type} <= _NUMBERS:
+        if (
+            expected_type == result_type
+            or {expected_type, result_type} <= CONVERTIBLE_NUMBERS
+        ):
             # Slang converts one number to another where it is used.
             return None
         return f"returns {result_type} but target expects {expected_type}"
@@ -902,7 +905,10 @@ class SlangRayTracingMixin:
             return f"returns void but target expects {expected_type}"
         if not self.is_slang_ray_query_value_type(result_type):
             return None
-        if expected_type == result_type or {expected_type, result_type} <= _NUMBERS:
+        if (
+            expected_type == result_type
+            or {expected_type, result_type} <= CONVERTIBLE_NUMBERS
+        ):
             # Slang converts one number to another where it is used.
             return None
         return f"returns {result_type} but target expects {expected_type}"

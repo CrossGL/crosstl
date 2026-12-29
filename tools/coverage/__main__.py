@@ -23,6 +23,7 @@ import functools
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 from . import (
@@ -236,6 +237,19 @@ def _feature_line(result: Result, execute: bool) -> str:
     return f"{line}: {detail}" if detail else line
 
 
+def _validation_warnings(results: list[Result]) -> None:
+    pending = Counter(
+        (r.validation_timeout, r.feature.language, r.into or r.direction)
+        for r in results
+        if r.validation_timeout
+    )
+    for (tool, language, route), count in sorted(pending.items()):
+        print(
+            f"warning: {count} {language}/{route} checks timed out during {tool} validation",
+            file=sys.stderr,
+        )
+
+
 def _run_pairs(args: argparse.Namespace) -> int:
     """``run --pairs``: measure the cells of the translation matrix into each requested backend."""
     if args.direction:
@@ -269,6 +283,7 @@ def _run_pairs(args: argparse.Namespace) -> int:
     )
     results = runner.run(measured.jobs, args.jobs or None, keep=args.keep)
     results += measured.results
+    _validation_warnings(results)
     if args.execute:
         results, used = execution.run(results, args.runtimes)
         executed = sum(1 for r in results if r.runtime)
@@ -356,6 +371,7 @@ def _run(args: argparse.Namespace) -> int:
                 continue
             jobs += [(feature, direction, language) for feature in feature_list]
     results = runner.run(jobs, args.jobs or None, keep=args.keep)
+    _validation_warnings(results)
     if args.execute:
         results, used = execution.run(results, args.runtimes)
         executed = sum(1 for r in results if r.runtime)

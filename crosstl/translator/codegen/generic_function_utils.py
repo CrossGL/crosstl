@@ -94,6 +94,7 @@ from .image_access_contracts import (
     TEXTURE_RESOURCE_INTRINSIC_NAMES,
 )
 from .standard_constant_types import standard_constant_type
+from .type_query_memo import scoped_type_query
 
 BUFFER_RESOURCE_INTRINSIC_NAMES = frozenset(
     {
@@ -1255,9 +1256,13 @@ def _analyze_expression(generator, expr, substitutions):
             _analyze_statement(generator, getattr(arm, "body", None), substitutions)
         return
     if hasattr(expr, "__dict__"):
+        # Some nodes hold one child under two names (``object`` and ``object_expr``): walking it twice doubles the
+        # work at every level of ``f(g(a.b).c).d``.
+        walked = set()
         for child in vars(expr).values():
-            if isinstance(child, (str, int, float, bool)):
+            if isinstance(child, (str, int, float, bool)) or id(child) in walked:
                 continue
+            walked.add(id(child))
             _analyze_statement(generator, child, substitutions)
 
 
@@ -1467,6 +1472,7 @@ def _collect_type_parameter_bindings(
         )
 
 
+@scoped_type_query
 def _safe_expression_result_type(generator, expr):
     try:
         result_type = generator.expression_result_type(expr)
@@ -1793,6 +1799,7 @@ def _generic_constructor_field_types(generator, base_name, struct_node):
     )
 
 
+@scoped_type_query
 def _safe_call_argument_type_name(generator, expr):
     fallback_type = generator.type_name_string(
         _fallback_expression_result_type(generator, expr)
