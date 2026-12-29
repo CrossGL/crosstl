@@ -10,6 +10,7 @@ from ..ast import (
     RayQueryOpNode,
     RayTracingOpNode,
     StructNode,
+    UnaryOpNode,
     VariableNode,
     WaveOpNode,
 )
@@ -48,6 +49,7 @@ from .cuda_gather import CudaGatherMixin
 from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_hip_array_returns import array_call_declaration, returned_array_type
+from .cuda_hip_pointee_types import dereferenced_type
 from .cuda_library_functions import calls_assert, rename_cuda_library_functions
 from .cuda_math_calls import CudaMathCallMixin
 from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
@@ -1515,6 +1517,10 @@ class CudaCodeGen(
                 return member_type
         if isinstance(node, PointerReinterpretNode):
             return f"ptr<{self.type_name_string(node.target_type.pointee_type)}>"
+        if isinstance(node, UnaryOpNode) and node.op == "*":
+            value_type = dereferenced_type(self, node.operand)
+            if value_type is not None:
+                return value_type
         if isinstance(node, PointerAccessNode):
             member_type = self.pointer_access_member_type(node)
             if member_type is not None:

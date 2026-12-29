@@ -40,7 +40,7 @@ class HipExpressionMixin:
         if result_info is None:
             return None
 
-        object_expr = visit_as_reference(self, object_node)
+        object_expr = postfix_operand(visit_as_reference(self, object_node))
         value_expr = self.visit(value_node)
         temp_name = self.next_hip_temp_variable("swizzle_value")
         value_info = self.swizzle_result_vector_info(
