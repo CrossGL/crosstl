@@ -21,7 +21,7 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .builtin_values import glsl_builtin_name
 from .hub_types import iter_functions, iter_structs
-from .relative_vertex_ids import RELATIVE_VERTEX_ID, _convert, _stages
+from .relative_vertex_ids import RELATIVE_VERTEX_ID, _carries, _convert, _stages
 from .rewrite import child_slots, get_child
 from .spirv_instance_ids import _InstanceLowering
 
@@ -90,6 +90,15 @@ class _SlangVertex(_VertexIndex):
     def __init__(self, program, target, builtin):
         super().__init__(program, target)
         self.builtin = builtin
+
+    def lower_entry(self, entry):
+        direct = [p for p in entry.parameters or [] if _carries(p, self.builtin)]
+        members = super().lower_entry(entry)
+        # The prologue restores the source type, including Metal ushort. Keep SV_VertexID
+        # at its full width until the target has supplied the base-inclusive value.
+        for parameter in direct:
+            parameter.param_type = A.PrimitiveType("uint")
+        return members
 
     def rebased(self, type_node, index, base):
         # Keep the scalar result type available to subsequent passes. Only this generated conversion

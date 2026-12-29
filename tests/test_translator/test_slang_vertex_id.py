@@ -46,7 +46,7 @@ def test_named_reads_keep_the_original_vertex_index(tmp_path, source, saved):
         source = _translate(tmp_path, source, suffix, "cgl")
         suffix = "cgl"
     code = _translate(tmp_path, source, suffix)
-    assert code.count("OpLoad builtin(VertexIndex:int)") == 1
+    assert len(re.findall(r"OpLoad\s+builtin\(VertexIndex\s*:\s*int\)", code)) == 1
     assert code.count("crosstl_vertex_index(") == 2
     assert "SV_VertexID" in code
     assert "SV_StartVertexLocation" not in code

@@ -102,6 +102,10 @@ class _InstanceLowering(_Lowering):
             )
         for variable in carriers:
             name = variable.name
+            # A stage variable with the unchanged built-in name is handled once by
+            # the named-read pass below. Keep its identity for helper forwarding.
+            if name == self.builtin == self.index:
+                continue
             stem = "cgl_instance_index" if name.startswith("gl_") else f"{name}_index"
             index = _fresh(taken, stem)
             variable.name = index
