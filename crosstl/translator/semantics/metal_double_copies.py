@@ -13,6 +13,7 @@ from copy import copy
 
 from .. import ast as A
 from .hub_types import call_name, element_type_node, iter_functions
+from .metal_double_calls import drop_unused_double_overloads
 from .metal_double_comparisons import COMPARISONS, compare_double_words
 from .metal_double_conversions import convert_double_words, float_buffer_element
 from .scoped_walk import ScopedWalker, parameter_type
@@ -213,6 +214,7 @@ def copy_double_words(program):
     """Use unsigned 64-bit storage for proven operations."""
     if not isinstance(program, A.ShaderNode):
         return
+    drop_unused_double_overloads(program)
     doubles = {id(node) for node in program.walk() if _double(node)}
     if not doubles:
         return
