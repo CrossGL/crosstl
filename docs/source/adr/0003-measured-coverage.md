@@ -223,6 +223,14 @@ read overlapping windows of 3, 4 or 16 floats starting at the invocation index. 
 and infinities exercise every component of those windows. The expected result of `is_nan`
 requires at least one NaN, while `is_finite` requires every component to be finite.
 
+The WGSL `workgroupBarrier` probe runs one workgroup of 64 invocations on lavapipe. Invocation 32
+publishes a tagged input word in workgroup memory and every invocation combines it with its own word.
+The host checks each native result and all unused output words. The SPIR-V check follows the writer
+to the shared read so barriers added for initialization cannot stand in for the one under test.
+If the translation omits the required synchronization, the checker withholds dispatch to avoid a race.
+A verified native exchange can establish the defect, but the pair earns no execution count.
+An unrecognized memory layout or control flow leaves the comparison unmeasured.
+
 naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
 translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
 WGSL programs but emits SPIR-V with an invalid `ArrayStride` decoration (`VUID-StandaloneSpirv-None-10684`).
