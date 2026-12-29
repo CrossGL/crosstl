@@ -100,6 +100,22 @@ on llvmpipe. The host checks the result of each lane, including the
 signed high-bit search and the distinct zero cases for a trailing-zero count and a bit position.
 Only a verified native result can establish a translation mismatch.
 
+GLSL and GLSL ES `intBitsToFloat` and `uintBitsToFloat` and Slang's integer `asfloat`
+overload carry finite binary32 words. The inputs vary the sign, exponent and fraction one bit
+at a time. The host checks the original words exactly, even if a translation introduces
+approximate arithmetic. Slang's scalar `bit_cast<int>` probe uses the full signed integer range.
+
+For bit-field extraction and insertion, GLSL, GLSL ES and SPIR-V use a constant zero offset.
+Slang and WGSL vary the offset and width, including fields that end at the sign bit. No field
+extends past the word. The host verifies zero and full-width fields, sign extension for signed
+extraction, zero extension for unsigned SPIR-V extraction and the bits outside an inserted field.
+
+Extended multiplication, addition with carry and subtraction with borrow write two three-lane
+vectors per invocation. GLSL, GLSL ES and SPIR-V write the low words first, followed by the
+high product words, carries or borrows. The host computes each pair independently, including
+negative signed products and both overflowing and non-overflowing unsigned inputs. The baseline
+uses the same two stores so their index calculations do not change the operation's semantic ID.
+
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
 at slot n: `tools/coverage/execution.py` gives the native probe and CrossTL's translation the same inputs through the

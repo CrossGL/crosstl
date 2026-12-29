@@ -1,7 +1,8 @@
-"""Exercise the full signed word in unary bit queries and verify the native result."""
+"""Exercise bit queries, fields and casts, then verify the native words."""
 
 from __future__ import annotations
 
+from . import bit_fields, extended_arithmetic
 from .model import Param, Signature, Type
 
 _HLSL = {
@@ -16,14 +17,17 @@ _GLSL = {
     "findLSB": "lsb",
     "bitfieldReverse": "reverse",
 }
-GLES = frozenset(_GLSL)
+_CASTS = {"intBitsToFloat": "float", "uintBitsToFloat": "float"}
+GLES = _GLSL | _CASTS | bit_fields.GLES | extended_arithmetic.GLES
 _PROBES = {
-    "hlsl": ("intrinsics", 2, _HLSL),
-    "slang": ("hlsl", 2, _HLSL),
-    "glsl": ("integer-functions", 3, _GLSL),
-    "gles": ("integer-functions", 3, _GLSL),
-    "wgsl": (
-        "builtin functions",
+    ("hlsl", "intrinsics"): (2, _HLSL),
+    ("slang", "hlsl"): (2, _HLSL | {"asfloat": "float"}),
+    ("slang", "core"): (1, {"bit_cast": "identity"}),
+    ("glsl", "integer-functions"): (3, _GLSL),
+    ("gles", "integer-functions"): (3, _GLSL),
+    ("glsl", "common-functions"): (3, _CASTS),
+    ("gles", "common-functions"): (3, _CASTS),
+    ("wgsl", "builtin functions"): (
         3,
         {
             "countOneBits": "count",
@@ -50,6 +54,21 @@ _CASES = (
     0x89ABCDEF,
     *(1 << bit for bit in range(32)),
 )
+# A sign, exponent or fraction bit can change independently of all the
+# others. Each one-bit change to this base still encodes a normal float.
+_BASE = 0x41234567
+_FLOAT_WORDS = (
+    0,
+    0x00800000,
+    0x80800000,
+    0x7F7FFFFF,
+    0xFF7FFFFF,
+    0x3F7FFFFF,
+    0x3F800000,
+    0x3F800001,
+    _BASE,
+    *(_BASE ^ (1 << bit) for bit in range(32)),
+)
 
 
 def _word(operation, x):
@@ -70,41 +89,56 @@ def _word(operation, x):
     return 32 if operation == "ctz" else _MASK
 
 
+def _input(name):
+    return "uint" if name == "uintBitsToFloat" else "int"
+
+
 def _query(feature):
-    profile = _PROBES.get(feature.language)
+    profile = _PROBES.get((feature.language, feature.group))
     if not profile:
         return None
-    group, width, operations = profile
+    width, operations = profile
     operation = operations.get(feature.name)
     if (
         not operation
-        or feature.group != group
         or feature.category != "function"
         or feature.stage != "compute"
-        or feature.spelling
+        or feature.spelling != ("bit_cast<int>" if operation == "identity" else "")
     ):
         return None
-    unsigned = feature.language in ("hlsl", "slang") and operation != "reverse"
-    output = Type("uint" if unsigned else "int", (width,))
-    if feature.signature != Signature(output, (Param(Type("int", (width,))),)):
+    scalar = _input(feature.name)
+    result = "float" if operation == "float" else "int"
+    if feature.name in ("countbits", "firstbithigh", "firstbitlow"):
+        result = "uint"
+    shape = () if width == 1 else (width,)
+    if feature.signature != Signature(
+        Type(result, shape), (Param(Type(scalar, shape)),)
+    ):
         return None
-    return operation, width
+    return operation, width, scalar
 
 
 def prepare(result, runtime, names, data, threads, words, unwritten):
-    """Prepare inputs and exact readback for the original signed vector probes."""
+    """Prepare inputs and exact readback for the original scalar and vector probes."""
     feature = result.feature
-    query = _query(feature)
     if (
-        query is None
-        or result.reference
+        result.reference
         or (feature.language == "gles" and not result.into)
-        or names != ("iin",)
         or runtime not in ("opengl-llvmpipe", "vulkan-lavapipe")
         or (
             runtime == "opengl-llvmpipe" and (feature.language != "glsl" or result.into)
         )
     ):
+        return None
+    if feature.name in bit_fields.NAMES:
+        return bit_fields.prepare(feature, names, data, threads, words, unwritten)
+    if feature.name in extended_arithmetic.NAMES:
+        return extended_arithmetic.prepare(
+            feature, names, data, threads, words, unwritten
+        )
+    query = _query(feature)
+    buffer = "uin" if _input(feature.name) == "uint" else "iin"
+    if query is None or names != (buffer,):
         return None
     return _seed(*query, data, threads, words, unwritten)
 
@@ -117,25 +151,43 @@ def es_row(result):
         and not result.feature.target
         and not result.into
         and not result.reference
-        and _query(result.feature) is not None
+        and (
+            _query(result.feature) is not None
+            or bit_fields.accepts(result.feature)
+            or extended_arithmetic.accepts(result.feature)
+        )
     )
 
 
 def es_words(name, inputs, threads, unwritten):
-    """ES returns an ivec3 array with a four-word stride and a separate tail guard."""
-    return _seed(_GLSL[name], 3, (inputs,), threads, 4, unwritten)
+    """ES returns three-lane vectors with four-word strides and a separate tail guard."""
+    if name in bit_fields.GLES:
+        return bit_fields.es_words(name, inputs, threads, unwritten)
+    if name in extended_arithmetic.GLES:
+        return extended_arithmetic.seed(name, inputs, threads, 8, unwritten)
+    return _seed(GLES[name], 3, _input(name), (inputs,), threads, 4, unwritten)
 
 
-def _seed(operation, width, data, threads, words, unwritten):
+def _seed(operation, width, scalar, data, threads, words, unwritten):
     import numpy as np
 
-    if len(data) != 1 or data[0].dtype != np.int32 or data[0].ndim != 1:
+    dtype = np.uint32 if scalar == "uint" else np.int32
+    if len(data) != 1 or data[0].dtype != dtype or data[0].ndim != 1:
         return None
     source = data[0].view(np.uint32)[: threads + width - 1]
-    if len(source) < max(threads + width - 1, len(_CASES)):
+    cases = _FLOAT_WORDS if operation == "float" else _CASES
+    if len(source) < max(threads + width - 1, len(cases)):
         return None
-    source[: len(_CASES)] = _CASES
-    values = np.array([_word(operation, int(x)) for x in source], np.uint32)
+    if operation == "float":
+        # Avoid interpreting the small random tail as subnormals on hosts
+        # that may flush them to zero. Keep its low bits in the fraction.
+        source[:] = (source & 0x007FFFFF) | 0xBF800000
+    source[: len(cases)] = cases
+    values = (
+        source
+        if operation in ("float", "identity")
+        else np.array([_word(operation, int(x)) for x in source], np.uint32)
+    )
     expected = np.full(threads * words, unwritten, np.uint32)
     # The third component ends at word two of a four-word stride.
     stride = 4 if width == 3 else width

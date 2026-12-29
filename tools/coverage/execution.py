@@ -1636,7 +1636,9 @@ def _execute(
         if half_reference is not None:
             within, floating = None, False
         elif _cell(result):
-            within = rounding(texts)
+            # Approximate arithmetic introduced by a translation cannot relax
+            # an exact word transfer, even when its output type is float.
+            within = None if bit_query is not None else rounding(texts)
             floating = within is not None
         else:
             within = None
