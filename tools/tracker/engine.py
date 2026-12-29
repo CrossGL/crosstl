@@ -174,9 +174,18 @@ def _retain(finding: Finding, missing: frozenset[str]) -> Finding | None:
     return replace(finding, body=body)
 
 
+def _issue_items(issue: Issue) -> frozenset[str]:
+    items = items_of(issue.body)
+    if issue.key.startswith("corpus/"):
+        from .sources.corpus import previous_items
+
+        return previous_items(issue.body, items)
+    return items
+
+
 def _pending(scans: Iterable[Scan], issue: Issue) -> frozenset[str] | None:
     try:
-        items = items_of(issue.body)
+        items = _issue_items(issue)
     except ValueError:
         warnings.warn(
             f"Keeping #{issue.number} unchanged because its evidence is unreadable"
@@ -246,7 +255,7 @@ def _keep_cell_key(finding: Finding, managed: dict[str, Issue]) -> Finding:
     if previous is None:
         return finding
     try:
-        items = items_of(previous.body)
+        items = _issue_items(previous)
     except ValueError:
         return finding
     if not items or items != items_of(finding.body):

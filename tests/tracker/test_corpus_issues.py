@@ -109,6 +109,82 @@ def test_checker_gaps_are_distinct_from_translator_failures(outcome):
     )
 
 
+def test_a_translation_timeout_measures_time_but_does_not_resolve_a_refusal():
+    failed = [
+        cell(name, "hlsl", message="feature missing") for name in ("a.cu", "b.cu")
+    ]
+    old = issued(findings(failed))
+    (issue,) = (i for i in old if i.key != "corpus/cuda")
+    recovered = [cell(r["unit"], "hlsl", "usable") for r in failed]
+    stalled = cell("b.cu", "hlsl", "timeout", seconds=300)
+    partial = findings([recovered[0], stalled])
+    assert issue.key not in changes(partial, old, "close")
+    assert "latency/cuda" in changes(partial, old, "create")
+    repeated = findings([failed[0], stalled])
+    (edit,) = (a for a in engine.plan(repeated, old)[0] if a.key == issue.key)
+    assert edit.kind == "edit"
+    assert items_of(edit.body) == {r["cell"] for r in failed}
+    assert issue.key in changes(findings(recovered), old, "close")
+
+
+@pytest.mark.parametrize("outcome", ["invalid", "degraded"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_output_reports_need_a_checker_verdict_for_each_program(outcome, legacy):
+    failed = [cell(name, "glsl", outcome, "bad output") for name in ("a.cu", "b.cu")]
+    (issue,) = (i for i in issued(findings(failed)) if i.key != "corpus/cuda")
+    cells = {r["cell"] for r in failed}
+    markers = {"check/" + name for name in cells}
+    if legacy:
+        issue = replace(
+            issue, body=issue.body.replace(items_marker(markers), items_marker(cells))
+        )
+        assert items_of(issue.body) == cells
+    good = [cell(r["unit"], "glsl", "usable") for r in failed]
+    for missing in (
+        "timeout",
+        "worker-crash",
+        "translator-error",
+        "refused",
+        "validator-timeout",
+        "unvalidated",
+        "harness-error",
+    ):
+        partial = findings([good[0], cell("b.cu", "glsl", missing)])
+        assert issue.key not in changes(partial, [issue], "close")
+
+    # A new failure with the same diagnosis must not replace an unchecked member.
+    latest = cell("c.cu", "glsl", outcome, "bad output")
+    rows = [good[0], cell("b.cu", "glsl", "timeout"), latest]
+    actions, _ = engine.plan(findings(rows), [issue])
+    (edit,) = (a for a in actions if a.key == issue.key)
+    assert (edit.kind, edit.number) == ("edit", issue.number)
+    assert items_of(edit.body) == {"check/" + r["cell"] for r in rows[1:]}
+    updated = engine.applied([issue], [(edit, issue.number, issue.id)])
+    assert not any(
+        a.key == issue.key for a in engine.plan(findings(rows[::-1]), updated)[0]
+    )
+    clean = cell("c.cu", "glsl", "usable")
+    assert issue.key not in changes(findings([clean]), updated, "close")
+    assert issue.key in changes(findings([good[1], clean]), updated, "close")
+
+
+def test_legacy_slice_marker_needs_a_full_check_even_after_a_partial_update():
+    row = cell("a.cu", "glsl", "invalid", "wrong type")
+    (issue,) = (i for i in issued(findings([row])) if i.key != "corpus/cuda")
+    old = replace(
+        issue,
+        body=issue.body.replace(
+            items_marker(["check/" + row["cell"]]),
+            items_marker(["slice:ours|glsl"])
+            + "\nThese earlier failures still need a result from another run.\n",
+        ),
+    )
+    passed = [cell(name, "glsl", "usable") for name in ("a.cu", "b.cu", "c.cu")]
+    partial = passed[1:] + [cell("a.cu", "glsl", "refused")]
+    assert not changes(findings(partial), [old], "close")
+    assert changes(findings(passed), [old], "close") == {old.key}
+
+
 @pytest.mark.parametrize("feasibility", ["partial", "infeasible"])
 def test_unsupported_stages_allow_a_refusal_but_never_a_crash_or_timeout(feasibility):
     row = cell("a.cu", "essl", "refused", feasibility=feasibility)
@@ -172,7 +248,9 @@ def _prior_limit_report(row):
     return replace(
         issue,
         key=key,
-        body=issue.body.replace(MARKER.format(issue.key), MARKER.format(key)),
+        body=issue.body.replace(MARKER.format(issue.key), MARKER.format(key)).replace(
+            items_marker(["check/" + row["cell"]]), items_marker([row["cell"]])
+        ),
     )
 
 
@@ -182,7 +260,9 @@ def test_checker_limit_does_not_combine_distinct_failures_or_change_the_budget()
     scans = findings([a, b])
     failures = [f for f in scans[0].findings if not f.structural]
     assert len(failures) == len({f.key for f in failures}) == 2
-    assert {next(iter(items_of(f.body))) for f in failures} == {a["cell"], b["cell"]}
+    assert {next(iter(items_of(f.body))) for f in failures} == {
+        "check/" + row["cell"] for row in (a, b)
+    }
     assert engine.plan(findings([b, a]), issued(scans)) == ([], 0)
     limited, deferred = engine.plan(scans, [], new=1)
     assert deferred == 1 and len(limited) == 2  # One cause and the tracking issue.
@@ -203,7 +283,7 @@ def test_unrelated_limit_failure_cannot_reopen_replace_or_inherit_an_old_decisio
             ac for ac in actions if ac.kind == "create" and ac.key != "corpus/cuda"
         ]
         assert len(creates) == 1 and creates[0].key != old.key
-        assert items_of(creates[0].body) == {b["cell"]}
+        assert items_of(creates[0].body) == {"check/" + b["cell"]}
         expected = ["close"] if state == "open" and len(rows) == 2 else []
         assert [ac.kind for ac in actions if ac.number == old.number] == expected
 
@@ -232,8 +312,13 @@ def test_repeated_limit_and_new_failure_have_separate_recovery():
     both = findings([b, a])
     actions, _ = engine.plan(both, [old])
     (fresh,) = (a for a in actions if a.kind == "create" and a.key != "corpus/cuda")
-    assert items_of(fresh.body) == {b["cell"]}
-    active = engine.applied([old], [(a, i, i) for i, a in enumerate(actions, 10)])
+    assert items_of(fresh.body) == {"check/" + b["cell"]}
+    (migration,) = (a for a in actions if a.number == old.number)
+    assert (migration.kind, migration.key) == ("edit", old.key)
+    assert items_of(migration.body) == {"check/" + a["cell"]}
+    active = engine.applied(
+        [old], [(a, a.number or i, a.number or i) for i, a in enumerate(actions, 10)]
+    )
     assert engine.plan(findings([a, b]), active) == ([], 0)
     assert not changes(findings([b]), active, "close")
     passed = dict(a, outcome="usable", message="", errors=[])
