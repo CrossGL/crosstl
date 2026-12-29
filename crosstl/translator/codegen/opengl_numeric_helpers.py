@@ -859,6 +859,24 @@ float {name}(int64_t value) {{
 
     def generate_glsl_ieee_operator_helper(self, name, operation):
         """Binary32 arithmetic whose zero operands survive Mesa's folding."""
+        header = (
+            f"float {name}(float left, float right) {{\n"
+            "    uint leftBits = floatBitsToUint(left);\n"
+            "    uint rightBits = floatBitsToUint(right);\n"
+        )
+        if operation == "ieee-scaled-product":
+            # If either magnitude is zero, the larger one represents the
+            # other factor. Integer selection works on ES 3.10 without a
+            # precise qualifier or divergent control flow in the loop.
+            return (
+                header + "    uint leftMagnitude = leftBits & 0x7fffffffu;\n"
+                "    uint rightMagnitude = rightBits & 0x7fffffffu;\n"
+                "    uint signBits = (leftBits ^ rightBits) & 0x80000000u;\n"
+                "    uint zeroBits = max(leftMagnitude, rightMagnitude) >= 0x7f800000u ? 0x7fc00000u : signBits;\n"
+                "    float settled = uintBitsToFloat(zeroBits);\n"
+                "    float product = left * right;\n"
+                "    return min(leftMagnitude, rightMagnitude) == 0u ? settled : product;\n}\n"
+            )
         operator = {
             "ieee-sum": "+",
             "ieee-difference": "-",
@@ -895,11 +913,7 @@ float {name}(int64_t value) {{
                 "    }\n"
             )
         return (
-            f"float {name}(float left, float right) {{\n"
-            "    uint leftBits = floatBitsToUint(left);\n"
-            "    uint rightBits = floatBitsToUint(right);\n"
-            f"{zero}"
-            f"    precise float result = left {operator} right;\n"
+            header + zero + f"    precise float result = left {operator} right;\n"
             "    return result;\n}\n"
         )
 

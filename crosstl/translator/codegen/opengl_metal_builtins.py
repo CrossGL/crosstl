@@ -17,7 +17,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
-from ..float_limit_constants import render_float_limit_constant
+from ..float_limit_constants import FLOAT_LIMIT_CONSTANTS, render_float_limit_constant
 from ..math_namespaces import (
     METAL_FREE_ARITHMETIC_OPERATOR_PREFIXES,
     METAL_MATH_NAMESPACE_ANNOTATION,
@@ -1164,6 +1164,41 @@ class OpenGLMetalBuiltinMixin:
                 return False
         return True
 
+    glsl_preserve_zero_products = False
+
+    @staticmethod
+    def glsl_ieee_products_required(program):
+        rules = (getattr(program, "annotations", None) or {}).get("rule_carrying") or {}
+        return rules.get("target") == "opengl" and "fp_ieee" in (
+            rules.get("annotated") or {}
+        )
+
+    def glsl_possible_zero_scale(self, value, value_type, factor):
+        """Mesa can fold a binary32 product to +0 after unrolling an integer scale."""
+        negated = isinstance(value, UnaryOpNode) and value.op == "-"
+        if negated or (isinstance(value, UnaryOpNode) and value.op == "+"):
+            value = value.operand
+        if (
+            isinstance(value, FunctionCallNode)
+            and self.function_call_name(value) in {"f32", "float"}
+            and len(value.arguments) == 1
+        ):
+            value = value.arguments[0]
+            value_type = self.glsl_source_expression_type(value)
+        if isinstance(value, LiteralNode):
+            return value.value == 0
+        # Integer zero converts to +0. A finite positive factor cannot
+        # change its sign or yield NaN, unless the scale was negated.
+        if (
+            not negated
+            and isinstance(factor, LiteralNode)
+            and isinstance(factor.value, (int, float))
+            and 0 < factor.value <= FLOAT_LIMIT_CONSTANTS["FLT_MAX"].value
+        ):
+            return False
+        info = self.glsl_value_type_info(value_type)
+        return info and info["width"] == 1 and info["family"] in {"int", "uint"}
+
     def generate_glsl_ieee_operator_arithmetic(self, expr, op, left, right):
         """Keep a Metal free operator's binary32 scalar arithmetic IEEE-exact."""
         operation = self.GLSL_IEEE_OPERATOR_HELPERS.get(op)
@@ -1182,7 +1217,9 @@ class OpenGLMetalBuiltinMixin:
             )
         ):
             return None
-        value_type = info["mapped"]
+        return self.glsl_ieee_scalar_call(operation, left, right, info["mapped"])
+
+    def glsl_ieee_scalar_call(self, operation, left, right, value_type="float"):
         helper_name = self.glsl_ieee_helper_name(operation, value_type)
         self.required_glsl_metal_math_helpers.add(
             (helper_name, operation, value_type, "", 1)

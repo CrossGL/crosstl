@@ -251,6 +251,19 @@ class OpenGLExpressionFormMixin:
                 return self.glsl_apply_narrow_float_contract(
                     difference, self.glsl_source_expression_type(expr), expr
                 )
+        if (
+            op == "*"
+            and self.glsl_preserve_zero_products
+            and operand_types == ("float", "float")
+            and not self.glsl_generating_global_initializer
+            and (
+                self.glsl_possible_zero_scale(expr.left, left_type, expr.right)
+                or self.glsl_possible_zero_scale(expr.right, right_type, expr.left)
+            )
+            and not self.glsl_constant_expression(expr)
+            and self.glsl_version_supports_bit_casts()
+        ):
+            return self.glsl_ieee_scalar_call("ieee-scaled-product", left, right)
         if self.current_glsl_ieee_operator_arithmetic:
             ieee_arithmetic = self.generate_glsl_ieee_operator_arithmetic(
                 expr, op, left, right
