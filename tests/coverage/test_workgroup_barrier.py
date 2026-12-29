@@ -35,6 +35,10 @@ DEVICE = replace(
     crossgl="DeviceMemoryBarrierWithGroupSync",
 )
 STORAGE = replace(BARRIER, name="storageBarrier", crossgl="memoryBarrierBuffer")
+COMBINED = replace(
+    SLANG, name="AllMemoryBarrierWithGroupSync", crossgl="AllMemoryBarrierWithGroupSync"
+)
+PUBLISH_BUFFER = (STORAGE, DEVICE, COMBINED)
 CONTROL = replace(
     BARRIER,
     language="spirv",
@@ -45,8 +49,8 @@ CONTROL = replace(
 HOST = "vulkan-lavapipe"
 barriers = pytest.mark.parametrize(
     "barrier",
-    [BARRIER, SLANG, STORAGE, DEVICE],
-    ids=["wgsl", "slang", "wgsl-storage", "slang-storage"],
+    [BARRIER, SLANG, *PUBLISH_BUFFER],
+    ids=["wgsl", "slang", "wgsl-storage", "slang-storage", "slang-combined"],
 )
 
 
@@ -64,11 +68,16 @@ def test_workgroup_publish_and_baseline_have_the_same_bindings(barrier, native):
         assert f"if (i == {execution.THREADS // 2}u)" in source
         assert "uin[i + 0u] + i * 16u" in source
     write, read = probe.source.split(f"{call}();")
+    assert f"{call}()" not in base.source
+    if barrier == COMBINED:
+        assert "tile = value ^ 1u;" in write and "outp[64u] = value ^ 2u;" in write
+        assert "tile ^ (outp[64u] << 16u) ^ value" in read
+        assert "uin[0u] << 16u" in base.source
+        return
     cell = f"outp[{execution.THREADS}u]" if barrier in (STORAGE, DEVICE) else "tile"
     assert f"{cell} = value ^ 1u;" in write and f"outp[i] = {cell} ^ value;" in read
     if barrier in (STORAGE, DEVICE):
         assert "tile" not in probe.source and f"= {cell}" not in base.source
-    assert f"{call}()" not in base.source
     assert "outp[i] = value ^ 1u;" in base.source
 
 
@@ -89,6 +98,9 @@ def test_other_fences_and_signatures_do_not_exchange_workgroup_words():
         replace(SLANG, name="DeviceMemoryBarrierWithGroupSync"),
         replace(DEVICE, language="hlsl"),
         replace(DEVICE, name="DeviceMemoryBarrier"),
+        replace(COMBINED, language="hlsl"),
+        replace(COMBINED, name="AllMemoryBarrier"),
+        replace(COMBINED, crossgl="barrier"),
         replace(BARRIER, name="textureBarrier"),
         replace(BARRIER, language="glsl"),
         replace(BARRIER, category="method"),
@@ -182,7 +194,9 @@ def _require_compiler(barrier):
 @barriers
 def test_exchange_keeps_the_barrier_semantic_id(barrier):
     _require_compiler(barrier)
-    operands = {STORAGE: "2,1,72", DEVICE: "2,1,2120"}.get(barrier, "2,2,264")
+    operands = {STORAGE: "2,1,72", DEVICE: "2,1,2120", COMBINED: "2,1,2376"}.get(
+        barrier, "2,2,264"
+    )
     assert semantic.lower(barrier) == (f"OpControlBarrier({operands})", "")
 
 
@@ -196,7 +210,7 @@ def test_every_lane_and_padding_word_are_checked(tmp_path, barrier):
     assert ref[1] == barrier.name
     path = tmp_path / "probe.spvasm"
     path.write_text(
-        _STORAGE if barrier in (STORAGE, DEVICE) else _EXCHANGE, encoding="utf-8"
+        _STORAGE if barrier in PUBLISH_BUFFER else _EXCHANGE, encoding="utf-8"
     )
     case = execution._case(
         "00000-native",
@@ -212,12 +226,18 @@ def test_every_lane_and_padding_word_are_checked(tmp_path, barrier):
     inputs = [int(data[0][i]) + 16 * i for i in range(n)]
     for i in range(n):
         actual[i] = inputs[i] ^ inputs[n // 2] ^ 1
-    if barrier in (STORAGE, DEVICE):
-        actual[n] = inputs[n // 2] ^ 1
+        if barrier == COMBINED:
+            actual[i] += (inputs[n // 2] ^ 2) * 65536
+    if barrier in PUBLISH_BUFFER:
+        actual[n] = inputs[n // 2] ^ (2 if barrier == COMBINED else 1)
         assert (
             workgroup_barrier.reference(barrier.name, ("uin",), data, n, 1, 0) is None
         )
     assert case.check(data, actual)[0]
+    if barrier == COMBINED:
+        changed = actual.copy()
+        changed[n - 1] ^= 1 << 16
+        assert not case.check(data, changed)[0]
     for index in (0, n // 2, n - 1, n, n + 1, len(actual) - 1):
         changed = actual.copy()
         changed[index] ^= 1
@@ -263,7 +283,7 @@ OpControlBarrier %group %group %order
 def test_only_a_barrier_between_the_writer_and_reader_proves_the_exchange():
     def ordered(assembly):
         return workgroup_barrier.synchronized(
-            assembly, execution._spirv_buffers(assembly)[0], 64
+            assembly, execution._spirv_buffers(assembly)[0], 64, operation=BARRIER.name
         )
 
     assert ordered(_EXCHANGE)
@@ -323,7 +343,7 @@ OpControlBarrier %group %device %order
 
 def _storage_ordered(assembly):
     return workgroup_barrier.synchronized(
-        assembly, execution._spirv_buffers(assembly)[0], 64, storage=True
+        assembly, execution._spirv_buffers(assembly)[0], 64, operation=STORAGE.name
     )
 
 
@@ -349,6 +369,38 @@ def test_storage_barrier_orders_both_pointers_to_the_same_output_word():
         _EXCHANGE,
     ):
         assert _storage_ordered(changed) is None
+
+
+def test_combined_barrier_orders_both_writes_before_either_read():
+    def ordered(code):
+        return workgroup_barrier.synchronized(
+            code, execution._spirv_buffers(code)[0], 64, operation=COMBINED.name
+        )
+
+    write = "OpStore %tile %value"
+    read = "%other = OpLoad %word %tile"
+    wait = "OpControlBarrier %group %device %order"
+    code = (
+        _STORAGE.replace("72", "2376")
+        .replace(
+            "%zero = ",
+            "%shared = OpTypePointer Workgroup %word\n%tile = OpVariable %shared Workgroup\n%zero = ",
+        )
+        .replace("OpBranch %join", f"{write}\nOpBranch %join")
+        .replace(wait, f"{wait}\n{read}")
+    )
+    assert ordered(code)
+    for partial in ("264", "2120"):
+        assert ordered(code.replace("2376", partial)) is False
+    for unknown in (
+        code.replace(write, ""),
+        code.replace(read, ""),
+        code.replace("%out %slot\n%read", "%out %zero\n%read"),
+        code.replace(write, f"OpBranch %other_block\n%other_block = OpLabel\n{write}"),
+        code.replace(f"{wait}\n{read}", f"{read}\n{wait}"),
+        code.replace(read, f"{read}\nOpBranch %later\n%later = OpLabel"),
+    ):
+        assert ordered(unknown) is None
 
 
 def test_slang_and_dxc_identify_both_members_of_a_storage_access():
@@ -459,9 +511,7 @@ def test_withheld_translation_requires_a_confirmed_native_result(barrier):
     checked = judge()
     assert checked.outcome == "wrong" and not checked.runtime
     assert execution.failure(checked.detail) == execution.LOST_BARRIER
-    assert ("storage memory barrier" in checked.detail) == (
-        barrier in (STORAGE, DEVICE)
-    )
+    assert ("storage memory barrier" in checked.detail) == (barrier in PUBLISH_BUFFER)
     assert "not dispatched" in checked.detail
 
 
@@ -485,6 +535,7 @@ def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(
             "00004-translated",
             "00005-native",
             "00005-translated",
+            "00006-translated",
         }
         return stock(cases, *args, **kwargs)
 
@@ -499,18 +550,28 @@ def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(
             (source, absent),
         )
     ]
-    if barrier in (STORAGE, DEVICE):
+    if barrier in PUBLISH_BUFFER:
         other = source.replace(
             f"{barrier.name}();",
             (
                 "GroupMemoryBarrierWithGroupSync();"
-                if barrier == DEVICE
+                if barrier in (DEVICE, COMBINED)
                 else "workgroupBarrier();"
             ),
         )
         cases += [
             replace(cases[0], sources=(source, other)),
             replace(cases[0], sources=(other, source)),
+        ]
+    if barrier == COMBINED:
+        buffer_only = source.replace(barrier.name, DEVICE.name)
+        both = source.replace(
+            f"{barrier.name}();",
+            "DeviceMemoryBarrier(); GroupMemoryBarrierWithGroupSync(); DeviceMemoryBarrier();",
+        )
+        cases += [
+            replace(cases[0], sources=(source, translated))
+            for translated in (buffer_only, both)
         ]
     (good, changed, bad_source, withheld, *wrong_memory), _ = execution.run(
         cases, HOST, workers=1
@@ -523,8 +584,15 @@ def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(
         not withheld.runtime
         and execution.failure(withheld.detail) == execution.LOST_BARRIER
     )
-    if barrier in (STORAGE, DEVICE):
-        translated, native = wrong_memory
+    if barrier in PUBLISH_BUFFER:
+        translated, native = wrong_memory[:2]
         assert not translated.runtime and translated.outcome == "wrong"
         assert execution.failure(translated.detail) == execution.LOST_BARRIER
         assert not native.runtime and "native probe did not run" in native.unrun
+    if barrier == COMBINED:
+        buffer_only, both = wrong_memory[2:]
+        assert (
+            not buffer_only.runtime
+            and execution.failure(buffer_only.detail) == execution.LOST_BARRIER
+        )
+        assert both.outcome == "supported" and both.runtime == HOST

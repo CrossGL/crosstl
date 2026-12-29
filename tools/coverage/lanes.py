@@ -133,6 +133,7 @@ def checked_group_barrier(feature: Feature) -> bool:
             ("wgsl", "workgroupBarrier", "barrier", ""),
             ("wgsl", "storageBarrier", "memoryBarrierBuffer", ""),
             ("slang", "GroupMemoryBarrierWithGroupSync", "barrier", ""),
+            ("slang", workgroup_barrier.COMBINED, workgroup_barrier.COMBINED, ""),
             (
                 "slang",
                 "DeviceMemoryBarrierWithGroupSync",
@@ -162,23 +163,29 @@ def collective_kernel(
         word, key = Type("uint"), "uin"
         # Publish in the memory class ordered by this operation. Keep the
         # storage word separate from every invocation's result slot.
-        if feature.name in workgroup_barrier.STORAGE:
-            cell = f"outp[{count}u]"
-        else:
+        storage = feature.name in workgroup_barrier.STORAGE
+        both = feature.name == workgroup_barrier.COMBINED
+        cell = f"outp[{count}u]" if storage else "tile"
+        if both or not storage:
             declarations.append(dialect.workgroup(word, "tile"))
-            cell = "tile"
         # Input words lie in 0..15. Tag each one with its lane and let a single
         # nonzero invocation publish its word to the entire workgroup.
         body = [
             dialect.declare(word, "value", f"{dialect.read(key, 0)} + i * 16u"),
             f"if (i == {count // 2}u) {{",
-            f"    {cell} = value ^ 1u;",
-            "}",
+            f"    {cell} = value ^ {2 if both else 1}u;",
         ]
+        if both:
+            body.append("    tile = value ^ 1u;")
+        body.append("}")
         if baseline:
-            body.append("outp[i] = value ^ 1u;")
+            # Keep the packing arithmetic in the baseline, without reading
+            # any word from another invocation.
+            packed = " ^ (uin[0u] << 16u)" if both else ""
+            body.append(f"outp[i] = value{packed} ^ 1u;")
         else:
-            body.extend([dialect.statement(call), f"outp[i] = {cell} ^ value;"])
+            read = f"tile ^ ({cell} << 16u)" if both else cell
+            body.extend([dialect.statement(call), f"outp[i] = {read} ^ value;"])
     else:
         word, key = Type("int"), "iin"
         body = [f"int value = {dialect.read(key, 0)};"]

@@ -253,8 +253,12 @@ invocation combines it with its own word. WGSL `storageBarrier` and Slang
 The host also checks this word, and the checker
 verifies that both pointers refer to it and that the barrier orders storage buffer memory.
 Slang and rust-gpu can put separate device fences on both sides of a workgroup
-rendezvous. The checker requires matching fences for that form. The exchange
-tests storage buffer ordering only, even if the fences also cover image memory.
+rendezvous. The checker requires matching fences for that form.
+Slang `AllMemoryBarrierWithGroupSync` publishes two distinct words in one invocation,
+one in workgroup memory and one in the output buffer. Each lane returns both in
+separate halves of its result. The checker verifies that both writes precede the
+wait and both reads follow it. A workgroup barrier between storage fences also
+satisfies this check. None of these exchanges tests image ordering.
 The host checks each native result and all unused output words. The SPIR-V check follows the writer
 to the shared read so barriers added for initialization cannot stand in for the one under test.
 If the translation omits the required synchronization, the checker withholds dispatch to avoid a race.

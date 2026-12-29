@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-STORAGE = frozenset({"storageBarrier", "DeviceMemoryBarrierWithGroupSync"})
+COMBINED = "AllMemoryBarrierWithGroupSync"
+STORAGE = frozenset({"storageBarrier", "DeviceMemoryBarrierWithGroupSync", COMBINED})
 
 
 def reference(operation, names, data, threads, words, unwritten):
@@ -24,6 +25,13 @@ def reference(operation, names, data, threads, words, unwritten):
     if operation in STORAGE:
         if len(expected) <= threads:
             return None
+        if operation == COMBINED:
+            # Independent payloads: one workgroup word in the low half and
+            # a different storage word in the high half of every result.
+            storage = tagged[threads // 2] ^ 2
+            expected[:threads] |= storage << 16
+            expected[threads] = storage
+            return expected, operation, threads + 1, "the two published words"
         expected[threads] = published
         return expected, operation, threads + 1, "the published storage word"
     return expected, operation, threads, "the published workgroup word"
@@ -142,7 +150,7 @@ def _checked_read(steps, defined, cell):
     return steps[:-9]
 
 
-def _ordered(steps, defined, storage):
+def _ordered(steps, defined, operation):
     barriers = []
     for step in steps:
         if step[2:3] in (["OpLoad"], ["OpAccessChain"]):
@@ -162,9 +170,10 @@ def _ordered(steps, defined, storage):
     if not any(len(b) == 3 for b in barriers):
         # Memory fences alone do not wait for the publishing invocation.
         return False
+    rendezvous = 0
     if len(barriers) == 1:
         execution, scope, semantics = barriers[0]
-    elif storage and len(barriers) == 3:
+    elif operation in STORAGE and len(barriers) == 3:
         # Slang and rust-gpu bracket a workgroup rendezvous with two
         # device fences. Only the fences need to cover the storage buffer.
         before, control, after = barriers
@@ -176,18 +185,44 @@ def _ordered(steps, defined, storage):
             return None
         execution = control[0]
         scope, semantics = before
+        rendezvous = control[2]
     else:
         return None
     # Workgroup execution with acquire-release or stronger ordering for
     # the affected memory. A broader device memory scope is also sufficient.
     if execution != 2 or scope not in (1, 2) or not semantics & (0x8 | 0x10):
         return None
-    # UniformMemory covers StorageBuffer, WorkgroupMemory covers Workgroup.
-    return bool(semantics & (0x40 if storage else 0x100))
+    # A workgroup barrier surrounded by device fences can order both
+    # publications even if the fences themselves only cover the buffer.
+    uniform, workgroup = 0x40, 0x100
+    required = uniform if operation in STORAGE else workgroup
+    if operation == COMBINED:
+        required |= workgroup
+    return (semantics | rendezvous) & required == required
+
+
+def _exchange(code, cells, *, storage=False):
+    if not cells:
+        return None
+    stores = [
+        i
+        for i, t in enumerate(code)
+        if t[0] == "OpStore" and len(t) > 1 and t[1] in cells
+    ]
+    reads = [
+        i
+        for i, t in enumerate(code)
+        if t[2:3] == ["OpLoad"] and len(t) > 4 and t[4] in cells
+    ]
+    if storage and len(stores) != 1:
+        return None
+    if not stores or len(reads) != 1 or reads[0] <= stores[-1] + 1:
+        return None
+    return stores[-1], reads[0]
 
 
 def synchronized(
-    assembly: str, defined: dict, threads: int, *, storage=False
+    assembly: str, defined: dict, threads: int, *, operation: str
 ) -> bool | None:
     """Inspect the scalar exchange emitted by lanes.collective_kernel.
 
@@ -218,26 +253,29 @@ def synchronized(
             return None
     except WorkgroupSizeUnread:
         return None
+    storage = operation in STORAGE
     cells = (
         _storage_cells(code, defined, threads) if storage else _workgroup_cells(defined)
     )
-    if not cells:
+    access = _exchange(code, cells, storage=storage)
+    if not access:
         return None
-    stores = [
-        i
-        for i, t in enumerate(code)
-        if t[0] == "OpStore" and len(t) > 1 and t[1] in cells
-    ]
-    reads = [
-        i
-        for i, t in enumerate(code)
-        if t[2:3] == ["OpLoad"] and len(t) > 4 and t[4] in cells
-    ]
-    if storage and len(stores) != 1:
-        return None
-    if not stores or len(reads) != 1 or reads[0] <= stores[-1] + 1:
-        return None
-    path = code[stores[-1] + 1 : reads[0]]
+    store, read = access
+    first_read = read
+    if operation == COMBINED:
+        # One invocation publishes both words, in the same basic block.
+        # Check synchronization after the last write and before either read.
+        shared = _exchange(code, _workgroup_cells(defined))
+        if not shared:
+            return None
+        writer, first_read = shared
+        if not store < writer < first_read < read or any(
+            step[2:3] not in (["OpBitwiseXor"], ["OpLoad"])
+            for step in code[store + 1 : writer]
+        ):
+            return None
+        store = writer
+    path = code[store + 1 : first_read]
     branch = path[0]
     if len(branch) != 2 or branch[0] != "OpBranch":
         return None
@@ -246,5 +284,12 @@ def synchronized(
         return None
     steps = path[path.index(label) + 1 :]
     if storage:
-        steps = _checked_read(steps, defined, code[reads[0]][4])
-    return _ordered(steps, defined, storage)
+        if operation == COMBINED:
+            # Reading the second word must take the same straight-line path
+            # (possibly with rust-gpu's bound check), without another wait.
+            between = _checked_read(code[first_read + 1 : read], defined, code[read][4])
+            if any(step[2:3] != ["OpAccessChain"] for step in between):
+                return None
+        else:
+            steps = _checked_read(steps, defined, code[read][4])
+    return _ordered(steps, defined, operation)
