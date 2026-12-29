@@ -296,6 +296,14 @@ A failed native launch or an incomplete reference leaves the probe unmeasured at
 reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
 cells do not use PoCL.
 
+For scalar float conversions to signed and unsigned 8-, 16- and 32-bit integers, the host also checks
+the native result independently. It exercises both odd and even halfway values and stays in range
+for unsaturated conversions. Saturating conversions also see the destination limits, values outside
+those limits, infinities and NaN. The host recognizes a single pure scalar conversion helper before
+the generated kernel and compiles the complete translation. A native disagreement leaves the result
+unmeasured and goes to the OpenCL probe report. A disagreement with a verified reference goes to
+the corresponding input or output bug report.
+
 To measure both directions with the pinned packages below, run
 `CROSSTL_COVERAGE_CLANG=clang-18 python -m tools.coverage run --backend opencl --execute --runtimes opencl-pocl --strict --output opencl.json`.
 

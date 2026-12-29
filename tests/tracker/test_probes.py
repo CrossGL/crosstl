@@ -375,6 +375,32 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
     assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
 
 
+def test_pocl_conversion_reference_only_recovers_on_checked_device():
+    device = "opencl-pocl"
+    message = f"on {device}, native conversion differs from the expected integer words"
+    failed = _supported(
+        "convert_char_sat_rte", group="explicit-conversions", unrun=[message]
+    )
+
+    def scan(**changes):
+        return _rows(_row(failed | changes, language="opencl"))
+
+    (finding,) = scan().findings
+    assert finding.key == "probe/opencl/runtime/opencl-pocl"
+    assert message in finding.body
+    assert not _matrix(_runtime_cell("opencl", failed)).findings
+    assert not scan(name="convert_long_sat_rte").findings
+    assert not scan(group="as-type").findings
+    assert not scan(category="operator").findings
+    assert not scan(unrun=[message.replace(device, "vulkan-lavapipe")]).findings
+    assert not scan(runtime=device).findings
+    issue = _issue(finding)
+    assert not _plan(scan(), issue)
+    assert not _plan(scan(unrun=[]), issue)
+    assert not _plan(scan(unrun=[], runtime="vulkan-lavapipe"), issue)
+    assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
+
+
 def _matrix(*cells):
     return probes.matrix(
         coverage_report() | {"matrix": {"commit": "m"}, "pairs": cells}, "o/r"
