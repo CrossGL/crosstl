@@ -14267,7 +14267,12 @@ def _runtime_text_references(
     matches: list[tuple[int, int, str, str, str]] = []
     for line_number, line in enumerate(text.splitlines(), start=1):
         for backend, kind, pattern, fallback_symbol in rules:
-            for match in pattern.finditer(line):
+            # Almost every rule misses. Avoid allocating a match iterator on
+            # misses, but keep all matches in rule order on a hit.
+            first = pattern.search(line)
+            if first is None:
+                continue
+            for match in pattern.finditer(line, first.start()):
                 matches.append(
                     (
                         line_number,
