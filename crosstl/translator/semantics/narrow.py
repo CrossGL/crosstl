@@ -105,6 +105,18 @@ _REGISTER_QUALIFIERS = frozenset(
 _REGISTER_SPACES = frozenset(
     {"thread", "threadgroup", "workgroup", "private", "function", "shared"}
 )
+_DECLARATION_FIELDS = (
+    "var_type",
+    "param_type",
+    "return_type",
+    "member_type",
+    "const_type",
+)
+_ELEMENT_FIELDS = {
+    A.ArrayType: "element_type",
+    A.PointerType: "pointee_type",
+    A.ReferenceType: "referenced_type",
+}
 _STAGE_ATTRIBUTES = frozenset(
     {
         "compute",
@@ -169,6 +181,9 @@ def narrow_from_name(name) -> HubType | None:
     name = str(name or "").replace(" ", "")
     if name in _SCALARS:
         return _SCALARS[name]
+    # The remaining spellings all end in a lane count or a generic argument.
+    if not name.endswith(("2", "3", "4", ">")):
+        return None
     match = _GLSL_VECTOR.fullmatch(name)
     if match:
         return _SCALARS[match.group(1)].with_lanes(int(match.group(2)))
@@ -243,11 +258,7 @@ def widened(node):
     if isinstance(node, str):
         narrow = narrow_from_name(node)
         return _int_type(narrow.lanes) if narrow is not None else None
-    field = {
-        A.ArrayType: "element_type",
-        A.PointerType: "pointee_type",
-        A.ReferenceType: "referenced_type",
-    }.get(type(node))
+    field = _ELEMENT_FIELDS.get(type(node))
     if field is not None:
         if field != "element_type" and not _into_registers(node):
             return None
@@ -339,13 +350,7 @@ def saturated(expr, narrow: HubType):
 def mentions_narrow(program) -> bool:
     """Whether ``program`` declares or converts to an 8- or 16-bit integer."""
     for node in program.walk():
-        for field in (
-            "var_type",
-            "param_type",
-            "return_type",
-            "member_type",
-            "const_type",
-        ):
+        for field in _DECLARATION_FIELDS:
             declared = getattr(node, field, None)
             if declared is None:
                 continue
@@ -853,20 +858,18 @@ class NarrowLegalizer:
         for node in self.program.walk():
             if id(node) in self.union_members:
                 continue
-            for field in (
-                "var_type",
-                "param_type",
-                "return_type",
-                "member_type",
-                "const_type",
-            ):
+            for field in _DECLARATION_FIELDS:
                 old = getattr(node, field, None)
+                if old is None:
+                    continue
                 new = widened(old)
                 if new is None:
                     continue
-                for alias in ("vtype",) if field in ("var_type", "param_type") else ():
-                    if getattr(node, alias, None) is old:
-                        setattr(node, alias, new)
+                if (
+                    field in ("var_type", "param_type")
+                    and getattr(node, "vtype", None) is old
+                ):
+                    node.vtype = new
                 setattr(node, field, new)
 
     def verify(self):
@@ -874,17 +877,11 @@ class NarrowLegalizer:
         for node in self.program.walk():
             if id(node) in self.union_members:
                 continue
-            left = [
-                field
-                for field in (
-                    "var_type",
-                    "param_type",
-                    "return_type",
-                    "member_type",
-                    "const_type",
-                )
-                if widened(getattr(node, field, None)) is not None
-            ]
+            left = any(
+                widened(declared) is not None
+                for field in _DECLARATION_FIELDS
+                if (declared := getattr(node, field, None)) is not None
+            )
             if (
                 left
                 or (

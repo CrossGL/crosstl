@@ -121,6 +121,8 @@ def spirv_masks(output, mask):
         ("vec2<i16>", "i", 16, 2),
         ("uchar4", "u", 8, 4),
         ("short2", "i", 16, 2),
+        ("vec4< unsigned short >", "u", 16, 4),
+        ("int8_t3", "i", 8, 3),
     ],
 )
 def test_narrow_spellings(name, kind, bits, lanes):
@@ -144,6 +146,15 @@ def test_narrow_scan_checks_only_present_declarations_and_keeps_conversions(
     assert not narrow.mentions_narrow(variable)
     assert inspected == [wide]
 
+    # Retyping and verification inspect the same declarations independently.
+    program = A.ShaderNode("test", A.ExecutionModel.COMPUTE_KERNEL)
+    program.extra = variable
+    legalizer = narrow.NarrowLegalizer(program, "cuda", "vulkan")
+    inspected.clear()
+    legalizer.retype()
+    legalizer.verify()
+    assert inspected == [wide, wide]
+
     # A conversion can be the only narrow use, even without a declaration.
     operand = A.IdentifierNode("x")
     assert narrow.mentions_narrow(A.CastNode(operand, A.PrimitiveType("int16_t")))
@@ -151,6 +162,34 @@ def test_narrow_scan_checks_only_present_declarations_and_keeps_conversions(
         A.FunctionCallNode(A.IdentifierNode("uchar"), [operand])
     )
     assert narrow.mentions_narrow(A.VariableNode("y", A.PrimitiveType("uint8_t")))
+
+
+@pytest.mark.parametrize(
+    "field", ["var_type", "param_type", "return_type", "member_type", "const_type"]
+)
+def test_retype_and_verify_read_late_declaration_fields(field):
+    program = A.ShaderNode("test", A.ExecutionModel.COMPUTE_KERNEL)
+    declaration = A.ASTNode()
+    program.extra = declaration
+    legalizer = narrow.NarrowLegalizer(program, "cuda", "vulkan")
+    legalizer.verify()
+    element = A.PrimitiveType("uint16_t")
+    original = A.PointerType(A.ArrayType(element, 2), address_space="thread")
+    setattr(declaration, field, original)
+    declaration.vtype = original
+    with pytest.raises(narrow.NarrowIntegerUnsupportedError) as error:
+        legalizer.verify()
+    assert error.value.reason_code == "unlegalized"
+
+    legalizer.retype()
+    result = getattr(declaration, field)
+    assert result.pointee_type.element_type.name == "int"
+    assert result.pointee_type.size == 2
+    assert original.pointee_type.element_type is element
+    assert declaration.vtype is (
+        result if field in ("var_type", "param_type") else original
+    )
+    legalizer.verify()
 
 
 @pytest.mark.parametrize("name", ["int", "uint", "min16int", "min16uint", "uint4"])
