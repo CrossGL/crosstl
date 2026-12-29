@@ -15,6 +15,7 @@ from typing import NamedTuple
 from .. import ast as A
 from ..codegen.generic_pointer_deduction import STRUCTURED_BUFFER_TYPE_NAMES
 from ..codegen.generic_pointer_spaces import function_body_nodes, is_null_pointer
+from .half_matrices import matrix_column
 from .hub_types import call_name, iter_structs, type_from_node
 
 __all__ = [
@@ -340,7 +341,7 @@ class TypeTable:
     def element(value_type):
         if isinstance(value_type, Buffer):
             return value_type.element
-        return getattr(value_type, "element_type", None)
+        return matrix_column(value_type) or getattr(value_type, "element_type", None)
 
     @staticmethod
     def is_array(value_type):

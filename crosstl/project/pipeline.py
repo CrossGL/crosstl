@@ -64,6 +64,7 @@ from crosstl.backend.Metal.concrete_qualified_aliases import (
 from crosstl.backend.Metal.declarator_lists import declarator_statements
 from crosstl.backend.Metal.deduction_arguments import (
     deduced_array_extents,
+    plain_array_type,
     vector_argument_for_parameter,
 )
 from crosstl.backend.Metal.defaulted_template_arguments import (
@@ -16486,6 +16487,8 @@ def _collect_metal_template_type_bindings(
         )
 
     expected_element = _metal_array_element_type(expected)
+    if expected_element is not None:
+        actual = plain_array_type(preprocessor, actual)
     actual_element = _metal_array_element_type(actual)
     # Function-call array decay binds a pointer parameter through the array's
     # element type while retaining the existing template conflict checks.

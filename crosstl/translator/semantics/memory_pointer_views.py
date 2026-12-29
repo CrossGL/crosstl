@@ -747,13 +747,22 @@ class ViewWriter:
         if mine == "f" and kind == "u" and place.space == "global":
             return self._float_atomic(node, name, place, leaf, word)
         if "f" in (mine, kind) or name not in _SIGNLESS_ATOMICS:
-            if mine in "uf" and place.space == "global":
+            if (mine, kind) == ("i", "u") and place.space == "global":
+                # ``(device atomic_int*)&words[i]``: the least and the greatest depend on the sign.
+                return self._looped_atomic(node, name, place, leaf, word, "int")
+            if place.space == "global":
                 raise _WordsNeeded(place.root)
             raise _PointerFormError(name)
         names = {"i": "int", "u": "uint"}
         arguments = [call(names[kind], [call(names[mine], [a])]) for a in arguments]
         result = call(name, [word, *arguments])
-        return result if name == "atomicStore" else call(names[mine], [result])
+        if name == "atomicStore" or self._is_unread(node):
+            return result
+        return call(names[mine], [result])
+
+    def _is_unread(self, node):
+        """Whether ``node`` is a statement of its own. HLSL reads ``int(value);`` as a declaration of ``value``."""
+        return isinstance(self.info.parents.get(id(node)), A.ExpressionStatementNode)
 
     def _wide_atomic(self, node, name, place, leaf):
         """The atomic built-in ``name`` on a 64-bit integer that the program declares with the other sign.
@@ -795,14 +804,17 @@ class ViewWriter:
             return call("asfloat", [call(name, [word])])
         if name in ("atomicStore", "atomicExchange") and len(arguments) == 1:
             result = call(name, [word, call("asuint", arguments)])
-            parent = self.info.parents.get(id(node))
-            unread = isinstance(parent, A.ExpressionStatementNode)
-            return result if unread else call("asfloat", [result])
+            return result if self._is_unread(node) else call("asfloat", [result])
+        return self._looped_atomic(node, name, place, leaf, word, "float")
+
+    def _looped_atomic(self, node, name, place, leaf, word, value):
+        """The atomic built-in ``name`` as a function that exchanges the ``uint`` word until its value is current."""
+        arguments = [self.node(argument) for argument in node.arguments[1:]]
         if len(arguments) != (2 if name == "atomicCompareExchangeWeak" else 1):
             raise _PointerFormError(name)
         try:
             helper = self.lowering.views.atomic_helper(
-                name, place.root, isinstance(word, A.ArrayAccessNode)
+                name, place.root, isinstance(word, A.ArrayAccessNode), value
             )
         except KeyError as error:
             raise _PointerFormError(name) from error

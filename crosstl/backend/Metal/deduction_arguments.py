@@ -19,6 +19,7 @@ _VECTOR_SHORTHAND_RE = re.compile(
 _VECTOR_TEMPLATE_RE = re.compile(r"((?:::)?(?:metal::)?)vec<.*>")
 _MATRIX_SHORTHAND_RE = re.compile(r"(half|float)([234])x([234])")
 _MATRIX_TEMPLATE_RE = re.compile(r"((?:::)?(?:metal::)?)matrix<.*>")
+_LIBRARY_ARRAY_RE = re.compile(r"\s*(?:metal::)?array\s*<")
 _ARRAY_EXTENT_RE = re.compile(r"\[([^\[\]]*)\]")
 
 
@@ -126,3 +127,18 @@ def deduced_array_extents(expected, actual, template_parameters):
         for parameter, extent in zip(wanted, given)
         if parameter.strip() in template_parameters and extent.strip()
     ]
+
+
+def plain_array_type(preprocessor: Any, type_text: str) -> str:
+    """``float[2][3]`` for ``array<array<float, 3>, 2>``, which holds the same elements; other types as they are."""
+    match = _LIBRARY_ARRAY_RE.match(type_text)
+    end = (
+        preprocessor._find_matching_angle(type_text, match.end() - 1) if match else None
+    )
+    if end is None or type_text[end + 1 :].strip():
+        return type_text
+    arguments = preprocessor._split_top_level_commas(type_text[match.end() : end])
+    if len(arguments) != 2:
+        return type_text
+    element, *extents = plain_array_type(preprocessor, arguments[0].strip()).split("[")
+    return "[".join([f"{element.strip()}[{arguments[1].strip()}]", *extents])

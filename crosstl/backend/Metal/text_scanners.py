@@ -21,7 +21,7 @@ _TEMPLATE_HEAD = re.compile(r"template\s*<")
 _COMMA_STOPS = re.compile(r"[\"'/<>()\[\]{},]")
 _DEFAULT_VALUE_STOPS = re.compile(r"[\"'/<>()\[\]{}=]")
 _PARAMETER_STOPS = re.compile(r"[\"'/<>()\[\]]")
-_DECLTYPE_OPEN = re.compile(r"(?<![\w$])decltype\s*$")
+_SPECIFIER_OPEN = re.compile(r"(?<![\w$])(?:decltype|__attribute__)\s*$")
 _COMMENT_OR_QUOTE = re.compile(r"[\"']|//|/\*")
 _COMPOUND_ASSIGNMENT_PREFIXES = "=<>!+-*/%&|^~"
 
@@ -202,8 +202,8 @@ def function_parameter_start(header: str, read_string: ReadString) -> Optional[i
                 i = end + 2
                 continue
         elif ch == "(":
-            # The operand of a ``decltype`` return type is no parameter list ([dcl.type.decltype]).
-            if not (paren or bracket or angle) and not _DECLTYPE_OPEN.search(
+            # The operand of a ``decltype`` return type ([dcl.type.decltype]) or of an attribute is no parameter list.
+            if not (paren or bracket or angle) and not _SPECIFIER_OPEN.search(
                 header, max(0, i - 64), i
             ):
                 return i

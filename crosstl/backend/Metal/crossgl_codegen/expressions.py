@@ -910,12 +910,13 @@ class MetalExpressionMixin:
         if wide_vector_cast is not None:
             return wide_vector_cast
         mapped_type = self.map_type(expr.target_type)
-        if (
-            self.metal_pointer_pointee_type_once(
-                self.resolve_type_alias(expr.target_type)
-            )
-            is not None
-        ):
+        pointee = self.metal_pointer_pointee_type_once(
+            self.resolve_type_alias(expr.target_type)
+        )
+        if pointee is not None:
+            if self.metal_array_type_parts(pointee) is not None:
+                # ``map_type`` reads ``array<float, 4>*`` as the array.
+                mapped_type = f"{self.map_type(pointee)}*"
             qualifier_set = set(getattr(expr, "qualifiers", ()) or ())
             pointer_qualifiers = [
                 qualifier

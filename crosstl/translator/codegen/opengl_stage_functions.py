@@ -918,9 +918,13 @@ class OpenGLStageFunctionMixin:
                 if entry_declares_parameter_struct(func):
                     return True
                 # Only vertex and fragment entry points flatten the locals of the structure they return into stage
-                # variables; any other local of that type is an ordinary structure value.
-                flattened = stage_name in {"vertex", "fragment"} and struct_name == (
-                    self.type_node_name(getattr(func, "return_type", None))
+                # variables, unless one is used whole; any other local of that type is an ordinary structure value.
+                flattened = (
+                    stage_name in {"vertex", "fragment"}
+                    and struct_name == self.type_node_name(
+                        getattr(func, "return_type", None)
+                    )
+                    and not self.stage_output_locals(func, struct_name)[1]
                 )
                 if not flattened and self.function_body_declares_type(
                     func, struct_name

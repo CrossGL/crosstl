@@ -23,6 +23,19 @@ from .support import (
 )
 
 _PARAMETER_ANGLE_STOP = re.compile(r"[\"'(<>]|//|/\*")
+_TRAIT_ALIASES = (
+    re.compile(r"\busing\s+(?P<member>[A-Za-z_]\w*)\s*=\s*(?P<type>[^;{}]+)\s*;"),
+    re.compile(
+        r"\btypedef\s+(?P<type>[^;{}()\[\]]+?)\s*(?<!\w)(?P<member>[A-Za-z_]\w*)\s*;"
+    ),
+)
+_VECTOR_TEMPLATE = re.compile(r"(?:(?:::)?metal::)?vec<")
+_MEMBER_TYPE = re.compile(r"\b(?:struct|class|union|enum)\s+(?:class\s+)?(\w+)")
+
+
+def _trait_key(name: str, member: str) -> str:
+    """The key of the types that ``name<...>::member`` names. Most traits have the member ``type``."""
+    return name if member == "type" else f"{name}::{member}"
 
 
 class MetalTemplateParameterMixin:
@@ -940,13 +953,13 @@ class MetalTemplateParameterMixin:
         text = str(type_text or "").strip()
         match = re.fullmatch(
             r"(?:typename\s+)?(?P<name>(?:::)?[A-Za-z_][A-Za-z0-9_:]*)\s*"
-            r"<(?P<args>.*)>\s*::\s*type",
+            r"<(?P<args>.*)>\s*::\s*(?P<member>[A-Za-z_][A-Za-z0-9_]*)",
             text,
             re.DOTALL,
         )
         if match is None:
             return None
-        raw_trait_name = match.group("name")
+        raw_trait_name = _trait_key(match.group("name"), match.group("member"))
         globally_qualified = raw_trait_name.startswith("::")
         trait_name = raw_trait_name.lstrip(":")
         lookup_names = self._namespace_lookup_names(
@@ -1007,6 +1020,18 @@ class MetalTemplateParameterMixin:
             matched = True
             for pattern, argument in zip(patterns, arguments):
                 normalized_pattern = self._normalize_template_argument_text(pattern)
+                if _VECTOR_TEMPLATE.match(normalized_pattern):
+                    # ``float3`` is ``vec<float, 3>``.
+                    argument = (
+                        self._canonicalize_partial_struct_specialization_argument(
+                            argument
+                        )
+                    )
+                    normalized_pattern = (
+                        self._canonicalize_partial_struct_specialization_argument(
+                            normalized_pattern
+                        )
+                    )
                 if normalized_pattern != argument and not (
                     self._equivalent_template_boolean_literals(
                         normalized_pattern,
@@ -1351,8 +1376,8 @@ class MetalTemplateParameterMixin:
         body: str,
         namespace: str = "",
     ) -> None:
-        alias_type = self._template_type_trait_alias_type(body)
-        if not alias_type:
+        aliases = self._template_type_trait_aliases(body)
+        if not aliases:
             return
         header_match = re.search(
             r"\b(?:struct|class)\s+([A-Za-z_][A-Za-z0-9_:]*)\s*"
@@ -1365,37 +1390,42 @@ class MetalTemplateParameterMixin:
         name = header_match.group(1)
         if "::" not in name and namespace:
             name = f"{namespace}::{name}"
-        trait = traits.setdefault(
-            name,
-            {
-                "parameters": [],
-                "default": None,
-                "specializations": {},
-            },
-        )
         specialization_args = header_match.group("args")
-        if specialization_args is not None:
-            arguments = tuple(
-                self._normalize_template_argument_text(argument)
-                for argument in self._split_top_level_commas(specialization_args)
+        for member, alias_type in aliases.items():
+            trait = traits.setdefault(
+                _trait_key(name, member),
+                {
+                    "parameters": [],
+                    "default": None,
+                    "specializations": {},
+                },
             )
-            trait.setdefault("specializations", {})[arguments] = {
-                "type": alias_type,
-                "parameters": self._template_parameter_names(parameter_text),
-                "variadic_parameters": sorted(
-                    self._variadic_template_parameter_names(parameter_text)
-                ),
-            }
-            return
-        trait["parameters"] = self._template_parameter_names(parameter_text)
-        trait["default"] = alias_type
+            if specialization_args is not None:
+                arguments = tuple(
+                    self._normalize_template_argument_text(argument)
+                    for argument in self._split_top_level_commas(specialization_args)
+                )
+                trait.setdefault("specializations", {})[arguments] = {
+                    "type": alias_type,
+                    "parameters": self._template_parameter_names(parameter_text),
+                    "variadic_parameters": sorted(
+                        self._variadic_template_parameter_names(parameter_text)
+                    ),
+                }
+                continue
+            trait["parameters"] = self._template_parameter_names(parameter_text)
+            trait["default"] = alias_type
 
-    def _template_type_trait_alias_type(self, body: str) -> Optional[str]:
-        match = re.search(
-            r"\busing\s+type\s*=\s*(?P<type>[^;{}]+)\s*;",
-            body,
-            re.DOTALL,
-        )
-        if match is None:
-            return None
-        return self._normalize_template_argument_text(match.group("type"))
+    def _template_type_trait_aliases(self, body: str) -> Dict[str, str]:
+        """The types that the members of a trait's ``body`` name, such as ``using type = half;``, by member."""
+        aliases: Dict[str, str] = {}
+        for pattern in _TRAIT_ALIASES:
+            for match in pattern.finditer(body):
+                aliases.setdefault(match["member"], match["type"])
+        # Outside the trait, a type that it declares has another name.
+        own = {*aliases, *_MEMBER_TYPE.findall(body)}
+        return {
+            member: self._normalize_template_argument_text(named)
+            for member, named in aliases.items()
+            if member == "type" or own.isdisjoint(IDENTIFIER_RE.findall(named))
+        }

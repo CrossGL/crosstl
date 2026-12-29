@@ -22,6 +22,7 @@ from .boolean_conversions import (
 )
 from .buffer_layout_import import MetalBufferLayoutImport
 from .builtin_operator_operands import operands_have_no_class_type
+from .builtin_spelled_names import rename_builtin_spellings
 from .color_attachments import (
     color_attachment_semantic,
 )
@@ -123,6 +124,7 @@ from .function_arguments import bind_function_arguments
 from .function_constants import import_function_constant_defaults
 from .helper_bindings import drop_helper_buffer_indices
 from .imageblocks import has_imageblocks
+from .interpolants import interpolate_inputs_again
 from .intersection_import import MetalIntersectionImport
 from .library_structs import declare_referenced_library_structs
 from .mesh_import import MetalMeshImport
@@ -130,6 +132,7 @@ from .MetalAst import *
 from .MetalLexer import *
 from .MetalParser import *
 from .namespace_scope_variables import resolve_namespace_scope_variables
+from .nested_buffer_arrays import point_nested_arrays
 from .post_tessellation_import import MetalPostTessellationImport
 from .program_contexts import pass_context_resources
 from .simd_aliases import SIMD_TYPE_ALIASES
@@ -510,6 +513,8 @@ class MetalToCrossGLConverter(
         :class:`.array_pointers.MetalArrayPointerError` for a use of a pointer to an array CrossGL has no form for.
         """
         resolve_namespace_scope_variables(ast)
+        rename_builtin_spellings(ast)
+        interpolate_inputs_again(ast)
         bind_function_arguments(ast)
         drop_unused_recursive_functions(ast)
         pass_context_resources(ast)
@@ -519,6 +524,7 @@ class MetalToCrossGLConverter(
         declare_external_functions(ast)
         declare_referenced_library_structs(ast, parse_metal_structs)
         pass_longer_arrays(ast)
+        point_nested_arrays(ast)
         lower_array_pointers(ast)
         drop_helper_buffer_indices(ast)
         mark_const_cast_written_buffers(ast)

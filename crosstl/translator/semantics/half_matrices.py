@@ -35,6 +35,7 @@ __all__ = [
     "MatrixRules",
     "float_matrix",
     "mark_matrix",
+    "matrix_column",
     "matrix_shape",
     "widened_matrix",
     "widened_storage",
@@ -97,6 +98,16 @@ def float_matrix(node):
         if name is not None and shape is not None:
             return name, shape
     return None
+
+
+def matrix_column(node):
+    """The vector type of ``m[i]`` for the matrix type ``node``, or ``None`` when it is no floating matrix."""
+    named = float_matrix(node)
+    shape = named[1] if named else matrix_shape(node)
+    if shape is None:
+        return None
+    element = A.PrimitiveType(named[0] if named else "half")
+    return A.VectorType(element, shape[1])
 
 
 def widened_matrix(node):

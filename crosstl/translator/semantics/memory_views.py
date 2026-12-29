@@ -90,12 +90,12 @@ _VECTORS = {
 _TO_WORD = {"f": "asuint", "i": "uint", "u": "uint"}
 _FROM_UINT = {"f": "asfloat", "i": "int", "u": "uint"}
 _KIND_NAMES = {"f": "float", "i": "int", "u": "uint"}
-# What each float atomic writes, from the bits ``old`` it read.
-_FLOAT_ATOMICS = {
-    "atomicAdd": "asfloat(old) + value",
-    "atomicSub": "asfloat(old) - value",
-    "atomicMin": "min(asfloat(old), value)",
-    "atomicMax": "max(asfloat(old), value)",
+# What each atomic that a loop makes writes, from the value it read.
+_LOOPED_ATOMICS = {
+    "atomicAdd": "{} + value",
+    "atomicSub": "{} - value",
+    "atomicMin": "min({}, value)",
+    "atomicMax": "max({}, value)",
 }
 
 
@@ -390,32 +390,37 @@ class ViewWords:
             self.helpers[key] = (name, write(name, root, kind, shape))
         return self.helpers[key][0]
 
-    def atomic_helper(self, operation, root, indexed=True):
-        """The name of the function for the float atomic ``operation`` on a word of ``root``, ``uint`` words.
+    def atomic_helper(self, operation, root, indexed=True, value="float"):
+        """The name of the function for the atomic ``operation`` on a ``float`` or ``int`` (``value``) that is a word of
+        ``root``, ``uint`` words.
 
         The word is exchanged until no other invocation changed it since it was read. Both comparisons are of bits, as
         C's compare-exchange compares memory.
         """
-        key = (root, operation, "float")
+        key = (root, operation, value)
         if key not in self.helpers:
-            base = f"cgl_{operation}_float_{root}"
+            base = f"cgl_{operation}_{value}_{root}"
             name, suffix = base, 1
             while name in self.names:
                 name, suffix = f"{base}_{suffix}", suffix + 1
             self.names.add(name)
             word = f"{root}[at >> 2u]" if indexed else root
+            read, written = (
+                ("asfloat", "asuint") if value == "float" else ("int", "uint")
+            )
             if operation == "atomicCompareExchangeWeak":
                 text = (
-                    f"bool {name}(uint at, inout float expected, float value) {{ "
-                    f"uint old = asuint(expected); uint seen = atomicCompSwap({word}, old, asuint(value)); "
-                    "if (seen != old) { expected = asfloat(seen); } return seen == old; }"
+                    f"bool {name}(uint at, inout {value} expected, {value} value) {{ "
+                    f"uint old = {written}(expected); uint seen = atomicCompSwap({word}, old, {written}(value)); "
+                    f"if (seen != old) {{ expected = {read}(seen); }} return seen == old; }}"
                 )
             else:
+                result = _LOOPED_ATOMICS[operation].format(f"{read}(old)")
                 text = (
-                    f"float {name}(uint at, float value) {{ uint old = 0u; uint seen = {word}; "
+                    f"{value} {name}(uint at, {value} value) {{ uint old = 0u; uint seen = {word}; "
                     "bool done = false; while (!done) { old = seen; "
-                    f"seen = atomicCompSwap({word}, old, asuint({_FLOAT_ATOMICS[operation]})); "
-                    "done = seen == old; } return asfloat(old); }"
+                    f"seen = atomicCompSwap({word}, old, {written}({result})); "
+                    f"done = seen == old; }} return {read}(old); }}"
                 )
             self.helpers[key] = (name, text)
         return self.helpers[key][0]

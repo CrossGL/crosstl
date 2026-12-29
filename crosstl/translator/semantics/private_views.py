@@ -12,7 +12,8 @@ each access as the scalars it covers:
     *(Pair*)&words = p;           cgl_view_store_Pair_to_ivec2(words, p);
 
 - Types are laid out by the rules of the source language, and an access has to stay inside the variable.
-- An index that is not a constant selects a word of a variable that is a vector or an array of 32-bit scalars.
+- An index that is not a constant selects a word of a variable that is a vector, a matrix or an array of 32-bit
+  scalars.
 - A pointer local (``int* p = (int*)&f;``) that is only dereferenced and never moved is the variable it points into.
 
 Other uses, such as a cast pointer that a function receives, stay as they are for the passes and generators after this
@@ -622,7 +623,7 @@ class _Views(ScopedWalker):
         return None
 
     def _element_at(self, memory, wanted):
-        """The scalar of a vector, or of an array of scalars or vectors, that an index which is not constant selects."""
+        """The scalar of a vector, a matrix, or an array of scalars or vectors that an index not constant selects."""
         place, declared, start, chosen = (
             A.IdentifierNode(memory.name),
             memory.type,
@@ -632,7 +633,9 @@ class _Views(ScopedWalker):
         if memory.array is not None:
             place, declared, start, chosen = memory.array
         whole = self.layouts.shape(declared)
-        element = whole.element if whole.form == "array" else whole
+        element = whole
+        if whole.form == "array" or not lanes_of(whole) and whole.form != "struct":
+            element = self.layouts._parts(whole)[0]
         if not lanes_of(element):
             raise _ViewError("an index into a value of several types")
         kind, bits = held = _scalar_of(element)
@@ -643,7 +646,7 @@ class _Views(ScopedWalker):
         if offset % size or any(factor % size for factor, _node in terms):
             raise _ViewError("an index of a part of a word")
         lanes = 1
-        if whole.form == "array" and lanes_of(element) > 1:
+        if element is not whole and lanes_of(element) > 1:
             lanes = self.layouts._parts(whole)[1] // size
         place = copy.deepcopy(place)
         outer = [(f, n) for f, n in terms if f // size % lanes == 0]

@@ -264,6 +264,7 @@ from .variable_templates import (
     fold_boolean_variable_templates,
     materialize_value_variable_templates,
 )
+from .wrapped_arrays import unwrap_array_structures
 
 # The preprocessor members live in the ``preprocessing`` subpackage. These names stay importable from here.
 __all__ = [
@@ -490,7 +491,7 @@ class MetalPreprocessor(
 
     def lower_library_spellings(self, code: str) -> str:
         """Write the library names and declarations of an expanded unit the way every later pass reads them."""
-        code = literal_template_arguments(code)
+        code = unwrap_array_structures(literal_template_arguments(code))
         code = self._canonicalize_metal_library_matrix_typedefs(code)
         code = spell_matrix_templates(self, expand_simd_type_aliases(self, code))
         code = lower_raytracing_library(code)
