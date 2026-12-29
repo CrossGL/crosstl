@@ -13,7 +13,34 @@ _VECTOR = {
         {"isfinite": "finite", "isinf": "inf", "isnan": "nan", "isnormal": "normal"},
     ),
     "slang": (2, {"isfinite": "finite", "isinf": "inf", "isnan": "nan"}),
+    "rust": (3, {"Vec3::is_finite_mask": "finite", "Vec3::is_nan_mask": "nan"}),
 }
+
+_RUST_INPUTS = {
+    "Float": (Type("float"), 1),
+    "Vec3": (Type("float", (3,)), 3),
+    "Quat": (Type.other("Quat"), 4),
+    "Mat4": (Type("float", (4, 4)), 16),
+}
+_RUST_METHODS = {
+    "is_nan": "nan",
+    "is_finite": "finite",
+    "is_infinite": "inf",
+    "is_normal": "normal",
+    "is_subnormal": "subnormal",
+}
+
+
+def _rust_operation(feature):
+    receiver, _, method = feature.name.partition("::")
+    if receiver not in _RUST_INPUTS or method not in _RUST_METHODS:
+        return None
+    if receiver != "Float" and method not in ("is_nan", "is_finite"):
+        return None
+    argument, span = _RUST_INPUTS[receiver]
+    if feature.signature != Signature(Type("bool"), (Param(argument),)):
+        return None
+    return _RUST_METHODS[method], span
 
 
 def _operation(feature):
@@ -22,11 +49,13 @@ def _operation(feature):
         return None
     width, operations = family
     kind = operations.get(feature.name)
+    if not kind and feature.language == "rust":
+        return _rust_operation(feature)
     if not kind or feature.signature != Signature(
         Type("bool", (width,)), (Param(Type("float", (width,))),)
     ):
         return None
-    return kind
+    return kind, 1
 
 
 def prepare(result, runtime, names, inputs, threads):
@@ -43,27 +72,43 @@ def prepare(result, runtime, names, inputs, threads):
         or result.feature.stage != "compute"
     ):
         return None
-    kind = _operation(result.feature)
-    if not kind:
+    operation = _operation(result.feature)
+    if not operation:
         return None
+    kind, span = operation
 
     import numpy as np
 
     # A uniform draw near zero yields only normal numbers. Exercise both
     # signs of zero, the smallest and largest normals, infinity and quiet NaN.
-    # Exclude subnormals, which the device may flush to zero.
     words = inputs[0].view(np.uint32)
     cases = (0, 0x00800000, 0x7F7FFFFF, 0x7F800000, 0x7FC00001)
     words[:10:2] = cases
     words[1:10:2] = words[:10:2] | np.uint32(0x80000000)
-    magnitude = words[:threads] & 0x7FFFFFFF
+    if result.feature.language == "rust" and kind in ("normal", "subnormal"):
+        # The native Rust method must distinguish both ends from zero and normal.
+        words[10:14] = (1, 0x007FFFFF, 0x80000001, 0x807FFFFF)
+    if span > 1:
+        # Invocation i loads fin[i:i+span]. Put each exceptional value by
+        # itself in every component, including the last column of a Mat4.
+        words[31], words[50] = 0x7FC00000, 0x7F800000
+        samples = np.lib.stride_tricks.sliding_window_view(words, span)[:threads]
+    else:
+        samples = words[:threads]
+    magnitude = samples & 0x7FFFFFFF
     infinity = 0x7F800000
     if kind == "nan":
         expected = magnitude > infinity
+        if span > 1:
+            expected = expected.any(axis=1)
     elif kind == "inf":
         expected = magnitude == infinity
     elif kind == "finite":
         expected = magnitude < infinity
+        if span > 1:
+            expected = expected.all(axis=1)
+    elif kind == "subnormal":
+        expected = (magnitude > 0) & (magnitude < 0x00800000)
     else:
         expected = (magnitude >= 0x00800000) & (magnitude < infinity)
     return expected.astype(np.uint32)

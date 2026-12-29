@@ -120,7 +120,13 @@ exercise both signs of zero, the smallest and largest normal numbers, infinity a
 OpenGL llvmpipe checks the native GLSL rows with the same inputs. Each invocation writes the first
 component of its boolean vector. The host checks these masks against the binary32 input bits before
 crediting the translation. A bad reference leaves the result unmeasured and directs the probe report
-to the first mismatched lane. Other operations keep their ordinary inputs.
+to the first mismatched lane.
+
+On lavapipe the Rust scalar and Vec3 mask probes use these same boundaries. The Rust normal
+and subnormal checks also use both ends of the subnormal range. Vec3, Quat and Mat4 reductions
+read overlapping windows of 3, 4 or 16 floats starting at the invocation index. Isolated NaNs
+and infinities exercise every component of those windows. The expected result of `is_nan`
+requires at least one NaN, while `is_finite` requires every component to be finite.
 
 naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
 translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
