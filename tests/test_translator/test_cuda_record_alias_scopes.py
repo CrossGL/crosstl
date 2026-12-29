@@ -110,3 +110,24 @@ def test_local_qualified_members(tmp_path, source, expected, suffix, target):
         tmp_path, source, target, [("i", [0] * len(expected))], 1, suffix=suffix
     )
     assert list(values[0]) == expected
+
+
+@pytest.mark.parametrize("inner", ["int", "array", "pointer"])
+def test_alias_chain_cannot_reopen_a_shadowed_record(inner):
+    from crosstl.backend.common_ast import TypeAliasNode
+    from crosstl.backend.CUDA.record_templates import rewrite_text
+
+    shadow = {
+        "int": TypeAliasNode("int", "R"),
+        "array": TypeAliasNode("Tile", "R", array_sizes=["4"]),
+        "pointer": TypeAliasNode("Tile", "R", declarator_type_suffix="*"),
+    }
+    body = [
+        TypeAliasNode("R", "Outer"),
+        [shadow[inner], TypeAliasNode("R", "Local"), "Local::ne"],
+        TypeAliasNode("R", "After"),
+        "After::ne + Outer::ne",
+    ]
+    rewrite_text(body, str, record_names={"R", "Tile"})
+    assert body[1][-1] == "Local::ne"
+    assert body[-1] == "R::ne + R::ne"

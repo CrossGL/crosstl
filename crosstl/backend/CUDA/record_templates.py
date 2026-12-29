@@ -98,8 +98,29 @@ def rewrite_text(node, change, *, record_names=None):
         owner = aliases.get(match["owner"])
         return f"{owner}::{match['name']}" if owner else match[0]
 
-    def changed(value):
+    def record_target(item):
+        # A non-record declaration also shadows a record of the same name.
+        # Remember that shadow through any subsequent chain of aliases.
+        if item.array_sizes or getattr(item, "declarator_type_suffix", ""):
+            return None
+        name = item.alias_type
+        if name in aliases:
+            return aliases[name]
+        return name if name in record_names else None
+
+    def rewrite_block(items):
         nonlocal aliases
+        # The alias starts after its declaration, and ends with this block.
+        outer = aliases
+        for index, item in enumerate(items):
+            items[index] = changed(item)
+            if isinstance(item, TypeAliasNode):
+                if aliases is outer:
+                    aliases = outer.copy()
+                aliases[item.name] = record_target(item)
+        aliases = outer
+
+    def changed(value):
         if isinstance(value, str):
             if aliases and "::" in value and not value.startswith('"'):
                 value = _MEMBER_TYPE.sub(qualify, value)
@@ -107,25 +128,10 @@ def rewrite_text(node, change, *, record_names=None):
         if value is None:
             return None
         if isinstance(value, list):
-            if record_names is None:
+            if not record_names:
                 value[:] = [changed(item) for item in value]
-                return value
-            # The alias starts after its declaration, and ends with this block.
-            outer = aliases
-            for index, item in enumerate(value):
-                value[index] = changed(item)
-                if isinstance(item, TypeAliasNode):
-                    if aliases is outer:
-                        aliases = outer.copy()
-                    target = aliases.get(item.alias_type, item.alias_type)
-                    aliases.pop(item.name, None)
-                    if (
-                        target in record_names
-                        and not item.array_sizes
-                        and not getattr(item, "declarator_type_suffix", "")
-                    ):
-                        aliases[item.name] = target
-            aliases = outer
+            else:
+                rewrite_block(value)
         elif isinstance(value, tuple):
             return tuple(changed(item) for item in value)
         elif isinstance(value, dict):
