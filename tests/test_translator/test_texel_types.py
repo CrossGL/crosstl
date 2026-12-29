@@ -1,5 +1,7 @@
 """Types of texels: integers that an expression reads, floating-point exchanges, normalized texel buffers, cube arrays."""
 
+import re
+
 import pytest
 
 import crosstl
@@ -14,10 +16,10 @@ LANGUAGES = {
 }
 
 
-def _translate(tmp_path, source, target, suffix=".hlsl"):
+def _translate(tmp_path, source, target, suffix=".hlsl", *, format_output=True):
     path = tmp_path / f"probe{suffix}"
     path.write_text(source)
-    code = crosstl.translate(str(path), backend=target)
+    code = crosstl.translate(str(path), backend=target, format_output=format_output)
     if target in LANGUAGES and validators.available(LANGUAGES[target]):
         verdict = validators.validate(LANGUAGES[target], code, "compute")
         assert verdict.accepted, verdict.log
@@ -58,11 +60,22 @@ RWStructuredBuffer<float> o : register(u1);
     [
         ("directx", "InterlockedExchange("),
         ("opengl", "imageAtomicExchange(t, ivec2(gl_GlobalInvocationID.xy), 1.5)"),
-        ("vulkan", "OpAtomicExchange %float"),
     ],
 )
 def test_floating_point_texels_are_exchanged(tmp_path, target, expected):
     assert expected in _translate(tmp_path, EXCHANGE, target)
+
+
+@pytest.mark.parametrize("format_output", [False, True])
+def test_spirv_exchanges_the_float_at_the_image_texel(tmp_path, format_output):
+    code = _translate(tmp_path, EXCHANGE, "vulkan", format_output=format_output)
+    # spirv-dis may replace the generator's numeric IDs with names.
+    exchange = re.search(r"\bOpAtomicExchange (%\w+) (%\w+) %\w+ %\w+ (%\w+)", code)
+    assert exchange
+    scalar, pointer, value = exchange.groups()
+    assert f"{scalar} = OpTypeFloat 32 " in code
+    assert f"{pointer} = OpImageTexelPointer " in code
+    assert f"{value} = OpConstant {scalar} 1.5 " in code
 
 
 @pytest.mark.parametrize("target", ["metal", "slang", "wgsl"])
