@@ -407,3 +407,57 @@ def test_hip_faces_of_layered_cubes_are_numbered(tmp_path):
         assert f"{vector}(x, 0, layer * 6 + face)" in code, code
     hip = " ".join(crosstl.translate(str(path), "hip").split())
     assert "cgl_cube_array_load<float4>(cubes, make_int4(x, 1, face, layer))" in hip
+
+
+@pytest.mark.parametrize(
+    "target", ["directx", "opengl", "vulkan", "slang", "wgsl", "metal"]
+)
+def test_four_arguments_are_not_four_cube_coordinates(tmp_path, target):
+    source = """
+layout(rgba32f, binding = 1) uniform readonly imageCubeArray many;
+ivec3 pick_texel(int x, int y, int f, int offset_x) {
+    return ivec3(x + offset_x, y, f);
+}
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    O[x + 1] = int(imageLoad(many, pick_texel(x, 1, 2, 1)).x);
+}
+"""
+    code = translated(
+        tmp_path, HEAD.replace("local_size_x = 4", "local_size_x = 3") + source, target
+    )
+    # The helper changes x. Treating its four arguments as x, y, face, layer
+    # used to read (x, 1, 8) instead of (x + 1, 1, 2).
+    if target == "vulkan":
+        assert "OpFunctionCall" in code
+    else:
+        assert "pick_texel(x, 1, 2, 1)" in code
+
+
+def test_cube_array_coordinate_variable_keeps_its_face_and_layer(tmp_path):
+    path = tmp_path / "cubes.cgl"
+    path.write_text(
+        """@compute
+@stage_entry
+fn faces(@format(rgba32f) imageCubeArray cubes, @format(rgba32f) imageCubeArray other) {
+    var coord: vec4<i32> = vec4<i32>(0, 1, 2, 3);
+    var value: vec4<f32> = imageLoad(cubes, coord);
+    imageStore(other, vec3<i32>(0, 1, 2), value);
+}
+""",
+        encoding="utf-8",
+    )
+    hip = crosstl.translate(str(path), "hip", format_output=False)
+    assert "cgl_cube_array_load<float4>(cubes, coord)" in hip
+    assert "surf2DLayeredwrite" in hip
+    if validators.available("hip"):
+        verdict = validators.validate("hip", hip, "compute")
+        assert verdict.accepted, verdict.log
+    glsl = crosstl.translate(str(path), "opengl", format_output=False)
+    assert (
+        "imageLoad(cubes, ivec3(coord.x, coord.y, ((coord.w * 6) + coord.z)))" in glsl
+    )
+    assert "imageStore(other, ivec3(0, 1, 2), value)" in glsl
+    if validators.available("glsl"):
+        verdict = validators.validate("glsl", glsl, "compute")
+        assert verdict.accepted, verdict.log

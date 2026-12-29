@@ -12,7 +12,7 @@ layer)``. HIP output has the same functions. Every other target numbers the face
 from __future__ import annotations
 
 from .. import ast as A
-from .hub_types import call_name
+from .hub_types import call_name, type_from_name
 from .rewrite import call, clone
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
@@ -44,9 +44,10 @@ def _images(declarations, names):
 
 
 class _Sizes(ScopedWalker):
-    def __init__(self, program, names):
+    def __init__(self, program, names, lowered):
         super().__init__(program)
         self.names = names
+        self.lowered = lowered
 
     def visit(self, node):
         if not isinstance(node, A.FunctionCallNode) or call_name(node) != "imageSize":
@@ -54,7 +55,7 @@ class _Sizes(ScopedWalker):
         if len(node.arguments or []) != 1 or "imageSize" in self.scope.functions:
             return
         image = _image(self.scope.node_type(node.arguments[0]), self.names)
-        if image is None:
+        if image is None or id(image) not in self.lowered:
             return
         size = call("imageSize", list(node.arguments))
         parts = [A.MemberAccessNode(size, "xy")]
@@ -71,9 +72,10 @@ class _Sizes(ScopedWalker):
 class _Faces(ScopedWalker):
     """The texel accesses of cube arrays whose coordinate holds the face and the cube."""
 
-    def __init__(self, program):
+    def __init__(self, program, target):
         super().__init__(program)
-        self.calls = []
+        self.hip = target == "hip"
+        self.native = set()
 
     def visit(self, node):
         if not isinstance(node, A.FunctionCallNode) or len(node.arguments or []) < 2:
@@ -82,18 +84,35 @@ class _Faces(ScopedWalker):
         if not name.startswith("image") or name in self.scope.functions:
             return
         image, coordinate = node.arguments[:2]
-        if (
-            _image(self.scope.node_type(image), _ARRAYS) is not None
-            and isinstance(coordinate, (A.ConstructorNode, A.FunctionCallNode))
-            and len(coordinate.arguments or []) == 4
-        ):
-            self.calls.append(node)
+        cube = _image(self.scope.node_type(image), _ARRAYS)
+        if cube is None:
+            return
+        value_type = self.scope.infer(coordinate)
+        if value_type is None or value_type.lanes != 4:
+            return
+        if self.hip:
+            # Another image in this kernel may still take a single face index.
+            self.native.add(id(cube))
+            return
 
-    def number_faces(self):
-        for node in self.calls:
-            x, y, face, layer = node.arguments[1].arguments
-            first = A.BinaryOpNode(layer, "*", A.LiteralNode(6, A.PrimitiveType("int")))
-            node.arguments[1] = call("ivec3", [x, y, A.BinaryOpNode(first, "+", face)])
+        # A call with four arguments need not construct a four-lane coordinate.
+        # Keep user calls intact, including their effects.
+        if isinstance(coordinate, A.IdentifierNode):
+            x, y, face, layer = (
+                A.MemberAccessNode(clone(coordinate), part) for part in "xyzw"
+            )
+        elif isinstance(coordinate, (A.ConstructorNode, A.FunctionCallNode)):
+            if len(coordinate.arguments or []) != 4:
+                return
+            if isinstance(coordinate, A.FunctionCallNode):
+                name = call_name(coordinate)
+                if name in self.scope.functions or type_from_name(name) is None:
+                    return
+            x, y, face, layer = coordinate.arguments
+        else:
+            return
+        first = A.BinaryOpNode(layer, "*", A.LiteralNode(6, A.PrimitiveType("int")))
+        node.arguments[1] = call("ivec3", [x, y, A.BinaryOpNode(first, "+", face)])
 
 
 def lower_cube_images(program, target) -> None:
@@ -110,19 +129,20 @@ def lower_cube_images(program, target) -> None:
         functions.append(getattr(stage, "entry_point", None))
     for function in functions:
         declarations += getattr(function, "parameters", None) or []
+    native = set()
     if _images(declarations, _ARRAYS):
-        faces = _Faces(program)
+        faces = _Faces(program, target)
         faces.run_program()
-        if faces.calls and target == "hip":
-            return
-        faces.number_faces()
+        native = faces.native
     found = {} if names is None else _images(declarations, names)
-    if not found:
-        return
-    if "imageCube" not in names and "iimageCube" in names:
+    if found and "imageCube" not in names and "iimageCube" in names:
         # The generator's own form of a plain cube image would share its overloads with the arrays written here.
         names = names | {"imageCube"}
         found = _images(declarations, names)
-    _Sizes(program, names).run_program()
+    for key in native:
+        found.pop(key, None)
+    if not found:
+        return
+    _Sizes(program, names, found).run_program()
     for node in found.values():
         node.name = f"{node.name.split('image')[0]}image2DArray"
