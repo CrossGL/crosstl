@@ -322,6 +322,11 @@ def import_or_view_words(import_target):
         raise refusal from None
 
 
+def should_retry_with_words(program, error):
+    """A typed pointer refusal the regular generator retries on word-backed buffers."""
+    return program.annotations.get(WORD_VIEWS) is False and _refuses_a_pointer(error)
+
+
 def generate_or_view_words(program, generate, reimport):
     """``generate(program)``, or ``generate(reimport())`` where the generator refuses reinterpreted pointers.
 
@@ -334,9 +339,7 @@ def generate_or_view_words(program, generate, reimport):
     try:
         return generate(program)
     except ValueError as error:
-        if program.annotations.get(WORD_VIEWS) is not False or not _refuses_a_pointer(
-            error
-        ):
+        if not should_retry_with_words(program, error):
             raise
         refusal = error
     try:

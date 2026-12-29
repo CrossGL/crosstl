@@ -163,3 +163,87 @@ def test_custom_generator_stays_in_the_calling_process():
 
     target = SimpleNamespace(normalized_backend="opengl")
     assert parallel_entries(Custom(), target, ["a", "b"], 2) == {}
+
+
+_WORD_KERNELS = """
+__global__ void plain(int* p) { p[0] = 2; }
+__global__ void put(void* a, void* b) { ((float*)a)[0] = ((float*)b)[0]; }
+__global__ void copy_next(void* a, void* b) { ((float*)a)[1] = ((float*)b)[1]; }
+"""
+
+
+@pytest.mark.parametrize("names", [["plain", "put"], ["copy_next", "plain", "put"]])
+def test_workers_share_the_word_import_and_only_retry_refused_entries(
+    tmp_path, monkeypatch, names
+):
+    from crosstl import _crosstl, translation_artifacts
+    from crosstl.translator.semantics.memory_pointers import WORD_VIEWS
+
+    path = _source(tmp_path, _WORD_KERNELS, "words.cu")
+    expected = crosstl.translate_entries(path, "glsl", names, format_output=False)
+    batches, local, imports = [], [], []
+    render = _crosstl._generate_for_target
+    parallel = translation_artifacts.parallel_entries
+    lower = _crosstl._target_program
+    parent = os.getpid()
+
+    def track_import(*args, **options):
+        imports.append(options.get("word_views", False))
+        return lower(*args, **options)
+
+    def track_render(target, name, program=None):
+        if os.getpid() == parent:
+            local.append(
+                (name, (program or target.program).annotations.get(WORD_VIEWS))
+            )
+        return render(target, name, program)
+
+    def track_batch(generator, target, selected, max_workers):
+        batches.append(list(selected))
+        return parallel(generator, target, selected, max_workers)
+
+    monkeypatch.setattr(_crosstl, "_target_program", track_import)
+    monkeypatch.setattr(_crosstl, "_generate_for_target", track_render)
+    monkeypatch.setattr(translation_artifacts, "parallel_entries", track_batch)
+    actual = crosstl.translate_entries(
+        path, "glsl", names, format_output=False, max_workers=2
+    )
+    assert list(actual) == names
+    assert actual == expected
+    assert imports == [False, True]
+    if len(names) == 2:
+        assert local == [("put", True)]
+        assert batches == [names]
+    else:
+        assert local == []
+        assert batches == [names, ["copy_next", "put"]]
+
+
+def test_failed_word_import_restores_the_original_entry_diagnostic(
+    tmp_path, monkeypatch
+):
+    from crosstl import _crosstl
+
+    path = _source(tmp_path, _WORD_KERNELS, "failed.cu")
+    lower = _crosstl._target_program
+
+    def reject_words(*args, **options):
+        if options.get("word_views"):
+            raise ValueError("the word layout was refused")
+        return lower(*args, **options)
+
+    monkeypatch.setattr(_crosstl, "_target_program", reject_words)
+    with pytest.raises(ValueError) as serial:
+        crosstl.translate_entries(
+            path, "glsl", ["plain", "put", "copy_next"], format_output=False
+        )
+    assert "reinterpretation" in str(serial.value)
+    with pytest.raises(type(serial.value)) as parallel:
+        crosstl.translate_entries(
+            path,
+            "glsl",
+            ["plain", "put", "copy_next"],
+            format_output=False,
+            max_workers=2,
+        )
+    assert str(parallel.value) == str(serial.value)
