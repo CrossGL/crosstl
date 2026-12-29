@@ -65,7 +65,12 @@ translating to HLSL. The OpenCL C to HLSL cell now measures that translation sep
 The SPIR-V to Metal cell builds the GLSL inputs locally. When DXC or slangc is absent on macOS,
 it can reuse the original assembly from a supported Linux compute input. The published input row
 keeps at most 16 modules of up to 16 KiB each. A digest binds each module to the current probe source,
-entry point, compiler version and lowering recipe. The worker checks the compute entry point and runs
+entry point, compiler version and lowering recipe. The recipe includes the compiler installers,
+lowering and validation code, and the workflow settings for both hosts. After resolving YAML aliases,
+the fingerprint excludes independent compute, Rust and Direct3D jobs and the test names in two
+standalone Linux readback checks. Changes to flags, commands and environments still invalidate the
+input. Older records and checkouts without PyYAML require an exact workflow match.
+The worker checks the compute entry point and runs
 `spirv-as` and `spirv-val` again. Missing or mismatched inputs stay untested. The worker translates the
 module afresh and checks the result with `xcrun metal`. This cell measures compilation only.
 Slang's eight OptiX traversal queries need the SDK headers in addition to slangc and nvcc. To check them,

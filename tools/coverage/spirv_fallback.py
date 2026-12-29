@@ -23,10 +23,75 @@ from .model import Feature, Result
 MAX_BYTES = 16 * 1024
 MAX_PROBES = 16
 _ENTRY = re.compile(r'^\s*OpEntryPoint\s+(\w+)\s+%\w+\s+"([^"]+)"', re.M)
+_READBACKS = {
+    "Check SPIR-V interfaces and readbacks on lavapipe",
+    "Check texture, image and counter readbacks on Mesa",
+}
+_PYTEST = "python -m tools.pytest_required -q -rs "
+_NODE = r"tests/(?:coverage|conformance)/test_\w+\.py::test_\w+"
+_SELECTOR = re.compile(rf"{_NODE}|'{_NODE}\[[\w-]+\]'", re.ASCII)
+
+
+def _step(step: dict) -> dict:
+    # Only the standalone readback test lists vary independently of the recipe.
+    # Keep flags, shell expressions, step metadata and every other command intact.
+    command = step.get("run", "")
+    if step.get("name") in _READBACKS and command.startswith(_PYTEST):
+        selectors = command[len(_PYTEST) :].split(" ")
+        if all(_SELECTOR.fullmatch(item) for item in selectors):
+            return {**step, "run": [_PYTEST]}
+    return step
+
+
+def _workflow(raw: bytes) -> bytes:
+    """Fingerprint the checked-out workflow, resolving aliases before omitting sibling jobs."""
+    try:
+        import yaml
+    except ImportError:
+        return raw
+
+    class Loader(yaml.BaseLoader):
+        def construct_scalar(self, node):
+            # Actions may coerce an unquoted version such as 2026.20 to a number.
+            value = super().construct_scalar(node)
+            if node.style in ('"', "'"):
+                return node.style + value + node.style
+            return value
+
+        # Keep 'on' as a string. Check even differently quoted keys for duplicates.
+        def construct_mapping(self, node, deep=False):
+            keys = {key.value for key, _ in node.value}
+            if len(keys) != len(node.value) or "<<" in keys:
+                raise ValueError
+            return super().construct_mapping(node, deep=deep)
+
+    try:
+        workflow = yaml.load(raw, Loader=Loader)
+        jobs = workflow["jobs"].copy()
+        linux = jobs["linux"]
+        if (
+            "needs" in jobs["plan"]
+            or "needs" in linux
+            or jobs["metal"].get("needs") != "plan"
+        ):
+            return raw
+        for name in ("compute", "rust", "d3d12"):
+            jobs.pop(name, None)
+        jobs["linux"] = {**linux, "steps": [_step(step) for step in linux["steps"]]}
+        return b"workflow-v2\0" + json.dumps({**workflow, "jobs": jobs}).encode()
+    except (
+        yaml.YAMLError,
+        KeyError,
+        AttributeError,
+        TypeError,
+        ValueError,
+        RecursionError,
+    ):
+        return raw
 
 
 @cache
-def _recipe(language: str) -> str:
+def _recipe(language: str) -> tuple[str, ...]:
     """Include the compiler pins and lowering options even on hosts without that compiler."""
     root = Path(__file__).resolve().parents[2]
     action = "install-linux-dxc" if language == "hlsl" else "install-slangc"
@@ -39,35 +104,35 @@ def _recipe(language: str) -> str:
         "tools/coverage/validators.py",
     )
     try:
-        content = b"\0".join((root / name).read_bytes() for name in files)
+        workflow, *tools = ((root / name).read_bytes() for name in files)
     except OSError:
         # A partial checkout cannot establish which compiler produced the input.
-        return ""
-    return hashlib.sha256(content).hexdigest()
+        return ()
+    # Older reports bind the entire workflow byte for byte. Accept them only on that exact recipe.
+    return tuple(
+        hashlib.sha256(b"\0".join([text, *tools])).hexdigest()
+        for text in dict.fromkeys((_workflow(workflow), workflow))
+    )
 
 
-def _identity(
+def _identities(
     feature: Feature, language: str, version: str, assembly: str
-) -> tuple[str, str]:
-    recipe = _recipe(language)
-    if not recipe or not isinstance(version, str) or not version:
-        return "", ""
+) -> tuple[tuple[str, ...], str]:
+    recipes = _recipe(language)
+    if not recipes or not isinstance(version, str) or not version:
+        return (), ""
     try:
         probe = probes.build(replace(feature, language=language), language)
     except probes.ProbeError:
-        return "", ""
-    data = [
-        feature.key,
-        feature.group,
-        feature.stage,
-        language,
-        version,
-        recipe,
-        probe.entry,
-        probe.source,
-        assembly,
-    ]
-    return hashlib.sha256(json.dumps(data).encode()).hexdigest(), probe.entry
+        return (), ""
+    header = [feature.key, feature.group, feature.stage, language, version]
+    digests = tuple(
+        hashlib.sha256(
+            json.dumps([*header, recipe, probe.entry, probe.source, assembly]).encode()
+        ).hexdigest()
+        for recipe in recipes
+    )
+    return digests, probe.entry
 
 
 def _eligible(feature: Feature) -> str:
@@ -101,9 +166,9 @@ def retain(results: list[Result]) -> dict[str, dict]:
         if not language or not _bounded(assembly):
             continue
         version = validators.version(validators.TOOLS[language])
-        digest, _ = _identity(feature, language, version, assembly)
-        if digest:
-            kept[feature.key] = {"assembly": assembly, "sha256": digest}
+        digests, _ = _identities(feature, language, version, assembly)
+        if digests:
+            kept[feature.key] = {"assembly": assembly, "sha256": digests[0]}
             if len(kept) >= MAX_PROBES:
                 break
     return kept
@@ -116,13 +181,15 @@ def recover(
     language = _eligible(feature)
     if not language or lowering.can_lower(language):
         return None
+    if not isinstance(evidence, dict) or not isinstance(versions, Mapping):
+        return None
     tool = validators.TOOLS[language]
     assembly = evidence.get("assembly")
     version = versions.get(tool)
     if not _bounded(assembly) or not version:
         return None
-    digest, entry = _identity(feature, language, version, assembly)
-    if not digest or evidence.get("sha256") != digest:
+    digests, entry = _identities(feature, language, version, assembly)
+    if evidence.get("sha256") not in digests:
         return None
     if _ENTRY.findall(assembly) != [("GLCompute", entry)]:
         return None
