@@ -208,13 +208,27 @@ def test_discarded_branches_follow_folded_conditions_and_else_if_chains():
     assert _discarded("if (A) { a; } else { c; }", {"A": True}) == []
 
 
-def test_undelimited_branches_are_never_discarded():
-    for code in (
-        "if constexpr (A) a; else { c; }",
-        "if constexpr (A) { a; } else c;",
-        "if constexpr (A) { a; } else if constexpr (B) b;",
-        "if constexpr (A) { a;",
+def test_single_statement_branches_are_discarded():
+    for code, when_false, when_true in (
+        ("if constexpr (A) a; else { c; }", ["a;"], ["{ c; }"]),
+        ("if constexpr (A) { a; } else c;", ["{ a; }"], ["c;"]),
+        (
+            "if constexpr (A) { a; } else if constexpr (B) b;",
+            ["{ a; }", "b;"],
+            ["if constexpr (B) b;"],
+        ),
+        (
+            "if constexpr (A) for (;;) { a; } else do c; while (d);",
+            ["for (;;) { a; }"],
+            ["do c; while (d);"],
+        ),
     ):
+        assert _discarded(code, {"A": False, "B": False}) == when_false, code
+        assert _discarded(code, {"A": True, "B": True}) == when_true, code
+
+
+def test_undelimited_branches_are_never_discarded():
+    for code in ("if constexpr (A) { a;", "if constexpr (A) a", "if constexpr (A"):
         assert _discarded(code, {"A": False, "B": False}) == [], code
         assert _discarded(code, {"A": True, "B": True}) == [], code
 

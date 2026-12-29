@@ -55,15 +55,20 @@ def test_mixed_casts_keep_the_buffer_pointer_and_rewrite_the_private_address():
     )
 
 
-def test_a_dynamic_subword_write_keeps_the_pointer_and_both_stores():
+def test_a_dynamic_subword_write_goes_to_the_variable():
     function = _lower(
         "uint x = 3u; uint16_t* halves = (uint16_t*)&x; halves[0] = 1u; halves[n] = 4u;"
     )
-    stores = [node for node in function.walk() if isinstance(node, A.AssignmentNode)]
-    assert [node.target.array_expr.name for node in stores] == ["halves", "halves"]
-    assert [
-        node.name for node in function.walk() if isinstance(node, A.VariableNode)
-    ] == ["x", "halves"]
+    stores = [
+        node
+        for node in function.walk()
+        if isinstance(node, A.FunctionCallNode) and "store" in call_name(node)
+    ]
+    assert [node.arguments[0].name for node in stores] == ["x", "x"]
+    assert not any(
+        isinstance(node, A.IdentifierNode) and node.name == "halves"
+        for node in function.walk()
+    )
 
 
 def test_multiple_private_pointer_offsets_share_a_scan(monkeypatch):
@@ -110,7 +115,7 @@ def test_retry_restores_a_nested_step_and_store_without_copying_the_body(
     monkeypatch.setattr(private_views.copy, "deepcopy", checked)
     function = _lower(
         "uint a=1u; uint b=2u; float* p=(float*)&a; float x=*p;"
-        "if (n>0) { uint16_t* q=(uint16_t*)&b; q[0]++; q[n]=4u; }"
+        "if (n>0) { uint16_t* q=(uint16_t*)&b; q[0]++; q[n]=4u; take(q); }"
     )
     nodes = list(function.walk())
     assert [n.name for n in nodes if isinstance(n, A.VariableNode)] == [
@@ -127,7 +132,8 @@ def test_retry_restores_a_nested_step_and_store_without_copying_the_body(
     assert store.target.array_expr.name == "q"
     assert store.target.index_expr.name == "n"
     assert [call_name(n) for n in nodes if isinstance(n, A.FunctionCallNode)] == [
-        "asfloat"
+        "asfloat",
+        "take",
     ]
 
 
@@ -173,10 +179,10 @@ def test_outer_view_is_restored_after_a_shadowing_block_or_loop(inner):
     ] == ["b", "a"]
 
 
-def test_a_dynamic_write_keeps_the_for_initializer_and_all_its_uses():
+def test_an_escape_keeps_the_for_initializer_and_all_its_uses():
     function = _lower(
         "uint bits=1u; for (uint16_t* part=(uint16_t*)&bits; n > 0; --n) "
-        "{ part[0]=1u; part[n]=2u; }"
+        "{ part[0]=1u; part[n]=2u; take(part); }"
     )
     [loop] = [node for node in function.walk() if isinstance(node, A.ForNode)]
     assert loop.init.name == "part"

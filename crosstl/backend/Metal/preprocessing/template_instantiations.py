@@ -14,6 +14,7 @@ from typing import (
     Tuple,
 )
 
+from ..discarded_branches import with_chosen_constexpr_branches
 from ..identifier_scan import named_identifiers
 from ..namespaced_specializations import specialization_namespaces
 from ..return_type_enablers import return_type_enabler_condition
@@ -645,7 +646,7 @@ class MetalTemplateInstantiationMixin:
         if not materialized.endswith(";"):
             materialized += ";"
         materialized = self._substitute_materialized_struct_static_constants(
-            materialized,
+            self.with_variable_template_values(materialized),
             struct_identifier,
         )
         materialized += "\n"
@@ -680,7 +681,7 @@ class MetalTemplateInstantiationMixin:
         if not materialized.endswith(";"):
             materialized += ";"
         materialized = self._substitute_materialized_struct_static_constants(
-            materialized,
+            self.with_variable_template_values(materialized),
             struct_identifier,
         )
         return materialized + "\n"
@@ -696,6 +697,12 @@ class MetalTemplateInstantiationMixin:
         if outer is None:
             return materialized
         constants = self._resolved_static_data_member_initializers(outer)
+        if "constexpr" in materialized:
+            chosen = with_chosen_constexpr_branches(self, materialized, constants)
+            if chosen != materialized:
+                return self._substitute_materialized_struct_static_constants(
+                    chosen, struct_identifier
+                )
         if not constants:
             return materialized
 

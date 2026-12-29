@@ -9,6 +9,7 @@ from typing import (
     Tuple,
 )
 
+from ..auto_placeholders import deduce_receiver_types
 from ..explicit_operator_calls import index_dereferenced_functors
 from ..identifier_index import identifier_index
 from ..value_receiver_templates import template_call_on_value
@@ -347,6 +348,11 @@ class MetalLocalVariableMixin:
             type_aliases=self._source_type_alias_bindings,
             local_integral_constants=local_integral_constants,
         )
+        deduce_receiver_types(
+            self, code, structs_by_name.values(), local_variable_types
+        )
+
+        identifiers = identifier_index(code)
 
         identifiers = identifier_index(code)
 

@@ -1202,11 +1202,11 @@ class MetalDeclaredTypeMixin:
         # binding is recorded immediately, so one `auto` local may depend on an
         # earlier one. An unresolved initializer still shadows older bindings.
         # `auto*` and `const auto*` take a pointer initializer's type
-        # ([dcl.type.auto.deduct]); `auto&` declarators are skipped.
+        # ([dcl.type.auto.deduct]), and `auto&` names an object of its initializer's.
         lexical_scopes = self._find_lexical_brace_scopes(code)
         pattern = re.compile(
             r"(?:(?<=[;{}()])|^)\s*(?P<specifier>(?:(?:static|constexpr|const)\s+)*auto(?=\s)"
-            r"|(?:(?:const|constant|device|thread|threadgroup)\s+)*auto\s*\*)"
+            r"|(?:(?:const|constant|device|thread|threadgroup)\s+)*auto\s*[*&](?!&))"
             r"\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)",
             re.MULTILINE,
         )

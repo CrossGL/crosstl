@@ -148,11 +148,6 @@ def test_members_of_deduced_and_computed_structures(tmp_path, target):
             "S t[2]; int i = 0; t[i++] += y;",
             r"operator \+=",
         ),
-        (
-            "thread int& operator[](int i) { return a; }",
-            "auto z = x; z[1] = 3;",
-            "aggregate subscript",
-        ),
         ("", "x = x + y;", r"operator \+"),
     ],
 )

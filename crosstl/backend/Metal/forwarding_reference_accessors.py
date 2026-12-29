@@ -60,7 +60,7 @@ def forwarded_storage_expression(
             struct,
             candidates,
             arg_open,
-            receiver_is_const=method.is_const,
+            preprocessor._method_body_receiver_contract(struct, method),
         )
         _end, storage = preprocessor._direct_reference_accessor_rewrite(
             expression,
