@@ -641,6 +641,9 @@ class SpirvFunctionPrepassMixin:
             self.current_expression_expected_type = previous_expected_type
 
     def collect_ast_functions(self, root):
+        metadata = getattr(self, "_metadata_functions", None)
+        if metadata is not None and root is metadata[0]:
+            return metadata[1].copy()
         return [
             value
             for value in self.walk_ast_nodes(root)

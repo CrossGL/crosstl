@@ -295,8 +295,12 @@ class SpirvModulePhaseMixin:
         # newly built subtrees stay live, and emission can change bodies.
         self._metadata_walk = WalkedProgram(ast)
         try:
+            # Readers of the original tree need the same ordered declarations.
+            # all_functions can additionally contain generated specializations.
+            self._metadata_functions = (ast, self.collect_ast_functions(ast))
             self._collect_spirv_function_metadata(ast, all_functions)
         finally:
+            self._metadata_functions = None
             self._metadata_walk = None
 
     def _collect_spirv_function_metadata(self, ast, all_functions):
