@@ -31,11 +31,22 @@ def test_values(tmp_path, target):
     assert [*written] == [2.0, 6.0, 7.0]
 
 
-@pytest.mark.parametrize("target", ["cuda", "hip", "opencl", "mojo", "metal"])
+@pytest.mark.parametrize("target", ["cuda", "hip", "opencl", "mojo"])
 def test_other_targets_drop_the_qualifier(tmp_path, target):
     path = tmp_path / "go.metal"
     path.write_text(SOURCE)
     assert "volatile" not in crosstl.translate(str(path), target, format_output=False)
+
+
+def test_metal_output_keeps_the_qualifier_of_numbers(tmp_path):
+    """PyTorch's ``safe_mod(volatile T x, U y)`` avoids a faulty optimization of Apple's compiler."""
+    path = tmp_path / "go.metal"
+    path.write_text(SOURCE)
+    code = crosstl.translate(str(path), "metal", format_output=False)
+    assert "(volatile int x, int y)" in code
+    assert "volatile float sum = " in code
+    assert "bump(volatile float x, volatile float y)" in code
+    assert "volatile Pair" not in code
 
 
 def test_a_volatile_buffer_keeps_its_qualifier(tmp_path):

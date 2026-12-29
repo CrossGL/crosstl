@@ -5,10 +5,13 @@ HLSL, GLSL, WGSL and logical SPIR-V have no pointer to return, and the passes th
 index (:mod:`.memory_pointers`) follow a pointer through parameters and locals, not out of a function, so a program
 with such a function was refused. :func:`inline_pointer_functions` replaces each call of a function that only returns
 an expression of its parameters by that expression, where the pointer it makes is used in place. Scalar arguments are
-converted to the parameter's type, as the call would.
+converted to the parameter's type, as the call would. A function that returns one of several pointers, ``if (i < 0)
+return p; return p + i;``, returns the choice ``i < 0 ? p : p + i``.
 
 No target but Metal has a function that returns a texture, a sampler or an image either. :func:`inline_resource_functions`
 replaces its calls alike.
+
+A function that searches memory for what it returns is changed by :mod:`.returned_offsets` instead.
 
 A call stays when the function is overloaded, generic or does anything besides returning, or when an argument has an
 effect that would happen more or less than once. A function that no call names any more is dropped.
@@ -24,8 +27,10 @@ from collections import Counter
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .builtin_input_reads import stage_entries
 from .hub_types import call_name, iter_functions, type_from_node
 from .opaque_structs import _is_opaque
+from .returned_offsets import return_offsets
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 from .scoped_walk import program_stages
 
@@ -59,6 +64,8 @@ TARGETS = frozenset(
 _CARRYING = frozenset({"cgl", "crossgl"})
 # Accessors that call accessors are resolved this deep; a deeper chain is a recursion.
 _DEPTH = 16
+# A choice written out in place of a call names at most this many variables.
+_LONGEST = 64
 
 
 class WrittenCallError(TranslationDiagnostic):
@@ -74,6 +81,18 @@ def inline_pointer_functions(program, target) -> int:
         return 0
     accessors = _accessors(program, target in TARGETS)
     replaced = _inline_all(program, accessors) if accessors else 0
+    if target in TARGETS and any(entry for _, entry, _, _ in stage_entries(program)):
+        # A header's functions that this program does not call are no reason to refuse it.
+        _drop_uncalled(
+            program,
+            [
+                function
+                for function in iter_functions(program)
+                if isinstance(function.return_type, A.PointerType)
+            ],
+        )
+    if target in TARGETS:
+        replaced += return_offsets(program)
     _refuse_written_calls(program, target)
     return replaced
 
@@ -106,7 +125,7 @@ def _inline_all(program, accessors, *, drop_unused=False):
     # A target without resource returns also needs unused accessors removed,
     # even when there were no calls to inline.
     if replaced or drop_unused:
-        _drop_uncalled(program, accessors)
+        _drop_uncalled(program, [function for function, _value in accessors.values()])
     return replaced
 
 
@@ -119,14 +138,19 @@ def _accessors(program, returns_pointers):
     written = set()
     for function in iter_functions(program):
         _written_calls(function, written)
+    shared = _shared_names(program)
     for name, functions in named.items():
         function = functions[0]
         pointer = isinstance(function.return_type, (A.PointerType, A.ReferenceType))
         if len(functions) == 1 and (
             (pointer and returns_pointers)
-            or (not pointer and name in written and _is_place(_returned(function)))
+            or (
+                not pointer
+                and name in written
+                and _is_place(_returned(function, shared))
+            )
         ):
-            value = _returned(function)
+            value = _returned(function, shared, pointer)
             if value is not None:
                 accessors[name] = (function, value)
     return accessors
@@ -176,22 +200,55 @@ def _is_place(value):
     )
 
 
-def _returned(function):
-    """The expression ``function`` returns, if it names nothing but its parameters and has no effect.
+def _shared_names(program):
+    """The variables outside functions whose names mean the same in every function."""
+    local = set()
+    for function in iter_functions(program):
+        local.update(parameter.name for parameter in function.parameters or [])
+        if function.body is not None:
+            _declared_names(function.body, local)
+    return {variable.name for variable in program.global_variables or []} - local
+
+
+def _declared_names(node, found):
+    if isinstance(node, A.VariableNode):
+        found.add(node.name)
+    for field, key in child_slots(node):
+        _declared_names(get_child(node, field, key), found)
+
+
+def _returned(function, shared=frozenset(), chooses=False):
+    """The expression ``function`` returns, if it names only its parameters and ``shared`` names and has no effect.
 
     Locals declared on the way to the ``return`` are written out: ``uint j = i * 2; return p[j];`` returns ``p[i * 2]``.
+    With ``chooses``, ``if (c) return a; return b;`` returns ``c ? a : b``.
     """
     if getattr(function, "generic_params", None):
         return None
-    body = getattr(function, "body", None)
-    statements = _reached(body)
-    if not statements:
+    known = dict.fromkeys(shared)
+    known.update((parameter.name, None) for parameter in function.parameters or [])
+    value = _value_of(getattr(function, "body", None), known, chooses)
+    if value is None or len(_identifiers(A.ReturnNode(value))) > _LONGEST:
         return None
-    *steps, last = statements
-    if not isinstance(last, A.ReturnNode) or last.value is None:
-        return None
-    known = {parameter.name: None for parameter in function.parameters or []}
-    for step in steps:
+    return value
+
+
+def _value_of(body, known, chooses):
+    """What the statements of ``body`` return, where ``known`` has the values of the names declared before them."""
+    known = dict(known)
+    steps = _reached(body)
+    for position, step in enumerate(steps):
+        if isinstance(step, A.ReturnNode):
+            return step.value and _written_out(_chosen(step.value), known)
+        if isinstance(step, A.IfNode) and chooses:
+            otherwise = _statements(step.else_branch)
+            rest = steps[position + 1 :]
+            if rest and any(isinstance(inner, A.VariableNode) for inner in otherwise):
+                return None
+            condition = is_pure(step.condition) and _written_out(step.condition, known)
+            taken = condition and _value_of(step.then_branch, known, chooses)
+            other = taken and _value_of(otherwise + rest, known, chooses)
+            return A.TernaryOpNode(condition, taken, other) if other else None
         value = getattr(step, "initial_value", None)
         if (
             not isinstance(step, A.VariableNode)
@@ -205,7 +262,15 @@ def _returned(function):
         known[step.name] = value and _as_type(step.var_type, value)
         if known[step.name] is None:
             return None
-    return _written_out(_chosen(last.value), known)
+    return None
+
+
+def _statements(body):
+    if isinstance(body, A.BlockNode):
+        body = body.statements
+    if body is None:
+        return []
+    return list(body) if isinstance(body, (list, tuple)) else [body]
 
 
 def _reached(body):
@@ -213,11 +278,8 @@ def _reached(body):
 
     A function template with a ``bool`` parameter leaves such an ``if``: ``if (true) { return p[i]; } return p[j];``.
     """
-    statements = body.statements if isinstance(body, A.BlockNode) else body
-    if not isinstance(statements, list):
-        statements = [] if statements is None else [statements]
     reached = []
-    for statement in statements:
+    for statement in _statements(body):
         taken = _truth(statement.condition) if isinstance(statement, A.IfNode) else None
         if taken is None:
             reached.append(statement)
@@ -240,6 +302,14 @@ def _chosen(value):
             break
         value = value.true_expr if taken else value.false_expr
     return value
+
+
+def _choose(node):
+    """Replace the conditional expressions in ``node`` on ``true`` or ``false`` by the operand they give."""
+    for field, key in _value_slots(node):
+        child = _chosen(get_child(node, field, key))
+        set_child(node, field, key, child)
+        _choose(child)
 
 
 def _truth(condition):
@@ -338,6 +408,7 @@ def _expression(node, function, value):
             return None
         given[parameter.name] = argument
     _substitute(holder, given)
+    _choose(holder)
     return holder.value
 
 
@@ -366,30 +437,21 @@ def _substitute(node, given):
             _substitute(child, given)
 
 
-def _drop_uncalled(program, accessors):
-    """Drop the accessors whose calls have all been replaced."""
-    while True:
+def _drop_uncalled(program, functions):
+    """Drop those of ``functions`` that nothing calls, and then the ones that only these called."""
+    while functions:
         called = set()
         for function in iter_functions(program):
             _called_names(function, called)
-        unused = {
-            id(function)
-            for name, (function, _value) in accessors.items()
-            if name not in called
-        }
+        unused = {id(function) for function in functions if function.name not in called}
         if not unused:
             return
-        before = len(list(iter_functions(program)))
+        functions = [f for f in functions if id(f) not in unused]
         program.functions = [f for f in program.functions or [] if id(f) not in unused]
         for stage in program_stages(program):
             local = getattr(stage, "local_functions", None)
             if local:
                 stage.local_functions = [f for f in local if id(f) not in unused]
-        if (
-            len(unused) == len(accessors)
-            or len(list(iter_functions(program))) == before
-        ):
-            return
 
 
 def _called_names(node, found):
