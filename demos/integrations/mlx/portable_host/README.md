@@ -1554,6 +1554,22 @@ storage. These are kernel-execution checks, separate from the integer
 `Scatter::eval_gpu` host integration described above. Floating-point scatter and
 full indexing-suite parity remain outside the current proof.
 
+## Wide compiled OpenGL kernels
+
+MLX can fuse enough inputs to exceed Mesa's limit of 16 compute storage
+blocks. For a larger parameter list, the OpenGL host shares storage among
+read-only arrays of the same element type. A single table of element offsets
+lets the same shader handle different extents. Each load still uses the
+original scalar, contiguous or strided index. The output bindings, launch
+checks and per-output guards stay separate. Smaller kernels, Metal and
+DirectX use the original bindings.
+
+The package cache retains the original MLX source and checks the translated
+input against the deterministic binding rewrite. Before compacting a trace,
+the upstream audit rebuilds shared buffers and offsets from the original
+operands and compares their bytes with both the upload and the device
+observations.
+
 ## Upstream Adaptations
 
 Configure `core.autocrlf=false` before checking out MLX, including on Windows.
