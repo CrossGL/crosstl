@@ -166,6 +166,7 @@ def test_only_the_requested_interpolation_mode_on_the_uv_is_accepted(name, mode,
         ("primitive-id", "PrimitiveId"),
         ("layer", "Layer"),
         ("viewport-index", "ViewportIndex"),
+        ("view-index", "ViewIndex"),
     ],
 )
 def test_fragment_indices_require_a_flat_scalar_int32_input(signed, name, builtin):

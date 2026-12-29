@@ -419,13 +419,19 @@ void main() {{
         {"route": False},
     ],
 )
-def test_unsupported_routing_combinations_never_reach_the_device(changes):
+@pytest.mark.parametrize("route", ["layer", "viewport-index", "view-index"])
+def test_unsupported_routing_combinations_never_reach_the_device(changes, route):
     with pytest.raises(ValueError, match="layer or viewport"):
-        native.execute_vulkan_draw(dict(colors=1, route="layer") | changes)
+        native.execute_vulkan_draw(dict(colors=1, route=route) | changes)
 
 
 @pytest.mark.parametrize(
-    "route, mode", [("layer", "--draw-layers"), ("viewport-index", "--draw-viewports")]
+    "route, mode",
+    [
+        ("layer", "--draw-layers"),
+        ("viewport-index", "--draw-viewports"),
+        ("view-index", "--draw-views"),
+    ],
 )
 def test_missing_vertex_routing_support_cannot_fall_back_to_zero(
     tmp_path, monkeypatch, route, mode
@@ -458,20 +464,29 @@ def test_missing_vertex_routing_support_cannot_fall_back_to_zero(
 )
 @pytest.mark.parametrize(
     "route, builtin, layers",
-    [("layer", "gl_Layer", 2), ("viewport-index", "gl_ViewportIndex", 1)],
+    [
+        ("layer", "gl_Layer", 2),
+        ("viewport-index", "gl_ViewportIndex", 1),
+        ("view-index", "gl_ViewID_OVR", 3),
+    ],
 )
 def test_lavapipe_draw_routes_both_halves(tmp_path, route, builtin, layers):
     runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
     device = runtimes.provision(runtime)
     if not device.available:
         pytest.skip(device.reason)
+    multiview = route == "view-index"
+    extension = "#extension GL_OVR_multiview2 : require" if multiview else ""
     vertex = _module(
-        tmp_path, "route.vert", vulkan_draw.vertex(location=5, route=route)
+        tmp_path,
+        "route.vert",
+        vulkan_draw.vertex(location=5, route="" if multiview else route),
     )
     fragment = _module(
         tmp_path,
         "route.frag",
         f"""#version 450
+{extension}
 layout(location = 5) in vec2 uv;
 layout(location = 0) out vec4 color;
 void main() {{
@@ -497,8 +512,8 @@ void main() {{
     for plane in range(layers):
         for y in range(4):
             for x in range(4):
-                side = x // 2
-                if layers == 2 and plane != side:
+                side = plane if multiview else x // 2
+                if (multiview and y == 3) or (layers == 2 and plane != side):
                     expected.append((-11, -12, -13, -14))
                 else:
                     expected.append(((x + 0.5) / 4, (y + 0.5) / 4, side, x + 0.5))

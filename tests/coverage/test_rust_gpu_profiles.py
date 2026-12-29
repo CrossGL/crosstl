@@ -173,6 +173,7 @@ def test_a_pair_cannot_reuse_a_verdict_for_a_different_profile(monkeypatch, tmp_
         ("fragment", rustgpu.FRAGMENT_PRIMITIVE, ["-Ctarget-feature=+Geometry"]),
         ("fragment", rustgpu.FRAGMENT_SAMPLE, ["-Ctarget-feature=+SampleRateShading"]),
         ("fragment", rustgpu.FRAGMENT_VIEWPORT, ["-Ctarget-feature=+MultiViewport"]),
+        ("fragment", rustgpu.FRAGMENT_MULTIVIEW, ["-Ctarget-feature=+MultiView"]),
     ],
 )
 def test_draw_profile_limits_target_features_before_compiling_both_sides(

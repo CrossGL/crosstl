@@ -50,11 +50,13 @@ FRAGMENT_CORE = "vulkan1.1-fragment-core"
 FRAGMENT_PRIMITIVE = "vulkan1.1-fragment-primitive"
 FRAGMENT_SAMPLE = "vulkan1.1-fragment-sample"
 FRAGMENT_VIEWPORT = "vulkan1.1-fragment-viewport"
+FRAGMENT_MULTIVIEW = "vulkan1.1-fragment-multiview"
 FRAGMENT_FLAGS = {
     FRAGMENT_CORE: (),
     FRAGMENT_PRIMITIVE: ("-Ctarget-feature=+Geometry",),
     FRAGMENT_SAMPLE: ("-Ctarget-feature=+SampleRateShading",),
     FRAGMENT_VIEWPORT: ("-Ctarget-feature=+MultiViewport",),
+    FRAGMENT_MULTIVIEW: ("-Ctarget-feature=+MultiView",),
 }
 FRAGMENT_PROFILES = dict.fromkeys(
     {
@@ -75,6 +77,7 @@ FRAGMENT_PROFILES = dict.fromkeys(
 FRAGMENT_PROFILES["primitive-id"] = FRAGMENT_PRIMITIVE
 FRAGMENT_PROFILES["layer"] = FRAGMENT_PRIMITIVE
 FRAGMENT_PROFILES["viewport-index"] = FRAGMENT_VIEWPORT
+FRAGMENT_PROFILES["view-index"] = FRAGMENT_MULTIVIEW
 FRAGMENT_PROFILES["sample-index"] = FRAGMENT_SAMPLE
 DRAW_PROFILES = {**VERTEX_PROFILES, **FRAGMENT_PROFILES}
 DRAW_FLAGS = {**VERTEX_FLAGS, **FRAGMENT_FLAGS}

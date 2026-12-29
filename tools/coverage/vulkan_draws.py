@@ -28,7 +28,11 @@ _SAMPLE_CLEAR = (-51, -52, -53, -54)
 # Vulkan standard sample locations for VK_SAMPLE_COUNT_4_BIT, in sample index order.
 _SAMPLE_LOCATIONS = ((0.375, 0.125), (0.875, 0.375), (0.125, 0.625), (0.625, 0.875))
 _INT32 = (("OpTypeInt", ["32", "0"]), ("OpTypeInt", ["32", "1"]))
-_ROUTES = {"layer": "Layer", "viewport-index": "ViewportIndex"}
+_ROUTES = {
+    "layer": "Layer",
+    "viewport-index": "ViewportIndex",
+    "view-index": "ViewIndex",
+}
 _INTEGER_INPUTS = {"PrimitiveId", "SampleId", *_ROUTES.values()}
 _DEPTH = ("fragment-depth", "conservative-depth")
 PROBES = {
@@ -159,14 +163,21 @@ def expected(name: str):
             np.asarray(list(_sample_pixels(name)), dtype="<f4").reshape(-1).view("<u4")
         )
     values = []
-    for attachment in range(2 if name in ("multiple-render-targets", "layer") else 1):
+    planes = {"multiple-render-targets": 2, "layer": 2, "view-index": 3}
+    for attachment in range(planes.get(name, 1)):
         for y in range(4):
             for x in range(4):
                 u, v = (x + 0.5) / 4, (y + 0.5) / 4
                 if name == "flat-interpolation":
                     # The first vertex supplies the flat UV, even on the back face.
                     u, v = ((0, 0), (0, 1), (0.5, 0), (1, 0))[_primitive(x, y)]
-                if name == "discard" and x < 2:
+                if name == "view-index":
+                    # One draw is broadcast to three layers. The scissor
+                    # leaves the last row of every view untouched.
+                    values.extend(
+                        (-11, -12, -13, -14) if y == 3 else (u, v, attachment, 1)
+                    )
+                elif name == "discard" and x < 2:
                     values.extend((-11, -12, -13, -14))
                 elif name in _ROUTES:
                     # Both quads write into one image for separate viewports.
@@ -426,6 +437,8 @@ def _supported_module(
     # fixture requires the corresponding Vulkan 1.2 feature in both cases.
     if name == "layer":
         required.add("ShaderLayer" if "ShaderLayer" in capabilities else "Geometry")
+    if name == "view-index":
+        required.add("MultiView")
     if name == "viewport-index":
         required.add(
             "ShaderViewportIndex"
@@ -441,17 +454,19 @@ def _supported_module(
         return capabilities == required and extensions == {
             "SPV_KHR_vulkan_memory_model"
         }
-    if parameters and language == "spirv":
-        # glslang's vertex modules use the core SPIR-V 1.3 instructions.
-        # Older translations also declare the extension. Both require the
-        # capability above and the device's shaderDrawParameters feature.
+    if language == "spirv" and (parameters or name == "view-index"):
+        # glslang uses core SPIR-V 1.3. Older translations also declare
+        # the extension. Both require the exact capability and device feature.
         if not extensions:
             return capabilities == required and bool(
                 re.search(r"^; Version: 1\.[3-6]$", assembly, re.M)
             )
-        return capabilities == required and extensions == {
-            "SPV_KHR_shader_draw_parameters"
-        }
+        extension = (
+            "SPV_KHR_multiview"
+            if name == "view-index"
+            else "SPV_KHR_shader_draw_parameters"
+        )
+        return capabilities == required and extensions == {extension}
     return capabilities == required and not extensions
 
 
@@ -627,6 +642,8 @@ def _readback(job, record, key, outputs, name, runtime):
             plane = "sample" if name in _SAMPLES else "color"
             if name == "layer":
                 plane = "layer"
+            if name == "view-index":
+                plane = "view"
             label = f"{plane} {target} pixel ({pixel%4}, {pixel//4}) component {i%4}"
         reason = f"{label}: expected {inputs[i]:#010x}, observed {words[i]:#010x}"
         return dict(
@@ -650,7 +667,8 @@ def _variant(name):
         "centroid-interpolation",
         "conservative-depth",
         "point-coordinate",
-        *_ROUTES,
+        "layer",
+        "viewport-index",
     ):
         return name
     return "fixed"

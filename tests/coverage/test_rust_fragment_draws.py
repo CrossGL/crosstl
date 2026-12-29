@@ -28,6 +28,7 @@ def test_the_draw_profile_is_required_at_either_end_of_a_comparison(name):
         "primitive-id": rustgpu.FRAGMENT_PRIMITIVE,
         "layer": rustgpu.FRAGMENT_PRIMITIVE,
         "viewport-index": rustgpu.FRAGMENT_VIEWPORT,
+        "view-index": rustgpu.FRAGMENT_MULTIVIEW,
         "sample-index": rustgpu.FRAGMENT_SAMPLE,
     }.get(name, rustgpu.FRAGMENT_CORE)
     assert native.target == profile

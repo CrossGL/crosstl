@@ -5,6 +5,7 @@
 //   --draw-depth appends the 4x4 D32_SFLOAT depth attachment to a single color image.
 //   --draw-layers reads both layers of one color attachment, including the clear regions of each.
 //   --draw-viewports reads one color image split between two side-by-side viewports.
+//   --draw-views renders one pass into three views, leaving the last row of each image clear.
 // usage: vkrun --capture-<mode> <vertex.spv> <fragment.spv> <vertex-entry> <output> <geometry.spv> [--vulkan-memory-model] [--draw-parameters]
 //   Modes vertices and instances vary an index. Modes base-vertex, base-instance and draw-index require --draw-parameters.
 //   Fixed stages (entry main) forward each position to a pixel in row two. The point-size, clip-distance and
@@ -387,7 +388,7 @@ static SampleReader sample_reader(VkDevice dev, VkImageView image) {
 }
 
 typedef enum {
-  DRAW_TILES, DRAW_POINT, DRAW_LAYERS, DRAW_VIEWPORTS, DRAW_VERTICES, DRAW_INSTANCES,
+  DRAW_TILES, DRAW_POINT, DRAW_LAYERS, DRAW_VIEWPORTS, DRAW_VIEWS, DRAW_VERTICES, DRAW_INSTANCES,
   DRAW_BASE_VERTEX, DRAW_BASE_INSTANCE, DRAW_INDEX,
   DRAW_SIZE, DRAW_CLIP, DRAW_CULL
 } DrawRoute;
@@ -429,6 +430,7 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
     viewport[i] = (VkViewport){(float)(i * width), 0, (float)width, (float)area.extent.height, 0, 1};
     scissors[i] = (VkRect2D){{(int32_t)(i * width), 0}, {width, area.extent.height}};
   }
+  if (pass.route == DRAW_VIEWS) scissors[0].extent.height -= 1;
   VkPipelineViewportStateCreateInfo viewports = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, windows,
                                                  viewport, windows, scissors};
   VkPipelineVertexInputStateCreateInfo vertex = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
@@ -494,7 +496,7 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
 }
 
 static void require_draw_format(VkPhysicalDevice pd, VkFormat format, VkFormatFeatureFlags attachment,
-                                VkImageUsageFlags usage, VkSampleCountFlagBits samples, const char *name) {
+                                VkImageUsageFlags usage, VkSampleCountFlagBits samples, uint32_t layers, const char *name) {
   VkFormatProperties formats;
   vkGetPhysicalDeviceFormatProperties(pd, format, &formats);
   VkFormatFeatureFlags needed = attachment;
@@ -506,8 +508,9 @@ static void require_draw_format(VkPhysicalDevice pd, VkFormat format, VkFormatFe
   VkImageFormatProperties supported;
   if (vkGetPhysicalDeviceImageFormatProperties(pd, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0,
                                                 &supported) != VK_SUCCESS ||
-      !(supported.sampleCounts & samples)) {
-    printf("unavailable %s-sample %s rendering\n", samples == VK_SAMPLE_COUNT_1_BIT ? "single" : "four", name);
+      !(supported.sampleCounts & samples) || supported.maxArrayLayers < layers) {
+    printf("unavailable %s-sample %s rendering on %u layer(s)\n",
+           samples == VK_SAMPLE_COUNT_1_BIT ? "single" : "four", name, layers);
     exit(VKRUN_UNAVAILABLE);
   }
 }
@@ -563,7 +566,8 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   const VkDeviceSize plane = sizeof(float) * extent.width * extent.height;
   const uint32_t outputs = unpack ? 4 : colors;
   const uint32_t planes = outputs + depth;
-  const uint32_t layers = route == DRAW_LAYERS ? 2 : 1;
+  const int multiview = route == DRAW_VIEWS;
+  const uint32_t layers = multiview ? 3 : (route == DRAW_LAYERS ? 2 : 1);
   const VkDeviceSize size = plane * (4 * outputs + depth) * layers;
   const uint32_t count = planes + (unpack != NULL);
   const VkFormat color_format = VK_FORMAT_R32G32B32A32_SFLOAT, depth_format = VK_FORMAT_D32_SFLOAT;
@@ -571,13 +575,13 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   const VkImageUsageFlags depth_usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   const VkImageUsageFlags multisample_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
   require_draw_format(pd, color_format, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, color_usage, VK_SAMPLE_COUNT_1_BIT,
-                      "RGBA32F color");
+                      layers, "RGBA32F color");
   if (unpack)
     require_draw_format(pd, color_format, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, multisample_usage,
-                        VK_SAMPLE_COUNT_4_BIT, "RGBA32F input");
+                        VK_SAMPLE_COUNT_4_BIT, 1, "RGBA32F input");
   if (depth)
     require_draw_format(pd, depth_format, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT, depth_usage,
-                        VK_SAMPLE_COUNT_1_BIT, "D32_SFLOAT depth");
+                        VK_SAMPLE_COUNT_1_BIT, 1, "D32_SFLOAT depth");
   VkImage images[5];
   VkDeviceMemory memory[5];
   VkImageView views[5];
@@ -659,10 +663,19 @@ static void draw(VkPhysicalDevice pd, VkDevice dev, VkQueue queue, uint32_t qfi,
   const uint32_t stages = unpack ? 2 : 1;
   VkRenderPassCreateInfo pass = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, NULL, 0, count, attachments, stages,
                                  subpasses, stages, barriers};
+  // A multiview render pass broadcasts the same primitives to each active
+  // view. The mask selects the array layers and the framebuffer has one layer.
+  const uint32_t mask = (1u << layers) - 1;
+  VkRenderPassMultiviewCreateInfo views_info = {VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO};
+  if (multiview) {
+    views_info.subpassCount = 1;
+    views_info.pViewMasks = &mask;
+    pass.pNext = &views_info;
+  }
   VkRenderPass render;
   CHECK(vkCreateRenderPass(dev, &pass, NULL, &render));
   VkFramebufferCreateInfo fbi = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, NULL, 0, render, count, views,
-                                 extent.width, extent.height, layers};
+                                 extent.width, extent.height, multiview ? 1u : layers};
   VkFramebuffer frame;
   CHECK(vkCreateFramebuffer(dev, &fbi, NULL, &frame));
   VkRect2D area = {{0, 0}, {extent.width, extent.height}};
@@ -747,6 +760,7 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--draw-point")) route = DRAW_POINT;
   if (argc > 1 && !strcmp(argv[1], "--draw-layers")) route = DRAW_LAYERS;
   if (argc > 1 && !strcmp(argv[1], "--draw-viewports")) route = DRAW_VIEWPORTS;
+  if (argc > 1 && !strcmp(argv[1], "--draw-views")) route = DRAW_VIEWS;
   if (argc > 1 && !strcmp(argv[1], "--capture-vertices")) route = DRAW_VERTICES;
   if (argc > 1 && !strcmp(argv[1], "--capture-instances")) route = DRAW_INSTANCES;
   if (argc > 1 && !strcmp(argv[1], "--capture-base-vertex")) route = DRAW_BASE_VERTEX;
@@ -953,6 +967,20 @@ int main(int argc, char **argv) {
                       !props.limits.maxPerStageDescriptorInputAttachments)) {
     printf("unavailable the device cannot read four individual color samples\n");
     return VKRUN_UNAVAILABLE;
+  }
+  if (route == DRAW_VIEWS) {
+    // This runner enables Vulkan 1.1 feature bits through the Vulkan 1.2 feature chain.
+    if (!f11.multiview) {
+      printf("unavailable the device does not enable multiview\n");
+      return VKRUN_UNAVAILABLE;
+    }
+    VkPhysicalDeviceMultiviewProperties views = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES};
+    VkPhysicalDeviceProperties2 properties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &views};
+    vkGetPhysicalDeviceProperties2(pd, &properties);
+    if (views.maxMultiviewViewCount < 3 || props.limits.maxImageArrayLayers < 3) {
+      printf("unavailable the device cannot draw three views\n");
+      return VKRUN_UNAVAILABLE;
+    }
   }
   // The vertex fixture routes primitives directly. Below Vulkan 1.2 the runner does not request
   // VK_EXT_shader_viewport_index_layer, so both of these output features are unavailable.

@@ -341,18 +341,24 @@ def execute_vulkan_draw(job):
         raise ValueError(
             "Vertex capture requires a geometry reader and a vertex or instance rate"
         )
-    routes = captures if capture is not None else ("", "layer", "viewport-index")
+    fragment_routes = {
+        "layer": ("--draw-layers", 2),
+        "viewport-index": ("--draw-viewports", 1),
+        "view-index": ("--draw-views", 3),
+    }
+    routes = captures if capture is not None else ("", *fragment_routes)
     if route not in routes or (
         route and (colors != 1 or point or depth or reader is not None)
     ):
         raise ValueError(
-            "A vertex, layer or viewport draw requires one single-sample color attachment"
+            "A vertex, multiview, layer or viewport draw requires one single-sample color attachment"
         )
+    layers = 1
     mode = "--draw" if colors == 1 else "--draw-mrt"
     if capture is not None:
         mode = captures[route]
     elif route:
-        mode = "--draw-layers" if route == "layer" else "--draw-viewports"
+        mode, layers = fragment_routes[route]
     elif reader is not None:
         if not isinstance(reader, str) or not reader or point or depth or colors != 1:
             raise ValueError(
@@ -385,7 +391,6 @@ def execute_vulkan_draw(job):
         args.append("--draw-parameters")
     identity = _run_vulkan(job, args)
     # The optional D32_SFLOAT plane follows the tightly packed RGBA32F image.
-    layers = 2 if route == "layer" else 1
     outputs = 4 if reader is not None else colors * layers
     expected = (outputs * 4 + int(depth)) * 4 * 4 * 4
     if not output.is_file() or output.stat().st_size != expected:
