@@ -105,6 +105,7 @@ from . import (
     executed,
     float_predicates,
     gles_compute,
+    gles_vulkan,
     lanes,
     lowering,
     opencl_compute,
@@ -116,7 +117,7 @@ from . import (
 )
 from .model import PAIR, Feature, Result, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
-from .storage_probes import BufferProbe, buffer_probe
+from .storage_probes import BufferProbe, ConstantProbe, buffer_probe
 from .storage_writes import expected as expected_storage_write
 
 # Row comparators with their own native host. Each decides which two-source probes
@@ -129,7 +130,7 @@ SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spva
 # have none for HLSL itself.
 VIA_SPIRV = frozenset({"hlsl", "rust", "slang", "wgsl"})
 # A GLSL ES compute probe can run beside its translation on Vulkan. Its direct ES
-# row still uses the ES context, and it never substitutes for another language.
+# rows use the ES context unless they require a Vulkan-only resource.
 _STAND_IN_TARGETS = VIA_SPIRV | {"glsl", "spirv"}
 _ON_VULKAN = _STAND_IN_TARGETS | {"gles"}
 # The source languages without a native probe that runs there, whose cells compare a construct's translation with the
@@ -388,6 +389,8 @@ def executable(result: Result) -> bool:
         result.feature
     ):
         return False
+    if gles_vulkan.accepts(result):
+        return input_buffers(result.sources[0]) == ("fin",)
     if not result.into and (host := _DIRECT.get(result.feature.language)):
         return host.accepts(result)
     native = input_buffers(result.sources[0])
@@ -1186,6 +1189,7 @@ def _execute(
     runtime = selection[runs_as][0][0].id if selection.get(runs_as) else ""
     suffix, cases, outputs, lowered = SUFFIXES[runs_as], [], {}, set()
     rebound, comparisons, skipped = {}, {}, {}
+    repeats = {}
     # Each case's Vulkan environment, by the case's identity.
     environments = {}
     for index, result in chunk:
@@ -1300,7 +1304,22 @@ def _execute(
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
             paths.append(path)
-        block = declares_constants(runs_as, paths[0], input_count=len(data))
+        profiled = isinstance(receiver, ConstantProbe)
+        if profiled:
+            native_error, changed = (
+                gles_vulkan.layout_error(
+                    result.feature.name, path, text, _spirv_buffers(text)[0]
+                )
+                for path, text in zip(paths, texts)
+            )
+            if native_error:
+                skipped[index] = f"its native probe has an unexpected Vulkan interface\n{native_error}"
+                continue
+            if changed:
+                # Reflected bindings could silently follow a misplaced block.
+                # Establish a native verdict before reporting the static disagreement.
+                rebound[index] = f"Translation not dispatched: {changed}"
+        block = profiled or declares_constants(runs_as, paths[0], input_count=len(data))
         constants = CONSTANTS if block else None
         # A subgroup operation's probes run as one workgroup (:mod:`.lanes`), every other probe one per invocation.
         group = THREADS if lanes.cooperative(result.feature) else 1
@@ -1310,6 +1329,8 @@ def _execute(
             start = result.storage_offset
             slots = tuple(range(start, start + len(data) + 1))
         for role, path, text in zip(("native", "translated"), paths, texts):
+            if role == "translated" and index in rebound:
+                continue
             identity = f"{index:05d}-{role}"
             case = _case(
                 identity,
@@ -1337,6 +1358,26 @@ def _execute(
             environments[identity] = _assembly_environment(
                 language=runs_as, source=text
             )
+            if profiled:
+                # A second upload catches a constant folded into the shader.
+                second = repeats[identity] = f"alternate-{identity}"
+                probe, payload = receiver.alternate(constants)
+                cases.append(
+                    _case(
+                        second,
+                        path,
+                        runs_as,
+                        data,
+                        payload,
+                        outputs,
+                        group,
+                        slots=case.slots,
+                        receiver=probe,
+                    )
+                )
+                environments[second] = environments[identity]
+        if profiled:
+            continue  # Both interfaces were checked before dispatch.
         rebound[index] = rebinding(
             runs_as,
             *paths,
@@ -1368,6 +1409,8 @@ def _execute(
             environment=environment,
         )
     ]
+    if repeats:
+        records = gles_vulkan.combine(records, outputs, repeats)
     found = {}
     for record in records:
         index, role = record["case"].split("-")
@@ -1406,7 +1449,8 @@ def _judge(
     webgpu_words=None,
 ) -> Result:
     """``result`` with the verdict of its run, or with the reason the run gave none in ``unrun``."""
-    if not native or not translated:
+    rejected_layout = rebound and gles_vulkan.accepts(result)
+    if not native or (not translated and not rejected_layout):
         role = "its translation" if native else "its native probe"
         return replace(result, unrun=f"the harness recorded no run of {role}")
     if webgpu_words is None and native["outcome"] != "preserved":
@@ -1414,7 +1458,7 @@ def _judge(
     runtime = native["runtime"]
     if webgpu_words is not None:
         runtime = _MIXED + runtime
-    if lowered and translated["outcome"] == "driver-rejected":
+    if lowered and translated and translated["outcome"] == "driver-rejected":
         return replace(
             result,
             unrun="the runtime compiles the translation only at a lower version than it declares, and rejects it",
@@ -1431,7 +1475,7 @@ def _judge(
     where = f"on {runtime}" + (
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""
     )
-    if translated["outcome"] == "interface-changed":
+    if translated and translated["outcome"] == "interface-changed":
         rebound = translated.get("message") or rebound
     stand_in = ""
     if result.reference:
@@ -1645,12 +1689,12 @@ def _run_webgpu(result: Result) -> Result:
 _MIXED = _WEBGPU + "-to-"
 
 
-def pair_tools(results: list[Result]) -> set[str]:
-    """Tools used to compare matrix pairs, including a dispatch that failed after a native success."""
+def comparison_tools(results: list[Result]) -> set[str]:
+    """Extra compilers and SPIR-V tools required by comparisons that reached the device."""
     comparisons = {
         (device, languages(result))
         for result in results
-        if result.direction == PAIR
+        if result.direction == PAIR or gles_vulkan.accepts(result)
         for device in (result.runtime, *result.runtime_failures)
         if device
     }
@@ -1845,7 +1889,11 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
                     result, unrun="the acceleration structure address is synthetic"
                 )
             continue
-        if not result.into and result.feature.language in _DIRECT:
+        if (
+            not result.into
+            and result.feature.language in _DIRECT
+            and not gles_vulkan.accepts(result)
+        ):
             if result.feature.language in direct:
                 direct[result.feature.language].append((index, result))
             continue
@@ -1911,7 +1959,9 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
                 found, runtime, skipped = _pass(
                     language, items, runtimes, Path(scratch, folder), workers, False
                 )
-            if not runtime and (language in VIA_SPIRV or into != language):
+            if not runtime and (
+                language in VIA_SPIRV or into != language or language == "gles"
+            ):
                 found, runtime, skipped = _pass(
                     language,
                     items,
@@ -1987,6 +2037,8 @@ def _kept(runtimes: str) -> executed.Kept | None:
 
 
 def _label(result: Result) -> str:
+    if gles_vulkan.accepts(result):
+        return "gles (Vulkan)"
     own = result.feature.language
     return f"{own} to {result.into}" if result.into and result.into != own else own
 
@@ -2015,7 +2067,7 @@ def unlowered(results: list[Result]) -> list[str]:
     )
 
 
-def idle(results: list[Result]) -> list[str]:
+def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
     """The languages, or translation matrix cells as ``"<source> to <target>"``, with :func:`executable` results that
     :func:`run` tries to execute and of which none ran.
 
@@ -2024,6 +2076,20 @@ def idle(results: list[Result]) -> list[str]:
     the caller reports it on its own. Neither is one whose probes another language's stand in for: each of its
     translations may bind its buffers elsewhere and stay unrun, and the target's row shows a missing runtime.
     """
+    # Neither device can establish that probes targeting the other ran.
+    # An explicit ES-only replay still exercises the same direct row.
+    if runtimes != "available":
+        selected = runtimes.split(",")
+        es = gles_compute.RUNTIME in selected
+        vulkan = any(item.startswith("vulkan-") for item in selected)
+        if es != vulkan:
+            results = [
+                r
+                for r in results
+                if r.feature.language != "gles"
+                or r.into
+                or gles_vulkan.accepts(r) == vulkan
+            ]
     # A WebGPU readback alone cannot establish that ordinary WGSL execution works for this row or cell.
     needs_naga = {
         _label(r)

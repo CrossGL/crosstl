@@ -272,8 +272,8 @@ def build(
         backends.append(expressiveness)
     tools = sorted(
         {validators.TOOLS[language] for language in languages}
-        # A single-target matrix can run a reference compiled in a different language.
-        | (execution.pair_tools(results) if cells is not None else set())
+        # A comparison can require additional reference compilers or SPIR-V tools.
+        | execution.comparison_tools(results)
         | ({"spirv-as"} if "spirv" in languages else set())
         # WGSL is checked by naga and then by Tint.
         | ({"tint"} if "wgsl" in languages else set())
