@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from . import gles_compute
 from . import gles_from_opencl as shared
-from . import opencl_compute
+from . import opencl_compute, opencl_es_vectors
 from .model import PAIR
 
 DEVICES = (gles_compute.RUNTIME, opencl_compute.RUNTIME)
@@ -18,11 +18,19 @@ _ENTRY = "__kernel __attribute__((reqd_work_group_size(1, 1, 1))) void compute_m
 _INDEX = "    uint i = ((uint)(get_global_id(0)));\n"
 
 
+def profile(name):
+    if name in opencl_es_vectors.FUNCTIONS:
+        return opencl_es_vectors
+    return None
+
+
 def matches(feature, partner):
+    if feature.language != "gles" or partner.language != "opencl":
+        return False
+    if check := profile(feature.name):
+        return check.matches(feature, partner)
     return (
-        feature.language == "gles"
-        and partner.language == "opencl"
-        and feature.name == partner.name
+        feature.name == partner.name
         and feature.category == partner.category
         and shared._construct(feature)
         and shared._construct(partner)
@@ -30,7 +38,7 @@ def matches(feature, partner):
 
 
 def _inputs(source):
-    return re.findall(r"\b(fin|iin)\[\];", source)
+    return re.findall(r"\b(fin|iin|uin)\[\];", source)
 
 
 def accepts(row):
@@ -42,30 +50,40 @@ def accepts(row):
         and row.into == "opencl"
         and not (row.reference or row.partner_target)
         and len(row.sources) == 2
-        and shared._construct(row.feature)
     ):
+        return False
+    check = profile(row.feature.name)
+    eligible = check.accepts if check else shared._construct
+    if not eligible(row.feature):
         return False
     # Require the raw buffer probe, including helper bodies and any constants.
     try:
         source = probes.build(row.feature, "gles").source
     except probes.ProbeError:
         return False
-    return row.sources[0] == source and _inputs(source) in (
+    if source != row.sources[0]:
+        return False
+    if check:
+        return _inputs(source) == [check.layout(row.feature.name)[0]]
+    return _inputs(source) in (
         ["fin"],
         ["iin"],
         ["fin", "iin"],
     )
 
 
-def _bounded(source, names):
+def _bounded(source, names, name=""):
     """Only the expected positional arguments, accessed by the unchanged global ID."""
     if not source.startswith(_HEADER):
         return False
     prefix, entry, kernel = source[len(_HEADER) :].partition(_ENTRY)
-    params = ", ".join(
-        f"__global {'int' if name == 'iin' else 'float'}* b{i}"
-        for i, name in enumerate([*names, "outp"])
+    check = profile(name)
+    types = (
+        check.kernel_types(name)
+        if check
+        else ["int" if n == "iin" else "float" for n in [*names, "outp"]]
     )
+    params = ", ".join(f"__global {kind}* b{i}" for i, kind in enumerate(types))
     # Inout swizzles need a private scalar temporary before the index declaration.
     signature, index, body = kernel.partition(_INDEX)
     if (
@@ -77,6 +95,12 @@ def _bounded(source, names):
         )
     ):
         return False
+    if check:
+        return (
+            names == [check.layout(name)[0]]
+            and not prefix
+            and check.kernel_bounded(body, name)
+        )
     # A logical && followed by a buffer read does not take its address.
     if re.search(r"(?<!&)&[\s(]*\bb[0-9]+\[", body):
         return False
@@ -96,12 +120,14 @@ def dispatch(queue, job, name, started):
     from . import execution
 
     source, names = job["translation"], job["inputs"]
-    if not _bounded(source, names):
+    if not _bounded(source, names, name):
         return {"unrun": "unverified OpenCL kernel arguments or storage indexing"}
+    check = profile(name)
+    inputs = check.samples(name)[:2] if check else shared._inputs(names, name)
     started()
     version = queue.device.version
     try:
-        words = opencl_compute._dispatch(queue, source, *shared._inputs(names, name))
+        words = opencl_compute._dispatch(queue, source, *inputs)
     except cl.Error as error:
         if error.code in (
             cl.status_code.BUILD_PROGRAM_FAILURE,
@@ -115,6 +141,8 @@ def dispatch(queue, job, name, started):
         return {"failure": "runtime-error", "unrun": str(error)[:350]}
     if words is None:
         return {"version": version, "wrong": execution._BROKEN["memory-corruption"]}
+    if check:
+        words = check.components(name, words)
     return {"words": words.tolist(), "version": version}
 
 
@@ -126,11 +154,15 @@ def _unverified(row, native):
         and native.get("wrong") == execution._BROKEN["memory-corruption"]
     ):
         return f"on {RUNTIME}, its native probe changed an input or the output guard"
+    check = profile(row.feature.name)
+    expected = check.samples(row.feature.name)[2] if check else None
     if (
         native.get("unrun")
         or native.get("wrong")
         or not native.get("version")
-        or not shared._complete(native, row.feature.name)
+        or not shared._complete(
+            native, row.feature.name, count=len(expected) if check else None
+        )
     ):
         message = native.get("unrun") or native.get("log") or "no native ES readback"
         return f"on {gles_compute.RUNTIME}, {message}"
@@ -140,7 +172,9 @@ def _unverified(row, native):
             return ""
         detail = "The writes differ from the expected six-lane pattern."
     else:
-        for i, (want, got) in enumerate(zip(shared.scalar_words(row.feature), words)):
+        if expected is None:
+            expected = shared.scalar_words(row.feature)
+        for i, (want, got) in enumerate(zip(expected, words)):
             if want != got:
                 detail = f"Word {i}: expected 0x{want:08x}, got 0x{got:08x}."
                 break
@@ -162,7 +196,11 @@ def run(items, root):
                 "native": True,
                 "opencl_pair": row.sources[0],
                 "inputs": _inputs(row.sources[0]),
-                "output": "float",
+                "output": (
+                    check.layout(row.feature.name)[1]
+                    if (check := profile(row.feature.name))
+                    else "float"
+                ),
                 "first_binding": 0,
             }
             for i, row in batch

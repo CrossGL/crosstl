@@ -196,7 +196,7 @@ def reference(queue, source, name):
 
 def dispatch(driver, identity, job):
     """Inside the EGL worker. Launch the unchanged ES program with fresh buffers."""
-    from . import execution, linking
+    from . import execution, linking, opencl_from_gles
 
     if identity != gles_compute.RUNTIME:
         return {"unrun": "no llvmpipe ES context"}
@@ -206,7 +206,8 @@ def dispatch(driver, identity, job):
     if linked["status"] != "linked":
         return {"version": version, "wrong": execution.REJECTED, "log": linked["log"]}
     output = job["output"]
-    types = {"iin": "int", "fin": "float", "outp": output}
+    types = {"iin": "int", "fin": "float", "uin": "uint", "outp": output}
+    check = opencl_from_gles.profile(job["feature"]) if job.get("native") else None
     declarations = re.findall(
         r"layout\(std430, binding = (\d+)\) buffer \w+ \{ (\w+) (\w+)\[\]; \};",
         source,
@@ -231,7 +232,9 @@ def dispatch(driver, identity, job):
     ]:
         return {"version": version, "wrong": execution.REBOUND}
     bounded = _per_invocation
-    if job["feature"] in gles_opencl_atomics.OPERATIONS:
+    if check:
+        bounded = check.bounded
+    elif job["feature"] in gles_opencl_atomics.OPERATIONS:
         bounded = gles_opencl_atomics.bounded
     elif job["feature"] in gles_opencl_functions.FUNCTIONS:
         bounded = gles_opencl_functions.bounded
@@ -242,7 +245,7 @@ def dispatch(driver, identity, job):
         or not before.startswith(version_line)
         or "#" in before[1:]
         or not bounded(body)
-        or re.search(r"\b(?:fin|iin|outp)\b(?!\[\];)", before)
+        or re.search(r"\b(?:fin|iin|uin|outp)\b(?!\[\];)", before)
     ):
         return {"unrun": "unverified ES storage indexing"}
     try:
@@ -250,7 +253,9 @@ def dispatch(driver, identity, job):
         import numpy as np
     except ImportError as error:
         return {"unrun": str(error)}
-    buffers, initial = _inputs(names, job["feature"])
+    buffers, initial = (
+        check.samples(job["feature"])[:2] if check else _inputs(names, job["feature"])
+    )
     try:
         reads, _ = gles_compute._readbacks(
             moderngl.get_context(),
@@ -266,17 +271,20 @@ def dispatch(driver, identity, job):
     words = np.frombuffer(data, np.uint32)
     if words.size != initial.size:
         return {"unrun": "incomplete ES readback"}
-    count = _count(job["feature"])
+    count = len(initial) - opencl_compute._GUARD_WORDS
     if changed or not np.array_equal(words[count:], initial[count:]):
         return {"version": version, "wrong": execution._BROKEN["memory-corruption"]}
-    return {"version": version, "words": words[:count].tolist()}
+    words = words[:count]
+    if check:
+        words = check.components(job["feature"], words)
+    return {"version": version, "words": words.tolist()}
 
 
-def _complete(record, name):
+def _complete(record, name, *, count=None):
     words = record.get("words")
     return (
         isinstance(words, list)
-        and len(words) == _count(name)
+        and len(words) == (_count(name) if count is None else count)
         and all(type(word) is int and 0 <= word <= 0xFFFFFFFF for word in words)
     )
 
@@ -295,7 +303,9 @@ def judge(row, native, other, devices):
     if (
         other.get("unrun")
         or not other.get("version")
-        or not (reason or _complete(other, row.feature.name))
+        or not (
+            reason or _complete(other, row.feature.name, count=len(native["words"]))
+        )
     ):
         language = "ES" if devices[1] == gles_compute.RUNTIME else "OpenCL"
         message = other.get("unrun") or f"no translated {language} readback"

@@ -502,6 +502,14 @@ one work-item per work-group and per-invocation buffer indexing. Each readback c
 both the input buffers and the trailing guards. Either mixed runtime selects only its
 own direction. Selecting both devices allows both directions.
 
+The reverse vector checks retain the ES overload, including when the matrix selects
+a scalar OpenCL operation with the same semantic key. Both std430 and OpenCL arrays
+give each three-component vector a four-word stride. The checks compare all 192
+defined components, skip only the fourth padding word of each element and verify
+the eight guard words after the array. Bit transfers retain NaN payloads and signs.
+Rounding probes include exact ties, and `step` includes equal operands. The scalar
+`distance` result uses three-component differences with exactly representable lengths.
+
 The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global
