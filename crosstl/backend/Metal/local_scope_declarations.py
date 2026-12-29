@@ -210,6 +210,25 @@ def _parameters(masked: str, opening: int, closing: int, depth: int):
     return found
 
 
+_CONTROL_KEYWORD = re.compile(r"\b(?:for|if|while|switch)\Z")
+
+
+def _before_space(text: str, end: int) -> int:
+    while end and text[end - 1].isspace():
+        end -= 1
+    return end
+
+
+def _control_header(masked: str, end: int) -> bool:
+    """Match only the word before the parenthesis, skipping an optional constexpr."""
+    if masked.endswith("constexpr", 0, end):
+        start = end - len("constexpr")
+        if not start or not masked[start - 1].isspace():
+            return False
+        end = _before_space(masked, start)
+    return _CONTROL_KEYWORD.search(masked, max(0, end - len("switch")), end) is not None
+
+
 @lru_cache(maxsize=16)
 def _scoped_declarations(masked: str, body_start: int):
     """``(declaration, scope end)`` of every declaration of the function, in source order."""
@@ -248,11 +267,16 @@ def _scoped_declarations(masked: str, body_start: int):
         elif character == ";":
             starts.append(position + 1)
         else:
+            # Most parentheses are ordinary calls. They introduce no
+            # declarations, so leave their arguments to the outer scan.
+            end = _before_space(masked, position)
+            capture = masked.endswith("]", 0, end)
+            if not capture and not _control_header(masked, end):
+                continue
             closing = matching_close(masked, position)
-            before = masked[:position].rstrip()
             if closing is None:
                 continue
-            if re.search(r"\b(?:for|if|while|switch)(?:\s+constexpr)?\Z", before):
+            if not capture:
                 end = _controlled_end(masked, closing)
                 found += [
                     (declaration, end)
@@ -260,7 +284,7 @@ def _scoped_declarations(masked: str, body_start: int):
                         masked[:closing], position + 1, len(scopes), False
                     )
                 ]
-            elif before.endswith("]"):
+            else:
                 body = re.compile(r"[^{};()]*\{").match(masked, closing + 1)
                 if body is not None:
                     end = matching_close(masked, body.end() - 1) or len(masked)

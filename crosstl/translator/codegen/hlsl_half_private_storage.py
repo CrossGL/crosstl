@@ -212,7 +212,6 @@ class _Pass:
         self.functions = {}
         self.entries = set()
         self.names = set()
-        self.decoded = {}
         self.lowered_roots = None
         self.scope = None
         self.temp_index = 0
@@ -783,11 +782,16 @@ class _Rewrite(_Pass):
 
     def __init__(self, analysis):
         self.__dict__.update(analysis.__dict__)
+        # Encoding a raw copy removes a temporary decode from the tree.
+        # Keep the calls themselves as keys so a subsequent expression
+        # cannot inherit the width of a discarded call by reusing its id.
+        self.decoded = {}
 
     def run(self):
         for function, scope in self.bodies:
             self.scope = scope
             function.body = self.rewrite(function.body, "value")
+            self.decoded.clear()
         for slot in self.slots.values():
             if self.lowered(slot):
                 self.retype(slot)
@@ -825,12 +829,12 @@ class _Rewrite(_Pass):
             [node],
             source_location=getattr(node, "source_location", None),
         )
-        self.decoded[id(call)] = width
+        self.decoded[call] = width
         return call
 
     def value_width(self, node):
-        if id(node) in self.decoded:
-            return self.decoded[id(node)]
+        if node in self.decoded:
+            return self.decoded[node]
         if isinstance(node, FunctionCallNode):
             name = _call_name(node)
             if name and name not in self.functions:
@@ -846,7 +850,7 @@ class _Rewrite(_Pass):
         return self.declared_width(node)
 
     def encode(self, node, width):
-        if id(node) in self.decoded:
+        if node in self.decoded:
             return node.arguments[0]
         if self.value_width(node) != width:
             node = FunctionCallNode(IdentifierNode(_value_type_name(width)), [node])
@@ -971,7 +975,7 @@ class _Rewrite(_Pass):
     def rewrite_TernaryOpNode(self, node, ctx):
         self.rewrite_children(node)
         arms = (node.true_expr, node.false_expr)
-        if ctx != "value" or not any(id(arm) in self.decoded for arm in arms):
+        if ctx != "value" or not any(arm in self.decoded for arm in arms):
             return node
         widths = {self.value_width(arm) for arm in arms}
         if len(widths) != 1 or None in widths:

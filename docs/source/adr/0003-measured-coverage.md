@@ -73,7 +73,9 @@ input. Older records and checkouts without PyYAML require an exact workflow matc
 The worker checks the compute entry point and runs
 `spirv-as` and `spirv-val` again. Missing or mismatched inputs stay untested. The worker translates the
 module afresh and checks the result with `xcrun metal`. This cell measures compilation only.
-Slang's eight OptiX traversal queries need the SDK headers in addition to slangc and nvcc. To check them,
+Slang's eight OptiX traversal queries need the SDK headers in addition to slangc and nvcc. The Linux
+coverage job checks both translation directions with the [pinned OptiX 9.1.0 headers](https://github.com/NVIDIA/optix-dev/tree/f1f6dd803f3159992d248178f6e09421c6eb8b6d)
+in the runner's temporary directory. To check them locally with a licensed copy of the SDK,
 set `CROSSTL_COVERAGE_OPTIX_INCLUDE` to the SDK's `include` directory containing `optix.h` and `optix_device.h`.
 For example, with the [OptiX 9.1.0 headers](https://github.com/NVIDIA/optix-dev/tree/v9.1.0/include) installed
 under `/opt/optix`, run
@@ -90,6 +92,13 @@ valid traversable handles. Without the SDK headers both directions stay untested
 CUDA and Slang reports identify nvcc by its release and build. An unreadable release prevents the
 checker from reusing a cached compiler verdict. When the Slang worker checks an OptiX probe, the
 report also records the SHA-256 digest of the SDK headers used for that check.
+
+On lavapipe, the signed integer vector probes for bit counts, searches and reversal in GLSL, HLSL,
+Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns.
+Native GLSL and GLSL ES rows use the same inputs on their respective OpenGL and OpenGL ES contexts
+on llvmpipe. The host checks the result of each lane, including the
+signed high-bit search and the distinct zero cases for a trailing-zero count and a bit position.
+Only a verified native result can establish a translation mismatch.
 
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
@@ -120,7 +129,13 @@ exercise both signs of zero, the smallest and largest normal numbers, infinity a
 OpenGL llvmpipe checks the native GLSL rows with the same inputs. Each invocation writes the first
 component of its boolean vector. The host checks these masks against the binary32 input bits before
 crediting the translation. A bad reference leaves the result unmeasured and directs the probe report
-to the first mismatched lane. Other operations keep their ordinary inputs.
+to the first mismatched lane.
+
+On lavapipe the Rust scalar and Vec3 mask probes use these same boundaries. The Rust normal
+and subnormal checks also use both ends of the subnormal range. Vec3, Quat and Mat4 reductions
+read overlapping windows of 3, 4 or 16 floats starting at the invocation index. Isolated NaNs
+and infinities exercise every component of those windows. The expected result of `is_nan`
+requires at least one NaN, while `is_finite` requires every component to be finite.
 
 naga 30 does not recognize the built-in `subgroupElect`. Tint checks that native WGSL probe as written. The
 translation must pass both naga and Tint. For seven compute probes with workgroup arrays, naga validates both
@@ -161,6 +176,10 @@ WGSL. The reference must execute on Vulkan with the original input and intact gu
 unchanged with its default array length in 64 one-invocation workgroups. The result covers every output word
 and guard. Its runtime is `vulkan-lavapipe-to-webgpu-vulkan` on lavapipe. The original Vulkan validation failure
 stays in `unrun` and a comparison on Dawn cannot clear that failure.
+
+For Rust's `workgroup_memory_barrier_with_group_sync` translated to WGSL, use one workgroup of 64 invocations
+on both devices. The Rust shader tags each word with the writer's lane. Require the Vulkan reference to read
+the exact unsigned word from the lane half a workgroup away before comparing the WGSL output and guards.
 
 A mixed comparison records both devices as one runtime, for example `webgpu-vulkan-to-vulkan-lavapipe`.
 Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. Selecting only
@@ -307,8 +326,8 @@ own ES probe alongside the shader translated from the recorded source language. 
 these probes stay untested.
 
 The OpenCL C rows run scalar-buffer compute probes on a PoCL CPU device with PyOpenCL. Each pair uses the
-same device and input words. Each launch gets fresh buffers and 64 work-groups of one work-item. The host
-accepts a known layout with one to three global input buffers and one output buffer, indexed by the global
+same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
+accepts a known layout with up to three global input buffers and one output buffer, indexed by the global
 invocation ID. For signed integer atomic probes, the output is preloaded and each work-item updates
 its own slot. Increment and decrement need no additional input buffer. The host verifies the device's
 atomic word size and alignment and checks native results against signed integer arithmetic before
@@ -320,6 +339,19 @@ A failed native launch or an incomplete reference leaves the probe unmeasured at
 reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
 cells do not use PoCL.
 
+The OpenCL work-item query probes use a one-dimensional grid with zero offsets and one work-item per
+group. The host checks linear IDs and the default values of queries for the inactive dimension.
+Workgroup votes, broadcasts, reductions and scans run all 64 lanes together. The host checks native
+results against the whole group or each prefix, including the exclusive scan's initial value. Small
+integer-valued floats keep all intermediate sums exact. A nonzero vote is true. An unwritten output
+still fails the check. A changed group size or an unfamiliar local-memory layout stays compile-only.
+
+The six subgroup queries, broadcast and two shuffle probes require a verified subgroup of 64
+consecutive lanes. A separate dispatch checks lane IDs and the shape of the subgroup. The host
+also queries the width and count of both compiled kernels. Missing extensions, an unfamiliar
+lane layout or a different subgroup shape leave the check unmeasured. Non-uniform subgroup
+arithmetic and votes require additional extensions and stay compile-only on this host.
+
 For scalar float conversions to signed and unsigned 8-, 16- and 32-bit integers, the host also checks
 the native result independently. It exercises both odd and even halfway values and stays in range
 for unsaturated conversions. Saturating conversions also see the destination limits, values outside
@@ -327,6 +359,24 @@ those limits, infinities and NaN. The host recognizes a single pure scalar conve
 the generated kernel and compiles the complete translation. A native disagreement leaves the result
 unmeasured and goes to the OpenCL probe report. A disagreement with a verified reference goes to
 the corresponding input or output bug report.
+
+The signed scalar integer probes also use negative arguments, the limits of a 32-bit word,
+overflowing saturating operations and products with nonzero high words. The host calculates
+the result with unbounded integers before comparing the final 32 bits. For `mul24` and `mad24`,
+both factors are signed 24-bit values and the product and sum fit in a signed word. The host
+checks the six scalar helpers emitted for bit counts, rotation and halving addition before
+launching those round trips. The 64-bit result of `upsample` does not fit this check.
+
+The eight packed byte dot products use adjacent 32-bit words. The host unpacks each byte
+with the signedness of its operand and applies saturation after adding the accumulator.
+Signed accumulators have their own buffer. Unsigned ones use the next packed word.
+The device compiles the complete helper, including the output probe's conditional vector
+fallback. A device that cannot compile the native packed operation supplies no readback.
+
+The scalar relational probes cover equal arguments, signed zeros, both infinities and
+unordered comparisons with a quiet NaN. The host checks both outcomes for each predicate.
+Scalar `all` and `any` read the sign bit of an integer, while `select` uses any nonzero selector.
+The two selection probes compare exact words using finite operands.
 
 To measure both directions with the pinned packages below, run
 `CROSSTL_COVERAGE_CLANG=clang-18 python -m tools.coverage run --backend opencl --execute --runtimes opencl-pocl --strict --output opencl.json`.
@@ -351,8 +401,10 @@ kernel text. The host chooses the format, so the importer receives `storage_imag
 normalized and single-channel probes. The native kernel, its round trip and the CrossGL output each
 write one texel. The tests compare the full image, the input buffer and the guarded output buffer.
 
-The matrix still runs the target language's own probe beside the translation. A conflicting explicit
-pixel format counts as wrong only after a successful reference readback of the requested image view.
+The matrix still runs the target language's own probe beside the translation. In the normalized image
+probe CUDA and HIP quantize the input before storing a raw `uchar4`. Their translations write RGBA8UI
+and the reference writes RGBA8. Each must store the same four bytes and preserve the other texels.
+A conflicting explicit pixel format counts as wrong only after a successful reference readback.
 A different binding number or an inferred format for an untyped SPIR-V image cannot prove that error.
 
 The scheduled and manual Linux resource checks also run the original OpenCL C sampler probes on PoCL.
@@ -400,11 +452,27 @@ GLSL ES compute pairs run on Vulkan alongside GLSL, HLSL, Rust, Slang, SPIR-V an
 glslang reads the original ES version and precision declarations when lowering either end.
 The runtime records the Vulkan device that performed the comparison. An ES probe never
 stands in for another source. The GLSL ES rows use the ES context for ordinary shaders.
-Three resource probes explicitly target Vulkan. The host checks both compiled layouts for the
+For the Vulkan constant probes, the host checks both compiled layouts for the
 push constants at offsets 0 and 4, the block at offsets 16 and 20, or the uniform in descriptor
 set 1 at binding 3. It dispatches with two different constant uploads, checks each native
 result against 64 exact binary32 values, and compares both readbacks. These results carry
 the Vulkan runtime and provide no evidence of an ES link or dispatch.
+
+The Vulkan `shared-sampler` probe binds two separate sampled images and one sampler. It uses
+two distinct sets of texels because the default images alone give equal sums when swapped.
+The host checks every nearest sample against the texture data and verifies the descriptor
+set, binding and format of each resource before dispatch.
+
+The fixed-workgroup specialization probes run with the module default and again with a
+typed override for ID 0 at Vulkan pipeline creation. The host checks the scalar type and
+width, the shared array length when present, and 64 exact values in each readback. A
+default-only execution cannot establish that the translation preserved specialization.
+
+The workgroup-size probe checks a three-component unsigned `WorkgroupSize` with only X
+controlled by ID 0. Its module default launches 64 groups of one invocation. The override
+launches 16 groups of four, so both dispatches cover exactly 64 lanes. Unrecognized group
+layouts are rejected before creating either pipeline.
+
 Use `--execute --runtimes vulkan-lavapipe` to replay a Vulkan comparison on Linux. For a mixed
 WGSL comparison, use the recorded runtime name as described above.
 

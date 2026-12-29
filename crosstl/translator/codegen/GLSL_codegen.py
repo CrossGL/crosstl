@@ -118,6 +118,7 @@ from .generic_struct_utils import (
 from .glsl_atomic_counters import counter_placements
 from .glsl_call_helpers import emit_glsl_call_helpers
 from .glsl_compute_derivative_groups import compute_derivative_group_layouts
+from .glsl_constant_locals import GLSLConstantLocalsMixin
 from .glsl_descriptor_sets import GLSLDescriptorSetBindingsMixin
 from .glsl_device_memory import glsl_device_memory_type
 from .glsl_entry_resource_names import glsl_entry_resource_parameter_names
@@ -393,6 +394,7 @@ class GLSLCodeGen(
     OpenGLResourceBindingMixin,
     OpenGLInterfaceBlockMixin,
     GLSLNarrowVectorMixin,
+    GLSLConstantLocalsMixin,
     GLSLDescriptorSetBindingsMixin,
     LoweringRefusalMixin,
     GLSLEmulatedMatrices,
@@ -540,6 +542,8 @@ class GLSLCodeGen(
         self.glsl_module_generated_identifier_names = {}
         self.glsl_module_used_identifier_names = set()
         self.glsl_type_identifier_names = {}
+        self.enum_type_names = set()
+        self.enum_struct_type_names = set()
         self.glsl_generic_enum_constructor_names = {}
         self.glsl_compile_time_global_node_ids = set()
         self.glsl_compile_time_bitcast_substitution_node_ids = set()
@@ -8435,6 +8439,7 @@ class GLSLCodeGen(
         )
         self.local_variable_types = {}
         self.local_variable_source_types = {}
+        self.glsl_constant_locals = frozenset()
         self.current_glsl_precise_return_type = None
         self.current_glsl_ieee_operator_arithmetic = (
             self.glsl_is_metal_free_arithmetic_operator(func)
@@ -8821,7 +8826,9 @@ class GLSLCodeGen(
             code += stage_layout
 
         is_native_stage_entry = (entry_name or "main") == "main"
-        if shader_type in {"compute", "mesh", "task"} and is_native_stage_entry:
+        if is_native_stage_entry and (
+            shader_type == "compute" or shader_type in self.MESH_STAGE_NAMES
+        ):
             code += self.generate_compute_layout(execution_config)
 
         if shader_type in stage_entry_types:

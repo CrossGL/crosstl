@@ -93,6 +93,10 @@ CASES = {
         " dst[0] = items[1].weight; dst[1] = float(items[1].counts[1]);",
         [7, 7],
     ),
+    "chosen object": (
+        "thread float& r = j++ > 1 ? a[0] : a[1]; r = 3; r += j; dst[0] = a[1]; dst[1] = a[0]; dst[2] = r;",
+        [5, 1, 5],
+    ),
 }
 
 
@@ -141,8 +145,8 @@ def test_metal_keeps_its_references(tmp_path):
 
 
 @pytest.mark.parametrize("target", ("vulkan", "wgsl", "slang", "cuda"))
-def test_a_reference_to_a_selected_object_is_refused(tmp_path, target):
-    body = "thread float& r = j > 1 ? a[0] : a[1]; r = 3; dst[0] = a[1];"
+def test_a_reference_through_a_selected_address_is_refused(tmp_path, target):
+    body = "thread float& r = *(j > 1 ? &a[0] : &a[1]); r = 3; dst[0] = a[1];"
     with pytest.raises(LocalReferenceUnsupportedError, match="'r'"):
         _translate(tmp_path, body, target)
 

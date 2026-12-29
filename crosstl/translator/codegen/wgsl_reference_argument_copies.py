@@ -63,6 +63,7 @@ from ..ast import (
     WhileNode,
 )
 from ..refusals import WGSLRefusal
+from .wgsl_frexp_modf import frexp_modf_prototype
 from .wgsl_loop_continuing import WGSLContinuingLoopNode
 from .wgsl_must_use import WGSL_MUST_USE_BUILTINS
 from .wgsl_parameter_lowering import lvalue_root, reference_parameter_qualifier
@@ -103,7 +104,9 @@ class WGSLReferenceArgumentCopiesMixin:
             for index in candidates
         ):
             return None
-        function = self.resolve_function_overload(node.function.name, node.arguments)
+        function = frexp_modf_prototype(self, node) or self.resolve_function_overload(
+            node.function.name, node.arguments
+        )
         if function is None:
             return None
         copied = []
@@ -168,8 +171,6 @@ class WGSLReferenceArgumentCopiesMixin:
 
     def lower_reference_argument_copies(self, stmt):
         """The statements that replace ``stmt``, or None when it passes no copied argument."""
-        if not getattr(self, "_function_overloads_by_name", None):
-            return None
         if isinstance(stmt, (ExpressionStatementNode, AssignmentNode)):
             return self.lower_copied_statement_expression(stmt)
         if isinstance(stmt, VariableNode):

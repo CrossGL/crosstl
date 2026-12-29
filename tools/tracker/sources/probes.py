@@ -41,7 +41,13 @@ _MISSING = re.compile(r"([\w.+-]+(?: or [\w.+-]+)*) is not installed\b")
 # stages and alternative encodings are also untested, without a gap in the builder.
 _PARAMETER = re.compile(r"no probe for parameters of type \S[^\r\n]*")
 _SCRATCH = re.compile(
+    # Strip absolute runner-specific parents only for our generated directories.
+    r"(?:(?<![\w./\\-])(?:[A-Za-z]:)?[/\\]{1,2}(?:[^/\\\s<>:\"'|]+[/\\])*)?"
     r"\b(crosstl-coverage(?:-execution|-linking|-verdicts)?)-[a-z0-9_]{8}(?=[/\\])"
+)
+_EXECUTION_CASE = re.compile(
+    r"(\bcrosstl-coverage-execution-[a-z0-9_]{8}[/\\][a-z][a-z0-9-]*[/\\])"
+    r"[0-9]+[/\\][0-9]{5,}-(native|translated)(?=[/\\])"
 )
 _MEASURED = {"supported", "wrong", "refused"}
 # A runtime can reject an unsupported native instruction. Only a failed check belongs here.
@@ -419,10 +425,12 @@ def _devices(value: str) -> set[str]:
 
 
 def _stable(reason: str) -> str:
-    """Remove only the random directory suffix before grouping or comparing compiler diagnostics."""
+    """Keep the shader, role and location independent of the runner and batch order."""
     if not reason:
         return ""
-    return _SCRATCH.sub(r"\1", reason)
+    if "crosstl-coverage-" not in reason:
+        return reason
+    return _SCRATCH.sub(r"\1", _EXECUTION_CASE.sub(r"\1\2", reason))
 
 
 def _executing(row: dict) -> bool:
@@ -561,12 +569,15 @@ def _readback_failure(
             return True
         partial = "its native probe leaves output lanes unwritten"
     elif host == ("opencl", "opencl-pocl"):
-        from tools.coverage import opencl_conversions
+        from tools.coverage import opencl_compute, opencl_groups
 
-        if message == opencl_conversions.MISMATCH:
-            return probe.category == "function" and opencl_conversions.checked(
-                probe.name, probe.group
-            )
+        if opencl_groups.checked(
+            probe.name, probe.group
+        ) and message == opencl_groups.mismatch(probe.group):
+            return probe.category == "function"
+        scalar = opencl_compute.scalar_check(probe.name, probe.group)
+        if scalar and message == scalar.MISMATCH:
+            return probe.category == "function"
         if message == "native atomic update did not produce the expected changes":
             from tools.coverage import opencl_atomics
 

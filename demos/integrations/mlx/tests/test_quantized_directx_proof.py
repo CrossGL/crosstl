@@ -290,7 +290,7 @@ def _translated_payload(module, mlx_root, work_dir, generated=None):
                     "unsupported": [],
                     "accounting": {
                         "reachableSpecializationCount": 5,
-                        "prunedCandidateCount": 110861,
+                        "prunedCandidateCount": 110807,
                     },
                 },
                 "generatedHash": {
@@ -584,6 +584,15 @@ def test_quantized_directx_translation_uses_public_project_api(
         lambda payload: payload["artifacts"][0]["templateMaterialization"][
             "accounting"
         ].update(prunedCandidateCount=110860),
+        lambda payload: payload["artifacts"][0]["templateMaterialization"][
+            "accounting"
+        ].update(prunedCandidateCount=110861),
+        lambda payload: payload["artifacts"][0]["templateMaterialization"][
+            "accounting"
+        ].update(prunedCandidateCount=110806),
+        lambda payload: payload["artifacts"][0]["templateMaterialization"][
+            "accounting"
+        ].update(prunedCandidateCount=110808),
     ],
 )
 def test_quantized_directx_report_drift_fails_closed(tmp_path, mutate):

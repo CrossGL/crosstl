@@ -46,16 +46,18 @@ class CudaExpressionTypeMixin:
             getattr(node, "member", "")
         )
 
+    def pointee_type(self, pointer_type):
+        """Return the type that a pointer, or a buffer or array used as one, points to."""
+        pointer_info = self.cuda_indirect_type_info(pointer_type)
+        if pointer_info is not None:
+            return pointer_info["pointee_type"]
+        # A buffer parameter, ``StructuredBuffer<S>``, is a pointer to its first element.
+        return self.array_access_element_type(pointer_type)
+
     def pointer_access_member_type(self, node):
         """Return the member type for ``ptr->field`` expressions."""
         pointer_type = self.expression_result_type(getattr(node, "pointer_expr", None))
-        pointer_info = self.cuda_indirect_type_info(pointer_type)
-        # A buffer parameter, ``StructuredBuffer<S>``, is a pointer to its first element.
-        struct_type = self.struct_member_lookup_type(
-            pointer_info["pointee_type"]
-            if pointer_info is not None
-            else self.array_access_element_type(pointer_type)
-        )
+        struct_type = self.struct_member_lookup_type(self.pointee_type(pointer_type))
         return self.struct_member_types.get(struct_type, {}).get(
             getattr(node, "member", "")
         )

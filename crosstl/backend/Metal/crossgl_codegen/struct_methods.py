@@ -7,6 +7,7 @@ from ..MetalAst import (
     FunctionCallNode,
     FunctionNode,
     MemberAccessNode,
+    TernaryOpNode,
     UnaryOpNode,
     VariableNode,
 )
@@ -769,6 +770,17 @@ class MetalStructMethodMixin:
             getattr(expression, "source_location", None),
         )
 
+    def designates_an_object(self, expression):
+        """Whether ``expression`` is a variable, a part of one, or a conditional between two such."""
+        if isinstance(expression, TernaryOpNode):
+            return all(
+                map(
+                    self.designates_an_object,
+                    (expression.true_expr, expression.false_expr),
+                )
+            )
+        return isinstance(expression, (ArrayAccessNode, MemberAccessNode, VariableNode))
+
     def value_receiver_method_call(self, expression):
         """``(call, structure, candidates, reason)`` of a method called on a computed object.
 
@@ -776,9 +788,7 @@ class MetalStructMethodMixin:
         receiver has another type.
         """
         receiver_value = expression.object
-        is_lvalue = isinstance(
-            receiver_value, (ArrayAccessNode, MemberAccessNode, VariableNode)
-        )
+        is_lvalue = self.designates_an_object(receiver_value)
         if getattr(expression, "is_pointer", False):
             is_lvalue = True
             receiver_value = UnaryOpNode("*", receiver_value)

@@ -446,7 +446,6 @@ class DirectXExpressionFormMixin:
             pointee = self.generate_hlsl_resource_pointer_access(expr.operand)
             if pointee is not None:
                 return pointee
-        operand = self.generate_expression(getattr(expr, "operand", ""))
         if mapped_op in {"++", "--"}:
             byte_update = self.hlsl_byte_update_expression(
                 expr, expr.operand, mapped_op
@@ -454,10 +453,11 @@ class DirectXExpressionFormMixin:
             if byte_update is not None:
                 return byte_update
             swizzle_increment = hlsl_swizzle_increment(
-                self, expr, expr.operand, operand, mapped_op
+                self, expr, expr.operand, mapped_op
             )
             if swizzle_increment is not None:
                 return swizzle_increment
+        operand = self.generate_expression(getattr(expr, "operand", ""))
         complex_unary = self.hlsl_complex64_unary_expression(
             expr,
             operand,

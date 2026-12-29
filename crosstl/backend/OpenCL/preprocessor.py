@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Tuple
 
 from crosstl.backend.DirectX.macro_expansion import OPENCL_MACROS
 from crosstl.backend.DirectX.preprocessor import HLSLPreprocessor, LogicalLines, Macro
+from crosstl.backend.toolkit_headers import OPENCL_HEADERS
 
 PRESERVED_INCLUDE_SENTINEL = "__CROSSGL_OPENCL_PRESERVED_INCLUDE__ "
 
@@ -13,6 +14,7 @@ class OpenCLPreprocessor(HLSLPreprocessor):
     """Small OpenCL preprocessor used before lexing imported source files."""
 
     macro_dialect = OPENCL_MACROS
+    toolkit_headers = OPENCL_HEADERS
 
     def __init__(
         self,

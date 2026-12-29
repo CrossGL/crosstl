@@ -2637,7 +2637,12 @@ verification takes about 17 minutes.
 
 For a failed group, compare the CPU and native workers' `upstream.json` files.
 The worker log shows the first failure and names up to two more failed tests
-with their seeds. OpenGL linker limits include the requested and available
+with their seeds. When a test fails inside `subTest`, `failedSubtests` keeps
+selected parameters from its first two failing cases, when available. The
+first set belongs to the reported exception. A `FAIL` header near the end of
+the worker log may describe a later case.
+
+OpenGL linker limits include the requested and available
 storage blocks. An assertion that prints a function address names the MLX
 operation only when the worker can match it to a live function in `mlx.core`.
 Check the worker's retained stderr for the full traceback.

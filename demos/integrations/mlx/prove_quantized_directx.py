@@ -53,7 +53,9 @@ TEMPLATE_SPECIALIZATION_LIMIT = 128
 MATERIALIZATION_WORK_LIMIT = 4096
 REACHABLE_SPECIALIZATION_COUNT = 5
 CONCRETE_SPECIALIZATION_COUNT = 3
-PRUNED_CANDIDATE_COUNT = 110861
+# 2,052 host entries times 54 template declarations, less the selected pair.
+# The commented instantiate_kernel example is not a declaration.
+PRUNED_CANDIDATE_COUNT = 110807
 ENTRY_CONTRACTS = {
     MLX_QUANTIZED_ENTRY_POINT: {
         "specializationName": "affine_quantize",

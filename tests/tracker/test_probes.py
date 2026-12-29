@@ -376,12 +376,57 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
     assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
 
 
-def test_pocl_conversion_reference_only_recovers_on_checked_device():
+@pytest.mark.parametrize(
+    "name,group,unchecked,reason",
+    [
+        (
+            "convert_char_sat_rte",
+            "explicit-conversions",
+            "convert_long_sat_rte",
+            "native conversion differs from the expected integer words",
+        ),
+        (
+            "mul_hi",
+            "integer",
+            "upsample",
+            "native signed integer result differs from the expected word",
+        ),
+        (
+            "dot_acc_sat_4x8packed_su_int",
+            "cl_khr_integer_dot_product",
+            "dot_acc_sat",
+            "native packed byte dot product differs from the expected word",
+        ),
+        (
+            "isunordered",
+            "relational",
+            "vector_mask",
+            "native relational result differs from the expected word",
+        ),
+        (
+            "work_group_reduce_max",
+            "work-group",
+            "work_group_barrier",
+            "native work-item or workgroup result differs from the host grid",
+        ),
+        (
+            "get_global_linear_id",
+            "work-item",
+            "get_num_sub_groups",
+            "native work-item or workgroup result differs from the host grid",
+        ),
+        (
+            "sub_group_shuffle_xor",
+            "cl_khr_subgroup_shuffle",
+            "sub_group_reduce_add",
+            "native subgroup result differs from the verified lane layout",
+        ),
+    ],
+)
+def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, reason):
     device = "opencl-pocl"
-    message = f"on {device}, native conversion differs from the expected integer words"
-    failed = _supported(
-        "convert_char_sat_rte", group="explicit-conversions", unrun=[message]
-    )
+    message = f"on {device}, {reason}"
+    failed = _supported(name, group=group, unrun=[message])
 
     def scan(**changes):
         return _rows(_row(failed | changes, language="opencl"))
@@ -390,7 +435,7 @@ def test_pocl_conversion_reference_only_recovers_on_checked_device():
     assert finding.key == "probe/opencl/runtime/opencl-pocl"
     assert message in finding.body
     assert not _matrix(_runtime_cell("opencl", failed)).findings
-    assert not scan(name="convert_long_sat_rte").findings
+    assert not scan(name=unchecked).findings
     assert not scan(group="as-type").findings
     assert not scan(category="operator").findings
     assert not scan(unrun=[message.replace(device, "vulkan-lavapipe")]).findings
@@ -399,6 +444,12 @@ def test_pocl_conversion_reference_only_recovers_on_checked_device():
     assert not _plan(scan(), issue)
     assert not _plan(scan(unrun=[]), issue)
     assert not _plan(scan(unrun=[], runtime="vulkan-lavapipe"), issue)
+    unavailable = scan(
+        unrun=[
+            f"on {device}, cannot verify a single PoCL subgroup with consecutive lane IDs"
+        ]
+    )
+    assert not unavailable.findings and not _plan(unavailable, issue)
     assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
 
 
@@ -804,7 +855,12 @@ def test_scratch_directory_changes_do_not_edit_the_report(path):
     (finding,) = scan("ab0_q123").findings
     issue = _issue(finding)
     assert "ab0_q123" not in finding.body and ":6:6" in finding.body
+    assert path.split("crosstl-coverage")[0] not in finding.body
     assert _plan(scan("xyz98765"), issue) == []
+    other = path.replace("/tmp/", "/home/runner/tmp/").replace(
+        "C:\\Temp\\", "D:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\"
+    )
+    assert _plan(scan("xyz98765", other), issue) == []
     for updated in (
         scan("xyz98765", path.replace("probe.", "other.")),
         scan("xyz98765", path.replace(":6:6", ":7:6")),
@@ -813,13 +869,55 @@ def test_scratch_directory_changes_do_not_edit_the_report(path):
         assert _plan(updated, issue)[0].kind == "edit"
 
 
+def test_reordered_execution_batches_keep_the_route_role_and_location():
+    def scan(path):
+        message = f"{path}:7:15: error: invalid layout"
+        reason = INVALID.replace("invalid layout", message)
+        return _rows(_row(_supported("asfloat16", unrun=[reason]), language="hlsl"))
+
+    first = (
+        r"C:\Users\RUNNER~1\AppData\Local\Temp\crosstl-coverage-execution-2_px8_t5"
+        r"\hlsl\3\00954-native\hlsl\reference\shader.hlsl"
+    )
+    next_run = (
+        r"D:\Temp\crosstl-coverage-execution-abc34567"
+        r"\hlsl\1\00112-native\hlsl\reference\shader.hlsl"
+    )
+    (finding,) = scan(first).findings
+    issue = _issue(finding)
+    assert r"hlsl\native\hlsl\reference\shader.hlsl:7:15" in finding.body
+    assert "RUNNER" not in finding.body and "00954" not in finding.body
+    assert _plan(scan(next_run), issue) == []
+    for part, change in (
+        ("native", "translated"),
+        ("hlsl", "slang"),
+        ("reference", "other"),
+    ):
+        assert _plan(scan(next_run.replace(part, change)), issue)[0].kind == "edit"
+
+
+def test_other_paths_and_diagnostics_keep_their_meaning():
+    source = "at crosstl-coverage-execution/inputs/3/00400-native/a.slang:3:14, unrelated /tmp/file"
+    assert probes._stable(source) == source
+    message = (
+        f"{source}\n  --> /tmp/crosstl-coverage-abc12345/probe.slang:9:5\n"
+        "note: /private/var/tmp/crosstl-coverage-linking-xyz54321/probe.glsl:2"
+    )
+    assert probes._stable(message) == (
+        f"{source}\n  --> crosstl-coverage/probe.slang:9:5\n"
+        "note: crosstl-coverage-linking/probe.glsl:2"
+    )
+
+
 def test_stable_paths_are_used_for_matrix_summaries_and_matching_row_diagnostics():
-    def failure(token, template):
-        reason = f"{template} /tmp/crosstl-coverage-{token}/probe.slang:7:2"
+    def failure(token, template, root="/tmp"):
+        reason = f"{template} {root}/crosstl-coverage-{token}/probe.slang:7:2"
         return _supported("size", unrun=[reason])
 
     row = _row(failure("aaa12345", INVALID), language="slang")
-    first = _runtime_cell("slang", failure("bbb12345", TRANSLATED))
+    first = _runtime_cell(
+        "slang", failure("bbb12345", TRANSLATED, "/home/runner/build")
+    )
     again = _runtime_cell("slang", failure("ccc12345", TRANSLATED))
     (finding,) = _matrix(first).findings
     assert _plan(_matrix(again), _issue(finding)) == []

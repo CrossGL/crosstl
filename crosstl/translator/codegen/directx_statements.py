@@ -42,6 +42,7 @@ from .hlsl_atomic_conditions import (
     hlsl_atomic_condition_loop_guard,
 )
 from .hlsl_loop_updates import hlsl_statement_loop_update
+from .hlsl_matrix_column_writes import hlsl_native_compound_assignment
 from .hlsl_struct_list_assignment import generate_hlsl_struct_list_assignment
 from .hlsl_word_views import (
     generate_hlsl_word_view_assignment,
@@ -578,15 +579,16 @@ class DirectXStatementMixin:
         )
         if compound_assignment is not None:
             return compound_assignment
-        lhs = self.generate_expression(target)
-        # A T[N] value held as its lowered vector or struct converts to the array element by element.
-        array_value = (
-            self.hlsl_array_value_arguments.argument(value, target_type)
-            if op == "=" and target_type is not None
-            else None
-        )
-        if array_value is not None:
-            return f"{lhs} = {array_value}"
+        lhs = None
+        if op == "=":
+            lhs = self.generate_expression(target)
+            # A T[N] value held as its lowered vector or struct converts element by element.
+            if target_type is not None:
+                array_value = self.hlsl_array_value_arguments.argument(
+                    value, target_type
+                )
+                if array_value is not None:
+                    return f"{lhs} = {array_value}"
         rhs = self.generate_expression_with_expected(
             value,
             target_type,
@@ -599,7 +601,9 @@ class DirectXStatementMixin:
             source_type=self.hlsl_source_expression_type(value),
         )
         rhs = self.hlsl_precise_stored_value(target, value, rhs, target_type, op)
-        return f"{lhs} {op} {rhs}"
+        if op == "=":
+            return f"{lhs} = {rhs}"
+        return hlsl_native_compound_assignment(self, node, target, value, op, rhs)
 
     def hlsl_resource_pointer_delta_type(self, value):
         source_type = self.hlsl_source_expression_type(value)

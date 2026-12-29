@@ -4689,8 +4689,12 @@ separate.
 
 A selected DirectX replay of `quantized.metal` now emits one artifact with zero
 translation diagnostics for `affine_quantize_float_gs_32_b_2`. It materializes
-five reachable specializations and three concrete records while pruning 110,861
-unreachable candidates. The kernel reduces each quantization group with
+five reachable specializations and three concrete records while pruning 110,807
+unreachable candidates. The 2,052 host entries pair with 54 template declarations.
+Exactly one pair selects the requested entry. The commented example of
+`instantiate_kernel(binary_int, binary, a, b)` declares no kernel.
+
+The kernel reduces each quantization group with
 `simd_min` and `simd_max`, so its result depends on the dispatch shape. The
 pinned `quantize_dequantize` host dispatch in `mlx/backend/metal/quantized.cpp`
 launches `MTL::Size(thread_group_size, 1, 1)` with up to
@@ -4726,7 +4730,7 @@ acceptance only; it does not claim runtime execution or numerical parity.
 
 The adjacent DirectX entry `affine_gather_qmv_fast_float_gs_32_b_2` also emits
 one artifact with zero translation diagnostics. It materializes 10 reachable
-specializations and eight concrete records while pruning 110,861 unreachable
+specializations and eight concrete records while pruning 110,807 unreachable
 candidates. The specialized `load_vector_float_float_16_2` helper retains the
 caller's `thread U x_thread[values_per_thread]` storage with
 `values_per_thread = 16`; HLSL represents it as an `inout float[16]` plus a

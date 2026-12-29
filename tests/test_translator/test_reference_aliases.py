@@ -24,6 +24,7 @@ from crosstl.translator.ast import (
 from crosstl.translator.codegen.reference_aliases import (
     ReferenceAliasError,
     lower_reference_aliases,
+    lower_rust_reference_aliases,
     references_provably_disjoint,
 )
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
@@ -207,6 +208,32 @@ def test_reference_aliases_executes(tmp_path, case):
         original_source=source,
         original_entry="reference_aliases",
     )
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_rust_reference_writes(tmp_path, case):
+    from tests.kernel_value_helpers import kernel_values
+
+    expected = [component for x in INPUTS for component in _expected(case, x)]
+    buffers = [("f", INPUTS), ("f", GUARD + [0.0] * len(expected) + GUARD)]
+    inputs, outputs = kernel_values(
+        tmp_path, _source(case), "rust", buffers, len(INPUTS)
+    )
+    assert list(inputs) == INPUTS
+    assert list(outputs) == GUARD + expected + GUARD
+
+
+def test_rust_reference_aliases_copy_only_when_needed(tmp_path):
+    ast = parse(_canonical(tmp_path))
+    before = pickle.dumps(ast)
+    generated = lower_rust_reference_aliases(ast)
+    assert pickle.dumps(ast) == before
+    assert sum("_shared_references" in f.name for f in generated.functions) == 2
+
+    value_result = parse(
+        _canonical(tmp_path, "scalar").replace("inout thread", "inout")
+    )
+    assert lower_rust_reference_aliases(value_result) is value_result
 
 
 def _canonical(tmp_path, case="nested"):

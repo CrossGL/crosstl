@@ -19,6 +19,17 @@ _FORMATS = {
 }
 
 
+def surface_format(feature: Feature) -> str:
+    """The CUDA and HIP normalized probes quantize before a raw uchar4 store."""
+    if (
+        feature.category == "resource"
+        and feature.name == "unorm-storage-image"
+        and feature.language in ("cuda", "hip")
+    ):
+        return "rgba8ui"
+    return ""
+
+
 def expected(feature: Feature) -> tuple[float, tuple[str, str, int, bytes]] | None:
     """Select a representable input and the exact bytes it must write."""
     return by_name(feature.name) if feature.category == "resource" else None

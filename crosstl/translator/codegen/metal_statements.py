@@ -20,6 +20,7 @@ from ..ast import (
     PointerType,
     ReferenceType,
     ReturnNode,
+    TernaryOpNode,
     UnaryOpNode,
     VariableNode,
 )
@@ -701,6 +702,9 @@ class MetalStatementMixin:
             return f"{lhs} {op} {rhs}"
 
         lhs = self.generate_expression(target)
+        if isinstance(target, TernaryOpNode):
+            # C++ reads ``c ? p : q = 4`` as ``c ? p : (q = 4)``.
+            lhs = f"({lhs})"
         stored_vector = narrow_vector_storage_type(self, target)
         if op == "=" and stored_vector is not None:
             # Memory keeps narrow vectors; arithmetic values do not.

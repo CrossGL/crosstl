@@ -9920,7 +9920,7 @@ def test_selected_quantized_frontiers_record_current_target_boundaries():
     assert directx["materialization"] == {
         "reachable_specialization_count": 5,
         "concrete_specialization_count": 3,
-        "pruned_candidate_count": 110861,
+        "pruned_candidate_count": 110807,
     }
     assert directx["native_16_bit_emission"] == {
         "status": "not-required-for-selected-entry",
@@ -10055,7 +10055,7 @@ def test_selected_quantized_frontiers_record_current_target_boundaries():
     assert adjacent["materialization"] == {
         "reachable_specialization_count": 10,
         "concrete_specialization_count": 8,
-        "pruned_candidate_count": 110861,
+        "pruned_candidate_count": 110807,
     }
     assert adjacent["source_contract"] == {
         "helper": "load_vector<T, U, values_per_thread, bits>",

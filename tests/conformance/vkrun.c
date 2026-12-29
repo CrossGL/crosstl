@@ -1,15 +1,17 @@
 // vkrun: execute one SPIR-V dispatch or draw on the first Vulkan device the loader exposes.
-// usage: vkrun <--draw|--draw-mrt> <vertex.spv> <fragment.spv> <fragment-entry> <output>
+// usage: vkrun <--draw|--draw-mrt> <vertex.spv> <fragment.spv> <fragment-entry> <output> [--vulkan-memory-model] [--geometry-shader]
 //   The draw fixture issues twelve vertices, with vertex entry main and no descriptors.
 //   The output contains one or two tightly packed 4x4 RGBA32F color images in location order.
 //
 // usage: vkrun <module.spv> <entry> <gx> <gy> <gz> [<set>.]<binding>:<in|out|inout|uniform|addresses|uniform-addresses>:<file>[:<bytes>] ...
-//              [push:<file>] [res:<manifest>] [readback:<file>]
+//              [push:<file>] [res:<manifest>] [readback:<file>] [spec0:<word>]
 //   A buffer lives in descriptor set 0 unless its binding names another set. `in`/`out`/`inout` buffers are
 //   storage buffers: for `in`/`inout` the file is uploaded, for `out`/`inout` the buffer is written back to the
 //   same path (an `out` buffer needs :<bytes>). A `uniform` buffer is a uniform buffer uploaded from the file.
 //   An `addresses` buffer is a storage buffer that holds the 64-bit device address of every buffer, in the order of
 //   the arguments; its file is not read. `uniform-addresses` binds the same table as a uniform buffer.
+//   `spec0:<word>` overrides specialization ID 0 with eight hexadecimal digits (one 32-bit scalar).
+//   Omit it to create the pipeline with the shader's defaults. The host checks the type and dispatch shape.
 //   `push:<file>` pushes the file's first bytes, up to maxPushConstantsSize, as compute push constants at offset 0.
 //   `res:<manifest>` binds images, samplers and texel buffers, one per manifest line:
 //     <set> <binding> <VkDescriptorType> <count> <VkFormat> <VkImageType> <VkImageViewType> <width> <height>
@@ -525,6 +527,10 @@ int main(int argc, char **argv) {
   uint32_t colors = 0;
   if (argc > 1 && !strcmp(argv[1], "--draw")) colors = 1;
   if (argc > 1 && !strcmp(argv[1], "--draw-mrt")) colors = 2;
+  const int geometry_shader = colors && argc >= 7 && !strcmp(argv[argc - 1], "--geometry-shader");
+  if (geometry_shader) --argc;
+  const int vulkan_memory_model = colors && argc == 7 && !strcmp(argv[6], "--vulkan-memory-model");
+  if (vulkan_memory_model) --argc;
   if (colors ? (argc != 6 || !*argv[4] || !*argv[5]) : argc < 7) {
     printf("error usage\n");
     return 1;
@@ -540,8 +546,19 @@ int main(int argc, char **argv) {
   Buf *bufs = calloc((size_t)(argc - 6), sizeof(Buf));
   const char *push_path = NULL, *readback = NULL;
   Res *res = NULL;
-  int nr = 0, use_addresses = 0;
+  int nr = 0, use_addresses = 0, specialize = 0;
+  uint32_t word = 0;
   for (int a = 6; a < argc; a++) {
+    if (!strncmp(argv[a], "spec0:", 6)) {
+      const char *hex = argv[a] + 6;
+      if (specialize || strlen(hex) != 8 || strspn(hex, "0123456789abcdefABCDEF") != 8) {
+        printf("error invalid specialization word\n");
+        return 1;
+      }
+      word = (uint32_t)strtoul(hex, NULL, 16);
+      specialize = 1;
+      continue;
+    }
     if (!strncmp(argv[a], "res:", 4)) {
       if (res) {
         printf("error more than one resource manifest\n");
@@ -679,6 +696,16 @@ int main(int argc, char **argv) {
   if (props.apiVersion >= VK_API_VERSION_1_1) vkGetPhysicalDeviceFeatures2(pd, &features);
   features.features.robustBufferAccess = VK_FALSE;
   f13.robustImageAccess = VK_FALSE;
+  // A primitive ID in a fragment shader requires Geometry even without a geometry stage.
+  if (geometry_shader && !features.features.geometryShader) {
+    printf("unavailable the device has no geometry shader support\n");
+    return VKRUN_UNAVAILABLE;
+  }
+  // Below API 1.2 the runner does not request VK_KHR_vulkan_memory_model.
+  if (vulkan_memory_model && !f12.vulkanMemoryModel) {
+    printf("unavailable the device has no Vulkan memory model\n");
+    return VKRUN_UNAVAILABLE;
+  }
   if (use_addresses && !f12.bufferDeviceAddress) {
     printf("unavailable the device has no buffer device addresses\n");
     return VKRUN_UNAVAILABLE;
@@ -778,6 +805,10 @@ int main(int argc, char **argv) {
   cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
   cpci.stage.module = sm;
   cpci.stage.pName = entry;
+  VkSpecializationMapEntry map = {0, 0, sizeof word};
+  VkSpecializationInfo info = {1, &map, sizeof word, &word};
+  if (specialize)
+    cpci.stage.pSpecializationInfo = &info;
   cpci.layout = pl;
   VkPipeline pipe;
   CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpci, NULL, &pipe));

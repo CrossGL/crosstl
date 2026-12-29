@@ -1,0 +1,1 @@
+DirectX output evaluates the index of a vector swizzle once for compound assignments, increments and decrements. When DXC compiled these updates to SPIR-V, an expression such as `w[k++].yx += v` could read one vector and write the next.

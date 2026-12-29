@@ -1,0 +1,1 @@
+A Metal file that calls a macro nothing defines at namespace scope, `make_kernels(add, float)`, is refused with the name and place of the macro. What the macro declares was left out without a word before, or `instantiate_kernel(...)` was read as MLX defines it.

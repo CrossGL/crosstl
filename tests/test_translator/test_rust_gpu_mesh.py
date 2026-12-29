@@ -174,6 +174,72 @@ def test_task_payload_is_task_payload_storage(tmp_path):
     _assert_mesh_crate_compiles(code, tmp_path)
 
 
+@pytest.mark.parametrize("operation", ["DispatchMesh", "EmitMeshTasksEXT"])
+def test_implicit_task_launch_forwards_the_active_record(operation):
+    source = _TASK.replace("DispatchMesh", operation).replace(", payload);", ");")
+    code = _rust(_program(source.replace("payload", "cargo")))
+    assert "(*cargo).values[1] = 2;" in code
+    assert "spirv_std::arch::emit_mesh_tasks_ext_payload(1, 1, 1, cargo)" in code
+    assert "spirv_std::arch::emit_mesh_tasks_ext(" not in code
+
+
+def test_unused_task_declaration_does_not_become_a_payload():
+    code = _rust(_program("""
+        Payload unused @ taskPayloadSharedEXT;
+        task {
+            void main() @numthreads(1, 1, 1) {
+                DispatchMesh(1u, 1u, 1u);
+            }
+        }
+    """))
+    assert "spirv_std::arch::emit_mesh_tasks_ext(1, 1, 1)" in code
+    assert "task_payload_workgroup_ext" not in code
+
+
+def test_task_launch_refuses_ambiguous_or_shadowed_implicit_payload():
+    task = _TASK.replace(", payload);", ");")
+    ambiguous = "Payload other @ taskPayloadSharedEXT;" + task.replace(
+        "DispatchMesh(", "other.values[0] = 4u; DispatchMesh("
+    )
+    with pytest.raises(RustLoweringRefused, match="multiple taskPayloadSharedEXT"):
+        _rust(_program(ambiguous))
+    shadowed = task.replace("DispatchMesh(", "uint payload = 9u; DispatchMesh(")
+    with pytest.raises(RustLoweringRefused, match="not the task payload"):
+        _rust(_program(shadowed))
+
+
+def test_glsl_task_payload_reaches_rust_directly_and_via_saved_crossgl(tmp_path):
+    import crosstl
+
+    source = tmp_path / "probe.task"
+    source.write_text(
+        """#version 460
+#extension GL_EXT_mesh_shader : require
+layout(local_size_x=1) in;
+struct Payload { uint value; };
+taskPayloadSharedEXT Payload send;
+void main() {
+    send.value = gl_WorkGroupID.x;
+    EmitMeshTasksEXT(1, 1, 1);
+}
+""",
+        encoding="utf-8",
+    )
+    crossgl = tmp_path / "probe.cgl"
+    crossgl.write_text(
+        crosstl.translate(
+            str(source), source_backend="opengl", backend="cgl", format_output=False
+        ),
+        encoding="utf-8",
+    )
+    for path, language in [(source, "opengl"), (crossgl, "cgl")]:
+        code = crosstl.translate(
+            str(path), source_backend=language, backend="rust", format_output=False
+        )
+        assert "(*send).value = gl_WorkGroupID.x;" in code
+        assert "emit_mesh_tasks_ext_payload(1, 1, 1, send)" in code
+
+
 def test_mesh_reads_the_task_payload(tmp_path):
     code = _rust(_program(_PAYLOAD_MESH))
     assert "#[spirv(task_payload_workgroup_ext)] payload: &mut Payload" in code, code

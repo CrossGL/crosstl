@@ -1,9 +1,9 @@
-"""Pass binary64 data through Metal kernels that only move or compare it.
+"""Pass binary64 data through Metal kernels with proven uses.
 
 Metal has no double type. A scalar can still travel from an eight-byte
 buffer slot or kernel argument to another slot unchanged, even when it
 holds a signed zero or a NaN payload. Check every use before changing any
-declaration. Leave conversions and arithmetic to the usual diagnostic.
+declaration. Leave unsupported casts and arithmetic to the usual diagnostic.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from copy import copy
 from .. import ast as A
 from .hub_types import call_name, element_type_node, iter_functions
 from .metal_double_comparisons import COMPARISONS, compare_double_words
+from .metal_double_conversions import convert_double_words, float_buffer_element
 from .scoped_walk import ScopedWalker, parameter_type
 
 __all__ = ["copy_double_words"]
@@ -54,10 +55,12 @@ class _Copies(ScopedWalker):
         super().__init__(program)
         self.kinds = {}
         self.signatures = {}
+        self.function_names = set()
         self.declarations = []
         self.types = set()
         self.stores = 0
         self.comparisons = {}
+        self.conversions = {}
 
     def record(self, node, field):
         declared = getattr(node, field, None)
@@ -85,6 +88,7 @@ class _Copies(ScopedWalker):
             f for f in iter_functions(self.program) if isinstance(f, A.FunctionNode)
         ]
         names = Counter(f.name for f in functions)
+        self.function_names.update(names)
         for function in functions:
             params = function.parameters or []
             signature = [_kind(parameter_type(p)) for p in params]
@@ -141,14 +145,16 @@ class _Copies(ScopedWalker):
                 self.kinds[id(node)] = _VALUE
                 return
         if isinstance(node, A.AssignmentNode):
-            if (
-                node.operator == "="
-                and isinstance(node.target, A.ArrayAccessNode)
-                and self.kind(node.target) == self.kind(node.value) == _VALUE
-            ):
-                self.kinds[id(node)] = _STORE
-                self.stores += 1
-                return
+            if node.operator != "=" or not isinstance(node.target, A.ArrayAccessNode):
+                raise _NotACopy
+            target, source = self.kind(node.target), self.kind(node.value)
+            if target != _VALUE or source != _VALUE:
+                if not self.conversion(node, target, source):
+                    raise _NotACopy
+                self.conversions[id(node)] = (node, target == _VALUE)
+            self.kinds[id(node)] = _STORE
+            self.stores += 1
+            return
         # An assignment used as a value can still undergo a conversion.
         if (
             isinstance(node, A.ExpressionStatementNode)
@@ -160,6 +166,23 @@ class _Copies(ScopedWalker):
         ):
             return
         raise _NotACopy
+
+    def conversion(self, node, target, source):
+        # Limit implicit conversions to a single load and store. In
+        # particular, never infer the precision of an intervening expression.
+        if not isinstance(node.value, A.ArrayAccessNode):
+            return False
+        # Metal resolves user functions before the builtins used by the
+        # conversion helpers. Do not call a user overload by accident.
+        if target == _VALUE and source is None:
+            return self.function_names.isdisjoint(
+                {"asuint", "findMSB"}
+            ) and float_buffer_element(self.scope, node.value)
+        if target is None and source == _VALUE:
+            return "asfloat" not in self.function_names and float_buffer_element(
+                self.scope, node.target
+            )
+        return False
 
     def visit_declaration(self, node):
         if _kind(node.var_type) == _BUFFER:
@@ -186,7 +209,7 @@ class _Copies(ScopedWalker):
 
 
 def copy_double_words(program):
-    """Use unsigned 64-bit storage for proven word copies and comparisons."""
+    """Use unsigned 64-bit storage for proven operations."""
     if not isinstance(program, A.ShaderNode):
         return
     doubles = {id(node) for node in program.walk() if _double(node)}
@@ -198,9 +221,13 @@ def copy_double_words(program):
         check.run_program()
         # A scalar local, structure member, cast or return type needs a separate proof.
         if check.types != doubles:
-            return
+            raise _NotACopy
     except _NotACopy:
+        # Another entry in the translation unit may require unsupported
+        # arithmetic. Only retry after entry selection drops unreachable code.
+        program.metal_retry_double_words = True
         return
     if check.stores or check.comparisons:
         check.rewrite()
         compare_double_words(program, check.comparisons)
+        convert_double_words(program, check.conversions)

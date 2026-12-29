@@ -400,8 +400,8 @@ class Result:
     rejected: dict[str, str] | None = field(default=None, repr=False)
     # A matrix translation must run with the compiler target of its output partner.
     partner_target: str = ""
-    # Only the pixel format explicitly supplied to the importer. A stand-in
-    # can have different binding numbers but must use the specified view.
+    # The translated image view fixed by a host format or a typed surface
+    # store. A stand-in may write the same bytes through a different view.
     storage_format: str = ""
 
     @property

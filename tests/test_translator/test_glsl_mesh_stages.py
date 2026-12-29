@@ -17,6 +17,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
+from crosstl.translator.codegen.opengl_values import OpenGLWorkgroupSizeError
 from crosstl.translator.diagnostics import CODE_PREFIX
 from crosstl.translator.refusals import DirectXRefusal
 from crosstl.translator.semantics import GlslMeshStageUnsupportedError
@@ -249,8 +250,48 @@ def test_glsl_task_payload_becomes_a_dispatch_mesh_argument(tmp_path):
     _metal(tmp_path, metal, "task")
 
 
+def test_slang_and_saved_task_aliases_keep_each_workgroup_dimension(tmp_path):
+    source = """struct Payload { uint values[24]; };
+groupshared Payload payload;
+[shader("amplification")]
+[numthreads(3, 2, 4)]
+void main(uint index : SV_GroupIndex) {
+    payload.values[index] = 1;
+    DispatchMesh(1, 1, 1, payload);
+}
+"""
+    expected = "layout(local_size_x = 3, local_size_y = 2, local_size_z = 4) in;"
+    glsl = _translate(tmp_path, source, "probe.slang", "opengl")
+    crossgl = _translate(tmp_path, source, "probe.slang", "cgl")
+    assert "amplification {" in crossgl
+    assert glsl.count(expected) == 1
+    for stage in ("amplification", "object", "task"):
+        saved = crossgl.replace("amplification {", stage + " {")
+        result = _translate(tmp_path, saved, "probe.cgl", "opengl")
+        assert result.count(expected) == 1, result
+        assert "payload.values[gl_LocalInvocationIndex] = 1;" in result
+        assert "EmitMeshTasksEXT(1, 1, 1);" in result
+
+
+@pytest.mark.parametrize("stage", ["amplification", "object"])
+@pytest.mark.parametrize("size", ["0, 1, 1", "1, 1, 65", "32, 33, 1"])
+def test_task_aliases_check_the_same_dimension_and_invocation_limits(
+    tmp_path, stage, size
+):
+    source = f"""shader Probe {{
+    {stage} {{
+        @numthreads({size})
+        void main() {{ DispatchMesh(1u, 1u, 1u); }}
+    }}
+}}
+"""
+    with pytest.raises(OpenGLWorkgroupSizeError):
+        _translate(tmp_path, source, "probe.cgl", "opengl")
+
+
 def test_hlsl_groupshared_task_payload_reaches_glsl_and_spirv(tmp_path):
     glsl = _translate(tmp_path, TASK_HLSL, "shader.hlsl", "opengl")
+    assert "layout(local_size_x = 4, local_size_y = 1, local_size_z = 1) in;" in glsl
     assert "taskPayloadSharedEXT Payload s_payload;" in glsl
     assert "EmitMeshTasksEXT(3, 1, 1);" in glsl
     assert "shared Payload" not in glsl.replace("taskPayloadSharedEXT", "")
