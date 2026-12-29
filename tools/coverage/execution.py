@@ -1170,21 +1170,40 @@ def _half_unpack(result: Result, assembly: str, data):
     return words
 
 
-def _hlsl_half_grid(
-    result: Result, assembly: str, data, signature: Signature, span: int
-):
-    """Read the original HLSL probe's float buffer on its exactly representable half grid."""
-    import numpy as np
+_HLSL_HALF_CASTS = {"asfloat16": "half", "asint16": "int16", "asuint16": "uint16"}
 
+
+def _hlsl_half_probe(result: Result) -> bool:
+    """Whether this direct HLSL reference requires a binary16 operation."""
     feature = result.feature
     if (
         result.reference
         or feature.language != "hlsl"
-        or feature.category != "function"
-        or feature.group != "intrinsics"
         or feature.stage != "compute"
         or feature.spelling
-        or feature.signature != signature
+    ):
+        return False
+    if feature.category == "type":
+        return feature.name == "half" and feature.group == "Capability.Float16"
+    if feature.category != "function" or feature.group != "intrinsics":
+        return False
+    kind = _HLSL_HALF_CASTS.get(feature.name)
+    if not kind and feature.name != "dot2add":
+        return False
+    pair = Param(Type("half", (2,)))
+    if kind:
+        return feature.signature == Signature(Type(kind, (2,)), (pair,))
+    return feature.signature == Signature(
+        Type("float"), (pair, pair, Param(Type("float")))
+    )
+
+
+def _hlsl_half_grid(result: Result, assembly: str, data, span: int):
+    """Read the original HLSL probe's float buffer on its exactly representable half grid."""
+    import numpy as np
+
+    if (
+        not _hlsl_half_probe(result)
         or len(data) != 1
         or data[0].dtype != np.float32
         or data[0].shape != (THREADS + SPAN,)
@@ -1210,13 +1229,10 @@ def _half_reinterpret(result: Result, assembly: str, data):
     """Check HLSL's half2 overloads on their existing grid of exactly representable inputs."""
     import numpy as np
 
-    kind = {"asfloat16": "half", "asint16": "int16", "asuint16": "uint16"}.get(
-        result.feature.name
-    )
+    kind = _HLSL_HALF_CASTS.get(result.feature.name)
     if not kind:
         return None
-    signature = Signature(Type(kind, (2,)), (Param(Type("half", (2,))),))
-    probe = _hlsl_half_grid(result, assembly, data, signature, 1)
+    probe = _hlsl_half_grid(result, assembly, data, 1)
     if probe is None:
         return None
     defined, output, values = probe
@@ -1316,9 +1332,7 @@ def _half_dot(result: Result, assembly: str, data):
         "gles",
     ):
         return None
-    pair = Param(Type("half", (2,)))
-    signature = Signature(Type("float"), (pair, pair, Param(Type("float"))))
-    probe = _hlsl_half_grid(result, assembly, data, signature, 4)
+    probe = _hlsl_half_grid(result, assembly, data, 4)
     if probe is None:
         return None
     defined, output, grid = probe
@@ -1667,6 +1681,17 @@ def _execute(
                         if not text
                     ]
                     skipped[index] += "\nMissing SPIR-V: " + " and ".join(missing)
+                continue
+            # If both programs were widened, agreement would bypass the native
+            # half check below. Only the reference must use this representation.
+            if (
+                runtime == "vulkan-lavapipe"
+                and _hlsl_half_probe(result)
+                and not _FLOAT16.search(texts[0])
+            ):
+                skipped[index] = (
+                    "its native HLSL probe lacks the required 16-bit float in SPIR-V"
+                )
                 continue
             if (
                 cell
