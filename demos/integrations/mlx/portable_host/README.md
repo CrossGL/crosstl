@@ -1243,6 +1243,22 @@ constructor initializers in the Metal round trip
 `test_array.TestArray.test_array_at_complex_add_gpu` runs in the `array`
 group; the MLX CPU skips it, so it is GPU-only.
 `scatter.inc` holds this port.
+
+If translation of an indexing kernel fails, the native worker can report a
+`Reproduce with` command. Check out the reported MLX revision at
+`mlx-upstream` and run the complete command from the CrossTL root. For
+example, this rebuilds one complex scatter specialization for DirectX.
+
+```sh
+python -m demos.integrations.mlx.portable_host.gather_packages \
+  --target directx --entry scattercomplex64int32_sum_1_updc_true_nwork1_int
+```
+
+The command uses a temporary package cache and the host's covering index
+bound. It checks package construction only. Rerun the upstream test for
+dispatch, results and CPU comparison where applicable. The full diagnostic
+remains in `evidence/native.stderr`.
+
 Negative storage strides are materialized by translated copies. Output slice
 bounds, index values, buffer spans and contiguity are checked before translation
 or native submission. The host supplies the unchanged fifteen metadata/data
@@ -1483,13 +1499,19 @@ update counts and output counts share the general gather's storage bound of
 2^28 - 33 elements; rank is at most 64. Each launch keeps the portable limit of
 65,535 workgroups per axis. MLX's grid is [trailing extent, index rows, leading
 extent]; the kernel strides its output by the trailing extent, which must fit
-one launch axis. The host splits index rows and leading extents into
-rectangular slabs, and a launch that splits index rows covers one leading
-position, because the contiguous specializations stride leading positions by
-the row count. Each launch's views start at its first element and are checked
-against their allocations. Every reachable index and allocation span is
-validated before dispatch. Empty updates retain the copied source and do not
-submit a scatter kernel.
+one launch axis. For grids above this limit, the host splits index rows
+and leading extents into rectangular slabs. Each launch's views start at
+its first element and are checked against their allocations. Every reachable
+index and allocation span is validated before dispatch. Empty updates retain
+the copied source and do not submit a scatter kernel.
+
+If two rows replace one destination with different words, the host issues
+ordered batches so the last row wins, as in the CPU kernel. An identical
+replacement can share the same dispatch. The host compares all 32 bits,
+including the sign of zero. A contiguous kernel derives the leading stride
+from its launch's row count, so batches that shorten that count across several
+leading positions use the pinned kernel's explicit strides. The host never
+writes the replacement values itself.
 
 ```sh
 python -m demos.integrations.mlx.portable_host.verify_scatter_axis \
@@ -1497,17 +1519,19 @@ python -m demos.integrations.mlx.portable_host.verify_scatter_axis \
   --integer64 integer64-packages --output-dir scatter-axis-evidence
 ```
 
-The required three-OS CI step runs 132 workloads in separate CPU and native
+The required three-OS CI step runs 134 workloads in separate CPU and native
 processes. They cover both operations and storage types, all four index types,
 dense and transposed sources, strided and broadcast views, reversed views,
 negative indices, flattened inputs, aliasing updates and empty updates. Twenty
-of them split their launches: the fused cross-entropy gradient reference's
+cases test wide arrays, including the fused cross-entropy gradient reference's
 (4, 7, 4096) output, 70,001 index rows, 131,073 leading positions, a 300 x 300
 leading slab and a split of both. The audit replays the host's launch plan
-and checks each launch's uploads and slab of the result. Duplicate
-replacement indices carry identical values so the expected result does not
-depend on thread ordering. Additive cases retain duplicate destinations to
-exercise atomic accumulation.
+and checks each launch's uploads and slab of the result. Two cases check
+conflicting replacements, covering the export/import test's repeated index
+and a multi-slab array with negative indices and signed zero. The audit
+rejects a dispatch with competing replacement values even when its readback
+happens to match. Additive cases retain duplicate destinations to exercise
+atomic accumulation.
 
 The original 56 workloads are retained unchanged. Another 28 int32 workloads
 exercise negative source values, updates and results across both operations and
@@ -1516,7 +1540,7 @@ numeric values; the verifier checks their declared storage range before deriving
 bit patterns for comparison. Unsigned substitutions, floating-point values,
 Booleans and incomplete readbacks are rejected.
 
-The last 28 workloads repeat both operations and every layout in float32 with
+Another 28 workloads repeat both operations and every layout in float32 with
 negative and fractional quarter-step values. Native atomic additions land in
 an unspecified order and round after each one, so the verifier reconstructs a
 float32 sum only when no order can round: every destination's terms share a
@@ -1553,6 +1577,22 @@ integer additive updates, duplicate and negative indices, and guarded output
 storage. These are kernel-execution checks, separate from the integer
 `Scatter::eval_gpu` host integration described above. Floating-point scatter and
 full indexing-suite parity remain outside the current proof.
+
+## Wide compiled OpenGL kernels
+
+MLX can fuse enough inputs to exceed Mesa's limit of 16 compute storage
+blocks. For a larger parameter list, the OpenGL host shares storage among
+read-only arrays of the same element type. A single table of element offsets
+lets the same shader handle different extents. Each load still uses the
+original scalar, contiguous or strided index. The output bindings, launch
+checks and per-output guards stay separate. Smaller kernels, Metal and
+DirectX use the original bindings.
+
+The package cache retains the original MLX source and checks the translated
+input against the deterministic binding rewrite. Before compacting a trace,
+the upstream audit rebuilds shared buffers and offsets from the original
+operands and compares their bytes with both the upload and the device
+observations.
 
 ## Upstream Adaptations
 

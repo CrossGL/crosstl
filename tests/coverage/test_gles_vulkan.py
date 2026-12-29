@@ -1,0 +1,185 @@
+"""The GLSL ES Vulkan profile needs Vulkan evidence, even beside a working ES context."""
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from tools.coverage import (
+    execution,
+    gles_compute,
+    gles_vulkan,
+    linking,
+    lowering,
+    report,
+    runner,
+    validators,
+)
+from tools.coverage.model import DIRECTIONS, Feature, Result
+from tools.coverage.storage_probes import buffer_probe
+
+_NAMES = ("push-constant", "push-constant-offset", "descriptor-set")
+_VULKAN = "vulkan-lavapipe"
+_ES = gles_compute.RUNTIME
+_TOOLS = {"spirv-dis", "spirv-as", "spirv-val", "glslangValidator"}
+
+
+def _feature(name):
+    return Feature("gles", "resource", name, None, target="vulkan")
+
+
+def _row(name="push-constant"):
+    return Result(
+        _feature(name), "input", "supported", sources=("float fin[];", "other")
+    )
+
+
+@pytest.mark.parametrize("name", _NAMES)
+def test_exact_64_word_reference_only_for_the_vulkan_profile(name):
+    result = _row(name)
+    assert execution.executable(result)
+    assert not gles_compute.accepts(result)
+    assert not linking.linkable(result)
+    assert not buffer_probe(result, via_spirv=False)
+    probe = buffer_probe(result)
+    assert probe.slots(False) == probe.slots(True) == (0, 1)
+    assert probe.threads == probe.out_count == 64 and not probe.writable_inputs
+    (data,) = probe.inputs()
+    assert data[0] < 0 == data[32] < data[63]
+    constants = np.frombuffer(execution.CONSTANTS, "<f4")
+    first = 4 if name == "push-constant-offset" else 0
+    bias = constants[first + 1] if name != "descriptor-set" else 0
+    words = (data * constants[first] + bias).view(np.uint32)
+    assert probe.check_native(words) == (True, {})
+    assert not probe.check_native(words[:-1])[0]
+    second, upload = probe.alternate(execution.CONSTANTS)
+    changed = np.frombuffer(upload, "<f4")
+    second_bias = changed[first + 1] if name != "descriptor-set" else 0
+    second_words = (data * changed[first] + second_bias).view(np.uint32)
+    assert second.check_native(second_words) == (True, {})
+    assert not second.check_native(words)[0]
+    words[-1] ^= 1
+    assert not probe.check_native(words)[0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": "specialization-constant"},
+        {"category": "function"},
+        {"stage": "fragment"},
+        {"language": "webgl"},
+        {"target": ""},
+        {"extension": "GL_EXT_unsupported"},
+    ],
+)
+def test_other_profiles_do_not_acquire_a_vulkan_fixture(change):
+    row = _row()
+    assert not buffer_probe(replace(row, feature=replace(row.feature, **change)))
+    assert not buffer_probe(replace(row, direction="pair", into="hlsl"))
+    assert not buffer_probe(replace(row, reference="glsl"))
+
+
+def test_selectors_and_idle_checks_are_independent(monkeypatch):
+    row = _row()
+    monkeypatch.setattr(
+        execution, "_pass", lambda *_: pytest.fail("unexpected Vulkan run")
+    )
+    monkeypatch.setattr(
+        gles_compute, "run", lambda *_: pytest.fail("unexpected ES run")
+    )
+    assert execution.run([row], _ES) == ([row], [])
+    assert execution.idle([row]) == ["gles (Vulkan)"]
+    assert execution.idle([row], runtimes=_ES) == []
+    monkeypatch.setattr(gles_compute, "accepts", lambda _: True)
+    ordinary = replace(row, feature=replace(row.feature, target=""))
+    ran = replace(row, runtime=_VULKAN)
+    drawn = replace(ordinary, runtime=_ES)
+    assert execution.idle([ordinary, ran]) == ["gles"]
+    assert execution.idle([drawn, row]) == ["gles (Vulkan)"]
+    assert not execution.idle([drawn, ran])
+    assert not execution.comparison_tools([drawn, row])
+    assert execution.comparison_tools([ran]) == _TOOLS
+    assert not execution.comparison_tools([replace(row, runtime=_ES)])
+
+
+def _vulkan():
+    if not validators.available("spirv") or not lowering.can_lower("glsl"):
+        pytest.skip("requires glslang and SPIR-V tools")
+    from tests.conformance import runner as harness
+
+    if not any(
+        device.available
+        for _, device in harness.select_runtimes(_VULKAN, ["spirv"])["spirv"]
+    ):
+        pytest.skip("requires Vulkan lavapipe")
+
+
+@pytest.mark.parametrize("direction", DIRECTIONS)
+@pytest.mark.parametrize("name", _NAMES)
+def test_original_es_probes_and_mutations_on_vulkan(direction, name):
+    _vulkan()
+    action = runner.run_input if direction == "input" else runner.run_output
+    row = action(_feature(name), "gles")
+    assert row.outcome == "supported", row.detail
+    native, generated = row.sources
+    changed = generated.replace("* scale", "* (scale + float(i == 63u))")
+    bad_reference = native.replace("* pc.scale", "* (pc.scale + 1.0)").replace(
+        "* scale", "* (scale + 1.0)"
+    )
+    if name == "descriptor-set":
+        moved = generated.replace(
+            "CROSSGL_BINDING(1, 3, 3)", "CROSSGL_BINDING(0, 3, 3)"
+        )
+    elif name == "push-constant-offset":
+        moved = generated.replace("offset = 16", "offset = 8")
+    else:
+        moved = generated.replace("binding = 1", "binding = 2")
+    assert moved != generated and changed != generated and bad_reference != native
+    literal = "1.5" if name == "push-constant-offset" else "2.5"
+    fixed = generated.replace("* scale", f"* {literal}")
+    cases = [
+        row,
+        replace(row, sources=(native, fixed)),
+        replace(row, sources=(native, changed)),
+        replace(row, sources=(native, moved)),
+        replace(row, sources=(bad_reference, generated)),
+    ]
+    (same, hardcoded, wrong, rebound, missing), used = execution.run(
+        cases, _VULKAN, workers=1
+    )
+    assert used == [_VULKAN]
+    assert same.outcome == "supported" and same.runtime == _VULKAN, same.unrun
+    assert not same.linked
+    assert hardcoded.outcome == "wrong" and execution.DIVERGED in hardcoded.detail
+    assert hardcoded.runtime == wrong.runtime == rebound.runtime == _VULKAN
+    assert wrong.outcome == rebound.outcome == "wrong"
+    assert execution.DIVERGED in wrong.detail
+    assert execution.REBOUND in rebound.detail and "not dispatched" in rebound.detail
+    assert not missing.runtime and "its native probe diverged" in missing.unrun
+    data = report.build([same], ["gles"], [direction], execute=True)
+    assert set(data["validators"]) >= _TOOLS
+    row = report.loads(report.dumps(data))["backends"][0]
+    assert row["executions"] == {_VULKAN: 1} and row["linked"] == 0
+
+
+@pytest.mark.parametrize("missing", ["primary", "alternate"])
+@pytest.mark.parametrize("field", ["record", "readback", "partial"])
+def test_both_constant_uploads_need_records_and_readbacks(missing, field):
+    records = {
+        name: {"case": name, "outcome": "preserved"}
+        for name in ("primary", "alternate")
+    }
+    outputs = {name: np.arange(64, dtype=np.uint32) for name in records}
+    if field == "partial":
+        outputs[missing] = outputs[missing][:-1]
+    else:
+        (records if field == "record" else outputs).pop(missing)
+    assert not gles_vulkan.combine(records.values(), outputs, {"primary": "alternate"})
+
+
+def test_second_upload_failure_is_not_a_match():
+    first = {"case": "primary", "outcome": "preserved"}
+    second = {"case": "alternate", "outcome": "timeout"}
+    [found] = gles_vulkan.combine([first, second], {}, {"primary": "alternate"})
+    assert found == {**first, "outcome": "timeout"}

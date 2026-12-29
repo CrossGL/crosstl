@@ -311,8 +311,8 @@ def render_entries(
         else [name for _, name in target.kernel_entries] or [None]
     )
 
-    if target.normalized_backend == "opengl" and len(selected) > 1:
-        from .translator.codegen.glsl_compute_entries import compute_entries
+    if target.normalized_backend in {"opengl", "directx"} and len(selected) > 1:
+        from .translator.codegen.compute_entries import compute_entries
 
         target.compute_entries = compute_entries(generator, target.program)
 

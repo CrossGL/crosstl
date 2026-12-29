@@ -7,10 +7,13 @@ facts bound ``check`` but lose ``row == size - 1 - check (mod 2**32)``; the
 relation bounds ``row`` exactly when ``size - 1 - check`` cannot wrap.
 """
 
+from collections import Counter
+
 import pytest
 
 import crosstl.translator
 from crosstl.project import ProjectConfig, translate_project
+from crosstl.translator.ast import ReferenceType, VariableNode
 from crosstl.translator.codegen import glsl_affine_relations, opengl_wave_operations
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen, OpenGLIndexTypeError
 from tests.test_translator.test_metal_builtin_ownership import _compile
@@ -74,6 +77,76 @@ def test_guard_on_a_related_local_bounds_the_reversed_row(tmp_path, step):
     generated = _generate(step=step)
     assert "source[uint(((uint64_t(row) * stride)" in _subscript(generated)
     _compile(generated, "opengl", tmp_path)
+
+
+def test_affine_reads_share_the_scan_for_nested_writes(monkeypatch):
+    program = crosstl.translator.parse("""shader Calls {
+        uint touch(inout uint x) { x += 4u; return x; }
+        void run(uint n) {
+            uint row = 5u;
+            uint before = row;
+            uint sum = row + touch(row);
+            uint after = row;
+            if (n < 8u) { uint selected = n; }
+        }
+    }""")
+    touch, run = program.functions
+    generator = GLSLCodeGen()
+    generator.function_definitions[touch.name] = touch
+    visits = Counter()
+    walk = glsl_affine_relations._walk
+
+    def count(root):
+        visits[id(root)] += 1
+        yield from walk(root)
+
+    monkeypatch.setattr(glsl_affine_relations, "_walk", count)
+    relations = glsl_affine_relations._Relations(generator, run)
+    _, before, total, after, branch = run.body.statements
+    assert relations.bound(before.initial_value, {}) == (5, 5)
+    # The sibling read may happen after the call, and the next statement
+    # cannot reuse the value from before the call either.
+    assert relations.bound(total.initial_value.left, {}) is None
+    assert relations.bound(after.initial_value, {}) is None
+    for root in (run.body, before.initial_value, total.initial_value, branch.condition):
+        assert visits[id(root)] == 1
+
+
+def test_affine_guard_with_an_opaque_call_states_no_fact():
+    program = crosstl.translator.parse("""shader Conditions {
+        bool ready() { return true; }
+        void run(uint n) {
+            if (n < 8u && ready()) { uint first = n; }
+            else if (n < 8u) { uint second = n; }
+        }
+    }""")
+    ready, run = program.functions
+    generator = GLSLCodeGen()
+    generator.function_definitions[ready.name] = ready
+    relations = glsl_affine_relations._Relations(generator, run)
+    facts = {
+        node.name: relations.reads[id(node.initial_value)][2]
+        for node in run.body.walk()
+        if isinstance(node, VariableNode)
+    }
+    assert not facts["first"]
+    assert facts["second"]
+
+
+def test_affine_constant_reference_parameters_exclude_possible_writes():
+    program = crosstl.translator.parse("""shader Arguments {
+        void inspect(uint x) {}
+        void run(uint rows, uint stride) { inspect(stride); }
+    }""")
+    inspect, run = program.functions
+    generator = GLSLCodeGen()
+    generator.function_definitions[inspect.name] = inspect
+    for parameter in run.parameters:
+        parameter.param_type = ReferenceType(
+            parameter.param_type, address_space="constant"
+        )
+    relations = glsl_affine_relations._Relations(generator, run)
+    assert relations.immutable == {id(run.parameters[0])}
 
 
 def test_reversed_row_is_unproven_without_the_relation(monkeypatch):

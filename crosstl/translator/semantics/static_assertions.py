@@ -409,13 +409,21 @@ def resolve_static_assertions(program, target) -> int:
     in_blocks, blocks = _block_assertions(program)
     if not declared and not in_blocks:
         return 0
-    visible = _visible_locals(program) if in_blocks else {}
+    # Constants substituted by the source frontend often leave just
+    # arithmetic on literals. Only a name lookup can depend on the locals
+    # or parameters declared elsewhere in this program.
+    needs_scope = any(
+        isinstance(node, (A.IdentifierNode, A.MemberAccessNode, A.FunctionCallNode))
+        for assertion in in_blocks
+        for node in _walk(assertion.condition)
+    )
+    visible = _visible_locals(program) if needs_scope else {}
     for statements in blocks:
         statements[:] = [
             item for item in statements if not isinstance(item, A.StaticAssertNode)
         ]
     evaluator = _Evaluator(program)
-    shadowed = _declared_names(program) if in_blocks else set()
+    shadowed = _declared_names(program) if needs_scope else set()
     target = str(target or "")
     block_ids = {id(assertion) for assertion in in_blocks}
     for assertion in [*declared, *in_blocks]:

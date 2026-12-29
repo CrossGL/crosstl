@@ -32,7 +32,9 @@ class GenericStructAttributeError(TranslationDiagnostic):
     code = f"{CODE_PREFIX}generic-struct-attribute"
 
 
-def collect_generic_struct_definitions(nodes, excluded_names=None):
+def collect_generic_struct_definitions(
+    nodes, excluded_names=None, *, include_empty=False
+):
     """Return generic data structs that can be concretely specialized."""
     excluded_names = set(excluded_names or set())
     definitions = {}
@@ -49,7 +51,7 @@ def collect_generic_struct_definitions(nodes, excluded_names=None):
         if not generic_params:
             continue
         members = generic_struct_data_members(node)
-        if not members:
+        if members is None or (not members and not include_empty):
             continue
         definitions[node.name] = {
             "name": node.name,

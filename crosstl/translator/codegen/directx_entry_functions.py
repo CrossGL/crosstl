@@ -991,6 +991,15 @@ class DirectXEntryFunctionMixin:
     def required_hlsl_stage_parameters(self, func_name):
         return self.function_stage_parameter_dependencies.get(func_name, [])
 
+    def append_hlsl_stage_input(self, params_str, lowering):
+        """Declare and register the stage input synthesized during output lowering."""
+        if lowering is None or lowering.get("input_struct_name") is None:
+            return params_str
+        name = lowering["input_local_name"]
+        type_name = lowering["input_struct_name"]
+        self.local_variable_types[name] = type_name
+        return self.append_hlsl_parameter_declaration(params_str, f"{type_name} {name}")
+
     def append_hlsl_parameter_declaration(self, params_str, declaration):
         if not params_str:
             return declaration

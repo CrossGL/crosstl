@@ -379,3 +379,46 @@ def test_a_first_clause_is_in_scope_in_the_controlled_statement_only():
     assert names("last(") == []
     outer = [source[a:b] for a, b in statement_spans(source, 1, len(source) - 1)]
     assert outer == ["last();"]
+
+
+@pytest.mark.parametrize(
+    "expression,expected",
+    [
+        ("Max", "Mode"),
+        ("+Max", "int"),
+        ("-mode", "int"),
+        ("~Max", "int"),
+        ("Max >> 1u", "int"),
+        ("Max + 1u", "uint"),
+        ("i ? Max : Sum", "Mode"),
+        ("i ? Max : 1.f", "float"),
+        ("-Flag", "uint"),
+        ("+Tiny", "int"),
+        ("+High", "uint"),
+        ("-Top", "uint"),
+        ("+Last", "int"),
+        ("+Unknown", None),
+        ("-Kind::A", None),
+        ("+conflict", None),
+    ],
+)
+def test_arithmetic_on_enumerations(expression, expected):
+    source = """
+    enum Mode { Sum, Max };
+    enum Bits : uint { Flag };
+    enum Small : uchar { Tiny };
+    enum Large { High = 0x80000000u };
+    enum LargeComputed { Top = 1u << 31 };
+    enum Computed { FirstValue = 1, Last = FirstValue + 1 };
+    enum Unresolved { Unknown = SOME_CONSTANT };
+    enum class Kind : uint { A };
+    namespace a { enum Again { First }; }
+    namespace b { enum Again : uint { Second }; }
+    """
+    environment = MetalTypeEnvironment(
+        {"mode": "Mode", "i": "int", "conflict": "Again"}, MetalSourceTypes(source)
+    )
+    assert (
+        metal_expression_type(MetalPreprocessor(), expression, environment, {})
+        == expected
+    )
