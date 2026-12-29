@@ -354,11 +354,14 @@ def declarations(text: str) -> list[dict]:
     return records
 
 
-def bind_texture_rows(records: list[dict], source: str) -> None:
-    """Give widened 1D array and depth textures the width and texels of the source image.
+def bind_texture_rows(
+    records: list[dict], source: str, *, target: str = "wgsl"
+) -> None:
+    """Give a widened texture the width and texels of the source image.
 
-    WGSL uses a 2D image of height one for these shapes. Match by the same ordinal that determines the texels,
-    since a translation can change descriptor bindings. Keep the translated image and view types.
+    GLSL ES represents all 1D images as a single row. WGSL does this for 1D arrays and depth textures only.
+    Match by the ordinal that determines the texels, since a translation can change descriptor bindings.
+    Keep the translated image and view types.
     """
 
     def key(record):
@@ -374,7 +377,8 @@ def bind_texture_rows(records: list[dict], source: str) -> None:
         for record in declarations(source)
         if record.get("dimension") == "1DArray"
         or (
-            record.get("dimension") == "1D" and record["format"] == glsl_resources.DEPTH
+            record.get("dimension") == "1D"
+            and (target == "gles" or record["format"] == glsl_resources.DEPTH)
         )
     }
     for record in records:

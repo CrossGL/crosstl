@@ -1753,13 +1753,14 @@ def _execute(
                 storage_write=view,
                 classification=classification if role == "native" else None,
             )
-            # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
+            # Supply the same texels when the target widens a 1D image to a single row.
             if (
                 role == "translated"
-                and result.into == "wgsl"
+                and result.into in {"wgsl", "gles"}
                 and _IMAGE_1D.search(texts[0])
             ):
                 case.row_texture_source = paths[0]
+                case.row_texture_target = result.into
             cases.append(case)
             environments[identity] = _assembly_environment(
                 language=runs_as, source=text
