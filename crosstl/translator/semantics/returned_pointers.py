@@ -20,6 +20,8 @@ a call returns cannot be assigned. A written call that has to stay is refused.
 
 from __future__ import annotations
 
+from collections import Counter
+
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_functions, type_from_node
@@ -78,19 +80,21 @@ def inline_pointer_functions(program, target) -> int:
 
 def inline_resource_functions(program) -> int:
     """Replace the calls of functions that only return a texture, a sampler or an image; returns how many."""
+    candidates = [f for f in iter_functions(program) if _is_opaque(f.return_type)]
+    if not candidates:
+        return 0
+    # A non-resource overload with the same name also makes a call ambiguous.
+    names = Counter(f.name for f in iter_functions(program))
     accessors = {}
-    names = [function.name for function in iter_functions(program)]
-    for function in iter_functions(program):
-        if _is_opaque(function.return_type) and names.count(function.name) == 1:
+    for function in candidates:
+        if names[function.name] == 1:
             value = _returned(function)
             if value is not None:
                 accessors[function.name] = (function, value)
-    replaced = _inline_all(program, accessors) if accessors else 0
-    _drop_uncalled(program, accessors)
-    return replaced
+    return _inline_all(program, accessors, drop_unused=True) if accessors else 0
 
 
-def _inline_all(program, accessors):
+def _inline_all(program, accessors, *, drop_unused=False):
     replaced = 0
     for _round in range(_DEPTH):
         found = sum(
@@ -99,7 +103,9 @@ def _inline_all(program, accessors):
         if not found:
             break
         replaced += found
-    if replaced:
+    # A target without resource returns also needs unused accessors removed,
+    # even when there were no calls to inline.
+    if replaced or drop_unused:
         _drop_uncalled(program, accessors)
     return replaced
 
@@ -371,13 +377,18 @@ def _drop_uncalled(program, accessors):
             for name, (function, _value) in accessors.items()
             if name not in called
         }
+        if not unused:
+            return
         before = len(list(iter_functions(program)))
         program.functions = [f for f in program.functions or [] if id(f) not in unused]
         for stage in program_stages(program):
             local = getattr(stage, "local_functions", None)
             if local:
                 stage.local_functions = [f for f in local if id(f) not in unused]
-        if len(list(iter_functions(program))) == before:
+        if (
+            len(unused) == len(accessors)
+            or len(list(iter_functions(program))) == before
+        ):
             return
 
 
