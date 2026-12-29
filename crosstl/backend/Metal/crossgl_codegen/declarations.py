@@ -101,6 +101,7 @@ class MetalDeclarationMixin:
         self.user_function_overloads_by_name = {}
         self.runtime_names_by_function = {}
         self.converts_classes = False
+        self.registered_scalar_fields = {}
         self.deduced_conversion_text = {}
         self.out_of_line_call_operator_replacements = {}
         self.suppressed_out_of_line_call_operator_ids = set()

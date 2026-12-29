@@ -17,6 +17,7 @@ import re
 from collections import Counter
 
 from ...translator.structure_conversions import (
+    StructureFieldValue,
     registered_structure_conversion_for_identity,
 )
 from .free_operator_names import operator_label
@@ -448,9 +449,60 @@ def render_converted_operand(codegen, expression, is_main) -> str | None:
     return f"{name}({codegen.generate_expression(expression, is_main)})"
 
 
+def registered_scalar_fields(structs):
+    """Find exact registered representations with one scalar payload.
+
+    Conversion templates for these types are not expanded into helpers. Check
+    the complete layout once, before considering any implicit conversions.
+    """
+    fields = {}
+    for name, members in structs.items():
+        contract = registered_structure_conversion_for_identity(name)
+        if contract is None or not contract.matches_destination_shape(
+            tuple(members.items())
+        ):
+            continue
+        sources = [
+            field.name
+            for field in contract.fields
+            if field.scalar_value is StructureFieldValue.CONVERTED_SOURCE
+        ]
+        if len(sources) == 1:
+            fields[name] = sources[0]
+    return fields
+
+
+def _registered_scalar_field(codegen, value_type):
+    if not codegen.registered_scalar_fields:
+        return None
+    value_type = codegen.metal_source_overload_value_type(value_type)
+    if value_type is None or value_type.endswith("*"):
+        return None
+    name = codegen.normalized_metal_type(codegen.resolve_type_alias(value_type))
+    return codegen.registered_scalar_fields.get(name)
+
+
+def render_registered_scalar_argument(codegen, parameter_type, value, is_main):
+    """Read the registered payload once, even for a call that returns the structure."""
+    if not codegen.registered_scalar_fields or not _names_value(value):
+        return None
+    target = codegen.metal_source_overload_value_type(parameter_type)
+    if not target or not _scalar_type(codegen, target):
+        return None
+    try:
+        source = codegen.expression_metal_type(value)
+    except ValueError:
+        return None
+    field = _registered_scalar_field(codegen, source)
+    if not field or codegen.metal_lowered_readonly_scalar_conversions(source):
+        return None
+    rendered = codegen.generate_expression(value, is_main)
+    return f"{codegen.map_type(target)}(({rendered}).{field})"
+
+
 def passes_convertible_class(codegen, arguments) -> bool:
     """Whether one of ``arguments`` has a class type with a conversion operator to a scalar."""
-    if not codegen.converts_classes:
+    if not codegen.converts_classes and not codegen.registered_scalar_fields:
         return False
     for argument in arguments:
         if not _names_value(argument):
@@ -459,7 +511,10 @@ def passes_convertible_class(codegen, arguments) -> bool:
             value_type = codegen.expression_metal_type(argument)
         except ValueError:
             continue
-        if value_type and codegen.metal_lowered_readonly_scalar_conversions(value_type):
+        if value_type and (
+            codegen.metal_lowered_readonly_scalar_conversions(value_type)
+            or _registered_scalar_field(codegen, value_type)
+        ):
             return True
     return False
 

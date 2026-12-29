@@ -2,6 +2,7 @@
 
 from itertools import count
 
+from ..aggregate_scalar_conversions import registered_scalar_fields
 from ..base_structures import refuse_inherited_members
 from ..bit_field_members import has_dependent_bit_fields, with_bit_fields
 from ..color_attachments import (
@@ -266,6 +267,9 @@ class MetalProgramRenderingMixin:
             if (paths := anonymous_member_paths(struct_node, self.struct_declarations))
         }
         self.struct_member_types = self.collect_struct_member_types(structs)
+        self.registered_scalar_fields = registered_scalar_fields(
+            self.struct_member_types
+        )
         hoist_static_array_members(self, ast, structs)
         declare_null_array_parameters(functions)
         # Static constants resolve eagerly; constructor calls in their
