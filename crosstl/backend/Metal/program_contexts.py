@@ -169,6 +169,9 @@ class _Contexts:
         self.drop_other_mentions()
         for function in self.functions:
             self.find_declarations(function)
+        for context in list(self.found.values()):
+            if not context.values:
+                self.drop(context.struct.name)  # Its callers are in another file.
         for function in self.functions:
             self.check_uses(function)
         for context in list(self.found.values()):
@@ -194,14 +197,14 @@ class _Contexts:
         }
         for node in nodes_of(vars(self.ast)):
             for field, value in vars(node).items():
-                if not isinstance(value, str) or (
-                    isinstance(node, StructNode) and field in {"name", "qualified_name"}
-                ):
+                if isinstance(node, StructNode) and field in {"name", "qualified_name"}:
                     continue
                 if id(node) in places and field == "vtype":
                     continue
-                for word in _WORD.findall(value):
-                    self.drop(word)
+                for text in value if isinstance(value, (list, tuple)) else (value,):
+                    if isinstance(text, str):
+                        for word in _WORD.findall(text):
+                            self.drop(word)
 
     def find_declarations(self, function):
         uses = self.uses[id(function)]

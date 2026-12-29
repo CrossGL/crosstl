@@ -1355,7 +1355,7 @@ def test_codegen_reference_to_array_params_from_spirv_cross_reference():
 
     crossgl = generate_code(ast)
 
-    assert "void spvArrayCopy(inout thread T[N] dst, in thread T[N] src)" in crossgl
+    assert "void spvArrayCopy(inout T[N] dst, in T[N] src)" in crossgl
     parse_crossgl(crossgl)
 
 

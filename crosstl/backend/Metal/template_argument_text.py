@@ -41,8 +41,10 @@ _LITERAL_EXPRESSION_RE = re.compile(rf"(?:\s*{_EXPRESSION_TOKEN})+\s*")
 
 _memo: dict[str, str] = {}
 
-# `int(4)` between `<` or `,` and `,` or `>`. In a call or a comparison, too, it is the literal itself.
-_CONVERTED_LITERAL_RE = re.compile(r"(?<=[<,])(\s*)int\(\s*(\d{1,9})\s*\)(?=\s*[,>])")
+# `int(4)` at the end of a template argument list, or in front of another number there.
+_CONVERTED_LITERAL_RE = re.compile(
+    r"(?<=[<,])(\s*)int\(\s*(\d{1,9})\s*\)(?=\s*(?:,\s*(?:int\(\s*)?\d+\s*\)?\s*)?>)"
+)
 
 
 def literal_template_arguments(code: str) -> str:
