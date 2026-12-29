@@ -201,6 +201,7 @@ from crosstl.project.metal_expression_types import (
 )
 from crosstl.project.metal_source_scans import (
     next_identifier_scan_stop,
+    qualified_type_uses,
     read_metal_string,
 )
 from crosstl.project.namespace_alias_scopes import (
@@ -21184,31 +21185,35 @@ def _inline_metal_concrete_using_template_aliases(
         "_materialized_struct_specializations",
         {},
     )
-    masked_source = _masked_metal_non_code_text(source)
+    # Specializations can follow the functions that requested them. Only a
+    # unique, materialized owner is eligible before its declaration.
+    owners = {
+        struct.name: struct
+        for struct in concrete_definitions
+        if struct.name in materialized_structs
+        and concrete_name_counts[struct.name] == 1
+        and struct.type_aliases
+    }
+    uses = (
+        qualified_type_uses(_masked_metal_non_code_text(source), owners)
+        if owners
+        else {}
+    )
     qualified_alias_replacements: list[tuple[int, int, str]] = []
-    # Concrete specializations are appended after the functions that requested
-    # them. Resolve their qualified aliases from recorded provenance before the
-    # Metal parser applies ordinary declaration-order visibility.
-    for struct in concrete_definitions:
-        if (
-            struct.name not in materialized_structs
-            or concrete_name_counts[struct.name] != 1
-            or not struct.type_aliases
-        ):
-            continue
-        constants = preprocessor._resolved_static_data_member_initializers(struct)
+    for struct in owners.values():
+        constants = None
         for alias, alias_target in struct.type_aliases.items():
-            pattern = re.compile(
-                rf"(?<![A-Za-z0-9_:])(?:typename\s+)?"
-                rf"{re.escape(struct.name)}\s*::\s*{re.escape(alias)}\b"
-            )
             matches = [
-                match
-                for match in pattern.finditer(masked_source)
-                if not _source_offset_in_spans(match.start(), excluded_spans)
+                span
+                for span in uses.get((struct.name, alias), ())
+                if not _source_offset_in_spans(span[0], excluded_spans)
             ]
             if not matches:
                 continue
+            if constants is None:
+                constants = preprocessor._resolved_static_data_member_initializers(
+                    struct
+                )
             target = _metal_resolve_type_identifiers(
                 preprocessor,
                 alias_target,
@@ -21216,7 +21221,7 @@ def _inline_metal_concrete_using_template_aliases(
                 constants=constants,
             )
             qualified_alias_replacements.extend(
-                (match.start(), match.end(), target) for match in matches
+                (start, end, target) for start, end in matches
             )
     if qualified_alias_replacements:
         source = preprocessor._apply_text_replacements(

@@ -162,3 +162,74 @@ def test_changed_returns_do_not_use_an_earlier_specialization():
     table["helper"] = "half"
     assert inferred(table) == "half"
     assert inferred(after) == "float"
+
+
+def test_qualified_aliases_resolve_only_used_materialized_structures(monkeypatch):
+    source = """
+        template<class T> struct Box { using Kind = typename Span_float::Kind; };
+        typename Span_float::Kind before;
+        Span_half :: Kind after;
+        Span_float /* owner */ :: /* member */ Kind transformed;
+        Span_float::Kindly longer;
+        MySpan_float::Kind other;
+        outer::Span_float::Kind qualified;
+        Span_float::Kind repeated;
+        const char* s = "typename Span_half::Kind";
+        // Span_float::Kind
+        /* Span_float::Kind */
+        struct Span_float { using Kind = float; };
+        struct Span_half { using Kind = half; };
+        struct Span_int { using Kind = int; };
+        struct Ordinary { using Kind = uint; };
+        Ordinary::Kind plain;
+    """
+    pp = MetalPreprocessor()
+    pp._materialized_struct_specializations = dict.fromkeys(
+        ("Span_float", "Span_half", "Span_int")
+    )
+    calls = []
+    resolve = pp._resolved_static_data_member_initializers
+
+    def record(struct):
+        calls.append(struct.name)
+        return resolve(struct)
+
+    monkeypatch.setattr(pp, "_resolved_static_data_member_initializers", record)
+    result = pipeline._inline_metal_concrete_using_template_aliases(
+        pp, source, pp._find_template_declaration_spans(source)
+    )
+    expected = (
+        source.replace("typename Span_float::Kind before", "float before")
+        .replace("Span_half :: Kind after", "half after")
+        .replace(
+            "Span_float /* owner */ :: /* member */ Kind transformed",
+            "float transformed",
+        )
+        .replace("Span_float::Kind repeated", "float repeated")
+    )
+    assert result == expected
+    assert calls == ["Span_float", "Span_half"]
+
+
+def test_qualified_alias_ignores_ambiguous_concrete_owner():
+    source = """
+        namespace One { struct Span_T { using Kind = int; }; }
+        namespace Two { struct Span_T { using Kind = uint; }; }
+        Span_T::Kind ambiguous;
+    """
+    pp = MetalPreprocessor()
+    pp._materialized_struct_specializations = {"Span_T": None}
+    assert (
+        pipeline._inline_metal_concrete_using_template_aliases(pp, source, []) == source
+    )
+
+
+def test_qualified_type_spans_include_typename_and_keep_distinct_owners():
+    from crosstl.project.metal_source_scans import qualified_type_uses
+
+    text = "typename A :: A :: A; namespace_name:: B :: Type; B::Type"
+    uses = qualified_type_uses(text, {"A", "B"})
+    assert {key: [text[i:j] for i, j in spans] for key, spans in uses.items()} == {
+        ("A", "A"): ["typename A :: A"],
+        ("B", "Type"): ["B :: Type", "B::Type"],
+    }
