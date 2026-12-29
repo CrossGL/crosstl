@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from .hub_types import call_name, iter_functions
+from .local_references import _writable_positions
 from .memory_places import pointee_type
 from .memory_views import _ViewError, layout_rules, packs_vectors
 from .private_views import (
@@ -60,6 +61,8 @@ class _Copies(ScopedWalker):
         for function in iter_functions(program):
             self.functions.setdefault(function.name, []).append(function)
         self.readers = {}
+        self.aliases = {}
+        self.writable = _writable_positions(iter_functions(program))
 
     def run(self, function, stage):
         if function.body is None or not _has_casts(function):
@@ -136,23 +139,36 @@ class _Copies(ScopedWalker):
     # Writes ---------------------------------------------------------------------------------------------------------
 
     def only_read(self, roots, name, calls):
-        """Whether nothing in ``roots`` writes the memory of the array or the pointer ``name``."""
-        return all(self.reads(root, name, calls) for root in roots)
+        """Check writes in the lifetime of the copy, including through pointers saved before it."""
+        key = id(self.function)
+        if key not in self.aliases:
+            self.aliases[key] = _pointer_aliases(self.function.body)
+        aliases = self.aliases[key]
+        names = {name}
+        pending = [name]
+        while pending:
+            for target in aliases.get(pending.pop(), ()):
+                if target is None:
+                    return False  # An address stored outside a named local.
+                if target not in names:
+                    names.add(target)
+                    pending.append(target)
+        return all(self.reads(root, names, calls) for root in roots)
 
-    def reads(self, node, name, calls):
+    def reads(self, node, names, calls):
         for field, key in child_slot_list(node):
             child = get_child(node, field, key)
-            if not self.reads(child, name, calls):
+            if not self.reads(child, names, calls):
                 return False
-            if _leads_to(child, name) and not self.is_read(
-                node, field, key, child, name, calls
+            if _is_pointer(_base(child), names) and not self.is_read(
+                node, field, key, child, names, calls
             ):
                 return False
         return True
 
-    def is_read(self, node, field, key, child, name, calls):
-        """Whether ``node`` only reads through its ``child``, a pointer into ``name`` or a place there."""
-        pointer = _is_pointer(child, name)
+    def is_read(self, node, field, key, child, names, calls):
+        """Whether a use of an address or a place in the aliased memory is read-only."""
+        pointer = _is_pointer(child, names)
         if isinstance(node, A.AssignmentNode):
             if field == "target":
                 # A pointer may move.
@@ -161,21 +177,17 @@ class _Copies(ScopedWalker):
         if isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--"):
             return isinstance(child, A.IdentifierNode)
         if isinstance(node, A.VariableNode):
-            return not pointer or self.only_read(self.behind(node), node.name, calls)
+            # Any later write through the declared alias is checked above.
+            return not pointer or node.name in names
         if isinstance(node, A.FunctionCallNode):
-            return not pointer or (
-                field == "arguments" and self.parameter_is_read(node, key, calls)
-            )
+            if field != "arguments":
+                return not pointer
+            if pointer:
+                return self.parameter_is_read(node, key, calls)
+            # A call can change an element passed by reference even when the
+            # expression at the call site is just an ordinary subscript.
+            return key not in self.writable.get(call_name(node), ())
         return not pointer or not isinstance(node, (A.ReturnNode, A.MemberAccessNode))
-
-    def behind(self, declaration):
-        """The statements that follow ``declaration`` in its block, or the whole function."""
-        for node in _nodes(self.function.body):
-            if isinstance(node, A.BlockNode):
-                for index, statement in enumerate(node.statements):
-                    if statement is declaration:
-                        return node.statements[index + 1 :]
-        return [self.function.body]
 
     def parameter_is_read(self, node, position, calls):
         """Whether the functions that ``node`` may call only read what their parameter at ``position`` points to."""
@@ -197,6 +209,24 @@ class _Copies(ScopedWalker):
             )
             self.function = outer
         return self.readers[key]
+
+
+def _pointer_aliases(body):
+    """Potential aliases over the whole function, including outer blocks and inferred locals."""
+    aliases = {}
+    for node in _nodes(body):
+        if isinstance(node, A.VariableNode):
+            name, value = node.name, node.initial_value
+        elif isinstance(node, A.AssignmentNode) and node.operator == "=":
+            name = (
+                node.target.name if isinstance(node.target, A.IdentifierNode) else None
+            )
+            value = node.value
+        else:
+            continue
+        for source in _pointer_sources(value):
+            aliases.setdefault(source, set()).add(name)
+    return aliases
 
 
 def _declares_pointer(statement):
@@ -227,27 +257,34 @@ def _views(statement):
                 yield parent, field, key, child
 
 
-def _is_pointer(node, name):
-    """Whether the value of ``node`` is a pointer into the memory of ``name``."""
+def _pointer_sources(node):
+    """Names that can supply the address held by this expression."""
     if isinstance(node, A.IdentifierNode):
-        return node.name == name
-    if isinstance(node, A.PointerReinterpretNode):
-        return _is_pointer(node.expression, name)
-    if isinstance(node, A.BinaryOpNode):
-        return node.operator in ("+", "-") and (
-            _is_pointer(node.left, name) or _is_pointer(node.right, name)
-        )
-    if isinstance(node, A.TernaryOpNode):
-        return _is_pointer(node.true_expr, name) or _is_pointer(node.false_expr, name)
-    if isinstance(node, A.UnaryOpNode):
+        yield node.name
+    elif isinstance(node, A.PointerReinterpretNode):
+        yield from _pointer_sources(node.expression)
+    elif isinstance(node, A.BinaryOpNode) and node.operator in ("+", "-"):
+        yield from _pointer_sources(node.left)
+        yield from _pointer_sources(node.right)
+    elif isinstance(node, A.TernaryOpNode):
+        yield from _pointer_sources(node.true_expr)
+        yield from _pointer_sources(node.false_expr)
+    elif isinstance(node, A.UnaryOpNode):
         if node.operator == "&":
-            return _leads_to(node.operand, name)
-        return node.operator in ("++", "--") and _is_pointer(node.operand, name)
-    return False
+            yield from _pointer_sources(_base(node.operand))
+        elif node.operator in ("++", "--"):
+            yield from _pointer_sources(node.operand)
 
 
-def _leads_to(node, name):
-    """Whether ``node`` is a pointer into the memory of ``name`` or names a place there."""
+def _is_pointer(node, names):
+    """Whether the expression points into the memory of one of the given names."""
+    if isinstance(node, A.IdentifierNode):
+        return node.name in names
+    return any(name in names for name in _pointer_sources(node))
+
+
+def _base(node):
+    """The expression from which a place or an address is selected."""
     while True:
         if isinstance(node, A.ArrayAccessNode):
             node = node.array_expr
@@ -258,7 +295,7 @@ def _leads_to(node, name):
         elif isinstance(node, A.UnaryOpNode) and node.operator == "*":
             node = node.operand
         else:
-            return _is_pointer(node, name)
+            return node
 
 
 def copy_private_views(program, target, source="") -> None:
