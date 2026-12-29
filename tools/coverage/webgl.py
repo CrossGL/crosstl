@@ -162,8 +162,10 @@ def _positions(name):
 
 def _pixels(name):
     # All pixel centers, interpolants and depth values are exactly representable.
-    # A second image captures the other face orientation, view or color attachment.
+    # Additional images capture discarded pixels against both backgrounds,
+    # both face orientations, both views or the other color attachment.
     count = {
+        "discard": 2,
         "front-facing": 2,
         "multiple-render-targets": 2,
         "fragment-depth": 4,
@@ -173,10 +175,10 @@ def _pixels(name):
         for y in range(4):
             for x in range(4):
                 u, v = (x + 0.5) / 4, (y + 0.5) / 4
-                if (name == "discard" and u < 0.5) or (
-                    name == "fragment-depth" and x != image
-                ):
-                    yield from (-1, -2, -3, -4)  # discarded or failed the depth test
+                if name == "discard" and u < 0.5:
+                    yield from ((-5, -6, -7, -8) if image else (-1, -2, -3, -4))
+                elif name == "fragment-depth" and x != image:
+                    yield from (-1, -2, -3, -4)  # failed the depth test
                 elif name == "view-index":
                     yield from (u, v, image, 1)
                 elif name == "centroid-interpolation" and x + y >= 3:

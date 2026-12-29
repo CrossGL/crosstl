@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -258,14 +259,58 @@ def _generated():
                 yield replace(row, direction=direction, sources=pair)
 
 
+def _clear_stores(row):
+    native, translated = row.sources
+
+    def store(source, clear):
+        output = re.search(r"out vec4 (\w+);", source)[1]
+        assert source.count("discard;") == 1
+        return source.replace("discard;", f"{output} = vec4({clear}); return;")
+
+    for clear in ("-1.0, -2.0, -3.0, -4.0", "-5.0, -6.0, -7.0, -8.0"):
+        bad = store(translated, clear)
+        yield replace(row, sources=(native, bad))
+        yield replace(row, sources=(store(native, clear), bad))
+
+
+def test_discard_requires_both_backgrounds_and_the_stored_half():
+    row = _row("discard")
+    values = list(webgl._pixels("discard"))
+    assert len(values) == 128
+    for offset in range(0, 64, 16):
+        assert values[offset : offset + 8] == [-1, -2, -3, -4] * 2
+        assert values[offset + 64 : offset + 72] == [-5, -6, -7, -8] * 2
+        assert values[offset + 8 : offset + 16] == values[offset + 72 : offset + 80]
+    full, truncated = {"values": values}, {"values": values[:64]}
+    for pair in ([truncated, full], [full, truncated]):
+        result = webgl._judge(row, "Chromium", pair)
+        assert not result.runtime and "incomplete readback" in result.unrun
+
+
 def test_webgl_draws_and_transform_feedback_in_both_directions():
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
     assert set(_MUTATIONS) == webgl.VERTEX | webgl.FRAGMENT
-    results, used = execution.run(list(_generated()), webgl.RUNTIME)
+    originals = list(_generated())
+    assert len(originals) == 8 * len(_MUTATIONS)
+    stores = [
+        r
+        for row in originals[::4]
+        if row.feature.name == "discard"
+        for r in _clear_stores(row)
+    ]
+    assert len(stores) == 8
+    results, used = execution.run(originals + stores, webgl.RUNTIME)
     assert used == [webgl.RUNTIME], results[0].unrun
-    assert len(results) == 8 * len(_MUTATIONS)
-    for index in range(0, len(results), 4):
+    assert len(results) == len(originals) + len(stores)
+    for i in range(len(originals), len(results), 2):
+        changed, invalid = results[i : i + 2]
+        assert changed.outcome == "wrong" and changed.runtime == webgl.RUNTIME
+        assert execution.failure(changed.detail) == execution.DIVERGED
+        assert not invalid.runtime and "native probe diverged" in invalid.unrun
+        component = 64 if (i - len(originals)) % 4 == 0 else 0
+        assert f"Component {component} " in changed.detail
+    for index in range(0, len(originals), 4):
         matched, altered, rejected, invalid = results[index : index + 4]
         assert (
             matched.outcome == "supported" and matched.runtime == webgl.RUNTIME
