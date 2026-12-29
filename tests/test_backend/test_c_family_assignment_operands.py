@@ -103,9 +103,9 @@ ACCESSES = """
     values[2] = (p = p + 1)[1];
     values[3] = (p = values)[0];
     (p = values + 4)[1] = 9;
-    values[5] = (v += w).y;
-    Pair* t = &b;
-    (t = &a)->n[1] = 7;
+    int2 c[2];
+    int2* t = c;
+    (t = c + 1)->x = 7;
 }
 """
 PAIR = "typedef struct { int n[2]; } Pair;\n"
@@ -130,8 +130,7 @@ def test_member_and_index_accesses_keep_the_assignment_grouped(
     assert "= (p = (p + 1))[1];" in code
     assert "= (p = values)[0];" in code
     assert "(p = (values + 4))[1] = 9;" in code
-    assert "= (v += w).y;" in code
-    assert "(t = (&a))->n[1] = 7;" in code
+    assert "(t = (c + 1))->x = 7;" in code
 
 
 @pytest.mark.parametrize(
@@ -153,3 +152,14 @@ def test_opencl_selections_of_an_assignment_use_letters(tmp_path, selection, exp
     )
     code = _flat(crosstl.translate(str(path), backend="cgl", format_output=False))
     assert f"r = (v = w).{expected};" in code
+
+
+def test_opencl_compound_assignment_of_a_vector_keeps_its_group(tmp_path):
+    """OpenCL only: nvcc has no ``+=`` for CUDA's built-in vectors."""
+    path = tmp_path / "kernel.cl"
+    path.write_text(
+        "__kernel void k(__global float* f) { float2 a[2], v = (float2)(5, 6);"
+        " a[0] = v; f[0] = (a[0] += v).y; }"
+    )
+    code = _flat(crosstl.translate(str(path), backend="cgl", format_output=False))
+    assert "(a[0] += v).y;" in code
