@@ -62,12 +62,17 @@ class _Copies(ScopedWalker):
         self.comparisons = {}
         self.conversions = {}
 
-    def record(self, node, field):
+    def record(self, node, field, *, local=False):
         declared = getattr(node, field, None)
         kind = _kind(declared)
         if kind is None:
-            return
-        if (
+            return False
+        if local:
+            # A local must already hold the same kind of word or buffer.
+            # The later visits still have to prove every use of the name.
+            if self.kind(node.initial_value) != kind:
+                raise _NotACopy
+        elif (
             getattr(node, "default_value", None) is not None
             or getattr(node, "initial_value", None) is not None
         ):
@@ -75,6 +80,7 @@ class _Copies(ScopedWalker):
         scalar = declared if kind == _VALUE else element_type_node(declared)
         self.types.add(id(scalar))
         self.declarations.append((node, field, declared))
+        return True
 
     def collect(self):
         for variable in self.program.global_variables or []:
@@ -185,13 +191,8 @@ class _Copies(ScopedWalker):
         return False
 
     def visit_declaration(self, node):
-        if _kind(node.var_type) == _BUFFER:
-            if self.kind(node.initial_value) != _BUFFER:
-                raise _NotACopy
-            self.types.add(id(element_type_node(node.var_type)))
-            self.declarations.append((node, "var_type", node.var_type))
-            return
-        self.visit(node)
+        if not self.record(node, "var_type", local=True):
+            self.visit(node)
 
     def rewrite(self):
         for node, field, declared in self.declarations:
@@ -219,7 +220,7 @@ def copy_double_words(program):
     try:
         check.collect()
         check.run_program()
-        # A scalar local, structure member, cast or return type needs a separate proof.
+        # Structure members, casts and return types need a separate proof.
         if check.types != doubles:
             raise _NotACopy
     except _NotACopy:
