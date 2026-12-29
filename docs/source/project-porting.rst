@@ -858,8 +858,20 @@ Input words, readbacks, output guards and validation modules are retained.
 NaN payloads are not required to match. This defines the software reduction
 order; it is not a claim of identical floating-point results for every possible
 native hardware reduction order or denormal mode.
-Narrow products remain diagnostic until their intermediate rounding is
-preserved, even where a target normally uses a 32-bit carrier for that type.
+
+Scalar binary16 products use the same tree. DirectX multiplies precise
+native 16-bit values. OpenGL computes each pair's exact product in binary32
+and rounds to binary16 before writing it back to the shared array.
+Only real lanes contribute to a partial subgroup. The required partial
+subgroup gate packs two independent binary16 inputs per word and checks
+both products, a single evaluation per operand and untouched buffer guards.
+For example, three factors of 1.015625 and otherwise unit inputs give
+``0x3c30`` after intermediate rounding. Rounding only the final product
+would give ``0x3c31``. Three equal factors make this check independent of
+the native reduction order. The gate also checks gradual underflow, signed
+zero, overflow to infinity and NaNs by classification. These checks cover
+binary16 products only. They do not establish narrow integer or bfloat16
+product semantics.
 
 Scalar binary16 sums use the same adjacent-pair tree, rounding every combine
 to binary16 rather than accumulating in binary32 and narrowing only the result.
@@ -871,7 +883,7 @@ evaluation, cancellation, signed zeros, subnormals, overflow, infinities and
 NaNs, with original Metal comparison and input/output guards. NaNs are compared
 by classification, not payload identity. The software tree's order is explicit;
 this does not establish identical rounding on every possible hardware reduction
-implementation or support for narrow products and prefix scans.
+implementation or support for narrow prefix scans.
 Lane-masked half sums remain diagnostic: a conditional source call does not
 yet establish which lanes the native source compiler keeps active. This is
 separate from a final partial subgroup caused by the dispatch size.
