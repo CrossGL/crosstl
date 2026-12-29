@@ -125,6 +125,10 @@ def _schedule(text):
         text = text.replace(match[0], "", 1)
         if match[1]:
             text = text.replace(f"{match[1]}.{name}", name)
+    return _body_schedule(text)
+
+
+def _body_schedule(text):
     text = text.replace("voidstash(uintlane,floatx);", "", 1)
     text = re.sub(r"\d+\.\d+", "F", text)
     text = text.replace("(", "").replace(")", "")
@@ -137,9 +141,12 @@ def _schedule(text):
 
 @lru_cache(maxsize=len(PROBES))
 def _expected_schedule(name):
-    from .probes import DIALECTS
-
-    return _schedule(source(name, DIALECTS["gles"]))
+    # Validate the expected entry directly from its lane operations. The
+    # execution harness must not pull in the probe template registry.
+    prelude, shared, lines = _body(name)
+    entry = ["void main() {", "uint i = gl_GlobalInvocationID.x;", *lines, "}"]
+    text = "".join([*prelude, *shared, *entry])
+    return _body_schedule("".join(text.split()))
 
 
 def safe(text, name):
