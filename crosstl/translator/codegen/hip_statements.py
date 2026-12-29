@@ -16,6 +16,7 @@ from .assignment_values import assignment_value_expression
 from .c_float_literals import c_float_literal_text
 from .cuda_hip_array_copies import generate_cpp_array_copy
 from .cuda_hip_array_returns import returned_array_value
+from .cuda_hip_assignment_values import swizzle_assignment_value
 from .enum_utils import enum_value_expression
 from .for_initializers import join_for_initializer
 from .gpu_subgroup_builtins import (
@@ -121,9 +122,13 @@ class HipStatementMixin:
             )
         if isinstance(node, VariableNode):
             return self.format_variable_declaration(node)
-        if hasattr(node, "expression"):
-            return self.visit_discarded_expression(node.expression)
-        return self.visit_discarded_expression(node)
+        node = getattr(node, "expression", node)
+        if isinstance(node, AssignmentNode):
+            # A clause is one expression, so an assignment written as several statements needs its value form.
+            return swizzle_assignment_value(
+                self, node
+            ) or self.format_assignment_expression(node)
+        return self.visit(node)
 
     def visit_ForNode(self, node) -> str:
         init = self.hip_for_clause(node.init)
@@ -325,7 +330,9 @@ class HipStatementMixin:
         return ""
 
     def visit_AssignmentNode(self, node) -> str:
-        return assignment_value_expression(self.format_assignment_expression(node))
+        return swizzle_assignment_value(self, node) or assignment_value_expression(
+            self.format_assignment_expression(node)
+        )
 
     def visit_TernaryOpNode(self, node) -> str:
         condition = self.visit(node.condition)

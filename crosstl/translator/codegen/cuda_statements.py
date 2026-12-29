@@ -25,6 +25,7 @@ from .cuda_constant_folding import (
 )
 from .cuda_hip_array_copies import generate_cpp_array_copy
 from .cuda_hip_array_returns import returned_array_value
+from .cuda_hip_assignment_values import swizzle_assignment_value
 from .for_initializers import join_for_initializer
 from .gpu_device_globals import (
     at_file_scope,
@@ -179,7 +180,9 @@ class CudaStatementMixin:
 
         expr_node = getattr(node, "expression", node)
         if isinstance(expr_node, AssignmentNode):
-            assignment = self.format_assignment_expression(expr_node)
+            assignment = swizzle_assignment_value(
+                self, expr_node
+            ) or self.format_assignment_expression(expr_node)
             metadata_assignment = self.format_query_metadata_assignment(expr_node)
             parts = [
                 part
@@ -294,7 +297,9 @@ class CudaStatementMixin:
         return self.format_literal(node.value, literal_type)
 
     def visit_AssignmentNode(self, node):
-        return assignment_value_expression(self.format_assignment_expression(node))
+        return swizzle_assignment_value(self, node) or assignment_value_expression(
+            self.format_assignment_expression(node)
+        )
 
     def visit_IfNode(self, node):
         """Visit if statement"""
