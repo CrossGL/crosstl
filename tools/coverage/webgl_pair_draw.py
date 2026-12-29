@@ -1,4 +1,4 @@
-"""Draw a translated WebGL scalar probe on the EGL worker's actual GL or ES context."""
+"""Draw a translated WebGL probe on the EGL worker's actual GL or ES context."""
 
 from __future__ import annotations
 
@@ -6,8 +6,11 @@ import ctypes as ct
 import struct
 from contextlib import ExitStack
 
+from . import webgl_encoding
+
 _I, _U, _P = ct.c_int, ct.c_uint, ct.c_void_p
-_FLOAT, _INT, _VEC4 = 0x1406, 0x1404, 0x8B52
+_FLOAT, _VEC4 = 0x1406, 0x8B52
+_FIELDS = {"fin": (_FLOAT, "f"), "iin": (0x1404, "i"), "uin": (0x1405, "I")}
 _UNIFORM_OFFSET, _UNIFORM_ARRAY_STRIDE, _UNIFORM_BLOCK_INDEX = 0x8A3B, 0x8A3C, 0x8A3A
 _ACTIVE_UNIFORMS, _ACTIVE_UNIFORM_BLOCKS = 0x8B86, 0x8A36
 _FRAMEBUFFER, _RENDERBUFFER, _COLOR0 = 0x8D40, 0x8D41, 0x8CE0
@@ -34,7 +37,7 @@ def _interface(driver, program, names):
         return False
     uniform = gl("glGetActiveUniform", None, _U, _U, _I, _P, _P, _P, _P)
     indices = []
-    expected = {f"{name}[0]": _INT if name == "iin" else _FLOAT for name in names}
+    expected = {f"{name}[0]": _FIELDS[name][0] for name in names}
     for i in range(n):
         name, size, kind = ct.create_string_buffer(64), _I(), _U()
         uniform(program.glo, i, len(name), None, ct.byref(size), ct.byref(kind), name)
@@ -68,19 +71,18 @@ def _interface(driver, program, names):
     return list(actual) == [_VEC4, 1, 0]
 
 
-def _uniforms(names, samples, k):
+def _uniforms(names, samples, k, feature):
     """Match webgl.mjs uniformRows, including sentinels after each argument."""
     data = bytearray(512 * len(names))
     for i, name in enumerate(names):
         row = samples[name][k] if samples else None
+        fmt = "I" if feature in webgl_encoding.WORD_INPUTS else _FIELDS[name][1]
         for j in range(32):
             sample = (k + 1 + j % 15) % 16 if j else k
             value = sample if name == "iin" else (5 * sample % 16) * 0.5 - 3.75
             if row is not None:
                 value = row[j] if j < len(row) else 8 + sample
-            struct.pack_into(
-                "i" if name == "iin" else "f", data, 512 * i + 16 * j, value
-            )
+            struct.pack_into(fmt, data, 512 * i + 16 * j, value)
     return data
 
 
@@ -101,7 +103,7 @@ def _framebuffer(gl, color, stack):
     gl("glClearBufferfv", None, _U, _I, _P)(0x1800, 0, (ct.c_float * 4)(*_SENTINEL))
 
 
-def _render(driver, context, source, names, samples):
+def _render(driver, context, source, names, samples, feature):
     with ExitStack() as stack:
 
         def own(resource):
@@ -125,7 +127,7 @@ def _render(driver, context, source, names, samples):
         buffer = own(context.buffer(reserve=512 * len(names)))
         buffer.bind_to_uniform_block(0)
         for k in range(16):
-            buffer.write(_uniforms(names, samples, k))
+            buffer.write(_uniforms(names, samples, k, feature))
             context.viewport = (k + 1, 1, 1, 1)
             vao.render(vertices=3)
         pixels = (ct.c_float * (18 * 3 * 4))()
@@ -136,7 +138,25 @@ def _render(driver, context, source, names, samples):
         before, after = 19 * 4, 35 * 4
         if pixels[:before] + pixels[after:] != list(_SENTINEL) * 38:
             return {"unrun": "unexpected framebuffer guard pixels"}
+        if feature in webgl_encoding.WORD_OUTPUTS:
+            # Read the same bits as Chromium's Uint32Array view of the attachment.
+            pixels = (ct.c_uint32 * len(pixels)).from_buffer(pixels)
         return {"values": pixels[before:after]}
+
+
+def _version(es, feature):
+    if es:
+        return "#version 300 es\n"
+    if feature in {
+        "packHalf2x16",
+        "unpackHalf2x16",
+        "packSnorm2x16",
+        "unpackSnorm2x16",
+    }:
+        return "#version 420 core\n"
+    if feature in {"packUnorm2x16", "unpackUnorm2x16"}:
+        return "#version 400 core\n"
+    return "#version 330 core\n"
 
 
 def draw(driver, api, identity, job):
@@ -150,7 +170,7 @@ def draw(driver, api, identity, job):
     es = api == "opengles"
     if not version or version.startswith("OpenGL ES") != es:
         return {"unrun": "unexpected GL context"}
-    if not source.startswith("#version 300 es\n" if es else "#version 330 core\n"):
+    if not source.startswith(_version(es, job["feature"])):
         return {"unrun": "unexpected translated fragment version"}
     checked = driver.link(linking.SHADER_TYPES["fragment"], source)
     if checked["status"] != "linked":
@@ -161,7 +181,9 @@ def draw(driver, api, identity, job):
         return {"unrun": "ModernGL is unavailable"}
     try:
         context = moderngl.get_context()
-        result = _render(driver, context, source, job["names"], job["samples"])
+        result = _render(
+            driver, context, source, job["names"], job["samples"], job["feature"]
+        )
         if (error := context.error) != "GL_NO_ERROR":
             return {"unrun": error}
         return {**result, "version": version}

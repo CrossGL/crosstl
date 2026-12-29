@@ -74,7 +74,7 @@ _OVERLOADS = {
 }
 
 
-def projection(feature):
+def projection(feature, *, pair=False):
     if feature.counterpart or feature.name not in _OVERLOADS.get(feature.signature, ()):
         return ""
     result = feature.signature.result
@@ -86,6 +86,10 @@ def projection(feature):
         return "vec4(outp[0], 2.0, 3.0)"
     if result == _B3:
         # The standard function probe only stores the first boolean.
+        if pair:
+            # A conditional here can inject a helper into the translation.
+            # Keep the companion identical apart from its color assignment.
+            return "vec4(float(outp[0]), float(r.y), float(r.z), 3.0)"
         return "vec4(float(outp[0]), r.y ? 1.0 : 0.0, r.z ? 1.0 : 0.0, 3.0)"
     if not result.shape:
         return "vec4(float(outp[0]), 1.0, 2.0, 3.0)"

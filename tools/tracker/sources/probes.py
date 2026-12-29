@@ -129,7 +129,7 @@ class _Probe:
         pairs = execution.webgl_pairs
         return (
             pairs.supports(self.source, self.language)
-            and pairs.scalar_name(self.category, self.name)
+            and pairs.measured_name(self.category, self.name)
             and reason.startswith(
                 f"on {pairs.device(self.language)}, its native probe "
             )

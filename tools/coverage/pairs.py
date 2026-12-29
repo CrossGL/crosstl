@@ -568,7 +568,7 @@ def stand_in(feature: Feature, source: str, target: str, partner: Feature) -> st
         return ""
 
 
-def _same_body(original, observed, name):
+def _same_body(original, observed, name, *, function=False):
     """Permit only the row template's color writes and its unwritten-value sentinel."""
     if name == "short-circuit-logic":
         observed, initialized = re.subn(
@@ -579,7 +579,10 @@ def _same_body(original, observed, name):
         )
         if not initialized:
             return False
-    body, count = re.subn(r"(?m)^ +color = vec4\(outp\[0\], [^;\n]+\);\n", "", observed)
+    first = r"(?:float\(\(?(?:uint\()?)?outp\[0\]" if function else r"outp\[0\], "
+    body, count = re.subn(
+        r"(?m)^ +color = vec4\(" + first + r"[^;\n]+\);\n", "", observed
+    )
     return body == original and count == (2 if name == "early-return" else 1)
 
 
@@ -587,7 +590,10 @@ def _webgl_pair(row, probe, translated):
     """Keep the original validation and independently translate a visible fragment."""
     feature, target = row.feature, row.into
     source, folder = feature.language, f"to-{target}"
-    visible = runner._row_probe(feature, source)
+    function = feature.category == "function"
+    visible = probes.build(
+        feature, source, fragment_color=execution.webgl.projection(feature, pair=True)
+    )
     runner._keep(feature, folder, source, "projected.frag", visible.source)
     for label, shader in (("original", probe), ("projected", visible)):
         verdict = runner._validated(source, shader.source, "fragment", shader.entry)
@@ -612,8 +618,8 @@ def _webgl_pair(row, probe, translated):
             row, unrun=f"translated projection failed validation\n{verdict.log}"
         )
     if not (
-        _same_body(probe.source, visible.source, feature.name)
-        and _same_body(translated, other, feature.name)
+        _same_body(probe.source, visible.source, feature.name, function=function)
+        and _same_body(translated, other, feature.name, function=function)
     ):
         return replace(row, unrun="projected fragment changes the original probe body")
     return replace(row, sources=(visible.source, other))

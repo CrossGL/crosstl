@@ -941,6 +941,39 @@ def test_webgl_invariance_is_checked_even_when_positions_match():
         )
 
 
+def test_projected_functions_require_the_exact_overload_and_preserve_the_body():
+    from tools.coverage import pairs, webgl_pairs
+
+    catalog = {f.name: f for f in _vector_features()}
+    measured = set()
+    for f in catalog.values():
+        target = replace(f, language="gles", stage="compute")
+        if not webgl_pairs.matches(f, target):
+            continue
+        measured.add(f.name)
+        raw = probes.build(f, "webgl").source
+        color = webgl.projection(f, pair=True)
+        visible = probes.build(f, "webgl", fragment_color=color).source
+        assert pairs._same_body(raw, visible, f.name, function=True)
+        assert not pairs._same_body(
+            raw, visible.replace("outp[i]", "outp[1]"), f.name, function=True
+        )
+        row = Result(f, "pair", "supported", into="gles", sources=(visible, "target"))
+        assert execution.executable(row)
+        assert not execution.executable(replace(row, sources=(raw, "target")))
+        assert not webgl_pairs.matches(f, replace(target, stage="fragment"))
+        assert not webgl_pairs.matches(f, replace(target, signature=None))
+        assert not webgl_pairs.matches(replace(f, stage="compute"), target)
+        assert not webgl_pairs.matches(replace(f, crossgl="other"), target)
+    assert len(measured) == 45
+    assert {"modf", "outerProduct", "isnan", "uintBitsToFloat"} <= measured
+    assert not measured.intersection(
+        {"acos", "dFdx", "fwidth", "matrixCompMult", "clamp"}
+    )
+    assert "?" in webgl.projection(catalog["isnan"])
+    assert "?" not in webgl.projection(catalog["isnan"], pair=True)
+
+
 def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
@@ -962,6 +995,16 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
             ("conditional-side-effect", "float(k), r, s", "float(k), r, s + 1.0"),
             ("early-return", "outp[i] = 0.0;", "outp[i] = 5.0;"),
             ("short-circuit-logic", "(-99.0)", "(-98.0)"),
+            ("modf", "dot(a1,", "dot(a1.yxz,"),
+            ("outerProduct", "outp[0], r[1]", "outp[0], r[0]"),
+            ("isnan", "float(r.y)", "float(r.z)"),
+            ("unpackHalf2x16", "unpackHalf2x16(a0)", "unpackHalf2x16(a0).yx"),
+            # Destroy only the negative zero in the first lane.
+            (
+                "uintBitsToFloat",
+                "uintBitsToFloat(a0)",
+                "vec3(a0.x == 2147483648u ? 0.0 : uintBitsToFloat(a0.x), uintBitsToFloat(a0.yz))",
+            ),
         ):
             f = catalog[name]
             row = pairs.run_pair(f, "webgl", target, partners[name])

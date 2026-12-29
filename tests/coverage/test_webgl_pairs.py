@@ -225,3 +225,26 @@ def test_incomplete_or_equally_faulty_readbacks_earn_no_execution(monkeypatch, f
     assert missing.outcome == "supported" and execution.idle([missing]) == [
         "webgl to gles"
     ]
+
+
+def test_std140_word_uploads_preserve_sign_nonfinite_values_stride_and_guards():
+    import struct
+
+    from tools.coverage import webgl_pair_draw, webgl_vectors
+
+    for name, field in (
+        ("intBitsToFloat", "iin"),
+        ("uintBitsToFloat", "uin"),
+        ("isnan", "fin"),
+        ("floatBitsToUint", "fin"),
+    ):
+        rows, _ = webgl_vectors.cases()[name]
+        for k, values in enumerate(rows):
+            data = webgl_pair_draw._uniforms([field], {field: rows}, k, name)
+            words = struct.unpack("128I", data)
+            assert words[::4][:3] == tuple(word & 0xFFFFFFFF for word in values)
+            assert words[12] == 8 + (k + 4) % 16
+            assert all(word == 0 for j, word in enumerate(words) if j % 4)
+    assert webgl_pair_draw._version(False, "packHalf2x16") == "#version 420 core\n"
+    assert webgl_pair_draw._version(False, "packUnorm2x16") == "#version 400 core\n"
+    assert webgl_pair_draw._version(True, "packHalf2x16") == "#version 300 es\n"

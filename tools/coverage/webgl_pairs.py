@@ -1,10 +1,10 @@
-"""Exact scalar comparisons between Chromium WebGL 2 and desktop or ES llvmpipe."""
+"""Exact fragment comparisons between Chromium WebGL 2 and desktop or ES llvmpipe."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 
-from . import webgl
+from . import webgl, webgl_math, webgl_vectors
 from .model import PAIR
 
 DEVICES = {"gles": "opengles-llvmpipe", "glsl": "opengl-llvmpipe"}
@@ -15,13 +15,27 @@ def supports(source, target):
     return source == "webgl" and target in DEVICES
 
 
-def scalar_name(category, name):
+# The GL catalog selects different signatures for these five functions.
+# Derivatives need spatial variation, not the constant-input scalar draw.
+_DIFFERENT_OVERLOAD = {"clamp", "mix", "min", "max", "matrixCompMult"}
+_DERIVATIVES = {"dFdx", "dFdy", "fwidth"}
+
+
+def measured_name(category, name):
+    if category == "function":
+        return (
+            name in webgl_vectors.cases()
+            and name not in webgl_math.NAMES
+            and name not in _DIFFERENT_OVERLOAD
+            and name not in _DERIVATIVES
+        )
     return category in webgl._SCALARS and name in webgl.scalar_results(category)
 
 
 def _scalar(feature):
     return (
         feature.stage == "compute"
+        and feature.category in webgl._SCALARS
         and not any(
             (
                 feature.signature,
@@ -32,7 +46,18 @@ def _scalar(feature):
                 feature.target,
             )
         )
-        and scalar_name(feature.category, feature.name)
+        and measured_name(feature.category, feature.name)
+    )
+
+
+def _function(feature, stage):
+    return (
+        feature.stage == stage
+        and feature.category == "function"
+        and feature.crossgl == feature.name
+        and not (feature.target or feature.extension or feature.spelling)
+        and measured_name(feature.category, feature.name)
+        and bool(webgl_vectors.projection(feature))
     )
 
 
@@ -43,20 +68,30 @@ def matches(feature, partner):
         supports(feature.language, partner.language)
         and feature.name == partner.name
         and feature.category == partner.category
-        and _scalar(feature)
-        and _scalar(partner)
+        and (
+            (_scalar(feature) and _scalar(partner))
+            or (
+                _function(feature, "fragment")
+                and _function(partner, "compute")
+                and feature.signature == partner.signature
+            )
+        )
     )
 
 
 def accepts(row):
-    return (
-        row.direction == PAIR
-        and supports(row.feature.language, row.into)
-        and _scalar(row.feature)
-        and not (row.reference or row.partner_target)
-        and len(row.sources) == 2
-        and webgl._uniform_inputs(row) in (["iin"], ["fin"], ["fin", "iin"])
-    )
+    if (
+        row.direction != PAIR
+        or not supports(row.feature.language, row.into)
+        or row.reference
+        or row.partner_target
+        or len(row.sources) != 2
+    ):
+        return False
+    names = webgl._uniform_inputs(row)
+    if _function(row.feature, "fragment"):
+        return names == [webgl._function_input(row.feature)]
+    return _scalar(row.feature) and names in (["iin"], ["fin"], ["fin", "iin"])
 
 
 def device(target):
@@ -79,6 +114,7 @@ def _translations(items, root):
             {
                 "id": index,
                 "webgl_pair": row.sources[1],
+                "feature": row.feature.name,
                 "names": webgl._uniform_inputs(row),
                 "samples": webgl._samples(row.feature),
             }

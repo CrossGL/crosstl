@@ -325,10 +325,15 @@ A browser rejection of a native probe (such as a conditional between two structu
 remains visible as an unrun comparison. The pair matrix keeps its original
 probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
 
-For WebGL 2 operators, types and control flow translated to desktop GLSL or GLSL ES,
+For WebGL 2 operators, types, control flow and exact function overloads translated to desktop GLSL or GLSL ES,
 the Linux job also compares independently validated fragment colors. The original
 source and translation keep their compiler checks. The extra draw may add only
-the same color projections as the direct row and its short-circuit sentinel.
+a color projection and the short-circuit sentinel. For vector comparisons,
+casting Boolean lanes directly to floats avoids adding a conditional helper.
+Matrix columns, both outputs of `modf` and packed words have separate witnesses.
+Raw word transfers preserve signed zeros and carry nonfinite inputs to
+classification functions. The pair needs matching signatures. Derivatives
+and functions needing approximate bounds remain outside this comparison.
 Chromium uploads loose uniform arrays. The target runs in an isolated llvmpipe
 context with its own std140 block. The host verifies array types, offsets, strides,
 block size, binding and output location, then checks all 64 components against

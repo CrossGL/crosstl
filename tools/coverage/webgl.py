@@ -82,14 +82,14 @@ def scalar_results(category):
     return values
 
 
-def projection(feature):
+def projection(feature, *, pair=False):
     """The observable color for the exact row template, before translation."""
     if feature.language != "webgl" or feature.target:
         return ""
     if feature.name in webgl_textures.NAMES:
         return webgl_textures.projection(feature)
     if feature.stage == "fragment" and feature.category == "function":
-        return webgl_vectors.projection(feature)
+        return webgl_vectors.projection(feature, pair=pair)
     if (
         feature.stage == "compute"
         and feature.category == "resource"
@@ -109,7 +109,7 @@ def projection(feature):
 
 
 def _uniform_inputs(result):
-    color = projection(result.feature)
+    color = projection(result.feature, pair=bool(result.into))
     if color and f"color = {color};" in result.sources[0]:
         return re.findall(
             r"uniform (?:float|int|uint) (fin|iin|uin)\[32\];", result.sources[0]

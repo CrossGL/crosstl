@@ -74,6 +74,13 @@ def test_a_failed_browser_reference_needs_the_same_measured_pair_to_close():
             {"pairs": report._pairs([r], [], True)}, "o/r", diagnosed=diagnosed
         )
 
+    def function(name):
+        return replace(invalid, feature=Feature("webgl", "function", name, None))
+
+    (vector,) = matrix(function("isnan")).findings
+    assert items_of(vector.body) == {f"runtime/{runtime}/webgl/gles/function/isnan"}
+    for name in ("acos", "clamp", "dFdx"):
+        assert not matrix(function(name)).findings
     (finding,) = matrix(invalid).findings
     assert finding.key == f"pair-check/webgl/runtime/{runtime}"
     assert items_of(finding.body) == {
