@@ -21,6 +21,7 @@ from .hlsl_entry_arguments import separate_entry_argument_names
 from .lowering_refusals import LoweringRefusalMixin
 from .output_assignment import is_assigned_first
 from .precise_evaluation import refuse_precise_evaluation
+from .reference_aliases import lower_rust_reference_aliases
 from .rust_builtin_result_types import RustBuiltinResultTypeMixin
 from .rust_callables import RustCallableMixin
 from .rust_constant_overflow import rust_constant_overflow_attribute
@@ -445,6 +446,7 @@ class RustCodeGen(
         """
         # Rust GPU images are separate from their samplers: a separate CrossGL texture is the same image.
         refuse_cooperative_matrices(ast, label="Rust", target="rust")
+        ast = lower_rust_reference_aliases(ast)
         ast = lower_rust_precise_arithmetic(ast)
         refuse_precise_evaluation(ast, label="Rust", target="rust")
         # A @union_layout structure keeps one storage word its members reinterpret, as in SPIR-V output; a view
