@@ -104,6 +104,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import (
+    atomic_results,
     bit_queries,
     executed,
     float_predicates,
@@ -1342,6 +1343,7 @@ def _case(
     capture,
     group: int,
     *,
+    interlocked=None,
     paired=None,
     bit_query=None,
     slots=None,
@@ -1360,6 +1362,8 @@ def _case(
 
     def check(_, output):
         capture[identity] = np.array(output)
+        if interlocked is not None:
+            return atomic_results.check_native(interlocked, capture[identity], THREADS)
         if bit_query is not None:
             return bit_queries.check_native(bit_query, capture[identity])
         if receiver and identity.endswith("-native"):
@@ -1552,6 +1556,16 @@ def _execute(
         bit_query = bit_queries.prepare(
             result, runtime, names, data, THREADS, WORDS, _UNWRITTEN
         )
+        interlocked = None
+        if not result.reference and atomic_results.accepts(result.feature):
+            interlocked = atomic_results.prepare(
+                result.feature, names, data, THREADS, WORDS, _UNWRITTEN
+            )
+            if interlocked is None:
+                skipped[index] = (
+                    "the interlocked probe requires its original scalar input"
+                )
+                continue
         paired = float_results.prepare(result, runtime, names, data, THREADS)
         classification = float_predicates.prepare(result, runtime, names, data, THREADS)
         write = None
@@ -1656,7 +1670,11 @@ def _execute(
         elif _cell(result):
             # Approximate arithmetic introduced by a translation cannot relax
             # an exact word transfer, even when its output type is float.
-            within = None if bit_query is not None else rounding(texts)
+            within = (
+                None
+                if bit_query is not None or interlocked is not None
+                else rounding(texts)
+            )
             floating = within is not None
         else:
             within = None
@@ -1734,6 +1752,7 @@ def _execute(
                 constants,
                 outputs,
                 group,
+                interlocked=interlocked if role == "native" else None,
                 paired=paired if role == "native" else None,
                 bit_query=bit_query if role == "native" else None,
                 slots=slots if role == "translated" else native_slots,

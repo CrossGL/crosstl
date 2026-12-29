@@ -116,6 +116,12 @@ high product words, carries or borrows. The host computes each pair independentl
 negative signed products and both overflowing and non-overflowing unsigned inputs. The baseline
 uses the same two stores so their index calculations do not change the operation's semantic ID.
 
+The scalar HLSL and Slang interlocked exchanges with an out argument keep their original
+atomic destination. Each invocation writes the returned word into a separate slot. Complementing
+integer results and negating the finite float makes this store distinguishable from untouched
+memory. The host checks both successful and unsuccessful comparisons, every prior value and
+the remaining padding against the initial buffer. These launches do not test contention.
+
 HLSL and Slang `sincos` store both sine lanes and both cosine lanes in a four-component output.
 The native check uses double-precision host values at the same binary32 inputs and the existing
 matrix tolerance for approximate functions. The shader comparison retains its original precision.

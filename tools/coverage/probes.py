@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from . import (
+    atomic_results,
     constructs,
     execution,
     extended_arithmetic,
@@ -891,6 +892,10 @@ def build(
             feature, building=True
         ):
             paired = float_results.stores
+        elif language in (feature.language, "crossgl") and atomic_results.accepts(
+            feature
+        ):
+            paired = atomic_results.stores
     body, output = builder.body(
         name,
         signature,
