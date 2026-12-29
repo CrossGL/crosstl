@@ -147,11 +147,14 @@ def test_the_mlx_gate_requires_the_reference_library_to_pass_the_reproducer():
     assert "warp-conformance" in workflow["jobs"]["result"]["needs"]
     assert "smoke" in job["if"] and "heavy" in job["if"]
     steps = {step.get("name"): step for step in job["steps"]}
-    execute = steps["Execute the controls on every WARP library"]["run"]
+    controls = steps["Execute the controls on every WARP library"]
+    assert controls["env"]["CROSTL_REQUIRE_METAL_PRECISE_NAMESPACE"] == "1"
+    execute = controls["run"]
     assert '@{ version = "1.0.19"; archiveSHA256 = "' in execute
     for path in (
         "tests/test_translator/test_directx_partial_wave_controls.py",
         "tests/test_translator/test_directx_multiwave_reduction.py",
+        "tests/test_translator/test_metal_complex_gradient.py",
     ):
         assert path in execute
     summary = steps["Summarize the conformance matrix"]["run"]
