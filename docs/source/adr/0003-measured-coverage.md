@@ -62,6 +62,12 @@ Input probes are validated by emitting the imported CrossGL back to the source l
 on both the native round trip and the separate CrossGL output probes. Older reports checked OpenCL C input by
 translating to HLSL. The OpenCL C to HLSL cell now measures that translation separately with DXC.
 
+The Mojo coverage job also runs selected host tests with the pinned compiler. For boolean
+vectors it appends one CPU caller to a complete translated module and checks its results
+against the expected truth tables. This covers the generated signatures, scalar broadcasts
+and reductions over the logical lanes of padded vectors. These CPU checks give no GPU
+execution credit. Run them with `CROSSTL_COVERAGE_MOJO=/path/to/mojo python -m tools.coverage.mojo_native`.
+
 The SPIR-V to Metal cell builds the GLSL inputs locally. When DXC or slangc is absent on macOS,
 it can reuse the original assembly from a supported Linux compute input. The published input row
 keeps at most 16 modules of up to 16 KiB each. A digest binds each module to the current probe source,
@@ -361,7 +367,7 @@ and version alongside the glslang diagnostic. In the translation matrix, the dri
 own ES probe alongside the shader translated from the recorded source language. Without such a driver
 these probes stay untested.
 
-The OpenCL C rows run scalar-buffer compute probes on a PoCL CPU device with PyOpenCL. Each pair uses the
+The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global
 invocation ID. For signed integer atomic probes, the output is preloaded and each work-item updates
@@ -375,6 +381,15 @@ A failed native launch or an incomplete reference leaves the probe unmeasured at
 reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
 cells do not use PoCL.
 
+The scalar OpenCL C calls to `fract`, `frexp`, `lgamma_r`, `modf`, `remquo` and `sincos` store both the return value
+and the value written through the private pointer in a `float2`. The host checks both lanes against
+the same binary32 inputs. These include both signs of the quotient and of the gamma function.
+Only the native sine, cosine and log gamma checks use an absolute tolerance. The comparison
+between kernels remains bitwise for these finite outputs. Exact checks include the sign of zero.
+Four generated helpers use a private scalar out argument. The host checks its declaration, writes
+and call site before launching the original source. More complex helpers, including the
+`sincos` round trip, leave the probe compile-only.
+
 The OpenCL work-item query probes use a one-dimensional grid with zero offsets and one work-item per
 group. The host checks linear IDs and the default values of queries for the inactive dimension.
 Workgroup votes, broadcasts, reductions and scans run all 64 lanes together. The host checks native
@@ -387,6 +402,12 @@ consecutive lanes. A separate dispatch checks lane IDs and the shape of the subg
 also queries the width and count of both compiled kernels. Missing extensions, an unfamiliar
 lane layout or a different subgroup shape leave the check unmeasured. Non-uniform subgroup
 arithmetic and votes require additional extensions and stay compile-only on this host.
+
+The OpenCL C probes for `convert_float(int)` and its four rounding modes include both signed limits
+and positive and negative halfway values at every spacing above the exact integer range of binary32.
+The host uses integer arithmetic to choose the representable neighbor, including ties to even, and
+checks the native word before comparing the translation. The device runs the full round trip,
+including its scalar rounding helper.
 
 For scalar float conversions to signed and unsigned 8-, 16- and 32-bit integers, the host also checks
 the native result independently. It exercises both odd and even halfway values and stays in range
@@ -402,6 +423,12 @@ the result with unbounded integers before comparing the final 32 bits. For `mul2
 both factors are signed 24-bit values and the product and sum fit in a signed word. The host
 checks the six scalar helpers emitted for bit counts, rotation and halving addition before
 launching those round trips. The 64-bit result of `upsample` does not fit this check.
+
+The OpenCL C vector probes check each output lane against independently computed words. The
+`vloadn` and `vstoren` rows exercise four floats at each of four bounded offsets in a private
+array. The `shuffle` and `shuffle2` rows check both selectors, including masks with high bits set.
+Small integer-valued operands keep all three components of `cross` exact and its fourth lane must
+be zero. The vector memory checks exclude the half-precision overloads.
 
 The eight packed byte dot products use adjacent 32-bit words. The host unpacks each byte
 with the signedness of its operand and applies saturation after adding the accumulator.
@@ -468,7 +495,10 @@ of Rust, Slang and SPIR-V modules. Losing the probe's entry point counts as a wr
 
 For CUDA, HIP, OpenCL C, GLSL, GLSL ES and Mojo, the checker also catches an empty compute entry when the
 original probe writes an output. For Mojo this check applies only to a single undecorated function
-containing just `pass` or a bare `return`. The OpenCL C rows compare known scalar buffer layouts before dispatch.
+containing just `pass` or a bare `return`. For CUDA, HIP and Mojo, the checker also catches a single
+entry that keeps the expected scalar inputs but reduces the probe to local initializers. Helper definitions,
+renamed buffers and unfamiliar pointer accesses leave this check inconclusive.
+The OpenCL C rows compare known scalar buffer layouts before dispatch.
 A missing output argument, an unused read-only output or a direct vector store at the scalar index
 counts as a wrong result even if Clang accepts the kernel. These source checks give no execution credit.
 Different launch shapes and unrecognised storage layouts alone do not establish a failure.

@@ -30,7 +30,7 @@ from .rewrite import child_slots, clone, get_child, set_child
 from .scoped_walk import program_stages
 from .storage_blocks import _walk
 
-__all__ = ["place_threadgroup_memory"]
+__all__ = ["name_group_memory_apart", "place_threadgroup_memory"]
 
 _KEEPING = frozenset({"metal", "cgl", "crossgl", ""})
 _WORKGROUP = frozenset(
@@ -96,17 +96,20 @@ def _declaration_counts(program):
     )
 
 
-def _name_apart(program, entry, counts):
-    """Give the workgroup variables in the body of ``entry`` names that nothing else in the program has.
+class _ProgramNames:
+    """The names of ``program``, read once for all of its kernels: a library can have a thousand."""
 
-    ``counts`` has how often the program declared each name before any was changed.
-    """
-    renamer = ScopedRenamer(
-        set(_declaration_counts(program))
-        | {node.name for node in _walk(program) if isinstance(node, A.IdentifierNode)},
-        lambda node: _is_workgroup_variable(node) and counts[node.name] > 1,
-    )
-    renamer.statements(entry.body.statements or [], {})
+    def __init__(self, program):
+        counts = _declaration_counts(program)
+        taken = {n.name for n in _walk(program) if isinstance(n, A.IdentifierNode)}
+        self._renamer = ScopedRenamer(
+            taken | set(counts),
+            lambda node: _is_workgroup_variable(node) and counts[node.name] > 1,
+        )
+
+    def name_apart(self, entry):
+        """Give the workgroup variables in the body of ``entry`` names that nothing else in the program has."""
+        self._renamer.statements(entry.body.statements or [], {})
 
 
 def _take_workgroup_variables(node):
@@ -133,16 +136,16 @@ def _mark_shared(entry):
     return len(variables)
 
 
-def _move_to_stage(program, stage, entry, counts):
+def _move_to_stage(stage, entry, names):
     if not _mark_shared(entry):
         return 0
-    _name_apart(program, entry, counts)
+    names.name_apart(entry)
     variables = _take_workgroup_variables(entry.body)
     stage.local_variables = [*(stage.local_variables or []), *variables]
     return len(variables)
 
 
-def _move_to_module(program, counts):
+def _move_to_module(program, names):
     """Move the workgroup variables of the functions outside stages, such as CUDA's kernels, to the module."""
     moved = []
     for function in program.functions or []:
@@ -151,7 +154,7 @@ def _move_to_module(program, counts):
             and isinstance(function.body, A.BlockNode)
             and _mark_shared(function)
         ):
-            _name_apart(program, function, counts)
+            names.name_apart(function)
             moved += _take_workgroup_variables(function.body)
     program.global_variables = [*(program.global_variables or []), *moved]
     return len(moved)
@@ -181,9 +184,9 @@ def _index_uses(node, names, hidden=frozenset()):
                 hidden.add(child.name)
 
 
-def _values_to_arrays(program, stage, entry, counts):
+def _values_to_arrays(stage, entry, names):
     """Declare the single workgroup values of ``stage`` as arrays of one element."""
-    _name_apart(program, entry, counts)
+    names.name_apart(entry)
     return _declare_as_arrays([*(stage.local_variables or []), *_walk(entry.body)])
 
 
@@ -235,7 +238,7 @@ def place_threadgroup_memory(program, target) -> int:
     if target in _KEEPING or not isinstance(program, A.ShaderNode):
         return 0
     stages = getattr(program, "stages", None) or {}
-    counts = _declaration_counts(program)
+    names = _ProgramNames(program)
     count = 0
     values = set()
     if target == "mojo":
@@ -248,7 +251,7 @@ def place_threadgroup_memory(program, target) -> int:
                 _index_uses(function.body, own, {p.name for p in function.parameters})
                 count += len(own)
     elif target == "rust":
-        count += _move_to_module(program, counts)
+        count += _move_to_module(program, names)
     for stage in stages.values() if hasattr(stages, "values") else stages:
         entry = getattr(stage, "entry_point", None)
         if not isinstance(entry, A.FunctionNode) or not isinstance(
@@ -259,11 +262,20 @@ def place_threadgroup_memory(program, target) -> int:
         if target in ("cuda", "hip"):
             count += _mark_shared(entry)
         elif target == "rust":
-            count += _move_to_stage(program, stage, entry, counts)
-        elif target == "wgsl":
-            _name_apart(program, entry, counts)
+            count += _move_to_stage(stage, entry, names)
         elif target == "mojo":
-            values |= _values_to_arrays(program, stage, entry, counts)
+            values |= _values_to_arrays(stage, entry, names)
     if values:
         _index_program(program, values)
     return count + len(values)
+
+
+def name_group_memory_apart(program, target) -> None:
+    """Give each group variable of a kernel a name that nothing else in the program has, for WGSL's module scope."""
+    if str(target or "").lower() != "wgsl" or not isinstance(program, A.ShaderNode):
+        return
+    names = _ProgramNames(program)
+    for stage in program_stages(program):
+        entry = getattr(stage, "entry_point", None)
+        if isinstance(getattr(entry, "body", None), A.BlockNode):
+            names.name_apart(entry)

@@ -33,6 +33,7 @@ __all__ = ["ReopenedNamespaceIndex", "reopened_namespace_scopes"]
 Span = Tuple[int, int]
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_LAST = float("inf")
 
 
 class ReopenedNamespaceIndex:
@@ -45,23 +46,22 @@ class ReopenedNamespaceIndex:
         for start, end, name in sorted(namespace_spans):
             self.qualified_by_block.setdefault((start, end), name)
             self.blocks_by_name.setdefault(name, []).append((start, end))
-        self.block_starts = {
-            name: [start for start, _end in blocks]
-            for name, blocks in self.blocks_by_name.items()
-        }
-        self.identifiers: dict[Span, set[str]] = {}
+        self.spelling_blocks: dict[str, dict[str, list[Span]]] = {}
         self.recorded: set[tuple[str, str]] = set()
 
     @property
     def has_reopened_namespace(self) -> bool:
         return any(len(blocks) > 1 for blocks in self.blocks_by_name.values())
 
-    def spelled_in(self, block: Span) -> set[str]:
-        names = self.identifiers.get(block)
-        if names is None:
-            names = set(_IDENTIFIER.findall(self.code, block[0], block[1]))
-            self.identifiers[block] = names
-        return names
+    def blocks_spelling(self, qualified: str, name: str) -> list[Span]:
+        """The blocks of the namespace ``qualified`` that spell the identifier ``name``, in source order."""
+        spelling = self.spelling_blocks.get(qualified)
+        if spelling is None:
+            spelling = self.spelling_blocks[qualified] = {}
+            for block in self.blocks_by_name[qualified]:
+                for word in set(_IDENTIFIER.findall(self.code, *block)):
+                    spelling.setdefault(word, []).append(block)
+        return spelling.get(name, [])
 
     def later_blocks(
         self, scope: Span, declaration_position: int, name: str | None = None
@@ -74,16 +74,18 @@ class ReopenedNamespaceIndex:
         qualified = self.qualified_by_block.get(tuple(scope))
         if qualified is None:
             return []
-        blocks = self.blocks_by_name[qualified]
-        first = bisect_right(self.block_starts[qualified], declaration_position)
+        if name is None:
+            blocks = self.blocks_by_name[qualified]
+        else:
+            # A block spells what the blocks nested in it do, so it is here whenever it covers one of these.
+            blocks = self.blocks_spelling(qualified, name)
+        first = bisect_right(blocks, (declaration_position, _LAST))
         later: list[Span] = []
         covered_until = -1
         for start, end in blocks[first:]:
             if (start, end) == tuple(scope) or end <= covered_until:
                 continue
             covered_until = end
-            if name is not None and name not in self.spelled_in((start, end)):
-                continue
             later.append((start, end))
         return later
 

@@ -401,7 +401,7 @@ def _missing_validator(language: str, target: str) -> str:
 
 def _with_sources(result: Result, native: str, translated: str) -> Result:
     if result.feature.language == "opencl" and (
-        detail := opencl_output_difference(native, translated)
+        detail := opencl_output_difference(native, translated, result.feature)
     ):
         prefix = "after the round trip: " if result.direction == "input" else ""
         return replace(

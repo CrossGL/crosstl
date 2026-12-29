@@ -112,7 +112,7 @@ def plan_fragment_interlock(codegen, ast) -> None:
     )
     codegen.fragment_interlock_calls = any(
         isinstance(node, FunctionCallNode) and _call_name(node) in INTERLOCK_CALLS
-        for node in walk_ast_values(ast)
+        for node in codegen.walk_ast_nodes(ast)
     )
     layouts = _declared_layouts(codegen, ast)
     if len(layouts) > 1:

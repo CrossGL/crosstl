@@ -83,6 +83,82 @@ kernel void run(device uint* o [[buffer(0)]], device char* data [[buffer(1)]], c
     assert data == expected
 
 
+HALVES = HEADER + """
+template <typename T> static void add_to(device atomic<uint>* data, long offset, T value) {
+  auto addr = reinterpret_cast<ulong>(data);
+  auto misalign = (addr % alignof(atomic<uint>)) / sizeof(T);
+  data = reinterpret_cast<device atomic<uint>*>(reinterpret_cast<device char*>(data) - misalign * sizeof(T));
+  offset += misalign;
+  auto ptr = data + (offset / 2);
+  auto old = atomic_load_explicit(ptr, memory_order_relaxed);
+  union { uint i; T t[2]; } val;
+  do {
+    val.i = old;
+    UPDATE;
+  } while (!atomic_compare_exchange_weak_explicit(ptr, &old, val.i, memory_order_relaxed, memory_order_relaxed));
+}
+kernel void run(device DATA* data [[buffer(0)]]) { CALLS }
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize(
+    "update",
+    ["val.t[offset & 1] += value", "val.t[offset & 1] = val.t[offset & 1] + value"],
+    ids=["compound", "written-out"],
+)
+@pytest.mark.parametrize(
+    "data, calls",
+    [
+        ("atomic<uint>", "add_to<ushort>(data, 3, 5); add_to<ushort>(data, 0, 7);"),
+        (
+            "ushort",
+            "add_to<ushort>(reinterpret_cast<device atomic<uint>*>(data + 1), 2, 5);"
+            " add_to<ushort>(reinterpret_cast<device atomic<uint>*>(data), 0, 7);",
+        ),
+    ],
+    ids=["aligned", "misaligned"],
+)
+def test_an_atomic_on_half_a_word(tmp_path, target, update, data, calls):
+    """PyTorch's ``atomic_add_helper``: neither form of the update may leave the conversion of a buffer to a number."""
+    source = HALVES.replace("UPDATE", update).replace("DATA", data)
+    (result,) = _results(
+        tmp_path,
+        target,
+        source.replace("CALLS", calls),
+        ".metal",
+        [[0x00020001, 0x00040003]],
+    )
+    assert result == [0x00020008, 0x00090003]
+
+
+HELD = HEADER + """
+struct Row { device const int* sizes; int more; };
+int read(device const int* sizes, int i) { return sizes[i]; }
+int through(thread Row& row, int i) { return read(row.sizes, i) + row.more; }
+void add_half(device atomic<uint>* data, uint at, ushort value) {
+  auto address = reinterpret_cast<ulong>(data);
+  auto skew = (address % alignof(atomic<uint>)) / sizeof(ushort);
+  data = reinterpret_cast<device atomic<uint>*>(reinterpret_cast<device char*>(data) - skew * sizeof(ushort));
+  at += skew;
+  atomic_fetch_add_explicit(data + at / 2, uint(value) << (at % 2 * 16), memory_order_relaxed);
+}
+kernel void run(device ushort* data [[buffer(0)]], device const int* sizes [[buffer(1)]]) {
+  Row row{sizes + 1, 2};
+  add_half(reinterpret_cast<device atomic<uint>*>(data + 1), 0, through(row, 0));
+  add_half(reinterpret_cast<device atomic<uint>*>(data), 0, through(row, 1));
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_an_address_beside_pointers_that_a_structure_holds(tmp_path, target):
+    """PyTorch's pooling kernels: HLSL and GLSL output write the address once the pointers are apart from the structure."""
+    data, sizes = [0x00020001, 0x00040003], [50, 60, 70]
+    result, _ = _results(tmp_path, target, HELD, ".metal", [data, sizes])
+    assert result == [0x00020001 + (62 << 16) + 72, 0x00040003]
+
+
 @pytest.mark.parametrize("target", TARGETS)
 def test_a_whole_address_is_refused(tmp_path, target):
     path = tmp_path / "whole.metal"

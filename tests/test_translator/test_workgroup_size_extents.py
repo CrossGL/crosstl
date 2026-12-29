@@ -8,6 +8,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.ast import MemberAccessNode
+from crosstl.translator.codegen import workgroup_size_extents
 from crosstl.translator.codegen.glsl_stage_entries import OpenGLRepeatedStageEntryError
 from crosstl.translator.codegen.lowering_refusals import LoweringRefused
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
@@ -368,3 +369,58 @@ def test_folding_leaves_the_input_program_unchanged():
     assert refusals == []
     assert isinstance(ast.global_variables[0].var_type.size.left, MemberAccessNode)
     assert folded.global_variables[0].var_type.size.value == 8
+
+
+def _program_walks(monkeypatch, ast):
+    walk = workgroup_size_extents.walk_ast_values
+    roots = []
+
+    def counted(value):
+        if isinstance(value, type(ast)):
+            roots.append(value)
+        return walk(value)
+
+    monkeypatch.setattr(workgroup_size_extents, "walk_ast_values", counted)
+    return roots
+
+
+def test_spirv_checks_a_program_with_fixed_arrays_once(monkeypatch):
+    ast = _parse(
+        "shader s { shared float tile[8]; compute { "
+        "layout(local_size_x = 8) in; void main() { tile[0] = 1.0; } } }"
+    )
+    walks = _program_walks(monkeypatch, ast)
+
+    assert fold_workgroup_size_extents(ast, "SPIR-V", pytest.fail) is ast
+    assert walks == [ast]
+
+
+@pytest.mark.parametrize("text_extent", [False, True])
+def test_spirv_direct_and_dependent_arrays_share_a_walk_and_reserve_names(
+    monkeypatch, text_extent
+):
+    ast = _parse("""
+        shader s {
+            const uint width = gl_WorkGroupSize.x * 2u;
+            shared float first[width + 1u];
+            shared float second[gl_WorkGroupSize.x];
+            shared float third[gl_WorkGroupSize.x];
+            compute {
+                layout(local_size_x = 8, local_size_x_id = 3) in;
+                void main() { uint crossgl_workgroup_size_extent_0 = 1u; }
+            }
+        }
+    """)
+    if text_extent:
+        ast.global_variables[0].var_type.size = "width + 1u"
+    walks = _program_walks(monkeypatch, ast)
+    folded = fold_workgroup_size_extents(ast, "SPIR-V", pytest.fail)
+
+    assert folded is not ast
+    assert walks == [ast, folded]
+    assert isinstance(ast.global_variables[1].var_type.size, MemberAccessNode)
+    assert [v.var_type.size.name for v in folded.global_variables] == [
+        "crossgl_workgroup_size_extent_2",
+        "crossgl_workgroup_size_extent_1",
+        "crossgl_workgroup_size_extent_1",
+    ]

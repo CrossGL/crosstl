@@ -29,7 +29,8 @@ def test_new_host_checks_join_the_selection_as_their_tests_land(tmp_path):
     buffers.parent.mkdir(parents=True)
     buffers.write_text("", encoding="utf-8")
     base = mojo_native.selected_tests(tmp_path)
-    assert len(base) == 4
+    assert len(base) == 5
+    assert "tests/coverage/test_mojo_masks.py::test_mojo_boolean_vectors_on_cpu" in base
     buffers.write_text(
         "def test_mojo_counter_updates_on_the_host(tmp_path): pass\n", encoding="utf-8"
     )
@@ -53,7 +54,8 @@ def test_another_mojo_executable_cannot_stand_in_for_the_pin(monkeypatch, tmp_pa
 
 
 @pytest.mark.parametrize("outcome", ["passed", "skipped", "missing", "failed"])
-def test_only_executed_native_tests_count(monkeypatch, tmp_path, outcome):
+@pytest.mark.parametrize("index", [0, -1])
+def test_only_executed_native_tests_count(monkeypatch, tmp_path, outcome, index):
     compiler = tmp_path / "mojo"
     monkeypatch.setenv("CROSSTL_COVERAGE_MOJO", str(compiler))
     monkeypatch.setenv("PATH", "original")
@@ -66,11 +68,11 @@ def test_only_executed_native_tests_count(monkeypatch, tmp_path, outcome):
         assert args[-len(expected) :] == expected
         (required,) = plugins
         for node in expected:
-            last = node == expected[-1]
+            affected = node == expected[index]
             for phase in ("setup", "call", "teardown"):
-                if last and phase == "call" and outcome == "missing":
+                if affected and phase == "call" and outcome == "missing":
                     continue
-                passed = not last or phase != "call" or outcome == "passed"
+                passed = not affected or phase != "call" or outcome == "passed"
                 report = SimpleNamespace(nodeid=node, when=phase, passed=passed)
                 required.pytest_runtest_logreport(report)
         return int(outcome == "failed")
@@ -84,4 +86,4 @@ def test_only_executed_native_tests_count(monkeypatch, tmp_path, outcome):
         if outcome == "failed":
             assert error.value.code == 1
         else:
-            assert expected[-1] in str(error.value)
+            assert expected[index] in str(error.value)

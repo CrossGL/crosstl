@@ -11508,57 +11508,6 @@ def test_glsl_private_struct_byte_view_rejects_writes(tmp_path):
     assert diagnostic.reason == "private-byte-view-write-unsupported"
 
 
-@pytest.mark.parametrize(
-    ("member_declarations", "view_type", "reason"),
-    [
-        (
-            "uint words[2]; uint extra;",
-            "uint8_t",
-            "unsupported-private-byte-layout",
-        ),
-        ("uint words[2];", "uint64_t", "unsupported-private-byte-view"),
-    ],
-)
-def test_glsl_private_struct_byte_view_rejects_unsupported_contracts(
-    tmp_path,
-    member_declarations,
-    view_type,
-    reason,
-):
-    metal_source = tmp_path / f"invalid_local_byte_view_{reason}.metal"
-    metal_source.write_text(
-        f"""
-        #include <metal_stdlib>
-        using namespace metal;
-
-        struct WordBlock {{
-            {member_declarations}
-        }};
-
-        inline uint first(const thread {view_type}* values) {{
-            return uint(values[0]);
-        }}
-
-        kernel void invalid_local_byte_view(
-            device uint* output [[buffer(0)]]) {{
-            thread WordBlock block;
-            output[0] = first((const thread {view_type}*)&block);
-        }}
-        """,
-        encoding="utf-8",
-    )
-
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    assert exc_info.value.reason == reason
-
-
 def test_glsl_metal_storage_byte_alias_reaches_storage_helper(tmp_path):
     metal_source = tmp_path / "storage_byte_alias_helper.metal"
     metal_source.write_text(

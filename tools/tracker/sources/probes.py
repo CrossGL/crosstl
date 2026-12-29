@@ -24,6 +24,7 @@ from tools.coverage import (
     gles_shared,
     ir,
     linking,
+    opencl_float_vectors,
     pairs,
     validators,
 )
@@ -623,8 +624,12 @@ def _readback_failure(
             return True
         partial = "its native probe leaves output lanes unwritten"
     elif host == ("opencl", "opencl-pocl"):
-        from tools.coverage import opencl_compute, opencl_groups
+        from tools.coverage import opencl_compute, opencl_groups, opencl_results
 
+        if message == opencl_results.MISMATCH:
+            return probe.category == "function" and opencl_results.checked(
+                probe.name, probe.group
+            )
         if opencl_groups.checked(
             probe.name, probe.group
         ) and message == opencl_groups.mismatch(probe.group):
@@ -632,6 +637,10 @@ def _readback_failure(
         scalar = opencl_compute.scalar_check(probe.name, probe.group)
         if scalar and message == scalar.MISMATCH:
             return probe.category == "function"
+        if message == opencl_float_vectors.MISMATCH:
+            return probe.category == "function" and opencl_float_vectors.checked(
+                probe.name, probe.group
+            )
         if message == "native atomic update did not produce the expected changes":
             from tools.coverage import opencl_atomics
 

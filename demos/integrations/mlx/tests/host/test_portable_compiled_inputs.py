@@ -142,18 +142,21 @@ def test_too_many_elements_rejected_before_upload(monkeypatch):
         packing.uploads("opengl", parameters, {"A": [0], "AA": [1, 2], "B": [3, 4]})
 
 
-def test_package_uses_original_tape_and_validates_lowered_source(tmp_path, monkeypatch):
+@pytest.mark.parametrize("target", ["opengl", "directx"])
+def test_package_uses_original_tape_and_validates_lowered_source(
+    tmp_path, monkeypatch, target
+):
     entry, source, _ = kernel()
-    lowered = packing.translation_source("opengl", entry, source)
+    lowered = packages.translation_source(target, entry, source)
     original = hashlib.sha256(source.encode()).hexdigest()
     digest = hashlib.sha256(lowered.encode()).hexdigest()
     assert original != digest
     identity = {"entry": entry, "sourceHash": original}
     (tmp_path / packages.SOURCE_FILE).write_text(source, encoding="utf-8")
-    cache = packages.CompiledPackageCache(tmp_path, tmp_path, "opengl")
+    cache = packages.CompiledPackageCache(tmp_path, tmp_path, target)
     descriptor = {
         "source": {"hash": {"algorithm": "sha256", "value": digest}},
-        "target": "opengl",
+        "target": target,
         "stage": "compute",
     }
     loader = {"success": True, "loadUnits": [{"entryPoint": {"source": entry}}]}

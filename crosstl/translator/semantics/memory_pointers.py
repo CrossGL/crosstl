@@ -109,6 +109,7 @@ from .pointer_addresses import (
     address_conversion,
     byte_terms,
     integer_conversion,
+    leave_addresses,
     refuse_addresses,
 )
 from .reference_targets import aim_references
@@ -116,6 +117,7 @@ from .rewrite import child_slot_list, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
+from .unreached_views import drop_unreached_views
 from .workgroup_pointer_outputs import pass_workgroup_arrays, record_shared_arrays
 
 __all__ = [
@@ -2185,6 +2187,7 @@ def lower_memory_pointers(program, target, source="") -> None:
     views_only = target in _VIEWS_ONLY
     if target not in TARGETS | _VIEWS_ONLY or not isinstance(program, A.ShaderNode):
         return
+    drop_unreached_views(program)
     misread = None
     lost = _lost_reference(program, target) if views_only else None
     opened = _opened_unions(program)
@@ -2230,13 +2233,28 @@ def lower_memory_pointers(program, target, source="") -> None:
         and program.annotations.get("narrow_buffer_layout") != "source"
     ):
         misread = _misread(program, target, source)
-        if misread is lost is None and not _copies_shared_references(program, target):
+        if (
+            misread is lost is None
+            and not _copies_shared_references(program, target)
+            # The generators write an address as a conversion of the buffer.
+            and address_conversion(program, target, source) is None
+        ):
             program.annotations[WORD_VIEWS] = False
             return
     for work in _forms(program, target):
         lowered = lowered_program(work, target, source)
         if lowered is not None:
             break
+    if (
+        lowered is misread is lost is None
+        and not asked
+        and target in _ON_REQUEST
+        and leave_addresses(program, target, source)
+    ):
+        # The generator refuses them. The form with word views, which also keeps the pointers of structures in variables
+        # of their own, may be able to write them.
+        program.annotations[WORD_VIEWS] = False
+        return
     refuse_addresses(program if lowered is None else lowered, target, source)
     if lowered is not None:
         vars(program).update(vars(lowered))

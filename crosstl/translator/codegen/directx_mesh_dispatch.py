@@ -22,6 +22,7 @@ from ..ast import (
     WhileNode,
 )
 from ..refusals import DirectXRefusal
+from ..semantics.common_group_memory import common_owners
 from .array_utils import (
     format_c_style_array_declaration,
     parse_array_type,
@@ -1216,6 +1217,11 @@ class DirectXMeshDispatchMixin:
                     bindings_by_declaration[id(node)] = binding
 
         self.hlsl_hoisted_groupshared_declarations = declarations
+        self.hlsl_common_groupshared_declarations = [
+            (node, node.name)
+            for node in {id(node): node for node in emitted_stage_groupshared}.values()
+            if common_owners(node)
+        ]
         self.hlsl_hoisted_groupshared_aliases_by_declaration = aliases_by_declaration
         self.hlsl_hoisted_groupshared_function_names_by_declaration = (
             function_names_by_declaration

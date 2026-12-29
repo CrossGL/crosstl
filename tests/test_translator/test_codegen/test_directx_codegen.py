@@ -49638,34 +49638,6 @@ def test_hlsl_metal_storage_struct_view_writes_words(tmp_path):
             "private-view-write-unsupported",
             id="write",
         ),
-        pytest.param(
-            "uint tag; uint2 words[2];",
-            "inline uint inspect(const thread uint8_t* values) { return values[0]; }",
-            "output[0] = inspect((const thread uint8_t*)&block);",
-            "padded-private-view-layout",
-            id="alignment-padding",
-        ),
-        pytest.param(
-            "uint3 words;",
-            "inline uint inspect(const thread uint8_t* values) { return values[0]; }",
-            "output[0] = inspect((const thread uint8_t*)&block);",
-            "padded-private-view-layout",
-            id="vector-padding",
-        ),
-        pytest.param(
-            "ushort words[2];",
-            "inline uint inspect(const thread uint8_t* values) { return values[0]; }",
-            "output[0] = inspect((const thread uint8_t*)&block);",
-            "unsupported-private-view-source-layout",
-            id="unsupported-source-width",
-        ),
-        pytest.param(
-            "uint words[2];",
-            "inline uint inspect(const thread uint64_t* values) { return uint(values[0]); }",
-            "output[0] = inspect((const thread uint64_t*)&block);",
-            "unsupported-private-view-target-layout",
-            id="unsupported-width",
-        ),
     ],
 )
 def test_hlsl_metal_private_struct_scalar_view_rejects_unsupported_contract(

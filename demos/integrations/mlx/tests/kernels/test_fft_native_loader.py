@@ -58,17 +58,17 @@ CURRENT_MLX_FFT_SHA256 = (
 CURRENT_MLX_FFT_SOURCE_SIZE_BYTES = 3436
 MLX_FFT_ENTRY = "fft_mem_256_float2_float2"
 MLX_FFT_GENERATED_SHA256 = (
-    "902aedcb55894f328185b9332f3ec8d5918ee1ef80201e61f15890eb2746c60f"
+    "f17c2742228bfc706c84c482b13fec57a6d790fa50777abfee5115cadd126dac"
 )
-MLX_FFT_GENERATED_SIZE_BYTES = 144160
+MLX_FFT_GENERATED_SIZE_BYTES = 123256
 CURRENT_MLX_FFT_GENERATED_SHA256 = (
-    "4e153dfb10563e6530cf7660451317e0e500700a4531ad7d565e1bfbe31ea468"
+    "96f3d9db65654ee91417d18c596fc0a919c207afdcd4161680fabc545c19dcd7"
 )
-CURRENT_MLX_FFT_GENERATED_SIZE_BYTES = 175436
+CURRENT_MLX_FFT_GENERATED_SIZE_BYTES = 153882
 CURRENT_MLX_FFT_OPENGL_GENERATED_SHA256 = (
-    "1b7abf82bf713abc5640208cc0606232b228f683473f603debcb8898954a1f26"
+    "c4356f5bee40bb92e5fb3d5e525bc3e3f0815e4bca62451ce58d74f4b7568dbd"
 )
-CURRENT_MLX_FFT_OPENGL_GENERATED_SIZE_BYTES = 120398
+CURRENT_MLX_FFT_OPENGL_GENERATED_SIZE_BYTES = 91934
 MLX_FFT_SIZE = 256
 FFT_OUTPUT_GUARDS = [777.25 + index for index in range(8)]
 REQUIRE_PROOF_ENV = "CROSTL_REQUIRE_MLX_FFT_DIRECTX_NATIVE_LOADER"
@@ -282,6 +282,35 @@ def _current_mlx_root() -> Path:
     return mlx_root
 
 
+def _assert_fft_templates(artifact: dict) -> None:
+    materialization = artifact["templateMaterialization"]
+    assert materialization["status"] == "materialized"
+    assert materialization["unsupported"] == []
+    specializations = materialization["specializations"]
+    count = {
+        MLX_FFT_SHA256: 24,
+        CURRENT_MLX_FFT_SHA256: 36,
+    }[artifact["sourceHash"]["value"]]
+    assert len(specializations) == materialization["specializationCount"] == count
+
+    if artifact["sourceHash"]["value"] == CURRENT_MLX_FFT_SHA256:
+        # generate_bluestein_twiddles is a different kernel. Only the FFT's
+        # scalar type should instantiate get_twiddle for this entry point.
+        assert [
+            item["parameters"]["T"]
+            for item in specializations
+            if item["name"] == "get_twiddle"
+        ] == ["typename FFTIOTypeTraits<float2,float2>::scalar_T"]
+        check_template_accounting(
+            artifact,
+            {
+                "reachableSpecializationCount": 41,
+                "dependencyDiscoveryWorkCount": 0,
+                "prunedCandidateCount": 2120,
+            },
+        )
+
+
 def test_current_mlx_fft_executes_through_directx_native_loader():
     _execute_mlx_fft_through_directx_native_loader(
         _current_mlx_root(),
@@ -291,12 +320,6 @@ def test_current_mlx_fft_executes_through_directx_native_loader():
         generated_sha256=CURRENT_MLX_FFT_GENERATED_SHA256,
         generated_size_bytes=CURRENT_MLX_FFT_GENERATED_SIZE_BYTES,
         specialization_constants=CURRENT_FFT_SPECIALIZATION_CONSTANTS,
-        template_specialization_count=37,
-        template_accounting={
-            "reachableSpecializationCount": 42,
-            "dependencyDiscoveryWorkCount": 0,
-            "prunedCandidateCount": 2120,
-        },
     )
 
 
@@ -373,8 +396,6 @@ def _build_runtime_package(
     generated_sha256: str,
     generated_size_bytes: int,
     specialization_constants: dict[int, object],
-    template_specialization_count: int,
-    template_accounting: dict[str, int] | None = None,
 ) -> tuple[dict, Path]:
     output_dir = work_dir / "out"
     config_path = work_dir / "crosstl.toml"
@@ -431,13 +452,7 @@ def _build_runtime_package(
         "overriddenCount": 21,
         "targetSupportsDeferredSpecialization": False,
     }
-    materialization = artifact["templateMaterialization"]
-    assert materialization["status"] == "materialized"
-    assert len(materialization["specializations"]) == template_specialization_count
-    assert materialization["specializationCount"] == template_specialization_count
-    assert materialization["unsupported"] == []
-    if template_accounting is not None:
-        check_template_accounting(artifact, template_accounting)
+    _assert_fft_templates(artifact)
 
     generated_path = mlx_root / artifact["path"]
     generated = generated_path.read_text(encoding="utf-8")
@@ -776,8 +791,6 @@ def _execute_mlx_fft_through_directx_native_loader(
     generated_sha256: str,
     generated_size_bytes: int,
     specialization_constants: dict[int, object],
-    template_specialization_count: int,
-    template_accounting: dict[str, int] | None = None,
 ) -> None:
     with corpus_workspace(
         mlx_root, family="fft", target="directx", entry_point=MLX_FFT_ENTRY
@@ -790,8 +803,6 @@ def _execute_mlx_fft_through_directx_native_loader(
             generated_sha256=generated_sha256,
             generated_size_bytes=generated_size_bytes,
             specialization_constants=specialization_constants,
-            template_specialization_count=template_specialization_count,
-            template_accounting=template_accounting,
         )
         for case, input_values, expected_values in _fft_cases():
             inputs, outputs = _fft_buffers(
@@ -867,7 +878,6 @@ def test_pinned_mlx_fft_executes_through_directx_native_loader():
         generated_sha256=MLX_FFT_GENERATED_SHA256,
         generated_size_bytes=MLX_FFT_GENERATED_SIZE_BYTES,
         specialization_constants=FFT_SPECIALIZATION_CONSTANTS,
-        template_specialization_count=24,
     )
 
 
@@ -1035,18 +1045,7 @@ def _build_current_opengl_runtime_package(
         "overriddenCount": 21,
         "targetSupportsDeferredSpecialization": True,
     }
-    materialization = artifact["templateMaterialization"]
-    assert materialization["status"] == "materialized"
-    assert materialization["specializationCount"] == 37
-    assert materialization["unsupported"] == []
-    check_template_accounting(
-        artifact,
-        {
-            "reachableSpecializationCount": 42,
-            "dependencyDiscoveryWorkCount": 0,
-            "prunedCandidateCount": 2120,
-        },
-    )
+    _assert_fft_templates(artifact)
 
     generated_path = mlx_root / artifact["path"]
     generated = generated_path.read_text(encoding="utf-8")

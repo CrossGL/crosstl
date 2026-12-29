@@ -24,6 +24,7 @@ class HipPreprocessor(HLSLPreprocessor):
 
     macro_dialect = CPP_MACROS
     toolkit_headers = HIP_HEADERS
+    has_include_next = True
 
     DEVICE_PASS_DEFINES = {
         "__HIPCC__": "1",
@@ -128,9 +129,11 @@ class HipPreprocessor(HLSLPreprocessor):
 
         return "".join(result)
 
-    def _handle_include(self, rest: str, file_path: Optional[str]):
+    def _handle_include(
+        self, rest: str, file_path: Optional[str], after_current: bool = False
+    ):
         include_assertions(self.macros, rest)
-        included = super()._handle_include(rest, file_path)
+        included = super()._handle_include(rest, file_path, after_current)
         if isinstance(included, tuple):
             included_text, included_path = included
             return self._mask_comments(included_text), included_path

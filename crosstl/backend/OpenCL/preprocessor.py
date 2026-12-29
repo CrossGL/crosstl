@@ -15,6 +15,7 @@ class OpenCLPreprocessor(HLSLPreprocessor):
 
     macro_dialect = OPENCL_MACROS
     toolkit_headers = OPENCL_HEADERS
+    has_include_next = True
 
     def __init__(
         self,
@@ -104,8 +105,10 @@ class OpenCLPreprocessor(HLSLPreprocessor):
             return not text[index + 1 :].strip()
         return not text[index + 1 : next_newline].strip()
 
-    def _handle_include(self, rest: str, file_path: Optional[str]):
-        included = super()._handle_include(rest, file_path)
+    def _handle_include(
+        self, rest: str, file_path: Optional[str], after_current: bool = False
+    ):
+        included = super()._handle_include(rest, file_path, after_current)
         if isinstance(included, tuple):
             included_text, included_path = included
             return self._mask_comments(included_text), included_path

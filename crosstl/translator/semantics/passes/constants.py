@@ -18,6 +18,7 @@ from ..intrinsic_named_functions import resolve_intrinsic_named_functions
 from ..local_extents import fold_local_extents
 from ..metal_math_spellings import SQUARED_LENGTHS, write_squared_lengths
 from ..predefined_constants import lower_predefined_constants
+from ..runtime_global_initializers import assign_builtin_global_values
 from ..stage_constants import (
     hoist_stage_specialization_constants,
     rename_shared_stage_names,
@@ -57,6 +58,8 @@ def run(program, report, entry_point=None) -> None:
     lower_integer_math(program, report.target)
     lower_fixed_width_math(program, report.target)
     hoist_stage_private_variables(program, report.target)
+    if report.may_use_part("gl_"):
+        assign_builtin_global_values(program)
     assign_stage_values_in_entry_points(program, report.target)
     assign_global_values_in_entry_points(program, report.target)
     if report.may_use_part("static"):

@@ -360,3 +360,32 @@ def test_workgroup_size_is_observed_and_bound_to_x(direction):
     assert wrong.outcome == "wrong" and execution.DIVERGED in wrong.detail
     assert rebound.outcome == "wrong" and execution.REBOUND in rebound.detail
     assert not missing.runtime and "unexpected native specialization" in missing.unrun
+
+
+def test_declared_es_profile_does_not_require_a_compute_fixture(monkeypatch):
+    feature = Feature(
+        "gles", "function", "subpassLoad", None, stage="fragment", target="vulkan"
+    )
+    row = Result(feature, "input", "supported", sources=("native", "translated"))
+    # A profile alone cannot supply a missing signature or a draw.
+    assert not gles_vulkan.accepts(row)
+    assert not execution.executable(row)
+    assert execution.idle([row]) == []
+    assert execution._label(row) == "gles (Vulkan)"
+    assert execution._label(replace(row, into="rust")) == "gles to rust"
+    assert not execution.comparison_tools([row])
+    assert execution.comparison_tools([replace(row, runtime=_VULKAN)]) == _TOOLS
+
+    # Model selection after the graphics host has checked the signature.
+    # No native ES execution can clear the separate Vulkan requirement.
+    monkeypatch.setattr(execution, "executable", lambda result: True)
+    monkeypatch.setattr(
+        gles_compute, "run", lambda *_: pytest.fail("unexpected direct ES run")
+    )
+    assert execution.run([row], _ES) == ([row], [])
+    ordinary = replace(row, feature=replace(feature, target=""))
+    measured = replace(ordinary, runtime=_ES)
+    assert execution.idle([measured, row]) == ["gles (Vulkan)"]
+    assert execution.idle([row], runtimes=_ES) == []
+    assert execution.idle([row], runtimes=_VULKAN) == ["gles (Vulkan)"]
+    assert execution.idle([ordinary, replace(row, runtime=_VULKAN)]) == ["gles"]

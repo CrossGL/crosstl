@@ -85,6 +85,12 @@ def _mlx_guidance(path: Path, job: str, step: str) -> tuple[str, ...]:
     elif match[2] == "fft":
         family, module = "FFT", "fft_packages"
         detail = "The source entry alone omits the transform length and direction."
+    elif re.fullmatch(r"attention(?:-[23]|-sweep-[123])?", match[2]):
+        return guidance + (
+            "- Look for `Failed subtest` beside the worker error or `failedSubtests` in "
+            "`evidence/cpu/upstream.json` or `evidence/native/upstream.json`. When present, the first "
+            "set of parameters belongs to that error. A later `FAIL` header may describe a different case.",
+        )
     else:
         return guidance
     return guidance + (

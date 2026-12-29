@@ -1578,6 +1578,15 @@ storage. These are kernel-execution checks, separate from the integer
 `Scatter::eval_gpu` host integration described above. Floating-point scatter and
 full indexing-suite parity remain outside the current proof.
 
+## Compiled DirectX kernels
+
+MLX includes the unary, binary and ternary operation headers in every fused
+kernel. For DirectX the portable host reads the calls in the validated tape
+and includes the headers for the argument counts it finds, in the original
+order. It always includes the utilities header. The package cache still hashes
+the original source and all pinned headers. On reload, it reconstructs the
+translation input and checks its digest against the package descriptor.
+
 ## Wide compiled OpenGL kernels
 
 MLX can fuse enough inputs to exceed Mesa's limit of 16 compute storage

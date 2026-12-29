@@ -1,6 +1,6 @@
 """Run a native OpenCL C kernel and its translation on the same PoCL CPU device.
 
-Only the scalar-buffer probes with a known launch shape are eligible. Each launch
+Only probes with a known buffer layout and launch shape are eligible. Each launch
 uses fresh storage. A failed or partial reference keeps the compiler verdict,
 without credit for execution. Isolate the compiler and driver in child processes.
 """
@@ -21,19 +21,22 @@ from . import (
     opencl_atomics,
     opencl_bitcasts,
     opencl_conversions,
+    opencl_float_vectors,
     opencl_groups,
+    opencl_int_to_float,
     opencl_integers,
     opencl_packed_dot,
     opencl_relations,
+    opencl_results,
     opencl_subgroups,
 )
-from .model import Result
+from .model import Feature, Result
 
 RUNTIME = "opencl-pocl"
 _GROUPS = frozenset(
     "as-type common explicit-conversions geometric integer math operators".split()
 )
-# Only one invocation per group. No additional resources, pointers, vector
+# Only one invocation per group. No additional resources, pointers, unknown
 # strides, dynamic storage subscripts or extension pragmas. The scalar
 # arithmetic and conversion probes separately check their pure helpers.
 _KERNEL = re.compile(
@@ -48,7 +51,7 @@ _INPUTS = {
     "__global int* iin": "iin",
     "__global uint* uin": "uin",
 }
-_OUTPUT = re.compile(r"__global (float|int|uint)\* outp")
+_OUTPUT = re.compile(r"__global (float|int|uint|float2)\* outp")
 _INDEX = re.compile(r"\b(?:[ifu]in\[\(?i(?: \+ [0-3]u)?\)?\]|outp\[i\])")
 _BUFFER = re.compile(
     r"\b(?:[ifu]in|outp|__kernel|__local|atomic_\w*|barrier|\w*barrier)\b"
@@ -60,6 +63,7 @@ _GUARD_WORDS = 8
 _SCALAR_CHECKS = (
     opencl_bitcasts,
     opencl_conversions,
+    opencl_int_to_float,
     opencl_integers,
     opencl_packed_dot,
     opencl_relations,
@@ -93,9 +97,23 @@ def scalar_check(name, group):
     return None
 
 
-def output_difference(native: str, translated: str) -> str:
-    """Prove a lost output argument or a widened store without dispatching an unsafe kernel."""
+def _layout_and_entry(native: str, translated: str, feature: Feature | None):
+    """Recognize two-word outputs only for the matching private math ABI."""
     layout = _interface(native)
+    if feature and opencl_results.checked(feature.name, feature.group):
+        if not opencl_results.accepts(feature) or layout != (("fin",), "float2"):
+            return None, translated
+        translated = opencl_results.entry(feature.name, translated)
+    elif layout and layout[1] == "float2":
+        return None, translated
+    return layout, translated
+
+
+def output_difference(
+    native: str, translated: str, feature: Feature | None = None
+) -> str:
+    """Prove a lost output argument or a widened store without dispatching an unsafe kernel."""
+    layout, translated = _layout_and_entry(native, translated, feature)
     for check in _SCALAR_CHECKS:
         entry = check.entry(translated)
         if entry != translated:
@@ -104,7 +122,8 @@ def output_difference(native: str, translated: str) -> str:
     kernel = _KERNEL.fullmatch(translated)
     if not layout or not kernel:
         return ""
-    names, _ = layout
+    names, kind = layout
+    width = 2 if kind == "float2" else 1
     body = kernel[3]
     # Only compare our generated single entry with its original input slots. A different
     # launch shape, helper, macro or unknown pointer expression warrants no inference.
@@ -126,17 +145,20 @@ def output_difference(native: str, translated: str) -> str:
     if output[1] and not re.search(name, body):
         return "The final output argument is read-only and unused."
     if (
-        output[2]
+        int(output[2] or 1) > width
         and not _REINDEX.search(body)
         and not re.search(r"[{}]|\b(?:if|for|do|while|switch|return|goto)\b", body)
         and re.search(r"(?:^|;)\s*" + name + r"\[i\]\s*=(?!=)[^;]+;\s*$", body)
     ):
-        return f"Each work-item now stores a vector of {output[2]} words instead of one scalar."
+        original = "two words" if width == 2 else "one scalar"
+        return f"Each work-item now stores a vector of {output[2]} words instead of {original}."
     return ""
 
 
 def accepts(result: Result) -> bool:
     f = result.feature
+    if opencl_float_vectors.checked(f.name, f.group):
+        return opencl_float_vectors.accepts(result, _KERNEL)
     if opencl_groups.checked(f.name, f.group):
         from . import execution
 
@@ -155,7 +177,9 @@ def accepts(result: Result) -> bool:
     native, translated = result.sources
     if not re.search(r"\b[ifu]in\[", native):
         return False
-    layout = _interface(native)
+    layout, translated = _layout_and_entry(native, translated, f)
+    if layout and layout[1] == "float2" and (result.into or result.reference):
+        return False
     if check:
         if not check.accepts(f, layout):
             return False
@@ -247,13 +271,20 @@ def _compare(queue, name, group, sources, started):
     from . import execution
 
     native, translated = sources
-    initial = np.full(execution.THREADS + _GUARD_WORDS, execution._UNWRITTEN, np.uint32)
+    paired = opencl_results.checked(name, group)
+    count = execution.THREADS * (2 if paired else 1)
+    initial = np.full(count + _GUARD_WORDS, execution._UNWRITTEN, np.uint32)
     expected = None
     scalar = scalar_check(name, group)
     grouped = opencl_groups.checked(name, group)
     subgroup = grouped and group in opencl_subgroups.OPERATIONS
     local_size = 1
-    if group in opencl_atomics.OPERATIONS:
+    vector = opencl_float_vectors.checked(name, group)
+    if vector:
+        kind = "uint"
+        inputs, expected = opencl_float_vectors.prepare(name)
+        initial = np.resize(initial, len(expected) + _GUARD_WORDS)
+    elif group in opencl_atomics.OPERATIONS:
         try:
             opencl_atomics.check_layout(queue.context)
         except cl.Error as error:
@@ -272,6 +303,10 @@ def _compare(queue, name, group, sources, started):
         # The bounded integral float inputs also give exact output words.
         kind = "uint"
         inputs, expected = opencl_groups.prepare(name, group, execution.THREADS)
+    elif paired:
+        kind = "float"
+        inputs = [_input(name, group, "fin")]
+        expected = opencl_results.prepare(name, inputs[0], execution.THREADS)
     elif scalar:
         kind = _interface(native)[1]
         inputs, expected = scalar.prepare(name, execution.THREADS + execution.SPAN)
@@ -288,10 +323,30 @@ def _compare(queue, name, group, sources, started):
         return {"unrun": f"native probe failed: {str(error)[:350]}"}
     if reference is None:
         return {"unrun": "native probe changed an input or a guard"}
-    if grouped:
+    if vector:
+        differences = np.flatnonzero(reference != expected)
+        if len(differences):
+            i = int(differences[0])
+            return {
+                "unrun": (
+                    f"{opencl_float_vectors.MISMATCH}\n"
+                    f"Native word {i} is 0x{reference[i]:08x}, expected 0x{expected[i]:08x}."
+                )
+            }
+    elif grouped:
         reference = opencl_groups.words(name, reference, execution._UNWRITTEN)
         if not np.array_equal(reference, expected):
             return {"unrun": opencl_groups.mismatch(group)}
+    elif paired:
+        reason = opencl_results.native_difference(
+            name,
+            reference,
+            expected,
+            execution._UNWRITTEN,
+            execution._ROUNDING * execution._LARGEST_DOT,
+        )
+        if reason:
+            return {"unrun": reason}
     elif scalar:
         words = expected[: execution.THREADS]
         if not np.array_equal(reference, words):

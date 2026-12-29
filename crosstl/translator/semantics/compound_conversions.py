@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .bfloat16 import bfloat16_type
 from .compound_values import CompoundValueHoister
 from .hub_types import (
     INT32,
@@ -27,8 +28,10 @@ from .hub_types import (
     HubType,
     arithmetic_result,
     iter_functions,
+    iter_structs,
     promote,
 )
+from .narrow import _is_union_layout
 from .narrow_arithmetic import is_element
 from .rewrite import (
     call,
@@ -50,6 +53,8 @@ _LEGALIZING_TARGETS = frozenset({"vulkan", "wgsl"})
 # The targets that write an update of a half out, and refuse one whose place has an effect.
 _HALF_TARGETS = frozenset({"directx", "vulkan", "wgsl"})
 _REFUSING_TARGETS = _LEGALIZING_TARGETS | {"opengl"}
+# The targets that hold a union as the words of its bytes and write other members into them.
+_UNION_TARGETS = frozenset({"directx", "opengl"})
 # Targets that follow C, except that DXC divides and shifts a 16-bit integer in 16 bits.
 _C_TARGETS = frozenset({"directx", "opengl", "metal", "cuda", "hip", "opencl"})
 # Targets with a comma operator, or SPIR-V, whose output computes the operands in order.
@@ -114,6 +119,9 @@ class _CompoundConversions(ScopedWalker):
         built = {str(struct.name) for struct in program.structs or []}
         built -= {str(function.name) for function in functions}
         self.pure = pure_user_function_names(functions) | built
+        self.unions = {
+            struct.name for struct in iter_structs(program) if _is_union_layout(struct)
+        }
         self.values = CompoundValueHoister(program)
         self.function = None
         # The declarations that go before a rewritten assignment, by the id of the assignment.
@@ -230,12 +238,17 @@ class _CompoundConversions(ScopedWalker):
             set_child(parent, field, key, sequence)
 
     def step(self, statement):
-        """Write the statement ``x[j++]++`` on a small type as ``x[j++] += 1``, whose index can be moved."""
+        """Write the statement ``x[j++]++`` on a small type as ``x[j++] += 1``, whose index can be moved.
+
+        So is ``u.x++`` of a union, whose member ``x`` the target has no variable of.
+        """
         node = statement.expression
         if not isinstance(node, A.UnaryOpNode) or node.operator not in ("++", "--"):
             return
         stored = self.scope.infer(node.operand)
-        if stored is None or is_pure(node.operand, self.pure):
+        if stored is None or (
+            is_pure(node.operand, self.pure) and not self.is_union_member(node.operand)
+        ):
             return
         half = stored.scalar == _HALF and self.target in _HALF_TARGETS | {"opengl"}
         if half or self.is_rewritten(node.operand, stored):
@@ -250,6 +263,10 @@ class _CompoundConversions(ScopedWalker):
 
     def assignment(self, node):
         stored, value = self.scope.infer(node.target), self.scope.infer(node.value)
+        if stored is None and self.is_bfloat_in_union(node.target):
+            result = A.BinaryOpNode(clone(node.target), node.operator[:-1], node.value)
+            set_child(node, "value", None, result)
+            node.operator = "="
         if stored is None or value is None or "b" in (stored.kind, value.kind):
             return
         computed = arithmetic_result(stored, value)
@@ -279,13 +296,36 @@ class _CompoundConversions(ScopedWalker):
         """Whether an assignment to the narrow integer ``target`` is written out whatever its value is.
 
         HLSL output holds an 8-bit element in 32 bits, and no store of it wraps. The passes for SPIR-V and WGSL and
-        the GLSL generator write such assignments out, but refuse a target with an effect.
+        the GLSL generator write such assignments out, but refuse a target with an effect. HLSL and GLSL output reads
+        and writes the member of a union with functions, unless it is the ``uint`` that holds the bytes.
         """
+        if self.is_union_member(target) and stored.scalar != UINT32:
+            return True
         if stored.kind == "f" or stored.bits > 16:
             return False
         if self.target == "directx":
             return stored.bits == 8 and is_element(target)
         return self.target in _REFUSING_TARGETS and not is_pure(target, self.pure)
+
+    def is_union_member(self, target) -> bool:
+        """Whether ``target`` lies in a member of a union."""
+        if not self.unions or self.target not in _UNION_TARGETS:
+            return False
+        while isinstance(target, (A.ArrayAccessNode, A.MemberAccessNode)):
+            if isinstance(target, A.MemberAccessNode):
+                if self.scope.struct_name(target) in self.unions:
+                    return True
+                target = target.object_expr
+            else:
+                target = target.array_expr
+        return False
+
+    def is_bfloat_in_union(self, target) -> bool:
+        return (
+            self.is_union_member(target)
+            and is_pure(target, self.pure)
+            and bfloat16_type(self.scope.node_type(target)) is not None
+        )
 
     def is_kept(self, node, stored, value) -> bool:
         """Whether the target takes the assignment as it is.

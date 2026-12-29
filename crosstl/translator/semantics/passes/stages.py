@@ -18,6 +18,7 @@ from ..builtin_output_writes import (
 from ..builtin_values import canonicalize_builtin_values
 from ..byte_address_wide_atomics import lower_byte_address_wide_atomics
 from ..chosen_locals import gather_chosen_locals
+from ..common_group_memory import share_group_memory
 from ..compute_entry_resources import (
     hoist_compute_entry_resources,
     separate_compute_entry_resources,
@@ -64,6 +65,7 @@ from ..object_pointers import resolve_object_pointers
 from ..output_parameter_results import return_output_parameters
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..pointer_members import split_pointer_members
+from ..post_depth_coverage import settle_post_depth_coverage
 from ..private_view_copies import copy_private_views
 from ..private_views import lower_private_views
 from ..program_words import WAVE_WORDS
@@ -90,7 +92,7 @@ from ..struct_scalar_splats import expand_struct_scalar_splats
 from ..subgroup_rotations import lower_wave_rotations
 from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
-from ..threadgroup_memory import place_threadgroup_memory
+from ..threadgroup_memory import name_group_memory_apart, place_threadgroup_memory
 from ..triangle_corners import read_triangle_corners
 from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_unions_after_pointers
@@ -119,6 +121,7 @@ def run(program, report, entry_point=None) -> None:
     widen_fragment_positions(program, report.target)
     lower_shading_rate_flags(program, report.target)
     refuse_mixed_metal_barycentrics(program, report.target)
+    settle_post_depth_coverage(program, report.target)
     separate_inout_sample_masks(program, report.target)
     pass_distance_arrays(program, report.target)
     declare_builtin_outputs(program, report.target)
@@ -161,6 +164,8 @@ def run(program, report, entry_point=None) -> None:
     elif report.target == "rust" and report.may_use(BUFFER_COUNTER_WORDS):
         lower_buffer_objects(program, report.target, queues=report.may_use(QUEUE_WORDS))
     join_group_arrays(program, report.target)
+    share_group_memory(program, report.target)
+    name_group_memory_apart(program, report.target)
     share_aliased_buffers(program, report.target, report.source)
     lower_byte_address_wide_atomics(program, report.target)
     gather_chosen_locals(program, report.target)

@@ -24,7 +24,7 @@ specialization constants.
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any, Iterable, NamedTuple
 
 from .refusals import CrossGLRefusal, MetadataContractError
 from .stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
@@ -333,14 +333,31 @@ def _partition_dependent_terms(node: Any) -> list | None:
     return None
 
 
-def _first_reason(root: Any, functions: dict, workgroup_variables: dict) -> str | None:
-    """Depth-first, in source order, through the entry and every function it calls by name."""
+class _Scope(NamedTuple):
+    """Marks where the walk enters or leaves a function, whose built-in parameters are ``names``."""
+
+    names: dict
+
+
+def _first_reason(
+    root: Any, functions: dict, workgroup_variables: dict, settled: set | None = None
+) -> str | None:
+    """Depth-first, in source order, through the entry and every function it calls by name.
+
+    ``settled`` collects the functions in which no reason was found. Large Metal files have hundreds of kernels that
+    call the same functions, and a function's own parameters are all that it reads of its caller.
+    """
+    settled = set() if settled is None else settled
     seen = set()
-    builtin_parameters: dict = {}
+    called = set()
+    scope: dict = {}
     stack = [root]
     while stack:
         node = stack.pop()
         if node is None or isinstance(node, (str, int, float, bool)):
+            continue
+        if node.__class__ is _Scope:
+            scope = node.names
             continue
         if id(node) in seen:
             continue
@@ -353,13 +370,17 @@ def _first_reason(root: Any, functions: dict, workgroup_variables: dict) -> str 
             if terms is not None:
                 stack.extend(reversed(terms))
                 continue
-        reason = _node_reason(node, functions, workgroup_variables, builtin_parameters)
+        reason = _node_reason(node, functions, workgroup_variables, scope)
         if reason:
             return reason
         if type(node).__name__ == "FunctionCallNode":
-            # As before, inspect the arguments before following any overload.
-            stack.extend(reversed(functions.get(_callee(node), ())))
+            # The arguments are inspected before any overload is followed.
+            for function in reversed(functions.get(_callee(node), ())):
+                if id(function) not in seen and id(function) not in settled:
+                    called.add(id(function))
+                    stack += [_Scope(scope), function, _Scope({})]
         stack.extend(reversed(_children(node)))
+    settled |= called
     return None
 
 
@@ -543,6 +564,7 @@ def resolve_host_workgroup_sizes(shader: Any, render=str) -> Any:
     # Keep the module index for this resolution only. A block with its own
     # declarations has another scope, and each entry needs its own traversal.
     module = None
+    settled: set = set()
 
     def dependence(entry, stage):
         nonlocal module
@@ -552,7 +574,7 @@ def resolve_host_workgroup_sizes(shader: Any, render=str) -> Any:
             return workgroup_size_dependence(shader, stage)
         if module is None:
             module = _declarations(shader)
-        return _first_reason(entry, *module)
+        return _first_reason(entry, *module, settled)
 
     stages = getattr(shader, "stages", None) or {}
     for stage in list(stages.values()):

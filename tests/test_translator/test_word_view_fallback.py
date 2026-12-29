@@ -126,6 +126,36 @@ def test_the_missing_lengths_of_arrays_of_buffers_are_the_reported_refusal(
     assert len(translations) == 2
 
 
+HELD = """#include <metal_stdlib>
+using namespace metal;
+struct Row { const device float* at; device float* out; };
+kernel void first(const device float* a [[buffer(0)]], device float* out [[buffer(1)]],
+                  uint i [[thread_position_in_grid]]) {
+  Row row{a + 1, out};
+  row.out[i] = row.at[i];
+}
+kernel void second(const device float* a [[buffer(0)]], device float* out [[buffer(1)]],
+                   uint i [[thread_position_in_grid]]) {
+  Row row{a, out + 2};
+  row.out[i] = row.at[i];
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "source, words",
+    [(HELD, [True]), (HELD[: HELD.index("kernel void second")], [False])],
+    ids=["two-kernels", "one-kernel"],
+)
+def test_pointers_in_structures_of_several_kernels_take_words_at_once(
+    translations, tmp_path, source, words
+):
+    """HLSL output writes such pointers itself for one kernel only, so the first form of two would be refused."""
+    output = _translate(tmp_path, source, ".metal")
+    assert [tree.annotations.get(WORD_VIEWS) for tree in translations] == words
+    assert "void first(" in output or "CSMain" in output
+
+
 @pytest.mark.parametrize("target", ["directx", "opengl"])
 def test_generated_union_lane_views_take_words_at_once(translations, tmp_path, target):
     path = tmp_path / "write.cu"

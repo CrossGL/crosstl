@@ -10,6 +10,7 @@ from typing import (
 
 from ..aggregate_layouts import layout_struct_definitions, with_constant_extents
 from ..namespace_constants import NamespaceConstantValues
+from ..numeric_limits_constants import fold_numeric_limits_constants
 from ..static_member_constants import (
     discarded_instantiated_branch_spans,
     static_member_constant_substituter,
@@ -212,6 +213,7 @@ class MetalStaticMemberMixin:
         # and a false one raises. Integral and undecided conditions stay in the source for the translator's own
         # check (crosstl/translator/semantics/static_assertions.py), and CrossGL keeps their declarations.
         code = self._fold_concrete_type_trait_values(code)
+        code = fold_numeric_limits_constants(self, code)
         if "static_assert" not in code:
             return code
 

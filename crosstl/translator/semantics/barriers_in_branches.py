@@ -84,21 +84,22 @@ def share_barriers_in_branches(
         return 0
     facts = _Program(program, target)
     functions = None
+    uniformity = {} if align_exits else None
     changed = 0
     if share and not facts.initial_sync.isdisjoint(facts.branching):
         functions = workgroup_parameters(facts, kernels)
-        changed = _share_branches(facts, functions, target)
+        changed = _share_branches(facts, functions, target, uniformity)
     if align_exits:
         # A branch rewrite moves barriers and can introduce new calls and
         # declarations. Share the scan only when every body stayed intact.
         if changed:
             facts = _Program(program, target)
-            functions = None
-        _rewrite_exits(program, target, kernels, facts, functions)
+            functions = uniformity = None
+        _rewrite_exits(program, target, kernels, facts, functions, uniformity)
     return changed
 
 
-def _share_branches(facts, functions, target):
+def _share_branches(facts, functions, target, uniformity):
     changed = 0
     for function, uniform in functions.values():
         if not isinstance(function, A.FunctionNode) or not isinstance(
@@ -121,7 +122,12 @@ def _share_branches(facts, functions, target):
             and _uses_subgroups(facts, function)
         ):
             continue
-        changed += _Branches(facts, function, uniform).block(function.body)
+        rewrite = _Branches(facts, function, uniform)
+        changed += rewrite.block(function.body)
+        # opened() restores the original analysis after trying the branch
+        # with all invocations. Only unchanged bodies can use it for exits.
+        if uniformity is not None and not changed and id(function) in facts.returning:
+            uniformity[id(function)] = rewrite.values
     return changed
 
 

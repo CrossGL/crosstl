@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import re
 
+from ..semantics.common_group_memory import common_owners
+
 __all__ = ["borrowing_helper", "render_borrowing_helpers"]
 
 _GROUP_MEMORY = 32768
@@ -25,9 +27,13 @@ def borrowing_helper(codegen, function):
     """The name of the helper that finds the wave's number in the memory of ``function``, or ``None`` when the
     table has room beside that memory."""
     owners = codegen.hlsl_hoisted_groupshared_function_names_by_declaration
+    kernel = getattr(function, "name", None)
     total, largest = 0, (0, None, None)
-    for node, alias in codegen.hlsl_hoisted_groupshared_declarations:
-        if owners.get(id(node)) != getattr(function, "name", None):
+    for node, alias in [
+        *codegen.hlsl_hoisted_groupshared_declarations,
+        *codegen.hlsl_common_groupshared_declarations,
+    ]:
+        if owners.get(id(node)) != kernel and kernel not in common_owners(node):
             continue
         declared = str(codegen.hlsl_groupshared_declaration_type(node)).replace(" ", "")
         array = _ARRAY.fullmatch(declared)

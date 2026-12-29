@@ -5,7 +5,7 @@ import os
 import pytest
 
 from crosstl.translator.semantics.opencl_intrinsics import APPROXIMATE_MATH, OPENCL_MATH
-from tools.coverage import features, probes, runner
+from tools.coverage import features, opencl_results, probes, runner
 
 
 @pytest.mark.skipif(
@@ -25,12 +25,15 @@ def test_opencl_math_against_native_overloads():
     context = cl.Context([device])
     names = set(OPENCL_MATH) | {"cross", "mad", "fma"}
     assert len(names) == 43
-    kernels, sources = {}, []
+    kernels, sources, widths = {}, [], {}
     for feature in features.load("opencl", offline=True):
         name = feature.name
         if name not in names:
             continue
         native = probes.build(feature, "opencl")
+        widths[name] = (
+            4 if name == "cross" else 2 if opencl_results.accepts(feature) else 1
+        )
         probe = probes.build(feature, "crossgl")
         generated = runner.translate(probe.source, probe.suffix, "opencl", "cgl")
         assert f"{name}(" in generated
@@ -98,14 +101,14 @@ def test_opencl_math_against_native_overloads():
             results = []
             for index, entry in enumerate(entries):
                 # Compare all bits, including the sign of zero and NaN payloads.
-                values = np.full((8, 4 if name == "cross" else 1), index + 1, np.uint32)
+                values = np.full((8, widths[name]), index + 1, np.uint32)
                 output = buffer(values)
                 cl.Kernel(program, entry)(queue, (8,), (1,), *inputs, output)
                 cl.enqueue_copy(queue, values, output).wait()
                 results.append(values)
             for actual in results[1:]:
                 np.testing.assert_array_equal(results[0], actual, err_msg=name)
-        # The standard probes consume the primary result. Check all four secondary outputs too.
+        # Also check nontrivial out arguments, including vector components.
         output = np.array([-0.5] + [99.0] * 8, np.float32)
         stored = buffer(output)
         cl.Kernel(program, "compute_main")(queue, (1,), (1,), stored)
