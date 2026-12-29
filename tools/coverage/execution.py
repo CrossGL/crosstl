@@ -14,7 +14,8 @@ reference that naga 30 cannot lower to valid SPIR-V can also run there while its
 HLSL probes on a
 host without the harness's Direct3D 12 runtime run as the SPIR-V DXC writes. The two go through the same compiler, so a
 difference between them comes from the translation. A probe the compiler cannot
-lower keeps its validation result. On Vulkan, the half square and Slang half unpack have independent host checks. Other probes whose
+lower keeps its validation result. On Vulkan, the half square, Slang half unpack and HLSL half reinterpretations
+have independent host checks. Other probes whose
 SPIR-V declares a 16-bit float keep their validation result because lavapipe skips rounding through it.
 rust-gpu leaves out the dummy storage buffer of calls that read no arguments. In a matrix
 comparison, the other module can prove that this input is unused while both outputs stay at binding 1.
@@ -108,6 +109,7 @@ from . import (
     float_predicates,
     gles_compute,
     gles_vulkan,
+    half_words,
     lanes,
     lowering,
     opencl_compute,
@@ -193,7 +195,7 @@ _COUNTER_OPS = re.compile(
 _DRAW_PARAMETERS = re.compile(r"\b(gl_DrawID|gl_BaseVertex|gl_BaseInstance)\b")
 # lavapipe drops a conversion of a 32-bit float to 16 bits that is converted straight back, so a native probe that
 # rounds through a 16-bit float writes its unrounded input there. The half square checks conversion and product
-# rounding. Slang's unpack starts from packed binary16 words and checks both widened lanes on the host.
+# rounding. Slang's unpack starts from packed binary16 words. HLSL's reinterpretations use exact grid inputs.
 _FLOAT16 = re.compile(r"\bOpTypeFloat 16\b")
 # VK_KHR_shader_abort reports a fault to the host. No buffer readback can compare its messages.
 _ABORT = re.compile(r"^\s*OpAbortKHR\b", re.MULTILINE)
@@ -1131,6 +1133,199 @@ def _half_unpack(result: Result, assembly: str, data):
     return words
 
 
+def _hlsl_half_grid(
+    result: Result, assembly: str, data, signature: Signature, span: int
+):
+    """Read the original HLSL probe's float buffer on its exactly representable half grid."""
+    import numpy as np
+
+    feature = result.feature
+    if (
+        result.reference
+        or feature.language != "hlsl"
+        or feature.category != "function"
+        or feature.group != "intrinsics"
+        or feature.stage != "compute"
+        or feature.spelling
+        or feature.signature != signature
+        or len(data) != 1
+        or data[0].dtype != np.float32
+        or data[0].shape != (THREADS + SPAN,)
+    ):
+        return None
+    defined, buffers = _spirv_buffers(assembly)
+    if (
+        len(buffers) != 2
+        or defined[buffers[0]] != ("OpTypeFloat", ["32"])
+        or sorted(slot for _, slot in _BINDING.findall(assembly)) != ["0", "1"]
+    ):
+        return None
+
+    # The cast to int truncates toward zero and discards the sign of zero.
+    source = data[0][: THREADS + span]
+    if not np.all(np.abs(source) <= 4):
+        return None
+    grid = (source * 256).astype(np.int32).astype(np.float32) / 256
+    return defined, buffers[1], grid.astype(np.float16)
+
+
+def _half_reinterpret(result: Result, assembly: str, data):
+    """Check HLSL's half2 overloads on their existing grid of exactly representable inputs."""
+    import numpy as np
+
+    kind = {"asfloat16": "half", "asint16": "int16", "asuint16": "uint16"}.get(
+        result.feature.name
+    )
+    if not kind:
+        return None
+    signature = Signature(Type(kind, (2,)), (Param(Type("half", (2,))),))
+    probe = _hlsl_half_grid(result, assembly, data, signature, 1)
+    if probe is None:
+        return None
+    defined, output, values = probe
+
+    def converts(opcode, source, target):
+        for op, args in defined.values():
+            if (
+                op != opcode
+                or len(args) != 2
+                or not half_words.vector2(defined, args[0], target)
+            ):
+                continue
+            _, operand = defined.get(args[1], ("", []))
+            if operand and half_words.vector2(defined, operand[0], source):
+                return True
+        return False
+
+    # DXC widens the original half2 for asfloat16. The integer calls bitcast
+    # its two lanes first, then sign- or zero-extend them into the output.
+    half = ("OpTypeFloat", ["16"])
+    if kind == "half":
+        narrow, wide, extend = half, ("OpTypeFloat", ["32"]), "OpFConvert"
+    else:
+        sign = "1" if kind == "int16" else "0"
+        narrow = ("OpTypeInt", ["16", sign])
+        wide = ("OpTypeInt", ["32", sign])
+        extend = "OpSConvert" if kind == "int16" else "OpUConvert"
+        if not converts("OpBitcast", half, narrow):
+            return None
+    if not half_words.vector2(defined, output, wide) or not converts(
+        extend, narrow, wide
+    ):
+        return None
+
+    if kind == "half":
+        lanes = values.astype(np.float32)
+    elif kind == "int16":
+        lanes = values.view(np.int16).astype(np.int32)
+    else:
+        lanes = values.view(np.uint16).astype(np.uint32)
+    words = np.full(THREADS * WORDS, _UNWRITTEN, np.uint32)
+    words[: 2 * THREADS : 2] = lanes[:-1].view(np.uint32)
+    words[1 : 2 * THREADS : 2] = lanes[1:].view(np.uint32)
+    return words
+
+
+def _half_products(defined, output):
+    """Recognize DXC's half2 multiply, widening, lane sum and float accumulation."""
+    wide = ("OpTypeFloat", ["32"])
+    if defined[output] != wide:
+        return False
+    products, widened, lanes, sums = set(), set(), {}, set()
+    for ident, (op, args) in defined.items():
+        if (
+            op == "OpFMul"
+            and len(args) == 3
+            and half_words.vector2(defined, args[0], ("OpTypeFloat", ["16"]))
+        ):
+            products.add(ident)
+        elif (
+            op == "OpFConvert"
+            and len(args) == 2
+            and args[1] in products
+            and half_words.vector2(defined, args[0], wide)
+        ):
+            widened.add(ident)
+        elif (
+            op == "OpCompositeExtract"
+            and len(args) == 3
+            and args[1] in widened
+            and args[0] == output
+        ):
+            lanes[ident] = args[1:]
+        elif op == "OpFAdd" and len(args) == 3 and args[0] == output:
+            _, x, y = args
+            if x in sums or y in sums:
+                return True
+            if x in lanes and y in lanes:
+                left, i = lanes[x]
+                right, j = lanes[y]
+                if left == right and {i, j} == {"0", "1"}:
+                    sums.add(ident)
+    return False
+
+
+def _half_dot(result: Result, assembly: str, data):
+    """DXC on Vulkan rounds each product before summing. Slang can round the sum as well."""
+    import numpy as np
+
+    if result.feature.name != "dot2add" or result.into not in (
+        "",
+        "hlsl",
+        "rust",
+        "spirv",
+        "wgsl",
+        "glsl",
+        "gles",
+    ):
+        return None
+    pair = Param(Type("half", (2,)))
+    signature = Signature(Type("float"), (pair, pair, Param(Type("float"))))
+    probe = _hlsl_half_grid(result, assembly, data, signature, 4)
+    if probe is None:
+        return None
+    defined, output, grid = probe
+    if not _half_products(defined, output):
+        return None
+    # Adjacent invocations share a product. The fifth input is an unrounded float.
+    products = (grid[: THREADS + 1] * grid[2 : THREADS + 3]).astype(np.float32)
+    values = products[:-1] + products[1:] + data[0][4 : THREADS + 4]
+    words = np.full(THREADS * WORDS, _UNWRITTEN, np.uint32)
+    words[:THREADS] = values.view(np.uint32)
+    return words
+
+
+def _half_reference(result: Result, assembly: str, data):
+    """Exact words, diagnostic name, active length and rule for a checked binary16 probe."""
+    if half_words.accepts(result):
+        import numpy as np
+
+        if sorted(slot for _, slot in _BINDING.findall(assembly)) != ["0", "1"]:
+            return None
+        expected = half_words.prepare(
+            result.feature, *_spirv_buffers(assembly), data, THREADS, SPAN
+        )
+        if expected is None:
+            return None
+        words = np.full(THREADS * WORDS, _UNWRITTEN, np.uint32)
+        words[: len(expected)] = expected
+        return (
+            words,
+            result.feature.name,
+            len(expected),
+            "binary16 conversion in the low 16 bits",
+        )
+    if (words := _half_square(result, assembly, data)) is not None:
+        return words, "half square", THREADS, "binary16 input and product"
+    if (words := _half_unpack(result, assembly, data)) is not None:
+        return words, "half unpack", 2 * THREADS, "binary16 low and high lanes"
+    if (words := _half_reinterpret(result, assembly, data)) is not None:
+        return words, result.feature.name, 2 * THREADS, "binary16 input bits"
+    if (words := _half_dot(result, assembly, data)) is not None:
+        return words, "dot2add", THREADS, "binary16 products and binary32 sums"
+    return None
+
+
 def _case(
     identity: str,
     path: Path,
@@ -1143,10 +1338,9 @@ def _case(
     bit_query=None,
     slots=None,
     omitted_input=False,
-    half_unpack=None,
+    half_reference=None,
     receiver: BufferProbe | None = None,
     storage_write=None,
-    half_square=None,
     classification=None,
 ):
     import numpy as np
@@ -1162,13 +1356,8 @@ def _case(
             return bit_queries.check_native(bit_query, capture[identity])
         if receiver and identity.endswith("-native"):
             return receiver.check_native(output)
-        if half_square is not None or half_unpack is not None:
-            if half_square is not None:
-                expected, operation = half_square, "half square"
-                active, rule = THREADS, "binary16 input and product"
-            else:
-                expected, operation = half_unpack, "half unpack"
-                active, rule = 2 * THREADS, "binary16 low and high lanes"
+        if half_reference is not None:
+            expected, operation, active, rule = half_reference
             if (
                 capture[identity].shape != expected.shape
                 or capture[identity].dtype != expected.dtype
@@ -1413,13 +1602,20 @@ def _execute(
                 "OpAbortKHR terminates shader execution with a message to the host"
             )
             continue
-        square = unpack = None
-        if runs_as == "spirv" and any(_FLOAT16.search(text) for text in texts):
-            if selection["spirv"][0][0].id == "vulkan-lavapipe":
-                square = _half_square(result, texts[0], data)
-                unpack = _half_unpack(result, texts[0], data)
-            if square is None and unpack is None:
-                skipped[index] = "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
+        half_reference = None
+        # DXC can pack and unpack halves without declaring OpTypeFloat 16.
+        conversion = runtime == "vulkan-lavapipe" and half_words.accepts(result)
+        if runs_as == "spirv" and (
+            conversion or any(_FLOAT16.search(text) for text in texts)
+        ):
+            if runtime == "vulkan-lavapipe":
+                half_reference = _half_reference(result, texts[0], data)
+            if half_reference is None:
+                skipped[index] = (
+                    "its native SPIR-V lacks a verified half conversion and buffer layout"
+                    if conversion
+                    else "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
+                )
                 continue
         if runs_as == "spirv" and any(_UNREPEATABLE.search(text) for text in texts):
             skipped[index] = (
@@ -1429,7 +1625,7 @@ def _execute(
         if runs_as == "hlsl" and any(_UNREPEATABLE_HLSL.search(t) for t in texts):
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
-        if square is not None or unpack is not None:
+        if half_reference is not None:
             within, floating = None, False
         elif _cell(result):
             within = rounding(texts)
@@ -1508,10 +1704,9 @@ def _execute(
                 bit_query=bit_query if role == "native" else None,
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
-                half_unpack=unpack if role == "native" else None,
+                half_reference=half_reference if role == "native" else None,
                 receiver=receiver,
                 storage_write=view,
-                half_square=square if role == "native" else None,
                 classification=classification if role == "native" else None,
             )
             # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.

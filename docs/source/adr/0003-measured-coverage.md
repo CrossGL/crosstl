@@ -117,6 +117,26 @@ zeros and finite normal values into both positions. Check all 128 widened words,
 and every unused word against the host before comparing the translation bit for bit. Normalized integer
 unpacks still need a separate rounding check and remain outside this comparison.
 
+HLSL's `asfloat16`, `asint16` and `asuint16` probes truncate their two inputs to a 2⁻⁸ grid before
+converting them to binary16. Every point in their input range is exactly representable. Check the
+native SPIR-V for the two-lane conversion and, for integer results, the bitcast and signed or unsigned
+extension. Verify every returned word and all untouched padding on the host before comparing either
+a row or a translation pair bit for bit. Slang's `asfloat16` reads unrounded inputs and stays outside
+this check.
+
+For HLSL's `dot2add`, DXC on Vulkan multiplies two pairs of gridded values in binary16. It widens
+the products before adding them and then adds an unrounded binary32 accumulator. Require that
+operation sequence in the native SPIR-V and verify all 64 results and the untouched words against
+the host calculation. Slang can round the sum to binary16 and needs its own check. DirectX keeps
+its native operation and runtime checks.
+
+On lavapipe, the HLSL and Slang `f16tof32` and `f32tof16` probes check each component of a two-word
+conversion. Unpacking exercises nonzero upper bits that the shader must ignore. Packing includes the
+limits of normal binary16 values, ties and the nearest float on each side. Check both signs of zero,
+all 128 active words and the untouched padding against an independent host conversion before judging
+the translation. DXC uses two pack or unpack operations. Slang converts through an unsigned 16-bit
+vector bitcast. Slang's `f32tof16_` returns a half value directly and stays outside this check.
+
 lavapipe can drop a float-to-half conversion immediately widened back to float. The scalar `half` probe
 instead multiplies two half operands. For this probe on lavapipe, require a native SPIR-V binary16 multiply
 and compare its readback against the host's binary16 conversion and product before checking the translation.
