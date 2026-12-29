@@ -5931,6 +5931,9 @@ class HLSLCodeGen(
         ):
             true_type = self.expression_result_type(getattr(expr, "true_expr", None))
             false_type = self.expression_result_type(getattr(expr, "false_expr", None))
+            # An arm that names a constant buffer is the structure in it.
+            true_type = constant_buffer_element(true_type) or true_type
+            false_type = constant_buffer_element(false_type) or false_type
             wide_integer_contract = self.hlsl_wide_integer_arithmetic_contract(
                 expr, "?:", true_type, false_type
             )

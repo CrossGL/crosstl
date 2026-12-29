@@ -763,6 +763,20 @@ class MetalExpressionTypeMixin:
                 )
             return pointer_type, qualifiers
 
+        if isinstance(operand, TernaryOpNode):
+            chosen, other = (
+                self.metal_address_provenance(UnaryOpNode("&", arm))
+                for arm in (operand.true_expr, operand.false_expr)
+            )
+            if chosen == other:
+                return chosen
+            raise MetalAddressProvenanceError(
+                "conditional",
+                "its two objects have different types or address spaces",
+                source_location,
+                operand_type,
+            )
+
         raise MetalAddressProvenanceError(
             "temporary expression",
             "only stored lvalues can initialize an inferred pointer",
@@ -904,6 +918,12 @@ class MetalExpressionTypeMixin:
                 pointer_type = self.expression_metal_type(expression.operand)
                 if self.metal_pointer_pointee_type_once(pointer_type) is not None:
                     return self.metal_addressable_storage_qualifiers(expression.operand)
+        if isinstance(expression, TernaryOpNode):
+            chosen, other = map(
+                self.metal_addressable_storage_qualifiers,
+                (expression.true_expr, expression.false_expr),
+            )
+            return chosen if chosen == other else None
         return None
 
     @scoped_type_query

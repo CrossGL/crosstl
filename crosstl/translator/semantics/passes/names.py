@@ -17,6 +17,7 @@ from ..block_parameters import specialize_block_parameters
 from ..buffer_array_arguments import pass_buffer_array_indices
 from ..buffer_array_pointers import index_buffer_array_pointers
 from ..component_addresses import write_component_subscripts
+from ..conditional_places import write_to_chosen_places
 from ..cooperative_vectors import lower_cooperative_vectors
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
@@ -48,6 +49,7 @@ from ..portable_opencl_math import lower_exported_opencl_math
 from ..program_words import STATIC_ASSERTIONS
 from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
+from ..reference_call_order import evaluate_writes_before_references
 from ..render_target_samples import lower_render_target_samples
 from ..resource_shadows import rename_resource_shadows
 from ..shared_atomic_types import (
@@ -132,6 +134,8 @@ def run(program, report, entry_point=None) -> None:
     bind_stage_functions(program)
     lower_cooperative_vectors(program, report.target)
     lower_struct_methods(program, report.target)
+    write_to_chosen_places(program, report.target)
+    evaluate_writes_before_references(program, report.target)
     lower_descriptor_heaps(program, report.target, report.source)
     # CUDA and HIP rebuild the statement lists. Other targets only
     # need this pass for arrays with a shared memory qualifier.
