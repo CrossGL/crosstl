@@ -46,7 +46,7 @@ from .narrow_storage import (
     keeps_source_layout,
     reports_constant_layouts,
 )
-from .structured_layouts import StructuredLayoutUnsupportedError, _Shapes
+from .structured_layouts import StructuredLayoutUnsupportedError, _layout, _Shapes
 
 __all__ = ["TARGETS", "mark_narrow_references", "read_constant_block_bytes"]
 
@@ -94,13 +94,19 @@ def _spaces_elements(shape):
 
 
 def _is_no_uniform(value_type, shapes):
-    """Whether WGSL has no uniform of ``value_type``: it allows a stride of 16 bytes only (WGSL section 14.4.4).
+    """Whether WGSL's own declaration of ``value_type`` is no uniform with the bytes of Metal (WGSL section 14.4.4).
 
     The importer marks a reference where a member lies elsewhere than under std140. In ``struct Args { float2 a[1];
-    float4 b; }`` none does, since an array of one element has no second one. The generator pads arrays of scalars.
+    float4 b; }`` none does, since an array of one element has no second one, but WGSL allows a stride of 16 bytes only
+    (the generator pads arrays of scalars). In ``struct Args { float3 a; Part b; }`` a ``Part`` of one ``int`` lies at
+    byte 16 under both rules, and at byte 12 in WGSL.
     """
     try:
-        return _spaces_elements(shapes.of(value_type, "a constant reference"))
+        shape = shapes.of(value_type, "a constant reference")
+        return (
+            _spaces_elements(shape)
+            or _layout(shape, "std430")[2] != _layout(shape, "metal")[2]
+        )
     except StructuredLayoutUnsupportedError:
         return False
 
@@ -108,7 +114,7 @@ def _is_no_uniform(value_type, shapes):
 def mark_narrow_references(program, target, source="") -> None:
     """Mark the constant references of ``program`` that hold narrow values with the layout of MSL.
 
-    Those that WGSL refuses for the stride of an array are marked too, and are then read from registers.
+    Those that WGSL would refuse as a uniform, or lay out with other rules, are marked too and read from registers.
     """
     if not isinstance(program, A.ShaderNode) or layout_rules(source) != "metal":
         return
