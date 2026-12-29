@@ -1437,7 +1437,7 @@ MLX_DIRECTX_QUANTIZED_FRONTIER_EVIDENCE = {
     "materialization": {
         "reachable_specialization_count": 5,
         "concrete_specialization_count": 3,
-        "pruned_candidate_count": 110861,
+        "pruned_candidate_count": 110807,
     },
     "native_16_bit_emission": {
         "status": "not-required-for-selected-entry",
@@ -1492,7 +1492,7 @@ MLX_DIRECTX_QUANTIZED_PRIVATE_POINTER_BOUNDARY_EVIDENCE = {
     "materialization": {
         "reachable_specialization_count": 10,
         "concrete_specialization_count": 8,
-        "pruned_candidate_count": 110861,
+        "pruned_candidate_count": 110807,
     },
     "source_contract": {
         "helper": "load_vector<T, U, values_per_thread, bits>",

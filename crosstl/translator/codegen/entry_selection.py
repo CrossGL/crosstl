@@ -9,11 +9,14 @@ from ..ast import ASTNode, FunctionCallNode, IdentifierNode, NamedType, StageMap
 from ..explicit_specializations import functions_by_called_name
 from ..semantics.declared_types import _dead_functions
 from ..stage_utils import STAGE_QUALIFIER_NAMES
+from .ast_walk import walk_ast_values
 from .hlsl_entry_arguments import entry_argument_owners
 from .stage_utils import function_stage_name
 
 __all__ = [
     "EntryPointSelectionError",
+    "EntryReach",
+    "MentionedStructures",
     "copy_with_entry",
     "entry_function_names",
     "entry_type_references",
@@ -52,6 +55,52 @@ def entry_type_references(root, walk):
     }
 
 
+_WORD = re.compile(r"\w+")
+
+
+def _words(root):
+    """The words of every string under ``root``: names, and the types that a name spells (``Pair<float>``)."""
+    texts = set()
+    for node in walk_ast_values(root):
+        for value in getattr(node, "__dict__", {}).values():
+            if isinstance(value, str):
+                texts.add(value)
+            elif isinstance(value, (list, tuple, set)):
+                texts.update(item for item in value if isinstance(item, str))
+            elif isinstance(value, dict):
+                texts.update(item for item in value.values() if isinstance(item, str))
+    return {word for text in texts for word in _WORD.findall(text)}
+
+
+class MentionedStructures:
+    """The structures that an entry's program names, found while its declarations are chosen.
+
+    A library of a thousand kernels has thousands of structures, and an entry uses a few of them. Written into every
+    entry's program, they made the output of a file grow with the square of its kernels.
+    """
+
+    def __init__(self, structures):
+        self._named = {}
+        for structure in structures:
+            self._named.setdefault(structure.name, []).append(structure)
+        self._mentioned = set()
+
+    def add(self, root):
+        """The structures that ``root`` names, directly or through their members, and nothing before it did."""
+        found = []
+        pending = _words(root)
+        while pending:
+            name = pending.pop()
+            if name in self._named and name not in self._mentioned:
+                self._mentioned.add(name)
+                found += self._named[name]
+                pending |= _words(self._named[name])
+        return found
+
+    def __contains__(self, structure):
+        return structure.name in self._mentioned
+
+
 _WGSL_ENTRY = re.compile(
     r"^@(vertex|fragment|compute)\b(?:\s*@workgroup_size\([^)]*\))?\s*fn\s+(\w+)", re.M
 )
@@ -64,54 +113,82 @@ def wgsl_entry_points(code):
     ]
 
 
-def entry_function_names(
-    ast, entry_functions, call_name, nodes, *, functions_by_name=None
-):
-    """The names of the functions ``entry_functions`` run, directly or through the module's initial values.
+class EntryReach:
+    """The functions that each of the entry points of a program runs, directly or through initial values.
 
     ``nodes(root)`` yields the nodes under a function or an initializer, and ``call_name(node)`` names the function a
     call runs. A module-level variable counts as used where its name appears. A caller may supply
-    ``functions_by_name`` when it already indexes this module and the selected stage's local helpers.
+    ``functions_by_name`` when it already indexes this module and the selected stage's local helpers. What a function
+    names is read once, however many entry points run it, so the program must not change in between.
     """
-    stages = getattr(ast, "stages", None) or {}
-    if functions_by_name is None:
-        functions = list(getattr(ast, "functions", None) or [])
-        for stage in stages.values():
-            functions += getattr(stage, "local_functions", None) or []
-        functions_by_name = functions_by_called_name(functions)
-    declarations = list(getattr(ast, "global_variables", None) or [])
-    declarations += getattr(ast, "constants", None) or []
-    for stage in stages.values():
-        declarations += getattr(stage, "local_variables", None) or []
-    initializers = {}
-    for declaration in declarations:
-        for field in ("initial_value", "value"):
-            value = getattr(declaration, field, None)
-            if isinstance(value, ASTNode):
-                name = getattr(declaration, "name", None)
-                initializers.setdefault(name, []).append(value)
 
-    names, visited = set(), set()
-    pending = list(entry_functions)
-    while pending:
-        root = pending.pop()
-        if id(root) in visited:
-            continue
-        visited.add(id(root))
-        for node in nodes(root):
-            if isinstance(node, IdentifierNode):
-                name = node.name
-                pending.extend(initializers.get(name, ()))
-            elif isinstance(node, FunctionCallNode):
-                name = call_name(node)
-            else:
+    def __init__(self, ast, call_name, nodes, *, functions_by_name=None):
+        self._call_name = call_name
+        self._nodes = nodes
+        stages = getattr(ast, "stages", None) or {}
+        if functions_by_name is None:
+            functions = list(getattr(ast, "functions", None) or [])
+            for stage in stages.values():
+                functions += getattr(stage, "local_functions", None) or []
+            functions_by_name = functions_by_called_name(functions)
+        self._functions = functions_by_name
+        declarations = list(getattr(ast, "global_variables", None) or [])
+        declarations += getattr(ast, "constants", None) or []
+        for stage in stages.values():
+            declarations += getattr(stage, "local_variables", None) or []
+        self._initializers = {}
+        for declaration in declarations:
+            for field in ("initial_value", "value"):
+                value = getattr(declaration, field, None)
+                if isinstance(value, ASTNode):
+                    name = getattr(declaration, "name", None)
+                    self._initializers.setdefault(name, []).append(value)
+        self._named = {}
+
+    def _names(self, root):
+        """The variables with an initial value and the functions that ``root`` names."""
+        key = id(root)
+        if key not in self._named:
+            variables, functions = set(), set()
+            for node in self._nodes(root):
+                if isinstance(node, IdentifierNode):
+                    name = node.name
+                    if name in self._initializers:
+                        variables.add(name)
+                elif isinstance(node, FunctionCallNode):
+                    name = self._call_name(node)
+                else:
+                    continue
+                if name and self._functions.get(name):
+                    functions.add(name)
+            self._named[key] = root, variables, functions
+        return self._named[key][1:]
+
+    def names(self, entry_functions):
+        """The names of the functions that ``entry_functions`` run."""
+        names, visited = set(), set()
+        pending = list(entry_functions)
+        while pending:
+            root = pending.pop()
+            if id(root) in visited:
                 continue
-            candidates = functions_by_name.get(name, ()) if name else ()
-            if candidates and name not in names:
+            visited.add(id(root))
+            variables, functions = self._names(root)
+            for name in variables:
+                pending.extend(self._initializers[name])
+            for name in functions - names:
                 names.add(name)
-                names.update(f.name for f in candidates if f.name)
-                pending.extend(candidates)
-    return names
+                names.update(f.name for f in self._functions[name] if f.name)
+                pending.extend(self._functions[name])
+        return names
+
+
+def entry_function_names(
+    ast, entry_functions, call_name, nodes, *, functions_by_name=None
+):
+    """The names of the functions ``entry_functions`` run: :class:`EntryReach` for one set of them."""
+    reach = EntryReach(ast, call_name, nodes, functions_by_name=functions_by_name)
+    return reach.names(entry_functions)
 
 
 def copy_with_entry(ast, entry, stage_types, reachable_names):

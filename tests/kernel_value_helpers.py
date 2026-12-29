@@ -54,5 +54,11 @@ def run_code(tmp_path, language, code, buffers, groups, dx_layout=False):
         pytest.skip(f"needs the {language} compiler")
     assembly = code
     if language:
-        assembly = execution.as_spirv(language, code, dx_layout=dx_layout)
+        diagnostics = []
+        assembly = execution.as_spirv(
+            language, code, dx_layout=dx_layout, diagnostics=diagnostics
+        )
+        if not assembly:
+            reason = "\n".join(diagnostics) or "no compiler diagnostics"
+            pytest.fail(f"{language} produced no SPIR-V: {reason}")
     return _run(tmp_path, env, assembly, buffers, groups)

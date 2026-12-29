@@ -14,6 +14,7 @@ REJECTED = "the probe itself is rejected: unsupported intrinsic"
 INVALID = "on vulkan-lavapipe, its native probe did not run (invalid)\ninvalid layout"
 MISSING = "slangc or spirv-dis is not installed"
 COUNTER = "native counter probe failed the host check: computes different results from the native probe\n"
+IMAGE = "native image probe failed the host check: computes different results from the native probe\n"
 SHARED = "native shared probe failed the host check: computes different results from the native probe\n"
 
 
@@ -203,6 +204,26 @@ def test_native_execution_requires_the_same_probe_and_device_even_after_compilat
     assert close.kind == "close"
 
 
+def test_runtime_array_layout_failures_wait_for_exact_readbacks():
+    device = "vulkan-lavapipe"
+    name = "RuntimeArray::index"
+    problem = (
+        f"on {device}, its native probe did not run (harness-error)\n"
+        "Unexpected Vulkan interface: storage binding 0 must be a runtime array of u32 with byte stride four"
+    )
+    failed = _row(_supported(name, unrun=[problem]), direction="input")
+    (finding,) = _rows(failed).findings
+    assert finding.key == "probe/rust/runtime/vulkan-lavapipe"
+    assert "storage binding 0" in finding.body
+    issue = _issue(finding)
+    passed = _supported(name, runtime=device)
+    assert _plan(_rows(failed), issue) == []
+    assert _plan(_rows(_row(passed, direction="output")), issue) == []
+    assert _plan(_rows(_row(_supported(name), direction="input")), issue) == []
+    (close,) = _plan(_rows(_row(passed, direction="input")), issue)
+    assert close.kind == "close"
+
+
 def test_linking_and_execution_on_one_device_give_distinct_verdicts():
     device = "opengl-llvmpipe"
     failure = f"on {device}, its native probe is rejected by the OpenGL driver"
@@ -380,6 +401,20 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
     "name,group,unchecked,reason",
     [
         (
+            "modf",
+            "math",
+            "mod",
+            "native OpenCL math results differ from the expected pair\n"
+            "Native word 9 is 0x00000000, expected -0 within 0.",
+        ),
+        (
+            "remquo",
+            "math",
+            "remainder",
+            "native OpenCL math results differ from the expected pair\n"
+            "Native word 1 is 0x00000000, expected 2 within 0.",
+        ),
+        (
             "as_float",
             "as-type",
             "as_half",
@@ -417,6 +452,12 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native work-item or workgroup result differs from the host grid",
         ),
         (
+            "convert_float_rtp",
+            "explicit-conversions",
+            "convert_double_rtp",
+            "native signed integer conversion differs from the expected binary32 words",
+        ),
+        (
             "get_global_linear_id",
             "work-item",
             "get_num_sub_groups",
@@ -427,6 +468,25 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "cl_khr_subgroup_shuffle",
             "sub_group_reduce_add",
             "native subgroup result differs from the verified lane layout",
+        ),
+        (
+            "vstoren",
+            "vector-data-load-and-store",
+            "vstore_halfn",
+            "native vector result differs from the expected words\n"
+            "Native word 3 is 0x3f800000, expected 0x40000000.",
+        ),
+        (
+            "shuffle2",
+            "miscellaneous-vector",
+            "shuffle4",
+            "native vector result differs from the expected words",
+        ),
+        (
+            "cross",
+            "geometric",
+            "dot",
+            "native vector result differs from the expected words",
         ),
     ],
 )
@@ -559,8 +619,34 @@ def _runtime_cell(target, *features, source="spirv"):
         (
             "function",
             "imageAtomicAdd",
-            "native image probe failed the host check: computes different results from the native probe\n"
-            "The returned words differ from the previous image contents.",
+            IMAGE + "The returned words differ from the previous image contents.",
+        ),
+        (
+            "function",
+            "imageLoad",
+            "its native probe has an invalid layout: expected 1 rgba32f image(s) at unit 8",
+        ),
+        (
+            "function",
+            "imageLoad",
+            IMAGE + "The returned RGBA words differ from the supplied image.",
+        ),
+        (
+            "function",
+            "imageSize",
+            IMAGE + "The returned dimensions differ from the supplied image extent.",
+        ),
+        ("function", "imageStore", IMAGE + "Expected a zero output word."),
+        (
+            "function",
+            "imageStore",
+            IMAGE
+            + "Image texel (1, 2) in image 0 is [-32.5 -35.5 -34.5 -33.5], expected [-35.5 -34.5 -33.5 -32.5].",
+        ),
+        (
+            "function",
+            "imageSize",
+            "native image probe failed the host check: writes outside its output buffer or into its input buffer",
         ),
         (
             "resource",
@@ -640,6 +726,53 @@ def test_unverified_shared_memory_exchanges_are_not_diagnoses(reason):
         linked=device,
         unrun=[f"on {device}, {reason}"],
     )
+    assert not _rows(_row(feature, language="gles")).findings
+
+
+@pytest.mark.parametrize(
+    "name,reason",
+    [
+        (
+            "imageLoad",
+            "its native probe has an invalid layout: expected 1 rgba32f image(s) at unit 4",
+        ),
+        (
+            "imageSize",
+            "its native probe has an invalid layout: expected 1 r32ui image(s) at unit 8",
+        ),
+        ("imageLoad", IMAGE + "Expected a zero output word."),
+        (
+            "imageSize",
+            IMAGE + "The returned RGBA words differ from the supplied image.",
+        ),
+        (
+            "imageStore",
+            IMAGE + "The returned dimensions differ from the supplied image extent.",
+        ),
+        (
+            "imageStore",
+            IMAGE
+            + "Image texel (1, 2) in image 1 is [1. 2. 3. 4.], expected [1. 3. 2. 4.].",
+        ),
+        (
+            "imageStore",
+            IMAGE + "Image texel (1, 2) in image 0 is [1. 2.], expected [1. 3. 2. 4.].",
+        ),
+        (
+            "imageStore",
+            IMAGE
+            + "Image texel (1, 2) in image 0 is [1. 2. 3. 4.], expected [1 2 3 4].",
+        ),
+        (
+            "imageStore",
+            IMAGE
+            + "Image texel (1, 2) in image 0 is [1. 2. ... 4.], expected [1 2 3 4].",
+        ),
+    ],
+)
+def test_image_function_reports_require_the_exact_resource_and_host_check(name, reason):
+    device = "opengles-llvmpipe"
+    feature = _supported(name, linked=device, unrun=[f"on {device}, {reason}"])
     assert not _rows(_row(feature, language="gles")).findings
 
 

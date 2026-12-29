@@ -451,6 +451,42 @@ def test_widened_textures_keep_the_source_rows_and_mip_levels(tmp_path, depth, a
         )
 
 
+@pytest.mark.parametrize("array", (0, 1))
+def test_gles_widens_storage_images_without_changing_texels(tmp_path, array):
+    source = _SEPARATE.replace("2D 0 0 0 1 Unknown", f"1D 0 {array} 0 2 Rgba32f")
+    translated = source.replace("1D", "2D").replace("Binding 3", "Binding 2")
+    original = vulkan_resources.declarations(source)
+    records = vulkan_resources.declarations(translated)
+    vulkan_resources.bind_texture_rows(records, source, target="gles")
+    lines = vulkan_resources.manifest(records, tmp_path).read_text().splitlines()
+    for index in (0, 1):
+        # A 2D view, 64 texels per row, one row per layer and a single mip.
+        assert list(map(int, lines[index].split()[5:12])) == [
+            1,
+            5 if array else 1,
+            64,
+            1,
+            1,
+            2 if array else 1,
+            1,
+        ]
+        assert (tmp_path / f"resource{index}.bin").read_bytes() == (
+            vulkan_resources.element_bytes(original[index], index)
+        )
+
+
+def test_gles_row_matching_preserves_storage_format_and_layers():
+    source = _SEPARATE.replace("2D 0 0 0 1 Unknown", "1D 0 0 0 2 Rgba32f")
+    for change in (
+        source.replace("1D", "2D").replace("Rgba32f", "R32f"),
+        source.replace("1D 0 0", "2D 0 1"),
+        _SEPARATE,
+    ):
+        records = vulkan_resources.declarations(change)
+        vulkan_resources.bind_texture_rows(records, source, target="gles")
+        assert records == vulkan_resources.declarations(change)
+
+
 def test_native_2d_images_and_unrelated_changes_keep_their_own_shape():
     records = vulkan_resources.declarations(_SEPARATE)
     for source in (

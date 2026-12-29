@@ -45,6 +45,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import WGSLRefusal
+from .wgsl_buffer_atomics import WEAK_COMPARE_NAME, WGSLCompareExchangeLoop
 from .wgsl_frexp_modf import is_two_argument_frexp_or_modf
 
 REFERENCE_PARAMETER_QUALIFIERS = ("inout", "out")
@@ -227,6 +228,9 @@ class WGSLParameterLoweringMixin:
             ):
                 # A pointer local may take a parameter's address only once the parameter is a var.
                 root = lvalue_root(node.operand)
+            elif isinstance(node, WGSLCompareExchangeLoop):
+                # A weak compare-exchange that fails writes the value it found.
+                root = lvalue_root(node.expected)
             elif isinstance(node, FunctionCallNode):
                 for index in self.reference_argument_indices_by_name(node):
                     if index < len(node.arguments):
@@ -244,7 +248,8 @@ class WGSLParameterLoweringMixin:
         """Argument positions that the callee takes by reference.
 
         Those of any overload of a declared function, and the written second
-        argument of the built-in ``frexp`` and ``modf`` (``wgsl_frexp_modf``).
+        argument of the built-in ``frexp`` and ``modf`` (``wgsl_frexp_modf``)
+        and of ``atomicCompareExchangeWeak``.
         """
         if not isinstance(call.function, IdentifierNode):
             return ()
@@ -253,6 +258,8 @@ class WGSLParameterLoweringMixin:
         overloads = getattr(self, "_function_overloads_by_name", {}).get(
             call.function.name, ()
         )
+        if not overloads and call.function.name == WEAK_COMPARE_NAME:
+            return (1,)
         indices = set()
         for function in overloads:
             for index, parameter in enumerate(getattr(function, "parameters", ())):

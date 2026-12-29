@@ -46,3 +46,25 @@ def test_a_kernel_declares_only_its_own_arguments(tmp_path, target):
         assert code.count("args_block") == codes["first"].count("args_block")
         if validators.available(LANGUAGES[target]):
             assert validators.validate(LANGUAGES[target], code).accepted
+
+
+def test_unselected_arguments_reserve_the_name_for_the_first_binding(tmp_path):
+    path = tmp_path / "bindings.metal"
+    # Same structure, different binding. Only the parameter attributes distinguish the blocks.
+    path.write_text(
+        SOURCE.replace(
+            "constant Shifts& args [[buffer(0)]]", "constant Scales& args [[buffer(2)]]"
+        ),
+        encoding="utf-8",
+    )
+    full = crosstl.translate_entries(str(path), "directx", NAMES, format_output=False)
+    selected = ["fourth", "third"]
+    subset = crosstl.translate_entries(
+        str(path), "directx", selected, format_output=False
+    )
+    assert list(subset) == selected
+    assert "cbuffer args_block : register(b0)" in full["first"]
+    for name in selected:
+        assert f"cbuffer {name}_args_block : register(b2)" in subset[name]
+        assert subset[name] == full[name]
+        assert "register(b0)" not in subset[name]

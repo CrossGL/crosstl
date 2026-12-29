@@ -62,6 +62,12 @@ Input probes are validated by emitting the imported CrossGL back to the source l
 on both the native round trip and the separate CrossGL output probes. Older reports checked OpenCL C input by
 translating to HLSL. The OpenCL C to HLSL cell now measures that translation separately with DXC.
 
+The Mojo coverage job also runs selected host tests with the pinned compiler. For boolean
+vectors it appends one CPU caller to a complete translated module and checks its results
+against the expected truth tables. This covers the generated signatures, scalar broadcasts
+and reductions over the logical lanes of padded vectors. These CPU checks give no GPU
+execution credit. Run them with `CROSSTL_COVERAGE_MOJO=/path/to/mojo python -m tools.coverage.mojo_native`.
+
 The SPIR-V to Metal cell builds the GLSL inputs locally. When DXC or slangc is absent on macOS,
 it can reuse the original assembly from a supported Linux compute input. The published input row
 keeps at most 16 modules of up to 16 KiB each. A digest binds each module to the current probe source,
@@ -100,6 +106,22 @@ on llvmpipe. The host checks the result of each lane, including the
 signed high-bit search and the distinct zero cases for a trailing-zero count and a bit position.
 Only a verified native result can establish a translation mismatch.
 
+GLSL and GLSL ES `intBitsToFloat` and `uintBitsToFloat` and Slang's integer `asfloat`
+overload carry finite binary32 words. The inputs vary the sign, exponent and fraction one bit
+at a time. The host checks the original words exactly, even if a translation introduces
+approximate arithmetic. Slang's scalar `bit_cast<int>` probe uses the full signed integer range.
+
+For bit-field extraction and insertion, GLSL, GLSL ES and SPIR-V use a constant zero offset.
+Slang and WGSL vary the offset and width, including fields that end at the sign bit. No field
+extends past the word. The host verifies zero and full-width fields, sign extension for signed
+extraction, zero extension for unsigned SPIR-V extraction and the bits outside an inserted field.
+
+Extended multiplication, addition with carry and subtraction with borrow write two three-lane
+vectors per invocation. GLSL, GLSL ES and SPIR-V write the low words first, followed by the
+high product words, carries or borrows. The host computes each pair independently, including
+negative signed products and both overflowing and non-overflowing unsigned inputs. The baseline
+uses the same two stores so their index calculations do not change the operation's semantic ID.
+
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
 at slot n: `tools/coverage/execution.py` gives the native probe and CrossTL's translation the same inputs through the
@@ -116,6 +138,26 @@ the native module must use `UnpackHalf2x16` and write two float32 lanes per invo
 zeros and finite normal values into both positions. Check all 128 widened words, including the sign of zero,
 and every unused word against the host before comparing the translation bit for bit. Normalized integer
 unpacks still need a separate rounding check and remain outside this comparison.
+
+HLSL's `asfloat16`, `asint16` and `asuint16` probes truncate their two inputs to a 2⁻⁸ grid before
+converting them to binary16. Every point in their input range is exactly representable. Check the
+native SPIR-V for the two-lane conversion and, for integer results, the bitcast and signed or unsigned
+extension. Verify every returned word and all untouched padding on the host before comparing either
+a row or a translation pair bit for bit. Slang's `asfloat16` reads unrounded inputs and stays outside
+this check.
+
+For HLSL's `dot2add`, DXC on Vulkan multiplies two pairs of gridded values in binary16. It widens
+the products before adding them and then adds an unrounded binary32 accumulator. Require that
+operation sequence in the native SPIR-V and verify all 64 results and the untouched words against
+the host calculation. Slang can round the sum to binary16 and needs its own check. DirectX keeps
+its native operation and runtime checks.
+
+On lavapipe, the HLSL and Slang `f16tof32` and `f32tof16` probes check each component of a two-word
+conversion. Unpacking exercises nonzero upper bits that the shader must ignore. Packing includes the
+limits of normal binary16 values, ties and the nearest float on each side. Check both signs of zero,
+all 128 active words and the untouched padding against an independent host conversion before judging
+the translation. DXC uses two pack or unpack operations. Slang converts through an unsigned 16-bit
+vector bitcast. Slang's `f32tof16_` returns a half value directly and stays outside this check.
 
 lavapipe can drop a float-to-half conversion immediately widened back to float. The scalar `half` probe
 instead multiplies two half operands. For this probe on lavapipe, require a native SPIR-V binary16 multiply
@@ -325,7 +367,7 @@ and version alongside the glslang diagnostic. In the translation matrix, the dri
 own ES probe alongside the shader translated from the recorded source language. Without such a driver
 these probes stay untested.
 
-The OpenCL C rows run scalar-buffer compute probes on a PoCL CPU device with PyOpenCL. Each pair uses the
+The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global
 invocation ID. For signed integer atomic probes, the output is preloaded and each work-item updates
@@ -339,6 +381,15 @@ A failed native launch or an incomplete reference leaves the probe unmeasured at
 reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
 cells do not use PoCL.
 
+The scalar OpenCL C calls to `fract`, `frexp`, `lgamma_r`, `modf`, `remquo` and `sincos` store both the return value
+and the value written through the private pointer in a `float2`. The host checks both lanes against
+the same binary32 inputs. These include both signs of the quotient and of the gamma function.
+Only the native sine, cosine and log gamma checks use an absolute tolerance. The comparison
+between kernels remains bitwise for these finite outputs. Exact checks include the sign of zero.
+Four generated helpers use a private scalar out argument. The host checks its declaration, writes
+and call site before launching the original source. More complex helpers, including the
+`sincos` round trip, leave the probe compile-only.
+
 The OpenCL work-item query probes use a one-dimensional grid with zero offsets and one work-item per
 group. The host checks linear IDs and the default values of queries for the inactive dimension.
 Workgroup votes, broadcasts, reductions and scans run all 64 lanes together. The host checks native
@@ -351,6 +402,12 @@ consecutive lanes. A separate dispatch checks lane IDs and the shape of the subg
 also queries the width and count of both compiled kernels. Missing extensions, an unfamiliar
 lane layout or a different subgroup shape leave the check unmeasured. Non-uniform subgroup
 arithmetic and votes require additional extensions and stay compile-only on this host.
+
+The OpenCL C probes for `convert_float(int)` and its four rounding modes include both signed limits
+and positive and negative halfway values at every spacing above the exact integer range of binary32.
+The host uses integer arithmetic to choose the representable neighbor, including ties to even, and
+checks the native word before comparing the translation. The device runs the full round trip,
+including its scalar rounding helper.
 
 For scalar float conversions to signed and unsigned 8-, 16- and 32-bit integers, the host also checks
 the native result independently. It exercises both odd and even halfway values and stays in range
@@ -366,6 +423,12 @@ the result with unbounded integers before comparing the final 32 bits. For `mul2
 both factors are signed 24-bit values and the product and sum fit in a signed word. The host
 checks the six scalar helpers emitted for bit counts, rotation and halving addition before
 launching those round trips. The 64-bit result of `upsample` does not fit this check.
+
+The OpenCL C vector probes check each output lane against independently computed words. The
+`vloadn` and `vstoren` rows exercise four floats at each of four bounded offsets in a private
+array. The `shuffle` and `shuffle2` rows check both selectors, including masks with high bits set.
+Small integer-valued operands keep all three components of `cross` exact and its fourth lane must
+be zero. The vector memory checks exclude the half-precision overloads.
 
 The eight packed byte dot products use adjacent 32-bit words. The host unpacks each byte
 with the signedness of its operand and applies saturation after adding the accumulator.
@@ -432,7 +495,10 @@ of Rust, Slang and SPIR-V modules. Losing the probe's entry point counts as a wr
 
 For CUDA, HIP, OpenCL C, GLSL, GLSL ES and Mojo, the checker also catches an empty compute entry when the
 original probe writes an output. For Mojo this check applies only to a single undecorated function
-containing just `pass` or a bare `return`. The OpenCL C rows compare known scalar buffer layouts before dispatch.
+containing just `pass` or a bare `return`. For CUDA, HIP and Mojo, the checker also catches a single
+entry that keeps the expected scalar inputs but reduces the probe to local initializers. Helper definitions,
+renamed buffers and unfamiliar pointer accesses leave this check inconclusive.
+The OpenCL C rows compare known scalar buffer layouts before dispatch.
 A missing output argument, an unused read-only output or a direct vector store at the scalar index
 counts as a wrong result even if Clang accepts the kernel. These source checks give no execution credit.
 Different launch shapes and unrecognised storage layouts alone do not establish a failure.
@@ -441,6 +507,12 @@ Each probe ends in one outcome: `supported` (translates, validates and, when exe
 raises a typed diagnostic), `wrong` (invalid or divergent output, or output with a comment saying CrossTL wrote a
 placeholder) or `untested` (no validator available). The score
 for a backend and direction is `supported / (supported + refused + wrong)`; `untested` is reported separately.
+
+A compiler timeout leaves the verdict unknown. A probe whose native reference timed out remains
+`untested`. A translation whose validation timed out stays in the `wrong` count so a slow compiler
+cannot raise the score. Both carry `validation_timeout` with the validator identity. The tracker
+groups these checks with the affected validator and keeps previous shader findings open until
+fresh evidence arrives. Only a successful check with the same validator clears the timeout.
 
 `python -m tools.coverage run [--backend B] [--direction input|output]` runs the probes locally and writes
 `coverage.json`. A language whose reference tool is missing comes out untested; `python -m tools.coverage tools`
@@ -501,6 +573,22 @@ remain at binding 1. The host supplies the same guarded buffers without changing
 Slang probes that need only those two buffers pin the slots explicitly when the input
 is unread. The check recognizes Slang's nonsemantic debug record for a global variable.
 An actual buffer access still prevents omission.
+
+Slang's `loadAligned<4>` and `storeAligned<4>` probes dispatch one invocation on lavapipe.
+The host supplies the device address of a separate guarded allocation through uniform
+binding 0. It verifies that the shader accesses a single signed 32-bit word through that
+entry, directly or by casting its unsigned 64-bit value. The ordinary input and result
+use bindings 1 and 2. The native result, pointed-to word and guards must match the host
+expectations before comparison. A store also writes zero to the result buffer, so comparing
+that buffer alone would miss an incorrect store. Other pointer layouts remain unmeasured.
+
+The Rust `RuntimeArray::index` and `RuntimeArray::index_mut` probes load a word through
+a permuted index. Rust casts an unsigned 32-bit input word to `usize`, while CrossGL reads
+the same word as `uint`. Before dispatch the host checks both SPIR-V modules for unsigned
+32-bit arrays at offset zero with a four-byte stride. The indices and results use bindings
+0 and 1. The array is at binding 8 in Rust input and its round trip, or 2 in CrossGL-generated
+Rust output. Neither method should modify the array. The host checks all eight native words
+against the expected permutation before comparing the translation.
 
 The HLSL `Append` and `IncrementCounter` probes dispatch one invocation to fix the queue
 index. Their ordinary output at u1 alone cannot expose a lost append. The Vulkan run

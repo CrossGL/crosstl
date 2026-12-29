@@ -112,6 +112,78 @@ def test_affine_reads_share_the_scan_for_nested_writes(monkeypatch):
         assert visits[id(root)] == 1
 
 
+def test_affine_scan_keeps_nested_accesses_once_and_skips_arithmetic_nodes():
+    program = crosstl.translator.parse("""shader Inputs {
+        uint touch(inout uint x) { x++; return x; }
+        void run(uint r) {
+            uint row = 2u;
+            uint sum = r + (1u + touch(row));
+            row = sum;
+            ++row;
+        }
+    }""")
+    run = program.functions[-1]
+    start, total, store, step = run.body.statements
+    call = total.initial_value.right.right
+    assignment = getattr(store, "expression", store)
+    update = getattr(step, "expression", step)
+    roots = [run.body, {"again": (total.initial_value,)}]
+    roots.append(roots)
+    # Traverse every wrapper, but hand only the reads, writes and possible
+    # escapes to the analysis. The repeated subtree must be visited once.
+    assert list(glsl_affine_relations._walk(roots)) == [
+        call,
+        call.arguments[0],
+        call.function,
+        total.initial_value.left,
+        update,
+        update.operand,
+        assignment,
+        assignment.right,
+        assignment.left,
+        total,
+        start,
+    ]
+
+
+def test_affine_unique_names_need_no_second_scan_for_shadowing(monkeypatch):
+    program = crosstl.translator.parse("""shader Declarations {
+        void run(uint r) {
+            uint row = r + (1u + 2u);
+            uint saved = row;
+        }
+    }""")
+    run = program.functions[0]
+    initial = run.body.statements[0].initial_value
+    visits = Counter()
+    walk = glsl_affine_relations._walk
+
+    def count(root):
+        visits[id(root)] += 1
+        yield from walk(root)
+
+    monkeypatch.setattr(glsl_affine_relations, "_walk", count)
+    relations = glsl_affine_relations._Relations(GLSLCodeGen(), run)
+    assert not relations._ambiguous(initial)
+    assert visits[id(initial)] == 1
+    assert visits[id(initial.right)] == 0
+
+
+def test_affine_scan_does_not_link_nested_shadowed_names():
+    program = crosstl.translator.parse("""shader Shadow {
+        void run(uint r) {
+            uint row = 9u;
+            { uint row = 3u; uint index = r + (row + 2u); }
+        }
+    }""")
+    run = program.functions[0]
+    initial = run.body.statements[1].statements[1].initial_value
+    relations = glsl_affine_relations._Relations(GLSLCodeGen(), run)
+    assert relations._ambiguous(initial)
+    assert initial in relations.symbols
+    assert all(name != "row" for _, _, name in relations.tracked.values())
+
+
 def test_affine_guard_with_an_opaque_call_states_no_fact():
     program = crosstl.translator.parse("""shader Conditions {
         bool ready() { return true; }

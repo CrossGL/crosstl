@@ -403,6 +403,8 @@ class Result:
     # The translated image view fixed by a host format or a typed surface
     # store. A stand-in may write the same bytes through a different view.
     storage_format: str = ""
+    # A timeout keeps the gap in the score, but proves neither rejection nor recovery.
+    validation_timeout: str = ""
 
     @property
     def rust_profile(self) -> str:

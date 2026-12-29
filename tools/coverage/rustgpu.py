@@ -25,14 +25,23 @@ TARGET = "spirv-unknown-vulkan1.1"
 # model only. The draw worker checks support before using these modules.
 FRAGMENT_CORE = "vulkan1.1-fragment-core"
 FRAGMENT_PRIMITIVE = "vulkan1.1-fragment-primitive"
+FRAGMENT_SAMPLE = "vulkan1.1-fragment-sample"
+FRAGMENT_VIEWPORT = "vulkan1.1-fragment-viewport"
 FRAGMENT_FLAGS = {
     FRAGMENT_CORE: (),
     FRAGMENT_PRIMITIVE: ("-Ctarget-feature=+Geometry",),
+    FRAGMENT_SAMPLE: ("-Ctarget-feature=+SampleRateShading",),
+    FRAGMENT_VIEWPORT: ("-Ctarget-feature=+MultiViewport",),
 }
 FRAGMENT_PROFILES = dict.fromkeys(
     {
         "fragment",
         "fragment-coordinate",
+        "fragment-depth",
+        "conservative-depth",
+        "point-coordinate",
+        "sample-mask",
+        "sample-mask-input",
         "front-facing",
         "discard",
         "flat-interpolation",
@@ -41,6 +50,9 @@ FRAGMENT_PROFILES = dict.fromkeys(
     FRAGMENT_CORE,
 )
 FRAGMENT_PROFILES["primitive-id"] = FRAGMENT_PRIMITIVE
+FRAGMENT_PROFILES["layer"] = FRAGMENT_PRIMITIVE
+FRAGMENT_PROFILES["viewport-index"] = FRAGMENT_VIEWPORT
+FRAGMENT_PROFILES["sample-index"] = FRAGMENT_SAMPLE
 # glam's to_euler selects pointers into a temporary vector inside the library. Optimize both probes
 # before validation to fold the constant axis selection. rust-gpu does not implement rustc's thin LTO.
 OPTIMIZED = "vulkan1.1-opt1"
@@ -101,6 +113,7 @@ CAPABILITIES = (
     "CullDistance",
     "DrawParameters",
     "SampleRateShading",
+    "SampleMaskPostDepthCoverage",
     "MultiViewport",
     "MultiView",
     "FragmentBarycentricKHR",
@@ -141,6 +154,7 @@ EXTENSIONS = (
     "SPV_KHR_shader_clock",
     "SPV_KHR_fragment_shader_barycentric",
     "SPV_EXT_shader_stencil_export",
+    "SPV_KHR_post_depth_coverage",
     # debug_printf! writes NonSemantic.DebugPrintf instructions.
     "SPV_KHR_non_semantic_info",
 )

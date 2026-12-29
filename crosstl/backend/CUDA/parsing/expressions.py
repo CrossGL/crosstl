@@ -14,6 +14,7 @@ from ..CudaAst import (
     TernaryOpNode,
     UnaryOpNode,
 )
+from ..function_literals import sizeof_expression
 from ..template_instances import explicit_instantiation_name
 
 
@@ -185,7 +186,7 @@ class CudaExpressionMixin:
         ):
             # ``sizeof x``: an expression may stand without parentheses, and a type may not.
             self.eat("IDENTIFIER")
-            return FunctionCallNode("sizeof", [self.parse_unary_expression()])
+            return sizeof_expression(self.parse_unary_expression())
         else:
             return self.parse_postfix_expression()
 
@@ -508,6 +509,8 @@ class CudaExpressionMixin:
         return part.replace("_", "").isalnum()
 
     def parse_function_call_node(self, function_name, args):
+        if function_name == "sizeof" and len(args) == 1:
+            return sizeof_expression(args[0])
         named_cast = self.parse_cpp_named_cast_call(function_name, args)
         if named_cast is not None:
             return named_cast
@@ -547,6 +550,11 @@ class CudaExpressionMixin:
         return function_arg
 
     def is_sizeof_type_operand(self):
+        if (
+            self.current_token[1] in {"__func__", "__FUNCTION__"}
+            and self.source_function_name
+        ):
+            return False
         type_end = self.skip_type_at_index(self.current_index)
         return (
             type_end is not None
@@ -652,6 +660,8 @@ class CudaExpressionMixin:
 
             name = self.current_token[1]
             self.eat("IDENTIFIER")
+            if name in {"__func__", "__FUNCTION__"} and self.source_function_name:
+                return self.function_name_literal()
             return name
         elif self.current_token[0] == "SCOPE":
             self.eat("SCOPE")

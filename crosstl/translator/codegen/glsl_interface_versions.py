@@ -173,6 +173,10 @@ _LAYOUT_ID_REQUIREMENTS = (
         ),
     ),
     (
+        frozenset({"post_depth_coverage"}),
+        GLSLRequirement("layout(post_depth_coverage)", 420, 310),
+    ),
+    (
         frozenset({"invocations"}),
         GLSLRequirement(
             "a geometry invocations layout", 400, 320, _GPU_SHADER5, _ES_GEOMETRY

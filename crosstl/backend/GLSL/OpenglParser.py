@@ -371,6 +371,7 @@ GEOMETRY_BUILTINS = {
 FRAGMENT_LAYOUT_QUALIFIERS = {
     "early_and_late_fragment_tests",
     "early_fragment_tests",
+    "post_depth_coverage",
     "depth_any",
     "depth_greater",
     "depth_less",

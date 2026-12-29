@@ -164,7 +164,7 @@ class CudaLambdaMixin:
         """The statements of the body, which the parser goes back in front of, or ``None``."""
         start = self.current_index
         try:
-            return self.parse_block()
+            return self.parse_in_function("operator()", self.parse_block)
         except SyntaxError:
             return None
         finally:

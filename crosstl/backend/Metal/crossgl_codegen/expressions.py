@@ -570,6 +570,10 @@ class MetalExpressionMixin:
                 getattr(expr, "source_location", None),
                 operation=f"method {expr.method}",
             )
+        # Before the object is written: writing it here and in the call doubles the work at each level of nested calls.
+        struct_method_call = self.generate_value_receiver_method_call(expr, is_main)
+        if struct_method_call is not None:
+            return struct_method_call
         obj = self.generate_postfix_operand(expr.object, is_main)
         args = ", ".join(self.generate_expression(arg, is_main) for arg in expr.args)
         method = expr.method
@@ -651,9 +655,6 @@ class MetalExpressionMixin:
                 return gather_compare_call
         if descriptor:
             return f"{descriptor['function']}({obj}, {args})"
-        struct_method_call = self.generate_value_receiver_method_call(expr, is_main)
-        if struct_method_call is not None:
-            return struct_method_call
         return f"{obj}.{method}({args})"
 
     def generate_member_access_expression(self, expr, is_main=False):

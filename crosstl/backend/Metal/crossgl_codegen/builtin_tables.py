@@ -172,6 +172,13 @@ class MetalBuiltinTableMixin:
         "saturate",
         "cross",
         "faceforward",
+        # The functions of matrices (MSL section 6.7).
+        "determinant",
+        "transpose",
+        # The derivatives of a fragment function (MSL section 6.8).
+        "dfdx",
+        "dfdy",
+        "fwidth",
         # Imported as nested max/min calls or a median helper (..portable_builtins).
         "max3",
         "min3",
@@ -210,6 +217,8 @@ class MetalBuiltinTableMixin:
         "cos": ("same", "floating", 1),
         "cosh": ("same", "floating", 1),
         "cospi": ("same", "floating", 1),
+        "dfdx": ("same", "floating", 1),
+        "dfdy": ("same", "floating", 1),
         "distance": ("element", "floating_vector", 2),
         "divide": ("same", "floating", 2),
         "dot": ("element", "floating_vector", 2),
@@ -226,6 +235,7 @@ class MetalBuiltinTableMixin:
         "fmin": ("same", "floating", 2),
         "fmod": ("same", "floating", 2),
         "fract": ("same", "floating", 1),
+        "fwidth": ("same", "floating", 1),
         "isfinite": ("bool_shape", "floating_bfloat", 1),
         "isinf": ("bool_shape", "floating_bfloat", 1),
         "isnan": ("bool_shape", "floating_bfloat", 1),

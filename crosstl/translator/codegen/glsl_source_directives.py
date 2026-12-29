@@ -141,6 +141,7 @@ ES_EXTENSIONS_ENABLED_BY_USE = frozenset(
         "GL_ARB_viewport_array",
         "GL_ARB_fragment_layer_viewport",
         "GL_ARB_shader_viewport_layer_array",
+        "GL_ARB_post_depth_coverage",
     }
 )
 

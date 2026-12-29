@@ -100,7 +100,7 @@ def _constants(feature):
 
 def accepts(result: Result) -> bool:
     """Only kernels with a known storage layout and workgroup size have a reference."""
-    from . import execution, gles_shared
+    from . import execution, gles_image_functions, gles_shared
 
     if result.feature.name in gles_shared.PROBES:
         return gles_shared.accepts(result.feature) and gles_shared.safe(
@@ -108,6 +108,11 @@ def accepts(result: Result) -> bool:
         )
 
     feature = result.feature
+    if (
+        feature.name in gles_image_functions.SIGNATURES
+        and not gles_image_functions.accepts(feature)
+    ):
+        return False
     if feature.name in gles_images.LAYERED and (
         feature.category != "resource"
         or feature.signature
@@ -118,13 +123,20 @@ def accepts(result: Result) -> bool:
         return False
     source = result.sources[0]
     inputs = execution.input_buffers(source)
-    if feature.name in bit_queries.GLES and (
-        not bit_queries.es_row(result)
-        or inputs != ("iin",)
-        or not re.search(r"\bint\s+iin\s*\[\s*\]\s*;", source)
-        or not re.search(r"\bivec3\s+outp\s*\[\s*\]\s*;", source)
-    ):
-        return False
+    if feature.name in bit_queries.GLES:
+        if not bit_queries.es_row(result):
+            return False
+        kind = feature.signature.params[0].type.scalar
+        buffer = "uin" if kind == "uint" else "iin"
+        output = "uvec3" if kind == "uint" else "ivec3"
+        if feature.signature.result.scalar == "float":
+            output = "vec3"
+        if (
+            inputs != (buffer,)
+            or not re.search(rf"\b{kind}\s+{buffer}\s*\[\s*\]\s*;", source)
+            or not re.search(rf"\b{output}\s+outp\s*\[\s*\]\s*;", source)
+        ):
+            return False
     return bool(
         result.feature.target != "vulkan"
         and inputs
@@ -289,7 +301,7 @@ def compare(
         sampled = feature if feature in gles_samplers.PROBES else None
         bit_reference = None
         if feature in bit_queries.GLES:
-            values = execution.inputs("iin")
+            values = execution.inputs(names[0])
             bit_reference = bit_queries.es_words(
                 feature, values, execution.THREADS, execution._UNWRITTEN
             )
@@ -310,7 +322,12 @@ def compare(
         vectors, width = _shape(native, kind)
         # Each three-component vector, including a matrix column, occupies four words.
         stride = 4 if width == 3 else width
-        count = execution.THREADS * (vectors * stride or execution.WORDS)
+        # Extended integer arithmetic stores two three-component vectors per invocation.
+        count = (
+            bit_reference.size
+            if bit_reference is not None
+            else execution.THREADS * (vectors * stride or execution.WORDS)
+        )
         initial = np.full(
             count + execution.WORDS, execution._UNWRITTEN, dtype=np.uint32
         )

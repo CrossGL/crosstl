@@ -70,7 +70,14 @@ def _children(node):
     for field, value in vars(node).items():
         if value is None or type(value) is str:
             continue
-        if field in _SKIPPED or (call and field in _CALLEE_FIELDS):
+        if field in _SKIPPED:
+            continue
+        # A function's name is no variable, but the receiver of ``values.length()`` is one.
+        if (
+            call
+            and field in _CALLEE_FIELDS
+            and not isinstance(value, A.MemberAccessNode)
+        ):
             continue
         if not isinstance(value, _CHILD_VALUES):
             continue
@@ -355,15 +362,8 @@ def separate_pointer_names(program, is_pointer=None) -> None:
         parameters = [p.name for p in function.parameters or []]
         types = {}
         shared = set()
-        buffers = set()
         for parameter in function.parameters or []:
             types.setdefault(parameter.name, []).append(parameter.param_type)
-            # Storage parameters keep their name until length() is resolved.
-            # Renaming a shadowing local early can bind its length to the buffer.
-            if isinstance(parameter.param_type, A.ArrayType) and any(
-                str(q).lower() == "buffer" for q in parameter.qualifiers or []
-            ):
-                buffers.add(parameter.name)
         for node in function.body.walk():
             if isinstance(node, A.VariableNode):
                 types.setdefault(node.name, []).append(node.var_type)
@@ -376,7 +376,7 @@ def separate_pointer_names(program, is_pointer=None) -> None:
             and (
                 name in shared
                 or any(map(is_pointer, found))
-                or (arrays and name not in buffers and _are_other_arrays(found))
+                or (arrays and _are_other_arrays(found))
             )
         }
         if names:

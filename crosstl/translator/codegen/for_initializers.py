@@ -38,6 +38,17 @@ def _split_declaration(text):
     return match.group("prefix"), declarator
 
 
+def _outside_braces(text):
+    """``text`` without what braces enclose, such as the statements of a lambda."""
+    kept, depth = [], 0
+    for char in text:
+        depth += char == "{"
+        if not depth:
+            kept.append(char)
+        depth -= char == "}"
+    return "".join(kept)
+
+
 def join_for_initializer(parts, declarations, target):
     """One initializer for the generated ``parts``; ``declarations[i]`` says whether part ``i`` declares a variable.
 
@@ -45,7 +56,7 @@ def join_for_initializer(parts, declarations, target):
     different types, or one of them needs more than one statement.
     """
     parts = [str(part).strip().rstrip(";").strip() for part in parts]
-    if any(";" in part for part in parts):
+    if any(";" in _outside_braces(part) for part in parts):
         raise ForInitializerError(
             "a for-loop initializer item needs more than one statement", target=target
         )

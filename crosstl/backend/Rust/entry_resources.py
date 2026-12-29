@@ -211,11 +211,30 @@ class RustEntryResourceMixin:
             self.entry_program_declarations.append(declaration)
         return True
 
+    def entry_image_array_type(self, param_type):
+        """Expose the array to indexing when an entry parameter names an alias of an image array."""
+        if not isinstance(param_type, str):
+            return param_type
+        resolved = self.entry_alias_target(param_type)
+        if resolved != param_type:
+            array = self.split_array_type(resolved)
+            if array:
+                element = self.entry_alias_target(array[0])
+                if self.parse_image_macro_type(element):
+                    return element + array[1]
+        return param_type
+
     def entry_image_format(self, param):
         """The CrossGL format attribute of a storage image parameter (``rgba32f``), else ``None``."""
         raw_type = str(getattr(param, "vtype", "") or "").strip()
         raw_type = re.sub(r"^&\s*(?:'\w+\s+)?(?:mut\s+)?", "", raw_type)
-        config = self.parse_image_macro_type(self.entry_alias_target(raw_type))
+        image_type = self.entry_alias_target(raw_type)
+        # The format belongs to every element of a descriptor array. The array
+        # itself and the element may name type aliases independently.
+        array = self.split_array_type(image_type)
+        if array:
+            image_type = self.entry_alias_target(array[0])
+        config = self.parse_image_macro_type(image_type)
         if not config or config.get("sampled") is not False:
             return None
         image_format = str(config.get("format") or "").rsplit("::", 1)[-1].strip()

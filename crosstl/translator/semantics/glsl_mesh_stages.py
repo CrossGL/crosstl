@@ -330,14 +330,18 @@ def _stage_functions(program, stage):
     return functions
 
 
-def _payload_variables(program, stage):
+def _payloads(variables):
     return [
         variable
-        for variable in [
-            *(getattr(program, "global_variables", None) or []),
-            *(getattr(stage, "local_variables", None) or []),
-        ]
+        for variable in variables or []
         if isinstance(variable, A.VariableNode) and _names(variable) & _TASK_PAYLOAD
+    ]
+
+
+def _payload_variables(program, stage):
+    return [
+        *_payloads(getattr(program, "global_variables", None)),
+        *_payloads(getattr(stage, "local_variables", None)),
     ]
 
 
@@ -349,10 +353,12 @@ def _payload_users(program):
     """
     users = {}
     names_by_function = {}
+    # A library's kernels all see the same global variables.
+    shared = _payloads(getattr(program, "global_variables", None))
     for stage in _stages(program):
         if getattr(stage, "entry_point", None) is None:
             continue
-        variables = _payload_variables(program, stage)
+        variables = [*shared, *_payloads(getattr(stage, "local_variables", None))]
         if not variables:
             continue
         used = set()

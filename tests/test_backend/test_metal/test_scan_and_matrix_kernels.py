@@ -165,7 +165,8 @@ def test_a_longer_array_than_the_source_has_is_refused(tmp_path):
         _translate(tmp_path, source, "directx")
 
 
-# Two kernels pass arrays of one name, whose size is a constant at file scope, and two buffers each to a helper.
+# Two kernels pass arrays of one name, whose size is a constant at file scope, and two buffers each to a helper. A
+# target that declares group memory outside the kernels declares one array for both.
 NAMED_SIZE = HEADER + """
 constant constexpr auto lanes = 32u;
 inline void rotate(device float* o, threadgroup float* sums, float v, uint lane) {
@@ -191,10 +192,16 @@ kernel void second(device float* o [[buffer(0)]], device float* p [[buffer(1)]],
 def test_a_helper_is_written_once_for_a_threadgroup_array(tmp_path, size):
     source = NAMED_SIZE.replace("sums[lanes];", f"sums[{size}];")
     code = _translate(tmp_path, source, "directx")
-    assert re.findall(r"groupshared float (\w+)\[(\w+)\];", code) == [
-        ("first_sums", size),
-        ("second_sums", size),
-    ]
+    declared = re.findall(r"groupshared float (\w+)\[(\w+)\];", code)
+    assert declared == [("sums_1", size)]
+    assert len(re.findall(r"void rotate\w*\([^;{]*\)\s*\{", code)) == 1
+
+
+def test_arrays_of_two_sizes_stay_apart(tmp_path):
+    source = NAMED_SIZE.replace("sums[lanes];", "sums[64];", 1)
+    code = _translate(tmp_path, source, "directx")
+    declared = re.findall(r"groupshared float (\w+)\[(\w+)\];", code)
+    assert declared == [("first_sums", "64"), ("second_sums", "lanes")]
     assert len(re.findall(r"void rotate\w*\([^;{]*\)\s*\{", code)) == 2
 
 

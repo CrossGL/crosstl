@@ -141,6 +141,13 @@ def _attribute(attributes, name):
     return None
 
 
+def _forces_early_tests(attribute):
+    """Whether ``attribute`` is naga's request for depth and stencil tests before the fragment shader."""
+    return attribute.name == "early_depth_test" and [
+        getattr(argument, "name", None) for argument in attribute.args
+    ] == ["force"]
+
+
 class _FunctionState:
     def __init__(self, name, return_type, stage=None):
         self.name = name
@@ -540,8 +547,11 @@ class WgslToCrossGLConverter(PointerParameterMixin, ExpressionMixin):
             if return_type
             else ""
         )
+        early_tests = False
         for attribute in function.attributes:
-            if attribute.name not in (
+            if _forces_early_tests(attribute) and stage == "fragment":
+                early_tests = True
+            elif attribute.name not in (
                 *_STAGES,
                 "workgroup_size",
                 *_IGNORED_FUNCTION_ATTRIBUTES,
@@ -551,6 +561,8 @@ class WgslToCrossGLConverter(PointerParameterMixin, ExpressionMixin):
                     function.line,
                 )
         lines = [f"{stage} {{"]
+        if early_tests:
+            lines.append("    layout(early_fragment_tests) in;")
         prologue = []
         if stage == "compute":
             lines.append(f"    {self._workgroup_size(function)}")

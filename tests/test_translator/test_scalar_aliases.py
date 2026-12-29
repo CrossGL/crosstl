@@ -797,20 +797,26 @@ def test_entry_scope_preserves_transitive_type_dependencies(
 
 
 @pytest.mark.parametrize("generator", [MetalCodeGen, GLSLCodeGen])
-def test_entry_scope_keeps_aliases_for_retained_structs(generator):
+@pytest.mark.parametrize(
+    "body, structs, aliases",
+    [
+        ("", [], []),
+        ("Payload p; p.field = 1;", ["Payload"], ["Base", "Value"]),
+    ],
+    ids=["unused", "used"],
+)
+def test_entry_scope_keeps_aliases_for_retained_structs(
+    generator, body, structs, aliases
+):
     ast = parse("""shader Dependencies {
     typedef int Base;
     typedef Base Value;
     struct Payload { Value field; };
-    compute { @stage_entry void selected() {} }
-}""")
+    compute { @stage_entry void selected() { BODY } }
+}""".replace("BODY", body))
     scoped = generator().entry_scoped_ast(ast, "selected")
-    names = [node.name for node in scoped.global_variables]
-    if generator is MetalCodeGen:
-        assert scoped.structs == [] and names == []
-    else:
-        assert [node.name for node in scoped.structs] == ["Payload"]
-        assert names == ["Base", "Value"]
+    assert [node.name for node in scoped.structs] == structs
+    assert [node.name for node in scoped.global_variables] == aliases
 
 
 def _reference_alias_project(tmp_path, target, syntax, address_space):

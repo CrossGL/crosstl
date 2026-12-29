@@ -203,8 +203,7 @@ from crosstl.project.metal_source_scans import (
     read_metal_string,
 )
 from crosstl.project.namespace_alias_scopes import (
-    alias_visible_at,
-    alias_visible_in_scope,
+    AliasScopes,
     reopened_namespace_scopes,
 )
 from crosstl.project.source_closure_memo import (
@@ -21152,6 +21151,26 @@ def _canonicalize_metal_template_aliases(
     return working
 
 
+# What the search for alias declarations stops at: a literal, a comment or a declaration.
+_METAL_ALIAS_DECLARATION_TOKEN = re.compile(
+    r"[\"']|//|/\*|(?<![A-Za-z0-9_])(?:typedef|using)(?![A-Za-z0-9_])"
+)
+_METAL_CODE_TOKEN = re.compile(r"[\"']|//|/\*|[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _metal_after_non_code(preprocessor: Any, source: str, start: int) -> int | None:
+    """Where the literal or comment at ``start`` ends, the end of the source for an open comment, or ``None``."""
+    if source[start] in "\"'":
+        return start + preprocessor._read_string(source, start)[1]
+    if source.startswith("//", start):
+        end = source.find("\n", start)
+        return len(source) if end == -1 else end + 1
+    if source.startswith("/*", start):
+        end = source.find("*/", start + 2)
+        return len(source) if end == -1 else end + 2
+    return None
+
+
 def _inline_metal_concrete_using_template_aliases(
     preprocessor: Any,
     source: str,
@@ -21229,40 +21248,28 @@ def _inline_metal_concrete_using_template_aliases(
             list(excluded_spans),
         )
     )
-    aliases: list[dict[str, Any]] = []
+    scopes = AliasScopes(block_spans)
+    aliases = scopes.aliases
     constant_scans: dict[tuple[int, int], DeclarationScan] = {}
     alias_spans: list[tuple[int, int]] = []
     excluded = list(excluded_spans)
     i = 0
     while i < len(source):
-        if source[i] in "\"'":
-            _literal, consumed = preprocessor._read_string(source, i)
-            i += consumed
-            continue
-        if source.startswith("//", i):
-            end = source.find("\n", i)
-            if end == -1:
-                break
-            i = end + 1
-            continue
-        if source.startswith("/*", i):
-            end = source.find("*/", i + 2)
-            if end == -1:
-                break
-            i = end + 2
-            continue
+        token = _METAL_ALIAS_DECLARATION_TOKEN.search(source, i)
+        if token is None:
+            break
+        i = token.start()
         span = preprocessor._containing_span(i, excluded)
         if span is not None:
             i = span[1]
             continue
-        if not (source[i].isalpha() or source[i] == "_"):
-            i += 1
+        after = _metal_after_non_code(preprocessor, source, i)
+        if after is not None:
+            i = after
             continue
 
-        ident, consumed = preprocessor._read_identifier(source, i)
-        if ident not in {"typedef", "using"}:
-            i += consumed
-            continue
+        ident = token.group()
+        consumed = len(ident)
 
         j = i + consumed
         raw_alias_type = ""
@@ -21306,7 +21313,7 @@ def _inline_metal_concrete_using_template_aliases(
                         continue
                     alias_type = (candidate.get("members") or {}).get(member)
                     break
-        scope_span = _metal_enclosing_block_span(block_spans, i)
+        scope_span = scopes.block(i)
         if alias_type is None or scope_span is None:
             i = semicolon + 1
             continue
@@ -21316,11 +21323,7 @@ def _inline_metal_concrete_using_template_aliases(
             i = semicolon + 1
             continue
         scope_end = scope_span[1]
-        scoped_aliases = {
-            str(alias["name"]): str(alias["type"])
-            for alias in aliases
-            if alias_visible_in_scope(alias, i, scope_end)
-        }
+        scoped_aliases = scopes.types(i)
         scoped_constants = _metal_local_integer_constants_before(
             source, scope_span, i, constant_scans
         )
@@ -21341,7 +21344,7 @@ def _inline_metal_concrete_using_template_aliases(
                 i,
             ),
         )
-        aliases.append(
+        scopes.add(
             {
                 "name": alias_name,
                 "type": alias_type,
@@ -21352,7 +21355,8 @@ def _inline_metal_concrete_using_template_aliases(
                 "reopened_scopes": reopened_namespace_scopes(
                     scope_span, semicolon + 1, namespace_spans
                 ),
-            }
+            },
+            scope_span,
         )
         alias_spans.append((i, semicolon + 1))
         i = semicolon + 1
@@ -21363,38 +21367,30 @@ def _inline_metal_concrete_using_template_aliases(
     replacements: list[tuple[int, int, str]] = [
         (alias["start"], alias["end"], "") for alias in aliases
     ]
+    alias_names = {str(alias["name"]) for alias in aliases}
     excluded_for_replacement = [*excluded, *alias_spans]
     i = 0
     while i < len(source):
-        if source[i] in "\"'":
-            _literal, consumed = preprocessor._read_string(source, i)
+        token = _METAL_CODE_TOKEN.search(source, i)
+        if token is None:
+            break
+        i = token.start()
+        ident = token.group()
+        consumed = len(ident)
+        embeds_alias = "_" in ident and ident in embedded_identifier_names
+        if ident[0] in "\"'/" or embeds_alias or ident in alias_names:
+            span = preprocessor._containing_span(i, excluded_for_replacement)
+            if span is not None:
+                i = span[1]
+                continue
+            after = _metal_after_non_code(preprocessor, source, i)
+            if after is not None:
+                i = after
+                continue
+        else:
             i += consumed
             continue
-        if source.startswith("//", i):
-            end = source.find("\n", i)
-            if end == -1:
-                break
-            i = end + 1
-            continue
-        if source.startswith("/*", i):
-            end = source.find("*/", i + 2)
-            if end == -1:
-                break
-            i = end + 2
-            continue
-        span = preprocessor._containing_span(i, excluded_for_replacement)
-        if span is not None:
-            i = span[1]
-            continue
-        if not (source[i].isalpha() or source[i] == "_"):
-            i += 1
-            continue
-        ident, consumed = preprocessor._read_identifier(source, i)
-        qualified_candidates = [
-            alias
-            for alias in aliases
-            if alias["name"] == ident and alias_visible_at(alias, i)
-        ]
+        qualified_candidates = scopes.named(ident, i) if ident in alias_names else []
         qualified = None
         if qualified_candidates and source[i + consumed : i + consumed + 2] == "::":
             member_start = i + consumed + 2
@@ -21419,15 +21415,10 @@ def _inline_metal_concrete_using_template_aliases(
         if candidates:
             alias = max(candidates, key=lambda item: int(item["end"]))
             replacements.append((i, i + consumed, str(alias["type"])))
-        elif "_" in ident and ident in embedded_identifier_names:
-            scope_span = _metal_enclosing_block_span(block_spans, i)
+        elif embeds_alias:
+            scope_span = scopes.block(i)
             if scope_span is not None:
-                scope_end = scope_span[1]
-                scoped_aliases = {
-                    str(alias["name"]): str(alias["type"])
-                    for alias in aliases
-                    if alias_visible_in_scope(alias, i, scope_end)
-                }
+                scoped_aliases = scopes.types(i)
                 scoped_constants = _metal_local_integer_constants_before(
                     source, scope_span, i, constant_scans
                 )
@@ -24092,7 +24083,8 @@ def _project_template_materialization_for_artifact(
                 late_template_replacements,
             )
         materialized = preprocessor._evaluate_static_assertions(materialized)
-    # Every concrete body exists now; read value variable templates at their uses.
+    # Every concrete body exists now; read value variable templates and ``numeric_limits`` at their uses.
+    materialized = fold_numeric_limits_constants(preprocessor, materialized)
     materialized = materialize_value_variable_templates(preprocessor, materialized)
     # Member lowering writes every member of a materialized struct specialization; one that no entry reaches
     # can name a helper specialization nothing materialized (`get_twiddle<float>` in a dead `write_strided`).

@@ -294,6 +294,7 @@ class SpirvModulePhaseMixin:
         # These readers share a stable program. Generic specializations and
         # newly built subtrees stay live, and emission can change bodies.
         self._metadata_walk = WalkedProgram(ast)
+        self._metadata_list_functions = None
         try:
             # Readers of the original tree need the same ordered declarations.
             # all_functions can additionally contain generated specializations.
@@ -301,6 +302,7 @@ class SpirvModulePhaseMixin:
             self._collect_spirv_function_metadata(ast, all_functions)
         finally:
             self._metadata_functions = None
+            self._metadata_list_functions = None
             self._metadata_walk = None
 
     def _collect_spirv_function_metadata(self, ast, all_functions):

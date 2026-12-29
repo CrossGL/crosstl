@@ -3,6 +3,7 @@
 import re
 
 from ..ast import (
+    BinaryOpNode,
     FunctionCallNode,
     VariableNode,
 )
@@ -345,6 +346,42 @@ class OpenGLMetalMathMixin:
         if target == "__crossgl_bfloat16_to_uint":
             return f"(floatBitsToUint({value}) >> 16u)"
         return f"{target}({value})"
+
+    def glsl_metal_math_operands(self, func_name, args, infos):
+        """The types and the texts of the operands of ``fabs``, ``fmin``, ``fmax`` or ``select``, once converted."""
+        condition_type = None
+        if func_name == "select":
+            condition_type = self.glsl_combined_boolean_type(args[2])
+        if condition_type is not None:
+            infos = [*infos[:2], self.glsl_value_type_info(condition_type)]
+            rendered = [self.generate_expression(arg) for arg in args[:2]]
+            rendered.append(
+                self.generate_expression_with_expected(args[2], condition_type)
+            )
+            return infos, rendered
+        rendered = [self.generate_expression(arg) for arg in args]
+        if func_name in {"fmin", "fmax"}:
+            return self.glsl_common_floating_operands(infos, rendered)
+        return infos, rendered
+
+    def glsl_combined_boolean_type(self, expression):
+        """The ``bvecN`` of ``a & b``, ``a | b`` or ``a ^ b`` with vectors of booleans, else ``None``.
+
+        GLSL combines integers only, so such an expression is written, and typed, as an integer vector.
+        """
+        if not isinstance(expression, BinaryOpNode) or self.map_operator(
+            expression.op
+        ) not in {"&", "|", "^"}:
+            return None
+        for operand in (expression.left, expression.right):
+            if self.glsl_combined_boolean_type(operand) is None:
+                info = self.glsl_value_type_info(
+                    self.glsl_source_expression_type(operand)
+                )
+                if info is None or info["family"] != "bool":
+                    return None
+        integers = self.map_type(self.glsl_source_expression_type(expression))
+        return integers.replace("ivec", "bvec") if integers[:4] == "ivec" else None
 
     def glsl_bitcast_operand_type(self, value_expr):
         """The type of a bit cast's operand, also for a built-in or atomic call that has no expression type.

@@ -36,6 +36,7 @@ import copy
 
 from .. import ast as A
 from ..codegen.generic_pointer_spaces import program_function_nodes
+from .builtin_input_reads import stage_entries
 from .hub_types import call_name, is_pure_callee, iter_functions, iter_structs
 from .memory_places import literal_int, pointee_type
 from .memory_pointer_arrays import is_pointer_array
@@ -53,7 +54,7 @@ from .rewrite import (
 from .scoped_walk import program_stages
 from .warp_helpers import HelperInliner
 
-__all__ = ["split_pointer_members"]
+__all__ = ["refused_pointer_members", "split_pointer_members"]
 
 # The targets whose output has no pointer that a structure could hold, whatever memory it points into. OpenCL C has one,
 # whose type names an address space that the declaration of a member often does not tell.
@@ -926,6 +927,53 @@ def _in_shared_memory(program, structs):
         )
         for declaration in declarations
     )
+
+
+def refused_pointer_members(program, target) -> bool:
+    """Whether the generator of ``target`` always refuses ``program`` for the pointers that its structures hold.
+
+    HLSL output writes such pointers itself in a program of one kernel only (:mod:`..codegen.resource_aggregates`).
+    """
+    if target != "directx" or len(program_stages(program)) < 2:
+        return False
+    holders = {
+        struct.name
+        for struct in program.structs or []
+        if isinstance(struct, A.StructNode)
+        and not getattr(struct, "generic_params", None)
+        and not _is_union_layout(struct)
+        for member in struct.members or []
+        if hasattr(member, "member_type")
+        and isinstance(_held_pointer(member), A.PointerType)
+    }
+    if not holders or _in_shared_memory(program, holders):
+        return False
+    entries = {id(entry) for _, entry, _, _ in stage_entries(program)}
+    taken, declared = set(), set()
+    for function in iter_functions(program):
+        names = taken if id(function) in entries else declared
+        for parameter in function.parameters or []:
+            names |= _type_names(parameter.param_type)
+        if isinstance(function.body, A.BlockNode):
+            for node in function.body.walk():
+                if isinstance(node, A.VariableNode):
+                    declared |= _type_names(node.var_type)
+    # The pointers in an argument buffer are resources of their own.
+    return bool(holders & declared) and not holders & _with_members(program, taken)
+
+
+def _with_members(program, names):
+    """``names`` and the types that the members of the structures of these names have."""
+    structs = {struct.name: struct for struct in iter_structs(program)}
+    found, pending = set(), list(names)
+    while pending:
+        name = pending.pop()
+        if name in found:
+            continue
+        found.add(name)
+        for member in getattr(structs.get(name), "members", None) or []:
+            pending.extend(_type_names(getattr(member, "member_type", None)))
+    return found
 
 
 def split_pointer_members(program, target, source="") -> None:

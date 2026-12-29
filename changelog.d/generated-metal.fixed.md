@@ -1,0 +1,6 @@
+- Metal files that naga writes (wgpu, Firefox) translate: library functions and fragment functions with their namespace, such as `metal::select` and `metal::discard_fragment`, `threadgroup` arguments and buffers without an index, arrays of atomics given by reference, `{}` for a matrix, and `as_type<packed_char4>(word)`. OpenGL output read a `threadgroup` structure without an index from a uniform block.
+- Metal structures that hold an atomic number and a vector, such as `{ atomic_uint n; float3 p; }`, are read at the right bytes in HLSL, OpenGL, SPIR-V and Slang output. Every member after the vector was 8 bytes off. `sizeof` and `alignof` of such structures are evaluated.
+- OpenGL output accepts vectors of comparisons that are combined with `&`, `|` or `^` as the condition of `select`.
+- WGSL output of a function that hands its own parameter to `atomicCompareExchangeWeak` compiles.
+- HLSL output compiles when the result of an atomic function on a signed number in a structure is not used.
+- Slang output stores the number of mip levels or samples of a texture in an unsigned variable. It was refused.

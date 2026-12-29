@@ -23,10 +23,15 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .declaration_scopes import FreshNames, read_names
 from .hub_types import call_name, iter_functions, type_from_node
+from .resource_array_variables import is_resource_array
 from .rewrite import child_slot_list, clone, get_child, replace_identifier, set_child
 from .scoped_walk import ScopedWalker
 
-__all__ = ["ArrayElementLoopError", "index_array_element_loops"]
+__all__ = [
+    "ArrayElementLoopError",
+    "index_array_element_loops",
+    "index_resource_array_loops",
+]
 
 _NATIVE = frozenset(
     {
@@ -226,15 +231,35 @@ class _Loops(ScopedWalker):
         return A.IdentifierNode(name)
 
 
+class _ResourceLoops(_Loops):
+    """The loops over arrays of textures, samplers and images only."""
+
+    def indexed(self, loop):
+        if isinstance(loop.iterable, A.RangeNode):
+            return loop
+        declared = self.scope.node_type(loop.iterable)
+        while isinstance(declared, A.ReferenceType):
+            declared = declared.referenced_type
+        return super().indexed(loop) if is_resource_array(declared) else loop
+
+
 def index_array_element_loops(program, target) -> None:
     """Write each loop over the elements of an array as a loop over its indices."""
     target = str(target or "").lower()
-    if target in _NATIVE or not isinstance(program, A.ShaderNode):
-        return
-    if any(
+    if target not in _NATIVE and _has_element_loops(program):
+        _Loops(program, target).run_program()
+
+
+def index_resource_array_loops(program, target) -> None:
+    """The same for the loops over arrays of resources, which no target but Metal has in either form."""
+    if _has_element_loops(program):
+        _ResourceLoops(program, target).run_program()
+
+
+def _has_element_loops(program):
+    return isinstance(program, A.ShaderNode) and any(
         isinstance(node, A.ForInNode)
         for function in iter_functions(program)
         if isinstance(getattr(function, "body", None), A.BlockNode)
         for node in function.body.walk()
-    ):
-        _Loops(program, target).run_program()
+    )

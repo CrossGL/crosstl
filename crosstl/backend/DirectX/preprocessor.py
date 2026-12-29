@@ -3,12 +3,14 @@
 import os
 import re
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple, Union
 
 from crosstl.translator.diagnostics import SourceSpan
 from crosstl.translator.preprocessor.engine import (
     DIRECTIVE_CODE,
     INCLUDE_CODE,
+    INCLUDE_DEPTH_CODE,
+    MAX_INCLUDE_DEPTH,
     PreprocessorError,
 )
 from crosstl.translator.preprocessor.macros import UnterminatedInvocation
@@ -26,6 +28,7 @@ from .macro_expansion import (
 )
 
 PRESERVED_SYSTEM_INCLUDE_SENTINEL = "__CROSSGL_HLSL_PRESERVED_INCLUDE__ "
+HEADER_EXTENSIONS = (".h", ".hh", ".hpp", ".hxx", ".cuh", ".hlsli", ".fxh", ".slangh")
 # ``\w`` on a str pattern is exactly ``str.isalnum()`` or ``_``.
 IDENTIFIER_CONTINUATION_RE = re.compile(r"\w*")
 INCLUDE_OPERAND_RE = re.compile(r"\"[^\"]+\"|<[^>]+>")
@@ -100,6 +103,11 @@ class HLSLPreprocessor:
 
     macro_dialect: MacroDialect = HLSL_MACROS
     toolkit_headers: FrozenSet[str] = HLSL_HEADERS
+    # ``#include_next`` is an extension of GCC and Clang. DXC, slangc and glslang reject it.
+    has_include_next = False
+    # Where ``#include_next`` goes on in a header found next to the file that includes it: after that file's own
+    # include path entry, as in Clang, or at the start of the include path, as in GCC and NVCC.
+    sibling_keeps_include_position = True
 
     def __init__(
         self,
@@ -119,6 +127,10 @@ class HLSLPreprocessor:
         self._macro_counter = 0
         self._include_depth = 0
         self._base_file: Optional[str] = None
+        # The include path entry that the file being read was found in, and the one of the last header found.
+        # None for a file that was not found through the include path.
+        self._include_position: Optional[int] = None
+        self._found_position: Optional[int] = None
         self._joined_line_numbers: Optional[List[int]] = None
         self._invocation_continues = False
         # The origin of the #include directive being read, and the origin of every line of the last output
@@ -135,6 +147,7 @@ class HLSLPreprocessor:
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
         self._macro_counter = 0
         self._include_depth = 0
+        self._include_position = self._position_of(file_path)
         self._base_file = file_path
         logical_lines = self._split_logical_lines(code)
         self._include_site = None
@@ -312,6 +325,16 @@ class HLSLPreprocessor:
                         del self.macros[name]
                 elif directive == "include":
                     output.emit_lines(self._process_include(rest, file_path, origin))
+                elif directive == "include_next":
+                    if not self.has_include_next:
+                        raise self._include_error(
+                            "#include_next is not supported by this language",
+                            origin,
+                            DIRECTIVE_CODE,
+                        )
+                    output.emit_lines(
+                        self._process_include(rest, file_path, origin, True)
+                    )
                 elif directive == "line":
                     line_info = self._handle_line_directive(rest)
                     if line_info is not None:
@@ -553,21 +576,36 @@ class HLSLPreprocessor:
         return params, remainder, is_variadic
 
     def _process_include(
-        self, rest: str, file_path: Optional[str], origin: Tuple
+        self,
+        rest: str,
+        file_path: Optional[str],
+        origin: Tuple,
+        after_current: bool = False,
     ) -> List[str]:
         """The output lines of what ``#include rest`` in ``file_path`` reads. Their origins name ``origin``, the
         directive's own, as the include site. Text that comes from no other file, such as a system include kept
         for the target, maps to the directive itself. A quoted header that is neither found nor part of
-        the toolkit is refused."""
+        the toolkit is refused. ``after_current`` reads ``#include_next rest`` (see :meth:`_find_header`).
+        """
         operand = self._include_operand(rest, origin)
-        included = self._handle_include(operand, file_path)
+        # Only passed when set: a handler that a caller overrides may not take it.
+        options = {"after_current": True} if after_current else {}
+        self._found_position = None
+        included = self._handle_include(operand, file_path, **options)
         if included is None and operand.startswith('"'):
             header = operand[1:].partition('"')[0]
             if header not in self.toolkit_headers:
                 raise self._include_error(f"'{header}' file not found", origin)
-            included = self._handle_include(f"<{header}>", file_path)
+            included = self._handle_include(f"<{header}>", file_path, **options)
         if included is None:
             return []
+        # The main file counts as a level, as in Clang and in the CrossGL preprocessor.
+        if self._include_depth + 1 >= MAX_INCLUDE_DEPTH and self._opens_file(included):
+            raise self._include_error(
+                f"#include nested deeper than {MAX_INCLUDE_DEPTH} levels",
+                origin,
+                INCLUDE_DEPTH_CODE,
+            )
         if isinstance(included, tuple):
             included_text, included_path = included
         else:
@@ -576,14 +614,27 @@ class HLSLPreprocessor:
         nested_lines = self._split_logical_lines(included_text)
         self._include_depth += 1
         outer_site, self._include_site = self._include_site, origin
+        outer_position = self._include_position
+        self._include_position = self._found_position
         try:
             nested = self._process_lines(nested_lines, included_path)
         finally:
             self._include_depth -= 1
             self._include_site = outer_site
+            self._include_position = outer_position
         if not isinstance(included, tuple) or included_path == file_path:
             nested.origins = [origin] * len(nested)
         return nested
+
+    def _opens_file(self, included: Union[str, Tuple[str, str]]) -> bool:
+        """Whether ``included`` is the text of a file. It is not for a header that is read only once and was
+        read before, or for a system include that is kept for the target."""
+        if not isinstance(included, tuple):
+            return False
+        text, path = included
+        if text.startswith(PRESERVED_SYSTEM_INCLUDE_SENTINEL):
+            return False
+        return bool(text) or self._canonical_path(path) not in self.pragma_once_files
 
     def _include_operand(self, rest: str, origin: Tuple) -> str:
         """The ``"header"`` or ``<header>`` that ``#include rest`` names. Anything else is macro replaced first
@@ -605,7 +656,7 @@ class HLSLPreprocessor:
         return PreprocessorError(reason, span=SourceSpan(file, line, 1), code=code)
 
     def _handle_include(
-        self, rest: str, file_path: Optional[str]
+        self, rest: str, file_path: Optional[str], after_current: bool = False
     ) -> Optional[Tuple[str, str]]:
         match = re.match(r"\s*([<\"])([^>\"]+)[>\"]", rest)
         if not match:
@@ -613,7 +664,9 @@ class HLSLPreprocessor:
         delimiter = match.group(1)
         target = match.group(2)
 
-        candidate = self._find_header(target, delimiter == '"', file_path)
+        candidate = self._find_header(
+            target, delimiter == '"', file_path, after_current
+        )
         if candidate is not None:
             if self._canonical_path(candidate) in self.pragma_once_files:
                 return "", candidate
@@ -634,24 +687,49 @@ class HLSLPreprocessor:
     ) -> Optional[str]:
         """The file that ``#include "target"`` (``quoted``) or ``#include <target>`` names: a quoted header is
         looked for next to ``file_path`` first, then on the include path. ``after_current`` searches only the
-        include path entries after the one that holds ``file_path``, as ``#include_next`` does; in a file that no
-        entry holds it searches the whole include path, as Clang does."""
-        search_paths: List[str] = []
-        if quoted and file_path and not after_current:
-            search_paths.append(os.path.dirname(file_path))
-        paths = list(self.include_paths)
-        if after_current and file_path:
-            directory = self._canonical_path(os.path.dirname(file_path))
-            for index, base in enumerate(paths):
-                root = self._canonical_path(base)
-                if directory == root or directory.startswith(root + os.sep):
-                    paths = paths[index + 1 :]
-                    break
-        search_paths.extend(paths)
-        for base in search_paths:
+        include path entries after the one that the current file was found in, as ``#include_next`` does. A file
+        that was not found through the include path searches all of it, and in the main file the directive is
+        an ``#include``, as in GCC and Clang, unless that file is itself a header on the include path.
+        """
+        search_paths: List[Tuple[Optional[int], str]] = []
+        position = self._include_position
+        in_main_file = not self._include_depth and position is None
+        if quoted and file_path and (not after_current or in_main_file):
+            sibling = position if self.sibling_keeps_include_position else None
+            search_paths.append((sibling, os.path.dirname(file_path)))
+        entries = list(enumerate(self.include_paths))
+        if after_current and position is not None:
+            # A directory that is listed again counts once.
+            start = position + 1
+            searched = {self._canonical_path(base) for _, base in entries[:start]}
+            entries = [
+                (index, base)
+                for index, base in entries[start:]
+                if self._canonical_path(base) not in searched
+            ]
+        search_paths.extend(entries)
+        for found, base in search_paths:
             candidate = os.path.join(base, target)
             if os.path.isfile(candidate):
+                self._found_position = found
                 return candidate
+        return None
+
+    def _position_of(self, file_path: Optional[str]) -> Optional[int]:
+        """The include path entry that ``file_path``, a header the caller names directly, belongs to: the one that
+        is its directory, or else the first one above it. A shader has none, wherever it is.
+        """
+        if not file_path or not os.fspath(file_path).lower().endswith(
+            HEADER_EXTENSIONS
+        ):
+            return None
+        directory = self._canonical_path(os.path.dirname(file_path))
+        roots = [self._canonical_path(base) for base in self.include_paths]
+        if directory in roots:
+            return roots.index(directory)
+        for index, root in enumerate(roots):
+            if directory.startswith(os.path.join(root, "")):
+                return index
         return None
 
     def _is_pragma_once(self, rest: str) -> bool:

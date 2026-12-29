@@ -53,6 +53,7 @@ from .constrained_call_carriers import constrained_call_carriers
 from .constrained_call_references import (
     allow_written_specializations,
     constrained_call_references,
+    spans_without_calls,
 )
 from .constrained_template_retention import (
     DeferredConstrainedCall as _DeferredConstrainedCall,
@@ -336,6 +337,7 @@ class MetalPreprocessor(
 
     macro_dialect = METAL_MACROS
     toolkit_headers = METAL_HEADERS
+    has_include_next = True
 
     def __init__(
         self,
@@ -934,8 +936,11 @@ class MetalPreprocessor(
 
         structs = self._find_concrete_struct_definitions(code)
         template_structs = self._find_template_structs(code)
+        untyped_spans = spans_without_calls(
+            calls, all_body_spans, template_spans, structs
+        )
         context = self._reachability_type_context(
-            code, template_spans, structs, template_structs
+            code, untyped_spans, structs, template_structs
         )
         # Bodies are only ever appended, and every context view is resolved at a
         # call position. A context of a shorter prefix therefore answers queries
@@ -1049,7 +1054,7 @@ class MetalPreprocessor(
 
             if call.argument_open >= len(context_code):
                 context = self._reachability_type_context(
-                    code, template_spans, structs, template_structs
+                    code, untyped_spans, structs, template_structs
                 )
                 context_code = code
             buffer_view, local_view = self._lazy_variable_type_views_at(
@@ -4019,8 +4024,10 @@ class MetalPreprocessor(
             text, line_num, in_expression, file_path, disabled_macros
         )
 
-    def _handle_include(self, rest: str, file_path: Optional[str]) -> Optional[str]:
-        included = super()._handle_include(rest, file_path)
+    def _handle_include(
+        self, rest: str, file_path: Optional[str], after_current: bool = False
+    ) -> Optional[str]:
+        included = super()._handle_include(rest, file_path, after_current)
         if included is not None or self.strict:
             return included
         include_target = rest.strip()

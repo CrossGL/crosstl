@@ -319,6 +319,13 @@ class MetalFunctionMixin:
                 continue
             if name not in layouts:
                 layouts.append(name)
+        # [[sample_mask, post_depth_coverage]] stands on the parameter; CrossGL has GLSL's stage layout.
+        if any(
+            attribute.name == "post_depth_coverage"
+            for parameter in getattr(func, "params", None) or []
+            for attribute in getattr(parameter, "attributes", None) or []
+        ):
+            layouts.append("post_depth_coverage")
         if not layouts:
             return ""
         return f"        layout({', '.join(layouts)}) in;\n"

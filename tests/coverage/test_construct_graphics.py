@@ -350,6 +350,22 @@ def test_pipeline_probes_use_each_languages_fragment_built_ins_and_modes():
         assert listed & names == names - missing, language
 
 
+def test_stencil_reference_modes_only_apply_to_the_vulkan_path():
+    for language, mode in (
+        ("hlsl", "#ifdef __spirv__\n    vk::ext_execution_mode(5027);\n#endif"),
+        (
+            "slang",
+            "case spirv: spirv_asm { OpExecutionMode __entryPoint StencilRefReplacingEXT; }; break;",
+        ),
+    ):
+        for name in extensions.NAMES:
+            source = probes.build(construct_feature(language, name), language).source
+            assert source.count(mode) == (name == "stencil-export")
+            if name == "stencil-export":
+                assert "output.stencil = uint(uv.x * 255.0);" in source
+                assert "output.color = float4(uv, 0.0, 1.0);" in source
+
+
 def test_extension_probes_read_each_languages_fragment_built_ins():
     feature = construct_feature("glsl", "barycentric-coordinate")
     assert (feature.category, feature.stage) == ("graphics", "fragment")

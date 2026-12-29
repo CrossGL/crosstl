@@ -344,7 +344,8 @@ def test_a_probe_its_compiler_cannot_lower_keeps_its_validation_result(monkeypat
     probe = hlsl_result(hlsl_result().sources[0].replace("void main", "void CSMain"))
     [kept], _ = execution.run([probe])
     assert kept == replace(
-        probe, unrun="on vulkan-lavapipe, dxc writes no SPIR-V for it"
+        probe,
+        unrun="on vulkan-lavapipe, dxc writes no SPIR-V for it\nMissing SPIR-V: translated",
     )
     # With no compiler to lower HLSL, no runtime was there to run it, so it gives no reason.
     monkeypatch.setattr(lowering, "can_lower", lambda language: False)

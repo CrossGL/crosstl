@@ -1,11 +1,12 @@
 """Function definitions in the CUDA parser: trailing return types, post-function qualifiers, requires clauses, attributes, launch bounds and parameters."""
 
 from ..CudaAst import FunctionNode, KernelNode, VariableNode
+from ..function_literals import FunctionLiteralMixin
 from ..function_templates import parse_template_parameters
 from ..parameter_defaults import UnparsedParameterDefault
 
 
-class CudaFunctionMixin:
+class CudaFunctionMixin(FunctionLiteralMixin):
     """Function members of ``CudaParser``."""
 
     def parse_function(self):
@@ -53,9 +54,9 @@ class CudaFunctionMixin:
         self.skip_post_function_qualifiers()
         body = None
         if self.is_identifier_value("try"):
-            body = self.parse_try_statement()
+            body = self.parse_in_function(name, self.parse_try_statement)
         elif self.current_token[0] == "LBRACE":
-            body = self.parse_block()
+            body = self.parse_in_function(name, self.parse_block)
         elif self.current_token[0] == "ASSIGN":
             self.skip_function_declaration_assignment_suffix()
         elif self.current_token[0] == "SEMICOLON":

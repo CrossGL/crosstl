@@ -761,6 +761,10 @@ class VulkanToCrossGLConverter:
                 layouts.append(
                     LayoutNode([("early_fragment_tests", None)], layout_type="in")
                 )
+            if mode.get("mode") == "PostDepthCoverage":
+                layouts.append(
+                    LayoutNode([("post_depth_coverage", None)], layout_type="in")
+                )
             interlock = SPIRV_INTERLOCK_LAYOUTS.get(mode.get("mode"))
             if interlock is not None:
                 layouts.append(LayoutNode([(interlock, None)], layout_type="in"))
@@ -850,7 +854,11 @@ class VulkanToCrossGLConverter:
         return bool(qualifier_names & self.fragment_execution_layout_qualifiers())
 
     def fragment_execution_layout_qualifiers(self):
-        return {"early_fragment_tests", *SPIRV_INTERLOCK_LAYOUTS.values()}
+        return {
+            "early_fragment_tests",
+            "post_depth_coverage",
+            *SPIRV_INTERLOCK_LAYOUTS.values(),
+        }
 
     def generate_compute_layout(self, node):
         qualifiers = ", ".join(

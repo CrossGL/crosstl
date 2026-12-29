@@ -14,7 +14,8 @@ reference that naga 30 cannot lower to valid SPIR-V can also run there while its
 HLSL probes on a
 host without the harness's Direct3D 12 runtime run as the SPIR-V DXC writes. The two go through the same compiler, so a
 difference between them comes from the translation. A probe the compiler cannot
-lower keeps its validation result. On Vulkan, the half square and Slang half unpack have independent host checks. Other probes whose
+lower keeps its validation result. On Vulkan, the half square, Slang half unpack and HLSL half reinterpretations
+have independent host checks. Other probes whose
 SPIR-V declares a 16-bit float keep their validation result because lavapipe skips rounding through it.
 rust-gpu leaves out the dummy storage buffer of calls that read no arguments. In a matrix
 comparison, the other module can prove that this input is unused while both outputs stay at binding 1.
@@ -108,10 +109,12 @@ from . import (
     float_predicates,
     gles_compute,
     gles_vulkan,
+    half_words,
     lanes,
     lowering,
     opencl_compute,
     ray_addresses,
+    rust_runtime_arrays,
     tint,
     validators,
     vulkan_fragments,
@@ -119,7 +122,7 @@ from . import (
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
-from .storage_probes import BufferProbe, VulkanESProbe, buffer_probe
+from .storage_probes import BufferProbe, SlangWordProbe, VulkanESProbe, buffer_probe
 from .storage_writes import expected as expected_storage_write
 
 # Row comparators with their own native host. Each decides which two-source probes
@@ -193,7 +196,7 @@ _COUNTER_OPS = re.compile(
 _DRAW_PARAMETERS = re.compile(r"\b(gl_DrawID|gl_BaseVertex|gl_BaseInstance)\b")
 # lavapipe drops a conversion of a 32-bit float to 16 bits that is converted straight back, so a native probe that
 # rounds through a 16-bit float writes its unrounded input there. The half square checks conversion and product
-# rounding. Slang's unpack starts from packed binary16 words and checks both widened lanes on the host.
+# rounding. Slang's unpack starts from packed binary16 words. HLSL's reinterpretations use exact grid inputs.
 _FLOAT16 = re.compile(r"\bOpTypeFloat 16\b")
 # VK_KHR_shader_abort reports a fault to the host. No buffer readback can compare its messages.
 _ABORT = re.compile(r"^\s*OpAbortKHR\b", re.MULTILINE)
@@ -623,12 +626,33 @@ def as_spirv(
         **({"rust_profile": rust_profile} if rust_profile else {}),
     )
     if diagnostics is not None and not assembly and log.strip():
-        diagnostics.append(_excerpt(log))
+        diagnostics.append(log)
     if language == "hlsl":
         return lowering.with_image_bindings(lowering.without_unused_counters(assembly))
     if language == "rust" and assembly:
         return lowering.without_unused_capabilities(assembly)
     return assembly
+
+
+_EMISSION_ERROR = re.compile(
+    r"^error\[(E[0-9]{4,5})\]:[^\n]*"
+    r"(?:\n[ \t]*--> probe(\.rs|\.slang):([1-9][0-9]{0,6}):([1-9][0-9]{0,5})$)?",
+    re.MULTILINE,
+)
+
+
+def _missing_module(role: str, language: str, diagnostics: list[str]) -> str:
+    """Identify an unmeasured shader without publishing paths, source lines or free-form compiler output."""
+    match = _EMISSION_ERROR.search(diagnostics[0]) if diagnostics else None
+    if not match:
+        return role
+    code, suffix, line, column = match.groups()
+    location = (
+        f", line {line}, column {column}"
+        if suffix == validators.SUFFIX[language]
+        else ""
+    )
+    return f"{role} ({code}{location})"
 
 
 def inputs(buffer: str, atomic: bool = False):
@@ -1131,6 +1155,199 @@ def _half_unpack(result: Result, assembly: str, data):
     return words
 
 
+def _hlsl_half_grid(
+    result: Result, assembly: str, data, signature: Signature, span: int
+):
+    """Read the original HLSL probe's float buffer on its exactly representable half grid."""
+    import numpy as np
+
+    feature = result.feature
+    if (
+        result.reference
+        or feature.language != "hlsl"
+        or feature.category != "function"
+        or feature.group != "intrinsics"
+        or feature.stage != "compute"
+        or feature.spelling
+        or feature.signature != signature
+        or len(data) != 1
+        or data[0].dtype != np.float32
+        or data[0].shape != (THREADS + SPAN,)
+    ):
+        return None
+    defined, buffers = _spirv_buffers(assembly)
+    if (
+        len(buffers) != 2
+        or defined[buffers[0]] != ("OpTypeFloat", ["32"])
+        or sorted(slot for _, slot in _BINDING.findall(assembly)) != ["0", "1"]
+    ):
+        return None
+
+    # The cast to int truncates toward zero and discards the sign of zero.
+    source = data[0][: THREADS + span]
+    if not np.all(np.abs(source) <= 4):
+        return None
+    grid = (source * 256).astype(np.int32).astype(np.float32) / 256
+    return defined, buffers[1], grid.astype(np.float16)
+
+
+def _half_reinterpret(result: Result, assembly: str, data):
+    """Check HLSL's half2 overloads on their existing grid of exactly representable inputs."""
+    import numpy as np
+
+    kind = {"asfloat16": "half", "asint16": "int16", "asuint16": "uint16"}.get(
+        result.feature.name
+    )
+    if not kind:
+        return None
+    signature = Signature(Type(kind, (2,)), (Param(Type("half", (2,))),))
+    probe = _hlsl_half_grid(result, assembly, data, signature, 1)
+    if probe is None:
+        return None
+    defined, output, values = probe
+
+    def converts(opcode, source, target):
+        for op, args in defined.values():
+            if (
+                op != opcode
+                or len(args) != 2
+                or not half_words.vector2(defined, args[0], target)
+            ):
+                continue
+            _, operand = defined.get(args[1], ("", []))
+            if operand and half_words.vector2(defined, operand[0], source):
+                return True
+        return False
+
+    # DXC widens the original half2 for asfloat16. The integer calls bitcast
+    # its two lanes first, then sign- or zero-extend them into the output.
+    half = ("OpTypeFloat", ["16"])
+    if kind == "half":
+        narrow, wide, extend = half, ("OpTypeFloat", ["32"]), "OpFConvert"
+    else:
+        sign = "1" if kind == "int16" else "0"
+        narrow = ("OpTypeInt", ["16", sign])
+        wide = ("OpTypeInt", ["32", sign])
+        extend = "OpSConvert" if kind == "int16" else "OpUConvert"
+        if not converts("OpBitcast", half, narrow):
+            return None
+    if not half_words.vector2(defined, output, wide) or not converts(
+        extend, narrow, wide
+    ):
+        return None
+
+    if kind == "half":
+        lanes = values.astype(np.float32)
+    elif kind == "int16":
+        lanes = values.view(np.int16).astype(np.int32)
+    else:
+        lanes = values.view(np.uint16).astype(np.uint32)
+    words = np.full(THREADS * WORDS, _UNWRITTEN, np.uint32)
+    words[: 2 * THREADS : 2] = lanes[:-1].view(np.uint32)
+    words[1 : 2 * THREADS : 2] = lanes[1:].view(np.uint32)
+    return words
+
+
+def _half_products(defined, output):
+    """Recognize DXC's half2 multiply, widening, lane sum and float accumulation."""
+    wide = ("OpTypeFloat", ["32"])
+    if defined[output] != wide:
+        return False
+    products, widened, lanes, sums = set(), set(), {}, set()
+    for ident, (op, args) in defined.items():
+        if (
+            op == "OpFMul"
+            and len(args) == 3
+            and half_words.vector2(defined, args[0], ("OpTypeFloat", ["16"]))
+        ):
+            products.add(ident)
+        elif (
+            op == "OpFConvert"
+            and len(args) == 2
+            and args[1] in products
+            and half_words.vector2(defined, args[0], wide)
+        ):
+            widened.add(ident)
+        elif (
+            op == "OpCompositeExtract"
+            and len(args) == 3
+            and args[1] in widened
+            and args[0] == output
+        ):
+            lanes[ident] = args[1:]
+        elif op == "OpFAdd" and len(args) == 3 and args[0] == output:
+            _, x, y = args
+            if x in sums or y in sums:
+                return True
+            if x in lanes and y in lanes:
+                left, i = lanes[x]
+                right, j = lanes[y]
+                if left == right and {i, j} == {"0", "1"}:
+                    sums.add(ident)
+    return False
+
+
+def _half_dot(result: Result, assembly: str, data):
+    """DXC on Vulkan rounds each product before summing. Slang can round the sum as well."""
+    import numpy as np
+
+    if result.feature.name != "dot2add" or result.into not in (
+        "",
+        "hlsl",
+        "rust",
+        "spirv",
+        "wgsl",
+        "glsl",
+        "gles",
+    ):
+        return None
+    pair = Param(Type("half", (2,)))
+    signature = Signature(Type("float"), (pair, pair, Param(Type("float"))))
+    probe = _hlsl_half_grid(result, assembly, data, signature, 4)
+    if probe is None:
+        return None
+    defined, output, grid = probe
+    if not _half_products(defined, output):
+        return None
+    # Adjacent invocations share a product. The fifth input is an unrounded float.
+    products = (grid[: THREADS + 1] * grid[2 : THREADS + 3]).astype(np.float32)
+    values = products[:-1] + products[1:] + data[0][4 : THREADS + 4]
+    words = np.full(THREADS * WORDS, _UNWRITTEN, np.uint32)
+    words[:THREADS] = values.view(np.uint32)
+    return words
+
+
+def _half_reference(result: Result, assembly: str, data):
+    """Exact words, diagnostic name, active length and rule for a checked binary16 probe."""
+    if half_words.accepts(result):
+        import numpy as np
+
+        if sorted(slot for _, slot in _BINDING.findall(assembly)) != ["0", "1"]:
+            return None
+        expected = half_words.prepare(
+            result.feature, *_spirv_buffers(assembly), data, THREADS, SPAN
+        )
+        if expected is None:
+            return None
+        words = np.full(THREADS * WORDS, _UNWRITTEN, np.uint32)
+        words[: len(expected)] = expected
+        return (
+            words,
+            result.feature.name,
+            len(expected),
+            "binary16 conversion in the low 16 bits",
+        )
+    if (words := _half_square(result, assembly, data)) is not None:
+        return words, "half square", THREADS, "binary16 input and product"
+    if (words := _half_unpack(result, assembly, data)) is not None:
+        return words, "half unpack", 2 * THREADS, "binary16 low and high lanes"
+    if (words := _half_reinterpret(result, assembly, data)) is not None:
+        return words, result.feature.name, 2 * THREADS, "binary16 input bits"
+    if (words := _half_dot(result, assembly, data)) is not None:
+        return words, "dot2add", THREADS, "binary16 products and binary32 sums"
+    return None
+
+
 def _case(
     identity: str,
     path: Path,
@@ -1143,10 +1360,9 @@ def _case(
     bit_query=None,
     slots=None,
     omitted_input=False,
-    half_unpack=None,
+    half_reference=None,
     receiver: BufferProbe | None = None,
     storage_write=None,
-    half_square=None,
     classification=None,
 ):
     import numpy as np
@@ -1162,13 +1378,8 @@ def _case(
             return bit_queries.check_native(bit_query, capture[identity])
         if receiver and identity.endswith("-native"):
             return receiver.check_native(output)
-        if half_square is not None or half_unpack is not None:
-            if half_square is not None:
-                expected, operation = half_square, "half square"
-                active, rule = THREADS, "binary16 input and product"
-            else:
-                expected, operation = half_unpack, "half unpack"
-                active, rule = 2 * THREADS, "binary16 low and high lanes"
+        if half_reference is not None:
+            expected, operation, active, rule = half_reference
             if (
                 capture[identity].shape != expected.shape
                 or capture[identity].dtype != expected.dtype
@@ -1213,6 +1424,7 @@ def _case(
         group=group,
         out_count=out_count,
         writable_inputs=receiver.writable_inputs if receiver else (),
+        address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
         storage_write=storage_write,
         check=check,
         constants=constants,
@@ -1329,6 +1541,12 @@ def _execute(
     for index, result in chunk:
         omitted = ""
         receiver = buffer_probe(result, via_spirv=via_spirv)
+        if (
+            isinstance(receiver, SlangWordProbe)
+            and selection["spirv"][0][0].id != "vulkan-lavapipe"
+        ):
+            skipped[index] = "the address probe requires lavapipe with device addresses"
+            continue
         names = input_buffers(result.sources[0])
         data = (
             receiver.inputs()
@@ -1354,29 +1572,28 @@ def _execute(
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that
             # stands in for another language's is compared under Direct3D's layout at both ends.
             cell = _cell(result)
-            translation_errors = [] if cell else None
+            roles = ("native", "translated")
+            errors = {"native": [], "translated": []}
             texts = [
                 as_spirv(
                     spoken,
                     text,
                     dx_layout=cell and (role == "native" or bool(result.reference)),
-                    diagnostics=translation_errors if role == "translated" else None,
+                    diagnostics=errors[role],
                     **(
                         {"rust_profile": result.rust_profile}
                         if spoken == "rust" and result.rust_profile
                         else {}
                     ),
                 )
-                for role, spoken, text in zip(
-                    ("native", "translated"), languages(result), result.sources
-                )
+                for role, spoken, text in zip(roles, languages(result), result.sources)
             ]
             if not all(texts):
-                if texts[0] and translation_errors:
+                if cell and texts[0] and errors["translated"]:
                     # Only compilation is known here. The reference has not run yet.
                     compiler = validators.TOOLS[result.into]
                     skipped[index] = (
-                        f"{compiler} writes no SPIR-V for the translation\n{translation_errors[0]}"
+                        f"{compiler} writes no SPIR-V for the translation\n{_excerpt(errors['translated'][0])}"
                         + (f"\n{STAND_IN}." if result.reference else "")
                     )
                     continue
@@ -1389,6 +1606,15 @@ def _execute(
                 )
                 verb = "writes" if len(failed) == 1 else "write"
                 skipped[index] = f"{' and '.join(failed)} {verb} no SPIR-V for it"
+                if result.direction != PAIR:
+                    # The same compiler builds both shaders of a row. Name each missing
+                    # module without inferring that a shader compiled on its own has run.
+                    missing = [
+                        _missing_module(role, result.feature.language, errors[role])
+                        for role, text in zip(roles, texts)
+                        if not text
+                    ]
+                    skipped[index] += "\nMissing SPIR-V: " + " and ".join(missing)
                 continue
             if (
                 cell
@@ -1413,13 +1639,20 @@ def _execute(
                 "OpAbortKHR terminates shader execution with a message to the host"
             )
             continue
-        square = unpack = None
-        if runs_as == "spirv" and any(_FLOAT16.search(text) for text in texts):
-            if selection["spirv"][0][0].id == "vulkan-lavapipe":
-                square = _half_square(result, texts[0], data)
-                unpack = _half_unpack(result, texts[0], data)
-            if square is None and unpack is None:
-                skipped[index] = "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
+        half_reference = None
+        # DXC can pack and unpack halves without declaring OpTypeFloat 16.
+        conversion = runtime == "vulkan-lavapipe" and half_words.accepts(result)
+        if runs_as == "spirv" and (
+            conversion or any(_FLOAT16.search(text) for text in texts)
+        ):
+            if runtime == "vulkan-lavapipe":
+                half_reference = _half_reference(result, texts[0], data)
+            if half_reference is None:
+                skipped[index] = (
+                    "its native SPIR-V lacks a verified half conversion and buffer layout"
+                    if conversion
+                    else "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
+                )
                 continue
         if runs_as == "spirv" and any(_UNREPEATABLE.search(text) for text in texts):
             skipped[index] = (
@@ -1429,10 +1662,12 @@ def _execute(
         if runs_as == "hlsl" and any(_UNREPEATABLE_HLSL.search(t) for t in texts):
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
-        if square is not None or unpack is not None:
+        if half_reference is not None:
             within, floating = None, False
         elif _cell(result):
-            within = rounding(texts)
+            # Approximate arithmetic introduced by a translation cannot relax
+            # an exact word transfer, even when its output type is float.
+            within = None if bit_query is not None else rounding(texts)
             floating = within is not None
         else:
             within = None
@@ -1449,21 +1684,26 @@ def _execute(
             path.write_text(text)
             paths.append(path)
         profiled = isinstance(receiver, VulkanESProbe)
-        if profiled:
+        checked_layout = profiled or (via_spirv and rust_runtime_arrays.accepts(result))
+        if checked_layout:
             native_error, changed = (
-                gles_vulkan.layout_error(
-                    result.feature.name,
-                    path,
-                    text,
-                    _spirv_buffers(text)[0],
-                    output=output,
+                (
+                    gles_vulkan.layout_error(
+                        result.feature.name,
+                        path,
+                        text,
+                        _spirv_buffers(text)[0],
+                        output=translated and result.direction == "output",
+                    )
+                    if profiled
+                    else rust_runtime_arrays.layout_error(
+                        path, text, _spirv_buffers(text)[0], receiver.slots(translated)
+                    )
                 )
-                for path, text, output in zip(
-                    paths, texts, (False, result.direction == "output")
-                )
+                for path, text, translated in zip(paths, texts, (False, True))
             )
             if native_error:
-                skipped[index] = f"its native probe has an unexpected Vulkan interface\n{native_error}"
+                skipped[index] = f"its native probe did not run (harness-error)\nUnexpected Vulkan interface: {native_error}"
                 continue
             if changed:
                 # Reflected bindings could silently follow a misplaced block.
@@ -1508,19 +1748,19 @@ def _execute(
                 bit_query=bit_query if role == "native" else None,
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
-                half_unpack=unpack if role == "native" else None,
+                half_reference=half_reference if role == "native" else None,
                 receiver=receiver,
                 storage_write=view,
-                half_square=square if role == "native" else None,
                 classification=classification if role == "native" else None,
             )
-            # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
+            # Supply the same texels when the target widens a 1D image to a single row.
             if (
                 role == "translated"
-                and result.into == "wgsl"
+                and result.into in {"wgsl", "gles"}
                 and _IMAGE_1D.search(texts[0])
             ):
                 case.row_texture_source = paths[0]
+                case.row_texture_target = result.into
             cases.append(case)
             environments[identity] = _assembly_environment(
                 language=runs_as, source=text
@@ -1551,8 +1791,10 @@ def _execute(
                     ]
                 cases.append(alternate)
                 environments[second] = environments[identity]
-        if profiled:
-            continue  # Both interfaces were checked before dispatch.
+        if checked_layout or isinstance(receiver, SlangWordProbe):
+            # The Slang address table and pointer origin are checked in
+            # each harness job before dispatch. Other layouts were checked above.
+            continue
         rebound[index] = rebinding(
             runs_as,
             *paths,
@@ -1624,7 +1866,10 @@ def _judge(
     webgpu_words=None,
 ) -> Result:
     """``result`` with the verdict of its run, or with the reason the run gave none in ``unrun``."""
-    rejected_layout = rebound and gles_vulkan.accepts(result)
+    rejected_layout = rebound and (
+        gles_vulkan.accepts(result)
+        or (via_spirv and rust_runtime_arrays.accepts(result))
+    )
     if not native or (not translated and not rejected_layout):
         role = "its translation" if native else "its native probe"
         return replace(result, unrun=f"the harness recorded no run of {role}")
@@ -1883,7 +2128,7 @@ def comparison_tools(results: list[Result]) -> set[str]:
     comparisons = {
         (device, languages(result))
         for result in results
-        if result.direction == PAIR or gles_vulkan.accepts(result)
+        if result.direction == PAIR or _gles_vulkan_row(result)
         for device in (result.runtime, *result.runtime_failures)
         if device
     }
@@ -2223,7 +2468,7 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
         if (
             not result.into
             and result.feature.language in _DIRECT
-            and not gles_vulkan.accepts(result)
+            and not _gles_vulkan_row(result)
         ):
             if result.feature.language in direct:
                 direct[result.feature.language].append((index, result))
@@ -2369,8 +2614,17 @@ def _kept(runtimes: str) -> executed.Kept | None:
     return executed.open_kept(runtimes, identities)
 
 
+def _gles_vulkan_row(result: Result) -> bool:
+    """Route an eligible ES row by its profile. Compute and graphics check eligibility separately."""
+    return (
+        result.feature.language == "gles"
+        and result.feature.target == "vulkan"
+        and not result.into
+    )
+
+
 def _label(result: Result) -> str:
-    if gles_vulkan.accepts(result):
+    if _gles_vulkan_row(result):
         return "gles (Vulkan)"
     own = result.feature.language
     return f"{own} to {result.into}" if result.into and result.into != own else own
@@ -2421,7 +2675,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
                 for r in results
                 if r.feature.language != "gles"
                 or r.into
-                or gles_vulkan.accepts(r) == vulkan
+                or _gles_vulkan_row(r) == vulkan
             ]
     # A WebGPU readback alone cannot establish that ordinary WGSL execution works for this row or cell.
     needs_naga = {

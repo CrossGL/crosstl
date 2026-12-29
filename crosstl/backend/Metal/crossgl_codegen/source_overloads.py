@@ -3,6 +3,9 @@
 import re
 from functools import lru_cache
 
+from ....translator.semantics.builtin_function_names import (
+    METAL_LIBRARY_FUNCTION_NAMES,
+)
 from ..free_operator_names import OPERATOR_HELPER_PREFIX, operator_label
 from ..library_overloads import LIBRARY_OVERLOAD_NAMES
 from ..MetalAst import (
@@ -94,6 +97,7 @@ class MetalSourceOverloadMixin:
                 and (
                     unscoped in LIBRARY_OVERLOAD_NAMES
                     or unscoped in METAL_LIBRARY_MATH_FUNCTIONS
+                    or unscoped in METAL_LIBRARY_FUNCTION_NAMES
                 )
             ):
                 # `metal::ldexp(x, n)` calls what `ldexp(x, n)` does when the source declares no `ldexp` of its own.
@@ -103,6 +107,9 @@ class MetalSourceOverloadMixin:
         target_type = self.normalized_metal_type(
             self.resolve_type_alias(match.group(1))
         )
+        # `packed_char4` has the bytes of `char4`, and CrossGL has one name for both.
+        packed = target_type.startswith("packed_")
+        target_type = target_type.removeprefix("packed_")
         mapped_type = self.map_type(target_type)
         alias_name = None
         if target_type.startswith("float") or mapped_type in {"float", "double"}:
@@ -140,7 +147,7 @@ class MetalSourceOverloadMixin:
             )
         ):
             return f"as_type<{mapped_type}>"
-        return name
+        return f"as_type<{target_type}>" if packed else name
 
     def metal_numeric_limits_expression(self, name, args=None):
         """Lower a concrete Metal numeric_limits call to an exact CrossGL value."""
