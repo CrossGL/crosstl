@@ -33,6 +33,7 @@ import re
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .array_constructors import array_constructor
 from .hub_types import (
     HubType,
     TypeScope,
@@ -149,6 +150,8 @@ _LEAVES_RANGE_UNARY = frozenset({"-", "~"})
 _TYPED_BINARY = frozenset({"+", "-", "*", "/", "%", "&", "|", "^"})
 _SHIFTS = frozenset({"<<", ">>"})
 _TYPED_UNARY = frozenset({"-", "~", "+"})
+# Built-in functions whose result is one of their arguments, or lies between them.
+_SELECTING_CALLS = frozenset({"min", "max", "clamp"})
 _STATEMENT_FIELDS = frozenset(
     {
         "statements",
@@ -192,6 +195,14 @@ def narrow_from_name(name) -> HubType | None:
         if match and match.group(scalar) in _SCALARS:
             return _SCALARS[match.group(scalar)].with_lanes(int(match.group(lanes)))
     return None
+
+
+def _narrow_array_constructor(node):
+    """The array constructor that ``node`` calls when its elements are narrow integers, else ``None``."""
+    constructor = array_constructor(node)
+    if constructor is None or narrow_from_name(constructor.element) is None:
+        return None
+    return constructor
 
 
 def narrow_of(node) -> HubType | None:
@@ -668,6 +679,13 @@ class NarrowLegalizer:
                 return self.converted(arguments[0], narrow)
             vector = call(f"ivec{narrow.lanes}", arguments)
             return normalized(vector, narrow)
+        constructor = _narrow_array_constructor(node)
+        if constructor is not None:
+            narrow = narrow_from_name(constructor.element)
+            if constructor.dimensions == 1:
+                node.arguments[:] = [self.coerce(a, narrow) for a in arguments]
+            constructor.rename("int" if narrow.lanes == 1 else f"ivec{narrow.lanes}")
+            return node
         if name == "buffer_store" and len(arguments) == 3:
             stored = narrow_of(element_type_node(self.scope.node_type(arguments[0])))
             if stored is not None and name not in self.functions:
@@ -692,6 +710,11 @@ class NarrowLegalizer:
                     node.arguments[index] = self.coerce(arguments[index], expected)
             node.args = node.arguments
             return node
+        if name == "abs" and not self.promotes and len(arguments) == 1:
+            narrow = self.narrow_value(arguments[0])
+            if narrow is not None and narrow.kind == "i":
+                # ``abs(-32768)`` is -32768 in 16 bits.
+                return normalized(node, narrow)
         return node
 
     def _callee(self, name, count, node):
@@ -815,7 +838,16 @@ class NarrowLegalizer:
             callee = self.functions.get(call_name(expr))
             if callee and len(callee) == 1:
                 return narrow_of(callee[0].return_type)
+            if not callee and call_name(expr) in _SELECTING_CALLS:
+                return self._common_argument(expr)
         return None
+
+    def _common_argument(self, node):
+        """The narrow type that all arguments of ``node`` have, of the widest one when a scalar is beside vectors."""
+        types = [self.narrow_value(argument) for argument in node.arguments or []]
+        if not types or None in types or len({found.scalar for found in types}) > 1:
+            return None
+        return max(types, key=lambda found: found.lanes)
 
     def arithmetic_narrow(self, node):
         """The narrow type an arithmetic result keeps under the source's rules, else ``None``.
@@ -894,7 +926,10 @@ class NarrowLegalizer:
                 left
                 or (
                     isinstance(node, A.FunctionCallNode)
-                    and narrow_from_name(call_name(node))
+                    and (
+                        narrow_from_name(call_name(node))
+                        or _narrow_array_constructor(node) is not None
+                    )
                 )
                 or (
                     isinstance(node, A.CastNode)

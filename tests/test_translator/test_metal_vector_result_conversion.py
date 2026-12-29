@@ -77,7 +77,7 @@ def metal(tmp_path):
         # The uint4 result needs no conversion.
         "uint4 x9 = uint4(a) ^ 4u;",
         # A floating literal takes the half vector's precision.
-        "half4 x10 = h * -2.0;",
+        "half4 x10 = h * half(-2.0);",
     ],
 )
 def test_declarations_convert_the_result(metal, declaration):

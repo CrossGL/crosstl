@@ -693,28 +693,23 @@ class SlangResourceCallsMixin:
             or self.is_vector_value_type(expected_type)
         ):
             return None
-        # Metal stores the float of a depth comparison in a half; Slang converts it.
-        if expected_type in {result_type, result_type.replace("float", "half")}:
-            return None
-        if {expected_type, result_type} == {"int", "uint"}:
-            return None  # Metal's counts are ``uint``.
-        if self.resource_query_result_cast_type(result_type) is not None:
+        # Metal stores the float of a depth comparison in a half, and its counts are ``uint``.
+        if self.converts_components(result_type, expected_type):
             return None
         return f"returns {result_type} but target expects {expected_type}"
 
     def resource_query_result_cast_type(self, result_type):
+        """The type an integer ``result_type`` is written out as converted to, else ``None``."""
         expected_type = self.convert_type(self.current_expression_expected_type)
-        result_info = self.vector_value_info(result_type)
-        expected_info = self.vector_value_info(expected_type)
-        if result_info is None or expected_info is None:
+        if not expected_type or not self.converts_components(
+            result_type, expected_type
+        ):
             return None
-        if result_info["component_type"] != "int":
+        if {result_type, expected_type} == {"int", "uint"}:
             return None
-        if expected_info["component_type"] not in {"uint", "half", "float", "double"}:
+        if not result_type.startswith("int") or expected_type == result_type:
             return None
-        if result_info["size"] != expected_info["size"]:
-            return None
-        return expected_info["type"]
+        return expected_type
 
     def coerce_resource_query_result(self, result_type, query):
         cast_type = self.resource_query_result_cast_type(result_type)
@@ -765,7 +760,9 @@ class SlangResourceCallsMixin:
                 helper_name, resource_type, spec, resource_slang_type
             ),
         )
-        return f"{helper_name}({resource_name})"
+        return self.coerce_resource_query_result(
+            "int", f"{helper_name}({resource_name})"
+        )
 
     def sampled_texture_args(self, args):
         coord_index = self.sampled_texture_coord_index(args)

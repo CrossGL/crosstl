@@ -32442,10 +32442,10 @@ def test_opengl_rejects_non_floating_query_lod_coordinate():
     ("query_call", "dimension", "resource_type", "type_name"),
     [
         (
-            "textureQueryLod(layerMap, linearSampler, input.uv)",
+            "textureQueryLod(layerMap, linearSampler, vec4(input.uv, input.uv))",
             3,
             "sampler2DArray",
-            "vec2",
+            "vec4",
         ),
         (
             "textureQueryLod(cubeMap, linearSampler, input.uv)",
@@ -32454,10 +32454,10 @@ def test_opengl_rejects_non_floating_query_lod_coordinate():
             "vec2",
         ),
         (
-            "textureQueryLod(cubeArray, linearSampler, input.direction)",
+            "textureQueryLod(cubeArray, linearSampler, input.uv)",
             4,
             "samplerCubeArray",
-            "vec3",
+            "vec2",
         ),
     ],
 )

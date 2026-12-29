@@ -110,8 +110,11 @@ Such a buffer is declared as ``uint`` words. A read extracts the value's bits, a
 write to part of a word uses ``atomicAnd`` and ``atomicOr``, so invocations can write
 neighbouring bytes. The bound range has to be a whole number of words. Accesses that
 words cannot express, such as an atomic on a 16-bit member or a ``double`` matrix,
-are refused. A Metal ``constant`` structure is read from the source's bytes as well.
-Other constant buffers are not affected.
+are refused.
+
+Constant buffers always keep the source's bytes, with or without the option: a block
+with 8- or 16-bit members is declared as ``uvec4`` registers, and the entry point reads
+each member from them.
 
 SPIR-V and WGSL output widen such values too, and take the same option. Some buffers
 have no widened form: the elements of ``packed_half3`` are three halves apart, and a

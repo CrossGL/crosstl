@@ -1715,6 +1715,12 @@ class MetalCodeGen(
             for cbuffer in self.cbuffer_variables
             if self.metal_current_entry_takes(cbuffer)
         ]
+        # A synthesized block parameter shares the function scope with
+        # declarations in the body, including whole-array reads of that block.
+        if function_cbuffers:
+            reserved_parameter_names.update(
+                self.metal_entry_local_names(func, stage_local_variables)
+            )
         self.cbuffer_parameter_names = self.collect_cbuffer_parameter_names(
             function_cbuffers, reserved_names=reserved_parameter_names
         )

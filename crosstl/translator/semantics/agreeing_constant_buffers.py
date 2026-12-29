@@ -16,12 +16,13 @@ from ..codegen.glsl_block_layout import (
     STD140_LAYOUT,
     declared_buffer_layout,
 )
-from ..codegen.glsl_hlsl_cbuffer import layout_scalar_offsets
+from ..codegen.glsl_hlsl_cbuffer import holds_narrow_scalar, layout_scalar_offsets
 from ..codegen.hlsl_buffer_layout import (
     BUFFER_LAYOUT_ATTRIBUTE,
     HLSL_CBUFFER_LAYOUT,
     HlslLayoutError,
 )
+from .constant_buffer_targets import WIDENING_TARGETS
 from .constant_buffers import constant_buffer_element
 from .member_placements import _element_struct, _Structs, _variables
 
@@ -45,10 +46,17 @@ _NATIVE = {
 }
 
 
-def _agree(structs, struct, native):
-    """Whether HLSL's packing and the target's ``native`` layout put each scalar of ``struct`` at the same byte."""
+def _agree(structs, struct, native, widens):
+    """Whether HLSL's packing and the target's ``native`` layout put each scalar of ``struct`` at the same byte.
+
+    A target that ``widens`` declares a member of 8 or 16 bits as one of 32 bits, at other bytes.
+    """
     if native[0] == HLSL_CBUFFER_LAYOUT:
         return True
+    if widens and holds_narrow_scalar(
+        structs.layout_type(struct.name, struct.members, False)
+    ):
+        return False
     declared, own = (
         layout_scalar_offsets(
             structs.layout_type(struct.name, struct.members, placed), layout
@@ -60,7 +68,8 @@ def _agree(structs, struct, native):
 
 def release_agreeing_constant_buffers(program, target) -> int:
     """Remove HLSL's packing from the constant buffers of ``program`` that ``target`` lays out alike; returns how many."""
-    native = _NATIVE.get(str(target or "").lower())
+    target = str(target or "").lower()
+    native = _NATIVE.get(target)
     if native is None or not isinstance(program, A.ShaderNode):
         return 0
     structs = _Structs(program)
@@ -75,7 +84,7 @@ def release_agreeing_constant_buffers(program, target) -> int:
         if struct is None:
             continue
         try:
-            agree = _agree(structs, struct, native)
+            agree = _agree(structs, struct, native, target in WIDENING_TARGETS)
         except HlslLayoutError:
             continue
         if agree:

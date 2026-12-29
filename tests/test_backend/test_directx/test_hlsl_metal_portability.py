@@ -125,20 +125,21 @@ def test_partial_storage_image_component_stores_read_modify_write():
     assert "_texel2.w = 7;" in crossgl
 
 
-def test_partial_storage_image_store_rejects_side_effecting_coordinates():
-    with pytest.raises(ValueError, match="side-effect-free texel coordinate"):
-        generate_crossgl("""
+def test_partial_storage_image_store_evaluates_its_coordinate_once():
+    crossgl = generate_crossgl("""
             RWTexture2D<float4> image : register(u0);
             RWStructuredBuffer<uint> counter : register(u1);
 
             [NumThreads(1, 1, 1)]
             void Execute(uint3 ThreadIds : SV_DispatchThreadID)
             {
-                uint slot;
-                InterlockedAdd(counter[0], 1, slot);
                 image[uint2(counter.IncrementCounter(), 0)].x = 1.0;
             }
         """)
+
+    assert crossgl.count("buffer_increment_counter(counter)") == 1
+    assert "texel_assign(uvec2(buffer_increment_counter(counter), 0), 1.0);" in crossgl
+    assert "vec4 _texel1 = imageLoad(image, texel_position);" in crossgl
 
 
 def test_metal_texel_reads_writes_and_fences(tmp_path):
@@ -512,7 +513,7 @@ def test_metal_structured_buffer_compare_exchange_returns_original(tmp_path):
     assert "original == compareValue" in metal
     assert (
         "original = __crossgl_device_atomic_compare_exchange_int("
-        "&values[ThreadIds.x], ThreadIds.x, ThreadIds.x * 2);"
+        "&values[ThreadIds.x], int(ThreadIds.x), int(ThreadIds.x * 2));"
     ) in metal
     compile_metal_if_available(metal, tmp_path)
 

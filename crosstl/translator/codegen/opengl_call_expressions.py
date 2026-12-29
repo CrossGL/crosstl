@@ -3,7 +3,10 @@
 from ..ast import (
     MemberAccessNode,
 )
-from ..semantics.array_values import array_constructor_shape
+from ..semantics.array_values import (
+    array_constructor_dimensions,
+    array_constructor_shape,
+)
 from ..unhandled import UNHANDLED
 from .generic_function_utils import (
     generate_numeric_trait_method_call,
@@ -106,6 +109,13 @@ class OpenGLCallExpressionMixin(OpenGLBuiltinCallFormMixin, OpenGLCallResolution
             element, size = array_constructor
             func_name = f"{self.map_type(element)}[{size}]"
             callee = func_name
+        elif (
+            func_name is None
+            and array_constructor_dimensions(expr, self.struct_member_types) is not None
+        ):
+            # ``f16vec2[2][3](...)``: only the element has a spelling of its own, the sizes stay as they are.
+            element, sizes = callee.split("[", 1)
+            callee = f"{self.map_type(element)}[{sizes}"
         self.validate_fragment_only_helper_call(original_func_name)
 
         handled = self.generate_glsl_resource_builtin_call(

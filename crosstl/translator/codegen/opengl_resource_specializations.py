@@ -27,6 +27,8 @@ from ..ast import (
     VariableNode,
     WhileNode,
 )
+from ..semantics.builtin_function_names import GLSL_FUNCTION_NAMES
+from ..semantics.written_stage_inputs import INTRINSIC_OUTPUT_ARGUMENTS
 from .array_utils import (
     evaluate_literal_int_expression,
     split_array_type_suffix,
@@ -1167,8 +1169,14 @@ class OpenGLResourceSpecializationMixin:
                 "step",
             }
         )
-        return function_name in readonly_names or function_name in (
+        if function_name in readonly_names or function_name in (
             glsl_call_names_resolving_to(self, "fixed-array-readonly", readonly_names)
+        ):
+            return True
+        return function_name.startswith("as_type<") or (
+            function_name in GLSL_FUNCTION_NAMES
+            and function_name not in INTRINSIC_OUTPUT_ARGUMENTS
+            and not function_name.startswith("atomic")
         )
 
     def glsl_fixed_array_mutation_callee(
