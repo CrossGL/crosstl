@@ -106,3 +106,22 @@ def test_hlsl_passes_a_table_by_value(tmp_path):
     code = crosstl.translate(str(path), backend="directx", format_output=False)
     assert "float last(in float t[5])" in code
     assert "last(table) + last(b.k)" in code
+
+
+# The elements of the buffer lie 16 bytes apart, and those of the table 12 bytes in HLSL.
+VECTORS = """
+#include <metal_stdlib>
+using namespace metal;
+constant float3 corners[2] = {float3(1), float3(3, 4, 5)};
+float third(constant float3 (&t)[2], int i) { return t[i].z; }
+float next(constant float3 (&t)[2], int i) { return third(t, i + 1); }
+kernel void run(device float* out [[buffer(0)]], constant float3 (&c)[2] [[buffer(1)]]) {
+  out[0] = third(c, 1); out[1] = third(corners, 1); out[2] = next(c, 0) * 10 + next(corners, -1);
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_vectors_of_a_table_and_of_a_buffer(tmp_path, target):
+    buffers = [("f", [0.0] * 3), ("f", [1, 2, 3, 0, 5, 6, 7, 0])]
+    assert kernel_values(tmp_path, VECTORS, target, buffers, 1)[0] == [7, 5, 71]

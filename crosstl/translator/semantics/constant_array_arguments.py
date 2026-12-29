@@ -18,6 +18,7 @@ whole array, such as a copy to a local variable, reads its elements one by one.
 from __future__ import annotations
 
 from .. import ast as A
+from ..codegen.hlsl_buffer_layout import BUFFER_LAYOUT_ATTRIBUTE
 from .declaration_scopes import FreshNames
 from .hub_types import iter_functions
 from .memory_places import literal_int
@@ -55,6 +56,14 @@ def _is_constant_buffer(parameter):
         str(attribute.name).lower() == "constant"
         for attribute in parameter.attributes or []
     )
+
+
+def _layout_marks(parameter):
+    return [
+        attribute
+        for attribute in parameter.attributes or []
+        if str(attribute.name).lower() == BUFFER_LAYOUT_ATTRIBUTE
+    ]
 
 
 def _count(array_type):
@@ -200,6 +209,9 @@ class _TableReceivers:
             if getattr(stage, "entry_point", None) is not None
         ]
         self.reached = set()
+        self.has_layouts = (
+            False  # Whether a function takes a buffer whose elements lie apart.
+        )
         self.held = (
             {}
         )  # The argument positions that hold a buffer, by the id of the call.
@@ -209,7 +221,7 @@ class _TableReceivers:
     def run(self):
         for entry in self.entries:
             buffers = {
-                parameter.name
+                parameter.name: _layout_marks(parameter)
                 for parameter in entry.parameters or []
                 if _is_constant_array(parameter) or _is_constant_buffer(parameter)
             }
@@ -229,25 +241,38 @@ class _TableReceivers:
             parameter.qualifiers = [
                 value for value in parameter.qualifiers if value != "constant"
             ]
+            marks = _layout_marks(parameter)
+            parameter.attributes = [
+                value for value in parameter.attributes or [] if value not in marks
+            ]
 
     def follow(self, node, names):
-        """Note which calls under ``node`` pass on one of the buffers ``names``."""
-        names = set(names)
+        """Note which calls under ``node`` pass on one of the buffers ``names``, whose layouts are its values."""
+        names = dict(names)
         for slot in child_slot_list(node):
             child = get_child(node, *slot)
             if isinstance(child, A.VariableNode):
                 self.follow(child, names)
-                names.discard(child.name)
+                names.pop(child.name, None)
             elif isinstance(child, A.ASTNode):
                 self.follow(child, names)
         for function in self.called(node):
             for position, parameter in enumerate(function.parameters):
-                if getattr(node.arguments[position], "name", None) not in names:
+                argument = getattr(node.arguments[position], "name", None)
+                if argument not in names:
                     continue
                 self.held.setdefault(id(node), set()).add(position)
                 if _is_constant_array(parameter) and id(parameter) not in self.reached:
                     self.reached.add(id(parameter))
-                    self.follow(function.body, {parameter.name})
+                    if not _layout_marks(parameter):
+                        parameter.attributes = [
+                            *(parameter.attributes or []),
+                            *names[argument],
+                        ]
+                        self.has_layouts |= bool(names[argument])
+                    self.follow(
+                        function.body, {parameter.name: _layout_marks(parameter)}
+                    )
 
     def called(self, node):
         if not isinstance(node, A.FunctionCallNode):
@@ -281,13 +306,13 @@ class _TableReceivers:
             copied = clone(function)
             copied.name = self.names.fresh(f"{function.name}_values")
             self.copies[key] = copied.name
-            buffers = set()
+            buffers = {}
             for position, parameter in enumerate(copied.parameters):
                 if position in tables:
                     self.take_values(parameter)
                 elif _is_constant_array(parameter):
                     self.reached.add(id(parameter))
-                    buffers.add(parameter.name)
+                    buffers[parameter.name] = _layout_marks(parameter)
             self.follow(copied.body, buffers)
             for functions in self.scopes():
                 for index, other in enumerate(functions):
@@ -309,8 +334,11 @@ def bind_constant_arrays(program, target) -> None:
     if not isinstance(program, A.ShaderNode):
         return
     if target in _HLSL:
-        _TableReceivers(program).run()
-    if target not in _TARGETS:
+        receivers = _TableReceivers(program)
+        receivers.run()
+        if not receivers.has_layouts:
+            return
+    elif target not in _TARGETS:
         return
     arguments = _Arguments(program)
     for stage in program_stages(program):
