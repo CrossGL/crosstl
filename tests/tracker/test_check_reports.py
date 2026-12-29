@@ -7,7 +7,9 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from tools.tracker import check_reports
+from tools.tracker import __main__ as cli
+from tools.tracker import check_reports, engine
+from tools.tracker.sources import conformance
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
 
@@ -17,6 +19,50 @@ def rows(folder, entries):
     (folder / "results.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in entries)
     )
+
+
+def passed(route="translated", **fields):
+    """The raw record emitted by the compiler checks and runner.evaluate."""
+    runtime = "metal-apple"
+    return (
+        dict(
+            case="m_half_mul",
+            language="metal",
+            target="metal",
+            config="strict",
+            environment="vulkan1.1",
+            route=route,
+            runtime=runtime,
+            outcome="preserved",
+            sourceSHA256="a" * 64,
+            inputSHA256="b" * 64,
+            artifactSHA256=("a" if route == "reference" else "c") * 64,
+            translation={"status": route},
+            validation=[{"status": "accepted", "returncode": 0}],
+            execution={"status": "executed", "runtime": runtime, "device": "Apple GPU"},
+            outputSHA256="d" * 64,
+            outputGuardIntact=True,
+            inputUnchanged=True,
+            readings={"spec": True},
+            comparison={"n": 64, "mismatches": 0},
+            numericalMatch=True,
+        )
+        | fields
+    )
+
+
+def compiled(row):
+    result = dict(row, runtime="compile-only@darwin", outcome="compiled-only")
+    for key in (
+        "execution",
+        "outputSHA256",
+        "outputGuardIntact",
+        "inputUnchanged",
+        "numericalMatch",
+        "comparison",
+    ):
+        del result[key]
+    return result
 
 
 def test_corpus_needs_each_distinct_source_on_each_target(tmp_path):
@@ -80,17 +126,11 @@ def test_conformance_needs_each_expected_route_and_configuration(tmp_path, route
     cases = [SimpleNamespace(id="example", lang="metal")]
     targets = {"hlsl", "metal"}
     translated = [
-        dict(
-            case="example",
-            target=target,
-            config=config,
-            route="translated",
-            outcome="preserved",
-        )
+        passed(case="example", target=target, config=config)
         for target in sorted(targets)
         for config in ("strict", "relaxed")
     ]
-    reference = [dict(translated[2], route="reference")]
+    reference = [passed("reference", case="example")]
     rows(tmp_path / "translated", translated)
     rows(tmp_path / "reference", reference)
     check_reports.conformance(tmp_path, targets, cases)
@@ -105,16 +145,7 @@ def test_conformance_needs_the_generated_cases_and_runtimes_from_the_profile(
 ):
     from tests.conformance import scoreboard
 
-    stored = dict(
-        case="x_metal_cmp_0",
-        language="metal",
-        target="metal",
-        config="strict",
-        route=route,
-        environment="vulkan1.1",
-        runtime="metal-apple",
-        outcome="preserved",
-    )
+    stored = passed(route, case="x_metal_cmp_0")
     board = tmp_path / "board.json"
     board.write_text(json.dumps({"cells": {scoreboard.key(stored): {}}}))
     # A permanent case may be newer than the pinned scoreboard.
@@ -123,7 +154,7 @@ def test_conformance_needs_the_generated_cases_and_runtimes_from_the_profile(
         configs = ["strict"] if name == "reference" else ["strict", "relaxed"]
         rows(
             tmp_path / name,
-            [dict(stored, case="new", route=name, config=c) for c in configs],
+            [passed(name, case="new", config=c) for c in configs],
         )
     permanent = scoreboard.read_results(tmp_path / route / "results.jsonl")
 
@@ -135,9 +166,132 @@ def test_conformance_needs_the_generated_cases_and_runtimes_from_the_profile(
     with pytest.raises(ValueError, match="x_metal_cmp_0"):
         check()
     with pytest.raises(ValueError, match="metal-apple"):
-        check(dict(stored, runtime="compile-only@darwin", outcome="compiled-only"))
+        check(compiled(stored))
     with pytest.raises(ValueError, match="Duplicate"):
         check(stored, stored)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"execution": None},
+        {"execution": {"status": "unavailable", "runtime": "metal-apple"}},
+        {
+            "execution": {
+                "status": "executed",
+                "runtime": "d3d12-warp",
+                "device": "WARP",
+            }
+        },
+        {"execution": {"status": "executed", "runtime": "metal-apple"}},
+        {"outputGuardIntact": False},
+        {"inputUnchanged": False},
+        {"outputSHA256": "truncated"},
+        {"numericalMatch": False},
+        {"comparison": {"n": 64, "mismatches": 1}},
+        {"comparison": {"n": 0, "mismatches": 0}},
+        {"readings": {}},
+        {"readings": {"spec": False}},
+        {"outcome": "observed"},
+        {"outcome": "compiled-only"},
+        {"outcome": "refused"},
+        {"outcome": "refused", "translation": {"status": "refused"}},
+        {"artifactSHA256": None},
+        {"translation": {"status": "translator-error"}},
+        {"validation": []},
+        {"validation": [{"status": "rejected", "returncode": 1}]},
+        {"validation": [{"status": "accepted", "returncode": 1}]},
+        {"validation": [{"status": "accepted", "returncode": False}]},
+    ],
+)
+def test_unverified_result_cannot_clear_a_report(tmp_path, damage, monkeypatch, capsys):
+    monkeypatch.setattr(conformance, "SCOREBOARDS", tmp_path / "boards")
+    args = SimpleNamespace(conformance=tmp_path, repository="o/r", allow_partial=True)
+    native = passed(config="relaxed")
+    other = dict(native, case="other", outcome="translator-error")
+    path = tmp_path / "translated"
+    rows(tmp_path / "reference", [])
+    rows(path, [dict(native, outcome="diverged", numericalMatch=False)])
+    actions, _ = engine.plan(cli._conformance(args), [])
+    issues = engine.applied([], [(a, n, n) for n, a in enumerate(actions, 1)])
+    rows(path, [native | damage, other])
+    with pytest.raises(ValueError, match="m_half_mul"):
+        check_reports.conformance(tmp_path, {"metal"}, [])
+    with pytest.raises(ValueError, match="m_half_mul"):
+        conformance.results(path / "results.jsonl")
+    actions, _ = engine.plan(cli._conformance(args), issues)
+    warning = capsys.readouterr().out
+    assert "::warning::" in warning and "m_half_mul" in warning
+    assert all(a.kind != "close" for a in actions)
+    assert any(a.key == "conformance/other" and a.kind == "create" for a in actions)
+    rows(path, [native])
+    assert {
+        a.key
+        for a in engine.plan(cli._conformance(args), issues)[0]
+        if a.kind == "close"
+    } == {"conformance", "conformance/m_half_mul"}
+
+
+@pytest.mark.parametrize("same_file", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_disputed_reads_preserve_independent_failures(
+    tmp_path, same_file, reverse, monkeypatch
+):
+    monkeypatch.setattr(conformance, "SCOREBOARDS", tmp_path / "boards")
+    args = SimpleNamespace(conformance=tmp_path, repository="o/r", allow_partial=True)
+    row = passed()
+    left, right = row, dict(row, outcome="translator-error")
+    if reverse:
+        left, right = right, left
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    first = [left, dict(row, case="other", outcome="invalid")]
+    if same_file:
+        first.append(right)
+    else:
+        rows(b / "translated", [right])
+    rows(a / "translated", first)
+    (scan,) = cli._conformance(args)
+    assert {f.key for f in scan.findings} == {"conformance/other", "conformance"}
+    assert all("m_half_mul" not in item for item in scan.observed)
+    args.allow_partial = False
+    with pytest.raises(ValueError, match="overlap|Repeated"):
+        cli._conformance(args)
+
+
+def test_unverified_profile_stays_in_scope_for_legacy_reports(tmp_path, monkeypatch):
+    monkeypatch.setattr(conformance, "SCOREBOARDS", tmp_path / "boards")
+    args = SimpleNamespace(conformance=tmp_path, repository="o/r", allow_partial=True)
+    rows(tmp_path / "translated", [passed(), passed(config="relaxed", execution=None)])
+    (scan,) = cli._conformance(args)
+    assert any("|strict|" in item for item in scan.observed)
+    assert "m_half_mul" not in scan.observed
+    rows(tmp_path / "translated", [passed(), passed(config="relaxed")])
+    (scan,) = cli._conformance(args)
+    assert "m_half_mul" in scan.observed
+
+
+def test_observations_compiles_and_refusals_have_distinct_evidence(tmp_path):
+    observed = passed(
+        outcome="observed",
+        readings={"A": False, "B": False},
+        comparison={"n": 64, "mismatches": 3},
+        numericalMatch=False,
+    )
+    refused = compiled(passed(case="recursion"))
+    refused.update(outcome="refused", translation={"status": "refused"})
+    del refused["artifactSHA256"], refused["validation"]
+    rows(tmp_path / "translated", [observed, compiled(passed()), refused])
+    records = conformance.results(tmp_path / "translated" / "results.jsonl")
+    assert {r["outcome"] for r in records.values()} == {
+        "observed",
+        "compiled-only",
+        "refused",
+    }
+    rows(tmp_path / "reference", [passed("reference", artifactSHA256="f" * 64)])
+    with pytest.raises(ValueError, match="m_half_mul"):
+        conformance.results(tmp_path / "reference" / "results.jsonl")
 
 
 def test_fuzz_counts_importers_preprocessing_and_each_crossgl_output(tmp_path):

@@ -14,6 +14,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from .. import text
+from ..conformance_evidence import check_result
 from ..model import LABEL, MARKER, Finding, Scan, items_marker, items_of, make_key
 
 MILESTONE = "Same results"
@@ -68,7 +69,7 @@ def _inputs(cell: dict) -> tuple[str, ...]:
     return ()
 
 
-def results(path: Path) -> dict[str, dict]:
+def results(path: Path, *, blocked: set[str] | None = None) -> dict[str, dict]:
     """One raw results file. The candidate scoreboard also contains stale cells from previous runs."""
     from tests.conformance import scoreboard
 
@@ -83,8 +84,6 @@ def results(path: Path) -> dict[str, dict]:
         ) or not re.fullmatch(r"[\w.@+-]+", record["runtime"]):
             raise ValueError(f"Invalid conformance cell in {path}")
         identity = scoreboard.key(record)
-        if identity in records:
-            raise ValueError(f"Repeated cell {identity}")
         if record["target"] not in text.GENERATORS:
             raise ValueError(f"Unknown target in {identity}")
         if (
@@ -94,6 +93,15 @@ def results(path: Path) -> dict[str, dict]:
             raise ValueError(f"Unknown source language in {identity}")
         if not isinstance(record["outcome"], str):
             raise ValueError(f"Invalid outcome for {identity}")
+        try:
+            if identity in records:
+                raise ValueError(f"Repeated cell {identity}")
+            check_result(record)
+        except ValueError:
+            if blocked is None:
+                raise
+            blocked.add(identity)
+            continue
         records[identity] = record
     return records
 
