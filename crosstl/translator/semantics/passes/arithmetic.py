@@ -30,6 +30,7 @@ from ..metal_double_copies import copy_double_words
 from ..mixed_operands import widen_mixed_operands
 from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
+from ..overload_arguments import convert_overload_arguments
 from ..overloaded_functions import rename_small_overloads, rename_wide_overloads
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
@@ -76,6 +77,7 @@ def run(program, report, entry_point=None) -> None:
     narrow_double_arithmetic(program, report.target)
     if report.may_use_part("half", "f16", "float16"):
         write_small_float_conversions(program, report.target)
+    convert_overload_arguments(program, report.target)
     rename_small_overloads(program, report.target)
     legalize_bfloat16(program, report.source, report.target)
     legalize_half_floats(program, report.source, report.target)

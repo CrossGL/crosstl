@@ -1462,7 +1462,7 @@ class SpirvTypeConstantMixin:
             if scalar_value is None:
                 self.refuse_lowering(
                     f"SPIR-V specialization constant {name} requires "
-                    "a scalar literal default"
+                    "a default that is a constant expression of a scalar type"
                 )
             else:
                 constant_id = self.register_specialization_constant(
