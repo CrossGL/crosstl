@@ -47,7 +47,7 @@ from ..codegen.hlsl_entry_arguments import (
 )
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
-from ..codegen.union_layout import union_size
+from ..codegen.union_layout import union_size, valid_union_lane_layout
 from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
@@ -1556,6 +1556,7 @@ def _opened_unions(program):
         and union_size(struct)
         and all(_fits(m.member_type, union_size(struct)) for m in struct.members)
         and not all(_is_word_value(m.member_type) for m in struct.members)
+        and all(valid_union_lane_layout(struct, m) for m in struct.members)
     }
     if not unions:
         return []
