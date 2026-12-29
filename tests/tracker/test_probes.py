@@ -380,6 +380,13 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
     "name,group,unchecked,reason",
     [
         (
+            "as_float",
+            "as-type",
+            "as_half",
+            "native as_type result differs from the original word\n"
+            "Native word 1 is 0x00000000, expected 0x00800000.",
+        ),
+        (
             "convert_char_sat_rte",
             "explicit-conversions",
             "convert_long_sat_rte",
@@ -436,7 +443,7 @@ def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, 
     assert message in finding.body
     assert not _matrix(_runtime_cell("opencl", failed)).findings
     assert not scan(name=unchecked).findings
-    assert not scan(group="as-type").findings
+    assert not scan(group="integer" if group == "as-type" else "as-type").findings
     assert not scan(category="operator").findings
     assert not scan(unrun=[message.replace(device, "vulkan-lavapipe")]).findings
     assert not scan(runtime=device).findings
