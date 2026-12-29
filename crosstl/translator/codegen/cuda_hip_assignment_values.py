@@ -26,12 +26,12 @@ from ..semantics.rewrite import (
     child_slot_list,
     clone,
     get_child,
-    is_pure,
     set_child,
 )
 from ..semantics.value_effects import index_names
 from .c_reference_parameters import output_argument_root
 from .cuda_hip_output_copies import unused_local_name, with_fixed_indices
+from .cuda_subscripts import is_matrix_product
 
 __all__ = ["assignment_with_target_once", "swizzle_assignment_value"]
 
@@ -51,7 +51,7 @@ def assignment_with_target_once(codegen, node):
     if node.annotations.get(_IN_STEPS):
         return None
     named_again = _names_target_again(codegen, node)
-    if named_again and not is_pure(node.target):
+    if named_again and not codegen.value_effects.repeatable(node.target):
         return _assignment_in_steps(codegen, node)
     # C++17 evaluates the value of ``target = value`` before the target, as DXC does.
     if not (named_again or codegen.assignment_order.target_first):
@@ -94,6 +94,8 @@ def _names_target_again(codegen, node):
     target_type = codegen.expression_result_type(node.target)
     if codegen.vector_type_info(target_type) is not None:
         return True
+    if is_matrix_product(codegen, node.value, node.operator):
+        return True
     if node.operator == "%=":
         return any(
             codegen.is_floating_value_type(operand_type)
@@ -131,7 +133,9 @@ def _assignment_steps(codegen, node):
     value, operator = node.value, node.operator
     # An integer compound assignment arrives as ``target = helper(target, value)``.
     path = _old_value_path(value)
-    if (path is not None or operator != "=") and not is_pure(value):
+    if (path is not None or operator != "=") and not codegen.value_effects.repeatable(
+        value
+    ):
         old = target
         reads_first = _reads_first(codegen, node.target)
         if reads_first:
@@ -183,7 +187,7 @@ def _with_operands_in_locals(codegen, value, old, statements):
     for slot in _old_value_path(value):
         for other in child_slot_list(current):
             operand = get_child(current, *other)
-            if other != slot and not is_pure(operand):
+            if other != slot and not codegen.value_effects.repeatable(operand):
                 set_child(
                     current,
                     *other,

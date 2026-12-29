@@ -275,8 +275,10 @@ class Lowerer:
                 statement.intrinsic, node, statement.result_type
             )
         one = A.LiteralNode(1, A.PrimitiveType("int"))
+        target_read = clone(node.operand)
+        target_read.annotations[COMPOUND_TARGET_READ] = True
         value = self.polyfill(
-            statement.intrinsic, [clone(node.operand), one], statement.result_type
+            statement.intrinsic, [target_read, one], statement.result_type
         )
         assignment = A.AssignmentNode(node.operand, value, "=")
         assignment.source_location = node.source_location

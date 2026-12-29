@@ -432,3 +432,62 @@ def test_value_that_only_reads_the_index_needs_no_steps(tmp_path, backend):
     assert "[&]" not in crosstl.translate(
         str(path), backend=backend, format_output=False
     )
+
+
+# ``select`` and ``mix`` are pure built-in functions, unless the program defines one itself.
+SHADOWED = """#version 450
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Data { float o[]; };
+int select(inout int j) { int k = j; j = j + 1; return k; }
+int mix(inout int j) { j = 1; return 5; }
+mat2 clamp(inout int j) { j = 1; return mat2(2, 0, 0, 2); }
+void main() {
+    int i = 0;
+    vec2 b[2]; b[0] = vec2(1, 2); b[1] = vec2(11, 12);
+    int n[2]; n[0] = 1; n[1] = 11;
+    mat2 m[2]; m[0] = mat2(1, 2, 3, 4); m[1] = mat2(5, 6, 7, 8);
+    %s
+    o[2] = i;
+}
+"""
+VECTORS_OF_B = " o[0] = b[0].x; o[1] = b[0].y;"
+SHADOWED_CASES = {
+    "target": ("b[select(i)] += vec2(5, 6);" + VECTORS_OF_B, [6, 8, 1]),
+    "swizzle": ("b[select(i)].yx += vec2(5, 6);" + VECTORS_OF_B, [7, 7, 1]),
+    "value": ("b[i] += mix(i);" + VECTORS_OF_B, [6, 7, 1]),
+    "part_of_value": (
+        "b[i] += vec2(abs(mix(i)), 1);" + VECTORS_OF_B,
+        [6, 3, 1],
+    ),
+    "integer": ("n[select(i)] += 5; o[0] = n[0]; o[1] = n[1];", [6, 11, 1]),
+    "integer_step": ("n[select(i)]++; o[0] = n[0]; o[1] = n[1];", [2, 11, 1]),
+    "matrix": (
+        "m[select(i)] *= mat2(2, 0, 0, 2); o[0] = m[0][0].x; o[1] = m[1][0].x;",
+        [2, 5, 1],
+    ),
+    "matrix_value": (
+        "m[i] *= clamp(i); o[0] = m[0][0].x; o[1] = m[1][0].x;",
+        [2, 5, 1],
+    ),
+}
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+@pytest.mark.parametrize("name", SHADOWED_CASES)
+def test_function_with_the_name_of_a_built_in(tmp_path, name, backend):
+    statements, expected = SHADOWED_CASES[name]
+    path = tmp_path / "program.comp"
+    path.write_text(SHADOWED % statements, encoding="utf-8")
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    result = run_on_host(tmp_path, HEADERS + code, {"data.o": [0.0] * 3})
+    assert result["data.o"] == expected
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+def test_matrix_product_evaluates_its_target_once(tmp_path, backend):
+    statement = "m[i++] *= mat2(2, 0, 0, 2); o[0] = m[0][0].x; o[1] = m[1][0].x;"
+    path = tmp_path / "program.comp"
+    path.write_text(SHADOWED % statement, encoding="utf-8")
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    result = run_on_host(tmp_path, HEADERS + code, {"data.o": [0.0] * 3})
+    assert result["data.o"] == [2, 5, 1]
