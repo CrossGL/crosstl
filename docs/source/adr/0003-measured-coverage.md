@@ -613,7 +613,7 @@ the min/max limits and both outcomes of compare-exchange. The host checks
 all inputs and eight trailing guards. These checks do not measure contention
 or ordering between invocations.
 
-The direct ES and OpenCL C workgroup comparisons require two launches in each
+The direct ES and OpenCL C workgroup index comparisons require two launches in each
 direction. The original single-invocation group stays intact. A second native
 program changes only the group size and the address calculation before translation.
 Eight groups of four by two invocations cover 32 columns and two rows. The independent
@@ -622,6 +622,16 @@ index from global X in every group. It checks the X dimensions of group size and
 group count as well. Each direct or helper probe needs both readbacks, all 64
 input and output words and eight untouched guards. Failed native checks and
 missing companions leave the existing cell unmeasured.
+
+The paired shared-memory probes also retain their original single-invocation
+program. A second translation runs 32 groups of two invocations. Each lane writes
+one private part of a shared tile, synchronizes, and reads its peer's element.
+In a loop, another barrier protects the next write. The host checks the access
+schedule before dispatch and independently computes the expected result for
+every invocation on each launch. Both launches need a valid native readback,
+unchanged inputs and intact output guards. They contribute one result per pair.
+These cases establish the observed exchange on the selected devices. They
+do not measure visibility across workgroups.
 
 The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host

@@ -475,7 +475,11 @@ def _serve(request: Path, answers: Path):
                 from . import gles_from_opencl
 
                 verdict = gles_from_opencl.reference(
-                    queue, sources["reference"], name, wide=sources.get("wide", False)
+                    queue,
+                    sources["reference"],
+                    name,
+                    wide=sources.get("wide", False),
+                    template=sources.get("template"),
                 )
             elif isinstance(sources, dict) and "translation" in sources:
                 from . import opencl_from_gles

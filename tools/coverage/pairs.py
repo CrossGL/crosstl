@@ -38,7 +38,9 @@ from . import (
     entries,
     execution,
     gles_extensions,
+    gles_opencl_exchange,
     gles_opencl_ids,
+    gles_opencl_shared,
     ir,
     model,
     placeholders,
@@ -690,7 +692,11 @@ def _storage_offset(language: str, source: str) -> int:
 
 def _workgroup_programs(feature, target, probe):
     language = feature.language
-    native = gles_opencl_ids.larger_group(probe, language)
+    native = (
+        gles_opencl_exchange.companion(feature.name, probes.DIALECTS[language])
+        if feature.name in gles_opencl_shared.GROUPS
+        else gles_opencl_ids.larger_group(probe, language)
+    )
     if not native:
         return (), "missing native workgroup or address"
     if not validators.available(language) or not validators.available(target):
@@ -721,12 +727,18 @@ def _direct_compute(row, probe):
     reruns both launches. It does not rebuild probes or invoke the translator.
     """
     feature = row.feature
-    companion, error = (), ""
-    if feature.name in gles_opencl_ids.NAMES:
+    companion, error, templates = (), "", ()
+    if feature.name in gles_opencl_shared.GROUPS:
+        # Use the target layout to bound accesses, never to supply a result.
+        templates = (
+            probes.build(replace(feature, language=row.into), row.into).source,
+            gles_opencl_exchange.companion(feature.name, probes.DIALECTS[row.into]),
+        )
+    if templates or feature.name in gles_opencl_ids.NAMES:
         companion, error = _workgroup_programs(feature, row.into, probe)
     return replace(
         row,
-        direct=model.DirectCompute(feature, probe.source, companion, error),
+        direct=model.DirectCompute(feature, probe.source, companion, error, templates),
         storage_offset=_storage_offset(feature.language, probe.source),
     )
 

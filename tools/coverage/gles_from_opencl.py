@@ -11,6 +11,7 @@ from . import (
     gles_opencl_functions,
 )
 from . import gles_opencl_ids as ids
+from . import gles_opencl_shared as exchanges
 from . import opencl_atomics, opencl_compute, webgl
 from .model import PAIR, Feature
 
@@ -43,7 +44,7 @@ def _construct(feature):
     )
 
 
-COMPUTE = ids.NAMES | gles_opencl_atomics.CELLS
+COMPUTE = ids.NAMES | gles_opencl_atomics.CELLS | exchanges.GROUPS
 
 
 def _known(feature):
@@ -140,7 +141,9 @@ def _per_invocation(body):
     return not re.search(r"\b(?:fin|iin|outp|i)\b|#", residue)
 
 
-def _interface(source, name):
+def _interface(source, name, *, wide=False):
+    if name in exchanges.GROUPS:
+        return (exchanges.input_name(name, wide),), "float"
     if name in gles_opencl_atomics.CELLS:
         return ("iin",), "float"
     if name in ids.NAMES:
@@ -156,7 +159,7 @@ def _count(name):
     return 2 * THREADS if name in gles_opencl_atomics.OPERATIONS else THREADS
 
 
-def _inputs(names, name):
+def _inputs(names, name, *, wide=False):
     import numpy as np
 
     from . import execution
@@ -174,6 +177,8 @@ def _inputs(names, name):
         buffers, _ = gles_opencl_functions.samples(name)
     elif name in gles_opencl_atomics.CELLS:
         buffers = [gles_opencl_atomics.cell_samples(name)[0]]
+    elif name in exchanges.GROUPS:
+        buffers = [exchanges.samples(name, wide)[0]]
     elif name in ids.NAMES:
         buffers = [ids.samples(name, False)[0]]
     elif name == "short-circuit-logic":
@@ -192,6 +197,8 @@ def _expected(feature, values, *, wide=False):
 
     if feature.name in gles_opencl_atomics.CELLS:
         return np.array_equal(gles_opencl_atomics.cell_samples(feature.name)[1], values)
+    if feature.name in exchanges.GROUPS:
+        return np.array_equal(exchanges.samples(feature.name, wide)[1], values)
     if feature.name in ids.NAMES:
         return np.array_equal(ids.samples(feature.name, wide)[1], values)
     if feature.name in gles_opencl_atomics.OPERATIONS:
@@ -217,16 +224,20 @@ def scalar_words(feature):
     return expected.view(np.uint32)
 
 
-def reference(queue, source, name, *, wide=False):
+def reference(queue, source, name, *, wide=False, template=None):
     """Inside the PoCL worker. _dispatch also verifies the inputs and guard words."""
     import pyopencl as cl
 
     try:
         if name in gles_opencl_atomics.OPERATIONS:
             opencl_atomics.check_layout(queue.context)
-        names, _ = _interface(source, name)
+        if name in exchanges.GROUPS and not exchanges.safe(
+            source, name, "opencl", wide, template, native=True
+        ):
+            return {"unrun": "unverified native OpenCL exchange"}
+        names, _ = _interface(source, name, wide=wide)
         result = opencl_compute._dispatch(
-            queue, source, *_inputs(names, name), grid=ids.GRID if wide else None
+            queue, source, *_inputs(names, name, wide=wide), grid=ids.grid(name, wide)
         )
     except (cl.Error, RuntimeError, ValueError) as error:
         return {"unrun": str(error)}
@@ -247,6 +258,23 @@ def dispatch(driver, identity, job):
     if linked["status"] != "linked":
         return {"version": version, "wrong": execution.REJECTED, "log": linked["log"]}
     output = job["output"]
+    name, wide = job["feature"], job.get("wide", False)
+    if name in exchanges.GROUPS:
+        if (
+            job["first_binding"] != 0
+            or output != "float"
+            or tuple(names) != (exchanges.input_name(name, wide),)
+            or not exchanges.safe(
+                source,
+                name,
+                "gles",
+                wide,
+                job.get("template"),
+                native=job.get("native", False),
+            )
+        ):
+            return {"unrun": "unverified ES workgroup or shared storage"}
+        return _read_es(job, version)
     types = {"iin": "int", "fin": "float", "uin": "uint", "outp": output}
     check = opencl_from_gles.profile(job["feature"]) if job.get("native") else None
     declarations = re.findall(
@@ -264,7 +292,6 @@ def dispatch(driver, identity, job):
         resources = gles_opencl_atomics.cell_resources(source)
         if resources is None:
             return {"unrun": "unverified ES shared cell"}
-    wide = job.get("wide", False)
     if job["feature"] in COMPUTE:
         sized = ids.es_size(source, wide)
     else:
@@ -302,13 +329,22 @@ def dispatch(driver, identity, job):
         or re.search(r"\b(?:fin|iin|uin|outp)\b(?!\[\];)", before)
     ):
         return {"unrun": "unverified ES storage indexing"}
+    return _read_es(job, version, check)
+
+
+def _read_es(job, version, check=None):
+    from . import execution
+
+    source, names = job["opencl_pair"], job["inputs"]
+    name, wide = job["feature"], job.get("wide", False)
+    groups = 32 if name in exchanges.GROUPS else ids.ES_GROUPS
     try:
         import moderngl
         import numpy as np
     except ImportError as error:
         return {"unrun": str(error)}
     buffers, initial = (
-        check.samples(job["feature"])[:2] if check else _inputs(names, job["feature"])
+        check.samples(name)[:2] if check else _inputs(names, name, wide=wide)
     )
     try:
         reads, _ = gles_compute._readbacks(
@@ -317,8 +353,8 @@ def dispatch(driver, identity, job):
             [data.tobytes() for data in buffers],
             initial.tobytes(),
             [None],
-            first_binding=first_binding,
-            groups=ids.ES_GROUPS if wide else None,
+            first_binding=job["first_binding"],
+            groups=groups if wide else None,
         )
     except (RuntimeError, moderngl.Error) as error:
         return {"unrun": str(error)}
@@ -331,7 +367,7 @@ def dispatch(driver, identity, job):
         return {"version": version, "wrong": execution._BROKEN["memory-corruption"]}
     words = words[:count]
     if check:
-        words = check.components(job["feature"], words)
+        words = check.components(name, words)
     return {"version": version, "words": words.tolist()}
 
 
@@ -396,7 +432,16 @@ def _launch(items, root, *, wide=False):
         path = root / str(start)
         mode = {"wide": True} if wide else {}
         jobs = [
-            (i, r.feature.name, "", {"reference": r.sources[0], **mode})
+            (
+                i,
+                r.feature.name,
+                "",
+                {
+                    "reference": r.sources[0],
+                    **mode,
+                    **exchanges.proof(r, wide, native=True),
+                },
+            )
             for i, r in batch
         ]
         native = opencl_compute._batch((path / "opencl", jobs))
@@ -421,12 +466,13 @@ def _launch(items, root, *, wide=False):
                     unrun=f"on {RUNTIME}, its native probe diverged from the expected output\nPoCL returned different words for the scalar probe.",
                 )
             else:
-                names, output = _interface(row.sources[0], row.feature.name)
+                names, output = _interface(row.sources[0], row.feature.name, wide=wide)
                 shaders.append(
                     {
                         "id": i,
                         "opencl_pair": row.sources[1],
                         **mode,
+                        **exchanges.proof(row, wide),
                         # Program constants reserve bindings before the kernel arguments.
                         # The native source determines the offset, never the ES declarations.
                         "first_binding": row.storage_offset,
