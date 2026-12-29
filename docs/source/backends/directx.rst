@@ -135,6 +135,21 @@ to preserve the relative Direct3D IDs. For shaders that also read an explicit
 base, use ``-fspv-target-env=vulkan1.3`` on compatible devices. DXC 1.9 can
 emit duplicate base inputs for these shaders with the Vulkan 1.1 target.
 
+Vulkan combined image samplers in HLSL
+----------------------------------------
+
+The ``hlsl-vulkan`` profile keeps a GLSL combined image sampler at its original
+descriptor set and binding. Bind one ``VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER``
+descriptor or descriptor array there. The generated HLSL reads its image and
+sampler through two declarations with the same ``vk::binding`` attribute.
+This also applies when the shader passes the array or one element to a helper.
+
+A descriptor array occupies one Vulkan binding, even when its length is
+determined at runtime. The translated shader uses the same index for the
+image and its sampler, including nonuniform indices. Evaluate an index with
+side effects in a local variable before sampling. CrossTL diagnoses such
+indices when duplicating them would evaluate them twice.
+
 Point sprites in HLSL for Vulkan
 ---------------------------------
 
