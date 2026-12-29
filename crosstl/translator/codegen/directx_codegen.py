@@ -650,6 +650,7 @@ class HLSLCodeGen(
         self.required_hlsl_physical_subgroup_id_helper = False
         self.hlsl_physical_subgroup_id_helper_names = {}
         self.hlsl_borrowed_subgroup_tables = {}
+        self.hlsl_simd_row_marker_count = 0
         self.hlsl_lowered_struct_resource_members = {}
         self.generic_struct_definitions = {}
         self.generic_struct_specializations = {}
@@ -4271,6 +4272,7 @@ class HLSLCodeGen(
         # consumed by the post-loop compute-builtin parameter pass.
         self.current_hlsl_compute_group_index_param = None
         self.current_hlsl_compute_subgroup_id_local = None
+        self.current_hlsl_simd_row_shape = None
         self.current_hlsl_compute_subgroup_id_group_index = None
         self.current_hlsl_stage_output_lowering = stage_output_lowering
         self.current_identifier_reserved_names = (
@@ -4744,12 +4746,11 @@ class HLSLCodeGen(
                 self.local_variable_types[group_index_param] = "uint"
             subgroup_id_local = self.current_hlsl_compute_subgroup_id_local
             if subgroup_id_local is not None:
-                helper_name = self.hlsl_entry_subgroup_id_helper(func)
                 group_index_name = self.current_hlsl_compute_subgroup_id_group_index
+                rank = self.hlsl_entry_subgroup_rank(func, group_index_name)
                 parameter_prologue_statements.insert(
                     narrowed_parameters,
-                    f"uint {subgroup_id_local} = "
-                    f"{helper_name}({group_index_name});",
+                    f"uint {subgroup_id_local} = {rank};",
                 )
         elif effective_shader_type == "node":
             params_str = self.append_hlsl_node_builtin_parameters(

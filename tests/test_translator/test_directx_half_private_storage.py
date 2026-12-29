@@ -441,3 +441,36 @@ def test_other_element_types_are_unchanged(tmp_path, scalar, monkeypatch):
         directx_codegen, "lower_half_private_storage", lambda ast, map_type: ast
     )
     assert lowered == _hlsl(tmp_path, source)
+
+
+def test_discarded_half_decodes_do_not_alias_a_later_sum(tmp_path, monkeypatch):
+    # A raw copy cancels its decode. Let the next generated sum reuse that
+    # temporary's address regardless of Python's allocator order.
+    import weakref
+
+    from crosstl.translator.codegen import hlsl_half_private_storage as storage
+
+    decodes = []
+
+    def reuse_released_id(node):
+        if (
+            isinstance(node, storage.FunctionCallNode)
+            and storage._call_name(node) == "as_type<float16>"
+        ):
+            decodes.append((id(node), weakref.ref(node)))
+        if isinstance(node, storage.BinaryOpNode) and node.operator == "+":
+            for address, previous in decodes:
+                if previous() is None:
+                    return address
+        return id(node)
+
+    monkeypatch.setattr(storage, "id", reuse_released_id, raising=False)
+    generated = _hlsl(
+        tmp_path,
+        _kernel("", "staged[0] = lid == 2u ? tile[1] : tile[3]; staged[0] += tile[2];"),
+    )
+    assert (
+        "staged[0] = asuint16(float16_t((asfloat16(staged[0]) + asfloat16(k_tile[2]))));"
+        in generated
+    )
+    assert_directx_native_16_bit_compute_validates_if_available(generated, tmp_path)
