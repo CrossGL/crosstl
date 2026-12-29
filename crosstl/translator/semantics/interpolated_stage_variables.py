@@ -201,9 +201,10 @@ class GlslEntry(SpirvEntry):
         renames = {
             name: self.unique(f"{name}_value") for name in sorted(hidden & linked)
         }
+        named = (A.IdentifierNode, A.VariableNode, A.ParameterNode)
         for node in [*(function.parameters or []), *_walk(function.body)]:
-            if isinstance(node, (A.IdentifierNode, A.VariableNode, A.ParameterNode)):
-                node.name = renames.get(node.name, node.name)
+            if isinstance(node, named) and node.name in renames:
+                node.name = renames[node.name]
         return renames
 
     def path(self, place):
