@@ -18,6 +18,7 @@ from . import (
     execution,
     gles_extensions,
     linking,
+    lowering,
     metal_reflection,
     opencl_atomics,
     opencl_fp64,
@@ -30,6 +31,7 @@ from . import (
     spirv_input,
     tint,
     validators,
+    vulkan_derivatives,
     wgsl_queries,
 )
 from .features.spirv import is_core
@@ -438,6 +440,60 @@ def _with_sources(result: Result, native: str, translated: str) -> Result:
     return replace(result, sources=(native, translated))
 
 
+def _derivative_draw(result: Result) -> Result:
+    """Check an additional, race-free projection after the ordinary row has passed."""
+    feature = result.feature
+    language = feature.language
+    target = vulkan_derivatives.profile(language, feature.name)
+    suffix = validators.suffix(language, "fragment")
+
+    def keep(name, source):
+        _keep(feature, result.direction, language, "draw-" + name, source)
+
+    native = vulkan_derivatives.source(feature)
+    if language == "spirv":
+        keep("basis.frag", native)
+        if not lowering.can_lower("glsl"):
+            return replace(
+                result,
+                unrun="a SPIR-V derivative draw requires glslangValidator and spirv-dis",
+            )
+        native, reason = lowering.lower(
+            "glsl", native, "main", stage="fragment", debug=False, keep_bindings=True
+        )
+        if not native:
+            return replace(result, unrun=f"no native derivative draw: {reason}")
+    keep("native" + suffix, native)
+    checked = _validated(language, native, "fragment", "main", target)
+    if not checked.accepted:
+        return replace(result, unrun=f"invalid native derivative draw: {checked.log}")
+    try:
+        if result.direction == "input":
+            crossgl = translate(
+                native,
+                suffix,
+                "cgl",
+                INPUT_BACKENDS[language],
+                **probe_options(feature),
+            )
+        else:
+            crossgl = vulkan_derivatives.source(feature, crossgl=True)
+        keep("probe.cgl", crossgl)
+        translated = translate(crossgl, ".cgl", OUTPUT_BACKENDS[language], "cgl")
+    except (Refused, Broken) as error:
+        outcome = "refused" if isinstance(error, Refused) else "wrong"
+        return replace(result, outcome=outcome, detail=f"derivative draw: {error}")
+    keep("translated" + suffix, translated)
+    checked = _validated(language, translated, "fragment", "", target)
+    if not checked.accepted:
+        return replace(
+            result, outcome="wrong", detail=f"derivative draw: {checked.log}"
+        )
+    return replace(
+        result, feature=replace(feature, target=target), sources=(native, translated)
+    )
+
+
 def run_output(feature: Feature, language: str) -> Result:
     driver, translated = None, ""
     semantic, _ = lower(feature)
@@ -517,6 +573,12 @@ def run_output(feature: Feature, language: str) -> Result:
     )
     if moved:
         return result("wrong", moved)
+    if (
+        not driver
+        and language == feature.language
+        and vulkan_derivatives.supports(feature)
+    ):
+        return _derivative_draw(result("supported"))
     if not driver and _runs(feature, language):
         try:
             native = (
@@ -669,6 +731,12 @@ def run_input(feature: Feature, language: str) -> Result:
     )
     if moved:
         return result("wrong", f"after the round trip: {moved}")
+    if (
+        not driver
+        and language == feature.language
+        and vulkan_derivatives.supports(feature)
+    ):
+        return _derivative_draw(result("supported"))
     if not driver and _runs(feature, language):
         return _with_sources(result("supported"), probe.source, translated)
     return result("supported")

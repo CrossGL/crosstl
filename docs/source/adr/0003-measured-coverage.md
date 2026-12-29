@@ -303,6 +303,15 @@ The scheduled and manual Rust matrix runs use the Linux job's pinned Dawn packag
 references. After saving the measurements, the Rust job verifies that a barrier probe agrees on
 both devices and that replacing addition with subtraction in the Rust shader changes the output.
 
+Direct derivative rows keep their ordinary compiler and IR probes. Their uniform input would give
+zero gradients and drawing them would race on a single output buffer element. The Vulkan check
+uses a separate fragment shader for the same overload. Four adjacent 2×2 quads have different
+horizontal and vertical slopes. Every pixel writes the derivative and its own position marker to
+an RGBA32F attachment. Matching slopes alone cannot distinguish fine and coarse derivatives, so
+both SPIR-V modules must also contain the requested derivative instruction. Rust uses the same
+Vulkan fragment profile on both sides and enables only `DerivativeControl` for fine and coarse
+variants. The matrix keeps the original probes.
+
 The two WGSL fragment sample-mask probes retain their WGSL compiler checks. Naga 30 emits a
 scalar SPIR-V `SampleMask` where Vulkan requires an array (`VUID-SampleMask-SampleMask-04359`).
 For these draws the harness runs naga's HLSL writer and passes its output unchanged to DXC
