@@ -45,6 +45,7 @@ from .exits_before_barriers import (
     _nodes,
     _Program,
     _returns,
+    _rewrite_exits,
     _root,
     _statements,
     _Uniformity,
@@ -63,34 +64,64 @@ _CONSTANT = frozenset({"const", "constexpr", "let"})
 _IDLE = "subgroupExecutionBarrier"
 
 
-def share_barriers_in_branches(program, target, everywhere=False) -> int:
+def share_barriers_in_branches(
+    program, target, everywhere=False, *, align_exits=False
+) -> int:
     """Close and reopen the branches of ``program`` around the barriers in them; returns how many changed.
 
     ``everywhere`` does so for Metal as well, for barriers that no source program placed there.
+    With ``align_exits``, also bring early returns into step on targets that require it. The count still covers
+    only the branches changed.
     """
-    if not isinstance(program, A.ShaderNode) or not (everywhere or target in TARGETS):
+    share = isinstance(program, A.ShaderNode) and (everywhere or target in TARGETS)
+    align_exits = align_exits and target in _WITHOUT_EXITS
+    if not share and not align_exits:
         return 0
-    if target == "wgsl":
+    if share and target == "wgsl":
         _drop_idle_barriers(program)
     kernels = [entry for entry in stage_entries(program) if entry[0] == "compute"]
     if not kernels:
         return 0
     facts = _Program(program, target)
-    if facts.initial_sync.isdisjoint(facts.branching):
-        return 0
+    functions = None
     changed = 0
-    for function, uniform in workgroup_parameters(facts, kernels).values():
-        if (
-            isinstance(function, A.FunctionNode)
-            and isinstance(function.body, A.BlockNode)
-            and facts.synchronizes(function.body)
-            and not (
-                target in SOFTWARE_SUBGROUPS
-                and _returns(function.body)
-                and _uses_subgroups(facts, function)
-            )
+    if share and not facts.initial_sync.isdisjoint(facts.branching):
+        functions = workgroup_parameters(facts, kernels)
+        changed = _share_branches(facts, functions, target)
+    if align_exits:
+        # A branch rewrite moves barriers and can introduce new calls and
+        # declarations. Share the scan only when every body stayed intact.
+        if changed:
+            facts = _Program(program, target)
+            functions = None
+        _rewrite_exits(program, target, kernels, facts, functions)
+    return changed
+
+
+def _share_branches(facts, functions, target):
+    changed = 0
+    for function, uniform in functions.values():
+        if not isinstance(function, A.FunctionNode) or not isinstance(
+            function.body, A.BlockNode
         ):
-            changed += _Branches(facts, function, uniform).block(function.body)
+            continue
+        # A branch rewrite edits statement lists in place. Consult the
+        # original scan only while even shared lists are untouched.
+        if changed:
+            if not facts.synchronizes(function.body):
+                continue
+        elif (
+            id(function) not in facts.branching
+            or id(function) not in facts.initial_sync
+        ):
+            continue
+        if (
+            target in SOFTWARE_SUBGROUPS
+            and _returns(function.body)
+            and _uses_subgroups(facts, function)
+        ):
+            continue
+        changed += _Branches(facts, function, uniform).block(function.body)
     return changed
 
 

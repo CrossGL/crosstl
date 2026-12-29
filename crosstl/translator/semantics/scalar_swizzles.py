@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 
 from .. import ast as A
-from .rewrite import call, child_slots, get_child, set_child
+from .rewrite import call, get_child, set_child
 from .scoped_walk import ScopedWalker
 
 __all__ = ["expand_scalar_swizzles"]
@@ -88,19 +88,9 @@ class _ScalarSwizzles(ScopedWalker):
         # Whether the expression being replaced is a store target.
         self.stored = False
 
-    def _walk(self, node):
-        if isinstance(node, A.VariableNode):
-            # The walker declares a variable instead of visiting it; its initializer is rewritten first.
-            for field, key in list(child_slots(node)):
-                self._walk(get_child(node, field, key))
-            self.visit(node)
-            self.scope.declare(node.name, node.var_type)
-            return
-        super()._walk(node)
-
-    def visit(self, node):
+    def visit_slots(self, node, slots):
         # Children are visited first, so a swizzle is replaced from its parent with the scope it was read in.
-        for field, key in list(child_slots(node)):
+        for field, key in slots:
             child = get_child(node, field, key)
             self.stored = _stores_to(node, field)
             replacement = self._replacement(child)

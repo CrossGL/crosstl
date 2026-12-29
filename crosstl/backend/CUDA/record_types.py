@@ -72,11 +72,15 @@ _ARITHMETIC = (
 _PLAIN = frozenset({str, int, float, bool, type(None)})
 
 
-def walk(node):
-    """Every node with fields under ``node``, once."""
+def walk(node, *, operands_first=False):
+    """Every node with fields under ``node``, once, before or after its operands."""
+    finish = object()
     pending, seen = [node], set()
     while pending:
         current = pending.pop()
+        if current is finish:
+            yield pending.pop()
+            continue
         if type(current) is list:
             if not current:
                 continue
@@ -88,8 +92,12 @@ def walk(node):
             if key in seen:
                 continue
             seen.add(key)
-            yield current
-            # A pass can replace fields on the node it just received.
+            if operands_first:
+                # Visit the node once all its operands have been rewritten.
+                pending.extend((current, finish))
+            else:
+                # A pass can replace fields on the node it just received.
+                yield current
             values = current.__dict__.values()
         else:
             continue

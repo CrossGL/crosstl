@@ -44,7 +44,7 @@ from .gl_identifiers import is_gl_identifier
 from .host_threadgroup_memory import EXTENT_MACROS
 from .opencl_intrinsics import ENQUEUE_CONSTANTS, FENCE_FLAGS, MEMORY_SCOPES
 from .predefined_constants import predefined_integer
-from .rewrite import child_slots, get_child
+from .rewrite import child_slot_list, child_slots, get_child
 from .work_graph_nodes import BARRIER_FLAGS
 
 __all__ = [
@@ -383,7 +383,7 @@ class _Resolver:
         self.frames.pop()
 
     def walk_children(self, node, skip=()):
-        for field, key in list(child_slots(node)):
+        for field, key in child_slot_list(node):
             if field in skip:
                 continue
             self.walk(get_child(node, field, key))
