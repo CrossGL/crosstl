@@ -20,6 +20,7 @@ from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretati
 from crosstl.translator.codegen.scalar_wrapper_views import (
     normalize_scalar_wrapper_views,
 )
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
 from tests.test_translator.test_memory_views import _results
@@ -182,8 +183,8 @@ kernel void maxima(device Words* words [[buffer(0)]],
         _compile(generated, target, tmp_path)
 
 
-@pytest.mark.parametrize("target", ("directx", "opengl"))
-def test_word_view_integer_atomic_needs_backing_signedness(tmp_path, target):
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_word_view_integer_atomic_compares_with_its_own_sign(tmp_path, target):
     source = """#include <metal_stdlib>
 using namespace metal;
 kernel void maxima(device atomic<uint>* out [[buffer(0)]],
@@ -193,9 +194,10 @@ kernel void maxima(device atomic<uint>* out [[buffer(0)]],
   atomic_fetch_max_explicit(&signed_view[i], updates[i], memory_order_relaxed);
 }
 """
-    with pytest.raises(PointerReinterpretationError) as error:
-        _translate(tmp_path, source, target)
-    assert error.value.reason == "atomic-signedness-mismatch"
+    minus = 2**32
+    buffers = [("I", [5, minus - 1, minus - 9, 7]), ("i", [-3, -7, 2, 8])]
+    values = kernel_values(tmp_path, source, target, buffers, 4)
+    assert values[0] == [5, minus - 1, 2, 8]
 
 
 @pytest.mark.parametrize("target", ("directx", "opengl"))
