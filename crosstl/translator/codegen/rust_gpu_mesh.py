@@ -77,6 +77,8 @@ from .stage_io_semantic_locations import allocate_locations, semantic_location
 __all__ = [
     "MESH_STAGES",
     "generate_rust_mesh_call",
+    "is_mesh_line_store",
+    "mesh_line_store",
     "lower_rust_mesh_stages",
     "rust_mesh_stage_attribute",
 ]
@@ -536,6 +538,35 @@ def lower_rust_mesh_stages(generator, ast) -> None:
         generator.rust_stage_values.update(plan.records)
         modes = [f"threads({', '.join(threads)})", *plan.modes]
         generator.rust_mesh_modes[id(func)] = f"{attribute}({', '.join(modes)})"
+
+
+def is_mesh_line_store(generator, target, operator):
+    """Only a whole element of the line-index output, after local-value forwarding."""
+    if (
+        operator != "="
+        or not isinstance(target, ArrayAccessNode)
+        or not isinstance(target.array, IdentifierNode)
+    ):
+        return False
+    record = generator.rust_stage_values.get(target.array.name)
+    return bool(record and record.get("attribute") == "primitive_line_indices_ext")
+
+
+def mesh_line_store(generator, lhs, rhs):
+    """Store the two endpoints together and yield the local value for assignment expressions.
+
+    rust-gpu can split a UVec2 assignment into two scalar stores. Lavapipe
+    then loses the line, even with constant indices. Only load the local
+    copy. MeshEXT Output is write-only (VUID-StandaloneSpirv-MeshEXT-07107).
+    """
+    names = set(generator.variable_types) | set(generator.rust_stage_values)
+    names.update(generator.user_function_names)
+    pair = generator.rust_unique_local_identifier("cgl_line_indices", names)
+    return (
+        f"{{ let {pair}: UVec2 = {rhs}; "
+        'unsafe { asm!("%pair = OpLoad _ {value}", "OpStore {dst} %pair", '
+        f"value = in(reg) &{pair}, dst = in(reg) &mut {lhs}) }}; {pair} }}"
+    )
 
 
 def rust_mesh_stage_attribute(generator, func) -> str:
