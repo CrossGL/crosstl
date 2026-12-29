@@ -83,6 +83,8 @@ class Case:
     src: Path | None = None
     # Native SPIR-V whose one-dimensional textures the translation binds as single-row images.
     row_texture_source: Path | None = None
+    # GLSL ES has no 1D textures at all. WGSL keeps ordinary 1D textures.
+    row_texture_target: str = "wgsl"
     # A SPIR-V probe can omit the harness's unused input at slot 0 while retaining its output at slot 1.
     omitted_input: bool = False
     # Input indices whose final contents are also results. A custom check receives their
