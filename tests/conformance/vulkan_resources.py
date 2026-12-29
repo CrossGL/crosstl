@@ -196,12 +196,16 @@ def _image(name, operands, defined):
         kind = SAMPLED if sampled == "1" else STORAGE_IMAGE
     if depth == "1" and element == "float" and kind == SAMPLED:
         format_name = _depth(dimension, format_name)
-    return {
+    record = {
         "type": kind,
         "dimension": dimension,
         "element": element,
         "format": format_name,
     }
+    if kind == STORAGE_IMAGE and image_format == "Unknown":
+        # This is a harness default, not a format required by the module.
+        record["implicit_format"] = True
+    return record
 
 
 def _depth(dimension, format_name):
@@ -425,6 +429,10 @@ def storage_from_glsl(records: list[dict]) -> list[dict]:
     return [dict(record, type=kind)]
 
 
+class StorageFormatChanged(InterfaceChanged):
+    """The one expected storage image explicitly requires a different pixel format."""
+
+
 def after_store(
     records: list[dict], dimension: str, image_format: str, layer: int, texel: bytes
 ) -> bytes:
@@ -433,13 +441,21 @@ def after_store(
     if len(records) != 1:
         raise InterfaceChanged(f"Expected one storage resource, found {len(records)}")
     record = records[0]
-    if (
-        record["type"] != expected
-        or record["count"] != 1
-        or record["dimension"] != dimension
-        or record["format"] != image_format
-    ):
-        raise InterfaceChanged(
+    same_image = (
+        record["type"] == expected
+        and record["count"] == 1
+        and record["dimension"] == dimension
+    )
+    if not same_image or record.get("format") != image_format:
+        error = InterfaceChanged
+        if (
+            same_image
+            and expected == STORAGE_IMAGE
+            and record.get("format") in _VULKAN_FORMATS
+            and not record.get("implicit_format")
+        ):
+            error = StorageFormatChanged
+        raise error(
             f"Expected one {dimension} {image_format} {_TYPE_NAMES[expected]}, "
             f"found {record['count']} {record.get('dimension', '')} {record.get('format', '')} {_TYPE_NAMES[record['type']]}"
         )

@@ -326,8 +326,17 @@ rows, install `pyopencl==2026.1.5` and `pocl-binary-distribution==7.2` alongside
 
 ```sh
 CROSSTL_COVERAGE_CLANG=clang-18 CROSSTL_COVERAGE_CHECK_OPENCL=1 python -m pytest -qs \
-    tests/coverage/test_opencl_readback.py tests/coverage/test_opencl_hlsl.py
+    tests/coverage/test_opencl_readback.py tests/coverage/test_opencl_hlsl.py tests/coverage/test_opencl_image_probes.py
 ```
+
+The OpenCL C image checks bind RGBA32F, RGBA8 and R32UI views on PoCL. The first two use identical
+kernel text. The host chooses the format, so the importer receives `storage_image_formats` for the
+normalized and single-channel probes. The native kernel, its round trip and the CrossGL output each
+write one texel. The tests compare the full image, the input buffer and the guarded output buffer.
+
+The matrix still runs the target language's own probe beside the translation. A conflicting explicit
+pixel format counts as wrong only after a successful reference readback of the requested image view.
+A different binding number or an inferred format for an untyped SPIR-V image cannot prove that error.
 
 The scheduled and manual Linux resource checks also run the original OpenCL C sampler probes on PoCL.
 They compare the exact pixels with GLSL, HLSL, Rust, Slang, SPIR-V and WGSL output on lavapipe. The WGSL

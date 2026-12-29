@@ -654,13 +654,14 @@ def run_pair(
             driver = gles_extensions.retry(partner, target, rejected)
         if not driver:
             return result("untested", f"the target's own probe is rejected: {rejected}")
+    options = runner.probe_options(feature)
     try:
         translated = runner.translate(
             probe.source,
             probe.suffix,
             runner.OUTPUT_BACKENDS[target],
             runner.INPUT_BACKENDS[source],
-            **runner.probe_options(feature),
+            **options,
         )
     except runner.Refused as error:
         return result("refused", str(error))
@@ -727,5 +728,6 @@ def run_pair(
             sources=(native, translated),
             reference=target,
             storage_offset=_storage_offset(source, probe.source),
+            storage_format=options.get("storage_image_formats", {}).get("img", ""),
         )
     return result("supported")

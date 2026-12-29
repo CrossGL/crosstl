@@ -64,6 +64,7 @@ def test_a_later_run_takes_the_kept_verdict_instead_of_running_again(monkeypatch
     [
         "translation",
         "storage offset",
+        "storage format",
         "runtime identity",
         "compiler version",
         "code",
@@ -81,6 +82,8 @@ def test_anything_the_verdict_depends_on_runs_the_probes_again(
         result = replace(result, sources=(native, translated + "\n"))
     elif change == "storage offset":
         result = replace(result, storage_offset=1)
+    elif change == "storage format":
+        result = replace(result, storage_format="rgba8")
     elif change == "runtime identity":
         select = harness.select_runtimes
 
