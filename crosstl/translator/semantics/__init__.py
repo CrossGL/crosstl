@@ -49,6 +49,7 @@ from .hlsl_geometry_streams import HlslGeometryStreamUnsupportedError
 from .hlsl_ray_payloads import HlslRayPayloadUnsupportedError
 from .hlsl_stage_interfaces import HlslStageInterfaceUnsupportedError
 from .hlsl_tess_factors import TessFactorUnsupportedError
+from .hub_types import KEEPS_NARROW_TYPES
 from .implicit_lod import ImplicitLodStageUnsupportedError
 from .initializer_shapes import InitializerShapeMismatchError
 from .integer_math import IntegerMathError
@@ -61,7 +62,11 @@ from .lower import RuleInexpressibleError
 from .matrix_spellings import AmbiguousMatrixSpellingError
 from .metal_ray_dispatch import MetalRayDispatchUnsupportedError
 from .metal_runtime_types import MetalRuntimeTypeUnsupportedError
-from .narrow import NarrowIntegerUnsupportedError, legalize_narrow_integers
+from .narrow import (
+    PROMOTING_SOURCES,
+    NarrowIntegerUnsupportedError,
+    legalize_narrow_integers,
+)
 from .nested_stage_interfaces import NestedStageInterfaceError
 from .opaque_structs import OpaqueStructUnsupportedError, legalize_opaque_struct_members
 from .packed_members import PackedMemberLayoutError
@@ -302,8 +307,12 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     for: the undeclared-name checks then skip the functions no such entry reaches (:mod:`.declared_types`).
     """
     report = _report(program, source, target)
+    annotations = getattr(program, "annotations", None)
+    if isinstance(annotations, dict) and report.source:
+        annotations[KEEPS_NARROW_TYPES] = report.source not in PROMOTING_SOURCES
     for group in GROUPS:
         group.run(program, report, entry_point)
+    # A pass can have replaced them.
     annotations = getattr(program, "annotations", None)
     if isinstance(annotations, dict):
         annotations["rule_carrying"] = report.to_json()

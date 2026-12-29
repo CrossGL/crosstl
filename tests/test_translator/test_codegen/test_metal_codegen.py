@@ -19993,10 +19993,10 @@ def test_metal_rejects_non_floating_query_lod_coordinate():
     ("query_call", "dimension", "resource_type", "type_name"),
     [
         (
-            "textureQueryLod(layerMap, linearSampler, input.uv)",
+            "textureQueryLod(layerMap, linearSampler, vec4(input.uv, input.uv))",
             3,
             "texture2d_array<float>",
-            "float2",
+            "vec4",
         ),
         (
             "textureQueryLod(cubeMap, linearSampler, input.uv)",
@@ -20005,10 +20005,10 @@ def test_metal_rejects_non_floating_query_lod_coordinate():
             "float2",
         ),
         (
-            "textureQueryLod(cubeArray, linearSampler, input.direction)",
+            "textureQueryLod(cubeArray, linearSampler, input.uv)",
             4,
             "texturecube_array<float>",
-            "float3",
+            "float2",
         ),
     ],
 )

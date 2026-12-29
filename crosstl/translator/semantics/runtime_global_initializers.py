@@ -26,6 +26,7 @@ from .device_private_globals import (
     _reached,
 )
 from .hub_types import TypeScope, _stages, iter_functions
+from .non_finite_constants import is_non_finite_call
 from .stage_private_variables import _module_names, _prepend, _qualifiers, _walk
 from .static_locals import _constant_names, _is_constant
 
@@ -44,6 +45,8 @@ def _runs(value, names, functions, constants, target):
             return True
         if isinstance(node, A.FunctionCallNode):
             if _callee_name(node) in functions:
+                return True
+            if target in _WGSL and is_non_finite_call(node):
                 return True
             if target in _SPIRV and not _is_constant(node, constants):
                 # A built-in call is an instruction, which only a function can hold.

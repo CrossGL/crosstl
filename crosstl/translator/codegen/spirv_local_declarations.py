@@ -45,6 +45,9 @@ from .spirv_values import (
 )
 from .task_payload_variables import dispatch_mesh_payload_names
 
+# Built-in functions of integers whose result has the type of their operands.
+_SELECTING_BUILTINS = frozenset({"abs", "clamp", "max", "min"})
+
 
 class SpirvLocalDeclarationMixin:
     """Local declaration members of ``VulkanSPIRVCodeGen``."""
@@ -212,6 +215,17 @@ class SpirvLocalDeclarationMixin:
             return self.register_constant(0.0, type_id)
         return self.register_constant(0, type_id)
 
+    def infer_integer_selection_type(self, arguments) -> Optional[SpirvId]:
+        """The integer type of ``min``, ``max``, ``clamp`` or ``abs``, ``None`` for floating or unknown operands."""
+        result = self.infer_expression_result_type(arguments[0])
+        for argument in arguments[1:]:
+            other = self.infer_expression_result_type(argument)
+            if result is None or other is None:
+                return None
+            result = self.bitwise_expression_operand_type(result, other)
+        # This is ``None`` for anything but integers.
+        return result and self.bitwise_expression_operand_type(result, result)
+
     def infer_expression_result_type(self, expr) -> Optional[SpirvId]:
         if expr is None:
             return None
@@ -325,6 +339,8 @@ class SpirvLocalDeclarationMixin:
                 return integer_bit_type
             if callee_name in BITFIELD_ARITIES and expr.args:
                 return self.infer_expression_result_type(expr.args[0])
+            if callee_name in _SELECTING_BUILTINS and expr.args:
+                return self.infer_integer_selection_type(expr.args)
             return spirv_pack_result_type(self, callee_name)
         if isinstance(expr, ArrayAccessNode):
             buffer_element_type = storage_buffer_subscript_element_type_name(self, expr)

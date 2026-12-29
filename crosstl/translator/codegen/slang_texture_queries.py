@@ -56,7 +56,9 @@ class SlangTextureQueriesMixin:
                 helper_name, spec, resource_slang_type
             ),
         )
-        return f"{helper_name}({resource_name})"
+        return self.coerce_resource_query_result(
+            "int", f"{helper_name}({resource_name})"
+        )
 
     def sample_count_query_accepts_resource(self, func_name, resource_type):
         if func_name == "textureSamples":
@@ -86,11 +88,19 @@ class SlangTextureQueriesMixin:
 
         texture_name, coord = query_args
         coord_node = args[self.texture_query_lod_coord_index(args)]
-        coord_reason = self.sampled_texture_coordinate_rank_unsupported_reason(
-            args[0], coord_node
-        )
-        if coord_reason:
-            return self.unsupported_texture_query_lod_call(coord_reason)
+        resource_type = self.resource_base_type(self.get_expression_type(args[0]))
+        shape = self.sampled_texture_shape_type(resource_type).replace("Shadow", "")
+        rank = self.sampled_texture_coordinate_rank(shape)
+        layers = shape.endswith("Array")
+        # CrossGL takes the coordinate of ``texture()``, and GLSL's query one without the layer.
+        if not layers or self.expression_value_rank(coord_node) != rank - 1:
+            coord_reason = self.texture_rank_unsupported_reason(
+                coord_node, rank, resource_type, "coordinate"
+            )
+            if coord_reason:
+                return self.unsupported_texture_query_lod_call(coord_reason)
+            if layers:
+                coord = f"({coord}).{'xyz'[: rank - 1]}"
         expected_reason = self.resource_query_expected_type_unsupported_reason(
             "textureQueryLod", "float2"
         )
@@ -115,7 +125,7 @@ class SlangTextureQueriesMixin:
             return None
 
         resource_type = self.resource_base_type(self.get_expression_type(args[0]))
-        if not self.is_lod_query_sampler_type(resource_type):
+        if not self.is_lod_query_sampler_type(resource_type, shadow=True):
             return None
 
         texture_name = self.generate_expression(args[0])
@@ -140,8 +150,8 @@ class SlangTextureQueriesMixin:
             return "accepts only texture, optional sampler, and coordinate arguments"
 
         resource_type = self.resource_base_type(self.get_expression_type(args[0]))
-        if not self.is_lod_query_sampler_type(resource_type):
-            return "requires a non-shadow non-multisampled sampled texture resource"
+        if not self.is_lod_query_sampler_type(resource_type, shadow=True):
+            return "requires a non-multisampled sampled texture resource"
 
         return "requires texture and coordinate arguments"
 
@@ -355,7 +365,7 @@ class SlangTextureQueriesMixin:
             "SamplerComparisonState",
         }
 
-    def is_lod_query_sampler_type(self, type_name):
+    def is_lod_query_sampler_type(self, type_name, shadow=False):
         resource_type = self.resource_base_type(type_name)
         shape_type = self.sampled_texture_shape_type(resource_type)
         return (
@@ -363,7 +373,7 @@ class SlangTextureQueriesMixin:
             and shape_type.startswith("sampler")
             and shape_type != "sampler"
             and "MS" not in shape_type
-            and "Shadow" not in shape_type
+            and (shadow or "Shadow" not in shape_type)
         )
 
     def sampled_texture_shape_type(self, type_name):

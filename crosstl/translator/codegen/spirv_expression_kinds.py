@@ -259,6 +259,13 @@ class SpirvExpressionKindMixin:
                 self.infer_expression_result_type(expr.left),
                 self.infer_expression_result_type(expr.right),
             )
+            literals = [is_literal_operand(side) for side in (expr.left, expr.right)]
+            if expected_type is None and literals in ([True, False], [False, True]):
+                # 2147483648 is no ``int``, but ``bits & 2147483648`` has the type of ``bits``.
+                other = expr.right if literals[0] else expr.left
+                expected_type = self.bitwise_expression_operand_type(
+                    self.infer_expression_result_type(other), None
+                )
             if expected_type is not None:
                 left = self.process_expression_with_expected_type(
                     expr.left, expected_type
@@ -267,8 +274,15 @@ class SpirvExpressionKindMixin:
                     expr.right, expected_type
                 )
             else:
-                left = self.process_expression(expr.left)
-                right = self.process_expression(expr.right)
+                enclosing = self.current_expression_expected_type
+                if any(literals):
+                    # A literal beside an operand of unknown type does not take the enclosing expression's either.
+                    self.current_expression_expected_type = None
+                try:
+                    left = self.process_expression(expr.left)
+                    right = self.process_expression(expr.right)
+                finally:
+                    self.current_expression_expected_type = enclosing
         else:
             # A literal operand takes the other operand's type, or its own when that is unknown, never the
             # enclosing expression's: in uint(v % 3) and (v > 0) ? 1u : 0u the literal stays int, so the

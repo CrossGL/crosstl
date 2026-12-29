@@ -1045,7 +1045,10 @@ class SpirvTextureCallMixin:
         ):
             return self.default_value_for_type(result_type)
 
-        if component_type_name not in {"int", "uint"}:
+        texel_types = {"int", "uint"}
+        if function_name == "imageAtomicExchange":
+            texel_types.add("float")
+        if component_type_name not in texel_types:
             self.refuse_lowering(f"{function_name} requires an integer storage image")
             return self.register_constant(0, self.register_primitive_type("uint"))
 

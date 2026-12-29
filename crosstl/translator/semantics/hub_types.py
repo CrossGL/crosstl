@@ -96,7 +96,17 @@ _GLSL_VECTOR = re.compile(r"([biud]?vec|[iu](?:8|16|64)vec|f16vec)([234])")
 # ``type_from_name`` cannot represent them: a HubType has lanes, not rows and
 # columns, so it returns ``None`` for matrices and ``is_pure_callee`` must
 # recognise the spelling itself.
-_GLSL_MATRIX = re.compile(r"[dbiu]?mat([234])(?:x[234])?")
+_GLSL_MATRIX = re.compile(r"(d|b|i|u|f16|f32|f64)?mat([234])(?:x([234]))?")
+_MATRIX_ELEMENTS = {
+    None: FLOAT32,
+    "f32": FLOAT32,
+    "f16": HubType("f", 16),
+    "d": HubType("f", 64),
+    "f64": HubType("f", 64),
+    "i": INT32,
+    "u": UINT32,
+    "b": BOOL,
+}
 _GLSL_VECTOR_KIND = {
     "ivec": INT32,
     "uvec": UINT32,
@@ -173,6 +183,7 @@ SAME_AS_ARGUMENTS = frozenset(
         "sqrt",
         "rsqrt",
         "inversesqrt",
+        "inverseSqrt",
         "exp",
         "exp2",
         "log",
@@ -409,6 +420,8 @@ _WAVE_RESULTS = {
 }
 
 
+# The program's annotation that its source computes 8- and 16-bit scalars in their own type.
+KEEPS_NARROW_TYPES = "cgl_keeps_narrow_types"
 _SEPARATE_SAMPLER_TYPES = frozenset(
     {
         "sampler",
@@ -421,9 +434,15 @@ _SEPARATE_SAMPLER_TYPES = frozenset(
 
 
 class TypeScope:
-    """Lexical scopes of declared names, plus the program's structures, constants and functions."""
+    """Lexical scopes of declared names, plus the program's structures, constants and functions.
+
+    CrossGL computes two ``uint16_t`` in ``int``, as C++ does. In a program that was read from HLSL, GLSL, SPIR-V or
+    Slang the result is a ``uint16_t``, see :data:`KEEPS_NARROW_TYPES`.
+    """
 
     def __init__(self, program):
+        annotations = getattr(program, "annotations", None) or {}
+        self.keeps_narrow = bool(annotations.get(KEEPS_NARROW_TYPES))
         self.structs: dict[str, dict[str, object]] = {}
         self.functions: dict[str, object] = {}
         self.constants: dict[str, object] = {}
@@ -521,7 +540,10 @@ class TypeScope:
         if self._loads_an_element(expr):
             return element_type_node(self.node_type(expr.arguments[0]))
         if isinstance(expr, A.FunctionCallNode):
-            returned = self.functions.get(call_name(expr))
+            name = call_name(expr)
+            if name == "transpose" and name not in self.functions and expr.arguments:
+                return _transposed(self.node_type(expr.arguments[0]))
+            returned = self.functions.get(name)
             return (
                 returned if isinstance(returned, (A.ArrayType, A.MatrixType)) else None
             )
@@ -648,7 +670,9 @@ class TypeScope:
 
     def _infer_selection(self, condition, first, second):
         """The values' common type; a vector condition selects by component and repeats scalar values."""
-        value, mask = _common_type(self.infer(first), self.infer(second)), None
+        value, other = self.infer(first), self.infer(second)
+        kept = _narrow_result("?:", value, other) if self.keeps_narrow else None
+        value, mask = kept or _common_type(value, other), None
         if value is not None and value.lanes == 1:
             mask = self.infer(condition)
         return value.with_lanes(mask.lanes) if mask is not None else value
@@ -666,7 +690,8 @@ class TypeScope:
             return BOOL.with_lanes(lanes)
         if op == "*" and (left is None) != (right is None):
             return matrix_vector_product(self, expr.left, expr.right)
-        return component_result(op, left, right)
+        kept = _narrow_result(op, left, right) if self.keeps_narrow else None
+        return kept or component_result(op, left, right)
 
     def _infer_index(self, expr):
         base = self.node_type(expr.array_expr)
@@ -758,8 +783,11 @@ class TypeScope:
             return INT32.with_lanes(lanes)
         if name in SAME_AS_ARGUMENTS and arguments:
             result = first
-            for argument in arguments[1:]:
-                result = arithmetic_result(result, self.infer(argument))
+            for value in map(self.infer, arguments[1:]):
+                kept = (
+                    _narrow_result(name, result, value) if self.keeps_narrow else None
+                )
+                result = kept or arithmetic_result(result, value)
             return result
         if name in _WARP_MOVES and name not in self.functions and len(arguments) > 1:
             return self.infer(arguments[1])
@@ -858,6 +886,9 @@ def is_pure_callee(name: str) -> bool:
         or name in ("asuint16", "asint16", "asfloat16")
         or name in ("packDouble2x32", "unpackDouble2x32")
         or name in ("NonUniformResourceIndex", "nonuniformEXT")
+        or name in ("transpose", "determinant", "inverse", "outerProduct")
+        or name in ("matrixCompMult", "as_type", "bitcast")
+        or _REINTERPRETATION.fullmatch(name) is not None
     )
 
 
@@ -893,6 +924,24 @@ def promote(value: HubType) -> HubType:
     ):
         return INT32.with_lanes(value.lanes)
     return value
+
+
+def _narrow_result(op, left: HubType | None, right: HubType | None) -> HubType | None:
+    """The 8- or 16-bit type of an operation in a source without promotion, ``None`` when an operand is wider."""
+
+    def is_narrow(value):
+        return value is not None and value.kind in ("i", "u") and value.bits < 32
+
+    if not is_narrow(left):
+        return None
+    lanes = max(left.lanes, right.lanes if right is not None else 1)
+    if op in ("<<", ">>"):
+        return left.with_lanes(lanes)
+    if not is_narrow(right):
+        return None
+    if left.bits == right.bits:
+        return HubType("u" if "u" in (left.kind, right.kind) else "i", left.bits, lanes)
+    return max(left, right, key=lambda value: value.bits).with_lanes(lanes)
 
 
 def component_result(
@@ -965,7 +1014,22 @@ def _matrix_column(node):
     if isinstance(node, A.MatrixType):
         element = type_from_node(node.element_type)
         return element.with_lanes(int(node.rows)) if element is not None else None
-    return None
+    # The parser keeps ``f16mat3`` and ``f16mat2x3`` as names.
+    named = _GLSL_MATRIX.fullmatch(str(getattr(node, "name", None) or ""))
+    if named is None:
+        return None
+    prefix, columns, rows = named.groups()
+    return _MATRIX_ELEMENTS[prefix].with_lanes(int(rows or columns))
+
+
+def _transposed(node):
+    if isinstance(node, A.MatrixType):
+        return A.MatrixType(node.element_type, node.cols, node.rows)
+    named = _GLSL_MATRIX.fullmatch(str(getattr(node, "name", None) or ""))
+    if named is None:
+        return None
+    prefix, columns, rows = named.groups()
+    return A.NamedType(f"{prefix or ''}mat{rows or columns}x{columns}")
 
 
 def _type_key(node):

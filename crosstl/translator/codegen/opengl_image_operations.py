@@ -22,6 +22,7 @@ from .glsl_shadow_lod import (
     zero_lod_compare_gradient_call,
 )
 from .glsl_version_choices import compared_version
+from .glsl_version_floor import glsl_version_reaches
 from .glsl_version_requirements import (
     VARIABLE_GATHER_OFFSET,
     parse_version_line,
@@ -1343,6 +1344,19 @@ class OpenGLImageOperationMixin:
                 rendered[2] = self.glsl_signed_coordinate_expression(
                     args[2], rendered[2]
                 )
+        image_type = self.resource_base_type(
+            self.texture_argument_resource_type(args[0])
+        )
+        if str(image_type).startswith("image") and not glsl_version_reaches(
+            self,
+            "imageAtomicExchange on a floating-point image",
+            450,
+            320,
+            ("GL_ARB_ES3_1_compatibility",),
+        ):
+            self.refuse_lowering(
+                "imageAtomicExchange on a floating-point image, which needs GLSL 4.50"
+            )
         return "{}({})".format(func_name, ", ".join(rendered))
 
     def is_integer_image_type(self, texture_type):

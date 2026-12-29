@@ -6,7 +6,6 @@ import struct
 import pytest
 
 import crosstl
-from crosstl.translator.semantics import RowMajorMemberError
 
 PROBE = """shader P {
     cbuffer Params @binding(3) {
@@ -102,12 +101,12 @@ def test_targets_with_row_major_matrices_keep_the_qualifier(
     assert declaration in _flat(_translate(tmp_path, PROBE, backend))
 
 
-def test_refuses_an_array_member_used_without_selecting_one_matrix(tmp_path):
+def test_reads_a_whole_array_member_as_one_transpose_for_each_matrix(tmp_path):
     source = PROBE.replace("vec3 c = ms[1][i];", "mat3 c[2] = ms;").replace(
         "c.y * 32.0", "c[1][i].y * 32.0"
     )
-    with pytest.raises(RowMajorMemberError, match="without selecting one matrix"):
-        _translate(tmp_path, source, "metal")
+    code = _flat(_translate(tmp_path, source, "metal"))
+    assert "float3x3 c[2] = {transpose(params.ms[0]), transpose(params.ms[1])};" in code
 
 
 def _block():

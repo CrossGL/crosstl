@@ -67,8 +67,15 @@ def test_a_row_major_member_is_read_row_by_row(tmp_path):
     assert sorted(counts) == [3, 6]
 
 
-def test_other_member_widths_are_refused(tmp_path):
+def test_a_half_member_takes_two_bytes(tmp_path):
     source = STRUCTURE.replace("uint kind;", "uint kind; float16_t h;")
+    code = translate(tmp_path, source, "crossgl")
+    assert "value.h = asfloat16(uint16(buffer_load(source, address + 16u)));" in code
+    assert "buffer_load2(source, address + 20u)" in code
+
+
+def test_members_without_bytes_are_refused(tmp_path):
+    source = STRUCTURE.replace("uint kind;", "uint kind; Texture2D<float4> t;")
     with pytest.raises(Exception, match="Load<Record>"):
         translate(tmp_path, source, "crossgl")
 

@@ -8622,7 +8622,9 @@ class HLSLCodeGen(
                 sampler_name = self.generate_implicit_query_lod_sampler_argument(
                     args[0]
                 )
-            coord = self.texture_query_lod_coordinate(texture_type, coord)
+            coord = self.texture_query_lod_coordinate(
+                texture_type, coord, func_name, args
+            )
             return (
                 f"float2({texture_name}.CalculateLevelOfDetail({sampler_name}, {coord}), "
                 f"{texture_name}.CalculateLevelOfDetailUnclamped({sampler_name}, {coord}))"

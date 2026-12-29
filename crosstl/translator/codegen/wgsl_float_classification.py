@@ -27,6 +27,7 @@ from ..ast import IdentifierNode
 __all__ = [
     "WGSLFloatClassificationError",
     "is_float_classification_call",
+    "wgsl_boolean_call_type",
     "wgsl_float_classification_call",
 ]
 
@@ -59,6 +60,20 @@ def is_float_classification_call(codegen, call):
         and function.name in _BIT_TESTS
         and not codegen.is_user_function_name(function.name)
     )
+
+
+def wgsl_boolean_call_type(codegen, call):
+    """``bool`` or ``vecN<bool>`` for ``any``, ``all`` and the classification functions, else ``None``."""
+    name = getattr(call.function, "name", None)
+    if name in {"any", "all"} and not codegen.is_user_function_name(name):
+        return "bool"
+    if not is_float_classification_call(codegen, call) or not call.arguments:
+        return None
+    operand_type = codegen.expression_type(call.arguments[0])
+    if operand_type is None:
+        return None
+    lanes = codegen.vector_component_count(operand_type)
+    return "bool" if lanes is None else f"vec{lanes}<bool>"
 
 
 def wgsl_float_classification_call(codegen, call):

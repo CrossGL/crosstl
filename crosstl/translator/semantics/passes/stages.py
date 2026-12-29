@@ -29,6 +29,7 @@ from ..constant_array_arguments import bind_constant_arrays
 from ..constant_block_pointers import lower_pointers_and_blocks
 from ..distance_parameters import pass_distance_arrays
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
+from ..empty_stage_structures import drop_empty_stage_structures
 from ..fragment_colour_outputs import name_fragment_colour_outputs
 from ..fragment_positions import widen_fragment_positions
 from ..fragment_rate_barycentrics import (
@@ -115,6 +116,7 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_static_members(program, report.target)
+    drop_empty_stage_structures(program, report.target)
     bind_constant_arrays(program, report.target)
     split_webgl_interface_blocks(program, report.target)
     mark_primitive_inputs(program, report.target)

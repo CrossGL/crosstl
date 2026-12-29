@@ -21,7 +21,10 @@ from .wgsl_texture_bias import (
     WGSLTextureBiasUnsupportedError,
     has_texture_sample_bias,
 )
-from .wgsl_texture_grad_1d import wgsl_texture_1d_grad_call
+from .wgsl_texture_grad_1d import (
+    refuse_wgsl_1d_texture_offset,
+    wgsl_texture_1d_grad_call,
+)
 
 _COLOUR_LOOKUP = re.compile(
     r"texture(?:Lod|Grad|Proj)*(?:Offset)?|texelFetch(?:Offset)?|textureGather(?:Offsets?)?"
@@ -489,6 +492,8 @@ class WGSLTextureCallMixin:
         )
 
     def generate_texture_sample_level_offset_call(self, function_name, args):
+        if args:
+            refuse_wgsl_1d_texture_offset(self, function_name, args[0])
         if len(args) == 5:
             comparison_call = self.explicit_shadow_comparison_call(
                 function_name, args[0], args[1], args[2], lod=args[3], offset=args[4]
@@ -507,9 +512,7 @@ class WGSLTextureCallMixin:
             self.refuse_comparison_sampler(
                 args[1], function_name, args[0], "textureSampleGrad"
             )
-        one_dimensional = wgsl_texture_1d_grad_call(
-            self, function_name, args, offset=False
-        )
+        one_dimensional = wgsl_texture_1d_grad_call(self, function_name, args)
         if one_dimensional is not None:
             return one_dimensional
         return self.generate_texture_builtin_call(
@@ -521,18 +524,20 @@ class WGSLTextureCallMixin:
             self.refuse_comparison_sampler(
                 args[1], function_name, args[0], "textureSampleGrad"
             )
-        wgsl_texture_1d_grad_call(self, function_name, args, offset=True)
+        refuse_wgsl_1d_texture_offset(self, function_name, args[0])
         return self.generate_texture_builtin_call(
             "textureSampleGrad", function_name, args, implicit=5, explicit=6
         )
 
     def generate_texture_sample_offset_call(self, function_name, args):
         if len(args) == 3:
+            refuse_wgsl_1d_texture_offset(self, function_name, args[0])
             return self.generate_texture_builtin_call(
                 "textureSample", function_name, args, implicit=3, explicit=4
             )
         if len(args) == 4:
             if self.is_sampler_type(self.expression_type(args[1])):
+                refuse_wgsl_1d_texture_offset(self, function_name, args[0])
                 comparison_call = self.explicit_shadow_comparison_call(
                     function_name, args[0], args[1], args[2], offset=args[3]
                 )
@@ -720,13 +725,20 @@ class WGSLTextureCallMixin:
         return f"vec{size}<i32>({dimensions})"
 
     def texture_size_call_type(self, function_name, args):
-        """The type of ``textureSize`` or ``imageSize``: ``int`` or a vector of ``int``, as in GLSL."""
+        """The type of a query of a texture's size or counts: ``int`` or a vector of ``int``, as in GLSL."""
         if (
-            function_name not in {"textureSize", "imageSize"}
+            function_name not in {
+                "textureSize",
+                "imageSize",
+                "textureQueryLevels",
+                "textureSamples",
+            }
             or not args
             or self.is_user_function_name(function_name)
         ):
             return None
+        if function_name in {"textureQueryLevels", "textureSamples"}:
+            return "int"
         declared = self.expression_type(args[0])
         if function_name == "textureSize":
             name = self.sampled_texture_type(

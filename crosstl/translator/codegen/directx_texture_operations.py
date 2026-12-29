@@ -4,7 +4,10 @@ import re
 
 from ..ast import LiteralNode
 from ..refusals import DirectXRefusal
-from ..validation import expression_debug_name
+from ..validation import (
+    expression_debug_name,
+    texture_query_lod_coordinate_argument_index,
+)
 from .enum_utils import default_value_expression
 from .hlsl_texture_operands import (
     biased_sample_cmp_text,
@@ -480,9 +483,17 @@ class DirectXTextureOperationMixin:
             return f"{expression}.{component}"
         return f"({expression}).{component}"
 
-    def texture_query_lod_coordinate(self, texture_type, coord):
+    def texture_query_lod_coordinate(self, texture_type, coord, func_name, args):
+        """``coord`` without the layer of an array texture, which the source may have left out."""
         texture_type = self.sampled_texture_shape_type(texture_type)
         swizzle = texture_query_lod_coordinate_swizzle("DirectX", texture_type)
+        index = texture_query_lod_coordinate_argument_index(
+            func_name, self.texture_call_uses_explicit_sampler(args), len(args)
+        )
+        if swizzle and index is not None:
+            given = self.expression_result_type(args[index])
+            if self.query_lod_coordinate_dimension(given) == len(swizzle):
+                return coord
         if swizzle:
             return self.vector_component(coord, swizzle)
         return coord
@@ -1058,7 +1069,13 @@ class DirectXTextureOperationMixin:
         texture_type = self.sampled_texture_shape_type(texture_type)
         coord_type = self.resource_base_type(self.expression_result_type(coord_arg))
 
-        if texture_type == "Texture2D":
+        if texture_type == "Texture1D":
+            divisor = {"2": "y", "4": "w"}.get(coord_type[-1:]) if coord_type else None
+            if divisor is None:
+                return None
+            divisor = self.vector_component(coord, divisor)
+            projected_coord = f"{self.vector_component(coord, 'x')} / {divisor}"
+        elif texture_type == "Texture2D":
             if coord_type in {"vec3", "float3"}:
                 divisor = self.vector_component(coord, "z")
             elif coord_type in {"vec4", "float4"}:

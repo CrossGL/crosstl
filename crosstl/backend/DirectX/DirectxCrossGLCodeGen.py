@@ -72,6 +72,7 @@ from .intrinsic_argument_import import HLSLIntrinsicArgumentMixin
 from .min_precision_storage import store_min_precision
 from .multiplication import HLSLProductMixin
 from .namespaces import resolve_namespaces
+from .narrow_operands import convert_narrow_operands
 from .overlapping_semantics import HLSLOverlappingSemanticMixin
 from .precise_arithmetic import HLSLPreciseArithmeticMixin
 from .push_constant_offsets import cbuffer_member_offset
@@ -94,6 +95,7 @@ from .struct_templates import (
 from .template_instances import instantiate_templates
 from .texel_access import HLSLTexelAccessMixin
 from .texel_buffers import HLSLTexelBufferMixin
+from .texel_values import HLSLTexelValueMixin
 from .thin_matrix_import import HLSLThinMatrixMixin
 from .trigonometric_reduction import HLSLTrigonometricReductionMixin
 from .unorm_store_rounding import HLSLUnormStoreRoundingMixin
@@ -140,6 +142,7 @@ class HLSLToCrossGLConverter(
     HLSLIntrinsicArgumentMixin,
     HLSLThinMatrixMixin,
     HLSLConvertedOutArgumentMixin,
+    HLSLTexelValueMixin,
     HLSLAggregateCastMixin,
     ImportRefusalMixin,
     HLSLPreciseArithmeticMixin,
@@ -758,6 +761,7 @@ class HLSLToCrossGLConverter(
         # Calls of namespaced functions name their function only now.
         lower_default_arguments(ast)
         instantiate_templates(ast, self.refuse_import)
+        convert_narrow_operands(ast)
         store_min_precision(ast)
         self.stage_structure_program = ast
         self.program_has_doubles = getattr(ast, "names_doubles", False)
@@ -1064,6 +1068,7 @@ class HLSLToCrossGLConverter(
             else:
                 code += self.generate_function(func)
 
+        code += self.generate_texel_functions()
         code += self.generate_integer_compound_helpers()
         code += self.generate_store_helpers()
         code += self.generate_converted_out_helpers()
@@ -1200,6 +1205,9 @@ class HLSLToCrossGLConverter(
             return f"{left} {expr.op} {right}"
 
         elif isinstance(expr, AssignmentNode):
+            texel = self.texel_assignment_expression(expr)
+            if texel is not None:
+                return texel
             converted = self.converted_compound_expression(expr, is_main)
             if converted is not None:
                 return converted
@@ -1215,6 +1223,9 @@ class HLSLToCrossGLConverter(
             return f"{left} {op} {right}"
 
         elif isinstance(expr, UnaryOpNode):
+            texel = self.texel_step_expression(expr)
+            if texel is not None:
+                return texel
             matrix_step = self.matrix_step_expression(expr, is_main)
             if matrix_step is not None:
                 return matrix_step

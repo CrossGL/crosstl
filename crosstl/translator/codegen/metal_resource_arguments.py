@@ -49,6 +49,7 @@ from .image_access_contracts import (
     numeric_scalar_type_kind,
     operation_argument_type_error,
     operation_dimension_argument_error,
+    query_lod_coordinate_fits,
     requires_integer_coordinate,
     resolve_image_atomic_component_kind,
 )
@@ -57,6 +58,7 @@ from .image_access_contracts import (
 )
 from .image_access_contracts import (
     texture_query_lod_coordinate_dimension_error,
+    texture_query_lod_coordinate_swizzle,
     texture_query_lod_coordinate_type_error,
 )
 from .metal_argument_tables import metal_argument_tables, metal_argument_tables_meet
@@ -1259,7 +1261,13 @@ class MetalResourceArgumentMixin:
                     self.type_name_string(coord_type),
                 )
             )
-        if coord_dimension == expected_dimension:
+        if query_lod_coordinate_fits(
+            coord_dimension,
+            expected_dimension,
+            texture_query_lod_coordinate_swizzle(
+                "Metal", self.resource_base_type(texture_type)
+            ),
+        ):
             return
         raise MetalRefusal(
             texture_query_lod_coordinate_dimension_error(

@@ -12,7 +12,7 @@ from ..ast import (
     UnaryOpNode,
 )
 from ..refusals import WGSLRefusal
-from .integer_folding import is_literal_arithmetic
+from .integer_folding import is_literal_arithmetic, is_literal_integer_call
 from .wgsl_array_constructors import wgsl_array_element
 
 
@@ -30,6 +30,9 @@ class WGSLExpressionValueMixin:
         if is_literal_arithmetic(expr):
             value = self.resolve_integer_expression(expr)
             return f"i32({rendered})" if value is not None and value < 0 else rendered
+        if is_literal_integer_call(expr):
+            name = expr.function.name
+            return rendered if self.is_user_function_name(name) else f"i32({rendered})"
         if isinstance(expr, UnaryOpNode) and expr.operator == "-":
             operand = expr.operand
         elif not isinstance(expr, LiteralNode):
