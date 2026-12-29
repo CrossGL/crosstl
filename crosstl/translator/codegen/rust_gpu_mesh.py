@@ -659,7 +659,7 @@ def generate_rust_mesh_call(generator, expr):
     if len(arguments) == 3:
         # GLSL and the SPIR-V importer carry the implicit operand on the
         # declaration. Only a payload used by this entry is passed on.
-        references = generator.current_rust_workgroup_references
+        references = getattr(generator, "current_rust_workgroup_references", None) or {}
         implicit = [
             key
             for key, record in records.items()
