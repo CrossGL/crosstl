@@ -3,6 +3,7 @@
 from crosstl.translator.refusals import MetalSyntaxError
 
 from ..alignment_specifiers import take_gnu_alignments
+from ..bit_field_members import keep_bit_field, parse_bit_field_width
 from ..local_aggregate_declarators import unnamed_aggregate_name
 from ..member_aggregates import (
     anonymous_member_declaration,
@@ -343,6 +344,7 @@ class MetalRecordParsingMixin:
         nested_aggregates = []
         declares_assignment_operator = False
         declares_subscript_operator = False
+        unnamed_bit_fields = []
 
         def capture_nested_aggregate(nested):
             if nested is None:
@@ -451,6 +453,11 @@ class MetalRecordParsingMixin:
                 )
                 self.skip_struct_method()
                 continue
+            width = parse_bit_field_width(self)
+            if width is not None:
+                unnamed_bit_fields.append((vtype, width))
+                self.eat("SEMICOLON")
+                continue
             qualifier_contract = dict(self.last_type_specifier_qualifier_contract)
             var_name, array_sizes, type_suffix, grouped_suffix = self.parse_declarator()
             member_type = self.apply_declarator_type_suffix(vtype, type_suffix)
@@ -467,6 +474,7 @@ class MetalRecordParsingMixin:
                 continue
             attributes = self.parse_attributes()
             array_sizes.extend(self.parse_declarator_array_sizes())
+            width = parse_bit_field_width(self)
             default_value = None
             if self.current_token[0] == "EQUALS":
                 self.eat("EQUALS")
@@ -476,6 +484,7 @@ class MetalRecordParsingMixin:
             var_node = VariableNode(
                 member_type, var_name, qualifiers=qualifiers, attributes=attributes
             )
+            keep_bit_field(var_node, width, unnamed_bit_fields)
             var_node.pointee_qualifiers = list(qualifier_contract["pointee"])
             var_node.indirection_qualifiers = list(qualifier_contract["indirection"])
             var_node.array_sizes = array_sizes
@@ -493,6 +502,8 @@ class MetalRecordParsingMixin:
                 )
                 continue
             self.eat("SEMICOLON")
+        if members and unnamed_bit_fields:
+            members[-1].bit_fields_behind = unnamed_bit_fields
         self.last_struct_type_aliases = type_aliases
         self.last_struct_constructors = constructors
         self.last_struct_call_operator_declarations = call_operator_declarations
@@ -780,6 +791,7 @@ class MetalRecordParsingMixin:
             member_type = self.apply_declarator_type_suffix(vtype, type_suffix)
             attributes = self.parse_attributes()
             array_sizes.extend(self.parse_declarator_array_sizes())
+            width = parse_bit_field_width(self)
             default_value = None
             if self.current_token[0] == "EQUALS":
                 self.eat("EQUALS")
@@ -793,6 +805,7 @@ class MetalRecordParsingMixin:
                 qualifiers=list(qualifiers),
                 attributes=attributes,
             )
+            keep_bit_field(var_node, width, [])
             var_node.array_sizes = array_sizes
             self.apply_declarator_metadata(var_node, type_suffix, grouped_suffix)
             var_node.alignas = [*alignas_specs, *take_gnu_alignments(attributes)]

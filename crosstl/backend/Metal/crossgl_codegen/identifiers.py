@@ -4,6 +4,7 @@ import re
 
 from ....translator.codegen.array_utils import evaluate_literal_int_expression
 from ....translator.semantics.metal_runtime_types import METAL_RUNTIME_ENUMERATORS
+from ..bit_field_members import storage_members
 from ..initialized_array_extents import declarator_array_parts
 from ..MetalAst import (
     EnumNode,
@@ -197,9 +198,12 @@ class MetalIdentifierMixin:
             return self.render_resolved_static_constant(static_key)
         if self.current_constructor_member_type(name) is None:
             return None
-        return (
-            f"{self.render_identifier(result_name)}."
-            f"{self.sanitize_identifier(name)}"
+        path = self.anonymous_member_paths.get(owner, {}).get(name, [name])
+        return ".".join(
+            [
+                self.render_identifier(result_name),
+                *(self.sanitize_identifier(part) for part in path),
+            ]
         )
 
     def substitute_integral_constant_members(self, name):
@@ -527,7 +531,7 @@ class MetalIdentifierMixin:
         offset = 0
         aggregate_alignment = 1
         is_union = getattr(struct_node, "aggregate_kind", None) == "union"
-        for member in getattr(struct_node, "members", []) or []:
+        for member in storage_members(self, struct_node):
             if not isinstance(member, VariableNode):
                 if isinstance(
                     member,

@@ -203,6 +203,10 @@ void main(uint3 id : SV_DispatchThreadID) { P p = items[id.x]; items[id.x + 1] =
         ),
         ("struct P { uint bits0; uint a : 5; };", ["uint bits0", "uint bits1"]),
         (
+            "enum class Kind : uint { A, B }; struct P { Kind a : 5; uint b : 27; };",
+            ["uint bits0"],
+        ),
+        (
             "struct P { uint a : 4, b : 5, c : 32; };",
             ["uint bits0", "uint bits1"],
         ),
