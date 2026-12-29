@@ -84,3 +84,33 @@ def test_metal_constant_address_space_variables_are_constants(tmp_path):
         "const AXES: [Vec3; 2] = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)];"
         in rust
     )
+
+
+_NARROW = """
+#include <metal_stdlib>
+using namespace metal;
+constant uchar code = 300;
+constant short product = 200 * 300;
+constant short offset = short(code) - 7;
+constant ushort next_code = ushort(offset) + 65535;
+kernel void probe(device int* outp [[buffer(0)]]) {
+    outp[0] = code;
+    outp[1] = product;
+    outp[2] = offset;
+    outp[3] = next_code;
+}
+"""
+
+
+def test_narrow_global_initializers_convert_after_integer_promotion(tmp_path):
+    rust = translate(tmp_path, "constants.metal", _NARROW)
+    assert "const CODE: u8 = (300i32 as u8);" in rust
+    assert "const PRODUCT: i16 = ((200 * 300) as i16);" in rust
+    assert_generated_rust_smoke_compiles(rust, tmp_path)
+
+
+def test_narrow_globals_keep_their_converted_values(tmp_path):
+    from tests.kernel_value_helpers import kernel_values
+
+    (output,) = kernel_values(tmp_path, _NARROW, "rust", [("i", [99] * 5)], 1)
+    assert output == [44, -5536, 37, 36, 99]
