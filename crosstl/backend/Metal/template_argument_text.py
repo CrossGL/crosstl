@@ -19,6 +19,7 @@ from typing import Callable
 
 __all__ = [
     "TEMPLATE_ARGUMENT_TEXT_MEMO_LIMIT",
+    "literal_template_arguments",
     "normalize_template_argument_text",
 ]
 
@@ -39,6 +40,16 @@ _EXPRESSION_TOKEN_RE = re.compile(_EXPRESSION_TOKEN)
 _LITERAL_EXPRESSION_RE = re.compile(rf"(?:\s*{_EXPRESSION_TOKEN})+\s*")
 
 _memo: dict[str, str] = {}
+
+# `int(4)` between `<` or `,` and `,` or `>`. In a call or a comparison, too, it is the literal itself.
+_CONVERTED_LITERAL_RE = re.compile(r"(?<=[<,])(\s*)int\(\s*(\d{1,9})\s*\)(?=\s*[,>])")
+
+
+def literal_template_arguments(code: str) -> str:
+    """``code`` with ``matrix<float, int(2), int(3)>`` written ``matrix<float, 2, 3>``, as every later pass reads it."""
+    if "int(" not in code:
+        return code
+    return _CONVERTED_LITERAL_RE.sub(r"\1\2", code)
 
 
 def normalize_template_argument_text(

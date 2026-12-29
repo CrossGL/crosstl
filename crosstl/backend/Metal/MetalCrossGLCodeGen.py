@@ -12,6 +12,7 @@ from .aggregate_scalar_conversions import (
     mark_conversion_operators,
 )
 from .alignment_specifiers import MetalAlignmentSpecifiers
+from .array_object_pointers import refer_to_array_objects
 from .array_pointers import lower_array_pointers
 from .array_prefix_arguments import pass_longer_arrays
 from .boolean_conversions import (
@@ -120,6 +121,7 @@ from .free_operator_names import OPERATOR_HELPER_PREFIX
 from .function_arguments import bind_function_arguments
 from .function_constants import import_function_constant_defaults
 from .helper_bindings import drop_helper_buffer_indices
+from .imageblocks import has_imageblocks
 from .intersection_import import MetalIntersectionImport
 from .library_structs import declare_referenced_library_structs
 from .mesh_import import MetalMeshImport
@@ -128,6 +130,7 @@ from .MetalLexer import *
 from .MetalParser import *
 from .namespace_scope_variables import resolve_namespace_scope_variables
 from .post_tessellation_import import MetalPostTessellationImport
+from .program_contexts import pass_context_resources
 from .simd_aliases import SIMD_TYPE_ALIASES
 from .sparse_color import (
     refuse_sparse_color_reference,
@@ -508,6 +511,8 @@ class MetalToCrossGLConverter(
         resolve_namespace_scope_variables(ast)
         bind_function_arguments(ast)
         drop_unused_recursive_functions(ast)
+        pass_context_resources(ast)
+        refer_to_array_objects(ast)
         share_switch_declarations(ast)
         declare_external_functions(ast)
         declare_referenced_library_structs(ast, parse_metal_structs)
@@ -517,6 +522,7 @@ class MetalToCrossGLConverter(
         mark_const_cast_written_buffers(ast)
         import_function_constant_defaults(ast)
         self.read_textures_are_sampled = reads_texture_levels(ast)
+        self.has_imageblocks = has_imageblocks(ast)
         if self.bound_storage_formats is not None:
             return self.bound_storage_formats.render(self, ast)
         return self.refusals.run(self.render_program, ast)

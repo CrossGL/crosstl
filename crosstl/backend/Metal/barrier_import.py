@@ -20,18 +20,26 @@ Each barrier now becomes the CrossGL statements whose synchronization covers it:
   ``subgroupBarrier()``, the subgroup control barrier that orders buffer, image and shared memory
   (GL_KHR_shader_subgroup).
 
-Imageblock and mesh object-data memory have no CrossGL barrier, so barriers naming them are refused, as are flags
-that are not ``mem_flags`` constants.
+The payload of an object function is ``groupshared`` in CrossGL (:mod:`.mesh_import`), so ``mem_object_data`` orders
+threadgroup memory. ``mem_threadgroup_imageblock`` orders nothing in a program without an imageblock: slangc names the
+flag in each barrier over all memory. CrossGL has no barrier for an imageblock, so the flag is refused in a program
+that has one, as are flags that are not ``mem_flags`` constants.
 """
 
 from __future__ import annotations
 
 __all__ = ["metal_barrier_statements"]
 
-_SUPPORTED_FLAGS = frozenset(
-    {"mem_none", "mem_device", "mem_threadgroup", "mem_texture"}
+_KNOWN_FLAGS = frozenset(
+    {
+        "mem_none",
+        "mem_device",
+        "mem_threadgroup",
+        "mem_texture",
+        "mem_threadgroup_imageblock",
+        "mem_object_data",
+    }
 )
-_KNOWN_FLAGS = _SUPPORTED_FLAGS | {"mem_threadgroup_imageblock", "mem_object_data"}
 
 
 def _device_fence(flags) -> str | None:
@@ -46,25 +54,26 @@ def _device_fence(flags) -> str | None:
     return None
 
 
-def metal_barrier_statements(name: str, flags):
+def metal_barrier_statements(name: str, flags, imageblocks: bool):
     """CrossGL barrier calls, in order, for one Metal barrier, or the reason it has no CrossGL form.
 
     ``name`` is ``threadgroup_barrier`` or ``simdgroup_barrier`` and ``flags`` the set of ``mem_flags`` names, or
-    ``None`` when the operand is not a combination of ``mem_flags`` constants. Returns a tuple of zero-argument
-    CrossGL function names, or a string explaining the refusal.
+    ``None`` when the operand is not a combination of ``mem_flags`` constants. ``imageblocks`` says whether the program
+    has imageblocks. Returns a tuple of zero-argument CrossGL function names, or a string explaining the refusal.
     """
     if not flags:
         return f"{name} requires a mem_flags constant operand"
     unknown = sorted(set(flags) - _KNOWN_FLAGS)
     if unknown:
         return f"{name} memory flag {', '.join(unknown)} is not a Metal mem_flags value"
-    unsupported = sorted(set(flags) - _SUPPORTED_FLAGS)
-    if unsupported:
+    if imageblocks and "mem_threadgroup_imageblock" in flags:
         return (
-            f"{name}({' | '.join(sorted(flags))}) orders {', '.join(unsupported)} memory, which no CrossGL "
+            f"{name}({' | '.join(sorted(flags))}) orders mem_threadgroup_imageblock memory, which no CrossGL "
             "barrier orders"
         )
-    memory = set(flags) - {"mem_none"}
+    memory = set(flags) - {"mem_none", "mem_threadgroup_imageblock"}
+    if "mem_object_data" in memory:
+        memory = memory - {"mem_object_data"} | {"mem_threadgroup"}
     if name == "simdgroup_barrier":
         return ("subgroupBarrier",) if memory else ("subgroupExecutionBarrier",)
     if not memory:
