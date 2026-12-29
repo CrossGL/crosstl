@@ -24,6 +24,9 @@ Once the unit has a concrete kernel, an uninstantiated static kernel template is
 template. A class template and its partial specializations can in turn name device functions, for example through
 a table of function pointers. Count those declarations as a group by the primary name and follow their uses
 only when the program reaches that name. Keep concrete kernels and records, including explicit specializations.
+A static function defined inside a class is implicitly inline. Follow those functions from their uses too, before
+their bodies become free functions in :mod:`.static_functions`. Keep every method with a name the program uses,
+even if it names the method through an object or inherits it from another class.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from .CudaAst import CudaAsmNode
 from .function_templates import template_parameters
 from .host_functions import host_functions, launched_names
 from .record_reference_calls import exact_record_overload
+from .static_functions import is_static_function
 from .template_instances import TypeReader
 
 __all__ = ["drop_unreferenced_functions"]
@@ -84,10 +88,10 @@ def _is_plain_name(name) -> bool:
     )
 
 
-def _names_in(node, skip_name_of=None, selected=None) -> set[str]:
+def _names_in(node, skip_name_of=None, selected=None, *, omit=()) -> set[str]:
     """Every identifier a string under ``node`` spells; ``skip_name_of`` keeps that function's own name out."""
     texts: set[str] = set()
-    seen: set[int] = set()
+    seen: set[int] = set(omit)
     pending: list[object] = [node]
     while pending:
         current = pending.pop()
@@ -151,6 +155,22 @@ def _dependent_name(item):
     return None
 
 
+def _static_definitions(record):
+    """An in-class static definition and the list its parser keeps it in."""
+    # CUDA separates the static methods. HIP keeps them among the fields.
+    for field in ("static_methods", "members"):
+        members = getattr(record, field, None)
+        if not isinstance(members, list):
+            continue
+        for method in members:
+            if (
+                is_static_function(method)
+                and _is_plain_name(method.name)
+                and not _is_kernel(method)
+            ):
+                yield method, members
+
+
 def _follow_uses(candidates, live_names, resolve=None, exact=()):
     """Add transitive uses to ``live_names`` and return the ids of all declarations reached."""
     live: set[int] = set()
@@ -183,6 +203,7 @@ def drop_unreferenced_functions(program) -> None:
     )
     candidates = []
     dependent_names = set()
+    member_lists, member_ids, member_names = {}, {}, set()
     counts = Counter()
     for item in items:
         if isinstance(item, FunctionNode) and _is_use_emitted(item):
@@ -190,6 +211,16 @@ def drop_unreferenced_functions(program) -> None:
             if _is_plain_name(name):
                 candidates.append((name, item))
                 counts[name] += 1
+        elif (
+            concrete_kernel
+            and isinstance(item, StructNode)
+            and not template_parameters(item)
+        ):
+            for method, members in _static_definitions(item):
+                candidates.append((method.name, method))
+                member_lists[id(members)] = members
+                member_ids.setdefault(id(item), set()).add(id(method))
+                member_names.add(method.name)
         elif concrete_kernel:
             name = _dependent_name(item)
             if _is_plain_name(name):
@@ -199,7 +230,8 @@ def drop_unreferenced_functions(program) -> None:
         return
     candidate_ids = {id(item) for _, item in candidates}
     host = host_functions(program)
-    overloaded = {name for name, count in counts.items() if count > 1}
+    # A call may name a static member and a free overload alike.
+    overloaded = {name for name, count in counts.items() if count > 1} - member_names
     exact = set()
     types = None
 
@@ -221,6 +253,7 @@ def drop_unreferenced_functions(program) -> None:
 
     resolve = selected if overloaded else None
     live_names: set[str] = launched_names(host.values())
+    dependent_names |= member_names
     if dependent_names and host:
         # Host code can take a kernel address through an inline wrapper. Follow
         # those calls for templates without making host-only helpers device roots.
@@ -231,12 +264,19 @@ def drop_unreferenced_functions(program) -> None:
         if attribute in _PROGRAM_LISTS and isinstance(value, list):
             for item in value:
                 if id(item) not in candidate_ids and id(item) not in host:
-                    live_names |= _names_in(item, selected=resolve)
+                    # A kept record needs its fields, not every method body.
+                    omit = member_ids.get(id(item), ())
+                    live_names |= _names_in(item, selected=resolve, omit=omit)
+        elif attribute == "struct_method_names":
+            # The parser remembers these declarations to diagnose unresolved calls.
+            live_names |= _names_in(value) - member_names
         else:
             live_names |= _names_in(value)
     dropped = candidate_ids - _follow_uses(candidates, live_names, resolve, exact)
     if not dropped:
         return
+    for members in member_lists.values():
+        members[:] = [item for item in members if id(item) not in dropped]
     for attribute in _PROGRAM_LISTS:
         value = getattr(program, attribute, None)
         if isinstance(value, list):
