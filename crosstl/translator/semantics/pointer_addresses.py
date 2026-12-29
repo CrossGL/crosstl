@@ -19,11 +19,13 @@ from __future__ import annotations
 import itertools
 
 from .. import ast as A
+from ..codegen.generic_pointer_deduction import STRUCTURED_BUFFER_TYPE_NAMES
 from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from .hub_types import call_name, type_from_node
 from .memory_places import INDEX, NULL, literal_int, storage_buffer
 from .rewrite import call
+from .scoped_walk import ScopedWalker
 
 __all__ = [
     "AddressWriter",
@@ -236,7 +238,7 @@ def byte_terms(place):
 
 
 def address_conversion(program, target, source):
-    """The first conversion of a pointer to an integer in ``program``, for a target without addresses, or ``None``.
+    """A conversion of a pointer to an integer in ``program``, for a target without addresses, or ``None``.
 
     A Slang pointer is an address already, which Slang output keeps.
     """
@@ -258,9 +260,20 @@ def address_conversion(program, target, source):
         if not conversions:
             continue
         pointers = _pointer_names(function, declarations, buffers)
+        uncertain = {}
         for node, value in conversions:
-            if _is_pointer(value, pointers, members):
+            address = _is_pointer(value, pointers, members)
+            if address is None:
+                uncertain[id(node)] = value
+            elif address:
                 return node
+        # A local in another block cannot cancel a real address conversion.
+        # Pay for lexical lookup only for ambiguous names and possible address members.
+        if uncertain:
+            check = _ScopedAddresses(program, uncertain, members)
+            check.run(function, None)
+            if check.conversion is not None:
+                return check.conversion
     return None
 
 
@@ -285,13 +298,13 @@ def _language(target):
 
 
 def _pointer_members(program):
-    """The names of structure members that hold pointers in every structure with a member of that name."""
-    pointers, others = set(), set()
-    for structure in getattr(program, "structs", None) or []:
-        for member in getattr(structure, "members", None) or []:
-            is_pointer = isinstance(getattr(member, "member_type", None), _ADDRESSES)
-            (pointers if is_pointer else others).add(member.name)
-    return pointers - others
+    """Member names that may need a lookup on the actual receiver."""
+    return {
+        member.name
+        for structure in getattr(program, "structs", None) or []
+        for member in getattr(structure, "members", None) or []
+        if isinstance(getattr(member, "member_type", None), _ADDRESSES)
+    }
 
 
 def _global_buffers(program):
@@ -313,20 +326,48 @@ def _pointer_names(function, declarations, buffers):
     for node in declarations:
         is_pointer = isinstance(node.var_type, _ADDRESSES)
         (names if is_pointer else others).add(node.name)
-    return (names | buffers) - others
+    return {name: None if name in others else True for name in names | buffers}
 
 
-def _is_pointer(node, pointers, members):
+class _ScopedAddresses(ScopedWalker):
+    """Check integer casts whose operands can refer to either a pointer or a value."""
+
+    def __init__(self, program, conversions, members):
+        super().__init__(program)
+        self.conversions = conversions
+        self.members = members
+        self.conversion = None
+
+    def visit(self, node):
+        value = self.conversions.get(id(node))
+        if value is not None and _is_pointer(value, None, self.members, self.scope):
+            self.conversion = node
+
+
+def _is_pointer(node, pointers, members, scope=None):
+    """Return None when a name needs lexical lookup to disambiguate it."""
     if isinstance(node, A.IdentifierNode):
-        return node.name in pointers
-    if isinstance(node, A.MemberAccessNode):
-        return node.member in members
+        if scope is None:
+            return pointers.get(node.name, False)
+        kind = scope.lookup(node.name)
+        return isinstance(kind, _ADDRESSES) or (
+            isinstance(kind, A.NamedType) and kind.name in STRUCTURED_BUFFER_TYPE_NAMES
+        )
+    if isinstance(node, (A.MemberAccessNode, A.PointerAccessNode)):
+        if node.member not in members:
+            return False
+        # An array member named x does not make a vector's .x an address.
+        if scope is None:
+            return None
+        return isinstance(scope.node_type(node), _ADDRESSES)
     if isinstance(node, A.PointerReinterpretNode):
         return True
     if isinstance(node, A.UnaryOpNode):
         return node.operator == "&"
     if isinstance(node, A.BinaryOpNode) and node.operator in ("+", "-"):
-        return _is_pointer(node.left, pointers, members) != _is_pointer(
-            node.right, pointers, members
-        )
+        left = _is_pointer(node.left, pointers, members, scope)
+        right = _is_pointer(node.right, pointers, members, scope)
+        if left is None or right is None:
+            return None
+        return left != right
     return False
