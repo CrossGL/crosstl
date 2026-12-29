@@ -15,17 +15,19 @@ from tools.coverage import (
 )
 from tools.coverage import opencl_from_gles as host
 from tools.coverage import pairs, probes, report, runner, validators
-from tools.coverage.model import Feature, Result
+from tools.coverage.model import DirectCompute, Feature, Result
 
 
 def _row():
     feature = Feature("gles", "type", "array", None)
+    probe = probes.build(feature, feature.language)
     return Result(
         feature,
         "pair",
         "supported",
         into="opencl",
-        sources=(probes.build(feature, "gles").source, "kernel"),
+        direct=DirectCompute(feature, probe.source),
+        sources=(probe.source, "kernel"),
     )
 
 

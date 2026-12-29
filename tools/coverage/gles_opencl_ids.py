@@ -60,12 +60,7 @@ def samples(name, wide):
     return values, (values + np.asarray(delta, np.float32)).view(np.uint32)
 
 
-def _companion(row):
-    from . import probes, runner, validators
-
-    feature, target = row.feature, row.into
-    language = feature.language
-    probe = probes.build(feature, language)
+def larger_group(probe, language):
     if language == "gles":
         size = (
             "local_size_x = 1, local_size_y = 1",
@@ -79,27 +74,17 @@ def _companion(row):
             "uint i = (uint)get_global_id(0) + 32u * (uint)get_global_id(1);",
         )
     if probe.source.count(size[0]) != 1 or probe.source.count(index[0]) != 1:
-        return None, "missing native workgroup or address"
-    native = probe.source.replace(*size).replace(*index)
-    if not validators.available(language) or not validators.available(target):
-        return None, "missing workgroup compiler"
-    reference = runner._validated(language, native, "compute", probe.entry)
-    if not reference.accepted:
-        return None, f"native compiler: {reference.log}"
-    try:
-        shader = runner.translate(
-            native,
-            probe.suffix,
-            runner.OUTPUT_BACKENDS[target],
-            runner.INPUT_BACKENDS[language],
-            **runner.probe_options(feature),
+        return ""
+    return probe.source.replace(*size).replace(*index)
+
+
+def _companion(row):
+    prepared = row.direct
+    if not prepared or not prepared.companion:
+        return None, (
+            prepared.error if prepared and prepared.error else "missing companion"
         )
-    except (runner.Refused, runner.Broken) as error:
-        return None, str(error)
-    translated = runner._validated(target, shader, "compute")
-    if not translated.accepted:
-        return None, f"target compiler: {translated.log}"
-    return replace(row, sources=(native, shader)), ""
+    return replace(row, sources=prepared.companion), ""
 
 
 def run(items, root, launch):

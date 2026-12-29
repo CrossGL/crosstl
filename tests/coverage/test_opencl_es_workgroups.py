@@ -10,8 +10,8 @@ from tools.coverage import (
     gles_from_opencl,
 )
 from tools.coverage import gles_opencl_ids as ids
-from tools.coverage import opencl_from_gles, pairs, probes, runner, validators
-from tools.coverage.model import Feature, Result
+from tools.coverage import opencl_from_gles, pairs, probes, report, runner, validators
+from tools.coverage.model import DirectCompute, Feature, Result
 
 ROUTES = (("gles", "opencl"), ("opencl", "gles"))
 
@@ -34,8 +34,17 @@ def test_reference_needs_the_original_program_and_the_builtin(source, target):
     ):
         assert not host.matches(feature, changed)
     program = probes.build(feature, source).source
-    row = Result(feature, "pair", "supported", sources=(program, "target"), into=target)
+    row = Result(
+        feature,
+        "pair",
+        "supported",
+        direct=DirectCompute(feature, program),
+        sources=(program, "target"),
+        into=target,
+    )
     assert host.accepts(row)
+    assert not host.accepts(replace(row, direct=None))
+    assert not host.accepts(replace(row, direct=replace(row.direct, feature=partner)))
     assert not host.accepts(
         replace(row, sources=(program.replace("fin[i]", "fin[0]"), "target"))
     )
@@ -110,10 +119,45 @@ def test_separate_workgroup_coordinates_and_unique_inputs():
         assert delta(name + "-in-helper", 63, True) == wide
 
 
+@pytest.mark.parametrize("rejected", ["gles", "opencl", None])
+def test_only_prepared_and_validated_companions_reach_the_device(monkeypatch, rejected):
+    feature = _feature("gles", "workgroup-id")
+    probe = probes.build(feature, feature.language)
+    row = Result(
+        feature, "pair", "supported", into="opencl", sources=(probe.source, "target")
+    )
+    calls = []
+
+    def check(language, source, stage, *args):
+        calls.append((language, source))
+        return validators.Verdict(language != rejected, "check failed")
+
+    monkeypatch.setattr(validators, "available", lambda *args: True)
+    monkeypatch.setattr(runner, "_validated", check)
+    monkeypatch.setattr(
+        runner, "translate", lambda *args, **kwargs: "second translation"
+    )
+    prepared = pairs._direct_compute(row, probe)
+    native = ids.larger_group(probe, feature.language)
+    assert native and native != probe.source
+    expected = [("gles", native)]
+    if rejected != "gles":
+        expected.append(("opencl", "second translation"))
+    assert calls == expected
+    assert report._verdict(prepared) == report._verdict(row)
+    companion, error = ids._companion(prepared)
+    assert calls == expected
+    if rejected:
+        assert companion is None and "check failed" in error
+    else:
+        assert not error and companion.sources == (native, "second translation")
+
+
 def test_no_success_if_either_launch_is_unavailable(monkeypatch, tmp_path):
     feature = _feature("gles", "workgroup-id")
+    probe = probes.build(feature, feature.language)
     row = Result(
-        feature, "pair", "supported", into="opencl", sources=("native", "target")
+        feature, "pair", "supported", into="opencl", sources=(probe.source, "target")
     )
 
     def launch(items, root, *, wide=False):
@@ -124,11 +168,10 @@ def test_no_success_if_either_launch_is_unavailable(monkeypatch, tmp_path):
                 yield index, replace(raw, runtime=opencl_from_gles.RUNTIME)
 
     monkeypatch.setattr(validators, "available", lambda *args: False)
+    row = pairs._direct_compute(row, probe)
     ((_, missing),) = ids.run([(0, row)], tmp_path, launch)
     assert not missing.runtime and "missing workgroup compiler" in missing.unrun
-    monkeypatch.setattr(
-        ids, "_companion", lambda raw: (replace(raw, sources=("2d", "2d")), "")
-    )
+    row = replace(row, direct=DirectCompute(feature, probe.source, ("2d", "2d")))
     ((_, absent),) = ids.run([(0, row)], tmp_path, launch)
     assert not absent.runtime and "no device" in absent.unrun
     assert absent.sources == row.sources

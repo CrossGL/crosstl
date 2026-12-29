@@ -48,8 +48,6 @@ def _inputs(source):
 
 
 def accepts(row):
-    from . import probes
-
     if not (
         row.direction == PAIR
         and row.feature.language == "gles"
@@ -65,12 +63,9 @@ def accepts(row):
     if not eligible(row.feature):
         return False
     # Require the raw buffer probe, including helper bodies and any constants.
-    try:
-        source = probes.build(row.feature, "gles").source
-    except probes.ProbeError:
+    if not shared.original(row):
         return False
-    if source != row.sources[0]:
-        return False
+    source = row.sources[0]
     if check:
         return _inputs(source) == [check.layout(row.feature.name)[0]]
     return _inputs(source) in (

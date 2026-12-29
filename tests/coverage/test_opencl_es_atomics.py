@@ -17,7 +17,7 @@ from tools.coverage import (
     probes,
     validators,
 )
-from tools.coverage.model import Feature, Param, Result, Signature, Type
+from tools.coverage.model import DirectCompute, Feature, Param, Result, Signature, Type
 
 
 def _members(name, op):
@@ -196,7 +196,14 @@ def test_unsigned_es_references_check_both_regions_and_untouched_words(name, ope
         replace(es, signature=partner.signature), partner
     )
     source = probes.build(es, "gles").source
-    row = Result(es, "pair", "supported", into="opencl", sources=(source, "kernel"))
+    row = Result(
+        es,
+        "pair",
+        "supported",
+        into="opencl",
+        direct=DirectCompute(es, source),
+        sources=(source, "kernel"),
+    )
     assert execution.executable(row)
     assert not execution.executable(
         replace(row, sources=(source.replace("~original", "original"), "kernel"))

@@ -363,6 +363,16 @@ class Feature:
         return f"{self.language}/{self.category}/{self.name}"
 
 
+@dataclass(frozen=True)
+class DirectCompute:
+    """Native template and optional second launch prepared with a matrix translation."""
+
+    feature: Feature
+    source: str
+    companion: tuple[str, str] = ()
+    error: str = ""
+
+
 @dataclass
 class Result:
     feature: Feature
@@ -405,6 +415,8 @@ class Result:
     storage_format: str = ""
     # A timeout keeps the gap in the score, but proves neither rejection nor recovery.
     validation_timeout: str = ""
+    # Like sources, only available to the current measurement, never in a report.
+    direct: DirectCompute | None = field(default=None, compare=False, repr=False)
 
     @property
     def rust_profile(self) -> str:

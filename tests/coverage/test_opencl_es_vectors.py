@@ -10,7 +10,7 @@ from tools.coverage import execution
 from tools.coverage import opencl_es_vectors as vectors
 from tools.coverage import opencl_from_gles as host
 from tools.coverage import pairs, probes
-from tools.coverage.model import Feature, Param, Result, Signature, Type
+from tools.coverage.model import DirectCompute, Feature, Param, Result, Signature, Type
 
 
 def _members(name):
@@ -52,7 +52,14 @@ def test_complete_typed_source_and_all_defined_words(name):
     assert not host.matches(replace(es, signature=cl.signature), cl)
     assert not host.matches(es, replace(cl, group="unknown"))
     source = probes.build(es, "gles").source
-    row = Result(es, "pair", "supported", into="opencl", sources=(source, "kernel"))
+    row = Result(
+        es,
+        "pair",
+        "supported",
+        into="opencl",
+        direct=DirectCompute(es, source),
+        sources=(source, "kernel"),
+    )
     assert execution.executable(row)
     (values,), initial, expected = vectors.samples(name)
     assert len(expected) == 64 * (1 if name == "distance" else 3)

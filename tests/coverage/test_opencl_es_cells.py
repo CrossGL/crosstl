@@ -14,7 +14,7 @@ from tools.coverage import (
     pairs,
     probes,
 )
-from tools.coverage.model import Feature, Result
+from tools.coverage.model import DirectCompute, Feature, Result
 
 ROUTES = (("gles", "opencl"), ("opencl", "gles"))
 
@@ -34,7 +34,12 @@ def test_single_invocation_cell_shape_and_exact_reference(source, target):
         assert not host.matches(feature, replace(partner, group="OpAtomicIAdd"))
         native = probes.build(feature, source).source
         row = Result(
-            feature, "pair", "supported", sources=(native, "target"), into=target
+            feature,
+            "pair",
+            "supported",
+            direct=DirectCompute(feature, native),
+            sources=(native, "target"),
+            into=target,
         )
         assert host.accepts(row)
         assert not host.accepts(

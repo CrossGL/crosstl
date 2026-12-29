@@ -14,7 +14,7 @@ from tools.coverage import (
     probes,
     validators,
 )
-from tools.coverage.model import Feature, Result
+from tools.coverage.model import DirectCompute, Feature, Result
 
 
 @pytest.mark.parametrize(
@@ -30,7 +30,14 @@ from tools.coverage.model import Feature, Result
 def test_only_the_complete_native_program_is_eligible(category, name):
     feature = Feature("opencl", category, name, None)
     source = probes.build(feature, "opencl").source
-    row = Result(feature, "pair", "supported", into="gles", sources=(source, "shader"))
+    row = Result(
+        feature,
+        "pair",
+        "supported",
+        into="gles",
+        direct=DirectCompute(feature, source),
+        sources=(source, "shader"),
+    )
     assert execution.executable(row)
     assert opencl_compute._interface(source) is None
     entry = gles_from_opencl._entry(source)
@@ -100,7 +107,7 @@ def test_opencl_constants_reserve_bindings_even_if_es_folds_them():
         )
         assert execution.executable(row)
         source, shader = row.sources
-        assert pairs._storage_offset("opencl", source) == first
+        assert row.storage_offset == pairs._storage_offset("opencl", source) == first
         # Keep the same declarations, types, order and body. Moving the
         # entire interface to zero must still be reported as a mismatch.
         packed = re.sub(

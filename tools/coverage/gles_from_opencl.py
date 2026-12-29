@@ -56,17 +56,19 @@ def compute_matches(feature, partner):
     return _known(feature) and partner == replace(feature, language=partner.language)
 
 
+def original(row):
+    template = row.direct
+    return bool(
+        template
+        and template.feature == row.feature
+        and template.source == row.sources[0]
+    )
+
+
 def compute_accepts(row):
-    from . import probes
     from .execution import THREADS
 
-    if THREADS != 64 or not _known(row.feature):
-        return False
-    try:
-        template = probes.build(row.feature, row.feature.language)
-    except probes.ProbeError:
-        return False
-    return row.sources[0] == template.source
+    return THREADS == 64 and _known(row.feature) and original(row)
 
 
 def matches(feature, partner):
@@ -108,17 +110,13 @@ def accepts(row):
     if not (_construct(row.feature) or gles_opencl_functions.accepts(row.feature)):
         return False
     if row.feature.category != "function":
-        from . import probes
-
-        # Some templates declare helpers, types or constants before the
-        # entry. Require that whole native program, including its private
-        # array accesses, pointer arguments and macro definitions.
-        try:
-            template = probes.build(row.feature, "opencl").source
-        except probes.ProbeError:
+        if not row.direct or row.direct.feature != row.feature:
             return False
-        if not template.startswith("__kernel "):
-            if native != template or native.count("__kernel ") != 1:
+        # Only a standalone scalar kernel admits a different expression
+        # for an independently checked readback. A program with a prelude
+        # must keep every helper and constant, even if the entry alone fits.
+        if not row.direct.source.startswith("__kernel "):
+            if not original(row) or native.count("__kernel ") != 1:
                 return False
             native = _entry(native)
     layout = opencl_compute._interface(native)
@@ -391,7 +389,7 @@ def run(items, root):
 
 
 def _launch(items, root, *, wide=False):
-    from . import linking, pairs
+    from . import linking
 
     for start in range(0, len(items), 48):
         batch = items[start : start + 48]
@@ -431,9 +429,7 @@ def _launch(items, root, *, wide=False):
                         **mode,
                         # Program constants reserve bindings before the kernel arguments.
                         # The native source determines the offset, never the ES declarations.
-                        "first_binding": pairs._storage_offset(
-                            "opencl", row.sources[0]
-                        ),
+                        "first_binding": row.storage_offset,
                         "inputs": names,
                         "output": output,
                         "feature": row.feature.name,

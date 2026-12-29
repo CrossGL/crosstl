@@ -38,7 +38,9 @@ from . import (
     entries,
     execution,
     gles_extensions,
+    gles_opencl_ids,
     ir,
+    model,
     placeholders,
     probes,
     runner,
@@ -644,6 +646,49 @@ def _storage_offset(language: str, source: str) -> int:
     return 0
 
 
+def _workgroup_programs(feature, target, probe):
+    language = feature.language
+    native = gles_opencl_ids.larger_group(probe, language)
+    if not native:
+        return (), "missing native workgroup or address"
+    if not validators.available(language) or not validators.available(target):
+        return (), "missing workgroup compiler"
+    reference = runner._validated(language, native, "compute", probe.entry)
+    if not reference.accepted:
+        return (), f"native compiler: {reference.log}"
+    try:
+        shader = runner.translate(
+            native,
+            probe.suffix,
+            runner.OUTPUT_BACKENDS[target],
+            runner.INPUT_BACKENDS[language],
+            **runner.probe_options(feature),
+        )
+    except (runner.Refused, runner.Broken) as error:
+        return (), str(error)
+    translated = runner._validated(target, shader, "compute")
+    if not translated.accepted:
+        return (), f"target compiler: {translated.log}"
+    return (native, shader), ""
+
+
+def _direct_compute(row, probe):
+    """Keep the original template and any second translation on the generation side.
+
+    Execution checks the exact template against the sources it receives and
+    reruns both launches. It does not rebuild probes or invoke the translator.
+    """
+    feature = row.feature
+    companion, error = (), ""
+    if feature.name in gles_opencl_ids.NAMES:
+        companion, error = _workgroup_programs(feature, row.into, probe)
+    return replace(
+        row,
+        direct=model.DirectCompute(feature, probe.source, companion, error),
+        storage_offset=_storage_offset(feature.language, probe.source),
+    )
+
+
 def run_pair(
     feature: Feature,
     source: str,
@@ -798,7 +843,9 @@ def run_pair(
         and (direct := execution.DIRECT_PAIRS.get((source, target)))
         and direct.matches(feature, partner)
     ):
-        return replace(result("supported"), sources=(probe.source, translated))
+        return _direct_compute(
+            replace(result("supported"), sources=(probe.source, translated)), probe
+        )
     if execution.runs_pair(source, target):
         return replace(result("supported"), sources=(probe.source, translated))
     native = stand_in(feature, source, target, partner)
