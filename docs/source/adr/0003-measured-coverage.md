@@ -131,6 +131,11 @@ probe's identity still describes the operation under test. The direct ES host pe
 the second store only at the fixed per-invocation offset. It can observe a dropped
 store without dispatching a translation with an unknown or overlapping address.
 
+The ten SPIR-V core atomic probes preserve the return value in both the module that
+glslang emits and the CrossGL source. The matching host check respects the signed
+and unsigned minimum and maximum instructions. The additional store uses a slot
+that only its invocation writes.
+
 HLSL and Slang `sincos` store both sine lanes and both cosine lanes in a four-component output.
 The native check uses double-precision host values at the same binary32 inputs and the existing
 matrix tolerance for approximate functions. The shader comparison retains its original precision.

@@ -11,6 +11,7 @@ its boolean arguments in use, so the comparisons that make them are subtracted t
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 
 from . import (
     atomic_results,
@@ -893,9 +894,9 @@ def build(
         ):
             paired = float_results.stores
         elif language in (feature.language, "crossgl") and atomic_results.accepts(
-            feature
+            feature, building=language == "glsl"
         ):
-            paired = atomic_results.stores
+            paired = partial(atomic_results.stores, source=feature.language)
     body, output = builder.body(
         name,
         signature,

@@ -4,6 +4,18 @@ from __future__ import annotations
 
 from .model import VOID, Param, Signature, Type
 
+_SPIRV = {
+    "OpAtomicAnd": ("atomicAnd", "uint"),
+    "OpAtomicCompareExchange": ("atomicCompSwap", "uint"),
+    "OpAtomicExchange": ("atomicExchange", "uint"),
+    "OpAtomicIAdd": ("atomicAdd", "uint"),
+    "OpAtomicOr": ("atomicOr", "uint"),
+    "OpAtomicSMax": ("atomicMax", "int"),
+    "OpAtomicSMin": ("atomicMin", "int"),
+    "OpAtomicUMax": ("atomicMax", "uint"),
+    "OpAtomicUMin": ("atomicMin", "uint"),
+    "OpAtomicXor": ("atomicXor", "uint"),
+}
 _OVERLOADS = {
     ("hlsl", "InterlockedCompareExchange"): "uint",
     ("hlsl", "InterlockedCompareExchangeFloatBitwise"): "float",
@@ -27,27 +39,41 @@ _RETURNED = {
 }
 
 
-def accepts(feature):
+def _returned_signature(name, scalar):
+    word = Type(scalar)
+    inputs = {"atomicCompSwap": 2, "atomicLoad": 0}.get(name, 1)
+    return Signature(word, (Param(word, "inout"),) + (Param(word),) * inputs)
+
+
+def accepts(feature, *, building=False):
     if (
         feature.category != "function"
         or feature.stage != "compute"
-        or feature.name != feature.crossgl
-        or feature.spelling
         or feature.counterpart
         or feature.extension
         or feature.target
     ):
         return False
+    # The input generator changes the language of the core instruction to
+    # GLSL only while building the module that glslang will compile.
+    if feature.language == "spirv" or (
+        building and feature.language == "glsl" and feature.group == "core-atomic"
+    ):
+        operation = _SPIRV.get(feature.name)
+        return (
+            operation is not None
+            and feature.group == "core-atomic"
+            and feature.spelling == feature.crossgl == operation[0]
+            and feature.signature == _returned_signature(*operation)
+        )
+    if feature.name != feature.crossgl or feature.spelling:
+        return False
     if feature.language in _RETURNED:
         group, scalar, names = _RETURNED[feature.language]
-        word = Type(scalar)
-        inputs = {"atomicCompSwap": 2, "atomicLoad": 0}.get(feature.name, 1)
         return (
             feature.group == group
             and feature.name in names
-            and feature.signature == Signature(
-                word, (Param(word, "inout"),) + (Param(word),) * inputs
-            )
+            and feature.signature == _returned_signature(feature.name, scalar)
         )
     scalar = _OVERLOADS.get((feature.language, feature.name))
     if not scalar or feature.group != (
@@ -62,7 +88,7 @@ def accepts(feature):
     )
 
 
-def stores(dialect, arguments, signature, call, baseline):
+def stores(dialect, arguments, signature, call, baseline, *, source):
     """Keep the old word distinct from an untouched slot without changing the atomic."""
     from .execution import THREADS
 
@@ -71,7 +97,6 @@ def stores(dialect, arguments, signature, call, baseline):
     if signature.result != VOID:
         # Only WGSL's signed overloads require atomic stores. CrossGL spells
         # the same operation without taking the address of its first argument.
-        signed = word.scalar == "int"
         if baseline:
             call = arguments[1] if len(arguments) > 1 else "0"
         address = "&" if dialect.language == "wgsl" else ""
@@ -79,7 +104,7 @@ def stores(dialect, arguments, signature, call, baseline):
             dialect.declare(word, "original", call),
             (
                 f"atomicStore({address}{slot}, ~original);"
-                if signed
+                if source == "wgsl"
                 else f"{slot} = ~original;"
             ),
         ]
@@ -156,7 +181,7 @@ def prepare(feature, names, data, threads, words, unwritten):
         return None, None
     inputs = data[0].view(np.uint32)
     if feature.signature.result != VOID:
-        return _word_buffers(feature.name, dtype, inputs, threads, words, unwritten)
+        return _word_buffers(feature.crossgl, dtype, inputs, threads, words, unwritten)
     expected = np.full(threads * words, unwritten, dtype=np.uint32)
     if feature.name == "InterlockedExchange":
         expected[:threads] = inputs[:threads]

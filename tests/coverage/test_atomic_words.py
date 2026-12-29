@@ -5,7 +5,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from tools.coverage import atomic_results, execution, lowering, probes
+from tools.coverage import atomic_results, execution, lowering, probes, spirv_input
+from tools.coverage.features import spirv
 from tools.coverage.model import VOID, Param, Result, Signature, Type
 
 from .glsl_features import feature
@@ -14,10 +15,37 @@ _BOTH = ("Add", "And", "Exchange", "Max", "Min", "Or", "Xor")
 _CASES = [
     *(("glsl", op) for op in (*_BOTH, "CompSwap")),
     *(("wgsl", op) for op in (*_BOTH, "Sub", "Load")),
+    *(
+        ("spirv", op)
+        for op in (
+            "And",
+            "CompareExchange",
+            "Exchange",
+            "IAdd",
+            "Or",
+            "SMax",
+            "SMin",
+            "UMax",
+            "UMin",
+            "Xor",
+        )
+    ),
 ]
 
 
 def _probe(language, op):
+    if language == "spirv":
+        opcode = "OpAtomic" + op
+        spelling, scalar = spirv.CORE[opcode]
+        word = Type(scalar or "uint")
+        extra = [word] if op == "CompareExchange" else []
+        return replace(
+            feature(opcode, word, Param(word, "inout"), word, *extra),
+            language=language,
+            group="core-atomic",
+            spelling=spelling,
+            crossgl=spelling,
+        )
     signed = language == "wgsl"
     word = Type("int" if signed else "uint")
     count = {"Load": 0, "CompSwap": 2}.get(op, 1)
@@ -35,10 +63,13 @@ def test_keep_the_returned_word_and_cancel_the_second_store_in_the_baseline(
     f = _probe(language, op)
     assert atomic_results.accepts(f)
     slot = f"outp[i + {execution.THREADS}u]"
-    for dialect in (language, "crossgl"):
-        source = probes.build(f, dialect).source
-        baseline = probes.build(f, dialect, baseline=True).source
-        assert source.count(f"= {f.name}(") == 1 and f"{f.name}(" not in baseline
+    native = replace(f, language="glsl") if language == "spirv" else f
+    if language == "spirv":
+        assert not atomic_results.accepts(native)
+    for dialect, item in ((native.language, native), ("crossgl", f)):
+        source = probes.build(item, dialect).source
+        baseline = probes.build(item, dialect, baseline=True).source
+        assert source.count(f"= {f.crossgl}(") == 1 and f"{f.crossgl}(" not in baseline
         address = "&" if dialect == "wgsl" else ""
         store = (
             f"atomicStore({address}{slot}, ~original);"
@@ -53,6 +84,7 @@ def test_keep_the_returned_word_and_cancel_the_second_store_in_the_baseline(
         {"name": "atomicStore", "crossgl": "atomicStore"},
         {"counterpart": f.signature},
         {"target": "other"},
+        {"spelling": "atomicStore"},
         {"signature": Signature(VOID, f.signature.params)},
         {"signature": Signature(f.signature.result, f.signature.params[1:])},
     ):
@@ -65,7 +97,8 @@ def test_every_changed_word_requires_the_previous_value_as_well_as_the_update(
 ):
     f = _probe(language, op)
     n = execution.THREADS
-    (buffer,) = execution.input_buffers(probes.build(f, language).source)
+    native = replace(f, language="glsl") if language == "spirv" else f
+    (buffer,) = execution.input_buffers(probes.build(native, native.language).source)
     data = execution.probe_inputs(f, buffer)
     args = n, execution.WORDS, execution._UNWRITTEN
     prepare = atomic_results.prepare
@@ -80,15 +113,15 @@ def test_every_changed_word_requires_the_previous_value_as_well_as_the_update(
         assert not len(changed)
     else:
         assert len(changed)
-    if op == "CompSwap":
+    if f.crossgl == "atomicCompSwap":
         assert np.array_equal(before == data[:n], before != after)
         assert after[0] == data[1] and after[1] == before[1]
         assert 0 < len(changed) < n
-    if op in ("Max", "Min"):
+    if f.crossgl in ("atomicMax", "atomicMin"):
         assert 0 < len(changed) < n
         # The same high bit reverses the ordering against a small operand.
         assert before[1] > 0x7FFFFFFF and 0 <= data[1] < 16
-        take_old = (language == "wgsl") == (op == "Min")
+        take_old = (data.dtype == np.int32) == (f.crossgl == "atomicMin")
         assert after[1] == (before[1] if take_old else data[1])
     assert atomic_results.check_native(expected, expected, n)[0]
     for lane in changed:
@@ -112,6 +145,7 @@ def test_every_changed_word_requires_the_previous_value_as_well_as_the_update(
         ("glsl", "CompSwap", "opengl-llvmpipe"),
         ("wgsl", "Load", "vulkan-lavapipe"),
         ("wgsl", "Sub", "vulkan-lavapipe"),
+        ("spirv", "SMin", "vulkan-lavapipe"),
     ],
 )
 def test_native_and_translated_word_checks_on_the_device(
@@ -121,11 +155,20 @@ def test_native_and_translated_word_checks_on_the_device(
         pytest.skip("requires Naga and SPIR-V tools")
     monkeypatch.setattr(execution, "_kept", lambda _: None)
     f = _probe(language, op)
-    source = probes.build(f, language).source
+    if language == "spirv":
+        if not lowering.can_lower("glsl"):
+            pytest.skip("requires glslang and SPIR-V tools")
+        source = spirv_input.build(f).source
+        bad_prior = source.replace("OpNot ", "OpCopyObject ")
+        bad_update = source.replace("OpAtomicSMin ", "OpAtomicSMax ")
+    else:
+        source = probes.build(f, language).source
+        bad_prior = source.replace("~original", "original")
+        update = (
+            "atomicStore(&outp[i], 37);" if language == "wgsl" else "outp[i] = 37u;"
+        )
+        bad_update = source.replace("\n}", f"\n    {update}\n}}")
     row = Result(f, "input", "supported", sources=(source, source))
-    bad_prior = source.replace("~original", "original")
-    update = "atomicStore(&outp[i], 37);" if language == "wgsl" else "outp[i] = 37u;"
-    bad_update = source.replace("\n}", f"\n    {update}\n}}")
     assert bad_prior != source and bad_update != source
     cases = [row]
     for bad in (bad_prior, bad_update):
