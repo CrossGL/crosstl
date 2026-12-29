@@ -52,7 +52,8 @@ _BITWISE_TRANSPORT_COMPONENTS = {
 }
 
 _FLOAT_COMPONENTS = {"float", "half", "float16_t", "min16float"}
-_LANE_LOOP_COMPONENTS = _FLOAT_COMPONENTS | {"double", "int", "uint"}
+_SIZED_INTEGERS = {"int16_t", "uint16_t", "int64_t", "uint64_t"}
+_LANE_LOOP_COMPONENTS = _FLOAT_COMPONENTS | _SIZED_INTEGERS | {"double", "int", "uint"}
 
 _IDENTITIES = {
     ("min", "float"): "asfloat(0x7f800000u)",

@@ -33,6 +33,7 @@ from ..refusals import RegistryRefusal
 from ..wave_operations import WAVE_PARTITIONED_OPERATIONS
 from .hub_types import HubType
 from .lane_reads import (
+    folded_type_spelling,
     lane_read,
     parse_helper_function,
     type_spelling,
@@ -209,7 +210,7 @@ class _PartitionedWaveLowering(ScopedWalker):
         if value is None:
             self.refuse(node, "the operand type cannot be inferred", "operand-type")
         operator, scope = _OPERATIONS[node.operation]
-        spelling = type_spelling(value)
+        spelling = folded_type_spelling(value)
         if (
             spelling is None
             or (operator, value.kind) not in _IDENTITIES

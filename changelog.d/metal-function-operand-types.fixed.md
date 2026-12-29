@@ -7,3 +7,6 @@
 - `clz`, `ctz` and `median3` take references to values.
 - HLSL output: a list of vectors can hold the results of functions on `half` vectors, such as `half2 r[2] = {cos(a), sin(a)};`, and those of `abs` on integers and of `fma`.
 - Two values of one 8- or 16-bit type keep it in `c ? a : b`, as in C++: `extract_bits` and `rotate` of such a choice worked on 32 bits.
+- `simd_shuffle_and_fill_up`, `simd_shuffle_and_fill_down`, `simd_shuffle_rotate_up`, `simd_shuffle_rotate_down` and the other lane reads take 8-, 16- and 64-bit integers in every target with subgroups. OpenGL output for 64-bit ones was invalid; it moves their two 32-bit words now.
+- OpenGL output: sums and products over a subgroup or a quad of 8- and 16-bit integers wrap at the size of the type. They gave wrong values before.
+- HLSL output: reductions over a cluster (`quad_min`, `quad_and`) take 16- and 64-bit integers.

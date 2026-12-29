@@ -10875,7 +10875,8 @@ class GLSLCodeGen(
             return "subgroupElect()"
         if operation == "QuadActiveSum":
             value = self.generate_expression(arguments[0])
-            return f"subgroupClusteredAdd({value}, 4u)"
+            quad = f"subgroupClusteredAdd({value}, 4u)"
+            return self.glsl_wrapped_wave_result(operation, arguments, quad)
 
         if operation == "WaveActiveCountBits":
             predicate = self.generate_expression(arguments[0])
@@ -10910,7 +10911,8 @@ class GLSLCodeGen(
             value = self.generate_expression(arguments[0])
             mask = self.generate_expression(arguments[1])
             helper = self.GLSL_WAVE_MULTI_PREFIX_HELPERS[operation]
-            return f"{helper}({value}, {mask})"
+            masked = f"{helper}({value}, {mask})"
+            return self.glsl_wrapped_wave_result(operation, arguments, masked)
 
         if quad_lane_read_needs_helper(operation, arguments):
             return glsl_quad_lane_read_call(self, arguments)
@@ -10929,7 +10931,7 @@ class GLSLCodeGen(
             )
 
         args = ", ".join(self.glsl_subgroup_call_operands(mapped, arguments))
-        return f"{mapped}({args})"
+        return self.glsl_wrapped_wave_result(operation, arguments, f"{mapped}({args})")
 
     def texture_call_parts(self, args):
         explicit_sampler = self.is_explicit_sampler_argument(args)
