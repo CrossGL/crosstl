@@ -252,7 +252,7 @@ def test_project_config_freezes_constants_and_proves_opengl_offsets(tmp_path):
             sdpa_layout.SOURCE: ("sdpa_vector_2pass_1_float_64_64",)
         }
         assert bool(config.index_range_assertions) == (target == "opengl")
-        assert bool(config.metadata_preconditions) == (target == "opengl")
+        assert bool(config.metadata_preconditions) == (target != "metal")
     expressions = {
         record["expression"] for record in sdpa_layout.opengl_index_assertions(entry)
     }
