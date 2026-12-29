@@ -426,3 +426,61 @@ def test_hlsl_refuses_a_pointer_return_type(tmp_path):
         LoweringRefused, match="pointer return: 'row' returns a pointer"
     ):
         HLSLCodeGen().generate(program)
+
+
+def test_an_array_in_a_record_named_by_a_local_pointer_keeps_its_storage():
+    program, reasons = specialize(
+        "struct Block { f32 cells[4]; };\n"
+        + LOAD
+        + entry(
+            """
+            Block local_block;
+            var<workgroup> shared_block: Block;
+            var a: ptr<Block> = inputs;
+            var b: ptr<Block> = &local_block;
+            var c: ptr<Block> = &shared_block;
+            var d: ptr<Block> = outputs;
+            var x: ptr<f32> = a->cells;
+            var y: ptr<f32> = b->cells;
+            var z: ptr<f32> = c->cells;
+            var w: ptr<f32> = d->cells;
+            out[0] = load(x, 0) + load(y, 1) + load(z, 2) + load(w, 3);
+            """,
+            ", @group(0) @binding(2) var<storage, read> inputs: array<Block>"
+            ", @group(0) @binding(3) var<storage, read_write> outputs: array<Block>",
+        )
+    )
+
+    assert reasons == []
+    assert set(functions_by_name(program)) == {
+        "k",
+        "load_device",
+        "load_const_device",
+        "load_threadgroup",
+        "load_thread",
+    }
+
+
+@pytest.mark.parametrize(
+    "member, use, problem",
+    [
+        ("f32 x", "", "points into is unknown"),
+        ("ptr<f32> x", "", "points into is unknown"),
+        ("f32 x[4]", "p = tile;", "points into device and threadgroup memory"),
+        ("f32 x[4]", "store(p);", "points into read-only device memory"),
+    ],
+)
+def test_only_arrays_decay_and_keep_read_only_and_conflict_checks(member, use, problem):
+    _, reasons = specialize(
+        f"struct Row {{ {member}; }};\n"
+        "struct Block { Row row; };\n"
+        "void store(ptr<f32> p) { p[0] = 1.0; }\n"
+        + LOAD
+        + entry(
+            "var a: ptr<Block> = inputs; var p: ptr<f32> = a->row.x; "
+            + use
+            + " out[0] = load(p, 0);",
+            ", @group(0) @binding(2) var<storage, read> inputs: array<Block>",
+        )
+    )
+    assert any(problem in reason for reason in reasons)
