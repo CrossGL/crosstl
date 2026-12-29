@@ -49,6 +49,23 @@ from .opengl_values import (
     OpenGLTemplateTypeError,
 )
 
+_ARITHMETIC_FAMILY = {
+    ArithmeticScalarKind.BOOLEAN: "bool",
+    ArithmeticScalarKind.SIGNED_INTEGER: "int",
+    ArithmeticScalarKind.UNSIGNED_INTEGER: "uint",
+    ArithmeticScalarKind.FLOATING: "float",
+}
+
+
+def _narrow_integer_info(shape, mapped):
+    kind, bits, width = shape
+    return {
+        "signed": kind is ArithmeticScalarKind.SIGNED_INTEGER,
+        "bits": bits,
+        "width": width,
+        "mapped": mapped,
+    }
+
 
 @lru_cache(maxsize=256)
 def _unqualified_type_name(alias_target):
@@ -371,17 +388,20 @@ class OpenGLNumericConversionMixin:
         type_name = self.type_name_string(vtype)
         if not type_name:
             return None
-        seen = []
-        while type_name not in seen:
-            seen.append(type_name)
+        seen = None
+        while True:
             alias_target = self.resolve_glsl_type_alias(type_name)
             resolved = _unqualified_type_name(alias_target)
             if resolved == type_name == alias_target:
                 return resolved
+            if seen is None:
+                seen = []
+            seen.append(type_name)
+            if resolved in seen:
+                raise OpenGLRefusal(
+                    f"Cyclic OpenGL type alias: {' -> '.join([*seen, resolved])}"
+                )
             type_name = resolved
-        raise OpenGLRefusal(
-            f"Cyclic OpenGL type alias: {' -> '.join([*seen, type_name])}"
-        )
 
     def glsl_narrow_integer_contract(self, vtype):
         source_type = self.glsl_normalized_source_type(vtype)
@@ -390,13 +410,7 @@ class OpenGLNumericConversionMixin:
         shape = narrow_integer_shape(source_type)
         if shape is None:
             return None
-        kind, bits, width = shape
-        return {
-            "signed": kind is ArithmeticScalarKind.SIGNED_INTEGER,
-            "bits": bits,
-            "width": width,
-            "mapped": self.map_type(source_type),
-        }
+        return _narrow_integer_info(shape, self.map_type(source_type))
 
     def glsl_half_width(self, vtype):
         source_type = self.glsl_normalized_source_type(vtype) or ""
@@ -802,13 +816,9 @@ class OpenGLNumericConversionMixin:
         target = target_arithmetic_type(mapped)
         if target is None:
             return None
-        narrow = self.glsl_narrow_integer_contract(type_name)
-        family = {
-            ArithmeticScalarKind.BOOLEAN: "bool",
-            ArithmeticScalarKind.SIGNED_INTEGER: "int",
-            ArithmeticScalarKind.UNSIGNED_INTEGER: "uint",
-            ArithmeticScalarKind.FLOATING: "float",
-        }[target.kind]
+        shape = narrow_integer_shape(type_name)
+        narrow = _narrow_integer_info(shape, mapped) if shape is not None else None
+        family = _ARITHMETIC_FAMILY[target.kind]
         return {
             "source": type_name,
             "mapped": mapped,
