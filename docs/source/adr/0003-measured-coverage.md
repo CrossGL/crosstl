@@ -734,6 +734,13 @@ counter. Check the complete native queue before comparing those two buffers. All
 start from the same nonzero counter. The native result must match the expected bytes
 before the matrix compares the translation.
 
+The Direct3D input and output rows check `Append`, `Consume`, `IncrementCounter` and
+`DecrementCounter` with the same one-invocation fixture. Direct3D attaches the counter
+allocation to the queue's UAV at u8 (u2 for a generated output). The worker reads back
+the result, all three queue elements, the count and its guard. An incorrect native
+index, lost store or damaged guard prevents a comparison. The ordinary multi-threaded
+harness still rejects counter operations whose returned indices depend on thread order.
+
 ### 4. The CrossGL IR is measured as its own row
 
 CrossGL has no compatibility guarantee: its goal is to express everything any backend can, so that every backend can

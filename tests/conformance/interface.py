@@ -280,7 +280,7 @@ def _hlsl_constant_buffers(text):
     return blocks
 
 
-def _hlsl(text, group, constants, slots):
+def _hlsl(text, group, constants, slots, *, queue=None):
     entry = _single(ENTRY_PATTERNS["hlsl"], text)
     from . import directx_resources
 
@@ -319,7 +319,11 @@ def _hlsl(text, group, constants, slots):
         "resources": [resources[slot] for slot in bindings],
         "constants": _constants(blocks, constants, "HLSL constant buffers"),
     }
-    if extras:
+    if queue is not None:
+        if found["group"] != (1, 1, 1):
+            raise InterfaceChanged("The HLSL counter probe requires one invocation")
+        found["d3d12_queue"] = directx_resources.queue_record(buffers, extras, *queue)
+    elif extras:
         found["extras"] = directx_resources.records(extras, text)
     return found
 
@@ -592,6 +596,7 @@ def interface(
     omitted_input=False,
     spec_id_zero=None,
     specialize_group_x=False,
+    d3d12_queue=None,
 ):
     """Entry point, one-dimensional workgroup size, ordered storage slots and constants block of an artifact.
 
@@ -606,10 +611,19 @@ def interface(
     ``constants`` says whether the case gives the host a constants block; the result's ``constants`` is then the
     block's ``slot`` (``None`` for push constants) and ``kind`` (``uniform`` or ``push``), and ``None`` otherwise.
     """
+    options = {}
+    if d3d12_queue is not None:
+        if target != "hlsl" or input_count != 3 or slots is not None or constants:
+            raise InterfaceChanged(
+                "Expected the HLSL probe input, queue and attached counter"
+            )
+        # Only the ordinary input and output use the harness's register
+        # sequence. The other allocations share a single queue UAV.
+        options["queue"] = d3d12_queue
+        input_count = 1
     slots = _ordered_slots(input_count, slots)
     source = Path(path).read_text()
     text = _native_push_constants(_strip_comments(source), target)
-    options = {}
     if target == "metal":
         # Imported here, because a worker process imports this module for every job it runs and never reads Metal text.
         from crosstl.translator.buffer_sizes import parse_buffer_size_header

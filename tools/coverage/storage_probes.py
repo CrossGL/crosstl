@@ -100,15 +100,21 @@ class SlangWordProbe(_BufferLayout):
 class CounterProbe(_BufferLayout):
     operation: str
     queue: int
-    counter: int
+    # D3D12 attaches this allocation to the UAV instead of a separate binding.
+    counter: int | None
 
     threads = out_count = 1
     writable_inputs: tuple[int, ...] = (1, 2)
     description = "the result, three queue elements, the counter and its guard"
 
-    def slots(self, translated: bool) -> tuple[int, ...]:
+    def slots(self, translated: bool) -> tuple[int, ...] | None:
         """Ordinary input, queue, counter and output in host order."""
+        if self.counter is None:
+            return None
         return (0, self.queue, self.counter, 1) if translated else (0, 8, 2, 1)
+
+    def uav(self, translated: bool) -> tuple[str, int]:
+        return self.operation.partition(".")[0], self.queue if translated else 8
 
     def inputs(self):
         import numpy as np
@@ -135,8 +141,23 @@ class CounterProbe(_BufferLayout):
         if self.operation == _CONSUME:
             result = queue[1]
         expected = np.array([result, *queue, count, 43], np.uint32)
+        if words.dtype != expected.dtype or words.shape != expected.shape:
+            return False, {"reason": "incomplete native queue, counter or output"}
         if not np.array_equal(words, expected):
-            return False, {"reason": "unexpected native queue, counter or output"}
+            labels = (
+                "output",
+                "queue[0]",
+                "queue[1]",
+                "queue[2]",
+                "counter",
+                "counter guard",
+            )
+            index = int(np.flatnonzero(words != expected)[0])
+            return False, {
+                "reason": (
+                    f"native {labels[index]} is {int(words[index]):#010x}, expected {int(expected[index]):#010x}"
+                )
+            }
         return True, {}
 
 
@@ -508,8 +529,13 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
                 return ReadProbe(
                     slot, target, loaded, "the loaded words", byte_offset=4
                 )
-    # Direct3D creates counters and structured resource views itself. Only
-    # Vulkan needs the explicit slots below for those methods.
+        if name in (_APPEND, _CONSUME, _INCREMENT, _DECREMENT):
+            # A round trip preserves u8. The output declares its queue after
+            # two ordinary buffers, and DXC places the SPIR-V counter at 3.
+            output = result.direction == "output"
+            counter = (3 if output else 2) if via_spirv else None
+            return CounterProbe(name, 2 if output else 8, counter)
+    # Direct3D supplies the other structured views itself.
     if not via_spirv:
         return None
     if name in _DIMENSIONS:
@@ -527,13 +553,6 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
         if name == _INCREMENT and result.into == "rust":
             return IsolatedCounterProbe(name, 8, _COUNTER[result.into])
         return CounterProbe(name, 8, _COUNTER[result.into])
-    if result.direction in DIRECTIONS and not result.into:
-        output = result.direction == "output"
-        if name in _STRUCTURED_LOADS:
-            return ReadProbe.indexed(_STRUCTURED_LOADS[name], result.direction)
-        # A round trip preserves u8. The CrossGL output declares its receiver
-        # after the two ordinary buffers, so DXC uses u3 for a counter.
-        receiver = 2 if output else 8
-        if name in (_APPEND, _CONSUME, _INCREMENT, _DECREMENT):
-            return CounterProbe(name, receiver, 3 if output else 2)
+    if result.direction in DIRECTIONS and not result.into and name in _STRUCTURED_LOADS:
+        return ReadProbe.indexed(_STRUCTURED_LOADS[name], result.direction)
     return None
