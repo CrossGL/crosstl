@@ -304,6 +304,13 @@ def _native_verdict(
 
 def _row_probe(feature: Feature, language: str) -> probes.Probe:
     """Build a direct input or output probe. Pairs and IR comparisons keep the original templates."""
+    if feature.language == "gles" and language in ("gles", "crossgl"):
+        from . import gles_shared
+
+        if gles_shared.accepts(feature):
+            dialect = probes.DIALECTS[language]
+            source = gles_shared.source(feature.name, dialect)
+            return probes.Probe(language, source, dialect.entry, dialect.suffix)
     if feature.language == "webgl" and language in ("webgl", "crossgl-es"):
         from . import webgl
 
