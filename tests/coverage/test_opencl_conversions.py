@@ -169,14 +169,16 @@ def test_helper_does_not_relax_kernel_layout_or_hide_a_missing_output():
     ],
 )
 def test_host_rounding_uses_ties_of_both_signs(mode, ties):
-    data, words = opencl_conversions.prepare(
+    (data,), words = opencl_conversions.prepare(
         f"convert_char_sat_{mode}", execution.THREADS
     )
     actual = dict(zip(data, words.view(np.int32)))
     assert tuple(actual[x] for x in (0.5, 1.5, -0.5, -1.5)) == ties
     assert actual[np.inf] == 127 and actual[-np.inf] == -128
     assert np.all(words[np.isnan(data)] == 0)
-    unsigned, _ = opencl_conversions.prepare(f"convert_uchar_{mode}", execution.THREADS)
+    (unsigned,), _ = opencl_conversions.prepare(
+        f"convert_uchar_{mode}", execution.THREADS
+    )
     assert np.all((unsigned >= 0) & (unsigned <= 255))
 
 
@@ -187,7 +189,7 @@ def test_host_rounding_uses_ties_of_both_signs(mode, ties):
 def test_host_saturation_uses_full_words_even_when_high_rounds_up_in_binary32(
     name, low, high
 ):
-    values, words = opencl_conversions.prepare(name, execution.THREADS)
+    (values,), words = opencl_conversions.prepare(name, execution.THREADS)
     assert set(words[values < -(2**33)]) == {low}
     assert set(words[values >= np.float32(high)]) == {high}
     assert set(words[np.isnan(values)]) == {0}

@@ -122,4 +122,4 @@ def prepare(name: str, count: int):
     expected = [
         calculate(a, b, c) & _MASK for a, b, c in zip(words, words[1:], words[2:])
     ]
-    return data, np.array(expected, np.uint32)
+    return [data], np.array(expected, np.uint32)

@@ -331,6 +331,12 @@ both factors are signed 24-bit values and the product and sum fit in a signed wo
 checks the six scalar helpers emitted for bit counts, rotation and halving addition before
 launching those round trips. The 64-bit result of `upsample` does not fit this check.
 
+The eight packed byte dot products use adjacent 32-bit words. The host unpacks each byte
+with the signedness of its operand and applies saturation after adding the accumulator.
+Signed accumulators have their own buffer. Unsigned ones use the next packed word.
+The device compiles the complete helper, including the output probe's conditional vector
+fallback. A device that cannot compile the native packed operation supplies no readback.
+
 To measure both directions with the pinned packages below, run
 `CROSSTL_COVERAGE_CLANG=clang-18 python -m tools.coverage run --backend opencl --execute --runtimes opencl-pocl --strict --output opencl.json`.
 

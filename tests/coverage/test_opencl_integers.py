@@ -62,7 +62,9 @@ def _row(name):
 def test_the_dispatched_inputs_cover_the_edge_word(name, args, word):
     row = _row(name)
     assert execution.executable(row)
-    data, expected = opencl_integers.prepare(name, execution.THREADS + execution.SPAN)
+    (data,), expected = opencl_integers.prepare(
+        name, execution.THREADS + execution.SPAN
+    )
     assert execution._UNWRITTEN not in expected
     assert any(
         tuple(data[i : i + len(args)]) == args and result == word
@@ -72,7 +74,7 @@ def test_the_dispatched_inputs_cover_the_edge_word(name, args, word):
 
 @pytest.mark.parametrize("name", ["mul24", "mad24", "mad_hi"])
 def test_sliding_integer_arguments_stay_in_the_defined_domain(name):
-    data, _ = opencl_integers.prepare(name, execution.THREADS + execution.SPAN)
+    (data,), _ = opencl_integers.prepare(name, execution.THREADS + execution.SPAN)
     words = data.tolist()
     for a, b, c in zip(words, words[1:], words[2:]):
         if name == "mad_hi":

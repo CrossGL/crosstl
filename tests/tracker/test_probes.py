@@ -392,6 +392,12 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native signed integer result differs from the expected word",
         ),
         (
+            "dot_acc_sat_4x8packed_su_int",
+            "cl_khr_integer_dot_product",
+            "dot_acc_sat",
+            "native packed byte dot product differs from the expected word",
+        ),
+        (
             "work_group_reduce_max",
             "work-group",
             "work_group_barrier",

@@ -22,6 +22,7 @@ from . import (
     opencl_conversions,
     opencl_groups,
     opencl_integers,
+    opencl_packed_dot,
     opencl_subgroups,
 )
 from .model import Result
@@ -54,6 +55,7 @@ _REINDEX = re.compile(
     r"(?:\bi\s*(?:[+*/%|&^-]?=(?!=)|<<=|>>=|\+\+|--)|(?:\+\+|--|&)\s*i\b)"
 )
 _GUARD_WORDS = 8
+_SCALAR_CHECKS = (opencl_conversions, opencl_integers, opencl_packed_dot)
 
 
 def _interface(source: str, *, require_store: bool = True):
@@ -76,8 +78,8 @@ def _interface(source: str, *, require_store: bool = True):
 
 
 def scalar_check(name, group):
-    """The host calculation for a signed integer operation or a float conversion."""
-    for check in (opencl_conversions, opencl_integers):
+    """The host calculation for a scalar-buffer operation with an exact word result."""
+    for check in _SCALAR_CHECKS:
         if check.checked(name, group):
             return check
     return None
@@ -86,9 +88,12 @@ def scalar_check(name, group):
 def output_difference(native: str, translated: str) -> str:
     """Prove a lost output argument or a widened store without dispatching an unsafe kernel."""
     layout = _interface(native)
-    kernel = _KERNEL.fullmatch(
-        opencl_integers.entry(opencl_conversions.entry(translated))
-    )
+    for check in _SCALAR_CHECKS:
+        entry = check.entry(translated)
+        if entry != translated:
+            translated = entry
+            break
+    kernel = _KERNEL.fullmatch(translated)
     if not layout or not kernel:
         return ""
     names, _ = layout
@@ -132,7 +137,8 @@ def accepts(result: Result) -> bool:
         return opencl_atomics.accepts(
             f, *(_KERNEL.fullmatch(s) for s in result.sources)
         )
-    if f.signature and f.group not in _GROUPS:
+    check = scalar_check(f.name, f.group)
+    if f.signature and f.group not in _GROUPS and not check:
         return False
     if not f.signature and f.name.startswith(
         ("atomic", "pointer", "subgroup", "num-subgroups", "shared", "barrier")
@@ -142,7 +148,7 @@ def accepts(result: Result) -> bool:
     if not re.search(r"\b[ifu]in\[", native):
         return False
     layout = _interface(native)
-    if check := scalar_check(f.name, f.group):
+    if check:
         if not check.accepts(f, layout):
             return False
         translated = check.entry(translated)
@@ -260,8 +266,7 @@ def _compare(queue, name, group, sources, started):
         inputs, expected = opencl_groups.prepare(name, group, execution.THREADS)
     elif scalar:
         kind = _interface(native)[1]
-        data, expected = scalar.prepare(name, execution.THREADS + execution.SPAN)
-        inputs = [data]
+        inputs, expected = scalar.prepare(name, execution.THREADS + execution.SPAN)
     else:
         names, kind = _interface(native)
         inputs = [_input(name, group, buffer) for buffer in names]

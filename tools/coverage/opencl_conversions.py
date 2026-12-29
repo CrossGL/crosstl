@@ -95,4 +95,4 @@ def prepare(name: str, count: int):
         ],
         dtype=np.uint32,
     )
-    return data, expected
+    return [data], expected
