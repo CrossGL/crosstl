@@ -116,7 +116,7 @@ UNMAPPED = [
     (FRAGMENT_INPUT, "gl_NumSamples", "uint", ""),
     (COMPUTE_INPUT, "gl_NumSamples", "uint", ""),
     (FRAGMENT_INPUT, "gl_QuadGroupID", "uint", ""),
-    (COMPUTE_INPUT, "gl_QuadGroupInvocationID", "uint", ""),
+    (FRAGMENT_INPUT, "gl_QuadGroupInvocationID", "uint", ""),
 ]
 
 VERTEX_OUTPUT = """shader Probe {

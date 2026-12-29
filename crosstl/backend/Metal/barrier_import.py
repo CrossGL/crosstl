@@ -54,7 +54,7 @@ def _device_fence(flags) -> str | None:
     return None
 
 
-def metal_barrier_statements(name: str, flags, imageblocks: bool):
+def metal_barrier_statements(name: str, flags, imageblocks: bool = True):
     """CrossGL barrier calls, in order, for one Metal barrier, or the reason it has no CrossGL form.
 
     ``name`` is ``threadgroup_barrier`` or ``simdgroup_barrier`` and ``flags`` the set of ``mem_flags`` names, or
