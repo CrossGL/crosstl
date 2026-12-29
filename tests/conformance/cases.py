@@ -85,6 +85,8 @@ class Case:
     row_texture_source: Path | None = None
     # A SPIR-V probe can omit the harness's unused input at slot 0 while retaining its output at slot 1.
     omitted_input: bool = False
+    # A one-word load or store through the first input's Vulkan device address.
+    address_word: str = ""
     # Input indices whose final contents are also results. A custom check receives their
     # bytes after the ordinary output, in input order and viewed as out_dtype.
     writable_inputs: tuple[int, ...] = ()

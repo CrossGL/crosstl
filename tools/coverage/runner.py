@@ -23,6 +23,7 @@ from . import (
     optix,
     placeholders,
     probes,
+    rust_runtime_arrays,
     rustgpu,
     spirv_input,
     tint,
@@ -470,6 +471,10 @@ def run_output(feature: Feature, language: str) -> Result:
             or (
                 language == "opencl"
                 and opencl_atomics.same_storage(feature, native.reads, probe.reads)
+            )
+            or (
+                language == "rust"
+                and rust_runtime_arrays.same_storage(feature, native.reads, probe.reads)
             )
             or linking.links(feature, language)
         ):

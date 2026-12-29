@@ -114,6 +114,7 @@ from . import (
     lowering,
     opencl_compute,
     ray_addresses,
+    rust_runtime_arrays,
     tint,
     validators,
     vulkan_fragments,
@@ -121,7 +122,7 @@ from . import (
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
-from .storage_probes import BufferProbe, VulkanESProbe, buffer_probe
+from .storage_probes import BufferProbe, SlangWordProbe, VulkanESProbe, buffer_probe
 from .storage_writes import expected as expected_storage_write
 
 # Row comparators with their own native host. Each decides which two-source probes
@@ -1402,6 +1403,7 @@ def _case(
         group=group,
         out_count=out_count,
         writable_inputs=receiver.writable_inputs if receiver else (),
+        address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
         storage_write=storage_write,
         check=check,
         constants=constants,
@@ -1518,6 +1520,12 @@ def _execute(
     for index, result in chunk:
         omitted = ""
         receiver = buffer_probe(result, via_spirv=via_spirv)
+        if (
+            isinstance(receiver, SlangWordProbe)
+            and selection["spirv"][0][0].id != "vulkan-lavapipe"
+        ):
+            skipped[index] = "the address probe requires lavapipe with device addresses"
+            continue
         names = input_buffers(result.sources[0])
         data = (
             receiver.inputs()
@@ -1645,21 +1653,26 @@ def _execute(
             path.write_text(text)
             paths.append(path)
         profiled = isinstance(receiver, VulkanESProbe)
-        if profiled:
+        checked_layout = profiled or (via_spirv and rust_runtime_arrays.accepts(result))
+        if checked_layout:
             native_error, changed = (
-                gles_vulkan.layout_error(
-                    result.feature.name,
-                    path,
-                    text,
-                    _spirv_buffers(text)[0],
-                    output=output,
+                (
+                    gles_vulkan.layout_error(
+                        result.feature.name,
+                        path,
+                        text,
+                        _spirv_buffers(text)[0],
+                        output=translated and result.direction == "output",
+                    )
+                    if profiled
+                    else rust_runtime_arrays.layout_error(
+                        path, text, _spirv_buffers(text)[0], receiver.slots(translated)
+                    )
                 )
-                for path, text, output in zip(
-                    paths, texts, (False, result.direction == "output")
-                )
+                for path, text, translated in zip(paths, texts, (False, True))
             )
             if native_error:
-                skipped[index] = f"its native probe has an unexpected Vulkan interface\n{native_error}"
+                skipped[index] = f"its native probe did not run (harness-error)\nUnexpected Vulkan interface: {native_error}"
                 continue
             if changed:
                 # Reflected bindings could silently follow a misplaced block.
@@ -1746,8 +1759,10 @@ def _execute(
                     ]
                 cases.append(alternate)
                 environments[second] = environments[identity]
-        if profiled:
-            continue  # Both interfaces were checked before dispatch.
+        if checked_layout or isinstance(receiver, SlangWordProbe):
+            # The Slang address table and pointer origin are checked in
+            # each harness job before dispatch. Other layouts were checked above.
+            continue
         rebound[index] = rebinding(
             runs_as,
             *paths,
@@ -1819,7 +1834,10 @@ def _judge(
     webgpu_words=None,
 ) -> Result:
     """``result`` with the verdict of its run, or with the reason the run gave none in ``unrun``."""
-    rejected_layout = rebound and gles_vulkan.accepts(result)
+    rejected_layout = rebound and (
+        gles_vulkan.accepts(result)
+        or (via_spirv and rust_runtime_arrays.accepts(result))
+    )
     if not native or (not translated and not rejected_layout):
         role = "its translation" if native else "its native probe"
         return replace(result, unrun=f"the harness recorded no run of {role}")
