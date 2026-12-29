@@ -1,0 +1,2 @@
+- Metal calls that change a variable they also pass by reference, such as `mix(seed, next(seed))`, give the right values in HLSL, OpenGL and WGSL output.
+- WGSL output takes a `? :` whose branches have side effects as the value of a buffer element.
