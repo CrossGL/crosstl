@@ -229,6 +229,7 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
     for name in (
         "tools/coverage/execution.py",
         "tools/coverage/executed.py",
+        "tools/coverage/gles_shared.py",
         "tests/conformance/runner.py",
         "tests/conformance/runtimes.py",
         "tests/conformance/worker.py",

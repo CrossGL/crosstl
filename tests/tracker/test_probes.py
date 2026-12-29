@@ -14,6 +14,7 @@ REJECTED = "the probe itself is rejected: unsupported intrinsic"
 INVALID = "on vulkan-lavapipe, its native probe did not run (invalid)\ninvalid layout"
 MISSING = "slangc or spirv-dis is not installed"
 COUNTER = "native counter probe failed the host check: computes different results from the native probe\n"
+SHARED = "native shared probe failed the host check: computes different results from the native probe\n"
 
 
 def _row(*features, language="rust", direction="output"):
@@ -436,6 +437,16 @@ def _runtime_cell(target, *features, source="spirv"):
             "native shared atomic results differ from the expected values",
         ),
         (
+            "compute",
+            "barrier-in-loop",
+            SHARED + "The results differ from the other lane's shared values.",
+        ),
+        (
+            "compute",
+            "shared-2d-array",
+            "native shared probe failed the host check: writes outside its output buffer or into its input buffer",
+        ),
+        (
             "function",
             "atomicCounter",
             "its native probe has an invalid layout: expected one atomic counter at binding and offset zero",
@@ -549,6 +560,27 @@ def test_skips_and_incomplete_gles_host_checks_are_not_diagnoses(name, reason):
     device = "opengles-llvmpipe"
     feature = _supported(
         name, category="resource", linked=device, unrun=[f"on {device}, {reason}"]
+    )
+    assert not _rows(_row(feature, language="gles")).findings
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "the translation needs a different dispatch or resources",
+        SHARED,
+        SHARED + "The results differ from the other lane",
+        SHARED + "Expected a zero output word.",
+        "native shared atomic results differ from the expected values",
+    ],
+)
+def test_unverified_shared_memory_exchanges_are_not_diagnoses(reason):
+    device = "opengles-llvmpipe"
+    feature = _supported(
+        "shared-memory",
+        category="compute",
+        linked=device,
+        unrun=[f"on {device}, {reason}"],
     )
     assert not _rows(_row(feature, language="gles")).findings
 

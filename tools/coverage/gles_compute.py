@@ -99,8 +99,13 @@ def _constants(feature):
 
 
 def accepts(result: Result) -> bool:
-    """Only native one-invocation kernels with a known storage layout have a reference."""
-    from . import execution
+    """Only kernels with a known storage layout and workgroup size have a reference."""
+    from . import execution, gles_shared
+
+    if result.feature.name in gles_shared.PROBES:
+        return gles_shared.accepts(result.feature) and gles_shared.safe(
+            result.sources[0], result.feature.name
+        )
 
     feature = result.feature
     if feature.name in gles_images.LAYERED and (
@@ -141,7 +146,7 @@ def _interface(source: str, count: int) -> bool:
 
 
 def _dispatch(context, shader, inputs, initial, constants, *, groups=None):
-    """Run one invocation per group. Keep fresh storage for every dispatch, including the reference."""
+    """Keep fresh storage for every dispatch, including the reference."""
     from . import execution
 
     buffers = []
@@ -233,14 +238,17 @@ def compare(
     sources: list[str], names: list[str], feature: str, *, output=False, driver=None
 ) -> dict:
     """Compare the linked sources. A missing or invalid reference never establishes a wrong translation."""
-    from . import execution
+    from . import execution, gles_shared
 
     try:
         import moderngl
         import numpy as np
     except ImportError as error:
         return {"unrun": str(error)}
+
     native, translated = sources
+    if feature in gles_shared.PROBES:
+        return gles_shared.compare(sources, names, feature)
     if not _interface(translated, len(names)) or _extra_resources(translated, feature):
         return {"unrun": "the translation needs a different dispatch or resources"}
     if feature in gles_samplers.PROBES and driver is None:
