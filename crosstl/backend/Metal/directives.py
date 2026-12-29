@@ -91,10 +91,10 @@ class MetalDirectiveMixin:
                 and not text.startswith(PRESERVED_SYSTEM_INCLUDE_SENTINEL)
             ):
                 key = self._canonical_path(candidate)
-                if importing and key in entered:
-                    return "", candidate
                 if importing:
                     self.pragma_once_files.add(key)
+                    if key in entered:
+                        return "", candidate
                 entered.add(key)
         return included
 
