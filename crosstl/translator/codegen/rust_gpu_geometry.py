@@ -164,9 +164,15 @@ def _layout_modes(generator, stage):
         return [], None
     mode, count = _INPUT_PRIMITIVES[inputs[0]]
     modes = [mode, _OUTPUT_PRIMITIVES[outputs[0]], f"output_vertices = {max_vertices}"]
-    invocations = entries["in"].get("invocations")
-    if invocations:
-        modes.append(f"invocations = {invocations}")
+    # rust-gpu omits the mode unless given a count. Vulkan requires it even for the GLSL default of one
+    # invocation per primitive (VUID-VkPipelineShaderStageCreateInfo-stage-00715).
+    invocations = entries["in"].get("invocations", 1)
+    if not invocations:
+        generator.refuse_lowering(
+            "stage: geometry invocations must be a positive integer literal"
+        )
+        return [], None
+    modes.append(f"invocations = {invocations}")
     return modes, count
 
 

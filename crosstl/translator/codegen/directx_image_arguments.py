@@ -486,9 +486,11 @@ class DirectXImageArgumentMixin:
 
         texture_name = self.expression_name(texture_arg)
         if texture_name in self.current_implicit_texture_samplers:
-            return self.current_implicit_texture_samplers[texture_name]
+            return self.hlsl_paired_sampler(
+                texture_arg, self.current_implicit_texture_samplers[texture_name]
+            )
         if texture_name:
-            return f"{texture_name}Sampler"
+            return self.hlsl_paired_sampler(texture_arg, f"{texture_name}Sampler")
 
         texture_expr = self.generate_expression(texture_arg)
         return f"{texture_expr}Sampler"
@@ -515,13 +517,20 @@ class DirectXImageArgumentMixin:
 
         texture_name = self.expression_name(texture_arg)
         if texture_name in self.current_implicit_texture_regular_samplers:
-            return self.current_implicit_texture_regular_samplers[texture_name]
+            return self.hlsl_paired_sampler(
+                texture_arg,
+                self.current_implicit_texture_regular_samplers[texture_name],
+            )
         if texture_name in self.global_implicit_texture_regular_samplers:
-            return self.global_implicit_texture_regular_samplers[texture_name]
+            return self.hlsl_paired_sampler(
+                texture_arg, self.global_implicit_texture_regular_samplers[texture_name]
+            )
         if texture_name:
             if sampler_info and sampler_info.get("comparison"):
-                return f"{texture_name}RegularSampler"
-            return f"{texture_name}Sampler"
+                return self.hlsl_paired_sampler(
+                    texture_arg, f"{texture_name}RegularSampler"
+                )
+            return self.hlsl_paired_sampler(texture_arg, f"{texture_name}Sampler")
 
         texture_expr = self.generate_expression(texture_arg)
         if sampler_info and sampler_info.get("comparison"):
@@ -542,13 +551,21 @@ class DirectXImageArgumentMixin:
 
         texture_name = self.expression_name(texture_arg)
         if texture_name in self.current_implicit_texture_query_lod_samplers:
-            return self.current_implicit_texture_query_lod_samplers[texture_name]
+            return self.hlsl_paired_sampler(
+                texture_arg,
+                self.current_implicit_texture_query_lod_samplers[texture_name],
+            )
         if texture_name in self.global_implicit_texture_query_lod_samplers:
-            return self.global_implicit_texture_query_lod_samplers[texture_name]
+            return self.hlsl_paired_sampler(
+                texture_arg,
+                self.global_implicit_texture_query_lod_samplers[texture_name],
+            )
         if texture_name:
             if sampler_info and sampler_info.get("comparison"):
-                return f"{texture_name}QuerySampler"
-            return f"{texture_name}Sampler"
+                return self.hlsl_paired_sampler(
+                    texture_arg, f"{texture_name}QuerySampler"
+                )
+            return self.hlsl_paired_sampler(texture_arg, f"{texture_name}Sampler")
 
         texture_expr = self.generate_expression(texture_arg)
         if sampler_info and sampler_info.get("comparison"):

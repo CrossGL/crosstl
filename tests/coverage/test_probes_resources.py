@@ -531,25 +531,27 @@ def test_normalized_storage_probe_compiles_to_a_vulkan_rgba8_image(language):
     assert image["format"] == "rgba8"
 
 
-def test_metal_storage_probes_share_source_but_bind_different_images():
+@pytest.mark.parametrize("language", ["metal", "opencl"])
+def test_storage_probes_share_source_but_bind_different_images(language):
     from .construct_grammar import construct_feature
 
-    plain = construct_feature("metal", "storage-image")
-    normalized = construct_feature("metal", "unorm-storage-image")
-    probe = probes.build(plain, "metal")
-    assert probe.source == probes.build(normalized, "metal").source
+    plain = construct_feature(language, "storage-image")
+    normalized = construct_feature(language, "unorm-storage-image")
+    probe = probes.build(plain, language)
+    assert probe.source == probes.build(normalized, language).source
     assert not runner.probe_options(plain)
     code = runner.translate(
-        probe.source, probe.suffix, "cgl", "metal", **runner.probe_options(normalized)
+        probe.source, probe.suffix, "cgl", language, **runner.probe_options(normalized)
     )
     assert "@rgba8" in code
 
 
-@pytest.mark.parametrize("language", ["hlsl", "metal"])
+@pytest.mark.parametrize("language", ["hlsl", "metal", "opencl"])
 def test_integer_storage_probe_uses_the_single_channel_host_view(language):
     from .construct_grammar import construct_feature
 
     feature = construct_feature(language, "integer-storage-image")
+    assert runner.probe_options(feature) == {"storage_image_formats": {"img": "r32ui"}}
     probe = probes.build(feature, language)
     code = runner.translate(
         probe.source,

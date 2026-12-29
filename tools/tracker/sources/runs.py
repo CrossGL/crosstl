@@ -9,12 +9,13 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from tools.coverage.github import GitHubError
 
 from .. import text
-from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
+from ..model import LABEL, MARKER, Finding, Scan, items_marker, items_of, make_key
 
 MILESTONE = "Production ready"
 STREAK = 2
@@ -59,24 +60,32 @@ def _key(path: Path, job: str) -> str:
     return make_key("run", path.stem, text.digest(job))
 
 
-def _fft_guidance(path: Path, job: str, step: str) -> tuple[str, ...]:
+def _mlx_guidance(path: Path, job: str, step: str) -> tuple[str, ...]:
     """Identify the scheduled route without guessing which worker or transform failed."""
     if (
         path.name != "demo-project-testing.yml"
         or step != "Execute unchanged upstream op tests"
     ):
         return ()
-    match = re.fullmatch(r"MLX upstream op tests \((opengl|directx|metal), fft\)", job)
+    match = re.fullmatch(
+        r"MLX upstream op tests \((opengl|directx|metal), (fft|array)\)", job
+    )
     if not match:
         return ()
     route = {"opengl": "OpenGL (GLSL)", "directx": "DirectX (HLSL)", "metal": "Metal"}
+    if match[2] == "array":
+        family, module = "gather or scatter", "gather_packages"
+        detail = "The entry selects the indexing specialization. The command rebuilds it without running the array test."
+    else:
+        family, module = "FFT", "fft_packages"
+        detail = "The source entry alone omits the transform length and direction."
     return (
         f"- This job tests MLX Metal kernels on {route[match[1]]}. Check the CPU and native worker results separately.",
-        "- For a native FFT translation failure, look for `Reproduce with` in the linked step. "
-        "Check out the reported MLX revision in `mlx-upstream` and run the complete `fft_packages` "
+        f"- For a native {family} translation failure, look for `Reproduce with` in the linked step. "
+        f"Check out the reported MLX revision in `mlx-upstream` and run the complete `{module}` "
         f"command from the CrossTL root. Its target must be `{match[1]}`. "
         "If the command is missing or incomplete, inspect `evidence/native.stderr` in the artifacts. "
-        "The source entry alone omits the transform length and direction.",
+        f"{detail}",
     )
 
 
@@ -305,7 +314,7 @@ def _finding(
                 [
                     "### Where to look",
                     "",
-                    *([example, *_fft_guidance(path, job, step)] if example else []),
+                    *([example, *_mlx_guidance(path, job, step)] if example else []),
                     f"- The [scheduled runs]({history}): open the newest and the job's log",
                     f"- The workflow: `.github/workflows/{path.name}`, whose first comment says what it checks",
                     "- `.github/TESTING.md` describes every workflow and how to run its checks locally",
@@ -487,11 +496,77 @@ def _repeated(
     return findings
 
 
+def _prefer_repeated(path, repository, findings, recent, batches, active):
+    """Break ties within one workflow, without measuring recovery from an unfinished run."""
+    if len(findings) < 2 or active is None:
+        return findings
+
+    def eligible(run):
+        return (
+            run.get("workflow_id")
+            and run["workflow_id"] == recent[0]["workflow_id"]
+            and run.get("path") == f".github/workflows/{path.name}"
+            and run.get("event") == "schedule"
+            and run.get("head_branch") == "main"
+            and run.get("repository", {}).get("full_name") == repository
+            and run.get("head_repository", {}).get("full_name") == repository
+            and re.fullmatch("[0-9a-f]{40}", run.get("head_sha", ""))
+            and run.get("run_attempt") == 1
+        )
+
+    try:
+        if len({run["id"] for run in recent}) != len(recent) or any(
+            not eligible(run)
+            or run.get("status") != "completed"
+            or run.get("conclusion") != "failure"
+            for run in recent
+        ):
+            return findings
+        # Only identical, unambiguous failing steps can influence the order.
+        # A timeout or an intervening cancellation contributes no preference.
+        matched = set.intersection(
+            *(_steps(run, jobs, {"failure"}) for run, jobs in zip(recent, batches))
+        )
+        if not matched:
+            return findings
+        latest = recent[0]
+        pending = active(path.name, latest["id"])
+        if not pending:
+            return findings
+        run, jobs = pending
+        if (
+            not eligible(run)
+            or run["id"] <= latest["id"]
+            or run["run_number"] <= latest["run_number"]
+            or run["created_at"] <= latest["created_at"]
+            or run["status"] not in ("queued", "in_progress")
+            or run["conclusion"] is not None
+        ):
+            return findings
+        matched &= _steps(run, jobs, {"failure"})
+    except (GitHubError, AttributeError, LookupError, TypeError, ValueError) as error:
+        print(f"::warning::Using the ordinary filing order for {path.name}: {error}")
+        return findings
+
+    confirmed = {text.digest(job, step) for job, step in matched}
+    prefix = make_key("run", path.stem) + "/"
+    return [
+        (
+            replace(finding, order_prefix=prefix)
+            if (items := items_of(finding.body)) and items <= confirmed
+            else finding
+        )
+        for finding in findings
+    ]
+
+
 def scan(
     workflows: list[Path],
     runs: Callable[[str, int], list[dict]],
     jobs: Callable[[int], list[dict]],
     repository: str,
+    *,
+    active: Callable[[str, int], tuple[dict, list[dict]] | None] | None = None,
 ) -> list[Scan]:
     """``runs`` and ``jobs`` are the client's calls that list a workflow's scheduled runs and a run's jobs."""
     scans = []
@@ -522,6 +597,9 @@ def scan(
                     repository,
                     _examples(latest[0], current, repository),
                     _interrupted(path, history, batches, jobs),
+                )
+                findings = _prefer_repeated(
+                    path, repository, findings, history[:STREAK], batches, active
                 )
                 measured.update(finding.key for finding in findings)
         scans.append(

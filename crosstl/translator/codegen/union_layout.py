@@ -2,7 +2,7 @@
 
 import re
 
-from ..ast import StructNode
+from ..ast import ArrayType, StructNode
 from .array_utils import evaluate_literal_int_expression, split_array_type_suffix
 
 # Sub-word scalar elements that a fixed array can pack into canonical 32-bit
@@ -10,6 +10,11 @@ from .array_utils import evaluate_literal_int_expression, split_array_type_suffi
 # occupies bits ``(i % lanes_per_word) * width`` of word ``i / lanes_per_word``,
 # which is the little-endian byte order the union contract requires.
 LANE_ELEMENTS = {
+    "u8": ("uint8", 8),
+    "i8": ("int8", 8),
+    "u16": ("uint16", 16),
+    "i16": ("int16", 16),
+    "f16": ("float16", 16),
     "uint8": ("uint8", 8),
     "int8": ("int8", 8),
     "uint16": ("uint16", 16),
@@ -46,6 +51,45 @@ def union_alignment(node):
     arguments = UnionLayoutCollector.attribute(node, "union_layout").arguments
     value = getattr(arguments[1], "value", None) if len(arguments) > 1 else None
     return value or union_size(node)
+
+
+def valid_union_lane_layout(node, member):
+    """Whether lowering the union may discard this member's lane array declaration.
+
+    Both the lane pass and the local pointer fallback address an array at
+    byte zero. Check its contract before either can remove that evidence.
+    A smaller array is valid in a larger union when its own size matches.
+    """
+    held = member.member_type
+    if not isinstance(held, ArrayType):
+        return True
+    lane = LANE_ELEMENTS.get(getattr(held.element_type, "name", None))
+    if lane is None:
+        return True
+    layout = UnionLayoutCollector.attribute(node, "union_layout").arguments
+    placement = UnionLayoutCollector.attribute(member, "union_member_layout")
+    args = getattr(placement, "arguments", None) or []
+    if len(layout) != 4 or len(args) != 3:
+        return False
+    size, alignment = map(evaluate_literal_int_expression, layout[:2])
+    order = getattr(layout[2], "name", getattr(layout[2], "value", layout[2]))
+    offset, extent, boundary = map(evaluate_literal_int_expression, args)
+    count = evaluate_literal_int_expression(held.size)
+    return (
+        str(order).lower() == "little_endian"
+        and offset == 0
+        and count is not None
+        and count > 0
+        and extent == count * lane[1] // 8
+        and size is not None
+        and size >= extent
+        and boundary is not None
+        and boundary > 0
+        and alignment is not None
+        and alignment > 0
+        and size % alignment == 0
+        and alignment % boundary == 0
+    )
 
 
 def union_block_members(node):

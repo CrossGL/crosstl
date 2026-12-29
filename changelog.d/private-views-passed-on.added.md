@@ -1,0 +1,1 @@
+CUDA and HIP kernels may pass a local array to a function as another type, as ggml's `Q4_K`, `Q5_K` and `Q6_K` kernels pass the scales of a block as bytes. This was refused for every target without pointers.

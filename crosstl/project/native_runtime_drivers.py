@@ -2675,17 +2675,14 @@ def _prepared_allocation_payload(
             views=[_prepared_allocation_view_payload(view) for view in views],
         )
     allocation_size = next(iter(allocation_sizes))
-    if not any(view.upload for view in views):
+    uploads = [view for view in views if view.upload]
+    if not uploads:
         return None
-    payload = bytearray(allocation_size)
-    written = bytearray(allocation_size)
-    owners: list[str | None] = [None] * allocation_size
-    for view in views:
-        if not view.upload:
-            continue
+
+    def checked_range(view: Any) -> tuple[int, int]:
         start = view.byte_offset
         end = start + len(view.payload)
-        if len(view.payload) > view.size or end > allocation_size:
+        if start < 0 or len(view.payload) > view.size or end > allocation_size:
             raise error(
                 f"{target_name} allocation upload exceeds its resource view.",
                 "allocation-upload-out-of-bounds",
@@ -2693,11 +2690,38 @@ def _prepared_allocation_payload(
                 binding=_prepared_allocation_view_payload(view),
                 uploadByteLength=len(view.payload),
             )
-        conflicts = {
-            owners[index]
-            for index in range(start, end)
-            if written[index] and payload[index] != view.payload[index - start]
+        return start, end
+
+    if len(uploads) == 1:
+        view = uploads[0]
+        start, end = checked_range(view)
+        if start == 0:
+            return bytes(view.payload).ljust(allocation_size, b"\x00")
+        return bytes(start) + bytes(view.payload) + bytes(allocation_size - end)
+
+    # Only the endpoints of uploaded ranges can change the owner of a byte.
+    # Split there, so even a large buffer needs at most two indices per view.
+    edges = sorted(
+        {
+            edge
+            for view in uploads
+            for edge in (view.byte_offset, view.byte_offset + len(view.payload))
         }
+    )
+    positions = {edge: index for index, edge in enumerate(edges)}
+    owners: list[str | None] = [None] * (len(edges) - 1)
+    payload = bytearray(allocation_size)
+    for view in uploads:
+        start, end = checked_range(view)
+        first, last = positions[start], positions[end]
+        conflicts = set()
+        for index in range(first, last):
+            owner = owners[index]
+            if owner is not None:
+                left, right = edges[index], edges[index + 1]
+                if payload[left:right] != view.payload[left - start : right - start]:
+                    conflicts.add(owner)
+            owners[index] = view.name
         if conflicts:
             raise error(
                 f"{target_name} shared allocation has conflicting upload values.",
@@ -2707,10 +2731,7 @@ def _prepared_allocation_payload(
                 conflictingBindings=sorted(value for value in conflicts if value),
                 targetConstraint="overlapping-upload-bytes",
             )
-        for index, value in enumerate(view.payload, start=start):
-            payload[index] = value
-            written[index] = 1
-            owners[index] = view.name
+        payload[start:end] = view.payload
     return bytes(payload)
 
 

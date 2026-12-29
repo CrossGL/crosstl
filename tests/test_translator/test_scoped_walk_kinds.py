@@ -102,3 +102,59 @@ def test_nested_functions_and_structures_do_not_contribute_identifiers():
 
     Reader(program).run_program()
     assert seen == ["outer"]
+
+
+def test_slot_rewriter_reads_live_siblings_before_declaring_the_local(monkeypatch):
+    from crosstl.translator.semantics import scoped_walk
+    from crosstl.translator.semantics.rewrite import get_child
+
+    program = parse("shader K { void read(int x) {} }")
+    first = A.IdentifierNode("first")
+    first.inner = A.IdentifierNode("nested")
+    args = [first, A.IdentifierNode("old")]
+    call = A.FunctionCallNode(A.IdentifierNode("apply"), args)
+    local = A.VariableNode("x", A.PrimitiveType("float"), call)
+    later = A.VariableNode("y", A.PrimitiveType("int"), A.IdentifierNode("x"))
+    program.functions[0].body = A.BlockNode([local, later])
+    read_slots = scoped_walk.child_slot_list
+    visited, snapshots = [], {}
+
+    def record(node):
+        assert id(node) not in snapshots
+        slots = read_slots(node)
+        snapshots[id(node)] = slots
+        return slots
+
+    class Reader(ScopedWalker):
+        def visit_slots(self, node, slots):
+            assert slots is snapshots[id(node)]
+            if node is first:
+                args[1] = A.IdentifierNode("second")
+            elif node is call:
+                visited.extend(get_child(node, *slot).name for slot in slots)
+            elif isinstance(node, A.VariableNode):
+                visited.append((node.name, self.scope.lookup("x").name))
+
+    monkeypatch.setattr(scoped_walk, "child_slot_list", record)
+    Reader(program).run_program()
+    assert visited == ["apply", "first", "second", ("x", "int"), ("y", "float")]
+
+
+def test_rewriting_nested_struct_copies_updates_both_assignment_aliases():
+    from crosstl.translator.semantics.struct_copies import unwrap_struct_copies
+
+    def copied(expr):
+        return A.FunctionCallNode(A.IdentifierNode("Pair"), [expr])
+
+    program = parse("shader K { void read() {} }")
+    program.structs = [A.StructNode("Pair", [])]
+    source = A.VariableNode("src", A.NamedType("Pair"))
+    value = A.IdentifierNode("src")
+    local = A.VariableNode("other", A.NamedType("Pair"), copied(copied(value)))
+    rhs = A.IdentifierNode("other")
+    assignment = A.AssignmentNode(A.IdentifierNode("src"), copied(rhs), "=")
+    program.functions[0].body = A.BlockNode([source, local, assignment])
+
+    assert unwrap_struct_copies(program) == 3
+    assert local.initial_value is value
+    assert assignment.value is assignment.right is rhs

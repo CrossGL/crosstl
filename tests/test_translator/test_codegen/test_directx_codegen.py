@@ -6498,7 +6498,10 @@ def test_directx_precise_modifiers_emit_hlsl_declaration_syntax_from_docs():
         "precise float4 preciseReturn(float4 color : TEXCOORD0): SV_Target"
         in generated_code
     )
-    assert "precise float4 localColor = (color * 2.0);" in generated_code
+    assert (
+        "precise float4 localColor = __crossgl_precise_product_float4((color * 2.0));"
+        in generated_code
+    )
     assert ": precise" not in generated_code
 
 

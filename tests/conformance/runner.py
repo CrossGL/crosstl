@@ -98,10 +98,16 @@ def translate(case, target, route, root):
         target=target,
         artifact=str(artifact),
     )
+    options = dict(case.source_options)
     if case.lang in HOST_SIZED_LANGUAGES:
         # The harness dispatches the source with case.group threads per threadgroup and says so.
-        job["source_options"] = {"threadgroup_size": [case.group, 1, 1]}
-    return artifact, isolated(job, directory / "translate.json", 120)
+        options["threadgroup_size"] = [case.group, 1, 1]
+    if options:
+        job["source_options"] = options
+    result = isolated(job, directory / "translate.json", 120)
+    if options:
+        result["sourceOptions"] = options
+    return artifact, result
 
 
 def _resources(abi, reflection):
@@ -188,6 +194,8 @@ def prepare(
         except InterfaceChanged as error:
             cell.outcome = "interface-changed"
             base["message"] = str(error)
+            if isinstance(error, vulkan_resources.StorageFormatChanged):
+                base["storageFormatMismatch"] = case.storage_write[1]
             return cell
         abi["read_storage"] = True
     binary = directory / ("shader" + BINARIES[target])

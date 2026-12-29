@@ -259,6 +259,9 @@ class SpirvStorageBufferAccessMixin:
         )
 
     def walk_ast_nodes(self, root):
+        metadata = getattr(self, "_metadata_walk", None)
+        if metadata is not None:
+            return metadata.walk(root)
         return walk_ast_values(root)
 
     def array_dimensions(self, type_name: str):

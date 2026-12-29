@@ -613,12 +613,15 @@ def test_scheduled_native_failure_links_the_right_job_without_daily_edits(workfl
 @pytest.mark.parametrize(
     "target,route", [("opengl", "GLSL"), ("directx", "HLSL"), ("metal", "Metal")]
 )
-def test_scheduled_fft_failure_points_to_the_worker_without_guessing_a_shader(
-    workflow, target, route
+@pytest.mark.parametrize(
+    "group,module", [("fft", "fft_packages"), ("array", "gather_packages")]
+)
+def test_scheduled_mlx_failure_points_to_the_worker_without_guessing_a_shader(
+    workflow, target, route, group, module
 ):
     demo = workflow.with_name("demo-project-testing.yml")
     demo.write_text(workflow.read_text())
-    name = f"MLX upstream op tests ({target}, fft)"
+    name = f"MLX upstream op tests ({target}, {group})"
     step = "Execute unchanged upstream op tests"
 
     def failed(n, path=demo, check=step):
@@ -631,6 +634,7 @@ def test_scheduled_fft_failure_points_to_the_worker_without_guessing_a_shader(
     assert create.key == runs._key(demo, name)
     assert route in create.body and f"`{target}`" in create.body
     assert "CPU and native" in create.body and "Reproduce with" in create.body
+    assert module in create.body
     assert "/runs/3/job/30#step:16:1" in create.body
     assert "--entry" not in create.body and "/home/runner" not in create.body
     issues = engine.applied([], [(create, 1, 1)])
@@ -642,8 +646,8 @@ def test_scheduled_fft_failure_points_to_the_worker_without_guessing_a_shader(
     passed = scan_runs(demo, [run(6, "success")], {6: [job(name, "success", step)]})
     (close,) = engine.plan([passed], issues)[0]
     assert (close.kind, close.number) == ("close", 1)
-    assert "fft_packages" not in failed(3, path=workflow).findings[0].body
-    assert "fft_packages" not in failed(3, check="Install tools").findings[0].body
+    assert module not in failed(3, path=workflow).findings[0].body
+    assert module not in failed(3, check="Install tools").findings[0].body
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,1 @@
+Copy binary16 union lanes through their stored bits on word-based targets. Direct assignments now preserve NaN payloads and signaling bits without converting the values through a wider floating-point type.

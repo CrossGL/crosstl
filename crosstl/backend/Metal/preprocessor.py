@@ -72,6 +72,7 @@ from .elided_static_members import (
     name_elided_static_members,
     record_elided_static_member,
 )
+from .enum_declarations import enumerator_types
 from .enumerator_values import enumerator_values
 from .explicit_operator_calls import shorten_explicit_operator_calls
 from .explicit_specialization_aliases import (
@@ -103,6 +104,7 @@ from .integral_constant_tags import (
     library_tag_value_type,
 )
 from .library_alias_templates import expand_library_alias_templates
+from .lifted_member_types import lift_member_types
 from .local_aggregate_carriers import (
     dependent_vector_template_names,
     local_aggregate_template_names,
@@ -120,6 +122,7 @@ from .method_struct_carriers import (
 )
 from .mpp_matmul2d import lower_matmul2d_operations, validate_cooperative_tensor_layout
 from .named_constant_types import NamedConstantTypes
+from .namespace_enums import unqualified_enumerations
 from .namespaced_specialization_bodies import (
     namespaced_specialization_body,
     record_namespaced_specializations,
@@ -446,6 +449,7 @@ class MetalPreprocessor(
         # and the structs, file-scope aliases and templates parsed from it.
         self._active_sizeof_source = ""
         self._enumerator_values: Dict[str, int] = {}
+        self._enumerator_types: Dict[str, str] = {}
         self._sizeof_context_cache: Dict[str, Tuple[object, ...]] = {}
         self._integral_constant_binary_operators: Set[str] = set()
         self._integral_constant_contract_verified = False
@@ -496,7 +500,8 @@ class MetalPreprocessor(
         code = mark_pragma_packed_structs(self, code)
         code = normalize_typedef_declarators(code)
         code = flatten_template_template_parameters(self, code)
-        return distinct_struct_homonyms(code)
+        code = lift_member_types(distinct_struct_homonyms(code))
+        return unqualified_enumerations(code)
 
     def name_function_specializations(self, code: str) -> str:
         """Write the omitted arguments of explicit specializations and note the ones in a namespace."""
@@ -519,6 +524,7 @@ class MetalPreprocessor(
         code = self._instantiated_aliases.expand(code)
         self._named_constant_types = NamedConstantTypes(self, code)
         self._enumerator_values = enumerator_values(self, code)
+        self._enumerator_types = enumerator_types(code)
         return code
 
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
@@ -549,6 +555,7 @@ class MetalPreprocessor(
         self.deduced_conversions.clear()
         self._active_sizeof_source = ""
         self._enumerator_values = {}
+        self._enumerator_types = {}
         self._sizeof_context_cache = {}
         self._integral_constant_binary_operators.clear()
         self._integral_constant_contract_verified = False
@@ -2700,6 +2707,10 @@ class MetalPreprocessor(
         literal_type = self._infer_literal_type(expr)
         if literal_type is not None:
             return literal_type
+        if expr not in local_variable_types:
+            enumeration = self._enumerator_types.get(re.sub(r"\s*::\s*", "::", expr))
+            if enumeration is not None:
+                return enumeration
         # A unary sign preserves these numeric literal types. Do not infer
         # user-defined operators or compound expressions from their first token.
         if expr[0] in {"+", "-"}:

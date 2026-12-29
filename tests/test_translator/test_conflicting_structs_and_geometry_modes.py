@@ -120,7 +120,12 @@ def test_a_geometry_stage_with_its_primitives_keeps_them(tmp_path):
         write(tmp_path, GEOMETRY.replace("LAYOUTS", COMPLETE)), backend="vulkan"
     )
     # Result ids depend on whether SPIR-V Tools reformatted the module.
-    for mode in ("Triangles", "OutputTriangleStrip", "OutputVertices 3"):
+    for mode in (
+        "Triangles",
+        "OutputTriangleStrip",
+        "OutputVertices 3",
+        "Invocations 1",
+    ):
         assert re.search(rf"OpExecutionMode %\w+ {mode}\n", output), mode
 
 
