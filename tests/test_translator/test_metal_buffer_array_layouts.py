@@ -18,7 +18,7 @@ def _metal(tmp_path, name, source):
     path.write_text(source.lstrip(), encoding="utf-8")
     text = crosstl.translate(str(path), "metal", format_output=False)
     compile_where_available(tmp_path, text)
-    return " ".join(re.sub(r"\s*\*\s*(?=[a-z]\w*[;,)\s])", "* ", text).split())
+    return " ".join(re.sub(r"(?<=\w)\s*\*\s*(?=[a-z]\w*[;,)\s])", "* ", text).split())
 
 
 HLSL = """
@@ -53,11 +53,34 @@ def test_elements_have_the_layout_of_structured_buffers(tmp_path, size, member):
         "points[1]@[id.y].z *= 3;",
         "marks[id.x]@[3] = !bool(marks[id.x]@[2]);",
         "turns[id.x]@[id.y] = crosstl_hlsl_structured_float3x3_store("
-        "crosstl_hlsl_structured_float3x3_load(turns[1]@[2]) * 2);",
+        "crosstl_hlsl_structured_float3x3_load(turns[1]@[2]) * float(2));",
         "meshes[id.x]@[id.y].uv.x = "
         "crosstl_hlsl_structured_float3x3_load(turns[1]@[id.y])[2][1];",
     ):
         assert statement.replace("@", member) in metal, statement
+
+
+def test_matrix_scale_uses_the_element_type_without_repeating_the_factor(tmp_path):
+    metal = _metal(
+        tmp_path,
+        "scale.hlsl",
+        """
+        RWStructuredBuffer<float3x3> b;
+        [numthreads(1, 1, 1)] void CSMain(uint3 id : SV_DispatchThreadID) {
+            float3x3 x = b[0];
+            uint n = 3;
+            float3x3 y = (x * 2 + n++ * x) / 4;
+            y *= id.y / 2;
+            y /= id.x + 2;
+            b[1] = y * 0.5;
+        }
+        """,
+    )
+    assert "(x * float(2) + float(n++) * x) / float(4)" in metal
+    assert metal.count("n++") == 1
+    assert "y *= float(id.y / 2);" in metal
+    assert "y /= float(id.x + 2);" in metal
+    assert "crosstl_hlsl_structured_float3x3_store(y * 0.5)" in metal
 
 
 def test_a_matrix_is_declared_before_the_structure_that_points_to_it(tmp_path):
