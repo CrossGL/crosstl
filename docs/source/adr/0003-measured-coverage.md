@@ -136,6 +136,12 @@ glslang emits and the CrossGL source. The matching host check respects the signe
 and unsigned minimum and maximum instructions. The additional store uses a slot
 that only its invocation writes.
 
+The eleven Rust integer atomics with an operand also retain the original word.
+The host checks unsigned subtraction modulo 2³². It expects the desired value before
+the comparator for `atomic_compare_exchange`, matching the rust-gpu call order.
+It seeds both matching and mismatching comparisons. These checks use one
+destination per invocation and do not test contention or memory ordering.
+
 HLSL and Slang `sincos` store both sine lanes and both cosine lanes in a four-component output.
 The native check uses double-precision host values at the same binary32 inputs and the existing
 matrix tolerance for approximate functions. The shader comparison retains its original precision.

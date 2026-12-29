@@ -16,6 +16,23 @@ _SPIRV = {
     "OpAtomicUMin": ("atomicMin", "uint"),
     "OpAtomicXor": ("atomicXor", "uint"),
 }
+_RUST = {
+    "atomic_and": ("atomicAnd", "uint"),
+    "atomic_compare_exchange": ("atomicCompSwap", "uint"),
+    "atomic_exchange": ("atomicExchange", "uint"),
+    "atomic_i_add": ("atomicAdd", "uint"),
+    "atomic_i_sub": ("atomicSub", "uint"),
+    "atomic_or": ("atomicOr", "uint"),
+    "atomic_s_max": ("atomicMax", "int"),
+    "atomic_s_min": ("atomicMin", "int"),
+    "atomic_u_max": ("atomicMax", "uint"),
+    "atomic_u_min": ("atomicMin", "uint"),
+    "atomic_xor": ("atomicXor", "uint"),
+}
+_RUST_EXPRESSIONS = {
+    "atomicCompSwap": "atomicCompSwap({0}, {2}, {1})",
+    "atomicSub": "atomicAdd({0}, -{1})",
+}
 _OVERLOADS = {
     ("hlsl", "InterlockedCompareExchange"): "uint",
     ("hlsl", "InterlockedCompareExchangeFloatBitwise"): "float",
@@ -66,6 +83,25 @@ def accepts(feature, *, building=False):
             and feature.spelling == feature.crossgl == operation[0]
             and feature.signature == _returned_signature(*operation)
         )
+    if feature.language == "rust":
+        operation = _RUST.get(feature.name)
+        if not operation or feature.group != "arch":
+            return False
+        name, scalar = operation
+        semantics = ", { Semantics::NONE.bits() }" * (
+            2 if name == "atomicCompSwap" else 1
+        )
+        spelling = (
+            f"unsafe {feature.name}::<_, "
+            + "{ Scope::Subgroup as u32 }"
+            + semantics
+            + ">"
+        )
+        return (
+            feature.spelling == spelling
+            and feature.crossgl == _RUST_EXPRESSIONS.get(name, name)
+            and feature.signature == _returned_signature(name, scalar)
+        )
     if feature.name != feature.crossgl or feature.spelling:
         return False
     if feature.language in _RETURNED:
@@ -99,6 +135,14 @@ def stores(dialect, arguments, signature, call, baseline, *, source):
         # the same operation without taking the address of its first argument.
         if baseline:
             call = arguments[1] if len(arguments) > 1 else "0"
+        if dialect.language == "rust":
+            stores = [dialect.declare(word, "original", call)]
+            if baseline:
+                # Retain both slice bounds checks. Otherwise rust-gpu credits
+                # their index arithmetic and comparison to the atomic operation.
+                stores.append(f"outp[i] = {arguments[-1]};")
+            stores.append(f"outp[i + {THREADS}] = !original;")
+            return word, stores
         address = "&" if dialect.language == "wgsl" else ""
         return word, [
             dialect.declare(word, "original", call),
@@ -128,17 +172,26 @@ def seed(old, unwritten):
     old[0] = unwritten
 
 
-def _word_buffers(name, dtype, inputs, threads, words, unwritten):
+def _word_buffers(feature, dtype, inputs, threads, words, unwritten):
     import numpy as np
 
     initial = np.full(threads * words, unwritten, dtype=np.uint32)
+    name = _RUST[feature.name][0] if feature.language == "rust" else feature.crossgl
+    value_first = feature.name == "atomic_compare_exchange"
     old = initial[:threads]
     seed(old, unwritten)
+    if value_first:
+        # Rust passes the desired value first. Move the matching fill word
+        # to a lane whose *second* operand is the fill word instead.
+        old[:] = np.roll(old, -1)
     expected = initial.copy()
     expected[threads : 2 * threads] = ~old
     operand = inputs[:threads]
     if name == "atomicCompSwap":
-        expected[:threads] = np.where(old == operand, inputs[1 : threads + 1], old)
+        compare, desired = operand, inputs[1 : threads + 1]
+        if value_first:
+            compare, desired = desired, compare
+        expected[:threads] = np.where(old == compare, desired, old)
     elif name == "atomicExchange":
         expected[:threads] = operand
     elif name in ("atomicMin", "atomicMax"):
@@ -181,7 +234,7 @@ def prepare(feature, names, data, threads, words, unwritten):
         return None, None
     inputs = data[0].view(np.uint32)
     if feature.signature.result != VOID:
-        return _word_buffers(feature.crossgl, dtype, inputs, threads, words, unwritten)
+        return _word_buffers(feature, dtype, inputs, threads, words, unwritten)
     expected = np.full(threads * words, unwritten, dtype=np.uint32)
     if feature.name == "InterlockedExchange":
         expected[:threads] = inputs[:threads]

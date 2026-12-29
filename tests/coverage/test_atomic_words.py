@@ -1,18 +1,42 @@
 """Atomic built-ins return the old word even when they update the destination."""
 
 from dataclasses import replace
+from functools import lru_cache
 
 import numpy as np
 import pytest
 
-from tools.coverage import atomic_results, execution, lowering, probes, spirv_input
-from tools.coverage.features import spirv
+from tools.coverage import (
+    atomic_results,
+    execution,
+    lowering,
+    probes,
+    semantic,
+    spirv_input,
+)
+from tools.coverage.features import rust, spirv
 from tools.coverage.model import VOID, Param, Result, Signature, Type
 
 from .glsl_features import feature
 
 _BOTH = ("Add", "And", "Exchange", "Max", "Min", "Or", "Xor")
 _CASES = [
+    *(
+        ("rust", op)
+        for op in (
+            "and",
+            "compare_exchange",
+            "exchange",
+            "i_add",
+            "i_sub",
+            "or",
+            "s_max",
+            "s_min",
+            "u_max",
+            "u_min",
+            "xor",
+        )
+    ),
     *(("glsl", op) for op in (*_BOTH, "CompSwap")),
     *(("wgsl", op) for op in (*_BOTH, "Sub", "Load")),
     *(
@@ -34,6 +58,26 @@ _CASES = [
 
 
 def _probe(language, op):
+    if language == "rust":
+        name = "atomic_" + op
+        word = Type("int" if op.startswith("s_") else "uint")
+        compare = op == "compare_exchange"
+        params = (Param(word, "inout"), Param(word)) + (
+            (Param(word),) if compare else ()
+        )
+        constants = ["_", "{ Scope::Subgroup as u32 }", "{ Semantics::NONE.bits() }"]
+        if compare:
+            constants.append(constants[-1])
+        spelling = f"unsafe {name}::<{', '.join(constants)}>"
+        return rust._feature(
+            name,
+            "arch",
+            Signature(word, params),
+            spelling,
+            "",
+            "compute",
+            {"atomic" + op for op in _BOTH},
+        )
     if language == "spirv":
         opcode = "OpAtomic" + op
         spelling, scalar = spirv.CORE[opcode]
@@ -69,7 +113,21 @@ def test_keep_the_returned_word_and_cancel_the_second_store_in_the_baseline(
     for dialect, item in ((native.language, native), ("crossgl", f)):
         source = probes.build(item, dialect).source
         baseline = probes.build(item, dialect, baseline=True).source
-        assert source.count(f"= {f.crossgl}(") == 1 and f"{f.crossgl}(" not in baseline
+        if dialect == "rust":
+            call = f"= unsafe {{ {f.name}::<"
+            assert source.count(call) == 1 and f.name not in baseline
+            store = f"outp[i + {execution.THREADS}] = !original;"
+            assert store in source and store in baseline
+            value = "a2" if op == "compare_exchange" else "a1"
+            assert f"outp[i] = {value};" in baseline
+            assert "outp[i] = " not in source
+            continue
+        operation = f.crossgl.split("(", 1)[0]
+        assert source.count(f"= {operation}(") == 1 and f"{operation}(" not in baseline
+        if op == "compare_exchange":
+            assert "atomicCompSwap(outp[i], a2, a1)" in source
+        if op == "i_sub":
+            assert "atomicAdd(outp[i], -a1)" in source
         address = "&" if dialect == "wgsl" else ""
         store = (
             f"atomicStore({address}{slot}, ~original);"
@@ -85,6 +143,7 @@ def test_keep_the_returned_word_and_cancel_the_second_store_in_the_baseline(
         {"counterpart": f.signature},
         {"target": "other"},
         {"spelling": "atomicStore"},
+        {"crossgl": "atomicStore"},
         {"signature": Signature(VOID, f.signature.params)},
         {"signature": Signature(f.signature.result, f.signature.params[1:])},
     ):
@@ -117,6 +176,15 @@ def test_every_changed_word_requires_the_previous_value_as_well_as_the_update(
         assert np.array_equal(before == data[:n], before != after)
         assert after[0] == data[1] and after[1] == before[1]
         assert 0 < len(changed) < n
+    if op == "compare_exchange":
+        matched = before == data[1 : n + 1]
+        assert np.array_equal(after[matched], data[:n][matched])
+        assert np.array_equal(after[~matched], before[~matched])
+        assert after[-1] == data[n - 1] and after[0] == before[0]
+        assert 0 < len(changed) < n
+    if op == "i_sub":
+        assert np.array_equal(after, (before.astype(np.int64) - data[:n]) % (1 << 32))
+        assert any(before < data[:n])
     if f.crossgl in ("atomicMax", "atomicMin"):
         assert 0 < len(changed) < n
         # The same high bit reverses the ordering against a small operand.
@@ -146,6 +214,7 @@ def test_every_changed_word_requires_the_previous_value_as_well_as_the_update(
         ("wgsl", "Load", "vulkan-lavapipe"),
         ("wgsl", "Sub", "vulkan-lavapipe"),
         ("spirv", "SMin", "vulkan-lavapipe"),
+        ("rust", "compare_exchange", "vulkan-lavapipe"),
     ],
 )
 def test_native_and_translated_word_checks_on_the_device(
@@ -161,6 +230,15 @@ def test_native_and_translated_word_checks_on_the_device(
         source = spirv_input.build(f).source
         bad_prior = source.replace("OpNot ", "OpCopyObject ")
         bad_update = source.replace("OpAtomicSMin ", "OpAtomicSMax ")
+    elif language == "rust":
+        if not lowering.can_lower("rust"):
+            pytest.skip("requires rust-gpu and SPIR-V tools")
+        # The five comparisons compile the same three shaders.
+        monkeypatch.setattr(lowering, "lower", lru_cache(None)(lowering.lower))
+        assert semantic.lower(f) == ("OpAtomicCompareExchange", "")
+        source = probes.build(f, language).source
+        bad_prior = source.replace("!original", "original")
+        bad_update = source.replace("a1, a2)", "a2, a1)")
     else:
         source = probes.build(f, language).source
         bad_prior = source.replace("~original", "original")
