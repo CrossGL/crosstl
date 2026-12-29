@@ -67,3 +67,31 @@ def test_default_translation_has_no_policy_override(tmp_path, monkeypatch):
     case = replace(BY_ID["h_denorm"], source_options={})
     _, record = runner.translate(case, "spirv", "translated", tmp_path)
     assert record == {"status": "translated"}
+
+
+def test_cuda_denorm_uses_gradual_products_and_the_host_dispatch_size(tmp_path):
+    case = BY_ID["u_denorm"]
+    profile = {"binary32_multiplication_profile": "rne-gradual"}
+    options = {**profile, "threadgroup_size": [case.group, 1, 1]}
+    for target in ("hlsl", "metal"):
+        artifact, record = runner.translate(case, target, "translated", tmp_path)
+        job = json.loads((artifact.parent / "translate.json").read_text())
+        assert job["source_options"] == record["sourceOptions"] == options
+        assert record["status"] == "translated"
+        assert "crosstl_halve_bits_" in artifact.read_text()
+    assert case.source_options == profile
+
+
+def test_cuda_denorm_rounds_tiny_products_to_even_without_flushing():
+    case = BY_ID["u_denorm"]
+    assert case.compare == "bits"
+    # Signed underflow, the odd and even ties, and the carry into the first normal.
+    inputs = np.array([0x80000001, 3, 5, 0x00800000, 0x00FFFFFF], np.uint32)
+    case = replace(case, inputs=inputs.view(np.float32), out_count=5, threads=5)
+    expected = np.array([0x80000000, 2, 2, 0x00400000, 0x00800000], np.uint32)
+    assert compare(case, expected.tobytes())[0]
+    for index in range(expected.size):
+        changed = expected.copy()
+        changed[index] = 0
+        ok, detail = compare(case, changed.tobytes())
+        assert not ok and detail["first_index"] == index

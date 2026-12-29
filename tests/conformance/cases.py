@@ -1786,6 +1786,8 @@ CASES = [
         np.float32,
         o_half_exact,
         compare="bits",
+        # NVCC's default -ftz=false applies even if the target flushes subnormal products.
+        source_options={"binary32_multiplication_profile": "rne-gradual"},
     ),
     Case(
         "h_denorm",
