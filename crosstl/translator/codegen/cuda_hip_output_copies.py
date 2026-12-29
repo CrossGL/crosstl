@@ -159,7 +159,7 @@ def _copied_positions(codegen, parameters, arguments, parameter_type, argument_t
 
 
 def unused_local_name(codegen, stem):
-    """The next ``stem_N`` that hides no variable or function of the program."""
+    """The next ``stem_N`` that hides no variable, function, structure or enumerator of the program."""
     counters = codegen.__dict__.setdefault("_local_name_counters", {})
     while True:
         index = counters.get(stem, 0)
@@ -170,8 +170,14 @@ def unused_local_name(codegen, stem):
 
 
 def _is_unused_name(codegen, name):
-    return (
-        name not in codegen.variable_types and name not in codegen.function_return_types
+    return not any(
+        name in names
+        for names in (
+            codegen.variable_types,
+            codegen.function_return_types,
+            codegen.structs_by_name,
+            codegen.enum_variant_constants.values(),
+        )
     )
 
 
