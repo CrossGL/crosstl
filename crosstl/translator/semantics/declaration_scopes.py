@@ -303,7 +303,9 @@ def _repeats(names, declared):
 def separate_pointer_names(program, is_pointer=None) -> None:
     """Give the locals of a function that share a name with one of its pointers names of their own.
 
-    ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each. ``is_pointer`` tells the types that count as pointers.
+    ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each. So have the
+    ``threadgroup`` arrays of two blocks, which are two pieces of memory. ``is_pointer`` tells the types that count as
+    pointers.
     """
     is_pointer = is_pointer or _is_pointer
     taken = None
@@ -315,7 +317,7 @@ def separate_pointer_names(program, is_pointer=None) -> None:
         for name, pointer in [
             *((p.name, is_pointer(p.param_type)) for p in function.parameters or []),
             *(
-                (node.name, is_pointer(node.var_type))
+                (node.name, is_pointer(node.var_type) or _is_shared(node))
                 for node in function.body.walk()
                 if isinstance(node, A.VariableNode)
             ),
@@ -333,6 +335,14 @@ def _is_pointer(node):
     if isinstance(node, A.ReferenceType):
         node = node.referenced_type
     return isinstance(node, A.PointerType)
+
+
+def _is_shared(variable):
+    return any(
+        str(getattr(qualifier, "name", qualifier)).lower()
+        in ("threadgroup", "workgroup", "groupshared")
+        for qualifier in variable.qualifiers or []
+    )
 
 
 def _is_pointer_or_buffer(node):
