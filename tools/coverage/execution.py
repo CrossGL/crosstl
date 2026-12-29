@@ -1392,8 +1392,6 @@ def _case(
                         f"expected {int(expected[i]):#010x} ({rule})"
                     )
                 }
-        if classification is not None:
-            return float_predicates.check_native(classification, output, _UNWRITTEN)
         if paired is not None:
             # Apply the matrix's existing bound for approximate functions to
             # the native reference only. Translation comparison stays unchanged.
@@ -1404,6 +1402,8 @@ def _case(
                 _UNWRITTEN,
                 _ROUNDING * _LARGEST_DOT,
             )
+        if classification is not None:
+            return float_predicates.check_native(classification, output, _UNWRITTEN)
         if storage_write is not None and output[0] != 0:
             return False, {
                 "reason": "the storage probe must also write zero to outp[0]"
