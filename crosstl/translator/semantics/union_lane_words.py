@@ -17,7 +17,7 @@ A union with any other use keeps its views, and the generator names the one it c
 from __future__ import annotations
 
 from .. import ast as A
-from ..codegen.union_layout import LANE_ELEMENTS
+from ..codegen.union_layout import LANE_ELEMENTS, valid_union_lane_layout
 from .hub_types import call_name, element_type_node
 from .rewrite import call, child_slots, clone, get_child, set_child
 from .union_word_views import (
@@ -70,7 +70,10 @@ def _lane_views(struct):
         element = LANE_ELEMENTS.get(_type_name(member.member_type.element_type))
         if element is None or element[0] not in _LANES:
             continue
-        if _int(member.member_type.size) == layout[0] * 8 // element[1]:
+        lanes = layout[0] * 8 // element[1]
+        if _int(member.member_type.size) == lanes and valid_union_lane_layout(
+            struct, member
+        ):
             views[member.name] = element
     return views
 
@@ -231,12 +234,12 @@ def _word_member(struct):
     names = {member.name for member in struct.members}
     for member in struct.members:
         held = member.member_type
-        if count == 1 and _type_name(held) == "uint":
+        if count == 1 and _type_name(held) in ("uint", "u32"):
             return member.name, count
         if (
             count > 1
             and isinstance(held, A.ArrayType)
-            and _type_name(held.element_type) == "uint"
+            and _type_name(held.element_type) in ("uint", "u32")
             and _int(held.size) == count
         ):
             return member.name, count
