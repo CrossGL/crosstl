@@ -52,6 +52,7 @@ from ..union_byte_updates import write_out_union_byte_updates
 from ..union_lane_words import read_union_lanes
 from ..union_word_views import split_union_word_views
 from ..unused_templates import drop_unused_templates
+from ..unused_unions import drop_unused_unions
 from ..value_checks import check_values
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
@@ -73,6 +74,7 @@ def run(program, report, entry_point=None) -> None:
     lower_match_statements(program, report.target)
     join_match_arms(program, report.source)
     drop_unused_templates(program, report.target, source=report.source)
+    drop_unused_unions(program, report.target)
     write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)

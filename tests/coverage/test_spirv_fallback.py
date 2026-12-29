@@ -1,6 +1,8 @@
 """The Metal matrix can consume a checked Linux input, never inherit its verdict."""
 
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -23,10 +25,29 @@ from .construct_grammar import construct_feature
 ASSEMBLY = 'OpEntryPoint GLCompute %main "main"\n'
 HLSL = construct_feature("spirv", "default-argument")
 SLANG = construct_feature("spirv", "pointer-local")
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ".github/workflows/coverage.yml"
 
 
 def _original(feature, assembly=ASSEMBLY):
     return Result(feature, "input", "supported", sources=(assembly, "round trip"))
+
+
+@pytest.fixture
+def checkout(monkeypatch):
+    read = Path.read_bytes
+    files = {}
+
+    def change(path, content):
+        files[ROOT / path] = content
+        spirv_fallback._recipe.cache_clear()
+
+    monkeypatch.setattr(
+        Path, "read_bytes", lambda path: files[path] if path in files else read(path)
+    )
+    spirv_fallback._recipe.cache_clear()
+    yield change
+    spirv_fallback._recipe.cache_clear()
 
 
 @pytest.fixture
@@ -46,7 +67,7 @@ def apple(monkeypatch):
 
 @pytest.mark.parametrize("feature,tool", [(HLSL, "dxc"), (SLANG, "slangc")])
 def test_metal_matrix_compiles_the_translation_of_a_revalidated_input(
-    apple, monkeypatch, tmp_path, feature, tool
+    apple, monkeypatch, tmp_path, feature, tool, checkout
 ):
     target = construct_feature("metal", feature.name)
     partner = Result(
@@ -54,6 +75,14 @@ def test_metal_matrix_compiles_the_translation_of_a_revalidated_input(
     )
     linux = report.build([_original(feature)], ["spirv"], ["input"])
     assert linux["validators"][tool] == f"{tool} v1"
+    # A new readback test landed between the published Linux row and the Metal matrix.
+    raw = (ROOT / WORKFLOW).read_bytes()
+    marker = b"Check texture, image and counter readbacks on Mesa"
+    prefix, step = raw.split(marker, 1)
+    command = b"python -m tools.pytest_required -q -rs\n"
+    extra = b"          tests/conformance/test_vulkan_draw.py::test_another_draw\n"
+    assert command in step
+    checkout(WORKFLOW, prefix + marker + step.replace(command, command + extra, 1))
     metal = report.build([partner], ["metal"], ["output"])
     for name, text in report.site(report.merge([linux, metal])).items():
         path = tmp_path / name
@@ -141,8 +170,12 @@ def test_stale_modules_or_compilers_cannot_supply_a_probe(apple, monkeypatch):
     assert not recover(HLSL, stamp, {})
     assert not recover(HLSL, stamp, {"dxc": "dxc v2"})
     assert not recover(SLANG, stamp, {"slangc": "slangc v1"})
+    assert not recover(HLSL, stamp, None)
     for corrupted in (
+        None,
         {},
+        dict(stamp, sha256=[stamp["sha256"]]),
+        dict(stamp, sha256="other", workflow="unchanged", validated=True),
         dict(stamp, assembly=None),
         dict(stamp, assembly=ASSEMBLY + " "),
     ):
@@ -162,10 +195,99 @@ def test_stale_modules_or_compilers_cannot_supply_a_probe(apple, monkeypatch):
         )
         assert not recover(HLSL, stamp, versions)
     with monkeypatch.context() as change:
-        change.setattr(spirv_fallback, "_recipe", lambda _: "other flags")
+        change.setattr(spirv_fallback, "_recipe", lambda _: ("other flags",))
         assert not recover(HLSL, stamp, versions)
     monkeypatch.setattr(lowering, "can_lower", lambda _: True)
     assert not recover(HLSL, stamp, versions)
+    assert not apple
+
+
+def test_legacy_workflow_fingerprints_require_the_original_bytes(
+    apple, monkeypatch, checkout
+):
+    raw = (ROOT / WORKFLOW).read_bytes()
+    with monkeypatch.context() as missing:
+        missing.setitem(sys.modules, "yaml", None)
+        legacy = spirv_fallback.retain([_original(HLSL)])[HLSL.key]
+    checkout(WORKFLOW, raw)
+    assert legacy != spirv_fallback.retain([_original(HLSL)])[HLSL.key]
+    assert spirv_fallback.recover(HLSL, legacy, {"dxc": "dxc v1"})
+    checkout(WORKFLOW, raw + b"\n# changed\n")
+    assert not spirv_fallback.recover(HLSL, legacy, {"dxc": "dxc v1"})
+    assert len(apple) == 1
+
+
+def test_compiler_and_validation_changes_require_a_fresh_input(apple, checkout):
+    # A sibling job can define an anchor used by the producer. Changing that
+    # shared step matters even though running another sibling test does not.
+    raw = b"""
+env: {SLANG_VERSION: '2026.20'}
+jobs:
+  plan: {runs-on: ubuntu-24.04}
+  rust:
+    steps:
+      - &compiler
+        uses: ./install-linux-dxc
+        with: {pinned: 'true'}
+      - run: test-rust
+  linux:
+    steps:
+      - *compiler
+      - name: Check SPIR-V interfaces and readbacks on lavapipe
+        run: >-
+          python -m tools.pytest_required -q -rs
+          'tests/coverage/test_execution.py::test_interface[wgsl]'
+          tests/coverage/test_election.py::test_works
+      - run: python -m tools.coverage run --strict
+  metal: {needs: plan, runs-on: xcode-27}
+"""
+    versions = {"dxc": "dxc v1", "slangc": "slangc v1"}
+    checkout(WORKFLOW, raw)
+    kept = spirv_fallback.retain([_original(HLSL), _original(SLANG)])
+    checkout(
+        WORKFLOW,
+        raw.replace(b"test-rust", b"test-rust-more").replace(
+            b"test_works", b"test_other"
+        ),
+    )
+    for feature in (HLSL, SLANG):
+        assert spirv_fallback.recover(feature, kept[feature.key], versions)
+    apple.clear()
+    for old, new in (
+        (b"2026.20", b"2026.21"),
+        (b"'2026.20'", b"2026.20"),
+        (b"pinned: 'true'", b"pinned: 'false'"),
+        (b"--strict", b"--other-flags"),
+        (b"-q -rs", b"-q -rs --something"),
+        (b"test_works", b"test_works && other-command"),
+        (b"xcode-27", b"xcode-28"),
+        (b"needs: plan", b"needs: rust"),
+        (b"  linux:\n", b"  linux:\n    env: {PATH: changed}\n"),
+        (b"  linux:\n", b"  linux: {}\n  linux:\n"),
+    ):
+        checkout(WORKFLOW, raw.replace(old, new))
+        for feature in (HLSL, SLANG):
+            assert not spirv_fallback.recover(feature, kept[feature.key], versions)
+    assert not apple
+
+
+@pytest.mark.parametrize(
+    "feature,tool,path",
+    [
+        (HLSL, "dxc", ".github/actions/install-linux-dxc/action.yml"),
+        (SLANG, "slangc", ".github/actions/install-slangc/action.yml"),
+        (HLSL, "dxc", ".github/actions/install-shader-validators/action.yml"),
+        (SLANG, "slangc", "tools/coverage/lowering.py"),
+        (HLSL, "dxc", "tools/coverage/spirv_input.py"),
+        (SLANG, "slangc", "tools/coverage/validators.py"),
+    ],
+)
+def test_local_recipe_sources_remain_part_of_the_stamp(
+    apple, checkout, feature, tool, path
+):
+    stamp = spirv_fallback.retain([_original(feature)])[feature.key]
+    checkout(path, (ROOT / path).read_bytes() + b" ")
+    assert not spirv_fallback.recover(feature, stamp, {tool: f"{tool} v1"})
     assert not apple
 
 

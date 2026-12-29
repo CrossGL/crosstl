@@ -226,36 +226,37 @@ def test_branch_local_tiles_and_their_helper_move_bits(tmp_path):
     generated = _hlsl(tmp_path, SCOPED_TILE_COPY)
     assert _arrays(generated) == {
         "half_tile_copy_tile": "uint16_t",
-        "half_tile_copy_tile_": "uint16_t",
+        "half_tile_copy_tile_1": "uint16_t",
         "staged": "uint16_t",
     }
     _assert_bit_moves(generated, tmp_path)
 
 
-@pytest.mark.parametrize(
-    "first_branch",
-    [
-        pytest.param(
-            """threadgroup half tile[32];
-    tile[lid] = values[offset + lid];
-    ++tile[lid];
-    results[offset + 31u - lid] = stage(tile, lid, tile[lid]);""",
-            id="unsupported-increment",
-        ),
-        pytest.param(
-            """threadgroup half2 tile[32];
-    tile[lid] = half2(values[offset + lid]);
-    results[offset + 31u - lid] = tile[lid].x;""",
-            id="different-element-width",
-        ),
-    ],
-)
-def test_incompatible_branch_keeps_all_tiles_typed(tmp_path, monkeypatch, first_branch):
-    source = SCOPED_TILE_COPY.replace(
+def _with_first_branch(body):
+    return SCOPED_TILE_COPY.replace(
         """threadgroup half tile[32];
     results[offset + 31u - lid] = stage(tile, lid, values[offset + lid]);""",
-        first_branch,
+        body,
     )
+
+
+def test_tiles_of_one_name_and_different_widths_move_bits(tmp_path):
+    generated = _hlsl(
+        tmp_path,
+        _with_first_branch("""threadgroup half2 tile[32];
+    tile[lid] = half2(values[offset + lid]);
+    results[offset + 31u - lid] = tile[lid].x;"""),
+    )
+    assert "groupshared uint16_t2 half_tile_copy_tile[32];" in generated
+    assert "groupshared uint16_t half_tile_copy_tile_1[32];" in generated
+    _assert_bit_moves(generated, tmp_path)
+
+
+def test_incompatible_branch_keeps_all_tiles_typed(tmp_path, monkeypatch):
+    source = _with_first_branch("""threadgroup half tile[32];
+    tile[lid] = values[offset + lid];
+    ++tile[lid];
+    results[offset + 31u - lid] = stage(tile, lid, tile[lid]);""")
     generated = _hlsl(tmp_path, source)
     assert set(_arrays(generated).values()) == {"float16_t"}
     monkeypatch.setattr(

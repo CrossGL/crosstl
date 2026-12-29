@@ -32,7 +32,8 @@ threaded to helpers and written through their reference like geometry outputs (:
 
 Vulkan requires a 32-bit signed integer for ``PrimitiveId``, ``Layer`` and ``ViewportIndex``
 (VUID-PrimitiveId-PrimitiveId-04337 and the Layer and ViewportIndex rules), so an HLSL ``uint`` member of those
-built-ins is written as an ``i32`` record and converted on each read and write.
+built-ins is written as an ``i32`` record. A read after a write in the same block can use the saved
+source value before conversion. MeshEXT output itself is write-only (VUID-StandaloneSpirv-MeshEXT-07107).
 
 Refused, with the value named: a mesh entry point in a program with other entry points (spirv-val checks the
 primitive index built-in against every entry point of the module), a mesh entry point without vertices and indices,
@@ -58,6 +59,7 @@ from ..ast import (
 from ..semantics.rewrite import child_slots, clone, get_child, is_pure, set_child
 from ..semantics.stage_varyings import (
     explicit_location,
+    function_local_names,
     location_span,
     replace_statement,
     slots,
@@ -65,6 +67,7 @@ from ..semantics.stage_varyings import (
 from .rust_gpu_geometry import STAGE_INPUT_KIND, STAGE_OUTPUT_KIND
 from .rust_gpu_interface import COMPUTE_SEMANTIC_BUILTINS, workgroup_type_name
 from .rust_gpu_subset import generator_stage_name, program_stage_names
+from .rust_mesh_output_values import preserve_mesh_output_values
 from .rust_resource_bindings import referenced_identifier_names
 from .stage_io_semantic_locations import allocate_locations, semantic_location
 
@@ -511,6 +514,22 @@ def lower_rust_mesh_stages(generator, ast) -> None:
             func.params = []
         _rewrite_tree(func, _rewrite_members(plan))
         _refuse_whole_outputs(generator, func, plan)
+        if name not in _TASK_STAGES:
+            outputs = {
+                key: record["node"].var_type.element_type
+                for key, record in plan.records.items()
+                if record["kind"] == STAGE_OUTPUT_KIND
+                and record["attribute"] != _PAYLOAD_ATTRIBUTE
+            }
+            used.update(function_local_names(func))
+            preserve_mesh_output_values(
+                generator,
+                ast,
+                func.body,
+                outputs,
+                lambda stem: _unique(stem, used),
+                _literal,
+            )
         generator.rust_stage_values.update(plan.records)
         modes = [f"threads({', '.join(threads)})", *plan.modes]
         generator.rust_mesh_modes[id(func)] = f"{attribute}({', '.join(modes)})"

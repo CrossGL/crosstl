@@ -16,18 +16,28 @@ nor a definition that only a typedef names. ``aggregate_body_layout`` reads the 
 their layout alone: members are placed in order at the next multiple of their alignment, a union takes its largest
 member, and the size is rounded up to the largest alignment (MSL 4, section 2; [class.mem], [class.union]).
 
-A body that holds anything else, such as a function, a bit-field, an ``alignas``, a pointer or a static member, has no
-layout here, so its size stays unresolved.
+Bit-fields share the units that :mod:`.bit_field_members` counts. An enumeration is as large as its underlying type.
+
+A body that holds anything else, such as a function, an ``alignas``, a pointer or a static member, has no layout here,
+so its size stays unresolved.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any, Callable, Iterator
 
+from .bit_field_members import BitFieldUnits
+from .enum_declarations import ENUM
 from .trait_operand_types import typedef_aggregate_bodies
 
-__all__ = ["aggregate_body_layout", "layout_struct_definitions"]
+__all__ = [
+    "aggregate_body_layout",
+    "layout_struct_definitions",
+    "with_constant_extents",
+    "without_functions",
+]
 
 Layout = tuple[int, int]
 
@@ -36,9 +46,11 @@ _COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 _DECLARATOR_RE = re.compile(r"[A-Za-z_]\w*\s*(?P<extents>(?:\[[^\[\]]+\]\s*)*)")
 _MEMBER_RE = re.compile(
     r"(?P<type>(?:const\s+|volatile\s+)*[A-Za-z_][\w:]*(?:\s*<[^;<>]*>|(?:\s+(?:char|short|int|long))*))"
-    r"\s+(?P<declarators>[A-Za-z_].*)",
+    r"\s*(?P<declarators>(?:(?<!\w)[A-Za-z_]|:(?!:)).*)",
     re.DOTALL,
 )
+_BIT_FIELD_RE = re.compile(r"(?:[A-Za-z_]\w*)?\s*:(?!:)\s*(?P<width>.+)", re.DOTALL)
+_EXTENT_RE = re.compile(r"\[[^\[\]]*\]|(?<!:):(?!:)[^;,:]*")
 _OTHER_DECLARATIONS = frozenset(
     {
         "class",
@@ -75,11 +87,19 @@ def _array_layout(pre: Any, element: Layout, extents: str) -> Layout | None:
 
 
 def _declared_layouts(
-    pre: Any, declarators: str, element: Layout
+    pre: Any, declarators: str, element: Layout, units: BitFieldUnits
 ) -> Iterator[Layout | None]:
     for declarator in pre._split_top_level_commas(declarators):
+        field = _BIT_FIELD_RE.fullmatch(declarator.strip())
+        if field is not None:
+            folded, bits = pre._evaluate_static_integral_expression(field["width"])
+            starts = units.add(element[0], bits if folded else None)
+            if starts is not False:
+                yield element if starts else None
+            continue
         match = _DECLARATOR_RE.fullmatch(declarator.strip())
-        yield _array_layout(pre, element, match["extents"]) if match else None
+        known = match is not None and units.end(element[1])
+        yield _array_layout(pre, element, match["extents"]) if known else None
 
 
 def _member_layouts(
@@ -87,6 +107,7 @@ def _member_layouts(
 ) -> Iterator[Layout | None]:
     """The layout of each member in order, or ``None`` for a declaration that isn't a plain member."""
     nested: dict[str, Layout | None] = {}
+    units = BitFieldUnits()
     position = 0
     while body[position:].strip():
         position += len(body[position:]) - len(body[position:].lstrip())
@@ -118,7 +139,7 @@ def _member_layouts(
                 nested[aggregate["name"]] = layout
             if not declaration:
                 if not aggregate["name"]:
-                    yield layout
+                    yield layout if layout and units.end(layout[1]) else None
                 continue
         else:
             member = _MEMBER_RE.fullmatch(declaration)
@@ -131,7 +152,7 @@ def _member_layouts(
         if layout is None:
             yield None
             return
-        yield from _declared_layouts(pre, declaration, layout)
+        yield from _declared_layouts(pre, declaration, layout, units)
 
 
 def aggregate_body_layout(
@@ -155,7 +176,7 @@ def aggregate_body_layout(
 
 
 def layout_struct_definitions(pre: Any, code: str) -> list[Any]:
-    """The concrete structures of ``code`` and the ones that only a typedef names, for looking up their layout."""
+    """The concrete structures of ``code``, the ones that only a typedef names and the enumerations, for their layout."""
     from .preprocessing.support import _MetalStructDefinition
 
     definitions = list(pre._find_concrete_struct_definitions(code))
@@ -167,13 +188,8 @@ def layout_struct_definitions(pre: Any, code: str) -> list[Any]:
         ]
     )
     namespaces = pre._find_namespace_spans(code)
-    for kind, span, name in typedef_aggregate_bodies(
-        code,
-        lambda text, start: pre._find_matching_delimiter(text, start, "{", "}"),
-        lambda position: pre._containing_span(position, ignored) is not None,
-    ):
-        if name in names:
-            continue
+
+    def define(kind, name, span, layout_text):
         namespace = pre._namespace_at(namespaces, span[0])
         definitions.append(
             _MetalStructDefinition(
@@ -186,7 +202,73 @@ def layout_struct_definitions(pre: Any, code: str) -> list[Any]:
                 qualified_name=f"{namespace}::{name}" if namespace else name,
                 aggregate_kind=kind,
                 layout_supported=False,
-                layout_text=code[span[0] : span[1]],
+                layout_text=layout_text,
             )
         )
+
+    for kind, span, name in typedef_aggregate_bodies(
+        code,
+        lambda text, start: pre._find_matching_delimiter(text, start, "{", "}"),
+        lambda position: pre._containing_span(position, ignored) is not None,
+    ):
+        if name in names:
+            continue
+        define(kind, name, span, code[span[0] : span[1]])
+    for enum in ENUM.finditer(code):
+        if enum["name"] and pre._containing_span(enum.start(), ignored) is None:
+            define("enum", enum["name"], enum.span(), (enum["type"] or ":int")[1:])
     return definitions
+
+
+def with_constant_extents(
+    pre: Any, definitions: list[Any], constants: Any
+) -> list[Any]:
+    """``definitions`` with the values of ``constants`` in the extents and widths of their members."""
+
+    def resolved(definition):
+        text = definition.layout_text
+        extents = [text, *(member.array_suffix for member in definition.data_members)]
+        if definition.aggregate_kind == "enum" or not any(
+            re.search(r"[A-Za-z_]", extent)
+            for part in extents
+            for extent in _EXTENT_RE.findall(part or "")
+        ):
+            return definition
+        bindings = pre._local_integral_constant_bindings_at(
+            constants, definition.span[0]
+        )
+        values = {
+            name: binding.value
+            for name, binding in bindings.items()
+            if binding.value is not None
+        }
+
+        def substitute(part):
+            return _EXTENT_RE.sub(
+                lambda extent: pre._substitute_template_argument_static_constants(
+                    extent[0], values
+                ),
+                part,
+            )
+
+        return replace(
+            definition,
+            layout_text=substitute(text),
+            data_members=[
+                replace(member, array_suffix=substitute(member.array_suffix or ""))
+                for member in definition.data_members
+            ],
+        )
+
+    return (
+        [resolved(definition) for definition in definitions]
+        if constants
+        else definitions
+    )
+
+
+def without_functions(body: str, start: int, functions: list[Any]) -> str:
+    """The text ``body``, which begins at ``start``, without its member ``functions``."""
+    for first, last in sorted((function.span for function in functions), reverse=True):
+        body = f"{body[: first - start]};{body[last - start :]}"
+    return body

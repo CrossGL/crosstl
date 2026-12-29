@@ -47,7 +47,7 @@ from ..codegen.hlsl_entry_arguments import (
 )
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
-from ..codegen.union_layout import union_size
+from ..codegen.union_layout import union_size, valid_union_lane_layout
 from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
@@ -111,7 +111,7 @@ from .pointer_addresses import (
     refuse_addresses,
 )
 from .reference_targets import aim_references
-from .rewrite import child_slots, get_child, is_pure, set_child
+from .rewrite import child_slot_list, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
@@ -1268,11 +1268,12 @@ def _mentions_pointers(program, structured_parameters):
     return False
 
 
-def _writes_shared_references(program):
-    """Whether a helper writes through a reference to buffer or workgroup memory.
+def _copies_shared_references(program, target):
+    """Whether ``target`` would copy the buffer or workgroup memory that a helper takes by reference.
 
     HLSL and GLSL copy an ``inout`` argument in and out, which also writes back the parts of the object that the
-    helper leaves alone, over what other invocations wrote to them in the meantime.
+    helper leaves alone, over what other invocations wrote to them in the meantime. The GLSL generator names the memory
+    where the helper only reads it. HLSL's copies it back all the same, and a barrier in the helper does not reach it.
     """
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
@@ -1283,6 +1284,12 @@ def _writes_shared_references(program):
             if memory_parameter_kind(parameter, False) == "reference"
         }
         if references and writes_to(function, references):
+            return True
+        if target == "directx" and any(
+            parameter.name in references
+            and {str(q).lower() for q in parameter.qualifiers or []} & _WORKGROUP_SPACES
+            for parameter in function.parameters
+        ):
             return True
     return False
 
@@ -1556,6 +1563,7 @@ def _opened_unions(program):
         and union_size(struct)
         and all(_fits(m.member_type, union_size(struct)) for m in struct.members)
         and not all(_is_word_value(m.member_type) for m in struct.members)
+        and all(valid_union_lane_layout(struct, m) for m in struct.members)
     }
     if not unions:
         return []
@@ -1708,7 +1716,7 @@ def _moved_buffers(program, function, helpers=None):
 
 def _index_buffer_calls(node, names):
     """Write ``buffer_load(name, i)`` and ``buffer_store(name, i, v)`` below ``node`` as subscripts."""
-    for field, key in list(child_slots(node)):
+    for field, key in child_slot_list(node):
         child = get_child(node, field, key)
         _index_buffer_calls(child, names)
         if not (
@@ -2140,7 +2148,7 @@ def lower_memory_pointers(program, target, source="") -> None:
         )
         pointers = moved or _mentions_pointers(program, target not in _PASSES_BUFFERS)
         if target in _ON_REQUEST:
-            needed = _writes_shared_references(program)
+            needed = _copies_shared_references(program, target)
         else:
             needed = (
                 opened
@@ -2169,7 +2177,7 @@ def lower_memory_pointers(program, target, source="") -> None:
         and program.annotations.get("narrow_buffer_layout") != "source"
     ):
         misread = _misread(program, target, source)
-        if misread is lost is None and not _writes_shared_references(program):
+        if misread is lost is None and not _copies_shared_references(program, target):
             program.annotations[WORD_VIEWS] = False
             return
     for work in _forms(program, target):

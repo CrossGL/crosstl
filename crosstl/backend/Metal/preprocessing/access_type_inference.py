@@ -192,7 +192,7 @@ class MetalAccessTypeInferenceMixin:
         # Resolve a single-level `obj.member` or `obj->member` access to the
         # member's declared field type. Pointer bindings are stored under an
         # `obj->` key so the access operator must match the declaration shape.
-        if not struct_field_types:
+        if struct_field_types is None:
             return None
         match = re.fullmatch(
             r"(?P<obj>[A-Za-z_][A-Za-z0-9_]*)\s*(?P<access>\.|->)\s*"

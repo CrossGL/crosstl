@@ -1016,6 +1016,13 @@ class DirectXNumericConversionMixin:
             return None
         kind, _bits, width = shape
         suffix = str(width) if width > 1 else ""
+        literal = re.fullmatch(r"(?:uint\(|int\(|)\(?(-?\d+)u?\)*", rendered)
+        if literal is not None and width == 1:
+            value = int(literal[1]) & 255
+            if kind is not ArithmeticScalarKind.SIGNED_INTEGER:
+                return f"{value}u"
+            # The call keeps the overload that an ``int`` chooses.
+            return f"int({value - 256 if value > 127 else value})"
         # Shift as unsigned, then extend the retained sign bit in signed storage.
         # Each expression is evaluated once, including calls and indexed reads.
         if kind is ArithmeticScalarKind.SIGNED_INTEGER:

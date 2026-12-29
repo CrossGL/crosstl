@@ -4,6 +4,7 @@ import re
 
 from ....translator.codegen.array_utils import evaluate_literal_int_expression
 from ....translator.lexer import KEYWORDS as CROSSGL_KEYWORDS
+from ..bit_field_members import collect_bit_fields
 from ..constant_constructor_folding import constant_initialization
 from ..MetalAst import (
     ConstantBufferNode,
@@ -177,6 +178,9 @@ class MetalStructDeclarationMixin:
             struct_name = getattr(struct_node, "name", None)
             if not struct_name:
                 continue
+            bit_fields = collect_bit_fields(struct_node)
+            if bit_fields:
+                self.bit_fields[struct_name] = bit_fields
             members = {}
             for member in getattr(struct_node, "members", []) or []:
                 member_name = getattr(member, "name", None)

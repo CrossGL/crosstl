@@ -28,7 +28,6 @@ from ..constant_array_arguments import bind_constant_arrays
 from ..constant_block_pointers import lower_pointers_and_blocks
 from ..distance_parameters import pass_distance_arrays
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
-from ..exits_before_barriers import keep_barriers_in_step
 from ..fragment_colour_outputs import name_fragment_colour_outputs
 from ..fragment_positions import widen_fragment_positions
 from ..fragment_rate_barycentrics import (
@@ -65,6 +64,7 @@ from ..object_pointers import resolve_object_pointers
 from ..output_parameter_results import return_output_parameters
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..pointer_members import split_pointer_members
+from ..private_view_copies import copy_private_views
 from ..private_views import lower_private_views
 from ..program_words import WAVE_WORDS
 from ..ray_queries import adapt_ray_queries
@@ -164,6 +164,7 @@ def run(program, report, entry_point=None) -> None:
     share_aliased_buffers(program, report.target, report.source)
     lower_byte_address_wide_atomics(program, report.target)
     gather_chosen_locals(program, report.target)
+    copy_private_views(program, report.target, report.source)
     lower_private_views(program, report.target, report.source)
     point_aliased_references(program, report.target)
     split_pointer_members(program, report.target, report.source)
@@ -217,7 +218,6 @@ def run(program, report, entry_point=None) -> None:
     lower_ray_queries(program, report.target)
     lower_wgsl_ray_stages(program, report.target)
     load_shared_values_uniformly(program, report.target)
-    share_barriers_in_branches(program, report.target)
-    keep_barriers_in_step(program, report.target)
+    share_barriers_in_branches(program, report.target, align_exits=True)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)

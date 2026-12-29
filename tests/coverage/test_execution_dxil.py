@@ -7,7 +7,8 @@ import re
 import numpy as np
 import pytest
 
-from tools.coverage import execution, probes
+from tests.conformance import validators as native
+from tools.coverage import execution, probes, validators
 from tools.coverage.model import Feature, Param, Signature, Type
 
 from .construct_grammar import construct_feature
@@ -110,8 +111,8 @@ def test_other_runs_must_write_the_native_probe_s_words(feature, runs_as, native
 def test_hlsl_features_convert_16_bit_arguments_on_a_grid_binary16_holds():
     asint16 = function("asint16", Type("int16", (2,)), HALF2)
     hlsl = probes.build(asint16, "hlsl").source
-    grid = "(half)((float)(int)(fin[i + 0u] * 256.0) * 0.00390625)"
-    assert f"half2 a0 = half2({grid}, " in hlsl
+    grid = "(float16_t)((float)(int)(fin[i + 0u] * 256.0) * 0.00390625)"
+    assert f"float16_t2 a0 = float16_t2({grid}, " in hlsl
     crossgl = probes.build(asint16, "crossgl").source
     assert "float16((float(int((fin[i + 1u] * 256.0))) * 0.00390625))" in crossgl
     # Elsewhere a conversion to 16 bits rounds to nearest, as CrossGL's does, so the probes read the input itself.
@@ -121,6 +122,42 @@ def test_hlsl_features_convert_16_bit_arguments_on_a_grid_binary16_holds():
     on_grid = np.trunc(data * np.float32(256.0)).astype(np.float32) / np.float32(256)
     assert np.array_equal(on_grid.astype(np.float16).astype(np.float32), on_grid)
     assert np.abs(data).max() < 4
+
+
+HALF_CALLS = (
+    function("asfloat16", HALF2, HALF2),
+    function("dot2add", Type("float"), HALF2, HALF2, Type("float")),
+)
+
+
+@pytest.mark.parametrize("feature", HALF_CALLS, ids=lambda f: f.name)
+def test_hlsl_half_calls_request_native_binary16_without_an_integer_operand(
+    feature, tmp_path
+):
+    source = probes.build(feature, "hlsl").source
+    assert "float16_t2 a0 = float16_t2(" in source
+    assert f"{feature.name}(a0" in source
+    path = tmp_path / "reference.hlsl"
+    path.write_text(source)
+    assert native.hlsl_arguments(path) == ["-enable-16bit-types"]
+    assert "half2 a0 = half2(" in probes.build(feature, "slang").source
+
+
+@pytest.mark.skipif(not validators.available("hlsl"), reason="dxc is not installed")
+@pytest.mark.parametrize("feature", HALF_CALLS, ids=lambda f: f.name)
+def test_hlsl_half_calls_compile_under_the_warp_profile(feature, tmp_path):
+    probe = probes.build(feature, "hlsl")
+    path = tmp_path / "reference.hlsl"
+    path.write_text(probe.source)
+    commands, reflection = native.validate(
+        path, "hlsl", tmp_path / "reference.dxil", probe.entry
+    )
+    for command in commands:
+        assert command.status == "accepted", command.log
+    assert reflection["strides"] == {
+        "fin": 4,
+        "outp": 8 if feature.name == "asfloat16" else 4,
+    }
 
 
 def test_hlsl_s_half_probe_is_binary16_on_every_tool_and_reads_a_value_it_holds():
