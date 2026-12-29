@@ -64,6 +64,27 @@ def _unqualified_type_name(alias_target):
     return crossgl_named_vector_spelling(resolved)
 
 
+@lru_cache(maxsize=128)
+def _half_width(source_type):
+    if source_type in {"half", "f16", "float16", "float16_t"}:
+        return 1
+    match = re.fullmatch(r"(?:half|packed_half|f16vec|float16_t)([234])", source_type)
+    return int(match.group(1)) if match else None
+
+
+def _half_arithmetic_width(left, right):
+    """The operands already have normalized source names and mapped lane counts."""
+    left_half = _half_width(left.source_type)
+    right_half = _half_width(right.source_type)
+    if not (left_half or right_half):
+        return None
+    if (left.kind == ArithmeticScalarKind.FLOATING and not left_half) or (
+        right.kind == ArithmeticScalarKind.FLOATING and not right_half
+    ):
+        return None
+    return max(left.lanes, right.lanes)
+
+
 class OpenGLNumericConversionMixin:
     """Numeric conversion members of ``GLSLCodeGen``."""
 
@@ -379,15 +400,13 @@ class OpenGLNumericConversionMixin:
 
     def glsl_half_width(self, vtype):
         source_type = self.glsl_normalized_source_type(vtype) or ""
-        if source_type in {"half", "f16", "float16", "float16_t"}:
-            return 1
-        match = re.fullmatch(
-            r"(?:half|packed_half|f16vec|float16_t)([234])", source_type
-        )
-        return int(match.group(1)) if match else None
+        return _half_width(source_type)
 
     def glsl_bfloat_width(self, vtype):
         source_type = self.glsl_normalized_source_type(vtype) or ""
+        return self._glsl_bfloat_width(source_type)
+
+    def _glsl_bfloat_width(self, source_type):
         if source_type in self.GLSL_BFLOAT16_ALIASES:
             return 1
         match = re.fullmatch(r"(?:bfloat|bfloat16vec)([234])", source_type)
@@ -841,12 +860,25 @@ class OpenGLNumericConversionMixin:
         source_node=None,
         fail_closed=False,
     ):
+        _, _, plan = self._glsl_arithmetic_operands(
+            left_type, right_type, operator, source_node, fail_closed
+        )
+        return plan
+
+    def _glsl_arithmetic_operands(
+        self, left_type, right_type, operator, source_node=None, fail_closed=False
+    ):
+        """Keep the resolved source operands beside the plan for this one operation.
+
+        Mapping a type depends on the current aliases, substitutions and declarations.
+        Reuse its shape here, without carrying an answer into another expression.
+        """
         left = self.glsl_arithmetic_operand_type(left_type)
         right = self.glsl_arithmetic_operand_type(right_type)
         if left is None or right is None:
-            return None
+            return left, right, None
         try:
-            return resolve_arithmetic_conversion(
+            plan = resolve_arithmetic_conversion(
                 left,
                 right,
                 operator,
@@ -867,7 +899,8 @@ class OpenGLNumericConversionMixin:
                     error.attempted_common_type,
                     error.reason,
                 )
-            return None
+            return left, right, None
+        return left, right, plan
 
     def glsl_arithmetic_conversion_error(
         self,
@@ -896,18 +929,11 @@ class OpenGLNumericConversionMixin:
         )
 
     def glsl_half_arithmetic_width(self, left_type, right_type):
-        operands = [
-            self.glsl_value_type_info(vtype) for vtype in (left_type, right_type)
-        ]
-        if any(operand is None for operand in operands):
+        left = self.glsl_arithmetic_operand_type(left_type)
+        right = self.glsl_arithmetic_operand_type(right_type)
+        if left is None or right is None:
             return None
-        half_widths = [self.glsl_half_width(operand["source"]) for operand in operands]
-        if not any(half_widths) or any(
-            operand["family"] == "float" and half_width is None
-            for operand, half_width in zip(operands, half_widths)
-        ):
-            return None
-        return max(operand["width"] for operand in operands)
+        return _half_arithmetic_width(left, right)
 
     def glsl_chosen_narrow_type(self, left_type, right_type, operator):
         """The type of a conditional whose two arms are of one 8- or 16-bit integer type, which it keeps."""
@@ -928,27 +954,26 @@ class OpenGLNumericConversionMixin:
         chosen = self.glsl_chosen_narrow_type(left_type, right_type, operator)
         if chosen is not None:
             return chosen
-        plan = self.glsl_arithmetic_conversion_plan(left_type, right_type, operator)
+        left, right, plan = self._glsl_arithmetic_operands(
+            left_type, right_type, operator
+        )
         if plan is None:
             return None
-        left = self.glsl_value_type_info(left_type)
-        right = self.glsl_value_type_info(right_type)
-        if left is None or right is None:
-            return None
-        half_width = self.glsl_half_arithmetic_width(left_type, right_type)
+        half_width = _half_arithmetic_width(left, right)
         if half_width is not None:
             return "half" + (str(half_width) if half_width > 1 else "")
-        left_bfloat = self.glsl_bfloat_width(left["source"])
-        right_bfloat = self.glsl_bfloat_width(right["source"])
+        left_bfloat = self._glsl_bfloat_width(left.source_type)
+        right_bfloat = self._glsl_bfloat_width(right.source_type)
         if left_bfloat is not None and right_bfloat is not None:
-            return left["source"] if left_bfloat >= right_bfloat else right["source"]
+            return (
+                left.source_type if left_bfloat >= right_bfloat else right.source_type
+            )
         if (
-            self.glsl_source_type_signature(left["source"])
-            == self.glsl_source_type_signature(right["source"])
-            and left["narrow"] is None
-            and left["family"] != "bool"
+            left.source_type == right.source_type
+            and narrow_integer_shape(left.source_type) is None
+            and left.kind != ArithmeticScalarKind.BOOLEAN
         ):
-            return left["source"]
+            return left.source_type
         return plan.common_type
 
     def glsl_source_pointee_type(self, pointer_type):
@@ -972,23 +997,19 @@ class OpenGLNumericConversionMixin:
         chosen = self.glsl_chosen_narrow_type(left_type, right_type, operator)
         if chosen is not None:
             return chosen, chosen
-        plan = self.glsl_arithmetic_conversion_plan(
-            left_type,
-            right_type,
-            operator,
-            source_node=source_node,
-            fail_closed=fail_closed,
+        left, right, plan = self._glsl_arithmetic_operands(
+            left_type, right_type, operator, source_node, fail_closed
         )
         if plan is None:
             return None
-        if self.glsl_half_arithmetic_width(left_type, right_type) is not None:
+        if _half_arithmetic_width(left, right) is not None:
             # Float storage must not erase the source integer-to-half conversion.
             converted = []
             for source, target in (
-                (left_type, plan.left_target_type),
-                (right_type, plan.right_target_type),
+                (left, plan.left_target_type),
+                (right, plan.right_target_type),
             ):
-                if self.glsl_arithmetic_operand_type(source).is_integer:
+                if source.is_integer:
                     width = target_arithmetic_type(target).lanes
                     target = "half" + (str(width) if width > 1 else "")
                 converted.append(target)
