@@ -13,6 +13,7 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
+from crosstl.project.host_reflection import hlsl_graphics_source
 from crosstl.translator.codegen.host_workgroup_size_ids import (
     HOST_WORKGROUP_SIZE_MACROS,
 )
@@ -81,7 +82,11 @@ SPIRV_ENVIRONMENT = {"1.4": "vulkan1.2", "1.5": "vulkan1.2", "1.6": "vulkan1.3"}
 
 def count_entries(text, target):
     """Entry points an artifact declares; an artifact without one is not a usable translation."""
-    if target != "spirv":
+    if target == "hlsl":
+        text, graphics = hlsl_graphics_source(text)
+        if graphics:
+            return len(_hlsl_entries(text, (), graphics))
+    elif target != "spirv":
         text = COMMENTS.sub(" ", text)
     return len(ENTRY_PATTERNS[target].findall(text))
 
@@ -122,10 +127,14 @@ def check_metal(path, scratch):
 
 
 def hlsl_entries(text, stages):
-    """(name, stage) of each entry point: attributes, conventional names, else ``main`` for a one-stage unit."""
-    text = COMMENTS.sub(" ", text)
+    """Return each HLSL entry's name and stage for the DXC checks."""
+    text, graphics = hlsl_graphics_source(text)
+    return _hlsl_entries(text, stages, graphics)
+
+
+def _hlsl_entries(text, stages, graphics):
     function = r"(?:\[[^\]]*\]\s*)*[\w<>,\s:]+?\s+(\w+)\s*\("
-    entries = {}
+    entries = dict(graphics)
     for match in re.finditer(r"\[\s*numthreads\s*\([^)]*\)\s*\]\s*" + function, text):
         entries[match.group(1)] = "compute"
     for match in re.finditer(
@@ -135,6 +144,9 @@ def hlsl_entries(text, stages):
             match.group(1).lower(), match.group(1).lower()
         )
     for name, stage in HLSL_CONVENTIONAL.items():
+        # A helper may own PSMain when the actual entry is PSMain_2.
+        if stage in graphics.values():
+            continue
         if name not in entries and re.search(rf"\b{name}\s*\(", text):
             entries[name] = stage
     if not entries and len(stages) == 1 and re.search(r"\bmain\s*\(", text):
