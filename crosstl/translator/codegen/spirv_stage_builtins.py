@@ -1316,8 +1316,8 @@ class SpirvStageBuiltinMixin:
             f"OpExecutionMode %{function_id.id} {self.geometry_output_mode(stage)}"
         )
         self.emit(f"OpExecutionMode %{function_id.id} OutputVertices {max_vertices}")
-        if invocations != 1:
-            self.emit(f"OpExecutionMode %{function_id.id} Invocations {invocations}")
+        # Vulkan requires an explicit count even for one invocation (VUID-VkPipelineShaderStageCreateInfo-stage-00715).
+        self.emit(f"OpExecutionMode %{function_id.id} Invocations {invocations}")
 
     def tessellation_control_output_vertices(self, stage) -> int:
         """Return tessellation-control output control-point count."""
