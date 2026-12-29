@@ -1,6 +1,7 @@
 """CrossGL-to-CUDA code generator."""
 
 from ..ast import (
+    EnumNode,
     FunctionCallNode,
     IdentifierNode,
     MemberAccessNode,
@@ -24,6 +25,7 @@ from ..semantics.structured_buffer_counters import (
 from ..semantics.unsized_arrays import is_launch_sized
 from ..semantics.value_effects import ValueEffects
 from ..unhandled import UNHANDLED
+from .ast_walk import walk_ast_values
 from .barrier_peephole import merge_adjacent_cuda_barriers
 from .c_narrow_integer_vectors import generic_narrow_vector_spelling
 from .c_wide_integer_vectors import wide_integer_vector_type
@@ -52,6 +54,7 @@ from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_hip_array_returns import array_call_declaration, returned_array_type
 from .cuda_hip_assignment_values import assignment_with_target_once
 from .cuda_hip_compound_assignments import lowered_compound_assignment
+from .cuda_hip_enum_constants import prepare_enum_constants
 from .cuda_hip_pointee_types import dereferenced_type
 from .cuda_library_functions import calls_assert, rename_cuda_library_functions
 from .cuda_math_calls import CudaMathCallMixin
@@ -95,11 +98,7 @@ from .cuda_unions import NativeUnions
 from .cuda_vector_types import CudaVectorTypeMixin
 from .cuda_visitor import CudaVisitorMixin
 from .cuda_wave_ops import CudaWaveOpMixin
-from .enum_utils import (
-    enum_constant_name,
-    enumerators_and_names,
-    unqualified_enum_constants,
-)
+from .enum_utils import collect_enum_variant_constants
 from .float_remainder_assignment import float_remainder_assignment
 from .generic_function_utils import (
     generic_function_call_name,
@@ -403,6 +402,7 @@ class CudaCodeGen(
         ast_node = rename_cuda_library_functions(ast_node)
         # A program-scope value is declared in the global namespace, where C++ reserves names that start with ``_``.
         ast_node = rename_reserved_program_names(rename_cpp_keyword_names(ast_node))
+        prepare_enum_constants(ast_node)
         # GLSL's lessThan, equal, not and the other relational built-ins are the componentwise operators.
         lower_relational_builtins(ast_node)
         # An unsuffixed literal takes the type its context requires, and C++ needs no ``f`` where that is ``double``.
@@ -496,15 +496,12 @@ class CudaCodeGen(
         A C++ enumerator is in scope where its enum is, next to the variables, functions and other enumerators of
         the program, so its own name could read another one's value.
         """
-        enumerators, names = enumerators_and_names(root)
-        constants = {}
-        for enum_name, variant_name in enumerators:
-            constant = enum_constant_name(enum_name, variant_name)
-            while constant in names:
-                constant += "_"
-            names.add(constant)
-            constants[f"{enum_name}::{variant_name}"] = constant
-        return {**unqualified_enum_constants(root, constants), **constants}
+        return collect_enum_variant_constants(
+            node
+            for node in walk_ast_values(root)
+            if isinstance(node, EnumNode)
+            and not any(map(self.cuda_enum_variant_has_payload, node.variants or []))
+        )
 
     def collect_structs_by_name(self, root):
         """Return plain struct declarations visible to CUDA expression lowering."""

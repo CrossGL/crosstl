@@ -5,6 +5,7 @@ import re
 import pytest
 
 import crosstl
+from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
 from tools.coverage import validators
 
 KERNEL = "__global__ void k(int* o, int n) { %s }"
@@ -59,15 +60,6 @@ def test_two_enums_may_have_equal_constants(tmp_path, target):
     assert len(names) == len(set(names))
 
 
-def test_a_constant_gives_way_to_a_declared_name(tmp_path):
-    source = (
-        "enum class E { A = 5 };\n" + KERNEL % "int E_A = n; o[0] = (int)E::A + E_A;"
-    )
-    code = translate(tmp_path, source, "cuda")
-    assert "enum E { E_A_ = 5 };" in code
-    assert "static_cast<int>(E_A_) + E_A" in code
-
-
 def test_crossgl_may_name_a_constant_without_its_enum(tmp_path, target):
     source = (
         "enum E { A = 1, B = A | 4 }\nshader S { compute { void main("
@@ -77,3 +69,90 @@ def test_crossgl_may_name_a_constant_without_its_enum(tmp_path, target):
     code = translate(tmp_path, source, target, "cgl")
     assert " e = E_B;" in code
     assert "o[0] = (int(e) + int(E_A));" in code
+
+
+# Declarations, helper functions and a body that starts with ``o[1] == 11``, and the value it leaves in ``o[0]``.
+SCOPES = {
+    "parameter of another function": (
+        "enum E { A = 5 }",
+        "int other(int A) { return A + 2; }",
+        "o[0] = int(A) + other(o[1]);",
+        18,
+    ),
+    "local of another block": (
+        "enum E { A = 5 }",
+        "",
+        "{ int A = 9; o[1] = A; } o[0] = int(A) + o[1];",
+        14,
+    ),
+    "local after the use": (
+        "enum E { A = 5 }",
+        "",
+        "int x = int(A); int A = 9; o[0] = x * 10 + A;",
+        59,
+    ),
+    "loop variable": (
+        "enum E { A = 5 }",
+        "",
+        "int s = 0; for (int A = 0; A < 3; A++) { s += A; } o[0] = s * 10 + int(A);",
+        35,
+    ),
+    "local in scope": (
+        "enum E { A = 5 }",
+        "",
+        "int A = 9; if (o[1] > 0) { o[0] = A + int(E::A); }",
+        14,
+    ),
+    "constant of a value": (
+        "enum E { A = 5, B = A + 1 }\nenum F { A = 7, C = A + 1 }",
+        "",
+        "o[0] = int(B) * 10 + int(C);",
+        68,
+    ),
+    "C++ name is a local": (
+        "enum E { A = 5 }",
+        "",
+        "int E_A = o[1]; o[0] = int(A) + E_A;",
+        16,
+    ),
+    "C++ name is a function": (
+        "enum E { A = 5 }",
+        "int E_A(int x) { return x * 2; }",
+        "o[0] = int(E::A) + E_A(o[1]);",
+        27,
+    ),
+    "C++ name is another constant": (
+        "enum E { A_B = 5 }\nenum E_A { B = 7 }",
+        "",
+        "o[0] = int(E::A_B) * 10 + int(E_A::B);",
+        57,
+    ),
+    "C++ name after the first is taken": (
+        "enum E { A = 5, A_ = 6 }",
+        "",
+        "int E_A = o[1]; o[0] = int(E::A) * 100 + int(E::A_) * 10 + E_A;",
+        571,
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "enums, functions, body, expected", SCOPES.values(), ids=list(SCOPES)
+)
+def test_each_use_reads_its_own_constant(
+    tmp_path, target, enums, functions, body, expected
+):
+    path = tmp_path / "program.cgl"
+    path.write_text(
+        f"{enums}\nshader S {{ {functions} compute {{ void main("
+        "@group(0) @binding(0) var<storage, read_write> o: array<i32>) "
+        f"{{ {body} }} }} }}",
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    kernel = re.search(r"__global__ void (\w+)\(", code).group(1)
+    code = code.replace(f"{kernel}(", "kernel_(")
+    caller = (
+        "float* o; void compute_main() { int v[2] = {0, 11}; kernel_(v); o[0] = v[0]; }"
+    )
+    assert run_on_host(tmp_path, f"{code}\n{caller}", {"o": [0]})["o"] == [expected]
