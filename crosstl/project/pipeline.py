@@ -175,6 +175,10 @@ from crosstl.project.linked_sources import (
     linked_source_hashes,
     resolved_linked_sources,
 )
+from crosstl.project.metal_chosen_kernels import (
+    are_plain_functions,
+    without_other_kernels,
+)
 from crosstl.project.metal_declaration_scopes import (
     DeclarationScan,
     declaration_scan,
@@ -22738,7 +22742,7 @@ def _metal_materialization_cache_key(
     unit: ProjectTranslationUnit,
     target: str,
     variant: str | None,
-    entry_point: str | None,
+    entry_points: Collection[str],
     source: str,
     expanded_discovery_source: str,
     discovery_preprocessor: Any,
@@ -22761,7 +22765,7 @@ def _metal_materialization_cache_key(
             ["path", _metal_materialization_cache_token(os.fspath(unit.path))],
             ["target", _metal_materialization_target_class(target, source_options)],
             ["variant", _metal_materialization_cache_token(variant)],
-            ["entryPoint", _metal_materialization_cache_token(entry_point)],
+            ["entryPoints", _metal_materialization_cache_token(sorted(entry_points))],
             ["source", _metal_materialization_text_token(source)],
             [
                 "expandedDiscoverySource",
@@ -22831,19 +22835,6 @@ def _retain_metal_materialization(
             text_size -= len(dropped.text)
 
 
-def _is_plain_metal_function(preprocessor, source: str, name: str | None) -> bool:
-    """Whether ``name`` is a function of ``source`` outside of templates, which needs no instantiation of a kernel."""
-    if name is None:
-        return False
-    templates = preprocessor._find_template_declaration_spans(source)
-    return any(
-        definition.name == name
-        for definition in preprocessor._find_non_template_function_definitions(
-            source, templates
-        )
-    )
-
-
 def _project_template_materialization_for_artifact(
     *,
     unit: ProjectTranslationUnit,
@@ -22854,7 +22845,7 @@ def _project_template_materialization_for_artifact(
     include_paths: Sequence[str],
     source_options: Mapping[str, Any],
     target_artifact: str | None = None,
-    entry_point: str | None = None,
+    entry_points: Sequence[str] = (),
     source: str | None = None,
     fail_closed: bool = False,
 ) -> ProjectTemplateMaterializedSource | None:
@@ -23020,7 +23011,7 @@ def _project_template_materialization_for_artifact(
             unit=unit,
             target=target,
             variant=variant,
-            entry_point=entry_point,
+            entry_points=entry_points,
             source=source,
             expanded_discovery_source=expanded_discovery_source,
             discovery_preprocessor=discovery_preprocessor,
@@ -23059,17 +23050,26 @@ def _project_template_materialization_for_artifact(
     all_source_instantiations = preprocessor._find_project_template_instantiations(
         preprocessed
     )
-    source_instantiations = [
-        instantiation
-        for instantiation in all_source_instantiations
-        if instantiation.host_name == entry_point
-    ]
-    if not source_instantiations and not _is_plain_metal_function(
-        preprocessor, preprocessed, entry_point
-    ):
-        # The whole source, or an entry that this source does not define: every one of them stays.
-        entry_point = None
-        source_instantiations = all_source_instantiations
+    entry_names = set(entry_points)
+    hosts = {instantiation.host_name for instantiation in all_source_instantiations}
+    source_instantiations = all_source_instantiations
+    # For the whole source, and for an entry that this source does not define, every one of them stays.
+    entries_defined = bool(entry_names) and are_plain_functions(
+        preprocessor, preprocessed, entry_names - hosts
+    )
+    if entries_defined:
+        chosen = without_other_kernels(preprocessor, preprocessed, entry_names)
+        if chosen != preprocessed:
+            preprocessed = chosen
+            templates = preprocessor._find_template_functions(preprocessed)
+            all_source_instantiations = (
+                preprocessor._find_project_template_instantiations(preprocessed)
+            )
+        source_instantiations = [
+            instantiation
+            for instantiation in all_source_instantiations
+            if instantiation.host_name in entry_names
+        ]
     # A concrete functor is materialized below or, in a source without function templates, when the unit is parsed.
     # Diagnose any residue after specialization, not before it has run.
     unsupported_type_records = unresolved_type_records
@@ -23311,7 +23311,7 @@ def _project_template_materialization_for_artifact(
     preprocessed = preprocessor._materialize_project_template_instantiations(
         preprocessed,
         fail_closed_static_assertions=True,
-        host_names={entry_point} if entry_point is not None else None,
+        host_names=entry_names if entries_defined else None,
     )
     preprocessed = lift_local_lambdas(preprocessor, preprocessed)
 
@@ -24210,11 +24210,11 @@ def materialize_metal_source_for_target(
     include_paths: Sequence[str] = (),
     defines: Mapping[str, str] | None = None,
     source_options: Mapping[str, Any] | None = None,
-    entry_point: str | None = None,
+    entry_points: Sequence[str] = (),
 ) -> ProjectTemplateMaterializedSource | None:
     """Materialize reachable Metal specializations for a direct translation.
 
-    ``entry_point`` leaves out what only other kernels need, which a file of hundreds of instantiations is mostly.
+    ``entry_points`` leave out what only other kernels need, which a file of hundreds of instantiations is mostly.
     """
 
     normalized_target = normalize_backend_name(target) or target.strip().lower()
@@ -24247,7 +24247,7 @@ def materialize_metal_source_for_target(
         include_paths=tuple(include_paths),
         source_options=options,
         source=source,
-        entry_point=entry_point,
+        entry_points=entry_points,
         fail_closed=True,
     )
     if materialized is not None and materialized.blocked:
@@ -30380,7 +30380,9 @@ def _translate_project_impl(
                             include_paths=include_paths,
                             source_options=source_options,
                             target_artifact=artifact.get("path"),
-                            entry_point=selected_entry_point,
+                            entry_points=(
+                                [selected_entry_point] if selected_entry_point else ()
+                            ),
                         )
                     )
                 except Exception as exc:  # noqa: BLE001

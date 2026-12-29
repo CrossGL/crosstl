@@ -425,6 +425,8 @@ def _side_effect_free(expr):
         return expr.op not in ("++", "--") and _side_effect_free(expr.operand)
     if isinstance(expr, A.MemberAccessNode):
         return _side_effect_free(expr.object_expr)
+    if isinstance(expr, A.PointerAccessNode):
+        return _side_effect_free(expr.pointer_expr)
     if isinstance(expr, A.ArrayAccessNode):
         return _side_effect_free(expr.array_expr) and _side_effect_free(expr.index_expr)
     if isinstance(expr, A.FunctionCallNode):
