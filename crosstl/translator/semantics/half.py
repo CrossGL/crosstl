@@ -52,7 +52,7 @@ from .half_matrices import (
 from .hub_types import HubType, TypeScope, call_name, element_type_node, type_from_node
 from .rewrite import (
     call,
-    child_slots,
+    child_slot_list,
     clone,
     field_slots,
     get_child,
@@ -629,7 +629,7 @@ class HalfLegalizer(MatrixRules):
         return self.rewrite(node)
 
     def visit_children(self, node):
-        for field, key in list(child_slots(node)):
+        for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             visit = self.statement if field in _STATEMENT_FIELDS else self.visit
             replacement = visit(child)

@@ -43,7 +43,7 @@ from .hub_types import (
 from .narrow_generic_calls import NarrowGenericCalls, call_names_narrow_type_arguments
 from .rewrite import (
     call,
-    child_slots,
+    child_slot_list,
     clone,
     field_slots,
     get_child,
@@ -546,7 +546,7 @@ class NarrowLegalizer:
         return self.rewrite(node)
 
     def visit_children(self, node):
-        for field, key in list(child_slots(node)):
+        for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             visit = self.statement if field in _STATEMENT_FIELDS else self.visit
             replacement = visit(child)
