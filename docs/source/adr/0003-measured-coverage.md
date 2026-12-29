@@ -724,6 +724,12 @@ use bindings 1 and 2. The native result, pointed-to word and guards must match t
 expectations before comparison. A store also writes zero to the result buffer, so comparing
 that buffer alone would miss an incorrect store. Other pointer layouts remain unmeasured.
 
+Rust probes of glam's square matrices store every result column in a separate vector.
+For instance, the first three columns of `Mat4::from_translation` are constant and
+only the fourth observes the input. Each invocation gets a disjoint range of up to
+16 words. A `Mat3` column preserves the padding word in its own slot. For double
+matrices each column uses the same float-buffer conversion as the first.
+
 The Rust `RuntimeArray::index` and `RuntimeArray::index_mut` probes load a word through
 a permuted index. Rust casts an unsigned 32-bit input word to `usize`, while CrossGL reads
 the same word as `uint`. Before dispatch the host checks both SPIR-V modules for unsigned
