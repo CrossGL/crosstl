@@ -1488,9 +1488,11 @@ class SpirvBufferLayoutMixin:
         elif isinstance(stmt, IfNode):
             self.process_if(stmt)
         elif isinstance(stmt, ForNode):
-            self.process_for(stmt)
+            with self.declaration_scope():
+                self.process_for(stmt)
         elif isinstance(stmt, ForInNode):
-            self.process_for_in(stmt)
+            with self.declaration_scope():
+                self.process_for_in(stmt)
         elif isinstance(stmt, WhileNode):
             self.process_while(stmt)
         elif isinstance(stmt, DoWhileNode):
@@ -1498,7 +1500,8 @@ class SpirvBufferLayoutMixin:
         elif isinstance(stmt, LoopNode):
             self.process_loop(stmt)
         elif isinstance(stmt, SwitchNode):
-            self.process_switch(stmt)
+            with self.declaration_scope():
+                self.process_switch(stmt)
         elif isinstance(stmt, MatchNode):
             self.process_match(stmt)
         elif isinstance(stmt, BreakNode):

@@ -7,7 +7,8 @@ parameter, with its uses in its scope, a name of its own. An entry point's param
 part of the stage's interface, and so do pointer parameters, which stand for the buffer they are called with.
 
 The Metal generator names the locals that hide a buffer itself, so for Metal only the other resources are considered.
-WGSL output lets a local hide a resource as its source does.
+WGSL output lets a local hide a resource as its source does. There a local may not hide a parameter that is passed by
+reference, so :func:`rename_reference_shadows` renames it.
 """
 
 from __future__ import annotations
@@ -19,7 +20,11 @@ from .declaration_scopes import ScopedRenamer, declared_names
 from .hub_types import element_type_node, iter_functions
 from .scoped_walk import program_stages
 
-__all__ = ["rename_resource_shadows", "rename_workgroup_shadows"]
+__all__ = [
+    "rename_reference_shadows",
+    "rename_resource_shadows",
+    "rename_workgroup_shadows",
+]
 
 _RESOURCE = re.compile(
     r"[iu]?(image|sampler|texture|subpassInput)\w*|comparison_sampler"
@@ -32,6 +37,7 @@ _MODULE_WORKGROUP_TARGETS = frozenset(
     {"directx", "hlsl", "opengl", "glsl", "vulkan", "spirv", "slang", "rust"}
 )
 _WORKGROUP = frozenset({"threadgroup", "groupshared", "workgroup", "shared"})
+_WRITTEN = frozenset({"inout", "out"})
 _BUFFER = re.compile(
     r"(RW|RasterizerOrdered|Append|Consume)?(Structured|ByteAddress)?Buffer\w*"
 )
@@ -99,6 +105,40 @@ def rename_workgroup_shadows(program, target) -> None:
     names = {variable.name for variable in variables if _is_shared(variable)}
     if names:
         _rename(program, names, _is_shared)
+
+
+def rename_reference_shadows(program, target) -> None:
+    """Rename the locals of ``program`` that hide a parameter their function writes for its caller.
+
+    WGSL passes such a parameter as a pointer, and its generator writes ``(*v)`` for every ``v`` in the function.
+    """
+    if str(target or "").lower() != "wgsl" or not isinstance(program, A.ShaderNode):
+        return
+    renamer = None
+    names = set()
+    for function in iter_functions(program):
+        names.clear()
+        names.update(
+            parameter.name
+            for parameter in function.parameters or []
+            if any(str(word).lower() in _WRITTEN for word in parameter.qualifiers or [])
+            or isinstance(parameter.param_type, A.ReferenceType)
+        )
+        body = getattr(function, "body", None)
+        if (
+            not names
+            or not isinstance(body, A.BlockNode)
+            or not any(
+                isinstance(node, A.VariableNode) and node.name in names
+                for node in body.walk()
+            )
+        ):
+            continue
+        if renamer is None:
+            taken = declared_names(program, include_reads=True)
+            taken |= {str(known.name) for known in iter_functions(program)}
+            renamer = ScopedRenamer(taken, lambda node: node.name in names)
+        renamer.statements(body.statements or [], {})
 
 
 def _is_shared(variable):

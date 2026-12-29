@@ -37,7 +37,7 @@ from .. import ast as A
 from ..codegen.call_graph import _stage_functions
 from ..diagnostics import CODE_PREFIX, SourceSpan, TranslationDiagnostic
 from ..refusals import RegistryRefusal
-from .hub_types import TypeScope, call_name, element_type_node
+from .hub_types import TypeScope, call_name
 from .rewrite import child_slots, get_child
 
 __all__ = [
@@ -79,15 +79,6 @@ GATHER_COMPARE_FORMS = {
     "textureGatherCompareOffset": (2,),
     "textureGatherCompareOffsets": (2, 5),
 }
-_SEPARATE_SAMPLER_TYPES = frozenset(
-    {
-        "sampler",
-        "samplerShadow",
-        "comparison_sampler",
-        "SamplerState",
-        "SamplerComparisonState",
-    }
-)
 _GATHER_COMPONENTS = {1: "Green", 2: "Blue", 3: "Alpha"}
 _UNCHANGED_TARGETS = frozenset({"", "cgl", "crossgl"})
 HLSL_TEXTURE_OPERAND_TARGETS = ("directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12")
@@ -220,14 +211,6 @@ def _span(location):
     )
 
 
-def _type_name(type_node):
-    element = element_type_node(type_node) if type_node is not None else None
-    node = element if element is not None else type_node
-    if isinstance(node, str):
-        return node
-    return getattr(node, "name", None)
-
-
 def _component(argument):
     """The integer value of a constant component operand, or ``None``."""
     if isinstance(argument, A.LiteralNode):
@@ -293,14 +276,8 @@ class _Checker:
             self.scope.pop()
 
     def _coordinate_index(self, arguments):
-        if len(arguments) > 2:
-            sampler = arguments[1]
-            if isinstance(sampler, A.FunctionCallNode):
-                if call_name(sampler) == "sampler":
-                    return 2
-            elif _type_name(self.scope.node_type(sampler)) in _SEPARATE_SAMPLER_TYPES:
-                return 2
-        return 1
+        separate = len(arguments) > 2 and self.scope.is_separate_sampler(arguments[1])
+        return 2 if separate else 1
 
     def _refuse(self, node, feature, operation):
         family = _family(self.target)

@@ -1,6 +1,7 @@
 """Local declarations of the SPIR-V generator: declaration scopes and blocks, fragment and clip discards, expression result type inference, built-in limits, match expression types, variable declarations, local integer constants, local storage classes, workgroup variables, local resource and array pointer aliases, storage buffer pointer aliases and offset markers, and locals that need descriptor storage."""
 
 import re
+from contextlib import contextmanager
 from typing import Optional
 
 from ...glsl_builtins import GLSL_BUILTIN_INT_LIMITS
@@ -86,12 +87,18 @@ class SpirvLocalDeclarationMixin:
             }
         )
 
-    def process_block_statement(self, block: BlockNode):
+    @contextmanager
+    def declaration_scope(self):
+        """A lexical scope: the names that a statement declares inside it stand for what they did before, after it."""
         previous_state = self.local_declaration_scope_state()
         try:
-            self.process_statements(block.statements)
+            yield
         finally:
             self.restore_local_declaration_scope_state(previous_state)
+
+    def process_block_statement(self, block: BlockNode):
+        with self.declaration_scope():
+            self.process_statements(block.statements)
 
     def process_fragment_discard_statement(self, expr) -> bool:
         """Lower CrossGL/GLSL/HLSL fragment discard statements to SPIR-V."""
