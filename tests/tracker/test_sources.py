@@ -742,6 +742,40 @@ def test_mlx_group_replays_use_the_run_seed_from_the_example_artifact(
 
 
 @pytest.mark.parametrize(
+    "group",
+    [
+        "attention",
+        "attention-2",
+        "attention-3",
+        "attention-sweep-1",
+        "attention-sweep-2",
+        "attention-sweep-3",
+    ],
+)
+def test_attention_reports_link_subtest_parameters_without_copying_output(
+    workflow, group
+):
+    demo = workflow.with_name("demo-project-testing.yml")
+    demo.write_text(workflow.read_text())
+    name = f"MLX upstream op tests (directx, {group})"
+    step = "Execute unchanged upstream op tests"
+    history = [dict(run(3, "failure"), head_sha="f" * 40), run(2, "failure")]
+    latest = failure_example(name, 30, 3, step)
+    latest["diagnostic"] = "Failed subtest (shape=/private/path)"
+    jobs = {3: [latest], 2: [job(name, step=step)]}
+    (finding,) = scan_runs(demo, history, jobs).findings
+    assert finding.key == runs._key(demo, name)
+    assert "Failed subtest" in finding.body and "failedSubtests" in finding.body
+    assert "`evidence/cpu/upstream.json`" in finding.body
+    assert "`evidence/native/upstream.json`" in finding.body
+    assert f"`--group {group}`" in finding.body and "`--seed`" in finding.body
+    assert "/private/path" not in finding.body
+    assert not runs._mlx_guidance(demo, name, "Install tools")
+    other = name.replace(group, "attention-sweep-4")
+    assert "failedSubtests" not in "".join(runs._mlx_guidance(demo, other, step))
+
+
+@pytest.mark.parametrize(
     "change",
     [{"id": False}, {"id": 0}, {"id": "1"}, {"run_id": 31}, {"head_sha": "0" * 40}],
 )
