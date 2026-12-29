@@ -484,6 +484,7 @@ class _Builder:
         address_query: bool = False,
         keep_high_word: bool = False,
         webgl_draw: bool = False,
+        keep_webgl_arguments: bool = False,
         array_shape: tuple[int, ...] = (),
         check_bit_result: bool = False,
         paired_stores=None,
@@ -491,6 +492,8 @@ class _Builder:
         """Statements that exercise ``name``, and the element type of the output buffer."""
         dialect = self.dialect
         arguments, output = self._arguments(signature, array_result=bool(array_shape))
+        if keep_webgl_arguments:
+            webgl_draw = False
         if webgl_draw and name.endswith("Offset"):
             if not signature.params or signature.params[-1] != Param(
                 Type("int", (2,)), "const"
@@ -503,8 +506,9 @@ class _Builder:
                 raise ProbeError("expected a vec3 derivative input")
             # A derivative of a uniform alone is always zero. Give each pixel
             # a different position on a plane with two independent slopes.
-            a = arguments[0]
-            arguments[0] = f"{a} * gl_FragCoord.x + {a}.yzx * vec3(-2.0, 0.5, 4.0) * gl_FragCoord.y"
+            from .webgl_vectors import gradient
+
+            arguments[0] = gradient(arguments[0])
         if (
             name.startswith(("vload", "vstore"))
             and len(signature.params) >= 2
@@ -750,6 +754,7 @@ def build(
     *,
     baseline: bool = False,
     uniforms: bool = False,
+    keep_webgl_arguments: bool = False,
     fragment_color: str = "",
     keep_high_word: bool = False,
 ) -> Probe:
@@ -757,6 +762,7 @@ def build(
     ``crossgl-es``) for the output direction, the feature's own language for input and for lowering to SPIR-V.
 
     With ``uniforms``, the probe of a function or a method is uniform-shaped (:mod:`.uniform_probes`).
+    Set ``keep_webgl_arguments`` for a projection that preserves the original arguments.
     The WebGL row passes ``fragment_color`` to make local results observable in a draw.
     The OpenCL row uses ``keep_high_word`` to observe the entire 64-bit result.
     """
@@ -938,6 +944,7 @@ def build(
             if feature.language == "rust" and dialect.language in {"rust", "crossgl"}
             else ()
         ),
+        keep_webgl_arguments=keep_webgl_arguments,
         address_query=(
             dialect.language in {"rust", "crossgl"}
             and ray_addresses.synthetic_address(feature)

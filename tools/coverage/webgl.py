@@ -82,14 +82,14 @@ def scalar_results(category):
     return values
 
 
-def projection(feature):
+def projection(feature, *, pair=False):
     """The observable color for the exact row template, before translation."""
     if feature.language != "webgl" or feature.target:
         return ""
     if feature.name in webgl_textures.NAMES:
         return webgl_textures.projection(feature)
     if feature.stage == "fragment" and feature.category == "function":
-        return webgl_vectors.projection(feature)
+        return webgl_vectors.projection(feature, pair=pair)
     if (
         feature.stage == "compute"
         and feature.category == "resource"
@@ -109,7 +109,7 @@ def projection(feature):
 
 
 def _uniform_inputs(result):
-    color = projection(result.feature)
+    color = projection(result.feature, pair=bool(result.into))
     if color and f"color = {color};" in result.sources[0]:
         return re.findall(
             r"uniform (?:float|int|uint) (fin|iin|uin)\[32\];", result.sources[0]
@@ -297,7 +297,13 @@ def _judge(result, identity, pair, *, device=RUNTIME):
         return replace(result, unrun=f"on {RUNTIME}, incomplete WebGL 2 comparison")
     name = result.feature.name
     if name in webgl_textures.NAMES:
-        expected = webgl_textures.cases(name)[1]
+        # A pair carrying a companion is the original zero-offset draw.
+        # Direct rows and the companion itself use the nonzero literal.
+        expected = webgl_textures.cases(name, shifted=not result.companion_sources)[1]
+    elif result.into and name in webgl_vectors.DERIVATIVES:
+        expected = webgl_vectors.derivative_pixels(
+            name, uniform=bool(result.companion_sources)
+        )
     elif result.feature.category == "function" and name in webgl_vectors.cases():
         expected = webgl_vectors.cases()[name][1]
     elif result.feature.category == "resource" and name in webgl_uniforms.NAMES:

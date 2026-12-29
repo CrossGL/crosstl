@@ -345,15 +345,69 @@ A browser rejection of a native probe (such as a conditional between two structu
 remains visible as an unrun comparison. The pair matrix keeps its original
 probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
 
-For WebGL 2 operators, types and control flow translated to desktop GLSL or GLSL ES,
+For WebGL 2 operators, types, control flow, uniform blocks and exact function
+overloads translated to desktop GLSL or GLSL ES,
 the Linux job also compares independently validated fragment colors. The original
 source and translation keep their compiler checks. The extra draw may add only
-the same color projections as the direct row and its short-circuit sentinel.
+a color projection and the short-circuit sentinel. For vector comparisons,
+casting Boolean lanes directly to floats avoids adding a conditional helper.
+Matrix columns, both outputs of `modf` and packed words have separate witnesses.
+Raw word transfers preserve signed zeros and carry nonfinite inputs to
+classification functions. The pair needs matching signatures. Functions
+needing approximate bounds remain outside this comparison.
+
+For `dFdx`, `dFdy` and `fwidth`, the first draw retains the uniform argument.
+A second draw varies just that argument with both fragment coordinates.
+The host checks zero in each original lane and the exact nonzero slopes or
+sums of absolute slopes in the second draw. Both carry the original input's
+first component in alpha so the uniform remains observable even if a compiler
+folds its derivative to zero. A pass requires both comparisons.
+
 Chromium uploads loose uniform arrays. The target runs in an isolated llvmpipe
 context with its own std140 block. The host verifies array types, offsets, strides,
 block size, binding and output location, then checks all 64 components against
 the native readback and independent host arithmetic. The target's surrounding
 pixels must remain clear. Missing readbacks leave the comparison unmeasured.
+
+The fragment stage and the probes for fragment coordinates, face orientation,
+flat interpolation, point coordinates, depth, multiple render targets and
+discard already write colors. Both APIs execute the original programs
+without projections. The 4×4 viewport starts at the lower left, with two
+extra rows and columns of guard pixels in the translated framebuffer.
+Both face orientations, the last vertex's flat value and the two backgrounds
+in the discarded half must match the host and the browser. If a translated program
+fails to link, the host first checks the companion vertex shader against a
+known fragment with the expected input before reporting a target rejection.
+For multiple targets, compare both attachments independently. For point
+coordinates use a single four-pixel point and check the upper-left origin.
+For fragment depth, require the active depth output and run four depth-equality
+draws. Each draw must leave exactly one column colored. Check guard pixels on
+every attachment and pass.
+
+For vertex, vertex-index, instance-index and point-size pairs, both APIs
+capture the original programs' interleaved transform feedback. The GL target
+must accept the vec4 position at location zero and expose the expected position
+and optional point-size fields. Compare all three vertices of both instances
+and the untouched tail against the corresponding WebGL records and independent
+host arithmetic. Position invariance needs separate evidence.
+
+Both APIs check the complete layout of the optional `Params` block before
+assigning it binding 1. On Mesa, `Uniforms` keeps binding 0. The target
+includes std140 tail padding beyond the last reflected field. All other
+bytes match the source upload, even when the row-major matrix array
+uses four `uvec4` registers in the translation. Both hosts check the final
+contents of `Params` after drawing.
+
+Sampler comparisons use independently uploaded RGBA32F mip levels and
+layers. The GL program must expose the expected loose sampler type, name,
+extent and initial unit assignments before the host binds each to a distinct
+texture unit. Each device checks sixteen coordinates against the same
+independent host calculations. Offset functions require two draws per
+device. The first preserves the original `(0, 0)` argument. The second uses
+`(1, -1)` at the same in-bounds coordinates. A pair earns a single passing
+measurement only when both comparisons succeed. The extra shader sources
+exist during execution and stay out of the stored report.
+
 Replay with `--runtimes webgl2-swiftshader-to-opengl-llvmpipe` for desktop
 GL or `--runtimes webgl2-swiftshader-to-opengles-llvmpipe` for ES.
 
