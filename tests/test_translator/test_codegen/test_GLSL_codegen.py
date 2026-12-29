@@ -11466,46 +11466,34 @@ def test_glsl_metal_private_struct_byte_view_reads_packed_words(tmp_path):
     )
 
 
-def test_glsl_private_struct_byte_view_rejects_writes(tmp_path):
-    metal_source = tmp_path / "local_struct_byte_write.metal"
-    metal_source.write_text(
-        """
-        #include <metal_stdlib>
-        using namespace metal;
+def test_glsl_private_struct_byte_view_writes_bytes(tmp_path):
+    shader = """
+    #include <metal_stdlib>
+    using namespace metal;
 
-        struct WordBlock {
-            uint words[2];
-        };
+    struct WordBlock {
+        uint words[2];
+    };
 
-        inline void overwrite(thread uint8_t* bytes) {
-            bytes[1] = 9;
-        }
+    inline void overwrite(thread uint8_t* bytes, uint place) {
+        bytes[1] = 9;
+        bytes[place] = 0xfe;
+    }
 
-        kernel void local_struct_byte_write(
-            device uint* output [[buffer(0)]]) {
-            thread WordBlock block;
-            overwrite((thread uint8_t*)&block);
-            output[0] = block.words[0];
-        }
-        """,
-        encoding="utf-8",
+    kernel void local_struct_byte_write(
+        device uint* output [[buffer(0)]]) {
+        thread WordBlock block;
+        block.words[0] = output[0];
+        block.words[1] = output[1];
+        overwrite((thread uint8_t*)&block, output[2]);
+        output[0] = block.words[0];
+        output[1] = block.words[1];
+    }
+    """
+    (words,) = _results(
+        tmp_path, "opengl", shader, ".metal", [[0x44332211, 0x88776655, 7]]
     )
-
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = exc_info.value
-    assert diagnostic.source_type == "WordBlock"
-    assert diagnostic.target_type == "uint8"
-    assert diagnostic.address_space == "thread"
-    assert diagnostic.alignment == 1
-    assert diagnostic.access == "write"
-    assert diagnostic.reason == "private-byte-view-write-unsupported"
+    assert words == [0x44330911, 0xFE776655, 7]
 
 
 def test_glsl_metal_storage_byte_alias_reaches_storage_helper(tmp_path):

@@ -121,6 +121,7 @@ from .local_aggregate_carriers import (
 )
 from .local_lambdas import lift_local_lambdas
 from .local_template_arguments import without_local_constants
+from .logging_library import lower_logging_library
 from .lowered_member_namespaces import with_lowered_member_namespaces
 from .lowered_static_calls import name_lowered_static_calls
 from .matrix_template_types import spell_matrix_templates
@@ -515,7 +516,7 @@ class MetalPreprocessor(
         code = unwrap_array_structures(literal_template_arguments(code))
         code = self._canonicalize_metal_library_matrix_typedefs(code)
         code = spell_matrix_templates(self, expand_simd_type_aliases(self, code))
-        code = lower_raytracing_library(code)
+        code = lower_logging_library(lower_raytracing_library(code))
         code = mark_pragma_packed_structs(self, code)
         code = name_array_parameters(normalize_typedef_declarators(code))
         code = flatten_template_template_parameters(self, code)

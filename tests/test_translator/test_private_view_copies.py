@@ -47,6 +47,11 @@ CASES = {
         "const uint8_t* sc = (const uint8_t*) aux; o[i] = through(sc);",
         [11.0] * 4,
     ),
+    "written through the view": (
+        "uint32_t aux[2]; aux[0] = x[0]; aux[1] = x[1]; clear((uint8_t*) aux + 4); "
+        "o[i] = i == 0 ? aux[0] >> 24 : (aux[1] >> (8 * (i - 1))) & 0xff;",
+        [3.0, 4.0, 0.0, 6.0],
+    ),
     "64-bit integers": (
         "uint32_t aux[4]; for (int n = 0; n < 4; n++) { aux[n] = x[n == 2]; } "
         "const uint64_t* p = (const uint64_t*) aux; p++; o[i] = (uint8_t)(p[0] >> (16 * i));",
@@ -75,10 +80,11 @@ def test_values(tmp_path, name, target):
 @pytest.mark.parametrize(
     "body",
     [
-        "uint32_t aux[1]; aux[0] = x[0]; clear((uint8_t*) aux); o[i] = aux[0];",
+        "uint32_t aux[1]; aux[0] = x[0]; clear((uint8_t*) aux + aux[0] % 2); o[i] = aux[0];",
+        "uint32_t aux[1]; aux[0] = x[0]; uint32_t* q = aux; clear((uint8_t*) aux); o[i] = q[0];",
         "uint32_t aux[1]; aux[0] = x[0]; const uint8_t* p = (const uint8_t*) aux; aux[0] = 7; o[i] = last(p);",
     ],
-    ids=["written through the view", "written beside the view"],
+    ids=["read beside the call", "another pointer", "written beside the view"],
 )
 def test_a_view_that_shares_a_write_is_no_copy(tmp_path, body):
     path = tmp_path / "kernel.cu"

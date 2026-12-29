@@ -1,0 +1,1 @@
+- Metal 3.2's shader log is read: the calls of `os_log_default` and of a program's own `os_log` objects become CrossGL's `printf`, also where functions take the object. The subsystem, the category and the level of a message are not kept.

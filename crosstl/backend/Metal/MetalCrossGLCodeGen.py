@@ -134,6 +134,7 @@ from .MetalLexer import *
 from .MetalParser import *
 from .namespace_scope_variables import resolve_namespace_scope_variables
 from .nested_buffer_arrays import point_nested_arrays
+from .packed_locals import MetalPackedLocals
 from .post_tessellation_import import MetalPostTessellationImport
 from .program_contexts import pass_context_resources
 from .simd_aliases import SIMD_TYPE_ALIASES
@@ -232,6 +233,7 @@ class MetalToCrossGLConverter(
     ImportRefusalMixin,
     MetalAlignmentSpecifiers,
     MetalBufferLayoutImport,
+    MetalPackedLocals,
     MetalMeshImport,
     MetalIntersectionImport,
     MetalPostTessellationImport,
@@ -537,6 +539,8 @@ class MetalToCrossGLConverter(
         import_function_constant_defaults(ast)
         self.read_textures_are_sampled = reads_texture_levels(ast)
         self.has_imageblocks = has_imageblocks(ast)
+        self.has_packed_vectors = getattr(ast, "names_packed_vectors", False)
+        self.packed_unit, self.keeps_packed_locals = ast, None
         if self.bound_storage_formats is not None:
             return self.bound_storage_formats.render(self, ast)
         return self.refusals.run(self.render_program, ast)

@@ -13,7 +13,8 @@ each access as the scalars it covers:
 
 - Types are laid out by the rules of the source language, and an access has to stay inside the variable.
 - An index that is not a constant selects a word of a variable that is a vector, a matrix or an array of 32-bit
-  scalars.
+  scalars. Any other variable, such as a structure in ``((uint*)&s)[i]``, is read and written by functions that choose
+  among its words.
 - A pointer local (``int* p = (int*)&f;``) that is only dereferenced and never moved is the variable it points into.
 
 Other uses, such as a cast pointer that a function receives, stay as they are for the passes and generators after this
@@ -27,6 +28,7 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 from .. import ast as A
+from ..codegen.buffer_member_layout import member_is_packed
 from .hub_types import iter_functions
 from .memory_places import literal_int, pointee_type
 from .memory_views import (
@@ -40,7 +42,9 @@ from .memory_views import (
     layout_rules,
     packs_vectors,
     spelling,
+    vector_spelling,
 )
+from .packed_locals import packed_type
 from .rewrite import call, child_slot_list, child_values, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker
 from .structured_layouts import _layout, _parse_helpers
@@ -60,6 +64,9 @@ _DOUBLE_WORDS = frozenset(
     {"directx", "hlsl", "opengl", "glsl", "slang", "spirv", "vulkan"}
 )
 
+
+# Functions that choose among more words than this would be slower than any memory.
+_MOST_WORDS = 128
 
 # The operand of a node that names a part of another place.
 _PLACE_FIELDS = (
@@ -261,6 +268,95 @@ class _Layouts(ViewWords):
         kept = self._word_of([scalar], start)
         return f"(({kept} & {0xFFFFFFFF ^ mask}u) | {text})"
 
+    # Accesses at an address that is not constant: functions that choose among the words of the variable.
+
+    def _word(self, memory_shape):
+        """The function that reads the word of the number ``at`` of a ``memory_shape``; the words behind it are 0."""
+        memory = self.scalars(memory_shape, "memory")
+        lines = [
+            f"if (at == {at}u) {{ return {self._word_of(memory, 4 * at)}; }}"
+            for at in self._words(memory_shape)
+        ]
+        name = f"cgl_view_word_of_{_key(memory_shape)}"
+        return self._declare(
+            name,
+            f"uint {name}({_declaration(memory_shape, 'memory')}, uint at) {{ {' '.join(lines)} return 0u; }}",
+        )
+
+    def _set_word(self, memory_shape):
+        """The function that writes the word of the number ``at`` of a ``memory_shape``."""
+        lines = []
+        memory = self.scalars(memory_shape, "memory")
+        for at in self._words(memory_shape):
+            word = _Scalar("u", 32, 4 * at, "value")
+            held = [s for s in memory if s.offset < word.end and s.end > word.offset]
+            written = [f"{s.text} = {self._merged(s, [word])};" for s in held]
+            if written:
+                lines.append(f"if (at == {at}u) {{ {' '.join(written)} }}")
+        name = f"cgl_view_set_word_of_{_key(memory_shape)}"
+        return self._declare(
+            name,
+            f"void {name}(inout {_declaration(memory_shape, 'memory')}, uint at, uint value) {{ {' '.join(lines)} }}",
+        )
+
+    def _words(self, memory_shape):
+        count = self.size(memory_shape) // 4
+        if count > _MOST_WORDS or self.size(memory_shape) % 4:
+            raise _ViewError("an index into a value of many words")
+        return range(count)
+
+    def load_at(self, memory_shape, shape):
+        """The function that reads ``shape`` at the byte ``at`` of a ``memory_shape``."""
+        word = self._word(memory_shape)
+        lines = []
+        for scalar in self.scalars(shape, "loaded"):
+            text, shift = _address(scalar.offset)
+            if scalar.bits == 64:
+                low, high = (
+                    f"{word}(memory, {_address(scalar.offset + step)[0]})"
+                    for step in (0, 4)
+                )
+                value = f"(uint64({low}) | (uint64({high}) << 32))"
+                if scalar.kind == "f":
+                    value = f"packDouble2x32(uvec2({low}, {high}))"
+                elif scalar.kind == "i":
+                    value = f"int64({value})"
+            elif scalar.bits == 32:
+                value = _from_bits(scalar.kind, f"{word}(memory, {text})")
+            else:
+                value = _narrow(scalar, f"({word}(memory, {text}) >> {shift})", 0)
+            lines.append(f"{scalar.text} = {value};")
+        name = self._name("load", shape, "from", memory_shape, 0) + "_at"
+        return self._declare(
+            name,
+            f"{_spelling(shape)} {name}({_declaration(memory_shape, 'memory')}, uint at) "
+            f"{{ {_spelling(shape)} loaded; {' '.join(lines)} return loaded; }}",
+        )
+
+    def store_at(self, memory_shape, shape):
+        """The function that writes a ``shape`` at the byte ``at`` of a ``memory_shape``."""
+        word, set_word = self._word(memory_shape), self._set_word(memory_shape)
+        lines = []
+        for scalar in self.scalars(shape, "value"):
+            text, shift = _address(scalar.offset)
+            if scalar.bits == 64:
+                for step in (0, 4):
+                    part = self._word_of([scalar], scalar.offset + step)
+                    text = _address(scalar.offset + step)[0]
+                    lines.append(f"{set_word}(memory, {text}, {part});")
+                continue
+            bits = _bits_text(scalar)
+            if scalar.bits < 32:
+                mask = f"({(1 << scalar.bits) - 1}u << {shift})"
+                bits = f"(({word}(memory, {text}) & ~{mask}) | ({bits} << {shift}))"
+            lines.append(f"{set_word}(memory, {text}, {bits});")
+        name = self._name("store", shape, "to", memory_shape, 0) + "_at"
+        return self._declare(
+            name,
+            f"void {name}(inout {_declaration(memory_shape, 'memory')}, uint at, {_spelling(shape)} value) "
+            f"{{ {' '.join(lines)} }}",
+        )
+
     def step(self, memory_shape, shape, offset, operator, postfix):
         """The function that adds or takes one at byte ``offset`` and returns the value before or after that."""
         if lanes_of(shape) != 1 or _scalar_of(shape)[0] == "b":
@@ -279,6 +375,18 @@ class _Layouts(ViewWords):
             f"{store}(memory, stepped); return {'loaded' if postfix else 'stepped'}; }}",
         )
 
+    def with_lanes(self, shape, lanes):
+        """``(name, type)``: the function that gives a vector ``shape`` other ``lanes``, and the type of those."""
+        whole, part = _spelling(shape), vector_spelling(shape, len(lanes))
+        letters = "".join("xyzw"[lane] for lane in lanes)
+        writes = "".join(
+            f"    next.{'xyzw'[lane]} = part.{'xyzw'[place]};\n"
+            for place, lane in enumerate(lanes)
+        )
+        name = f"cgl_view_with_{letters}_{whole}"
+        text = f"{whole} {name}({whole} held, {part} part) {{\n    {whole} next = held;\n{writes}    return next;\n}}"
+        return self._declare(name, text), part
+
     def _name(self, action, shape, joint, memory_shape, offset):
         at = f"_at_{offset}" if offset else ""
         return f"cgl_view_{action}_{_spelling(shape)}_{joint}_{_key(memory_shape)}{at}"
@@ -289,6 +397,12 @@ class _Layouts(ViewWords):
                 raise _ViewError(f"the program declares {name}")
             self.helpers[name] = (name, text)
         return name
+
+
+def _address(offset):
+    """The number of the word at the byte ``at + offset``, and the bit in it, as text."""
+    byte = f"(at + {offset}u)" if offset else "at"
+    return f"({byte} >> 2u)", f"(({byte} & 3u) * 8u)"
 
 
 def _is_double(shape):
@@ -304,7 +418,8 @@ def _spelling(shape):
 def _key(shape):
     if shape.form == "array":
         return f"{_key(shape.element)}_{shape.count}"
-    return _spelling(shape)
+    packed = "_packed" if getattr(shape, "packed", False) else ""
+    return _spelling(shape) + packed
 
 
 def _declaration(shape, name):
@@ -505,7 +620,9 @@ class _Views(ScopedWalker):
             if node.operator == "-":
                 index = A.UnaryOpNode("-", index)
             return pointer._replace(
-                memory=pointer.memory.moved(index, self._stride(pointer.pointee))
+                memory=pointer.memory.moved(
+                    index, self._stride(pointer.pointee, pointer.cast)
+                )
             )
         place = self._place(node)
         if place is not None and isinstance(place[1], A.ArrayType):
@@ -516,8 +633,13 @@ class _Views(ScopedWalker):
             return _Pointer(memory, declared.element_type, cast)
         return None
 
-    def _stride(self, value_type):
-        return self.layouts.stride(self.layouts.shape(value_type))
+    def _whole(self, declared):
+        """The shape of a value, whose words are the same whether a vector of three is packed or not."""
+        return self.layouts.shape(declared, stepped=False)
+
+    def _stride(self, value_type, cast=True):
+        """The bytes from one ``value_type`` to the next: the type that a pointer has, or an array's when not ``cast``."""
+        return self.layouts.stride(self.layouts.shape(value_type, stepped=cast))
 
     def _place(self, node):
         """``(memory, type, cast)`` of the part of a local variable that the lvalue ``node`` names, or ``None``."""
@@ -545,7 +667,7 @@ class _Views(ScopedWalker):
         if isinstance(node, A.ArrayAccessNode):
             pointer = self._pointer(node.array_expr)
             if pointer is not None:
-                stride = self._stride(pointer.pointee)
+                stride = self._stride(pointer.pointee, pointer.cast)
                 return (
                     pointer.memory.moved(node.index_expr, stride),
                     pointer.pointee,
@@ -555,12 +677,12 @@ class _Views(ScopedWalker):
             if place is None:
                 return None
             memory, value_type, cast = place
-            part, stride, _count = self.layouts._parts(self.layouts.shape(value_type))
+            part, stride, _count = self.layouts._parts(self._whole(value_type))
             return memory.moved(node.index_expr, stride), _type(part), cast
         return None
 
     def _member(self, memory, value_type, cast, member):
-        shape = self.layouts.shape(value_type)
+        shape = self._whole(value_type)
         if shape.form == "struct":
             for (name, _part, offset), declared in zip(
                 self.layouts.members(shape), self._member_types(shape.name)
@@ -581,7 +703,10 @@ class _Views(ScopedWalker):
         return memory._replace(offset=memory.offset + lane * stride), _type(part), cast
 
     def _member_types(self, name):
-        return [m.member_type for m in self.layouts.shapes.structs[name].members]
+        return [
+            packed_type(m.member_type) if member_is_packed(m) else m.member_type
+            for m in self.layouts.shapes.structs[name].members
+        ]
 
     # Accesses -----------------------------------------------------------------------------------------------------
 
@@ -628,7 +753,7 @@ class _Views(ScopedWalker):
         if place is None:
             return None
         memory, value_type = place
-        shape = self.layouts.shape(value_type)
+        shape = self._whole(value_type)
         whole = self._check(memory, shape)
         name = self.layouts.step(
             whole, shape, memory.offset, node.operator, bool(node.is_postfix)
@@ -658,7 +783,7 @@ class _Views(ScopedWalker):
             return self._element_at(memory, shape)
         if shape.form != "scalar" or shape.kind not in "fiu":
             return None
-        whole = self.layouts.shape(memory.type)
+        whole = self._whole(memory.type)
         for scalar in self.layouts.scalars(whole, memory.name):
             if scalar.offset == memory.offset and scalar.bits == 32:
                 return scalar.kind, _expression(scalar.text)
@@ -689,7 +814,7 @@ class _Views(ScopedWalker):
         if memory.array is not None:
             place, declared, start, chosen = memory.array
         place = copy.deepcopy(place)
-        whole = self.layouts.shape(declared)
+        whole = self._whole(declared)
         while (sole := self._sole_member(whole)) is not None:
             place, whole = A.MemberAccessNode(place, sole[0]), sole[1]
         element = whole
@@ -735,7 +860,7 @@ class _Views(ScopedWalker):
         return kind, lane_of(row, A.BinaryOpNode(count, "%", _int(lanes)))
 
     def _check(self, memory, shape):
-        whole = self.layouts.shape(memory.type)
+        whole = self._whole(memory.type)
         if memory.index:
             raise _ViewError("an index that is not constant")
         if memory.offset < 0 or memory.offset + self.layouts.size(
@@ -746,21 +871,70 @@ class _Views(ScopedWalker):
             raise _ViewError("an array value")
         return whole
 
+    def _indexed(self, memory):
+        """The byte that the indices of ``memory`` lead to, for a variable of which a function has to choose the word."""
+        whole = self._whole(memory.type)
+        self.layouts._words(whole)
+        return whole, call("uint", [_sum(memory.index, 1, memory.offset)])
+
+    def _found_scalar(self, memory, shape):
+        """:meth:`_scalar_at`, or ``None`` where an index leads into a variable without elements of one size."""
+        try:
+            return self._scalar_at(memory, shape)
+        except _ViewError:
+            self._indexed(memory)
+            if shape.form == "array":
+                raise
+            return None
+
     def _loaded(self, memory, value_type):
-        shape = self.layouts.shape(value_type)
-        found = self._scalar_at(memory, shape)
+        shape = self._whole(value_type)
+        found = self._found_scalar(memory, shape)
         if found is not None:
             return converted(_scalar_of(shape)[0], *found)
+        if memory.index:
+            whole, at = self._indexed(memory)
+            name = self.layouts.load_at(whole, shape)
+            return call(name, [A.IdentifierNode(memory.name), at])
         whole = self._check(memory, shape)
         name = self.layouts.load(whole, shape, memory.offset)
         return call(name, [A.IdentifierNode(memory.name)])
 
-    def _stored(self, node):
-        place = self._cast_place(node.target)
+    def _stored_lanes(self, node):
+        """The write of several components, ``((T4*)&v)->xz = value``, as a write of the whole vector, or ``None``."""
+        target = node.target
+        if isinstance(target, A.SwizzleNode):
+            lanes, vector = target.components, target.vector_expr
+        elif isinstance(target, A.MemberAccessNode):
+            lanes, vector = target.member, target.object_expr
+        else:
+            return None
+        if len(lanes) < 2 or set(lanes) - set(_COMPONENTS):
+            return None
+        place = self._cast_place(vector)
         if place is None:
             return None
         memory, value_type = place
-        shape, value = self.layouts.shape(value_type), node.value
+        shape = self._whole(value_type)
+        numbers = [_COMPONENTS[lane] for lane in lanes]
+        if max(numbers) >= (lanes_of(shape) or 0) or len(set(numbers)) < len(numbers):
+            raise _ViewError("a write of these components")
+        if not all(is_pure(index) for _factor, index in memory.index):
+            raise _ViewError("an index with an effect")
+        name, part = self.layouts.with_lanes(shape, numbers)
+        value = node.value
+        if node.operator != "=":
+            held = A.MemberAccessNode(self._loaded(memory, value_type), lanes)
+            value = A.BinaryOpNode(held, node.operator[:-1], value)
+        whole = call(name, [self._loaded(memory, value_type), call(part, [value])])
+        return self._stored(A.AssignmentNode(vector, whole))
+
+    def _stored(self, node):
+        place = self._cast_place(node.target)
+        if place is None:
+            return self._stored_lanes(node)
+        memory, value_type = place
+        shape, value = self._whole(value_type), node.value
         if node.operator != "=":
             if not all(is_pure(index) for _factor, index in memory.index):
                 raise _ViewError("an index with an effect")
@@ -780,11 +954,15 @@ class _Views(ScopedWalker):
                 != (shape.kind, 32, 1)
             ):
                 value = call(_spelling(shape), [value])
-        found = self._scalar_at(copy.deepcopy(memory), shape)
+        found = self._found_scalar(copy.deepcopy(memory), shape)
         if found is not None:
             kind, target = found
             held = _scalar_of(shape)[0]
             return A.AssignmentNode(target, converted(kind, held, value))
+        if memory.index:
+            whole, at = self._indexed(memory)
+            name = self.layouts.store_at(whole, shape)
+            return call(name, [A.IdentifierNode(memory.name), at, value])
         whole = self._check(memory, shape)
         name = self.layouts.store(whole, shape, memory.offset)
         return call(name, [A.IdentifierNode(memory.name), value])

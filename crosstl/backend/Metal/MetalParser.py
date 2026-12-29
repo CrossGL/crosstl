@@ -402,6 +402,9 @@ class MetalParser(
             shader = self.parse_shader()
             # A contraction or reassociation directive makes every function @precise (floating_point.py).
             shader.no_contraction = no_contraction
+            shader.names_packed_vectors = any(
+                "packed_" in str(token[1]) for token in self.tokens
+            )
             self.expect_end_of_input()
             refuse_unmaterialized_entry_instantiations(
                 self.explicit_entry_instantiations,

@@ -117,6 +117,7 @@ from .metal_narrow_storage_views import (
     pointer_used_global_names,
 )
 from .metal_narrow_vectors import MetalNarrowVectorMixin
+from .metal_packed_values import packed_declaration
 from .metal_parameter_address_spaces import MetalParameterAddressSpaceMixin
 from .metal_post_tessellation import MetalPostTessellationMixin
 from .metal_program_entries import MetalProgramEntryMixin
@@ -2168,6 +2169,7 @@ class MetalCodeGen(
                     self.metal_local_storage_declaration_type(stmt, var_type),
                     local_name,
                 )
+            declaration = packed_declaration(stmt, declaration)
             declaration = f"{self.local_variable_qualifier(stmt)}{declaration}"
             declaration = self.maybe_format_unused_local_declaration(
                 declaration, stmt.name

@@ -153,6 +153,7 @@ from .slang_integer_promotion import (
     SlangIntegerPromotionMixin,
     source_promotes_narrow_scalars,
 )
+from .slang_keyword_names import rename_slang_keyword_names
 from .slang_mesh_outputs import SlangMeshOutputsMixin
 from .slang_numeric_types import slang_unrepresentable_type_reason
 from .slang_pointer_declarations import refuse_slang_pointer_declarations
@@ -531,6 +532,7 @@ class SlangCodeGen(
         if self._generating:
             return self.generate_program(ast)
         refuse_cooperative_matrices(ast, label="Slang", target="slang")
+        ast = rename_slang_keyword_names(ast)
         self.slang_narrow_scalars_promote = source_promotes_narrow_scalars(ast)
         ast = lower_union_storage(ast, "slang")
         self.slang_entry_bindings = SlangEntryBindings(self)

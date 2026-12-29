@@ -23,6 +23,8 @@ class MetalBuiltinTableMixin:
         "if",
         "in",
         "layout",
+        "let",
+        "match",
         "out",
         "return",
         "sampler",

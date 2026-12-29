@@ -195,6 +195,18 @@ kernel void records(
 
 
 @pytest.mark.parametrize("target", ["directx", "opengl"])
+def test_byte_views_of_mixed_records_read_their_bytes(tmp_path, target):
+    source = RECORD_KERNEL.format(
+        record="uint8_t bytes[12]; uint tag;",
+        view="for (int k = 0; k < 12; k++) { record.bytes[k] = cursor[k]; } record.tag = 0; "
+        "results[0] = weigh((const thread uint8_t*)&record);",
+    )
+    words = [0, 0x04030201, 0xF4F3F2F1, 0x11223344]
+    _words, results = _results(tmp_path, target, source, ".metal", [words, [0]])
+    assert results == [0x01 + 0x11]
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl"])
 def test_records_of_words_load_from_a_byte_cursor(tmp_path, target):
     source = RECORD_KERNEL.format(
         record="uint words[3];",

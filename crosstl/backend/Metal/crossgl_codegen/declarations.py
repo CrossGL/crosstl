@@ -824,6 +824,8 @@ class MetalDeclarationMixin:
             parts.append(access)
         if storage_format:
             parts.append(storage_format)
+        if self.packed_local(var):
+            parts.append("@packed")
         return " ".join(part for part in parts if part)
 
     def format_struct_member_decl(

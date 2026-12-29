@@ -1,0 +1,1 @@
+- Local variables, group memory and constant structures that a Metal, CUDA or CrossGL program reads through a pointer of another type translate to HLSL, GLSL, SPIR-V, Slang, WGSL and Rust when the index is not a constant, when a function takes the pointer, and when it writes through it.

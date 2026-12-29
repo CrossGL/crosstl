@@ -67,7 +67,7 @@ from ..metal_simd_group_width import require_metal_simd_group_width
 from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from ..module_stage_outputs import adopt_module_stage_outputs
 from ..nested_stage_interfaces import flatten_nested_stage_interfaces
-from ..object_pointers import resolve_object_pointers
+from ..object_pointers import resolve_cast_pointers, resolve_object_pointers
 from ..output_parameter_results import return_output_parameters
 from ..packed_components import pack_shared_locations
 from ..partitioned_waves import lower_partitioned_wave_operations
@@ -187,6 +187,8 @@ def run(program, report, entry_point=None) -> None:
     share_aliased_buffers(program, report.target, report.source)
     lower_byte_address_wide_atomics(program, report.target)
     gather_chosen_locals(program, report.target)
+    if report.may_use(("PointerReinterpretNode",)):
+        resolve_cast_pointers(program, report.target)
     copy_private_views(program, report.target, report.source)
     lower_private_views(program, report.target, report.source)
     point_aliased_references(program, report.target)

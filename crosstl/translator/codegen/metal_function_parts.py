@@ -22,6 +22,7 @@ from .metal_entry_return import (
     refuse_unreturnable_metal_entry_semantic,
 )
 from .metal_imageblocks import metal_raster_order_group_suffix
+from .metal_packed_values import packed_declaration
 from .metal_post_tessellation import (
     MetalPostTessellationError,
     post_tessellation_plan,
@@ -440,15 +441,20 @@ class MetalFunctionPartsMixin:
                     | self.metal_function_local_variable_names(func),
                 )
                 reserved_parameter_names.add(input_name)
-                declaration = format_c_style_array_declaration(param_type, input_name)
+                declaration = packed_declaration(
+                    p, format_c_style_array_declaration(param_type, input_name)
+                )
                 value_array_parameter_copy_statements.extend(
                     self.metal_value_array_copy_statements(
                         param_type, p.name, input_name, value_array_dimensions
                     )
                 )
             else:
-                declaration = self.format_parameter_declaration(
-                    raw_param_type, param_type, p.name, p, shader_type
+                declaration = packed_declaration(
+                    p,
+                    self.format_parameter_declaration(
+                        raw_param_type, param_type, p.name, p, shader_type
+                    ),
                 )
             if any(
                 str(getattr(attribute, "name", "")).lower() == "maybe_unused"
