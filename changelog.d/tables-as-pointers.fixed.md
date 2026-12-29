@@ -1,0 +1,1 @@
+Functions that take local tables of different lengths as pointers, or tables declared without a length (`constexpr float table[] = {...}`), translate to HLSL, GLSL, WGSL, Slang, Rust and SPIR-V. A pointer into a constant local array no longer gives HLSL, GLSL and WGSL output that compilers reject.
