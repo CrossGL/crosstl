@@ -88,3 +88,20 @@ def test_plain_and_coherent_resources_are_not_refused():
         attributes = []
 
     assert hlsl_unrepresentable_memory_qualifier(Node()) is None
+
+
+@pytest.mark.parametrize("target", ("opengl", "directx", "vulkan", "slang", "wgsl"))
+def test_a_volatile_value_parameter_is_an_ordinary_copy(tmp_path, target):
+    """PyTorch declares ``safe_mod(volatile T x, U y)`` to stop an optimization of Apple's compiler."""
+    source = tmp_path / "source.metal"
+    source.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "template <typename T> T safe_mod(volatile T x, T y) { return x % y; }\n"
+        "int first(volatile int x[2]) { return x[0]; }\n"
+        "kernel void run(device const int* in [[buffer(0)]], device int* out [[buffer(1)]]) {\n"
+        "  int t[2] = { in[1], in[2] };\n  out[0] = safe_mod(in[0], 3) + first(t);\n}\n"
+    )
+    code = crosstl.translate(str(source), backend=target, format_output=False)
+    if target == "opengl":
+        assert "volatile" not in code
+        assert "int safe_mod_int(int x, int y)" in code

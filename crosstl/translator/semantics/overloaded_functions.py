@@ -30,6 +30,7 @@ from .enum_values import enum_values, scalar_enums
 from .function_name_collisions import _declared_names
 from .hub_types import (
     FLOAT32,
+    INT32,
     HubType,
     arithmetic_result,
     call_name,
@@ -568,7 +569,11 @@ def _rank(argument, parameter):
     elif to_bfloat16 is not None:
         parameter = to_bfloat16
     if isinstance(argument, HubType) and isinstance(parameter, HubType):
-        return _CONVERTED if argument.lanes == parameter.lanes else None
+        if argument.lanes != parameter.lanes:
+            return None
+        # A bool or a small integer becomes an int before anything else (C++ [conv.prom]).
+        small = argument.kind in "biu" and argument.bits < 32
+        return _PROMOTED if small and parameter.scalar == INT32 else _CONVERTED
     return None
 
 

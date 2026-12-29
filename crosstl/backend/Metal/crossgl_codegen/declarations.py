@@ -40,6 +40,10 @@ from .support import (
     MetalStaticConstantResolutionError,
 )
 
+# ``thread float[4] v`` would be a pointer that the function may move, as C's array parameters are. A reference to an
+# array is the array itself, which ``v = w`` copies into.
+_THREAD_ARRAY_RE = re.compile(r"^thread (?=[\w<>, ]+\[)")
+
 
 class MetalDeclarationMixin:
     """Members of ``MetalToCrossGLConverter``: texture usage, global integral constants, array extents, variable, parameter and global declarations, and address-space qualifiers."""
@@ -986,6 +990,13 @@ class MetalDeclarationMixin:
         finally:
             var.name = original_name
 
+    @staticmethod
+    def copied_array_declaration(var, declaration):
+        """``declaration`` without the word that makes an array parameter a pointer, where ``var`` is copied as a whole."""
+        if getattr(var, "is_copied_whole", False):
+            return _THREAD_ARRAY_RE.sub("", declaration)
+        return declaration
+
     def with_parameter_direction_qualifier(
         self, var, declaration, semantic_context=None
     ):
@@ -1013,9 +1024,10 @@ class MetalDeclarationMixin:
             return declaration
         if is_reference and not is_readonly_reference:
             declaration = re.sub(r"(?<=\S)&(?=\s)", "", declaration, count=1)
-            return f"inout {declaration}"
+            return f"inout {self.copied_array_declaration(var, declaration)}"
         if is_reference and is_readonly_reference:
             declaration = re.sub(r"(?<=\S)&(?=\s)", "", declaration, count=1)
+            declaration = self.copied_array_declaration(var, declaration)
             if self.standard_array_of_pointers(var):
                 return declaration  # ``const`` elements would point to other types than the argument's.
             return f"in {declaration}"
