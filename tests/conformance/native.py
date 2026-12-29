@@ -534,8 +534,29 @@ def d3d12_request(job, shader):
         allocations.append(padded)
     encoded = [struct.pack("<4I2Q", *view) for view in views]
     # Textures, samplers and the other resources go last, in the worker's extended views.
+    extras, queue = job.get("extras", []), None
+    if "d3d12_queue" in job:
+        # The queue and its attached counter are read back in allocation
+        # order, after the ordinary input and output, with no counter register.
+        names = buffer_files(3)[1:3]
+        queue = tuple((directory / filename).read_bytes() for filename in names)
+        if (
+            extras
+            or block
+            or len(files) != 2
+            or job["threads"] != 1
+            or tuple(job["group"]) != (1, 1, 1)
+            or len(queue[0]) != 12
+            or len(queue[1]) != 8
+            or struct.unpack_from("<I", queue[1])[0] not in (1, 2)
+        ):
+            raise RuntimeError(
+                "Expected a three-element queue and an interior guarded counter"
+            )
+        extras = [job["d3d12_queue"]]
+        files.extend(names)
     extra_allocations, extra_views = directx_resources.views(
-        job.get("extras", []), len(allocations)
+        extras, len(allocations), queue=queue
     )
     allocations += extra_allocations
     encoded += extra_views

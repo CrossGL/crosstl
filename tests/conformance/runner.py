@@ -177,6 +177,12 @@ def prepare(
                 )
             abi = word_interface(artifact, case.address_word)
         else:
+            if case.d3d12_queue is not None and (
+                case.threads != 1 or case.writable_inputs != (1, 2)
+            ):
+                raise InterfaceChanged(
+                    "Expected one HLSL invocation with a writable queue and counter"
+                )
             abi = interface(
                 artifact,
                 target,
@@ -187,6 +193,7 @@ def prepare(
                 omitted_input=case.omitted_input,
                 spec_id_zero=case.spec_id_zero,
                 specialize_group_x=case.specialize_group_x,
+                d3d12_queue=case.d3d12_queue,
             )
             if case.specialize_group_x and (
                 case.threads <= 0 or case.threads % abi["group"][0]
@@ -262,6 +269,14 @@ def prepare(
     if target == "hlsl":
         try:
             abi["resources"] = _resources(abi, reflection)
+            if queue := abi.get("d3d12_queue"):
+                if (
+                    any(item["stride"] != 4 for item in abi["resources"])
+                    or reflection.get("strides", {}).get(queue["name"], 4) != 4
+                ):
+                    raise InterfaceChanged(
+                        "Expected four-byte HLSL queue probe elements"
+                    )
         except InterfaceChanged as error:
             cell.outcome, base["message"] = "harness-error", str(error)
             return cell

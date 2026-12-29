@@ -125,7 +125,13 @@ from . import (
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
-from .storage_probes import BufferProbe, SlangWordProbe, VulkanESProbe, buffer_probe
+from .storage_probes import (
+    BufferProbe,
+    CounterProbe,
+    SlangWordProbe,
+    VulkanESProbe,
+    buffer_probe,
+)
 from .storage_writes import expected as expected_storage_write
 from .storage_writes import image_update
 
@@ -1460,6 +1466,11 @@ def _case(
         out_count=out_count,
         out_init=out_init,
         writable_inputs=receiver.writable_inputs if receiver else (),
+        d3d12_queue=(
+            receiver.uav(identity.endswith("-translated"))
+            if language == "hlsl" and isinstance(receiver, CounterProbe)
+            else None
+        ),
         address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
         storage_write=storage_write,
         image_update=update,
@@ -1494,6 +1505,7 @@ def rebinding(
     translated_slots: tuple[int, ...] | None = None,
     translated_input_count: int | None = None,
     omitted: str = "",
+    queue: CounterProbe | None = None,
 ) -> str:
     """Why the harness cannot bind the ``translated`` probe the way it binds the ``native`` one, or an empty string
     when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
@@ -1525,6 +1537,7 @@ def rebinding(
                 ),
                 slots=slots,
                 omitted_input=role == omitted,
+                d3d12_queue=queue.uav(role == "translated") if queue else None,
             )
             objections.append("")
         except WorkgroupSizeUnread:
@@ -1862,7 +1875,12 @@ def _execute(
             input_count=len(data),
             native_slots=native_slots,
             translated_slots=slots,
-            translated_input_count=len(slots) - 1 if receiver else None,
+            translated_input_count=len(slots) - 1 if receiver and slots else None,
+            queue=(
+                receiver
+                if not via_spirv and isinstance(receiver, CounterProbe)
+                else None
+            ),
             omitted=omitted,
         )
     if not cases:

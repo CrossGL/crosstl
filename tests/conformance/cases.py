@@ -106,6 +106,9 @@ class Case:
     spec_id_zero: bool | int | float | None = None
     # Opt in only when ID 0 controls the workgroup's X dimension.
     specialize_group_x: bool = False
+    # HLSL structured UAV type and register. The queue and its attached
+    # counter are the second and third inputs, both checked after dispatch.
+    d3d12_queue: tuple[str, int] | None = None
 
     @property
     def input_buffers(self):
