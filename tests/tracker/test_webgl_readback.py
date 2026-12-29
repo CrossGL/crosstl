@@ -79,6 +79,15 @@ def test_a_failed_browser_reference_needs_the_same_measured_pair_to_close():
 
     (vector,) = matrix(function("isnan")).findings
     assert items_of(vector.body) == {f"runtime/{runtime}/webgl/gles/function/isnan"}
+    params = replace(
+        invalid, feature=Feature("webgl", "resource", "uniform-array", None)
+    )
+    (block,) = matrix(params).findings
+    assert items_of(block.body) == {
+        f"runtime/{runtime}/webgl/gles/resource/uniform-array"
+    }
+    texture = replace(params, feature=replace(params.feature, name="texture-cube"))
+    assert not matrix(texture).findings
     for name in ("acos", "clamp", "dFdx"):
         assert not matrix(function(name)).findings
     (finding,) = matrix(invalid).findings

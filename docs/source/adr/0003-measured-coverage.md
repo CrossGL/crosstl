@@ -325,7 +325,8 @@ A browser rejection of a native probe (such as a conditional between two structu
 remains visible as an unrun comparison. The pair matrix keeps its original
 probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
 
-For WebGL 2 operators, types, control flow and exact function overloads translated to desktop GLSL or GLSL ES,
+For WebGL 2 operators, types, control flow, uniform blocks and exact function
+overloads translated to desktop GLSL or GLSL ES,
 the Linux job also compares independently validated fragment colors. The original
 source and translation keep their compiler checks. The extra draw may add only
 a color projection and the short-circuit sentinel. For vector comparisons,
@@ -339,6 +340,13 @@ context with its own std140 block. The host verifies array types, offsets, strid
 block size, binding and output location, then checks all 64 components against
 the native readback and independent host arithmetic. The target's surrounding
 pixels must remain clear. Missing readbacks leave the comparison unmeasured.
+
+Both APIs check the complete layout of the optional `Params` block before
+assigning it binding 1. On Mesa, `Uniforms` keeps binding 0. The target
+includes std140 tail padding beyond the last reflected field. All other
+bytes match the source upload, even when the row-major matrix array
+uses four `uvec4` registers in the translation. Both hosts check the final
+contents of `Params` after drawing.
 Replay with `--runtimes webgl2-swiftshader-to-opengl-llvmpipe` for desktop
 GL or `--runtimes webgl2-swiftshader-to-opengles-llvmpipe` for ES.
 

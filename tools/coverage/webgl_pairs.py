@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from . import webgl, webgl_math, webgl_vectors
+from . import webgl, webgl_math, webgl_uniforms, webgl_vectors
 from .model import PAIR
 
 DEVICES = {"gles": "opengles-llvmpipe", "glsl": "opengl-llvmpipe"}
@@ -22,6 +22,8 @@ _DERIVATIVES = {"dFdx", "dFdy", "fwidth"}
 
 
 def measured_name(category, name):
+    if category == "resource":
+        return name in webgl_uniforms.NAMES
     if category == "function":
         return (
             name in webgl_vectors.cases()
@@ -35,7 +37,7 @@ def measured_name(category, name):
 def _scalar(feature):
     return (
         feature.stage == "compute"
-        and feature.category in webgl._SCALARS
+        and feature.category != "function"
         and not any(
             (
                 feature.signature,
@@ -91,6 +93,12 @@ def accepts(row):
     names = webgl._uniform_inputs(row)
     if _function(row.feature, "fragment"):
         return names == [webgl._function_input(row.feature)]
+    if row.feature.category == "resource":
+        return (
+            _scalar(row.feature)
+            and names == webgl_uniforms.inputs(row.feature.name)
+            and "layout(std140) uniform Params {" in row.sources[0]
+        )
     return _scalar(row.feature) and names in (["iin"], ["fin"], ["fin", "iin"])
 
 

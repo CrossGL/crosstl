@@ -653,7 +653,7 @@ def _params_rows():
 
 
 def test_webgl_parameter_blocks_require_a_complete_row_and_the_expected_stage():
-    from tools.coverage import webgl_uniforms
+    from tools.coverage import webgl_pairs, webgl_uniforms
 
     features = _params_rows()
     assert len(features) == len(webgl_uniforms.NAMES) == 26
@@ -661,7 +661,22 @@ def test_webgl_parameter_blocks_require_a_complete_row_and_the_expected_stage():
         native = runner._row_probe(feature, "webgl").source
         row = Result(feature, "input", "supported", sources=(native, "target"))
         assert execution.executable(row)
-        assert not execution.executable(replace(row, into="gles", direction="pair"))
+        assert not execution.executable(replace(row, into="wgsl", direction="pair"))
+        for target in ("gles", "glsl"):
+            partner = replace(feature, language=target)
+            assert webgl_pairs.matches(feature, partner)
+            assert not webgl_pairs.matches(feature, replace(partner, stage="vertex"))
+            assert not webgl_pairs.matches(feature, replace(partner, target="vulkan"))
+            pair = replace(row, into=target, direction="pair")
+            assert execution.executable(pair)
+            for other in (
+                probes.build(feature, "webgl").source,
+                native.replace("uniform Params {", "uniform Other {"),
+                native.replace("[32]", "[31]"),
+            ):
+                assert not execution.executable(
+                    replace(pair, sources=(other, "target"))
+                )
         assert not webgl.projection(replace(feature, stage="vertex"))
         assert not webgl.projection(replace(feature, target="other"))
         assert not execution.executable(
@@ -977,7 +992,7 @@ def test_projected_functions_require_the_exact_overload_and_preserve_the_body():
 def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
     if not os.environ.get(webgl.PACKAGE):
         pytest.skip("WebGL 2 browser worker is not configured")
-    from tools.coverage import features, issues, pairs, webgl_pairs
+    from tools.coverage import features, pairs
 
     catalog = {f.name: f for f in features.load("webgl", offline=True)}
     cases = []
@@ -1040,6 +1055,62 @@ def test_projected_fragments_on_the_real_browser_and_both_egl_contexts():
                     ),
                     "native",
                 )
+    _assert_draws(cases, expected)
+
+
+def test_projected_parameter_blocks_on_the_real_browser_and_both_egl_contexts():
+    if not os.environ.get(webgl.PACKAGE):
+        pytest.skip("WebGL 2 browser worker is not configured")
+    from tools.coverage import features, pairs
+
+    catalog = _params_rows()
+    cases, expected = [], []
+    for target in ("glsl", "gles"):
+        partners = {f.name: f for f in features.load(target, offline=True)}
+        for name, old, changed, failure in (
+            ("uniform-buffer", "fin[i] * scale", "fin[i] + scale", execution.DIVERGED),
+            ("uniform-bool-vector", "!g.x", "g.x", execution.DIVERGED),
+            ("uniform-array", "w[k]", "w[0]", execution.DIVERGED),
+            (
+                "uniform-row-major-array",
+                "[crossgl_index * 2].x",
+                "[crossgl_index * 2].z",
+                execution.DIVERGED,
+            ),
+            ("uniform-struct-array", "lights[2]", "lights[3]", execution.REBOUND),
+            (
+                "uniform-row-major-matrix",
+                "layout(row_major) mat3 m",
+                "mat3 m",
+                execution.REBOUND,
+            ),
+            (
+                "uniform-cbuffer-vector",
+                "float b0;\n    float b1;",
+                "float b1;\n    float b0;",
+                execution.REBOUND,
+            ),
+            ("uniform-std140-array", "e[2]", "e[3]", execution.REBOUND),
+        ):
+            row = pairs.run_pair(catalog[name], "webgl", target, partners[name])
+            assert execution.executable(row), row
+            native, shader = row.sources
+            assert old in shader
+            other = shader.replace(old, changed)
+            cases.extend((row, replace(row, sources=(native, other))))
+            expected.extend(((target, "pass"), (target, failure)))
+            if name == "uniform-buffer":
+                assert old in native
+                cases.append(
+                    replace(row, sources=(native.replace(old, changed), other))
+                )
+                expected.append((target, "native"))
+    _assert_draws(cases, expected)
+
+
+def _assert_draws(cases, expected):
+    from tools.coverage import issues, webgl_pairs
+
     results, used = execution.run(cases)
     assert set(used) == {webgl.RUNTIME, *webgl_pairs.DEVICES.values()}
     for row, (target, expect) in zip(results, expected, strict=True):

@@ -248,3 +248,31 @@ def test_std140_word_uploads_preserve_sign_nonfinite_values_stride_and_guards():
     assert webgl_pair_draw._version(False, "packHalf2x16") == "#version 420 core\n"
     assert webgl_pair_draw._version(False, "packUnorm2x16") == "#version 400 core\n"
     assert webgl_pair_draw._version(True, "packHalf2x16") == "#version 300 es\n"
+
+
+def test_only_the_webgl_translation_has_mesa_padding_and_the_expected_register_view():
+    from tools.coverage import webgl_pair_draw as draw
+    from tools.coverage import webgl_uniforms
+
+    inputs = SimpleNamespace(binding=0, index=3, size=512)
+    params = SimpleNamespace(binding=0, index=0, size=48)
+    blocks = {"Uniforms": inputs, "Params": params}
+    spec = webgl_uniforms.parameters("uniform-std140-array", "input")
+    assert spec["size"] == 9 and draw._block_size(spec) == 48
+    layout = draw._layout(blocks, ["fin"], spec)
+    assert layout["e[0]"] == (0x1406, 2, 0, 0, 16, 0, 0)
+    assert layout["d"] == (0x1406, 1, 0, 32, 0, 0, 0)
+    assert layout["fin[0]"] == (0x1406, 32, 3, 0, 16, 0, 0)
+    for changes in (dict(binding=1), dict(index=3), dict(size=36), dict(size=64)):
+        bad = SimpleNamespace(**{**vars(params), **changes})
+        assert draw._layout({**blocks, "Params": bad}, ["fin"], spec) is None
+    blocks.pop("Params")
+    assert draw._layout(blocks, ["fin"], spec) is None
+
+    spec = webgl_uniforms.parameters("uniform-row-major-array", "input")
+    assert spec["fields"][0][0] == "m[0]"
+    params.size = 64
+    inputs.size = 1024
+    layout = draw._layout({**blocks, "Params": params}, ["fin", "iin"], spec)
+    assert "m[0]" not in layout
+    assert layout["crossgl_cbuffer_registers[0]"] == (0x8DC8, 4, 0, 0, 16, 0, 0)

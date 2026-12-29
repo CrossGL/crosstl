@@ -6,11 +6,29 @@ import ctypes as ct
 import struct
 from contextlib import ExitStack
 
-from . import webgl_encoding
+from . import webgl_encoding, webgl_uniforms
 
 _I, _U, _P = ct.c_int, ct.c_uint, ct.c_void_p
 _FLOAT, _VEC4 = 0x1406, 0x8B52
 _FIELDS = {"fin": (_FLOAT, "f"), "iin": (0x1404, "i"), "uin": (0x1405, "I")}
+_TYPES = {
+    "FLOAT": _FLOAT,
+    "FLOAT_VEC2": 0x8B50,
+    "FLOAT_VEC3": 0x8B51,
+    "FLOAT_VEC4": _VEC4,
+    "FLOAT_MAT2": 0x8B5A,
+    "FLOAT_MAT3": 0x8B5B,
+    "FLOAT_MAT4": 0x8B5C,
+    "FLOAT_MAT2x3": 0x8B65,
+    "INT": _FIELDS["iin"][0],
+    "INT_VEC4": 0x8B55,
+    "UNSIGNED_INT": _FIELDS["uin"][0],
+    "UNSIGNED_INT_VEC4": 0x8DC8,
+    "BOOL": 0x8B56,
+    "BOOL_VEC2": 0x8B57,
+    "BOOL_VEC4": 0x8B59,
+}
+_UNIFORM_MATRIX_STRIDE, _UNIFORM_IS_ROW_MAJOR = 0x8A3D, 0x8A3E
 _UNIFORM_OFFSET, _UNIFORM_ARRAY_STRIDE, _UNIFORM_BLOCK_INDEX = 0x8A3B, 0x8A3C, 0x8A3A
 _ACTIVE_UNIFORMS, _ACTIVE_UNIFORM_BLOCKS = 0x8B86, 0x8A36
 _FRAMEBUFFER, _RENDERBUFFER, _COLOR0 = 0x8D40, 0x8D41, 0x8CE0
@@ -23,37 +41,87 @@ void main() {
 """
 
 
-def _interface(driver, program, names):
-    """Require one vec4 output and the exact std140 equivalent of the loose arrays."""
+def _param_field(index, name, kind, offset, count=1, stride=0, matrix=0, row=False):
+    return name, (
+        _TYPES[kind],
+        count,
+        index,
+        4 * offset,
+        4 * stride,
+        4 * matrix,
+        int(row),
+    )
+
+
+def _block_size(params):
+    # Unlike ANGLE's last-field extent the Mesa block includes std140 tail padding.
+    return 16 * ((params["size"] + 3) // 4)
+
+
+def _layout(program, names, params):
+    if "Uniforms" not in program:
+        return None
+    block = program["Uniforms"]
+    if block.binding != 0 or block.size != 512 * len(names):
+        return None
+    expected = {
+        f"{name}[0]": (_FIELDS[name][0], 32, block.index, 512 * i, 16, 0, 0)
+        for i, name in enumerate(names)
+    }
+    if params:
+        if "Params" not in program:
+            return None
+        constants = program["Params"]
+        if (
+            constants.binding != 0
+            or constants.size != _block_size(params)
+            or constants.index == block.index
+        ):
+            return None
+        fields = params["fields"]
+        if params["registers"]:
+            fields = [
+                (
+                    "crossgl_cbuffer_registers[0]",
+                    "UNSIGNED_INT_VEC4",
+                    0,
+                    params["size"] // 4,
+                    4,
+                )
+            ]
+        expected.update(_param_field(constants.index, *field) for field in fields)
+    return expected
+
+
+def _interface(driver, program, names, params):
+    """Check every active member of both std140 blocks and the single output."""
     gl = driver._gl
     count = _I()
     driver.glGetProgramiv(program.glo, _ACTIVE_UNIFORM_BLOCKS, ct.byref(count))
-    if count.value != 1 or "Uniforms" not in program:
+    if count.value != 1 + bool(params):
         return False
-    block = program["Uniforms"]
+    expected = _layout(program, names, params)
     driver.glGetProgramiv(program.glo, _ACTIVE_UNIFORMS, ct.byref(count))
-    n = len(names)
-    if count.value != n or block.binding != 0 or block.size != 512 * n:
+    if not expected or count.value != len(expected):
         return False
+    n = len(expected)
     uniform = gl("glGetActiveUniform", None, _U, _U, _I, _P, _P, _P, _P)
-    indices = []
-    expected = {f"{name}[0]": _FIELDS[name][0] for name in names}
-    for i in range(n):
-        name, size, kind = ct.create_string_buffer(64), _I(), _U()
-        uniform(program.glo, i, len(name), None, ct.byref(size), ct.byref(kind), name)
-        key = name.value.decode()
-        if size.value != 32 or expected.pop(key, None) != kind.value:
-            return False
-        indices.append(names.index(key[:-3]))
     properties = gl("glGetActiveUniformsiv", None, _U, _I, _P, _U, _P)
-    for prop, values in (
-        (_UNIFORM_BLOCK_INDEX, [block.index] * n),
-        (_UNIFORM_OFFSET, [512 * i for i in indices]),
-        (_UNIFORM_ARRAY_STRIDE, [16] * n),
+    columns = []
+    for prop in (
+        _UNIFORM_BLOCK_INDEX,
+        _UNIFORM_OFFSET,
+        _UNIFORM_ARRAY_STRIDE,
+        _UNIFORM_MATRIX_STRIDE,
+        _UNIFORM_IS_ROW_MAJOR,
     ):
         actual = (_I * n)()
         properties(program.glo, n, (_U * n)(*range(n)), prop, actual)
-        if list(actual) != values:
+        columns.append(actual)
+    for i, layout in enumerate(zip(*columns)):
+        name, size, kind = ct.create_string_buffer(64), _I(), _U()
+        uniform(program.glo, i, len(name), None, ct.byref(size), ct.byref(kind), name)
+        if expected.pop(name.value.decode(), None) != (kind.value, size.value, *layout):
             return False
 
     # Both desktop GL 4.5 and ES 3.2 support program interface queries.
@@ -115,10 +183,17 @@ def _render(driver, context, source, names, samples, feature):
                 vertex_shader=source.splitlines()[0] + _VERTEX, fragment_shader=source
             )
         )
-        if not _interface(driver, program, names):
+        # Use the translation layout of this WebGL input, including its one
+        # row-major array represented by four uvec4 registers.
+        params = (
+            webgl_uniforms.parameters(feature, "input")
+            if feature in webgl_uniforms.NAMES
+            else None
+        )
+        if not _interface(driver, program, names, params):
             return {
                 "rebound": (
-                    "expected the std140 Uniforms block and one vec4 at location 0"
+                    "expected the declared std140 blocks and one vec4 at location 0"
                 )
             }
         vao = own(context.vertex_array(program, []))
@@ -126,8 +201,18 @@ def _render(driver, context, source, names, samples, feature):
         _framebuffer(driver._gl, color, stack)
         buffer = own(context.buffer(reserve=512 * len(names)))
         buffer.bind_to_uniform_block(0)
+        if params:
+            # Both uniform blocks default to binding zero. The two validated
+            # program-local indices are independent of these binding points.
+            program["Params"].binding = 1
+            constants = own(context.buffer(reserve=_block_size(params)))
+            constants.bind_to_uniform_block(1)
         for k in range(16):
             buffer.write(_uniforms(names, samples, k, feature))
+            if params:
+                data = struct.pack(f'{params["size"]}I', *params["rows"][k])
+                upload = data.ljust(_block_size(params), b"\xa5")
+                constants.write(upload)
             context.viewport = (k + 1, 1, 1, 1)
             vao.render(vertices=3)
         pixels = (ct.c_float * (18 * 3 * 4))()
@@ -138,6 +223,8 @@ def _render(driver, context, source, names, samples, feature):
         before, after = 19 * 4, 35 * 4
         if pixels[:before] + pixels[after:] != list(_SENTINEL) * 38:
             return {"unrun": "unexpected framebuffer guard pixels"}
+        if params and constants.read() != upload:
+            return {"rebound": "uniform block contents changed during the draw"}
         if feature in webgl_encoding.WORD_OUTPUTS:
             # Read the same bits as Chromium's Uint32Array view of the attachment.
             pixels = (ct.c_uint32 * len(pixels)).from_buffer(pixels)
