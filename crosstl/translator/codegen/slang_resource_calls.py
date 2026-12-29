@@ -5,7 +5,6 @@ from .slang_projected_compare import (
     generate_slang_projected_compare,
     is_slang_projected_compare,
 )
-from .slang_value_types import CONVERTIBLE_NUMBERS
 
 
 class SlangResourceCallsMixin:
@@ -696,8 +695,8 @@ class SlangResourceCallsMixin:
         # Metal stores the float of a depth comparison in a half; Slang converts it.
         if expected_type in {result_type, result_type.replace("float", "half")}:
             return None
-        if {expected_type, result_type} <= CONVERTIBLE_NUMBERS:
-            return None
+        if {expected_type, result_type} == {"int", "uint"}:
+            return None  # Metal's counts are ``uint``.
         if self.resource_query_result_cast_type(result_type) is not None:
             return None
         return f"returns {result_type} but target expects {expected_type}"
