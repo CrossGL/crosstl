@@ -63,10 +63,11 @@ class MetalOperandMixin:
             if converted is not None:
                 return converted
         parent_precedence = self.binary_precedence.get(parent_op, 0)
-        parenthesize_equal = bool(
+        # ``a < b < c >> (d)`` would read as a call of ``a<b<c>>``.
+        parenthesize_equal = isinstance(operand, BinaryOpNode) and (
             is_right
-            and isinstance(operand, BinaryOpNode)
             and (parent_op not in {"&&", "||"} or operand.op != parent_op)
+            or operand.op == "<"
         )
         return self.generate_precedence_operand(
             operand,

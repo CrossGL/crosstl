@@ -312,7 +312,7 @@ def test_compound_copy_in_accepts_buffer_load_operands(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "value", ["indices[i++] * strides[0]", "indices[0] * strides[axes[i++]]"]
+    "value", ["indices[acc++] * strides[0]", "indices[0] * strides[axes[acc++]]"]
 )
 def test_compound_copy_in_checks_buffer_load_arguments(tmp_path, value):
     from crosstl import translate
@@ -321,6 +321,24 @@ def test_compound_copy_in_checks_buffer_load_arguments(tmp_path, value):
     source.write_text(METAL_BUFFER_COMPOUND.replace("VALUE", value))
     with pytest.raises(DirectXContextualConversionError, match="right operand"):
         translate(str(source), backend="directx", format_output=False)
+
+
+@pytest.mark.parametrize(
+    "value, written",
+    [
+        ("indices[i++] * strides[0]", "indices[i++]"),
+        ("indices[0] * strides[axes[i++]]", "axes[i++]"),
+    ],
+)
+def test_compound_copy_in_accepts_effects_on_other_variables(tmp_path, value, written):
+    from crosstl import translate
+
+    source = tmp_path / "offsets.metal"
+    source.write_text(METAL_BUFFER_COMPOUND.replace("VALUE", value))
+    generated = translate(str(source), backend="directx", format_output=False)
+    assert "__crossgl_integer_compound(acc, " in generated
+    assert generated.count(written) == 1, generated
+    _compile(generated, "directx", tmp_path)
 
 
 def test_optimized_dxc_preserves_indexed_copyback_values(tmp_path):

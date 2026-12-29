@@ -251,6 +251,8 @@ def evaluate_literal_int_expression(
         return _evaluate_literal_int_text_expression(expr, constants)
 
     class_name = expr.__class__.__name__
+    if "Assignment" in class_name:
+        return None  # ``n[0] = 8`` has the value 8, but it also stores it.
     if hasattr(expr, "value"):
         value = getattr(expr, "value")
         parsed = evaluate_literal_int_expression(value, constants)

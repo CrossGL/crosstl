@@ -12,11 +12,11 @@ from ..ast import (
     BlockNode,
     FunctionCallNode,
     IdentifierNode,
-    LiteralNode,
     MatchNode,
     MemberAccessNode,
     PointerReinterpretNode,
     TernaryOpNode,
+    UnaryOpNode,
     VariableNode,
     WaveOpNode,
 )
@@ -30,6 +30,7 @@ from .pointer_reinterpret import (
     scalar_storage_layout,
 )
 from .precise_dataflow import declaration_is_precise
+from .spirv_literal_context import is_literal_operand
 from .spirv_shading_rate import shading_rate_flag_value
 from .spirv_single_evaluation import (
     recording_subscript_indices,
@@ -214,7 +215,9 @@ class SpirvLocalDeclarationMixin:
             return self.register_primitive_type("int")
         if isinstance(expr, float):
             return self.register_primitive_type("float")
-        if isinstance(expr, LiteralNode):
+        if is_literal_operand(expr):
+            while isinstance(expr, UnaryOpNode):
+                expr = expr.operand
             literal_type = self.convert_type_node_to_string(expr.literal_type)
             primitive_type = self.normalize_primitive_name(literal_type)
             if primitive_type in self.INTEGER_TYPE_NAMES:

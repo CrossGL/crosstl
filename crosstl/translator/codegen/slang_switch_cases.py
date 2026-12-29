@@ -1,18 +1,46 @@
-"""The scope of the declarations a Slang ``switch`` case makes.
+"""The cases of a Slang ``switch``: their scopes, and the bodies that a case falls into.
 
 A ``case`` label opens no scope in Slang, HLSL or C: every case of a ``switch`` shares the braces of the ``switch``
 body. Sources that declare a local of the same name in two cases (``case 0: { float t; ... } case 1: { int t; ... }``)
 give each case its own braces, and CrossGL keeps the case's statements without them, so the Slang generator writes
 the braces back. A case is braced when it declares a local at its top level and no later case reads that local, as
 a case that falls through into the next one may share it.
+
+slangc writes invalid SPIR-V for ``case 1: v = 1; case 2: w = 2; break;`` ("Case construct has invalid branch to
+block"), and drivers refuse its pipeline. A body that can reach its end therefore ends with a copy of the statements
+that it falls into. Labels without a body of their own stay as they are.
 """
 
 from __future__ import annotations
 
 from ..ast import BlockNode, CaseNode, VariableNode
 from .specialization_constants import identifier_names
+from .wgsl_switch_clauses import ends_in_jump
 
-__all__ = ["slang_case_needs_scope"]
+__all__ = ["slang_case_needs_scope", "slang_cases_without_fall_through"]
+
+
+def slang_cases_without_fall_through(generator, cases):
+    """``cases`` with the statements that a body falls into written at its end."""
+    result = list(cases)
+    following = None
+    for position in range(len(cases) - 1, -1, -1):
+        case = cases[position]
+        if not isinstance(case, CaseNode):
+            continue
+        statements = list(generator.get_statements(case.statements))
+        if not statements:
+            continue
+        if following and not ends_in_jump(statements):
+            # Braces keep the locals of the copy apart from those of this case.
+            statements += (
+                [BlockNode(following)]
+                if _top_level_declarations(following)
+                else following
+            )
+            result[position] = CaseNode(case.value, statements)
+        following = statements
+    return result
 
 
 def _top_level_declarations(statements):

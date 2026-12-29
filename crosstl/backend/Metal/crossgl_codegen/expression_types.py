@@ -1057,9 +1057,7 @@ class MetalExpressionTypeMixin:
             false_descriptor = self.metal_source_overload_type_descriptor(false_type)
             if true_descriptor == false_descriptor:
                 return true_type
-            if self.binary16_widening_profile is not None:
-                return self.metal_scalar_binary_result_type("+", true_type, false_type)
-            return None
+            return self.metal_scalar_binary_result_type("+", true_type, false_type)
         if isinstance(expr, PostfixOpNode):
             return self.expression_metal_type(expr.operand)
         if isinstance(expr, UnaryOpNode):

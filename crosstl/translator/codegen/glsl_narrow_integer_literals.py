@@ -42,7 +42,10 @@ def _integer_literal(expr):
 
 
 def narrowed_integer_literal(generator, expr, expected_type):
-    """``expr`` spelled as a ``uint``/``int`` literal when it is a 64-bit literal of a value that type holds."""
+    """``expr`` spelled as a ``uint``/``int`` literal when it is a 64-bit literal.
+
+    A value that the type cannot hold wraps: ``int x = 4294967295`` is -1.
+    """
     literal = _integer_literal(expr) if expected_type is not None else None
     if literal is None:
         return None
@@ -53,9 +56,10 @@ def narrowed_integer_literal(generator, expr, expected_type):
     if target is None:
         return None
     low, high, suffix = target
-    if not low <= value <= high:
-        return None
-    return f"{value}{suffix}"
+    value = (value - low) % (high - low + 1) + low
+    if value == low and low < 0:
+        return f"({low + 1} - 1)"
+    return f"({value})" if value < 0 else f"{value}{suffix}"
 
 
 def widened_integer_literal(generator, expr, expected_type):
