@@ -97,14 +97,6 @@ def _declares_builtin_name(ast: Any) -> bool:
     )
 
 
-def _workgroup_sized_arrays(ast: Any) -> list:
-    return [
-        node
-        for node in walk_ast_values(ast)
-        if isinstance(node, ArrayType) and _references_builtin(node.size)
-    ]
-
-
 def program_reads_workgroup_size_outside_entries(ast: Any) -> bool:
     """Whether a declaration or helper function, rather than an entry, reads the built-in ``gl_WorkGroupSize``."""
     if _declares_builtin_name(ast):
@@ -509,21 +501,26 @@ def fold_workgroup_size_extents(
             )
         return bool(_referenced_names(size) & dependent_names)
 
-    def find_dependent_arrays(program):
-        if target != "SPIR-V":
-            return []
-        return [
-            array
-            for array in walk_ast_values(program)
-            if isinstance(array, ArrayType)
-            and not _references_builtin(array.size)
-            and dependent_extent(array)
-        ]
+    def sized_arrays(program, taken_names=None):
+        """Find both kinds of extent and reserve names on the copy before any edits."""
+        for node in walk_ast_values(program):
+            if taken_names is not None and isinstance(getattr(node, "name", None), str):
+                taken_names.add(node.name)
+            if isinstance(node, ArrayType):
+                if _references_builtin(node.size):
+                    yield node, True
+                elif dependent_names and dependent_extent(node):
+                    yield node, False
 
-    if not _workgroup_sized_arrays(ast) and not find_dependent_arrays(ast):
+    if next(sized_arrays(ast), None) is None:
         return ast
     ast = deepcopy(ast)
-    dependent_arrays = find_dependent_arrays(ast)
+    taken_names = set()
+    workgroup_arrays, dependent_arrays = [], []
+    for array, reads_builtin in sized_arrays(ast, taken_names):
+        # Direct reads are folded first, including when a dependent array
+        # appeared earlier in the source.
+        (workgroup_arrays if reads_builtin else dependent_arrays).append(array)
     sizes = program_workgroup_size(ast, target)
     spirv_components = _spirv_workgroup_components(ast) if target == "SPIR-V" else None
 
@@ -542,11 +539,6 @@ def fold_workgroup_size_extents(
             f"translation time because {reason}; {target} array sizes must be integer constants"
         )
 
-    taken_names = {
-        node.name
-        for node in walk_ast_values(ast)
-        if isinstance(getattr(node, "name", None), str)
-    }
     extent_constants: dict[str, str] = {}
 
     def name_extent(size: Any) -> str:
@@ -604,7 +596,7 @@ def fold_workgroup_size_extents(
             return _uint_literal(1)
         return IdentifierNode(name_extent(size))
 
-    for array in _workgroup_sized_arrays(ast):
+    for array in workgroup_arrays:
         if spirv_components is not None:
             array.size = spirv_extent(array.size)
         else:
