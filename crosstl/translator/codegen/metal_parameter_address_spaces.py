@@ -345,6 +345,12 @@ class MetalParameterAddressSpaceMixin:
             )
             if address_space is None:
                 return None
+            if address_space == "threadgroup":
+                # An array parameter decays to a pointer to the caller's shared
+                # elements, whose physical width also has to match pointer fields.
+                mapped_type = self.metal_native_storage_declaration_type(
+                    raw_param_type, mapped_type
+                )
             address_space = self.readonly_qualified_address_space(address_space, node)
             if binding is not None and shader_type in {
                 "vertex",
