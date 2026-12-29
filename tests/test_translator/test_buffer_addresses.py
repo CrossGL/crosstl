@@ -1,9 +1,13 @@
 """Addresses of the buffers that a kernel takes: their low bits are known, and nothing else is."""
 
+from types import SimpleNamespace
+
 import pytest
 
 import crosstl
+from crosstl.translator import ast as A
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
+from crosstl.translator.semantics.pointer_addresses import AddressWriter
 from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 CUDA = """
@@ -116,3 +120,75 @@ extern "C" __global__ void go(int* d) {
         tmp_path, source, target, [("i", [0, 7, 0])], 1, suffix=".cu"
     )
     assert [*written] == [7, 7, 5]
+
+
+@pytest.mark.parametrize("target", ["directx", "vulkan", "wgsl"])
+def test_multiple_masks_of_the_same_address(tmp_path, target):
+    source = """
+extern "C" __global__ void go(const float* src, int* out) {
+    size_t addr = (size_t)(src + int(src[0]));
+    out[0] = int(addr & 7);
+    out[1] = int(addr % 16);
+}
+"""
+    buffers = [("f", [3.0, 0.0, 0.0, 0.0]), ("i", [-7, -7, -7])]
+    _, written = kernel_values(tmp_path, source, target, buffers, 1, suffix=".cu")
+    assert [*written] == [4, 12, -7]
+
+
+@pytest.mark.parametrize(
+    "last", ["out[1] = int(addr);", "addr += 4; out[1] = int(addr & 15);"]
+)
+def test_a_later_use_of_an_address_can_prevent_lowering(tmp_path, last):
+    path = tmp_path / "go.cu"
+    path.write_text(f"""
+extern "C" __global__ void go(const float* src, int* out) {{
+    size_t addr = (size_t)(src + int(src[0]));
+    out[0] = int(addr & 7);
+    {last}
+}}
+""")
+    with pytest.raises(PointerReinterpretationError, match="address of a pointer"):
+        crosstl.translate(str(path), "vulkan", format_output=False)
+
+
+def test_address_queries_do_not_rescan_the_function_for_each_operand():
+    class Body(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    kind = A.PrimitiveType("uint")
+    pointer = A.IdentifierNode("p")
+    cast = A.CastNode(pointer, kind)
+    body = Body([A.VariableNode("bits", kind, cast)])
+    body.extend(A.VariableNode("shadow", kind, cast) for _ in range(3))
+    parents = {}
+    reads = [A.IdentifierNode("bits") for _ in range(128)]
+    for read in reads:
+        mask = A.BinaryOpNode(read, "&", A.LiteralNode(7, kind))
+        parents[id(read)] = mask
+        body.extend([mask, read])
+
+    class Writer(AddressWriter):
+        checks = 0
+
+        def _under_low_bits(self, node):
+            self.checks += 1
+            return super()._under_low_bits(node)
+
+    writer = Writer()
+    writer.instance = object()
+    writer.info = SimpleNamespace(nodes=body, parents=parents, pointers={"p"})
+    writer.lowering = SimpleNamespace(
+        pointer=lambda _instance, value: value if value is pointer else None
+    )
+    assert not writer._holds_address("p")
+    assert not writer._holds_address("shadow")
+    assert all(not writer._holds_address(f"missing{i}") for i in range(128))
+    assert body.scans == 1
+    assert all(writer._address_type(read) is kind for read in reads)
+    assert body.scans <= 2
+    assert writer.checks == len(reads)

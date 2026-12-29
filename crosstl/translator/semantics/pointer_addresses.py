@@ -17,6 +17,7 @@ its uses is such an expression. :func:`refuse_addresses` refuses every other use
 from __future__ import annotations
 
 import itertools
+from functools import cached_property
 
 from .. import ast as A
 from ..codegen.generic_pointer_deduction import STRUCTURED_BUFFER_TYPE_NAMES
@@ -147,16 +148,34 @@ class AddressWriter:
             self._place_of(node) is not None or self._reads_address(value)
         )
 
+    @cached_property
+    def _address_declarations(self):
+        """Index the function once. A shadowed name has no unique declaration."""
+        unique = {}
+        for node in self.info.nodes:
+            if isinstance(node, A.VariableNode):
+                unique[node.name] = None if node.name in unique else node
+        return unique
+
+    @cached_property
+    def _unmasked_names(self):
+        """Find the first unsafe use of each name, only if a local holds an address."""
+        unmasked = set()
+        for node in self.info.nodes:
+            if (
+                isinstance(node, A.IdentifierNode)
+                and node.name not in unmasked
+                and not self._under_low_bits(node)
+            ):
+                unmasked.add(node.name)
+        return unmasked
+
     def _holds_address(self, name):
         """Whether ``name`` is a variable that :meth:`address_variable` writes."""
-        declared = [
-            node
-            for node in self.info.nodes
-            if isinstance(node, A.VariableNode) and node.name == name
-        ]
-        if len(declared) != 1 or name in self.info.pointers:
+        if name in self.info.pointers:
             return False
-        value = getattr(declared[0], "initial_value", None)
+        declared = self._address_declarations.get(name)
+        value = getattr(declared, "initial_value", None)
         return (
             value is not None
             and not isinstance(value, A.IdentifierNode)
@@ -166,11 +185,7 @@ class AddressWriter:
 
     def _only_low_bits(self, name):
         """Whether each use of the variable ``name`` reads low bits, and none changes it."""
-        return all(
-            self._under_low_bits(node)
-            for node in self.info.nodes
-            if isinstance(node, A.IdentifierNode) and node.name == name
-        )
+        return name not in self._unmasked_names
 
     def _under_low_bits(self, node):
         part, parent = node, self.info.parents.get(id(node))
@@ -209,11 +224,7 @@ class AddressWriter:
             known = [side for side in sides if side is not None]
             return max(known, key=lambda t: type_from_node(t).bits, default=None)
         if isinstance(node, A.IdentifierNode) and self._holds_address(node.name):
-            declared = next(
-                item
-                for item in self.info.nodes
-                if isinstance(item, A.VariableNode) and item.name == node.name
-            )
+            declared = self._address_declarations[node.name]
             return self._address_type(declared.initial_value)
         return None
 
