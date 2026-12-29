@@ -90,6 +90,57 @@ def test_opengl_keeps_desktop_spellings(tmp_path):
     _validate(tmp_path, code, "frag")
 
 
+@pytest.mark.parametrize(
+    ("backend", "kind"),
+    [("webgl", "half"), ("gles", "half"), ("opengl", "half"), ("opengl", "bfloat")],
+)
+def test_rounding_a_constant_expression_can_require_a_function_call(
+    tmp_path, backend, kind
+):
+    source = """
+#include <metal_stdlib>
+using namespace metal;
+fragment float4 shade() {
+    constexpr TYPE nits = 100 / 10000.0;
+    constexpr float brighter = nits * 2.0;
+    constexpr TYPE dim = 0.125;
+    return float4(nits, brighter, dim, 1.0);
+}
+"""
+    code = _translate(tmp_path, source.replace("TYPE", kind), ".metal", backend)
+    assert f"float nits = crossgl_round_{kind}1(" in code
+    assert "const float nits" not in code
+    assert "float brighter =" in code and "const float brighter" not in code
+    assert "const float dim = 0.125;" in code
+    _validate(tmp_path, code, "frag")
+
+
+def test_renamed_rounding_helper_also_prevents_const(tmp_path):
+    source = """
+fragment float4 shade() {
+    constexpr half crossgl_round_half1 = 100 / 10000.0;
+    return float4(crossgl_round_half1);
+}
+"""
+    code = _translate(tmp_path, source, ".metal", "webgl")
+    assert re.search(
+        r"(?<!const )float crossgl_round_half1 = crossgl_round_half1_\d+\(", code
+    )
+    _validate(tmp_path, code, "frag")
+
+
+def test_modern_desktop_glsl_keeps_const_on_a_rounded_value(tmp_path):
+    source = """
+kernel void shade(device float* outp [[buffer(0)]]) {
+    constexpr half nits = 100 / 10000.0;
+    outp[0] = nits;
+}
+"""
+    code = _translate(tmp_path, source, ".metal", "opengl")
+    assert "const float nits = crossgl_round_half1(" in code
+    _validate(tmp_path, code, "comp")
+
+
 LITERAL_CONVERSION_CGL = """
 shader main {
     compute {

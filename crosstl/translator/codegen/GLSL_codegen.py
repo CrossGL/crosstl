@@ -9197,13 +9197,8 @@ class GLSLCodeGen(
                     self.local_variable_qualifier(stmt).split()
                 ):
                     return f"{indent_str}{declaration};\n{dynamic_init}"
-                compile_time_initializer = (
-                    self.glsl_narrow_compile_time_integer_initializer(stmt, var_type)
-                )
-                init_expr = compile_time_initializer or (
-                    self.generate_expression_with_expected(initial_value, var_type)
-                )
-                return f"{indent_str}{declaration} = {init_expr};\n"
+                local = self.glsl_initialized_local(stmt, var_type, declaration)
+                return f"{indent_str}{local}\n"
             else:
                 return f"{indent_str}{declaration};\n"
         elif isinstance(stmt, ArrayNode):

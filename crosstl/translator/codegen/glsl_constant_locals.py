@@ -85,6 +85,26 @@ class GLSLConstantLocalsMixin:
             getattr(self, "current_glsl_extensions", ()) or (),
         )
 
+    def glsl_initialized_local(self, node, var_type, declaration):
+        value = self.glsl_narrow_compile_time_integer_initializer(
+            node, var_type
+        ) or self.generate_expression_with_expected(node.initial_value, var_type)
+        # A source constant can acquire a user-defined rounding call during
+        # lowering. Check the allocated names so literal folds stay constant
+        # and a name collision cannot hide the call.
+        if node.name in self.glsl_constant_locals and any(
+            helper and re.search(rf"\b{re.escape(helper)}\(", value)
+            for helper in (
+                *self.glsl_half_helper_names.values(),
+                *self.glsl_bfloat_helper_names.values(),
+                self.glsl_bfloat_integer_helper_name,
+            )
+        ):
+            self.glsl_constant_locals -= {node.name}
+            if not self.glsl_computed_const_allowed():
+                declaration = declaration.removeprefix("const ")
+        return f"{declaration} = {value};"
+
     def glsl_constant_name(self, name):
         if name in self.local_variable_types and name not in self.glsl_constant_locals:
             return False
