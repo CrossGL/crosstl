@@ -44,10 +44,13 @@ def test_feedback_needs_one_known_position_input(name):
         dict(stage="geometry"),
         dict(target="vulkan"),
         dict(extension="unknown"),
+        dict(language="crossgl"),
     ):
-        assert not execution.executable(
-            replace(row, feature=replace(row.feature, **changes))
-        )
+        invalid = replace(row, feature=replace(row.feature, **changes))
+        assert not gles_feedback.accepts(invalid)
+        # Desktop rows can have a separate Vulkan reader.
+        if invalid.feature.language != "glsl":
+            assert not execution.executable(invalid)
     native = row.sources[0]
     for before, after in (
         ("location = 0", "location = 1"),
