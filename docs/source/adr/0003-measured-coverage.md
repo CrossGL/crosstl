@@ -283,7 +283,9 @@ vertex module reported by ANGLE through `WEBGL_debug_shaders`. Both modules must
 mark the same live position member with `Invariant` and `BuiltIn Position`. An
 unavailable module leaves the comparison unmeasured. Ten fragment probes use a four-by-four floating-point framebuffer.
 They check pixel centers, discard, both face orientations, flat interpolation, point coordinates,
-both color attachments and exact depth equality. The centroid check resolves a triangle
+both color attachments and exact depth equality. For discard the left half must
+preserve two distinct background colors while the right half must write identical
+pixels on both draws. The centroid check resolves a triangle
 edge with only one of four samples covered. A multiview draw checks each layer's
 view ID by reattaching its texture layer to a normal framebuffer. Unsupported
 attachments leave those probes unmeasured. The host verifies the native values before
