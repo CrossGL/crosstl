@@ -136,7 +136,7 @@ def test_block_union_member_without_a_known_layout_is_refused():
             }
             """)
     assert error.value.type_name == "<unnamed union>"
-    assert "union storage layout cannot be proven for sampler" in str(error.value)
+    assert "unresolved or unsupported type 'sampler'" in str(error.value)
 
 
 def test_block_union_with_an_atomic_member_has_the_size_of_its_value():
@@ -147,7 +147,8 @@ def test_block_union_with_an_atomic_member_has_the_size_of_its_value():
             return value.word;
         }
         """)
-    assert "uint CrossGLUnionStorage;" in crossgl
+    assert "@union_layout(4, 4, little_endian, metal)" in crossgl
+    assert "@union_member_layout(0, 4, 4) uint counter;" in crossgl
 
 
 def test_union_layout_rounds_the_largest_member_to_the_strictest_alignment():
