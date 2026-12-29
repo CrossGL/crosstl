@@ -689,7 +689,7 @@ class MetalReferenceAliasMixin:
             code,
             call_start,
             enclosing_return_type=enclosing_return_type,
-        ):
+        ) or self._writes_through_a_constant_reference(code, call_start, method):
             self._reject_reference_returning_method_call(
                 code, struct, method, arg_open, arg_close
             )
@@ -867,6 +867,37 @@ class MetalReferenceAliasMixin:
                 self._normalize_template_argument_text(enclosing_return_type),
             )
         )
+
+    def _writes_through_a_constant_reference(
+        self, code: str, call_start: int, method: _MetalStructMethod
+    ) -> bool:
+        """Whether a local reference to constant data takes the object of the call at ``call_start`` and is written."""
+        boundary = max(code.rfind(token, 0, call_start) for token in (";", "{", "}"))
+        bound = re.search(
+            r"(?P<type>.*)&\s*(?P<name>[A-Za-z_]\w*)\s*=\s*$",
+            code[boundary + 1 : call_start],
+            re.DOTALL,
+        )
+        if bound is None or not re.search(
+            r"\bconst\b", bound["type"] + " " + method.return_type
+        ):
+            return False
+        scopes = self._find_lexical_brace_scopes(code)
+        _start, end = self._innermost_lexical_scope(scopes, call_start, len(code))
+        masked = self._mask_comments_and_literals(code[:end])
+        for use in re.finditer(rf"\b{re.escape(bound['name'])}\b", masked[call_start:]):
+            start, stop = call_start + use.start(), call_start + use.end()
+            before = masked[call_start:start].rstrip()
+            if self._is_member_identifier_context(masked, start):
+                continue
+            if before[-1:].isalnum() and not before.endswith(("return", "else")):
+                return False  # A declaration of the same name.
+            access = self._reference_capture_access_end(code, masked, stop, end)
+            if before.endswith(("++", "--")) or re.match(
+                r"\+\+|--|(?:<<|>>|[+\-*/%&|^])?=(?!=)", masked[access:end]
+            ):
+                return True
+        return False
 
     def _enclosing_function_returns_reference(self, code: str, position: int) -> bool:
         """Whether the free function around ``position`` returns a reference; ``True`` when there is none."""

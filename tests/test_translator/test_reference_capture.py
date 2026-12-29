@@ -9,6 +9,7 @@ import pytest
 from crosstl import translate
 from crosstl.backend.Metal.preprocessor import MetalPreprocessor, MetalStructMethodError
 from crosstl.project import build_native_loader_dispatch_request
+from tests.kernel_value_helpers import kernel_values
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_metal_builtin_ownership import _compile
 from tests.test_translator.test_software_subgroup_product import _package
@@ -278,36 +279,54 @@ def test_reference_capture_executes(tmp_path, case):
     )
 
 
-@pytest.mark.parametrize(
-    "operation",
-    (
-        "thread uint2* escaped = &accum;",
-        "thread uint& escaped = accum[0];",
-        "{ uint2 accum = uint2(0); seen = accum[0]; }",
+# Other uses of the reference: its address, and a variable of the same name in an inner block.
+OTHER_USES = {
+    "address": (
+        "stable",
+        "accum[0] += uint(delta); accum[1] *= 3u;",
+        "thread uint2* escaped = &accum; (*escaped)[0] += uint(delta); (*escaped)[1] *= 3u;",
+        lambda initial: [initial + 3, 21, 99, 101, 1],
     ),
-)
-def test_reference_capture_rejects_unproven_alias_uses(operation):
-    source = _source("stable").replace(
-        "accum[0] += uint(delta); accum[1] *= 3u;", operation
+    "shadow": (
+        "stable",
+        "accum[0] += uint(delta); accum[1] *= 3u;",
+        "{ uint2 accum = uint2(5u); accum[0] += 1u; seen = accum[0]; } accum[1] = seen;",
+        lambda initial: [initial, 6, 99, 101, 1],
+    ),
+    "readonly-address": (
+        "kernel-loop",
+        "for (short k = 0; k < 2; k++) { engine.seen += view[k]; }",
+        "thread const uint2* escaped = &view; engine.seen += (*escaped)[0];",
+        lambda initial: [initial, 7, 99, 101, initial + 99],
+    ),
+    "readonly-shadow": (
+        "kernel-loop",
+        "for (short k = 0; k < 2; k++) { engine.seen += view[k]; }",
+        "{ uint2 view = uint2(4u); view[0] += 1u; engine.seen += view[0]; }",
+        lambda initial: [initial, 7, 99, 101, 10],
+    ),
+}
+
+
+@pytest.mark.parametrize("target", ["vulkan", "directx", "opengl", "wgsl", "slang"])
+@pytest.mark.parametrize("use", OTHER_USES)
+def test_reference_capture_names_the_object(tmp_path, use, target):
+    case, usual, operation, expected = OTHER_USES[use]
+    source = _source(case)
+    assert usual in source
+    buffers = [("I", list(INPUTS)), ("I", [0] * 9 + [7] * 20)]
+    values = kernel_values(
+        tmp_path, source.replace(usual, operation), target, buffers, len(INPUTS)
     )
-    with pytest.raises(MetalStructMethodError) as error:
-        MetalPreprocessor().preprocess(source)
-    assert error.value.missing_capabilities == ("struct.reference-return",)
+    assert values[1][4:] == [
+        word & 0xFFFFFFFF for initial in INPUTS for word in expected(initial)
+    ]
 
 
-@pytest.mark.parametrize(
-    "operation",
-    (
-        "thread const uint2* escaped = &view; engine.seen = (*escaped)[0];",
-        "view[0] += 1u;",
-        "{ uint2 view = uint2(0); engine.seen = view[0]; }",
-    ),
-)
-def test_entry_reference_capture_rejects_unproven_alias_uses(operation):
+def test_reference_capture_retains_declared_constness():
     source = _source("kernel-loop").replace(
-        "for (short k = 0; k < 2; k++) { engine.seen += view[k]; }", operation
+        "for (short k = 0; k < 2; k++) { engine.seen += view[k]; }", "view[0] += 1u;"
     )
-    assert operation in source
     with pytest.raises(MetalStructMethodError) as error:
         MetalPreprocessor().preprocess(source)
     assert error.value.missing_capabilities == ("struct.reference-return",)
