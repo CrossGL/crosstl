@@ -22,6 +22,7 @@ from .boolean_intrinsics import (
 )
 from .cooperative_matrix_diagonal import generate_glsl_cooperative_matrix_diagonal
 from .glsl_double_literals import binary64_float_literal
+from .glsl_expression_type_cache import glsl_expression_type_scope
 from .glsl_narrow_integer_literals import narrowed_integer_literal
 from .glsl_shared_array_values import (
     allow_shared_array_value,
@@ -53,27 +54,32 @@ class OpenGLCooperativeMatrixMixin:
         )
         if interface_value is not None:
             return interface_value
-        previous_expected_type = self.current_expression_expected_type
-        self.current_expression_expected_type = expected_type
-        try:
-            with allow_shared_array_value(
-                self, shared_array_value_root(self, expr, expected_type)
+        # Conversion and narrowing query the same operands as rendering.
+        # The expected result type changes, but the source declarations do not.
+        with glsl_expression_type_scope(self):
+            previous_expected_type = self.current_expression_expected_type
+            self.current_expression_expected_type = expected_type
+            try:
+                with allow_shared_array_value(
+                    self, shared_array_value_root(self, expr, expected_type)
+                ):
+                    generated = self.generate_expression(expr)
+            finally:
+                self.current_expression_expected_type = previous_expected_type
+            converted = self.glsl_expected_type_conversion(
+                expr, generated, expected_type
+            )
+            half_width = self.glsl_half_width(expected_type)
+            if half_width is not None and half_width == self.glsl_half_width(
+                self.glsl_source_expression_type(expr)
             ):
-                generated = self.generate_expression(expr)
-        finally:
-            self.current_expression_expected_type = previous_expected_type
-        converted = self.glsl_expected_type_conversion(expr, generated, expected_type)
-        half_width = self.glsl_half_width(expected_type)
-        if half_width is not None and half_width == self.glsl_half_width(
-            self.glsl_source_expression_type(expr)
-        ):
-            return converted
-        bfloat_width = self.glsl_bfloat_width(expected_type)
-        if bfloat_width is not None and bfloat_width == self.glsl_bfloat_width(
-            self.glsl_source_expression_type(expr)
-        ):
-            return converted
-        return self.glsl_apply_narrow_float_contract(converted, expected_type, expr)
+                return converted
+            bfloat_width = self.glsl_bfloat_width(expected_type)
+            if bfloat_width is not None and bfloat_width == self.glsl_bfloat_width(
+                self.glsl_source_expression_type(expr)
+            ):
+                return converted
+            return self.glsl_apply_narrow_float_contract(converted, expected_type, expr)
 
     def glsl_interface_block_value_expression(self, expression, expected_type):
         root_name = self.glsl_interface_block_value_root_name(expression)
