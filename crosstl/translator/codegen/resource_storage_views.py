@@ -1,5 +1,9 @@
 """Storage buffer and workgroup views inside resource handles.
 
+A float view of a single uint member aliases one whole word, including for
+stores and atomics. On typed-buffer targets the original record remains the
+binding. Each access reconstructs the view after selecting the destination.
+
 C++-style sources reinterpret a word buffer as bytes (``(const device
 uint8_t*)words``) and keep the byte pointer in an aggregate. Resource-aggregate
 lowering represents such a pointer as a handle of the view's element whose
@@ -9,9 +13,9 @@ it. GPU storage is little-endian on every supported target, so element ``i`` of
 a view with ``ratio`` elements per word is bits ``(i % ratio) * width`` upward
 of word ``i / ratio``.
 
-Only reads through unsigned views of integer storage are representable this
-way. A narrower store would need a read-modify-write of the shared word, which
-races with the neighbours' stores, so views never grant write access.
+A narrower unsigned view of integer storage allows only reads. A narrower
+store would need a read-modify-write of the shared word, which races with the
+neighbours' stores.
 
 Sources also cast such a view back (``(const device uint32_t*)(bytes + n)``).
 That widening view divides the offset back into storage elements, which is
@@ -38,9 +42,12 @@ from ..ast import (
     FunctionCallNode,
     IdentifierNode,
     LiteralNode,
+    PointerReinterpretNode,
+    PointerType,
     PrimitiveType,
 )
 from .pointer_reinterpret import scalar_storage_layout
+from .scalar_wrapper_views import scalar_wrapper_member
 
 
 @dataclass(frozen=True)
@@ -51,6 +58,36 @@ class StorageView:
     target: str
     ratio: int
     width: int
+
+
+def record_word_view(record, target):
+    """A device float view of a record containing one unqualified uint word."""
+    if target != "float":
+        return None
+    member = scalar_wrapper_member(record)
+    if (
+        member is None
+        or member[1].name != "uint"
+        or member[1].size_bits not in {None, 32}
+        or getattr(record.members[0], "qualifiers", None)
+    ):
+        return None
+    return StorageView(record.name, target, 1, 32)
+
+
+def word_access(pointer, resource, position):
+    """Let the backend's word-view operations work directly on the buffer."""
+    view = PointerType(
+        PrimitiveType(pointer.element),
+        is_mutable=pointer.writable,
+        address_space=pointer.space,
+        access_mode=(
+            "read_write"
+            if pointer.writable and pointer.readable
+            else ("write" if pointer.writable else "read")
+        ),
+    )
+    return ArrayAccessNode(PointerReinterpretNode(resource, view), position)
 
 
 def storage_view(source_element, target_element):
@@ -145,6 +182,13 @@ def combined_load(view, storage, index):
     return value
 
 
+@dataclass(frozen=True)
+class WorkgroupWordView:
+    """Two adjacent lanes form one float. Neither lane is an atomic word."""
+
+    ratio: int = 2
+
+
 def workgroup_word_view(storage, element, space):
     """A float32 view of two adjacent 16-bit workgroup elements."""
     if (
@@ -152,7 +196,7 @@ def workgroup_word_view(storage, element, space):
         and storage in {"float16", "bfloat16"}
         and element == "float"
     ):
-        return StorageView(element, storage, 2, 16)
+        return WorkgroupWordView()
     return None
 
 

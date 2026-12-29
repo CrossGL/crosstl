@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from .hub_types import call_name
-from .rewrite import child_slots, get_child, set_child
+from .rewrite import get_child, set_child
 from .scoped_walk import ScopedWalker
 
 __all__ = ["unwrap_struct_copies"]
@@ -35,19 +35,9 @@ class _CopyWalker(ScopedWalker):
         super().__init__(program)
         self.unwrapped = 0
 
-    def _walk(self, node):
-        if isinstance(node, A.VariableNode):
-            # The walker declares a variable instead of visiting it; its initializer is rewritten first.
-            for field, key in list(child_slots(node)):
-                self._walk(get_child(node, field, key))
-            self.visit(node)
-            self.scope.declare(node.name, node.var_type)
-            return
-        super()._walk(node)
-
-    def visit(self, node):
+    def visit_slots(self, node, slots):
         # Children are visited first, so `S(S(value))` leaves the value alone.
-        for field, key in list(child_slots(node)):
+        for field, key in slots:
             value = self._copied_value(get_child(node, field, key))
             if value is not None:
                 set_child(node, field, key, value)

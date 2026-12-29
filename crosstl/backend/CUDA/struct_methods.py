@@ -12,13 +12,15 @@ HLSL struct methods:
   function of the same struct name the receiver ([class.mfct.non.static], [expr.prim.this]);
 * a member call ``x.f(...)`` or ``p->f(...)`` whose receiver has a struct type with a kept ``f`` becomes
   ``S_f(x, ...)`` or ``S_f(p[0], ...)``, choosing among overloads by argument count.
+* a static call uses the free function named by :mod:`.static_functions` for that receiver's type. The call
+  evaluates the receiver for its side effects and passes only the explicit arguments.
 
 Only the member functions that some call of the program reaches are lowered; the others are left out, as the
 importer did before, so a body the pass cannot carry is refused only when the program uses it.
 
 A member call the pass cannot resolve to a kept function is refused when it names a member function of any struct
 of the program, rather than written through as a member call that no target declares: so are a call of a skipped
-member function (a constructor, an operator, a template, a static or virtual member, or one defined outside the
+member function (a constructor, an operator, a template, a virtual member, or one defined outside the
 class), a receiver whose type the pass cannot determine, a local or parameter that hides a member, ``this`` used as
 a pointer value, and a body construct the pass does not know. :mod:`.record_operators` runs first: it has resolved the
 operators, the constructors and the writes through a returned reference, so a member function that returns a reference
@@ -68,6 +70,8 @@ from ..common_ast import (
 from .CudaAst import AtomicOperationNode, CudaBuiltinNode, SharedMemoryNode
 from .keyword_renames import source_identifier_names
 from .parameter_defaults import parameter_default
+from .pointer_math_import import is_pure_expression
+from .record_operators import sequence_effects
 
 __all__ = ["StructMethodDialect", "lower_struct_methods"]
 
@@ -143,6 +147,11 @@ def lower_struct_methods(program, refuse, dialect=None):
     ]
     method_names = {
         *(getattr(program, "struct_method_names", None) or []),
+        *(
+            name
+            for struct in getattr(program, "structs", None) or []
+            for name in getattr(struct, "hoisted_static_functions", {})
+        ),
         # A constructor's calls already name the free function.
         *(
             str(method.name)
@@ -406,7 +415,17 @@ class _StructMethodLowering:
         }
         self.methods = {}
         self.function_returns = {}
+        static_names = {
+            name
+            for struct in self.records.values()
+            for name in getattr(struct, "hoisted_static_functions", {}).values()
+        }
+        self.static_methods = {}
         for function in getattr(program, "functions", None) or []:
+            if function.name in static_names:
+                self.static_methods.setdefault(function.name, []).append(
+                    _Method(None, function, function.name)
+                )
             self.function_returns.setdefault(str(function.name), []).append(
                 function.return_type
             )
@@ -698,10 +717,39 @@ class _StructMethodLowering:
             for method in self.methods.get(record, {}).get(name, [])
             if method.accepts(len(args)) and not template_arguments
         ]
+        static = getattr(self.records.get(record), "hoisted_static_functions", {}).get(
+            name
+        )
+        if (
+            static
+            and not template_arguments
+            and any(
+                method.accepts(len(args))
+                for method in self.static_methods.get(static, ())
+            )
+        ):
+            if candidates:
+                self.refuse(
+                    f"{self.dialect.language} member call '{record}::{name}' in {label}: "
+                    "both static and non-static member functions have this name"
+                )
+                return call
+            # Static functions take no receiver, but C++ evaluates the object
+            # expression before the arguments, even when the value is discarded.
+            made = FunctionCallNode(static, args)
+            receiver = access.object
+            if is_pure_expression(receiver):
+                return made
+            if isinstance(receiver, ArrayAccessNode) and is_pure_expression(
+                receiver.array
+            ):
+                # A discarded subscript computes its index without loading the record.
+                receiver = receiver.index
+            return sequence_effects(self.dialect.language, [receiver], made)
         if len(candidates) != 1:
             self.refuse(
                 f"{self.dialect.language} member call '{record}::{name}' in {label}: no single member function defined in the "
-                f"body of '{record}' takes {len(args)} arguments (constructors, operators, templates, static, "
+                f"body of '{record}' takes {len(args)} arguments (constructors, operators, templates, "
                 "virtual and out-of-class member functions are not imported)"
             )
             return call

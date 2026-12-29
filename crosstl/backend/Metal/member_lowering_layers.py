@@ -30,6 +30,7 @@ from .local_lambdas import lift_local_lambdas
 _RESTORED_STATE = (
     "_materialized_struct_specializations",
     "_materialized_struct_specialization_namespaces",
+    "lowered_member_namespaces",
     "_materialized_struct_primary_templates",
     "_known_member_function_return_types",
     "_instantiated_template_member_calls",

@@ -279,13 +279,13 @@ def _report(program, source, target):
     return report
 
 
-def check_crossgl_program(program) -> None:
+def check_crossgl_program(program, *, target="cgl") -> None:
     """Run the same declaration and value checks as translation, without a generator."""
     from .declared_identifiers import refuse_recorded_undeclared_identifier
     from .passes import names
     from .value_checks import check_values
 
-    report = _report(program, "cgl", "cgl")
+    report = _report(program, "cgl", target)
     names.run(program, report)
     refuse_recorded_undeclared_identifier(program)
     check_values(program, report)

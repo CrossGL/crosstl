@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import copy
 import re
+from functools import cached_property
 
 from .common_ast import (
     AssignmentNode,
@@ -68,9 +69,14 @@ class _Constructor:
             for node in declarations
             if isinstance(node, TypeAliasNode)
         }
-        self.taken = taken
+        self._taken = taken
         self.helpers = {}
         self.calls = 0
+
+    @cached_property
+    def taken(self):
+        """Only a synthesized helper needs a collision-free name."""
+        return set(self._taken() if callable(self._taken) else self._taken)
 
     def record(self, type_name):
         name = _plain(type_name)
@@ -203,6 +209,10 @@ def _move_constants(constructor, variables, functions, qualifiers):
 
     Returns the constants that went, which the program no longer declares.
     """
+    if not any(
+        getattr(record, "is_union", False) for record in constructor.records.values()
+    ):
+        return []
     moved, gone = [], []
     # The copies of a value share the records that its calls name.
     shared = {id(record): record for record in constructor.records.values()}
@@ -216,6 +226,8 @@ def _move_constants(constructor, variables, functions, qualifiers):
         if constructor.calls != count:
             moved.append(VariableNode(_plain(variable.vtype), variable.name, value))
             gone.append(variable)
+    if not moved:
+        return []
     for function in functions:
         if not getattr(function, "body", None):
             continue
@@ -247,11 +259,12 @@ def construct_unions(
 ):
     """Rewrite the brace lists of unions in ``functions`` in place; returns the functions the program now needs.
 
-    ``declarations`` are the program's records and type aliases, ``taken`` the names it uses, and ``parameter``
-    makes the importer's function parameter from its type and name. ``variables`` is the list that holds the program's
-    variables; those with one of ``constant_qualifiers`` are constants, and leave the list where functions get copies.
+    ``declarations`` are the program's records and type aliases. ``taken`` gives the names it uses, either directly
+    or as a callable returning them. ``parameter`` makes the importer's function parameter from its type and name.
+    ``variables`` holds the program's variables. Those with one of ``constant_qualifiers`` are constants, and leave
+    the list where functions get copies.
     """
-    constructor = _Constructor(declarations, set(taken), parameter)
+    constructor = _Constructor(declarations, taken, parameter)
     globals_ = [node for node in variables if isinstance(node, VariableNode)]
     moved = {
         id(node)

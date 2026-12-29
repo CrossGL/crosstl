@@ -67,3 +67,59 @@ __global__ void k(float* o) { T t; t.a[0] = 1.0f; o[0] = t.a[0]; }
 """
     for target in ("cuda", "hip", "opencl"):
         assert "float a[4];" in _translate(tmp_path, source, target)
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+@pytest.mark.parametrize("target", ["opengl", "vulkan", "wgsl", "directx"])
+def test_specializations_read_their_own_static_members(tmp_path, target, suffix):
+    source = """
+template<int Rows, int Cols>
+struct Tile {
+    static constexpr int I = Rows, J = Cols;
+    static constexpr int ne = I * J / 32;
+    int x[ne];
+};
+template<int Rows, int Cols>
+__device__ int get(const Tile<Rows, Cols> &t) {
+    return t.I + t.J * 10 + t.ne * 100 + t.x[0];
+}
+__global__ void k(int *o) {
+    Tile<16, 8> a;
+    Tile<8, 8> b;
+    a.x[0] = 2;
+    b.x[0] = 4;
+    o[0] = get(a);
+    o[1] = get(b);
+    o[2] = a.ne - b.ne;
+}
+"""
+    buffers = [("i", [-1, -1, -1])]
+    written = kernel_values(tmp_path, source, target, buffers, 1, suffix=f".{suffix}")
+    assert written[0] == [498, 292, 2]
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+def test_shadowed_receivers_and_fields_keep_their_own_members(tmp_path, suffix):
+    source = """
+struct A { static constexpr int N = 3; int tag; };
+struct B { static constexpr int N = 8; int tag; };
+struct C : A { int N; };
+__device__ int read(A t) {
+    int v = t.N;
+    if (t.tag == 1) {
+        B t = {1};
+        v = 10 * v + t.N;
+    }
+    return 10 * v + t.N;
+}
+__global__ void k(int *o) {
+    A a = {1};
+    C c;
+    c.N = 7;
+    o[0] = read(a);
+    o[1] = c.N;
+}
+"""
+    code = _translate(tmp_path, source, "cgl", suffix)
+    assert "c.N = 7;" in code and "o[1] = c.N;" in code
+    assert set(re.findall(r"(\w+)\.N\b", code)) == {"c"}

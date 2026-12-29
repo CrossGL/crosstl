@@ -1,7 +1,6 @@
 """CrossGL-to-Metal code generator."""
 
 import re
-from copy import deepcopy
 from functools import cached_property
 
 from ...backend.common_ast import AssignmentNode as BackendAssignmentNode
@@ -36,7 +35,6 @@ from ..ast import (
     RayTracingOpNode,
     ReferenceType,
     ReturnNode,
-    StageMap,
     SwitchNode,
     TernaryOpNode,
     UnaryOpNode,
@@ -49,6 +47,7 @@ from ..ray_query_vocabulary import RAY_QUERY_CONSTANTS
 from ..refusals import MetalRefusal
 from ..resource_identity import resource_identity_marker
 from ..semantics.hub_types import iter_functions
+from ..semantics.metal_double_copies import copy_double_words
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..structure_conversions import (
     StructureConversionKind,
@@ -66,6 +65,7 @@ from .comma_expressions import (
     comma_result_operand,
     is_comma_expression,
 )
+from .entry_selection import copy_with_entry
 from .enum_utils import (
     infer_enum_constructor_type,
 )
@@ -133,6 +133,7 @@ from .metal_refusals import metal_refusals
 from .metal_render_walks import MetalRenderWalks
 from .metal_resource_arguments import MetalResourceArgumentMixin
 from .metal_result_types import MetalResultTypeMixin
+from .metal_safe_math import METAL_SAFE_MATH_PRAGMA
 from .metal_signed_builtins import (
     metal_signed_member_assignment,
 )
@@ -161,7 +162,6 @@ from .metal_wide_atomics import (
 from .stage_io_semantic_locations import SEMANTIC_LOCATIONS
 from .stage_utils import (
     collect_stage_entry_records,
-    function_stage_name,
     normalize_stage_name,
 )
 from .type_query_memo import scoped_type_query
@@ -400,6 +400,7 @@ class MetalCodeGen(
         "ceil",
         "clamp",
         "cos",
+        "cospi",
         "cross",
         "distance",
         "dot",
@@ -425,6 +426,7 @@ class MetalCodeGen(
         "sign",
         "signbit",
         "sin",
+        "sinpi",
         "smoothstep",
         "sqrt",
         "step",
@@ -737,6 +739,7 @@ class MetalCodeGen(
         self.function_resource_array_size_hints = {}
         self.literal_int_constants = {}
         self.current_function_name = None
+        self.current_metal_half_conversions = None
         self.current_function_return_type = None
         self.current_function_return_wrapper = None
         self.current_expression_expected_type = None
@@ -1345,43 +1348,12 @@ class MetalCodeGen(
                 stage=selected_stage_name,
                 source_location=getattr(selected_function, "source_location", None),
             )
-        selected_stage = next(
-            (
-                (stage_type, stage)
-                for stage_type, stage in getattr(ast, "stages", {}).items()
-                if getattr(stage, "entry_point", None) is selected_function
-            ),
-            None,
+        scoped_ast, selected_copy_function = copy_with_entry(
+            ast,
+            selected_function,
+            stage_entry_types,
+            self.entry_reachable_function_names,
         )
-        scoped_ast = deepcopy(ast)
-        selected_copy_function = None
-        scoped_ast.functions = [
-            function
-            for function in getattr(scoped_ast, "functions", []) or []
-            if function_stage_name(function) not in stage_entry_types
-            or (
-                selected_stage is None
-                and function_stage_name(function) == selected_stage_name
-                and getattr(function, "name", None) == entry_point
-            )
-        ]
-        selected_stages = StageMap()
-        if selected_stage is not None:
-            stage_type, stage = selected_stage
-            selected_stage_copy = deepcopy(stage)
-            selected_stages.append(stage_type, selected_stage_copy)
-            selected_copy_function = selected_stage_copy.entry_point
-        else:
-            selected_copy_function = next(
-                (
-                    function
-                    for function in scoped_ast.functions
-                    if function_stage_name(function) == selected_stage_name
-                    and getattr(function, "name", None) == entry_point
-                ),
-                None,
-            )
-        scoped_ast.stages = selected_stages
         if selected_copy_function is None:
             raise MetalEntryPointSelectionError(
                 f"Metal source entry point '{entry_point}' could not be copied",
@@ -1390,22 +1362,6 @@ class MetalCodeGen(
                 reason="copy-failed",
             )
 
-        reachable_names = self.entry_reachable_function_names(
-            scoped_ast,
-            selected_copy_function,
-        )
-        scoped_ast.functions = [
-            function
-            for function in getattr(scoped_ast, "functions", []) or []
-            if function is selected_copy_function
-            or getattr(function, "name", None) in reachable_names
-        ]
-        for _stage_type, stage in scoped_ast.stages.items():
-            stage.local_functions = [
-                function
-                for function in getattr(stage, "local_functions", []) or []
-                if getattr(function, "name", None) in reachable_names
-            ]
         self.prune_entry_scoped_declarations(scoped_ast, selected_copy_function)
         self.prune_entry_scoped_structs(scoped_ast, selected_copy_function)
         # Scoping drops conversion helpers no call reaches; the struct members
@@ -1415,6 +1371,8 @@ class MetalCodeGen(
             self.collect_metal_constant_conversion_operators(self.all_functions(ast))
         )
         restore_static_initializer_helpers(self, ast, scoped_ast)
+        if getattr(ast, "metal_retry_double_words", False):
+            copy_double_words(scoped_ast)
         return scoped_ast
 
     def render_program(self, ast, target_stage=None):
@@ -1850,6 +1808,10 @@ class MetalCodeGen(
                 + code
             )
 
+        body_start = len(code)
+        self.current_metal_half_conversions = (
+            None if getattr(self, "metal_safe_math", False) else set()
+        )
         if precise_arithmetic:
             code += "    #pragma clang fp contract(off)\n"
             code += "    #pragma clang fp reassociate(off)\n"
@@ -1927,6 +1889,15 @@ class MetalCodeGen(
             code += (
                 f"    return {fallback} "
                 "/* fallback for unmatched generated control flow */;\n"
+            )
+        # Under fast math a float -> half -> float path can lose both
+        # roundings, even across a half product (#6375). MSL 1.6.3 scopes
+        # the pragma to this compound statement when it precedes the body.
+        if self.current_metal_half_conversions == {"half", "float"}:
+            code = (
+                code[:body_start]
+                + f"    {METAL_SAFE_MATH_PRAGMA}\n"
+                + code[body_start:]
             )
         restore_metal_function_state(self, previous_resource_parameter_state)
         restore_metal_function_state(self, previous_function_body_state)

@@ -154,6 +154,10 @@ class StorageImageFormats:
         return result
 
     def metal(self, name, scalar):
+        return self.by_component(name, scalar)
+
+    def by_component(self, name, scalar):
+        """Metal and OpenCL C can write vectors to single-channel views."""
         fmt = self.formats.get(name)
         if fmt is None:
             return None

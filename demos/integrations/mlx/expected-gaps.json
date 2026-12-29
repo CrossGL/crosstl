@@ -8300,8 +8300,8 @@
         }
       },
       "generated_hlsl": {
-        "sha256": "b20a8d475b5054089763be475610bd0c4b186131bd03e995b9ed5185cc32da0b",
-        "size_bytes": 6239
+        "sha256": "2ca10d4c3639a104ce1c23bdd85809c38d1b2f74307fb41e335466ead7620682",
+        "size_bytes": 6152
       },
       "materialization": {
         "reachable_specialization_count": 5,
@@ -8428,8 +8428,8 @@
         }
       },
       "generated_hlsl": {
-        "sha256": "0c49438127581efadd22a83acd9ac6afc7fdbb4231d4a1986ecbe96f0b90dc5f",
-        "size_bytes": 18355
+        "sha256": "5a04496204cc367a5ffd328056af86a0c39c4de0b4498dca8921cda163b479cb",
+        "size_bytes": 18268
       },
       "compiler_validation": {
         "compiler": "dxc",

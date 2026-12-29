@@ -220,14 +220,15 @@ def test_webgpu_reads_the_exact_native_bits_and_checks_all_guards():
         assert data is None and failure in error, error
 
 
-@pytest.mark.parametrize("target", ["glsl", "hlsl", "rust", "slang", "spirv"])
+@pytest.mark.parametrize("target", ["glsl", "gles", "hlsl", "rust", "slang", "spirv"])
 def test_wgsl_barrier_reference_matches_only_the_unmodified_translation(
     monkeypatch, target
 ):
     if not validators.available("wgsl") or not validators.available(target):
         pytest.skip("needs naga, Tint and the target compiler")
+    lower_as = "glsl" if target == "gles" else target
     if not lowering.can_lower("wgsl") or (
-        target != "spirv" and not lowering.can_lower(target)
+        target != "spirv" and not lowering.can_lower(lower_as)
     ):
         pytest.skip("needs SPIR-V lowering")
     monkeypatch.setattr(execution, "_kept", lambda _: None)

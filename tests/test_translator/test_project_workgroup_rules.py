@@ -36,6 +36,7 @@ def _write_two_entry_fixture(repo):
                 output[index] = T(value + uint(BM));
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("tile_small", tiled, float, 1, 2)
             instantiate_kernel("tile_large", tiled, float, 2, 4)
             """).strip() + "\n",
@@ -65,6 +66,7 @@ def _write_mixed_entry_fixture(repo):
                 output[0] = T(group_size.x + group_size.y + group_size.z);
             }
 
+            #define instantiate_kernel(name, func, ...) template [[host_name(name)]] [[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;
             instantiate_kernel("tile_small", tiled, float, 1, 2)
             instantiate_kernel("wide_float_kl32", wide, float, 32)
             """).strip() + "\n",

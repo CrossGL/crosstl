@@ -711,7 +711,9 @@ class HipToCrossGLConverter(
         lower_bit_fields(ast_node, TypeReader(ast_node), self.refuse_import, "HIP")
         hoist_static_locals_of_statements(ast_node, self.refuse_import)
         construct_unions_of_statements(
-            ast_node, source_identifier_names(ast_node), self.CONSTANT_QUALIFIERS
+            ast_node,
+            lambda: source_identifier_names(ast_node),
+            self.CONSTANT_QUALIFIERS,
         )
         drop_block_scope_externs(ast_node, "HIP", self.refuse_import)
         self.source_identifier_names = source_identifier_names(ast_node)

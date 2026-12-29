@@ -6,7 +6,7 @@ import crosstl
 from crosstl.translator import semantics
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
-from crosstl.translator.semantics import RuleReport
+from crosstl.translator.semantics import RuleReport, descriptor_heaps
 from crosstl.translator.semantics.passes import constants, expressions, names, types
 from crosstl.translator.semantics.program_words import (
     ATOMIC_WORDS,
@@ -84,8 +84,12 @@ def test_absent_constructs_skip_their_walks_only_with_an_inventory(monkeypatch):
             "write_character_literals",
             "write_text_arguments",
             "lower_metal_half_unpacks",
+            "lower_render_target_samples",
+            "declare_switch_locals_first",
+            "lower_cooperative_vectors",
             "pass_launch_sized_memory",
         ),
+        descriptor_heaps: ("_heap_elements",),
         constants: ("write_squared_lengths", "hoist_static_locals"),
         types: ("lower_match_values",),
         expressions: ("lower_metal_math_spellings",),
@@ -122,3 +126,34 @@ def test_exported_opencl_math_can_acquire_a_shorter_name_between_passes(
     text = crosstl.translate(hub, backend=target, format_output=False)
     assert "pow(" in text and "exp2(" in text
     assert "powr(" not in text and "exp10(" not in text
+
+
+@pytest.mark.parametrize(
+    "body, word",
+    [
+        ("switch (values[0]) { case 0: break; }", "SwitchNode"),
+        ("values[0] = GetRenderTargetSampleCount();", "GetRenderTargetSampleCount"),
+        ("values[0] = get_num_samples();", "get_num_samples"),
+        ("uint i = ResourceDescriptorHeap[0];", "ResourceDescriptorHeap"),
+        ("uint i = SamplerDescriptorHeap[0];", "SamplerDescriptorHeap"),
+    ],
+)
+def test_names_and_switches_are_visible_before_lowering(body, word):
+    assert _words(body, BUFFER).any_of((word,))
+
+
+@pytest.mark.parametrize("body", ["CoopVec<float, 4> a;", "coopVecLoad(values, 0);"])
+def test_cooperative_vector_types_and_calls_have_a_common_prefix(body):
+    assert _words(body, BUFFER).any_containing("coopvec")
+
+
+def test_no_heap_still_indexes_resource_locals(monkeypatch):
+    program = Parser(Lexer("shader A { compute { void main() {} } }").tokens).parse()
+    seen = []
+    monkeypatch.setattr(
+        descriptor_heaps,
+        "index_resource_locals",
+        lambda *args: seen.append(args),
+    )
+    descriptor_heaps.lower_descriptor_heaps(program, "opengl", may_use_heaps=False)
+    assert seen == [(program, "opengl", frozenset())]

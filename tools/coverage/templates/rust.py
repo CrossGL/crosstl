@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
+from .. import rustgpu
 from . import (
     abstractions,
     aggregates,
@@ -362,3 +365,7 @@ RUST = {
     ),
     **_RUST_RAYTRACING_STAGES,
 }
+
+# Keep the compiler target visible to validation, execution and the report.
+for _name, _profile in rustgpu.FRAGMENT_PROFILES.items():
+    RUST[_name] = replace(RUST[_name], target=_profile)

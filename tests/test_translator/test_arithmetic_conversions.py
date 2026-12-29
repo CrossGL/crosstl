@@ -6,9 +6,12 @@ from crosstl.translator.arithmetic_conversions import (
     ArithmeticType,
     UnrepresentableArithmeticConversion,
     arithmetic_type,
+    arithmetic_type_name,
     promoted_integer_type_name,
     resolve_arithmetic_conversion,
+    target_arithmetic_type,
 )
+from crosstl.translator.refusals import CrossGLRefusal
 
 INTEGER_WIDTHS = frozenset({32, 64})
 FLOATING_WIDTHS = frozenset({32, 64})
@@ -45,6 +48,39 @@ S32V2 = _operand("int2", "ivec2", SIGNED, 32, 2)
 U32V3 = _operand("uint3", "uvec3", UNSIGNED, 32, 3)
 U64V4 = _operand("uint64_t4", "u64vec4", UNSIGNED, 64, 4)
 F64V2 = _operand("double2", "dvec2", FLOATING, 64, 2)
+
+
+@pytest.mark.parametrize(
+    ("scalar", "vector", "kind", "bits"),
+    [
+        ("bool", "bvec", BOOLEAN, 1),
+        ("int", "ivec", SIGNED, 32),
+        ("uint", "uvec", UNSIGNED, 32),
+        ("int64_t", "i64vec", SIGNED, 64),
+        ("uint64_t", "u64vec", UNSIGNED, 64),
+        ("float", "vec", FLOATING, 32),
+        ("double", "dvec", FLOATING, 64),
+    ],
+)
+def test_canonical_operands_share_immutable_target_metadata(scalar, vector, kind, bits):
+    for width in range(1, 5):
+        name = scalar if width == 1 else f"{vector}{width}"
+        target = target_arithmetic_type(name)
+        assert target == _operand(name, name, kind, bits, width)
+        assert arithmetic_type(name, name) is target
+        assert arithmetic_type_name(kind, bits, width) == name
+
+
+def test_mapped_operands_keep_the_source_spelling_and_width():
+    assert arithmetic_type("uint16_t", "uint") == U16
+    assert arithmetic_type("uint3", "uvec3") == U32V3
+    assert arithmetic_type("float16_t", "float") == _operand(
+        "float16_t", "float", FLOATING, 32
+    )
+    assert arithmetic_type("uint", "int") == _operand("uint", "int", SIGNED, 32)
+    assert arithmetic_type("Block", "Block") is None
+    with pytest.raises(CrossGLRefusal, match="signed-integer/8"):
+        arithmetic_type_name(SIGNED, 8, 2)
 
 
 def _resolve(

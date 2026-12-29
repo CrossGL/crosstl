@@ -24,7 +24,7 @@ from ..argument_block_layouts import has_argument_marks
 from .hub_types import iter_structs, type_from_node
 from .warp import _entries
 
-__all__ = ["lower_sized_enums"]
+__all__ = ["enum_number_type", "lower_sized_enums"]
 
 _PLACING_TARGETS = frozenset(
     {"directx", "hlsl", "rust", "slang", "spirv", "vulkan", "wgsl"}
@@ -43,17 +43,20 @@ def _has_own_type(enum):
     )
 
 
-def _is_unsigned_int(enum):
+def _has_named_values(enum):
+    """Whether the enumerators stay constants: every target has some form of a constant of up to 32 bits."""
     underlying = type_from_node(enum.underlying_type) if enum.underlying_type else None
-    return underlying is not None and (underlying.kind, underlying.bits) == ("u", 32)
+    return underlying is not None and underlying.kind in "iu" and underlying.bits <= 32
 
 
-def _name_unsigned_type(enum, values):
-    """Name the type of an enum whose enumerators do not fit ``int``: ``unsigned int`` ([dcl.enum]/7)."""
+def enum_number_type(enum, values):
+    """The explicit base, unsigned int when its range is needed, or None for the default int."""
+    if enum.underlying_type is not None:
+        return enum.underlying_type
     own = [values.get(f"{enum.name}::{variant.name}") for variant in enum.variants]
-    if enum.underlying_type is None and own and None not in own:
-        if min(own) >= 0 and 1 << 31 <= max(own) < 1 << 32:
-            enum.underlying_type = A.PrimitiveType("uint")
+    if own and None not in own and min(own) >= 0 and 1 << 31 <= max(own) < 1 << 32:
+        return A.PrimitiveType("uint")
+    return None
 
 
 def _literal(value):
@@ -65,7 +68,7 @@ class _Lowering:
     def __init__(self, program, enums, values):
         self.program = program
         self.types = {enum.name: enum.underlying_type or _INT for enum in enums}
-        self.unsigned = {enum.name for enum in enums if _is_unsigned_int(enum)}
+        self.named = {enum.name for enum in enums if _has_named_values(enum)}
         self.constants = {}
         self.numbers = {
             f"{enum.name}::{variant.name}": (
@@ -77,8 +80,8 @@ class _Lowering:
         }
         self.visited = set()
 
-    def _constant(self, enumerator, number):
-        """The name of the constant that holds an enumerator of ``unsigned int``."""
+    def _constant(self, enumerator, number, underlying):
+        """The name of the constant that holds an enumerator."""
         if enumerator not in self.constants:
             taken = {
                 node.name
@@ -89,9 +92,11 @@ class _Lowering:
             name = enumerator.replace("::", "_")
             while name in taken:
                 name += "_"
-            literal = A.LiteralNode(number, A.PrimitiveType("uint"))
+            literal = _literal(number)
+            if getattr(underlying, "name", "") == "uint":
+                literal = A.LiteralNode(number, A.PrimitiveType("uint"))
             self.constants[enumerator] = A.ConstantNode(
-                name, A.PrimitiveType("uint"), literal
+                name, copy.deepcopy(underlying), literal
             )
         return self.constants[enumerator].name
 
@@ -103,8 +108,10 @@ class _Lowering:
                 return _literal(number)
             if enum.underlying_type is None:
                 return _literal(number)
-            if enum.name in self.unsigned and number >= 0:
-                return A.IdentifierNode(self._constant(value.name, number))
+            if enum.name in self.named:
+                return A.IdentifierNode(
+                    self._constant(value.name, number, enum.underlying_type)
+                )
             name = str(getattr(enum.underlying_type, "name", enum.underlying_type))
             return A.FunctionCallNode(A.IdentifierNode(name), [_literal(number)])
         if isinstance(value, A.NamedType) and value.name in self.types:
@@ -209,13 +216,13 @@ def _names_in_blocks(program, target):
     return found
 
 
-def lower_sized_enums(program, enums, values, target="", *, source=""):
+def lower_sized_enums(program, enums, values, target="", *, source="", numeric_uses=()):
     """Write the enums among ``enums`` that are no ``int``, or in a constant block, as numbers; returns them.
 
     ``enums`` is a view that can be read again. ``values`` maps ``E::A`` to the value of each enumerator that is known.
     """
     for enum in enums:
-        _name_unsigned_type(enum, values)
+        enum.underlying_type = enum_number_type(enum, values)
     placed = _names_in_blocks(program, str(target or "").lower())
     # Metal allows duplicate integer discriminants and implicit integer
     # use of unscoped enumerators. Rust fieldless enums permit neither.
@@ -223,7 +230,12 @@ def lower_sized_enums(program, enums, values, target="", *, source=""):
     sized = [
         enum
         for enum in enums
-        if (numeric or _has_own_type(enum) or enum.name in placed)
+        if (
+            numeric
+            or _has_own_type(enum)
+            or enum.name in placed
+            or enum.name in numeric_uses
+        )
         and all(
             f"{enum.name}::{variant.name}" in values
             and not getattr(variant, "fields", None)

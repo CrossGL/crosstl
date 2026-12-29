@@ -639,20 +639,9 @@ class TypeScope:
         if op in ("<", "<=", ">", ">=", "==", "!="):
             lanes = max(left.lanes if left else 1, right.lanes if right else 1)
             return BOOL.with_lanes(lanes)
-        if op in ("<<", ">>"):
-            if left is None:
-                return None
-            promoted = promote(left)
-            if right is not None and right.lanes > promoted.lanes:
-                return promoted.with_lanes(right.lanes)
-            return promoted
-        if op in ("&", "|", "^"):
-            return _common_type(left, right)
         if op == "*" and (left is None) != (right is None):
             return matrix_vector_product(self, expr.left, expr.right)
-        if op in ("+", "-", "*", "/", "%"):
-            return arithmetic_result(left, right)
-        return None
+        return component_result(op, left, right)
 
     def _infer_index(self, expr):
         base = self.node_type(expr.array_expr)
@@ -879,6 +868,24 @@ def promote(value: HubType) -> HubType:
     ):
         return INT32.with_lanes(value.lanes)
     return value
+
+
+def component_result(
+    op: str, left: HubType | None, right: HubType | None
+) -> HubType | None:
+    """The type of a component-wise arithmetic, bitwise or shift operation."""
+    if op in ("<<", ">>"):
+        if left is None:
+            return None
+        promoted = promote(left)
+        if right is not None and right.lanes > promoted.lanes:
+            return promoted.with_lanes(right.lanes)
+        return promoted
+    if op in ("&", "|", "^"):
+        return _common_type(left, right)
+    if op in ("+", "-", "*", "/", "%"):
+        return arithmetic_result(left, right)
+    return None
 
 
 def arithmetic_result(left: HubType | None, right: HubType | None) -> HubType | None:

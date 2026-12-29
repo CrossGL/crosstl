@@ -32,7 +32,7 @@ _MAPPING = 1
 _SEQUENCE = 2
 _OBJECT = 3
 _OPAQUE = 4
-_KINDS = {type(None): _SKIP, NodeFacts: _SKIP}
+_KINDS = {NodeFacts: _SKIP}
 
 
 def _value_kind(value: Any) -> int:
@@ -58,6 +58,10 @@ def walk_ast_values(root: Any) -> Iterator[Any]:
     kinds = _KINDS
     while stack:
         for value in stack[-1]:
+            # Unset fields account for nearly half the values of a large
+            # kernel. Skip them before looking up the type of each value.
+            if value is None:
+                continue
             kind = kinds.get(type(value))
             if kind is None:
                 kind = _value_kind(value)
@@ -82,7 +86,7 @@ def walk_ast_values(root: Any) -> Iterator[Any]:
             visited.add(value_id)
             yield value
             if kind == _OBJECT:
-                stack.append(iter(vars(value).values()))
+                stack.append(iter(value.__dict__.values()))
                 break
         else:
             stack.pop()
