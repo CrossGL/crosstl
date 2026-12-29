@@ -644,7 +644,7 @@ against the expected permutation before comparing the translation.
 The HLSL `Append` and `IncrementCounter` probes dispatch one invocation to fix the queue
 index. Their ordinary output at u1 alone cannot expose a lost append. The Vulkan run
 also checks the queue at u8 and its counter at binding 2 for DXC, Rust, WGSL and direct
-SPIR-V, or 9 for GLSL and Slang. Rust's `IncrementCounter` only binds the result and
+SPIR-V, or 9 for GLSL, GLSL ES and Slang. Rust's `IncrementCounter` only binds the result and
 counter. Check the complete native queue before comparing those two buffers. All runs
 start from the same nonzero counter. The native result must match the expected bytes
 before the matrix compares the translation.

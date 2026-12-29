@@ -41,9 +41,9 @@ _BYTE_SLOTS = {"ByteAddressBuffer": 4, "RWByteAddressBuffer": 8}
 _LOAD_WIDTHS = {"Load": 1, "Load2": 2, "Load3": 3, "Load4": 4}
 # Keep even a mistaken Load4 at word index four in bounds.
 _BYTE_WORDS = (43, 0x11223344, 0x81FF0001, 0x3F800001, 0x01234567, 47, 91, 121, 151)
-# DXC, Rust, WGSL and direct SPIR-V use the first free binding. Slang and GLSL
-# put the counter immediately after the queue.
-_COUNTER = {"glsl": 9, "rust": 2, "slang": 9, "spirv": 2, "wgsl": 2}
+# DXC, Rust, WGSL and direct SPIR-V use the first free binding. Slang, GLSL
+# and GLSL ES put the counter immediately after the queue.
+_COUNTER = {"gles": 9, "glsl": 9, "rust": 2, "slang": 9, "spirv": 2, "wgsl": 2}
 
 
 class _BufferLayout:
