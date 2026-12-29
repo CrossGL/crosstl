@@ -24,6 +24,7 @@ from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
 from ..descriptor_heaps import DESCRIPTOR_HEAPS, lower_descriptor_heaps
 from ..device_pointers import write_pointers_as_references
+from ..device_traps import refuse_device_traps
 from ..double_atomics import exchange_doubles
 from ..endless_generic_structs import refuse_endless_generic_structs
 from ..external_functions import resolve_external_functions
@@ -207,6 +208,8 @@ def run(program, report, entry_point=None) -> None:
             record_undeclared_identifiers(program, report.target, entry_point)
             refuse_undeclared_functions(program, report.target, entry_point)
         _refuse_kernel_libraries(program, report, entry_point)
+        if report.may_use(("__trap",)):
+            refuse_device_traps(program, report, entry_point)
         resolve_external_functions(program, report.target, entry_point)
     lower_double_math_constants(program, report.target)
     type_untyped_declarations(program, report.target)
