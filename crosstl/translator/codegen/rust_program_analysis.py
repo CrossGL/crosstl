@@ -395,8 +395,11 @@ class RustProgramAnalysisMixin:
             rust_gpu_image_parameter_type(self, type_name) is None
         ):
             return False
-        if not self.is_promoted_rust_entry_resource(node) and (
-            node.name in self.rust_free_names
+        # Outside the entry points that take it as a parameter, the name is another variable's.
+        if (
+            not self.is_promoted_rust_entry_resource(node)
+            and node.name in self.rust_free_names
+            and node.name not in self.rust_entry_resources.parameters
         ):
             self.refuse_lowering(
                 f"resource: '{node.name}' is referenced where no rust-gpu entry-point parameter reaches"
