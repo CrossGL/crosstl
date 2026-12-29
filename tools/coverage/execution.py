@@ -14,7 +14,8 @@ reference that naga 30 cannot lower to valid SPIR-V can also run there while its
 HLSL probes on a
 host without the harness's Direct3D 12 runtime run as the SPIR-V DXC writes. The two go through the same compiler, so a
 difference between them comes from the translation. A probe the compiler cannot
-lower keeps its validation result. On Vulkan, the half square and Slang half unpack have independent host checks. Other probes whose
+lower keeps its validation result. On Vulkan, the half square, Slang half unpack and HLSL half reinterpretations
+have independent host checks. Other probes whose
 SPIR-V declares a 16-bit float keep their validation result because lavapipe skips rounding through it.
 rust-gpu leaves out the dummy storage buffer of calls that read no arguments. In a matrix
 comparison, the other module can prove that this input is unused while both outputs stay at binding 1.
@@ -192,7 +193,7 @@ _COUNTER_OPS = re.compile(
 _DRAW_PARAMETERS = re.compile(r"\b(gl_DrawID|gl_BaseVertex|gl_BaseInstance)\b")
 # lavapipe drops a conversion of a 32-bit float to 16 bits that is converted straight back, so a native probe that
 # rounds through a 16-bit float writes its unrounded input there. The half square checks conversion and product
-# rounding. Slang's unpack starts from packed binary16 words and checks both widened lanes on the host.
+# rounding. Slang's unpack starts from packed binary16 words. HLSL's reinterpretations use exact grid inputs.
 _FLOAT16 = re.compile(r"\bOpTypeFloat 16\b")
 # VK_KHR_shader_abort reports a fault to the host. No buffer readback can compare its messages.
 _ABORT = re.compile(r"^\s*OpAbortKHR\b", re.MULTILINE)
@@ -1130,6 +1131,100 @@ def _half_unpack(result: Result, assembly: str, data):
     return words
 
 
+def _half_reinterpret(result: Result, assembly: str, data):
+    """Check HLSL's half2 overloads on their existing grid of exactly representable inputs."""
+    import numpy as np
+
+    feature = result.feature
+    kind = {"asfloat16": "half", "asint16": "int16", "asuint16": "uint16"}.get(
+        feature.name
+    )
+    if (
+        not kind
+        or result.reference
+        or feature.language != "hlsl"
+        or feature.category != "function"
+        or feature.group != "intrinsics"
+        or feature.stage != "compute"
+        or feature.spelling
+        or feature.signature != Signature(
+            Type(kind, (2,)), (Param(Type("half", (2,))),)
+        )
+        or len(data) != 1
+        or data[0].dtype != np.float32
+        or data[0].shape != (THREADS + SPAN,)
+    ):
+        return None
+    defined, buffers = _spirv_buffers(assembly)
+    if (
+        len(buffers) != 2
+        or defined[buffers[0]] != ("OpTypeFloat", ["32"])
+        or sorted(slot for _, slot in _BINDING.findall(assembly)) != ["0", "1"]
+    ):
+        return None
+
+    def vector(ident, scalar):
+        op, args = defined.get(ident, ("", []))
+        return (
+            op == "OpTypeVector"
+            and args[1:] == ["2"]
+            and defined.get(args[0]) == scalar
+        )
+
+    def converts(opcode, source, target):
+        for op, args in defined.values():
+            if op != opcode or len(args) != 2 or not vector(args[0], target):
+                continue
+            _, operand = defined.get(args[1], ("", []))
+            if operand and vector(operand[0], source):
+                return True
+        return False
+
+    # DXC widens the original half2 for asfloat16. The integer calls bitcast
+    # its two lanes first, then sign- or zero-extend them into the output.
+    half = ("OpTypeFloat", ["16"])
+    if kind == "half":
+        narrow, wide, extend = half, ("OpTypeFloat", ["32"]), "OpFConvert"
+    else:
+        sign = "1" if kind == "int16" else "0"
+        narrow = ("OpTypeInt", ["16", sign])
+        wide = ("OpTypeInt", ["32", sign])
+        extend = "OpSConvert" if kind == "int16" else "OpUConvert"
+        if not converts("OpBitcast", half, narrow):
+            return None
+    if not vector(buffers[1], wide) or not converts(extend, narrow, wide):
+        return None
+
+    # The cast to int in the native shader truncates toward zero and discards
+    # the sign of zero. Every grid point in the probe's [-4, 4] range fits.
+    source = data[0][: THREADS + 1]
+    if not np.all(np.abs(source) <= 4):
+        return None
+    grid = (source * 256).astype(np.int32).astype(np.float32) / 256
+    values = grid.astype(np.float16)
+    if kind == "half":
+        lanes = values.astype(np.float32)
+    elif kind == "int16":
+        lanes = values.view(np.int16).astype(np.int32)
+    else:
+        lanes = values.view(np.uint16).astype(np.uint32)
+    words = np.full(THREADS * WORDS, _UNWRITTEN, np.uint32)
+    words[: 2 * THREADS : 2] = lanes[:-1].view(np.uint32)
+    words[1 : 2 * THREADS : 2] = lanes[1:].view(np.uint32)
+    return words
+
+
+def _half_reference(result: Result, assembly: str, data):
+    """Exact words, diagnostic name, active length and rule for a checked binary16 probe."""
+    if (words := _half_square(result, assembly, data)) is not None:
+        return words, "half square", THREADS, "binary16 input and product"
+    if (words := _half_unpack(result, assembly, data)) is not None:
+        return words, "half unpack", 2 * THREADS, "binary16 low and high lanes"
+    if (words := _half_reinterpret(result, assembly, data)) is not None:
+        return words, result.feature.name, 2 * THREADS, "binary16 input bits"
+    return None
+
+
 def _case(
     identity: str,
     path: Path,
@@ -1141,10 +1236,9 @@ def _case(
     *,
     slots=None,
     omitted_input=False,
-    half_unpack=None,
+    half_reference=None,
     receiver: BufferProbe | None = None,
     storage_write=None,
-    half_square=None,
     classification=None,
 ):
     import numpy as np
@@ -1158,13 +1252,8 @@ def _case(
         capture[identity] = np.array(output)
         if receiver and identity.endswith("-native"):
             return receiver.check_native(output)
-        if half_square is not None or half_unpack is not None:
-            if half_square is not None:
-                expected, operation = half_square, "half square"
-                active, rule = THREADS, "binary16 input and product"
-            else:
-                expected, operation = half_unpack, "half unpack"
-                active, rule = 2 * THREADS, "binary16 low and high lanes"
+        if half_reference is not None:
+            expected, operation, active, rule = half_reference
             if (
                 capture[identity].shape != expected.shape
                 or capture[identity].dtype != expected.dtype
@@ -1406,12 +1495,11 @@ def _execute(
                 "OpAbortKHR terminates shader execution with a message to the host"
             )
             continue
-        square = unpack = None
+        half_reference = None
         if runs_as == "spirv" and any(_FLOAT16.search(text) for text in texts):
             if selection["spirv"][0][0].id == "vulkan-lavapipe":
-                square = _half_square(result, texts[0], data)
-                unpack = _half_unpack(result, texts[0], data)
-            if square is None and unpack is None:
+                half_reference = _half_reference(result, texts[0], data)
+            if half_reference is None:
                 skipped[index] = "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
                 continue
         if runs_as == "spirv" and any(_UNREPEATABLE.search(text) for text in texts):
@@ -1422,7 +1510,7 @@ def _execute(
         if runs_as == "hlsl" and any(_UNREPEATABLE_HLSL.search(t) for t in texts):
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
-        if square is not None or unpack is not None:
+        if half_reference is not None:
             within, floating = None, False
         elif _cell(result):
             within = rounding(texts)
@@ -1500,10 +1588,9 @@ def _execute(
                 group,
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
-                half_unpack=unpack if role == "native" else None,
+                half_reference=half_reference if role == "native" else None,
                 receiver=receiver,
                 storage_write=view,
-                half_square=square if role == "native" else None,
                 classification=classification if role == "native" else None,
             )
             # WGSL widens one-dimensional array and depth textures to a single row of a 2D image.
