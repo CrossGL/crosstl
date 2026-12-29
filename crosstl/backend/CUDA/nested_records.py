@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 
+from .enum_declarations import split_enum_declarations
 from .friend_functions import place_friend_functions
 from .keyword_renames import (
     name_array_parameters,
@@ -277,6 +278,7 @@ def place_records(
     tokens = spell_typeof(tokens, value, renamed_token)
     tokens = call_statement_expressions(tokens, value, lexed)
     tokens = split_record_declarations(tokens, value, lexed, plain=plain)
+    tokens = split_enum_declarations(tokens, value, lexed, members=plain)
     tokens = order_memory_spaces(order_integer_words(tokens, value), value)
     tokens = spell_complex_types(tokens, value, lexed)
     tokens = rename_crossgl_types(tokens, value, renamed_type)
