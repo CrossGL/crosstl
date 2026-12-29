@@ -1,0 +1,1 @@
+Fixed wrong values from Metal kernels that are templates and call a function template by its qualified name, such as `c10::metal::ceil_div(n, 4)` in PyTorch's attention kernels. In every target but Metal, the helper used the kernel's type for `T` instead of the type of its arguments, so an integer division became a division of `float`, `half` or `bfloat` values.
