@@ -468,11 +468,14 @@ def _serve(request: Path, answers: Path):
                 # Only a completed native launch makes a driver failure attributable to a translation.
                 print(json.dumps([index, {"started": True}]), file=output, flush=True)
 
-            verdict = (
-                _compare(queue, name, group, sources, started)
-                if queue is not None
-                else {"unrun": missing}
-            )
+            if queue is None:
+                verdict = {"unrun": missing}
+            elif isinstance(sources, dict) and "reference" in sources:
+                from . import gles_from_opencl
+
+                verdict = gles_from_opencl.reference(queue, sources["reference"], name)
+            else:
+                verdict = _compare(queue, name, group, sources, started)
             print(json.dumps([i, verdict]), file=output, flush=True)
 
 
