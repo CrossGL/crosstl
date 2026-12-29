@@ -6,9 +6,7 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.semantics.structured_layouts import (
-    StructuredLayoutUnsupportedError,
-)
+from tests.kernel_value_helpers import kernel_values
 
 MAIN = "[numthreads(1, 1, 1)]\nvoid CSMain(uint3 tid : SV_DispatchThreadID) {{ {} }}\n"
 
@@ -82,16 +80,20 @@ def test_hlsl_round_trip_compiles(name, tmp_path):
     check(["dxc", "-T", "cs_6_6", "-E", "CSMain", str(path)])
 
 
-def test_glsl_refuses_a_three_component_64_bit_element(tmp_path):
-    path = tmp_path / "in.hlsl"
-    path.write_text(
-        "RWStructuredBuffer<int64_t3> data : register(u3);\n"
-        + MAIN.format("data[tid.x] = 1;")
+def test_glsl_stores_a_three_component_64_bit_element_in_words(tmp_path):
+    source = "RWStructuredBuffer<int64_t3> data : register(u0);\n" + MAIN.format(
+        "data[tid.x + 1] = data[tid.x] - int64_t3(3, 8589934592ll, 1);"
     )
-    with pytest.raises(
-        StructuredLayoutUnsupportedError, match="structured buffer data"
-    ):
-        crosstl.translate(str(path), backend="opengl", format_output=False)
+    (written,) = kernel_values(
+        tmp_path,
+        source,
+        "opengl",
+        [("q", [1, 2, 3, 4, 5, 6, 7])],
+        1,
+        suffix=".hlsl",
+    )
+    # HLSL's elements are 24 bytes apart, where std430 gives a three-component vector 32.
+    assert written == [1, 2, 3, -2, 2 - 2**33, 2, 7]
 
 
 def test_template_spelled_elements_translate_like_plain_names(tmp_path):

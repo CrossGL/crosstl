@@ -102,25 +102,30 @@ def test_kernel_matrix_constant_becomes_a_constant_buffer(tmp_path):
 @pytest.mark.parametrize(
     ("declaration", "reason"),
     [
-        ("constant float2x2 &m", "2-row float columns 8 bytes apart"),
-        ("constant float3x2 &m", "2-row float columns 8 bytes apart"),
-        ("constant half3x3 &m", "half"),
+        ("mat2x2", "2-row float columns 8 bytes apart"),
+        ("mat3x2", "2-row float columns 8 bytes apart"),
+        ("f16mat3x3", "float16_t"),
     ],
 )
-def test_matrices_with_narrower_columns_are_refused(tmp_path, declaration, reason):
-    source = f"""
-#include <metal_stdlib>
-using namespace metal;
-kernel void apply({declaration} [[buffer(0)]],
-                  device float *values [[buffer(1)]],
-                  uint tid [[thread_position_in_grid]]) {{
-    values[tid] = float(m[0][0]) + values[tid];
+def test_matrices_with_narrower_columns_need_a_layout(tmp_path, declaration, reason):
+    source = f"""shader main {{
+    compute {{
+        @stage_entry
+        void apply(constant {declaration}& m @buffer(0), RWStructuredBuffer<float> values @buffer(1),
+                   uint tid @gl_GlobalInvocationID) {{
+            buffer_store(values, tid, float(m[0][0]));
+        }}
+    }}
 }}
 """
+    path = tmp_path / "shader.cgl"
+    path.write_text(source, encoding="utf-8")
     with pytest.raises(DirectXConstantMatrixLayoutError) as raised:
-        _translate(tmp_path, source, threadgroup_size=(64, 1, 1))
+        crosstl.translate(str(path), backend="directx")
     assert (
         raised.value.project_diagnostic_code
         == "project.translate.directx-constant-matrix-layout-unsupported"
     )
-    assert reason in str(raised.value) or "float16_t" in str(raised.value)
+    assert reason in str(raised.value)
+    path.write_text(source.replace("constant ", "@buffer_layout(metal) constant "))
+    assert "m._m00_m10" in crosstl.translate(str(path), backend="directx")

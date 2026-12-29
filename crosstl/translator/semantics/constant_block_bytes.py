@@ -41,44 +41,94 @@ from .device_private_globals import _make_names_unique, _redeclares
 from .hub_types import BOOL, iter_functions, iter_structs, type_from_node
 from .memory_pointers import lowered_program
 from .memory_views import layout_rules
-from .narrow_storage import keeps_source_layout
+from .narrow_storage import (
+    NarrowBufferLayoutError,
+    keeps_source_layout,
+    reports_constant_layouts,
+)
+from .structured_layouts import StructuredLayoutUnsupportedError, _layout, _Shapes
 
 __all__ = ["TARGETS", "mark_narrow_references", "read_constant_block_bytes"]
 
 TARGETS = frozenset({"slang", "spirv", "vulkan", "wgsl"})
+# Targets whose own declaration of a constant block gives 8- and 16-bit values 32 bits.
+_WIDENING_TARGETS = frozenset({"spirv", "vulkan", "wgsl"})
 # The targets that read the arrays of a CUDA or HIP host from words.
 ARRAY_TARGETS = TARGETS | {"directx", "hlsl", "opengl", "glsl", "gles", "essl", "rust"}
 
 
-def _is_narrow(value_type, structs, active=()):
-    """Whether a value of ``value_type`` has a scalar that takes one or two bytes in Metal's memory."""
+def _is_narrow(value_type, structs, active=(), bits=16):
+    """Whether a value of ``value_type`` has a scalar of up to ``bits`` bits, 8 or 16, in Metal's memory."""
     if isinstance(value_type, A.ArrayType):
-        return _is_narrow(value_type.element_type, structs, active)
+        return _is_narrow(value_type.element_type, structs, active, bits)
+    if isinstance(value_type, A.MatrixType):
+        return _is_narrow(value_type.element_type, structs, active, bits)
     if bfloat16_type(value_type) is not None:
-        return True
+        return bits == 16
+    if str(getattr(value_type, "name", "")).startswith("f16mat"):
+        return bits == 16
     scalar = type_from_node(value_type)
     if scalar is not None:
-        return scalar.kind == "b" or scalar.bits < 32
+        return scalar.kind == "b" or scalar.bits <= bits
     name = getattr(value_type, "name", None)
     if name not in structs or name in active:
         return False
     if isinstance(structs[name], A.EnumNode):
         # An enumeration takes the bytes of its underlying type, which is ``int`` unless it states one.
         underlying = structs[name].underlying_type
-        return underlying is not None and _is_narrow(underlying, structs, active)
+        return underlying is not None and _is_narrow(underlying, structs, active, bits)
     return any(
-        _is_narrow(member.member_type, structs, (*active, name))
+        _is_narrow(member.member_type, structs, (*active, name), bits)
         for member in getattr(structs[name], "members", None) or []
     )
 
 
+def _spaces_elements(shape):
+    """Whether ``shape`` has an array of vectors or structures that are not a multiple of 16 bytes apart."""
+    if shape.form == "array":
+        element = shape.element
+        return _spaces_elements(element) or (
+            element.form not in ("array", "scalar") and element.stride % 16 != 0
+        )
+    return any(_spaces_elements(member) for _name, member, _at in shape.members)
+
+
+def _is_no_uniform(value_type, shapes):
+    """Whether WGSL's own declaration of ``value_type`` is no uniform with the bytes of Metal (WGSL section 14.4.4).
+
+    The importer marks a reference where a member lies elsewhere than under std140. In ``struct Args { float2 a[1];
+    float4 b; }`` none does, since an array of one element has no second one, but WGSL allows a stride of 16 bytes only
+    (the generator pads arrays of scalars). In ``struct Args { float3 a; Part b; }`` a ``Part`` of one ``int`` lies at
+    byte 16 under both rules, and at byte 12 in WGSL.
+    """
+    try:
+        shape = shapes.of(value_type, "a constant reference")
+        return (
+            _spaces_elements(shape)
+            or _layout(shape, "std430")[2] != _layout(shape, "metal")[2]
+        )
+    except StructuredLayoutUnsupportedError:
+        return False
+
+
 def mark_narrow_references(program, target, source="") -> None:
-    """Mark the constant references of ``program`` that hold narrow values with the layout of MSL."""
-    if target not in TARGETS or not isinstance(program, A.ShaderNode):
+    """Mark the constant references of ``program`` that hold narrow values with the layout of MSL.
+
+    Those that WGSL would refuse as a uniform, or lay out with other rules, are marked too and read from registers.
+    """
+    if not isinstance(program, A.ShaderNode) or layout_rules(source) != "metal":
         return
-    if layout_rules(source) != "metal":
-        return
+    # HLSL has types of 16 bits, and none of 8.
+    bits = 16
+    if target not in TARGETS:
+        if reports_constant_layouts(program):
+            return
+        if target in ("directx", "hlsl"):
+            bits = 8
+        elif target != "opengl" or not keeps_source_layout(program):
+            return
     structs = {struct.name: struct for struct in iter_structs(program)}
+    shapes = _Shapes(program, "metal") if target == "wgsl" else None
     entries = stage_entry_ids(program)
     for function in iter_functions(program):
         if not is_stage_entry(function, entries):
@@ -89,10 +139,13 @@ def mark_narrow_references(program, target, source="") -> None:
             held = parameter.param_type.referenced_type
             value = type_from_node(held)
             if (
-                (value is None or value.scalar != BOOL)  # see bool_storage.py
+                value != BOOL  # see bool_storage.py
                 and declared_buffer_layout(parameter.attributes) is None
                 and not getattr(parameter.param_type, "is_mutable", False)
-                and _is_narrow(held, structs)
+                and (
+                    _is_narrow(held, structs, bits=bits)
+                    or (shapes is not None and _is_no_uniform(held, shapes))
+                )
             ):
                 parameter.attributes = [
                     *(parameter.attributes or []),
@@ -201,9 +254,17 @@ def read_constant_block_bytes(program, target, source="", arguments=True) -> Non
         # Two words of a block have no form as a double. The generators read a table of doubles themselves.
         structs = {struct.name: struct for struct in iter_structs(program)}
         doubles = {m.name for m in members if _holds_double(m.member_type, structs)}
-        if not doubles or doubles == blocks:
-            return
-        blocks -= doubles
-        lowered = lowered_program(copy.deepcopy(program), target, source, blocks)
+        if doubles and doubles != blocks:
+            blocks -= doubles
+            lowered = lowered_program(copy.deepcopy(program), target, source, blocks)
     if lowered is not None:
         vars(program).update(vars(lowered))
+    elif target in _WIDENING_TARGETS and layout_rules(source) == "metal":
+        structs = {struct.name: struct for struct in iter_structs(program)}
+        for member in members:
+            if _is_narrow(member.member_type, structs):
+                raise NarrowBufferLayoutError(
+                    f"the constant argument '{member.name}' holds 8- or 16-bit values, which {target} output reads "
+                    "from words of 32 bits, and a pointer or a type of this program has no form on those words",
+                    target=target,
+                )

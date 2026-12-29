@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 
 from ..agreeing_constant_buffers import release_agreeing_constant_buffers
+from ..aligned_structures import align_first_members
 from ..array_element_buffers import wrap_array_elements
 from ..array_parameters import copy_written_array_parameters
 from ..array_values import hoist_array_constructors
@@ -15,7 +16,6 @@ from ..block_words import lay_out_blocks_in_words
 from ..bool_storage import legalize_bool_storage
 from ..bound_uniform_values import declare_bound_uniform_values
 from ..buffer_strides import materialize_buffer_strides
-from ..builtin_definitions import define_builtin_functions
 from ..constant_block_bytes import mark_narrow_references, read_constant_block_bytes
 from ..constant_buffer_layouts import hoist_constant_buffer_layouts
 from ..constant_buffer_values import wrap_constant_buffer_values
@@ -35,7 +35,6 @@ from ..narrow_storage import (
     keep_source_bytes,
     legalize_narrow_storage,
     may_keep_source_bytes,
-    split_refused_elements,
 )
 from ..narrow_uniforms import read_narrow_uniforms
 from ..packed_members import refuse_unplaced_packed_members
@@ -85,11 +84,11 @@ def _lay_out_structures(program, source, target):
     that has one become the buffer and the element's index first.
     """
     if not has_struct_pointers(program):
-        legalize_buffer_layouts(program, target)
+        legalize_buffer_layouts(program, target, source)
         return
     original = copy.deepcopy(program)
     try:
-        rewritten, refusal = legalize_buffer_layouts(program, target), None
+        rewritten, refusal = legalize_buffer_layouts(program, target, source), None
     except StructuredLayoutUnsupportedError as error:
         rewritten, refusal = 0, error
     if refusal is None and not (
@@ -98,7 +97,7 @@ def _lay_out_structures(program, source, target):
         return
     if index_struct_pointers(original, target, source):
         vars(program).update(vars(original))
-        legalize_buffer_layouts(program, target)
+        legalize_buffer_layouts(program, target, source)
     elif refusal is not None:
         raise refusal
 
@@ -126,9 +125,6 @@ def run(program, report, entry_point=None) -> None:
     mark_default_buffer_layouts(program, report.target)
     pass_member_arrays_by_value(program, report.target)
     declare_constant_references_as_buffers(program, report.target)
-    if split_refused_elements(program, report.source, report.target):
-        # A double read from two words is joined by a function that some targets lack.
-        define_builtin_functions(program, report.target, report.source)
     _lay_out_buffers(program, report.source, report.target)
     materialize_buffer_strides(program, report.target)
     wrap_constant_buffer_values(program, report.target)
@@ -143,6 +139,7 @@ def run(program, report, entry_point=None) -> None:
     mark_narrow_references(program, report.target, report.source)
     hoist_constant_reference_layouts(program, report.target)
     read_constant_block_bytes(program, report.target, report.source)
+    align_first_members(program, report.target)
     refuse_unplaced_packed_members(program, report.target)
     refuse_function_table_calls(program, report.target)
     hoist_array_constructors(program, report.target)

@@ -28142,7 +28142,7 @@ def _crossgl_ast_for_project_target(
     )
     if word_views:
         request_word_views(ast)
-    request_narrow_buffer_layout(ast, narrow_buffer_layout, target)
+    request_narrow_buffer_layout(ast, narrow_buffer_layout, target, reported=True)
     keep_native_matrices(ast, profile or target)
     request_draw_bases(ast, profile)
     request_vulkan_hlsl(ast, profile or target)
