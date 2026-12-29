@@ -44,6 +44,7 @@ from .cuda_componentwise_math import componentwise_math_result_type
 from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_hip_array_returns import array_call_declaration, returned_array_type
+from .cuda_hip_compound_assignments import lowered_compound_assignment
 from .cuda_hip_pointee_types import dereferenced_type
 from .cuda_library_functions import rename_cuda_library_functions
 from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
@@ -684,49 +685,11 @@ class HipCodeGen(
             if operator == "="
             else self.visit(node.right)
         )
-        compound_binary_ops = {
-            "+=": "+",
-            "-=": "-",
-            "*=": "*",
-            "/=": "/",
-            "%=": "%",
-        }
-        if operator in compound_binary_ops:
-            lowered_right = self.lower_vector_binary_operation(
-                node.left,
-                left,
-                node.right,
-                right,
-                compound_binary_ops[operator],
-            )
-            if lowered_right is not None:
-                return f"{left} = {lowered_right}"
-            if operator == "%=":
-                modulo = self.lower_scalar_modulo_operation(
-                    node.left,
-                    left,
-                    node.right,
-                    right,
-                )
-                if modulo is not None:
-                    return f"{left} = {modulo}"
-        compound_bitwise_ops = {
-            "&=": "&",
-            "|=": "|",
-            "^=": "^",
-            "<<=": "<<",
-            ">>=": ">>",
-        }
-        if operator in compound_bitwise_ops:
-            lowered_right = self.lower_vector_bitwise_operation(
-                node.left,
-                left,
-                node.right,
-                right,
-                compound_bitwise_ops[operator],
-            )
-            if lowered_right is not None:
-                return f"{left} = {lowered_right}"
+        lowered = lowered_compound_assignment(
+            self, node.left, left, node.right, right, operator
+        )
+        if lowered is not None:
+            return lowered
         return f"{left} {operator} {right}"
 
     def hip_half_constructor_expression(self, constructor_type, raw_args, args):

@@ -322,6 +322,8 @@ def is_pure(expr, pure_functions=frozenset()) -> bool:
         return True
     if isinstance(expr, A.MemberAccessNode):
         return is_pure(expr.object_expr, pure_functions)
+    if isinstance(expr, A.PointerAccessNode):
+        return is_pure(expr.pointer_expr, pure_functions)
     if isinstance(expr, A.SwizzleNode):
         return is_pure(expr.vector_expr, pure_functions)
     if isinstance(expr, A.ArrayAccessNode):

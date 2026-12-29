@@ -49,6 +49,7 @@ from .cuda_gather import CudaGatherMixin
 from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_hip_array_returns import array_call_declaration, returned_array_type
+from .cuda_hip_compound_assignments import lowered_compound_assignment
 from .cuda_hip_pointee_types import dereferenced_type
 from .cuda_library_functions import calls_assert, rename_cuda_library_functions
 from .cuda_math_calls import CudaMathCallMixin
@@ -1027,49 +1028,11 @@ class CudaCodeGen(
             if operator == "="
             else self.visit(node.value)
         )
-        compound_binary_ops = {
-            "+=": "+",
-            "-=": "-",
-            "*=": "*",
-            "/=": "/",
-            "%=": "%",
-        }
-        if operator in compound_binary_ops:
-            lowered_value = self.lower_vector_binary_operation(
-                node.target,
-                target,
-                node.value,
-                value,
-                compound_binary_ops[operator],
-            )
-            if lowered_value is not None:
-                return f"{target} = {lowered_value}"
-            if operator == "%=":
-                modulo = self.lower_scalar_modulo_operation(
-                    node.target,
-                    target,
-                    node.value,
-                    value,
-                )
-                if modulo is not None:
-                    return f"{target} = {modulo}"
-        compound_bitwise_ops = {
-            "&=": "&",
-            "|=": "|",
-            "^=": "^",
-            "<<=": "<<",
-            ">>=": ">>",
-        }
-        if operator in compound_bitwise_ops:
-            lowered_value = self.lower_vector_bitwise_operation(
-                node.target,
-                target,
-                node.value,
-                value,
-                compound_bitwise_ops[operator],
-            )
-            if lowered_value is not None:
-                return f"{target} = {lowered_value}"
+        lowered = lowered_compound_assignment(
+            self, node.target, target, node.value, value, operator
+        )
+        if lowered is not None:
+            return lowered
         return f"{target} {operator} {value}"
 
     def visit_ConstructorNode(self, node):
