@@ -5084,7 +5084,13 @@ class GLSLCodeGen(
                 ):
                     active_intervals.pop(interval_key, None)
 
+        # Overload sets stay fixed during the proof, including loop replays.
+        calls = {}
+
         def call_candidates(node):
+            found = calls.get(id(node))
+            if found is not None:
+                return found
             function_name = self.function_call_name(node)
             candidates = list(
                 self.glsl_function_overloads_by_name.get(function_name, ())
@@ -5092,6 +5098,7 @@ class GLSLCodeGen(
             fallback = self.function_definitions.get(function_name)
             if fallback is not None and fallback not in candidates:
                 candidates.append(fallback)
+            calls[id(node)] = candidates
             return candidates
 
         def call_argument_mutation_keys(candidates, argument_index, argument):
@@ -5138,20 +5145,28 @@ class GLSLCodeGen(
                     result.add(f"{argument_name}{key[len(parameter_name) :]}")
             return result
 
+        # Loop proofs ask about all writes and then about individual counters.
+        # Keep the possible targets, never the interval facts or the decision
+        # that a write reaches a particular declaration.
+        block_writes = {}
+        target_bindings = {}
+
         def mutation_interval_keys(value, declaration=None):
-            mutated = set()
+            sites = []
 
             def relevant(target):
                 if declaration is None:
                     return True
+                references = target_bindings.get(id(target))
+                if references is None:
+                    references = {
+                        (child.name, lexical["reference_bindings"].get(id(child)))
+                        for child in self.walk_ast(target)
+                        if isinstance(child, IdentifierNode)
+                    }
+                    target_bindings[id(target)] = references
                 name = lexical["declarations"][declaration]["node"].name
-                return any(
-                    isinstance(child, IdentifierNode)
-                    and child.name == name
-                    and lexical["reference_bindings"].get(id(child))
-                    in {None, declaration}
-                    for child in self.walk_ast(target)
-                )
+                return (name, declaration) in references or (name, None) in references
 
             def collect(node):
                 if node is None or isinstance(node, (str, int, float, bool)):
@@ -5164,14 +5179,26 @@ class GLSLCodeGen(
                     for child in node:
                         collect(child)
                     return
+                if isinstance(node, BlockNode):
+                    saved = block_writes.get(id(node))
+                    if saved is not None:
+                        writes, start, end = saved
+                        sites.extend(writes[start:end])
+                        return
+                    # Nested blocks share a single list of sites. Store the
+                    # span, not a copy of every inner block at every depth.
+                    start = len(sites)
+                    for child in node.child_nodes():
+                        collect(child)
+                    block_writes[id(node)] = (sites, start, len(sites))
+                    return
                 if isinstance(node, AssignmentNode):
                     target = getattr(
                         node,
                         "target",
                         getattr(node, "left", None),
                     )
-                    if relevant(target):
-                        mutated.update(target_interval_keys(target))
+                    sites.append((target, None, None))
                 elif isinstance(node, UnaryOpNode) and (
                     self.map_operator(node.op) in {"++", "--"}
                     or node.op in {
@@ -5181,18 +5208,12 @@ class GLSLCodeGen(
                         "POST_DECREMENT",
                     }
                 ):
-                    if relevant(node.operand):
-                        mutated.update(target_interval_keys(node.operand))
+                    sites.append((node.operand, None, None))
                 elif isinstance(node, FunctionCallNode):
                     candidates = call_candidates(node)
                     if candidates:
                         for index, argument in enumerate(node.arguments or ()):
-                            if relevant(argument):
-                                mutated.update(
-                                    call_argument_mutation_keys(
-                                        candidates, index, argument
-                                    )
-                                )
+                            sites.append((argument, candidates, index))
                 if hasattr(node, "child_nodes"):
                     for child in node.child_nodes():
                         collect(child)
@@ -5208,6 +5229,16 @@ class GLSLCodeGen(
                             collect(child)
 
             collect(value)
+            mutated = set()
+            for target, candidates, index in sites:
+                if not relevant(target):
+                    continue
+                if candidates is None:
+                    mutated.update(target_interval_keys(target))
+                else:
+                    mutated.update(
+                        call_argument_mutation_keys(candidates, index, target)
+                    )
             return mutated
 
         def visit_sequence(value, intervals):
@@ -6091,38 +6122,37 @@ class GLSLCodeGen(
                     bounded_zero_trip.add(id(value))
                     return
                 possibly_entered_loops.add(id(value))
-                pointer_array_loop = any(
-                    isinstance(child, ArrayAccessNode)
-                    and pointer_array_extent(child.array) is not None
-                    for child in self.walk_ast(value.body)
-                )
-                aggregate_loop_names = {
-                    child.name
-                    for child in self.walk_ast(value.body)
-                    if isinstance(child, IdentifierNode)
-                    and child.name not in escaped_names
-                    and self.glsl_struct_member_types(
-                        self.type_name_string(stable_lexical_type(child))
-                    )
-                    and any(key.startswith(f"{child.name}.") for key in intervals)
-                }
                 annotate_expression(value.condition, loop_intervals)
-                exact_values = (
-                    self.glsl_storage_pointer_array_loop_iteration_values(
-                        value,
-                        counter_mutated=value.init.name in mutation_interval_keys(
-                            value.body, id(value.init)
-                        ),
+                exact_values = None
+                if count is not None and count <= replay_budget:
+                    owners = {key.partition(".")[0] for key in intervals if "." in key}
+                    aggregate_loop_names = (
+                        {
+                            child.name
+                            for child in self.walk_ast(value.body)
+                            if isinstance(child, IdentifierNode)
+                            and child.name in owners
+                            and child.name not in escaped_names
+                            and self.glsl_struct_member_types(
+                                self.type_name_string(stable_lexical_type(child))
+                            )
+                        }
+                        if owners
+                        else set()
                     )
-                    if count is not None
-                    and (pointer_array_loop or aggregate_loop_names)
-                    else None
-                )
-                if (
-                    exact_values is not None
-                    and len(exact_values) == count
-                    and count <= replay_budget
-                ):
+                    if aggregate_loop_names or any(
+                        isinstance(child, ArrayAccessNode)
+                        and pointer_array_extent(child.array) is not None
+                        for child in self.walk_ast(value.body)
+                    ):
+                        exact_values = (
+                            self.glsl_storage_pointer_array_loop_iteration_values(
+                                value,
+                                counter_mutated=value.init.name
+                                in mutation_interval_keys(value.body, id(value.init)),
+                            )
+                        )
+                if exact_values is not None and len(exact_values) == count:
                     # Replay proven iterations on source state, joining facts at
                     # each repeated occurrence rather than keeping the last visit.
                     replay = dict(intervals)
