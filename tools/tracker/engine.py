@@ -17,6 +17,7 @@ from .model import (
     INVITATIONS,
     LABEL,
     LIMITATION,
+    MARKER,
     TRIAGE,
     Action,
     Finding,
@@ -233,16 +234,41 @@ def plan(
     scans: Iterable[Scan], issues: Iterable[Issue], new: int = NEW_ISSUES
 ) -> tuple[list[Action], int]:
     """The actions that bring ``issues`` in line with ``scans``, and how many new issues wait for a later run."""
-    actions, deferred = _plan(scans, issues, new)
+    actions, deferred, _ = _plan(scans, issues, new)
     return actions, len(deferred)
+
+
+def _keep_cell_key(finding: Finding, managed: dict[str, Issue]) -> Finding:
+    """Never move a report to a different program because their logs share a generic ending."""
+    if not finding.previous_cell_key or finding.key in managed:
+        return finding
+    previous = managed.get(finding.previous_cell_key)
+    if previous is None:
+        return finding
+    try:
+        items = items_of(previous.body)
+    except ValueError:
+        return finding
+    if not items or items != items_of(finding.body):
+        return finding
+    return replace(
+        finding,
+        key=previous.key,
+        body=finding.body.replace(
+            MARKER.format(finding.key), MARKER.format(previous.key), 1
+        ),
+    )
 
 
 def _plan(
     scans: Iterable[Scan], issues: Iterable[Issue], new: int
-) -> tuple[list[Action], list[Finding]]:
-    """Return the actions and the new findings left after applying the limit, in filing order."""
-    scans = list(scans)
+) -> tuple[list[Action], list[Finding], list[Scan]]:
+    """Return the actions, deferred findings and the scans under the keys selected for this run."""
     managed, copies = by_key(issues)
+    scans = [
+        replace(scan, findings=[_keep_cell_key(f, managed) for f in scan.findings])
+        for scan in scans
+    ]
     wanted: dict[str, Finding] = {}
     for scan in scans:
         for finding in scan.findings:
@@ -354,7 +380,7 @@ def _plan(
                 actions.append(
                     Action("edit", issue.key, issue.number, issue.title, body)
                 )
-    return actions, deferred
+    return actions, deferred, scans
 
 
 def links(parents: dict[int, tuple[str, ...]], issues: Iterable[Issue]) -> list[Action]:
@@ -477,8 +503,8 @@ def reconcile(
 ) -> list[Action]:
     """Plan, and carry the plan out when ``apply`` is set; returns the actions."""
     known = github.managed()
+    planned, deferred, scans = _plan(scans, known, new)
     sources = {finding.key: scan for scan in scans for finding in scan.findings}
-    planned, deferred = _plan(scans, known, new)
     actions: list[Action] = []
     done = []
     blocked = set()

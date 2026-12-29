@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 
 import pytest
 
 from tools.tracker import __main__ as cli
 from tools.tracker import engine, text
-from tools.tracker.model import items_of
+from tools.tracker.model import ITEMS, MARKER, items_marker, items_of, key_of
 from tools.tracker.sources import corpus
 
 from .test_sources import MANIFEST, cell
@@ -156,6 +157,93 @@ def test_structured_checker_errors_update_a_generic_report_in_place():
     assert "a constant is required" in action.title
     assert "invalid threadgroup size" in action.body
     assert "too many errors" not in action.body
+
+
+def _limited(unit, first):
+    limit = "too many errors emitted, stopping now [-ferror-limit=]"
+    return cell(
+        unit, "metal", "invalid", "fatal error: " + limit, errors=[first, limit]
+    )
+
+
+def _prior_limit_report(row):
+    (issue,) = (i for i in issued(findings([row])) if i.key != "corpus/cuda")
+    key = "corpus/205de796635f"  # The former shared key for the compiler's error limit.
+    return replace(
+        issue,
+        key=key,
+        body=issue.body.replace(MARKER.format(issue.key), MARKER.format(key)),
+    )
+
+
+def test_checker_limit_does_not_combine_distinct_failures_or_change_the_budget():
+    a = _limited("a.cu", "threadgroup size must be an integer constant")
+    b = _limited("b.cu", "no matching function for call to 'transform'")
+    scans = findings([a, b])
+    failures = [f for f in scans[0].findings if not f.structural]
+    assert len(failures) == len({f.key for f in failures}) == 2
+    assert {next(iter(items_of(f.body))) for f in failures} == {a["cell"], b["cell"]}
+    assert engine.plan(findings([b, a]), issued(scans)) == ([], 0)
+    limited, deferred = engine.plan(scans, [], new=1)
+    assert deferred == 1 and len(limited) == 2  # One cause and the tracking issue.
+
+
+@pytest.mark.parametrize(
+    "state,reason", [("open", ""), ("closed", "completed"), ("closed", "not_planned")]
+)
+def test_unrelated_limit_failure_cannot_reopen_replace_or_inherit_an_old_decision(
+    state, reason
+):
+    a = _limited("a.cu", "threadgroup size must be an integer constant")
+    b = _limited("b.cu", "no matching function for call to 'transform'")
+    old = replace(_prior_limit_report(a), state=state, reason=reason)
+    for rows in ([b], [b, dict(a, outcome="usable")]):
+        actions, _ = engine.plan(findings(rows), [old])
+        creates = [
+            ac for ac in actions if ac.kind == "create" and ac.key != "corpus/cuda"
+        ]
+        assert len(creates) == 1 and creates[0].key != old.key
+        assert items_of(creates[0].body) == {b["cell"]}
+        expected = ["close"] if state == "open" and len(rows) == 2 else []
+        assert [ac.kind for ac in actions if ac.number == old.number] == expected
+
+
+def test_same_program_keeps_its_legacy_report_and_reopening_checks():
+    from .test_engine import Repository, quiet
+
+    row = _limited("a.cu", "invalid workgroup size")
+    old = _prior_limit_report(dict(row, errors=[]))
+    scans = findings([row])
+    actions, _ = engine.plan(scans, [old])
+    (edit,) = (a for a in actions if a.number == old.number)
+    assert (edit.kind, edit.key, key_of(edit.body)) == ("edit", old.key, old.key)
+    assert "invalid workgroup size" in edit.title
+    closed = replace(old, state="closed", reason="completed")
+    assert changes(scans, [closed], "reopen") == {old.key}
+    assert not changes(scans, [replace(closed, reason="not_planned")], "reopen")
+    repo = Repository([closed], closers={old.number: "later-fix"})
+    assert not any(a.kind == "reopen" for a in engine.reconcile(scans, repo, log=quiet))
+
+
+def test_repeated_limit_and_new_failure_have_separate_recovery():
+    a = _limited("a.cu", "bad pointer")
+    b = _limited("b.cu", "bad overload")
+    old = _prior_limit_report(a)
+    both = findings([b, a])
+    actions, _ = engine.plan(both, [old])
+    (fresh,) = (a for a in actions if a.kind == "create" and a.key != "corpus/cuda")
+    assert items_of(fresh.body) == {b["cell"]}
+    active = engine.applied([old], [(a, i, i) for i, a in enumerate(actions, 10)])
+    assert engine.plan(findings([a, b]), active) == ([], 0)
+    assert not changes(findings([b]), active, "close")
+    passed = dict(a, outcome="usable", message="", errors=[])
+    assert changes(findings([passed, b]), active, "close") == {old.key}
+
+    corrupt = old.body.replace(items_marker([a["cell"]]), ITEMS.format("z1:bad"))
+    with pytest.warns(UserWarning, match="evidence is unreadable"):
+        changeset, _ = engine.plan(findings([b]), [replace(old, body=corrupt)])
+    assert all(change.number != old.number for change in changeset)
+    assert fresh.key in {change.key for change in changeset}
 
 
 def test_the_programs_list_shows_the_specific_targets_of_each_failure():
