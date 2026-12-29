@@ -97,6 +97,12 @@ naga or rust-gpu) and runs both on lavapipe. On a backend row, a probe keeps its
 compiler cannot lower it, if its SPIR-V declares a 16-bit float without a checked reference, or if
 rust-gpu omits the probe's unused input. The matrix can independently verify that last case as described below.
 
+Slang's `unpackHalf2x16ToHalf` takes two binary16 values already encoded in one unsigned word. On lavapipe
+the native module must use `UnpackHalf2x16` and write two float32 lanes per invocation. Feed distinct signed
+zeros and finite normal values into both positions. Check all 128 widened words, including the sign of zero,
+and every unused word against the host before comparing the translation bit for bit. Normalized integer
+unpacks still need a separate rounding check and remain outside this comparison.
+
 lavapipe can drop a float-to-half conversion immediately widened back to float. The scalar `half` probe
 instead multiplies two half operands. For this probe on lavapipe, require a native SPIR-V binary16 multiply
 and compare its readback against the host's binary16 conversion and product before checking the translation.

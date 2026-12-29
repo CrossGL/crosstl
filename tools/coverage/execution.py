@@ -14,7 +14,7 @@ reference that naga 30 cannot lower to valid SPIR-V can also run there while its
 HLSL probes on a
 host without the harness's Direct3D 12 runtime run as the SPIR-V DXC writes. The two go through the same compiler, so a
 difference between them comes from the translation. A probe the compiler cannot
-lower keeps its validation result. On Vulkan, the half square has an independent host check. Other probes whose
+lower keeps its validation result. On Vulkan, the half square and Slang half unpack have independent host checks. Other probes whose
 SPIR-V declares a 16-bit float keep their validation result because lavapipe skips rounding through it.
 rust-gpu leaves out the dummy storage buffer of calls that read no arguments. In a matrix
 comparison, the other module can prove that this input is unused while both outputs stay at binding 1.
@@ -109,7 +109,7 @@ from . import (
     validators,
     webgl,
 )
-from .model import PAIR, Feature, Result, Type
+from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
 from .storage_probes import BufferProbe, buffer_probe
 from .storage_writes import expected as expected_storage_write
@@ -184,8 +184,8 @@ _COUNTER_OPS = re.compile(
 # them with an ARB suffix.
 _DRAW_PARAMETERS = re.compile(r"\b(gl_DrawID|gl_BaseVertex|gl_BaseInstance)\b")
 # lavapipe drops a conversion of a 32-bit float to 16 bits that is converted straight back, so a native probe that
-# rounds through a 16-bit float writes its unrounded input there. Only the half square below checks that the
-# native device actually rounded both the conversion and the product before judging the translation.
+# rounds through a 16-bit float writes its unrounded input there. The half square checks conversion and product
+# rounding. Slang's unpack starts from packed binary16 words and checks both widened lanes on the host.
 _FLOAT16 = re.compile(r"\bOpTypeFloat 16\b")
 # VK_KHR_shader_abort reports a fault to the host. No buffer readback can compare its messages.
 _ABORT = re.compile(r"^\s*OpAbortKHR\b", re.MULTILINE)
@@ -999,6 +999,72 @@ def _half_square(result: Result, assembly: str, data):
     return words
 
 
+def _half_unpack(result: Result, assembly: str, data):
+    """Prepare Slang's exact binary16 lane expansion, never a normalized unpack."""
+    import numpy as np
+
+    feature = result.feature
+    if (
+        result.reference
+        or feature.language != "slang"
+        or feature.category != "function"
+        or feature.name != "unpackHalf2x16ToHalf"
+        or feature.stage != "compute"
+        or feature.signature != Signature(Type("half", (2,)), (Param(Type("uint")),))
+        or len(data) != 1
+        or data[0].dtype != np.uint32
+        or data[0].shape != (THREADS + SPAN,)
+    ):
+        return None
+    defined, buffers = _spirv_buffers(assembly)
+    if len(buffers) != 2 or defined[buffers[0]] != ("OpTypeInt", ["32", "0"]):
+        return None
+    op, vector = defined[buffers[1]]
+    if (
+        op != "OpTypeVector"
+        or len(vector) != 2
+        or vector[1] != "2"
+        or defined.get(vector[0]) != ("OpTypeFloat", ["32"])
+        or not any(
+            op == "OpExtInst"
+            and len(args) == 4
+            and args[0] == buffers[1]
+            and args[2] == "UnpackHalf2x16"
+            and defined.get(args[1]) == ("OpExtInstImport", ['"GLSL.std.450"'])
+            for op, args in defined.values()
+        )
+    ):
+        return None
+    # Every half already represents its widened value exactly. Cover both zero
+    # signs, adjacent normals and the extremes without relying on denormal modes.
+    lanes = (
+        0x0000,
+        0x8000,
+        0x3C00,
+        0xBC00,
+        0x7BFF,
+        0xFBFF,
+        0x0400,
+        0x8400,
+        0x3555,
+        0xB555,
+        0x0401,
+        0x8401,
+        0x3BFF,
+        0x3C01,
+        0xBBFF,
+        0xBC01,
+    )
+    for i in range(THREADS):
+        part, low = divmod(i, len(lanes))
+        high = (low + 1 + 4 * part) % len(lanes)
+        data[0][i] = lanes[low] | lanes[high] << 16
+    packed = data[0][:THREADS].astype("<u4")
+    words = np.full(THREADS * WORDS, _UNWRITTEN, np.uint32)
+    words[: 2 * THREADS] = packed.view("<f2").astype(np.float32).view(np.uint32)
+    return words
+
+
 def _case(
     identity: str,
     path: Path,
@@ -1010,6 +1076,7 @@ def _case(
     *,
     slots=None,
     omitted_input=False,
+    half_unpack=None,
     receiver: BufferProbe | None = None,
     storage_write=None,
     half_square=None,
@@ -1025,21 +1092,29 @@ def _case(
         capture[identity] = np.array(output)
         if receiver and identity.endswith("-native"):
             return receiver.check_native(output)
-        if half_square is not None:
-            if len(output) != len(half_square):
+        if half_square is not None or half_unpack is not None:
+            if half_square is not None:
+                expected, operation = half_square, "half square"
+                active, rule = THREADS, "binary16 input and product"
+            else:
+                expected, operation = half_unpack, "half unpack"
+                active, rule = 2 * THREADS, "binary16 low and high lanes"
+            if (
+                capture[identity].shape != expected.shape
+                or capture[identity].dtype != expected.dtype
+            ):
                 return False, {
-                    "reason": "the native half square has an incomplete readback"
+                    "reason": f"the native {operation} has an incomplete readback"
                 }
-            wrong = np.flatnonzero(output != half_square)
+            wrong = np.flatnonzero(output != expected)
             if len(wrong):
                 i = wrong[0]
-                rule = (
-                    "binary16 input and product" if i < THREADS else "untouched padding"
-                )
+                if i >= active:
+                    rule = "untouched padding"
                 return False, {
                     "reason": (
-                        f"the native half square wrote {int(output[i]):#010x} at word {i}, "
-                        f"expected {int(half_square[i]):#010x} ({rule})"
+                        f"the native {operation} wrote {int(output[i]):#010x} at word {i}, "
+                        f"expected {int(expected[i]):#010x} ({rule})"
                     )
                 }
         if storage_write is not None and output[0] != 0:
@@ -1254,11 +1329,12 @@ def _execute(
                 "OpAbortKHR terminates shader execution with a message to the host"
             )
             continue
-        square = None
+        square = unpack = None
         if runs_as == "spirv" and any(_FLOAT16.search(text) for text in texts):
             if selection["spirv"][0][0].id == "vulkan-lavapipe":
                 square = _half_square(result, texts[0], data)
-            if square is None:
+                unpack = _half_unpack(result, texts[0], data)
+            if square is None and unpack is None:
                 skipped[index] = "its SPIR-V declares a 16-bit float, which lavapipe does not round through"
                 continue
         if runs_as == "spirv" and any(_UNREPEATABLE.search(text) for text in texts):
@@ -1269,7 +1345,7 @@ def _execute(
         if runs_as == "hlsl" and any(_UNREPEATABLE_HLSL.search(t) for t in texts):
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
-        if square is not None:
+        if square is not None or unpack is not None:
             within, floating = None, False
         elif _cell(result):
             within = rounding(texts)
@@ -1309,6 +1385,7 @@ def _execute(
                 group,
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
+                half_unpack=unpack if role == "native" else None,
                 receiver=receiver,
                 storage_write=write,
                 half_square=square if role == "native" else None,
