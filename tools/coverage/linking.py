@@ -460,6 +460,13 @@ def _serve(request: Path, answers: Path) -> int:
                 out.flush()
                 continue
             extension = job.get("extension")
+            if "webgl_pair" in job:
+                from . import webgl_pair_draw
+
+                reply = webgl_pair_draw.draw(context, api, identity, job)
+                out.write(json.dumps({"id": job["id"], **reply}) + "\n")
+                out.flush()
+                continue
             if extension:
                 available = context.glGetString(_GL_EXTENSIONS) or b""
                 if api != "opengles" or extension.encode() not in available.split():
