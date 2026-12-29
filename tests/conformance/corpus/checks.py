@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from crosstl.translator.codegen.host_workgroup_size_ids import (
@@ -305,7 +306,28 @@ def glsl_specialized_source(path, text, scratch):
     return str(copy)
 
 
-def check_glsl(path, stages):
+def _link_webgl(source, stages, scratch):
+    """Link the same graphics stages the WebGL host selects from a combined artifact."""
+    from crosstl.project.pipeline import _filter_glslang_guarded_stage_source
+
+    text = Path(source).read_text(encoding="utf-8", errors="replace")
+    paths = []
+    for guard, stage in GLSL_GUARDS.items():
+        if stage in stages:
+            path = Path(scratch) / f"probe.{GLSLANG_STAGE[stage]}"
+            path.write_text(
+                _filter_glslang_guarded_stage_source(text, guard), encoding="utf-8"
+            )
+            paths.append(path)
+    result = run([*tool("glslangValidator").command, "-l", *paths], timeout=TIMEOUT)
+    # Keep the stage and line stable in repeated issue reports.
+    log = result.log
+    for path in paths:
+        log = log.replace(str(path), path.name)
+    return replace(result, log=log)
+
+
+def check_glsl(path, stages, *, webgl=False):
     """glslang with the rules of the API the stages exist in (:func:`glsl_environment`)."""
     missing = _missing("glslangValidator")
     if missing:
@@ -325,6 +347,14 @@ def check_glsl(path, stages):
             results.append(result)
             if result.status != "accepted":
                 break
+        else:
+            # With GLSL ES 3.00, -S can leave both guarded bodies inactive.
+            # Keep the raw syntax checks and require a main for each graphics
+            # stage, even if translation omitted one of the two guards.
+            if webgl and guarded:
+                graphics = {"vertex", "fragment"} & (set(stages) | set(guarded))
+                if graphics:
+                    results.append(_link_webgl(source, graphics, scratch))
     return _verdict(results, entries=selected)
 
 
@@ -395,11 +425,11 @@ def check_essl(path, stages):
         }
     checked = webgl_checked_source(text)
     if checked == text:
-        return check_glsl(path, stages)
+        return check_glsl(path, stages, webgl=True)
     with tempfile.TemporaryDirectory(prefix="crosstl-webgl-") as scratch:
         copy = Path(scratch) / Path(path).name
         copy.write_text(checked)
-        return check_glsl(copy, stages)
+        return check_glsl(copy, stages, webgl=True)
 
 
 def check(path, target, stages):

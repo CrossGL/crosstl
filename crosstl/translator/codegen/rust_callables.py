@@ -888,6 +888,7 @@ class RustCallableMixin:
             arg_expr,
             self.normalize_scalar_type(self.expression_result_type(arg)),
             rust_type,
+            arg,
         )
 
     def generate_vector_constructor_call(self, func_name, vector_info, args):

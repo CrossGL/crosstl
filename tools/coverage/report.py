@@ -201,7 +201,8 @@ def _pairs(
                 "validator": validators.TOOLS[target],
                 **_execution(
                     execution.runs_pair(source, target)
-                    or execution.stands_in(source, target),
+                    or execution.stands_in(source, target)
+                    or execution.webgl_pairs.supports(source, target),
                     group,
                     execute,
                 ),

@@ -8,10 +8,16 @@ helper that takes ``x`` as a ``T*`` it is known once the helper is specialized, 
 from __future__ import annotations
 
 from ..arithmetic_conversions import ArithmeticScalarKind
-from ..ast import AssignmentNode, BinaryOpNode, LiteralNode, PrimitiveType
+from ..ast import (
+    ArrayAccessNode,
+    AssignmentNode,
+    BinaryOpNode,
+    LiteralNode,
+    PrimitiveType,
+)
 from ..semantics.rewrite import call, clone, is_pure
 
-__all__ = ["hlsl_byte_element_update"]
+__all__ = ["hlsl_byte_element_update", "hlsl_stored_byte_type"]
 
 
 def hlsl_byte_element_update(codegen, node, target, operator, value=None):
@@ -46,3 +52,21 @@ def hlsl_byte_element_update(codegen, node, target, operator, value=None):
         return None
     previous = computed("-" if operator == "++" else "+", one)
     return f"(({assignment}), {codegen.generate_expression(previous)})"
+
+
+def hlsl_stored_byte_type(codegen, target, value, operator):
+    """The 8-bit type of the buffer element that ``target = value`` stores, unless ``value`` is of it, or ``None``.
+
+    The element is a ``uint`` or an ``int`` in HLSL, so the value has to drop its other bits.
+    """
+    if operator != "=" or not isinstance(target, ArrayAccessNode):
+        return None
+    if codegen.is_vector_value_type(codegen.expression_result_type(target.array)):
+        return None  # A component of the element.
+    element_type = codegen.hlsl_resource_pointer_assignment_type(
+        codegen.hlsl_resource_pointer_binding(target.array)
+    )
+    if codegen.hlsl_byte_integer_shape(element_type) is None:
+        return None
+    value_type = codegen.expression_result_type(value)
+    return element_type if codegen.hlsl_byte_integer_shape(value_type) is None else None

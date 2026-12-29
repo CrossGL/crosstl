@@ -57,6 +57,14 @@ def accepts(feature, layout) -> bool:
     )
 
 
+def convert(data, low, high, rounding):
+    """Round the actual binary32 inputs. Saturation maps NaN to zero and clamps infinities."""
+    operation = _ROUND[rounding]
+    return (
+        0 if math.isnan(x) else operation(max(low, min(high, float(x)))) for x in data
+    )
+
+
 def prepare(name: str, count: int):
     """Use exact ties, adjacent fractions and both sides of each saturation limit."""
     import numpy as np
@@ -85,14 +93,8 @@ def prepare(name: str, count: int):
             math.nan,
         ]
     data = np.resize(np.array(values, np.float32), count)
-    # Round the binary32 values handed to the device, especially near 2^31 and 2^32.
-    convert = _ROUND[rounding]
-    # Saturation converts NaN to zero and clamps infinities to the integer limits.
-    expected = np.array(
-        [
-            0 if math.isnan(x) else convert(max(low, min(high, float(x)))) & 0xFFFFFFFF
-            for x in data
-        ],
+    expected = np.fromiter(
+        (value & 0xFFFFFFFF for value in convert(data, low, high, rounding)),
         dtype=np.uint32,
     )
     return [data], expected

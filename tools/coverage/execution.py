@@ -122,6 +122,7 @@ from . import (
     validators,
     vulkan_fragments,
     webgl,
+    webgl_pairs,
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
@@ -132,6 +133,9 @@ from .storage_writes import image_update
 # Row comparators with their own native host. Each decides which two-source probes
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
 _DIRECT = {"gles": gles_compute, "opencl": opencl_compute, "webgl": webgl}
+
+# Runtime comparisons and driver links can both launch native compiler processes.
+DEFAULT_WORKERS = 4
 
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
 SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spvasm"}
@@ -393,6 +397,8 @@ def executable(result: Result) -> bool:
     if vulkan_fragments.accepts(result):
         return True
     if result.feature.language == "webgl":
+        if result.into in webgl_pairs.DEVICES:
+            return webgl_pairs.accepts(result)
         return not result.into and webgl.accepts(result)
     if result.feature.language == "gles" and result.feature.stage == "fragment":
         from . import gles_fragments
@@ -1170,21 +1176,40 @@ def _half_unpack(result: Result, assembly: str, data):
     return words
 
 
-def _hlsl_half_grid(
-    result: Result, assembly: str, data, signature: Signature, span: int
-):
-    """Read the original HLSL probe's float buffer on its exactly representable half grid."""
-    import numpy as np
+_HLSL_HALF_CASTS = {"asfloat16": "half", "asint16": "int16", "asuint16": "uint16"}
 
+
+def _hlsl_half_probe(result: Result) -> bool:
+    """Whether this direct HLSL reference requires a binary16 operation."""
     feature = result.feature
     if (
         result.reference
         or feature.language != "hlsl"
-        or feature.category != "function"
-        or feature.group != "intrinsics"
         or feature.stage != "compute"
         or feature.spelling
-        or feature.signature != signature
+    ):
+        return False
+    if feature.category == "type":
+        return feature.name == "half" and feature.group == "Capability.Float16"
+    if feature.category != "function" or feature.group != "intrinsics":
+        return False
+    kind = _HLSL_HALF_CASTS.get(feature.name)
+    if not kind and feature.name != "dot2add":
+        return False
+    pair = Param(Type("half", (2,)))
+    if kind:
+        return feature.signature == Signature(Type(kind, (2,)), (pair,))
+    return feature.signature == Signature(
+        Type("float"), (pair, pair, Param(Type("float")))
+    )
+
+
+def _hlsl_half_grid(result: Result, assembly: str, data, span: int):
+    """Read the original HLSL probe's float buffer on its exactly representable half grid."""
+    import numpy as np
+
+    if (
+        not _hlsl_half_probe(result)
         or len(data) != 1
         or data[0].dtype != np.float32
         or data[0].shape != (THREADS + SPAN,)
@@ -1210,13 +1235,10 @@ def _half_reinterpret(result: Result, assembly: str, data):
     """Check HLSL's half2 overloads on their existing grid of exactly representable inputs."""
     import numpy as np
 
-    kind = {"asfloat16": "half", "asint16": "int16", "asuint16": "uint16"}.get(
-        result.feature.name
-    )
+    kind = _HLSL_HALF_CASTS.get(result.feature.name)
     if not kind:
         return None
-    signature = Signature(Type(kind, (2,)), (Param(Type("half", (2,))),))
-    probe = _hlsl_half_grid(result, assembly, data, signature, 1)
+    probe = _hlsl_half_grid(result, assembly, data, 1)
     if probe is None:
         return None
     defined, output, values = probe
@@ -1316,9 +1338,7 @@ def _half_dot(result: Result, assembly: str, data):
         "gles",
     ):
         return None
-    pair = Param(Type("half", (2,)))
-    signature = Signature(Type("float"), (pair, pair, Param(Type("float"))))
-    probe = _hlsl_half_grid(result, assembly, data, signature, 4)
+    probe = _hlsl_half_grid(result, assembly, data, 4)
     if probe is None:
         return None
     defined, output, grid = probe
@@ -1667,6 +1687,17 @@ def _execute(
                         if not text
                     ]
                     skipped[index] += "\nMissing SPIR-V: " + " and ".join(missing)
+                continue
+            # If both programs were widened, agreement would bypass the native
+            # half check below. Only the reference must use this representation.
+            if (
+                runtime == "vulkan-lavapipe"
+                and _hlsl_half_probe(result)
+                and not _FLOAT16.search(texts[0])
+            ):
+                skipped[index] = (
+                    "its native HLSL probe lacks the required 16-bit float in SPIR-V"
+                )
                 continue
             if (
                 cell
@@ -2489,7 +2520,9 @@ def _judge_wgsl_pair(result, records, index, floating) -> tuple[Result, bool]:
     )
 
 
-def run(results: list[Result], runtimes: str = "available", workers: int = 4):
+def run(
+    results: list[Result], runtimes: str = "available", workers: int = DEFAULT_WORKERS
+):
     """Execute every :func:`executable` result where a runtime is available; return the results and the runtimes.
 
     ``runtimes`` is the harness's selection: ``available``, or a comma-separated list of runtime ids. A translation
@@ -2514,6 +2547,8 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     }
     webgpu = runtimes == "available" or _WEBGPU in selected
     separate = {host.RUNTIME for host in _DIRECT.values()} | {_WEBGPU}
+    separate.update(webgl_pairs.device(t) for t in webgl_pairs.DEVICES)
+    browser_pairs = []
     runtimes = ",".join(r for r in selected if r not in separate) or "none"
     kept = _kept(runtimes) if runtimes != "none" else None
     mixed = set()
@@ -2529,6 +2564,13 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
                 results[index] = replace(
                     result, unrun="the acceleration structure address is synthetic"
                 )
+            continue
+        if result.feature.language == "webgl" and result.into:
+            result = replace(result, runtime="", linked="", unrun="")
+            if webgl_pairs.selected(result.into, selected):
+                browser_pairs.append((index, result))
+            else:
+                results[index] = replace(result, unrun=webgl_pairs.NOT_SELECTED)
             continue
         if (
             not result.into
@@ -2581,6 +2623,13 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
         own = result.feature.language
         by_language.setdefault((own, result.into or own), []).append((index, result))
     with tempfile.TemporaryDirectory(prefix="crosstl-coverage-execution-") as scratch:
+        if browser_pairs:
+            for index, checked in webgl_pairs.run(
+                browser_pairs, Path(scratch, "browser-pairs")
+            ):
+                results[index] = checked
+                if checked.runtime:
+                    used.update((webgl.RUNTIME, webgl_pairs.DEVICES[checked.into]))
         if draws:
             records, device, skipped = vulkan_fragments.run(
                 draws, runtimes, Path(scratch, "fragments")
@@ -2717,6 +2766,8 @@ def _attempted(result: Result) -> bool:
     """Whether :func:`run` tries to execute ``result``: a row's result in a language the harness runs, or a cell's
     that :func:`runs_pair` allows or another probe stands in for."""
     own = result.feature.language
+    if webgl_pairs.supports(own, result.into):
+        return True
     return runs(own) if result.into in ("", own) else _cell(result)
 
 
@@ -2730,6 +2781,7 @@ def unlowered(results: list[Result]) -> list[str]:
             for r in results
             if r.into
             and r.into != r.feature.language
+            and not webgl_pairs.supports(r.feature.language, r.into)
             and executable(r)
             and _attempted(r)
             and not opengl_counter_pairs.applies(r)
@@ -2782,6 +2834,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         if not r.reference
         and r.unrun != opengl_counter_pairs.NOT_SELECTED
         and executable(r)
+        and r.unrun != webgl_pairs.NOT_SELECTED
         and _attempted(r)
         and r.unrun != vulkan_fragments.NOT_SELECTED
     }

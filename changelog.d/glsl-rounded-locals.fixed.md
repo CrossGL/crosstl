@@ -1,0 +1,1 @@
+WebGL, OpenGL ES and older desktop GLSL now accept local half values that need a rounding call and expressions that use them. The fix also applies to desktop bfloat conversions. Literal constants keep their qualifiers.

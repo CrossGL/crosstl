@@ -28,6 +28,15 @@ def _kernel(body):
     return SOURCE.split("out[i]")[0] + body + "\n}"
 
 
+LOCAL_SOURCE = _kernel("""
+    double x = a[i];
+    double y = b[i];
+    out[i] = (x < y ? 1u : 0u) | (x <= y ? 2u : 0u)
+             | (x > y ? 4u : 0u) | (x >= y ? 8u : 0u)
+             | (x == y ? 16u : 0u) | (x != y ? 32u : 0u);
+    """)
+
+
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
 def test_only_three_helpers_for_six_relations(tmp_path, suffix):
     code = _translate(tmp_path, suffix, SOURCE)
@@ -75,6 +84,43 @@ def test_reject_mixed_or_arithmetic_operand_even_after_comparison(
         _translate(tmp_path, suffix, source)
 
 
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+def test_local_copy_keeps_scope_and_reads_the_buffer_once(tmp_path, suffix):
+    body = """
+    unsigned j = i;
+    const double x = a[j++];
+    {
+        unsigned x = i;
+        out[2*i+1] = x + 1;
+    }
+    double cgl_binary64_eq = b[i];
+    out[2*i] = x == cgl_binary64_eq;
+    """
+    code = _translate(tmp_path, suffix, _kernel(body))
+    assert code.count("a[j++]") == 1
+    assert "uint64_t x = a[j++];" in code
+    assert "uint x = i;" in code
+    assert "uint64_t cgl_binary64_eq = b[i];" in code
+    assert "cgl_binary64_eq_1(x, cgl_binary64_eq)" in code
+
+
+@pytest.mark.parametrize("suffix", ["cu", "hip"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "double x = i; out[i] = x < b[i];",
+        "double x = a[i]; x = b[i]; out[i] = x == a[i];",
+        "double x = a[i]; x += b[i]; out[i] = x == a[i];",
+        "double x = a[i]; out[i] = x++ == b[i];",
+        "double x = a[i]; out[i] = x < i;",
+        "double x = a[i]; double* p = &x; p[0] = b[i]; out[i] = x == a[i];",
+    ],
+)
+def test_refuse_unproven_local_initializers_and_uses(tmp_path, suffix, body):
+    with pytest.raises(MetalLoweringRefused, match="double-precision value"):
+        _translate(tmp_path, suffix, _kernel(body))
+
+
 def _flags(a, b):
     x, y = struct.unpack("<dd", struct.pack("<QQ", a, b))
     results = (x < y, x <= y, x > y, x >= y, x == y, x != y)
@@ -106,16 +152,18 @@ def _example():
 
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
-def test_metal_comparisons(tmp_path, suffix):
-    code = _translate(tmp_path, suffix, SOURCE)
+@pytest.mark.parametrize("source", [SOURCE, LOCAL_SOURCE], ids=["loads", "locals"])
+def test_metal_comparisons(tmp_path, suffix, source):
+    code = _translate(tmp_path, suffix, source)
     buffers, expected = _example()
     assert _run_metal(code, buffers, threads=64) == expected
 
 
 @pytest.mark.parametrize("suffix, language", [("cu", "cuda"), ("hip", "hip")])
-def test_execute_metal_comparison_helpers_on_vulkan(tmp_path, suffix, language):
+@pytest.mark.parametrize("source", [SOURCE, LOCAL_SOURCE], ids=["loads", "locals"])
+def test_execute_metal_comparison_helpers_on_vulkan(tmp_path, suffix, language, source):
     path = tmp_path / ("compare." + suffix)
-    path.write_text(SOURCE)
+    path.write_text(source)
     target = ct._target_program(
         str(path),
         "metal",

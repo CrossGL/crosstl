@@ -172,7 +172,7 @@ def _barrier():
 def _invocations(stage, target):
     """The size of the workgroup, or ``None`` when it is not written as numbers."""
     size = 1
-    for argument in workgroup_sizes(stage, target):
+    for argument in workgroup_sizes(stage, target) or [None]:
         value = literal_int(argument)
         if value is None:
             return None

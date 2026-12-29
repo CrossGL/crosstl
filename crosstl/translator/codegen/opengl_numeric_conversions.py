@@ -1178,7 +1178,7 @@ class OpenGLNumericConversionMixin:
             value = int(literal[2]) & (1 << narrow["bits"]) - 1
             if narrow["signed"] and value >> (narrow["bits"] - 1):
                 value -= 1 << narrow["bits"]
-            if literal[1] == "uint(" or literal[3]:
+            if literal[1] == "uint(" or literal[3] and not literal[1]:
                 return f"{value & 0xffffffff}u"
             return f"({value})" if value < 0 else str(value)
         if self.glsl_generating_global_initializer:

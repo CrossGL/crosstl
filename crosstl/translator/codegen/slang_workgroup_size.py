@@ -36,7 +36,7 @@ from .host_workgroup_size_ids import (
     host_workgroup_size_ids,
     is_host_sized_workgroup,
 )
-from .specialization_constants import specialization_constant_ids
+from .specialization_constants import specialization_constant_ids, walk_nodes
 from .specialized_workgroup_size import workgroup_size_specialization_ids
 from .stage_utils import compute_local_size
 
@@ -134,9 +134,24 @@ class SlangWorkgroupSizeConstants:
             code += (
                 f"#if !({slang_host_size_macros_defined()})\n"
                 + "".join(host)
+                + self._host_size_reads()
                 + "#endif\n"
             )
         return code + "\n" if code else ""
+
+    def _host_size_reads(self) -> str:
+        """The names of the sizes from the host's macros too, for a mesh or task stage that reads its size by them."""
+        names = set(HOST_WORKGROUP_SIZE_CONSTANT_NAMES)
+        if self.program is None or not any(
+            getattr(node, "name", None) in names for node in walk_nodes(self.program)
+        ):
+            return ""
+        return "#else\n" + "".join(
+            f"static const int {name} = {macro};\n"
+            for name, macro in zip(
+                HOST_WORKGROUP_SIZE_CONSTANT_NAMES, HOST_WORKGROUP_SIZE_MACROS
+            )
+        )
 
 
 def _is_int(type_node) -> bool:

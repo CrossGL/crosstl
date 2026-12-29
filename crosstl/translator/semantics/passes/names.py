@@ -77,6 +77,7 @@ from ..sized_type_names import respell_sized_types
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
 from ..stepped_writes import split_stepped_writes
+from ..stored_values import write_stored_values_as_assignments
 from ..struct_declarations import refuse_conflicting_structs
 from ..struct_methods import lower_struct_methods
 from ..subgroup_matrices import (
@@ -158,6 +159,8 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("coopvec"):
         lower_cooperative_vectors(program, report.target)
     lower_struct_methods(program, report.target)
+    if report.may_use({"buffer_store"}):
+        write_stored_values_as_assignments(program)
     name_resource_variables(program, report.target)
     write_to_chosen_places(program, report.target)
     evaluate_writes_before_references(program, report.target)

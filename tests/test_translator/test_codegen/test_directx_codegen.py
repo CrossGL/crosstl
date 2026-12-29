@@ -14635,12 +14635,12 @@ def test_hlsl_typed_resource_assignment_contextually_narrows_wide_integers(
     assert "RWStructuredBuffer<uint> unsignedOutput : register(u0);" in generated_code
     assert (
         "unsignedOutput[index] = "
-        "uint(((int64_t(packed) & 1095216660480ll) >> 32));" in generated_code
+        "(uint(((int64_t(packed) & 1095216660480ll) >> 32)) & 255u);" in generated_code
     )
     assert "signedOutput[index] = int((signedWide >> 32));" in generated_code
-    assert "unsignedOutput[index] = packed;" in generated_code
+    # The buffer holds a ``uint8`` in 32 bits, so a store drops the other bits.
+    assert "unsignedOutput[index] = (uint(packed) & 255u);" in generated_code
     assert "signedOutput[index] = int(index);" in generated_code
-    assert "uint(packed)" not in generated_code
 
     assert_directx_warnings_clean_if_available(generated_code, tmp_path)
 

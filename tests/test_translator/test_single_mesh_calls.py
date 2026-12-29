@@ -231,3 +231,22 @@ def test_a_task_shader_reads_the_workgroup_count_from_the_host(tmp_path):
     mesh = MESH.replace("BODY", "SetMeshOutputsEXT(gl_NumWorkGroups.x, 1);")
     with pytest.raises(ValueError, match="gl_NumWorkGroups"):
         _translate(tmp_path, mesh, "directx", "mesh")
+
+
+@pytest.mark.parametrize("size", ["(4, 1, 1)", ""])
+def test_a_size_of_the_host_leaves_the_dispatch_to_the_whole_group(tmp_path, size):
+    path = tmp_path / "shader.cgl"
+    path.write_text(f"""shader S {{
+    struct Payload {{ uint value; }};
+    groupshared Payload payload;
+    task {{
+        @ host_workgroup_size{size}
+        void main(uint g @gl_LocalInvocationIndex) {{
+            if (g == 2u) {{ DispatchMesh(1, 1, 1, payload); return; }}
+            DispatchMesh(0, 0, 0, payload);
+        }}
+    }}
+}}""")
+    code = crosstl.translate(str(path), backend="directx", format_output=False)
+    assert "groupshared uint3 mesh_groups;" in code
+    assert code.index("GroupMemoryBarrierWithGroupSync();") < code.index("DispatchMesh")

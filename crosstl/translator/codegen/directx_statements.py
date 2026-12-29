@@ -41,6 +41,7 @@ from .hlsl_atomic_conditions import (
     generate_hlsl_atomic_condition_while,
     hlsl_atomic_condition_loop_guard,
 )
+from .hlsl_byte_elements import hlsl_stored_byte_type
 from .hlsl_loop_updates import hlsl_statement_loop_update
 from .hlsl_matrix_column_writes import hlsl_native_compound_assignment
 from .hlsl_struct_list_assignment import generate_hlsl_struct_list_assignment
@@ -356,6 +357,7 @@ class DirectXStatementMixin:
         if column_assignment is not None:
             return column_assignment
         target_type = self.hlsl_assignment_target_type(target)
+        target_type = hlsl_stored_byte_type(self, target, value, op) or target_type
         target_name = (
             target
             if isinstance(target, str)

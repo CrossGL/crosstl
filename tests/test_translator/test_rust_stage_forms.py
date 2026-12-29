@@ -66,7 +66,8 @@ def test_whole_mesh_vertex_is_written_member_by_member(tmp_path):
 
 
 def test_mesh_group_size_that_the_host_chooses_is_a_macro(tmp_path):
-    code = translate(tmp_path, METAL_MESH % "", ".metal")
+    source = METAL_MESH % ", uint lid [[thread_index_in_threadgroup]]"
+    code = translate(tmp_path, source.replace("corner(2)", "corner(lid)"), ".metal")
     assert "threads($x, $y, $z)" in code
     assert "crossgl_workgroup_size!(probe);" in code
 

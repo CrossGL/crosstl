@@ -118,6 +118,7 @@ from .lowered_static_calls import name_lowered_static_calls
 from .matrix_template_types import spell_matrix_templates
 from .member_address_types import addressed_member_pointer_type
 from .member_lowering_layers import lower_members_with_late_specializations
+from .mesh_object_templates import mesh_object_template_names
 from .method_struct_carriers import (
     lower_late_member_functions,
     method_struct_template_names,
@@ -777,6 +778,7 @@ class MetalPreprocessor(
             | numeric_limits_constant_template_names(self, code, templates)
             | address_space_overload_names(self, code, templates)
             | atomic_handle_template_names(self, code, templates)
+            | mesh_object_template_names(self, code, templates)
             | local_aggregate_template_names(self, code, templates)
             | dependent_vector_template_names(self, code, templates)
             | per_type_template_names(self, code, templates)
@@ -4044,8 +4046,11 @@ def _metal_entry_stage(
     preprocessor: MetalPreprocessor, declaration: str
 ) -> Optional[str]:
     masked = preprocessor._mask_comments_and_literals(declaration)
+    masked = re.sub(r"__attribute__\s*\(\(.*?\)\)", "", masked)
+    # The stage precedes the parameters, whose names may be `mesh` or `object`.
+    parameters = preprocessor._function_parameter_start(masked)
     for pattern, stage in _METAL_ENTRY_STAGE_PATTERNS:
-        if pattern.search(masked):
+        if pattern.search(masked, 0, len(masked) if parameters is None else parameters):
             return stage
     return None
 

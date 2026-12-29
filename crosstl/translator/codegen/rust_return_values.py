@@ -63,7 +63,7 @@ class RustReturnValueMixin:
         if member_move is not None:
             return member_move
         if isinstance(expr, TernaryOpNode):
-            return self.generate_return_ternary_expression(expr, target_type)
+            return self.generate_ternary_expression(expr, target_type, returning=True)
         if isinstance(expr, MatchNode):
             return self.generate_match_expression(
                 expr,
@@ -97,7 +97,7 @@ class RustReturnValueMixin:
         if member_move is not None:
             return member_move
         if isinstance(expr, TernaryOpNode):
-            return self.generate_return_ternary_expression(expr, target_type)
+            return self.generate_ternary_expression(expr, target_type, returning=True)
         if isinstance(expr, MatchNode):
             return self.generate_match_expression(
                 expr,
@@ -122,42 +122,6 @@ class RustReturnValueMixin:
             if function_call is not None:
                 return function_call
         return self.generate_expression_with_type(expr, target_type)
-
-    def generate_return_ternary_expression(self, expr, target_type):
-        condition_expr = getattr(expr, "condition", "")
-        true_expr = getattr(expr, "true_expr", "")
-        false_expr = getattr(expr, "false_expr", "")
-
-        bool_vector_ternary = self.generate_bool_vector_ternary_expression(
-            condition_expr,
-            true_expr,
-            false_expr,
-            target_type,
-        )
-        if bool_vector_ternary is not None:
-            return bool_vector_ternary
-
-        condition = self.generate_condition_expression(condition_expr)
-        branch_type = target_type or self.expression_result_type(expr)
-        true_value = self.generate_return_branch_expression_with_type(
-            true_expr,
-            branch_type,
-        )
-        false_value = self.generate_return_branch_expression_with_type(
-            false_expr,
-            branch_type,
-        )
-        true_value = self.normalize_typed_expression_value(
-            true_expr,
-            true_value,
-            branch_type,
-        )
-        false_value = self.normalize_typed_expression_value(
-            false_expr,
-            false_value,
-            branch_type,
-        )
-        return f"(if {condition} {{ {true_value} }} else {{ {false_value} }})"
 
     def generate_return_function_call_expression(
         self,

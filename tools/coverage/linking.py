@@ -61,8 +61,7 @@ _WEBGL_STAGES = {"vertex": "vertex"}
 # How much of the driver's log a diagnostic quotes.
 _QUOTED_LINES = 4
 _QUOTED_CHARS = 400
-# Probes one worker process links, and the time it may take for each.
-_WORKERS = 4
+# Time allowed for each probe in a link worker.
 _SECONDS_PER_PROBE = 20
 DRIVER = "is rejected by the OpenGL driver"
 UNLINKED = "does not link"
@@ -130,7 +129,7 @@ def prepared(language: str, link_stage: str, source: str) -> str:
     return validators.host_sized_glsl(text) if link_stage == "compute" else text
 
 
-def run(results: list[Result], workers: int = _WORKERS):
+def run(results: list[Result], workers: int = execution.DEFAULT_WORKERS):
     """Link every :func:`linkable` result; return the results, the contexts used and the languages none linked in.
 
     A result whose translation the driver rejects or cannot link becomes wrong; one whose native probe does not link,
@@ -461,6 +460,13 @@ def _serve(request: Path, answers: Path) -> int:
                 out.flush()
                 continue
             extension = job.get("extension")
+            if "webgl_pair" in job:
+                from . import webgl_pair_draw
+
+                reply = webgl_pair_draw.draw(context, api, identity, job)
+                out.write(json.dumps({"id": job["id"], **reply}) + "\n")
+                out.flush()
+                continue
             if extension:
                 available = context.glGetString(_GL_EXTENSIONS) or b""
                 if api != "opengles" or extension.encode() not in available.split():

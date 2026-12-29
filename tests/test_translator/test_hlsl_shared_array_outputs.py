@@ -3,6 +3,7 @@
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
 from crosstl.translator.codegen.hlsl_shared_array_outputs import (
     DirectXSharedArrayOverflow,
 )
@@ -52,6 +53,25 @@ def test_report_only_the_oversized_entry_even_after_a_pointer_retry(tmp_path):
         _translate(tmp_path, _HELPERS + _SEPARATE + _BOTH)
     assert "32768 bytes in combined (32784 bytes)" in str(error.value)
     assert "other" not in str(error.value)
+
+
+@pytest.mark.parametrize("entry", [None, "combined"])
+def test_excess_shared_storage_stops_the_lowered_render(tmp_path, monkeypatch, entry):
+    render = HLSLCodeGen.generate_hlsl_program_with_resource_access_variants
+    rendered = []
+
+    def track_render(generator, ast, *args, **kwargs):
+        # The private-pointer attempt can precede shared array lowering.
+        # Only the lowered attempt knows the two backing arrays.
+        rendered.extend(ast.annotations.get("cuda_shared_arrays", ()))
+        return render(generator, ast, *args, **kwargs)
+
+    monkeypatch.setattr(
+        HLSLCodeGen, "generate_hlsl_program_with_resource_access_variants", track_render
+    )
+    with pytest.raises(DirectXSharedArrayOverflow, match="32784 bytes"):
+        _translate(tmp_path, _HELPERS + _SEPARATE + _BOTH, entry)
+    assert rendered == []
 
 
 def test_different_entries_and_repeated_calls_do_not_add_their_arrays(tmp_path):

@@ -151,8 +151,17 @@ class WGSLIdentifierMixin:
 
         argument_types = [self.expression_type(argument) for argument in arguments]
         scored = []
+        exact_counts = []
         for function in candidates:
             parameters = getattr(function, "parameters", []) or []
+            exact_counts.append(
+                sum(
+                    self.function_types_compatible(
+                        argument_type, getattr(parameter, "param_type", None)
+                    )
+                    for argument_type, parameter in zip(argument_types, parameters)
+                )
+            )
             score = 0
             compatible = True
             known_argument_count = 0
@@ -177,7 +186,8 @@ class WGSLIdentifierMixin:
                     continue
             scored.append((score, function))
         if not scored:
-            return candidates[0]
+            # An argument that converts, such as an int index, leaves the others to decide.
+            return candidates[exact_counts.index(max(exact_counts))]
         scored.sort(key=lambda item: item[0], reverse=True)
         return scored[0][1]
 

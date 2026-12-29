@@ -179,6 +179,10 @@ zeros and finite normal values into both positions. Check all 128 widened words,
 and every unused word against the host before comparing the translation bit for bit. Normalized integer
 unpacks still need a separate rounding check and remain outside this comparison.
 
+The HLSL half square, half2 reinterpretations and `dot2add` require a 16-bit float type in
+the native Vulkan module. If both modules widen to float32, matching outputs cannot verify
+the binary16 operation. Only the native reference needs that representation.
+
 HLSL's `asfloat16`, `asint16` and `asuint16` probes truncate their two inputs to a 2⁻⁸ grid before
 converting them to binary16. Every point in their input range is exactly representable. Check the
 native SPIR-V for the two-lane conversion and, for integer results, the bitcast and signed or unsigned
@@ -317,7 +321,19 @@ selected mip, layer, cube face or channel. Offset probes use a nonzero, in-bound
 constant for both observable shaders.
 A browser rejection of a native probe (such as a conditional between two structures)
 remains visible as an unrun comparison. The pair matrix keeps its original
-probe shapes. Templates that write only a local array receive no execution credit.
+probe shapes for its compiler checks. Templates without an observable output receive no execution credit.
+
+For WebGL 2 operators, types and control flow translated to desktop GLSL or GLSL ES,
+the Linux job also compares independently validated fragment colors. The original
+source and translation keep their compiler checks. The extra draw may add only
+the same color projections as the direct row and its short-circuit sentinel.
+Chromium uploads loose uniform arrays. The target runs in an isolated llvmpipe
+context with its own std140 block. The host verifies array types, offsets, strides,
+block size, binding and output location, then checks all 64 components against
+the native readback and independent host arithmetic. The target's surrounding
+pixels must remain clear. Missing readbacks leave the comparison unmeasured.
+Replay with `--runtimes webgl2-swiftshader-to-opengl-llvmpipe` for desktop
+GL or `--runtimes webgl2-swiftshader-to-opengles-llvmpipe` for ES.
 
 For a local replay, install the locked Node packages with
 `npm ci --prefix tools/coverage/webgpu --ignore-scripts` and set `CROSSTL_COVERAGE_PLAYWRIGHT`
@@ -424,15 +440,30 @@ The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU de
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global
 invocation ID. For signed integer atomic probes, the output is preloaded and each work-item updates
-its own slot. Increment and decrement need no additional input buffer. The host verifies the device's
+its own slot. Legacy signed updates and C11 signed fetches, exchanges and loads store the
+returned word in a separate slot. The host checks it against the original preload, independently
+of the operation's final value. Loads must leave the entire first range unchanged. A C11 probe
+uses the same ordering for the second store as the original operation.
+Loads, increments and decrements need no additional input buffer. The host verifies the device's
 atomic word size and alignment and checks native results against signed integer arithmetic before
 comparing the translation. These checks cover the resulting values. Contention and memory ordering
-require separate tests. Weak exchanges, loads without a visible result and operations on flags remain
+require separate tests. The legacy signed compare-and-swap probes cover matching and nonmatching
+operands. Their generated helper uses a strong device-scope comparison with a private expected
+word. The host checks the helper and its single call before running the entire translated source.
+Weak exchanges, loads without a visible result and operations on flags remain
 compile-only. The host checks all output words, eight guard words and every input word after the launch.
 Integer results must match bit for bit, including words that look like floating-point NaNs.
 A failed native launch or an incomplete reference leaves the probe unmeasured at runtime. After a successful
 reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
 cells do not use PoCL.
+
+The OpenCL C rows store the low and high words of each scalar `long` or `ulong`
+conversion from `float` in a `uint2`. The host computes both words from the same
+binary32 inputs. Inputs include halfway cases and values beyond 32 bits. Only
+saturating conversions receive out-of-range values, infinities and NaN. For
+`upsample(int, uint)`, the low word must match the unsigned argument and the
+high word must retain every bit of the signed argument. A failed native check
+leaves the runtime comparison unmeasured.
 
 The scalar OpenCL C calls to `fract`, `frexp`, `lgamma_r`, `modf`, `remquo` and `sincos` store both the return value
 and the value written through the private pointer in a `float2`. The host checks both lanes against
@@ -482,6 +513,13 @@ The OpenCL C vector probes check each output lane against independently computed
 array. The `shuffle` and `shuffle2` rows check both selectors, including masks with high bits set.
 Small integer-valued operands keep all three components of `cross` exact and its fourth lane must
 be zero. The vector memory checks exclude the half-precision overloads.
+
+The direct OpenCL C rows use full-width buffers for seven binary64 bit casts and the
+five `convert_double` spellings. On a little-endian 64-bit PoCL device with `cl_khr_fp64`,
+the host checks both words of each native result before comparing the translation.
+The bit casts preserve the original bits, including the sign of zero. Widening a finite
+binary32 value is exact in every rounding mode, so these checks cannot distinguish
+equivalent rounding suffixes. The pair and IR probes keep their original layouts.
 
 The eight packed byte dot products use adjacent 32-bit words. The host unpacks each byte
 with the signedness of its operand and applies saturation after adding the accumulator.

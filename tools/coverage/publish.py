@@ -421,6 +421,13 @@ def cell_markdown(cell: dict, report: dict, repository: str = "CrossGL/crosstl")
         executes = "It is compile-only"
     elif "executed" not in cell:
         executes = "This report has no execution count for this pair"
+    elif execution.webgl_pairs.supports(cell["source"], cell["target"]):
+        count = _executed_cell({**cell, "language": cell["source"]})
+        executes = (
+            f"The browser and target driver compared projected fragment colors ({count})"
+            if cell["executed"]
+            else "No projected fragment returned a runtime verdict"
+        )
     elif not cell["executed"]:
         executes = "No compute probe returned a runtime verdict"
     else:

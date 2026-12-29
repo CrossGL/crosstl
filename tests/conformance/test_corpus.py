@@ -457,7 +457,9 @@ def test_essl_artifacts_must_declare_glsl_es_300(tmp_path):
     es = tmp_path / "es.essl.glsl"
     es.write_text("#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n")
     if checks.tool("glslangValidator").available:
-        assert checks.check_essl(es, ["vertex"])["verdict"] == "accepted"
+        verdict = checks.check_essl(es, ["vertex"])
+        assert verdict["verdict"] == "accepted"
+        assert len(verdict["commands"]) == 1 and "-S vert" in verdict["commands"][0]
 
 
 def test_spirv_environment_follows_module_version():

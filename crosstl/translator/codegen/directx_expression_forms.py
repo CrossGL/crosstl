@@ -1,5 +1,7 @@
 """HLSL renderings of the CrossGL expression forms that ``HLSLCodeGen.generate_expression`` dispatches on: cooperative-matrix operations, literals, names, operators, subscripts, constructors, member accesses and conditional expressions."""
 
+import re
+
 from ..ast import (
     ArrayLiteralNode,
     BinaryOpNode,
@@ -37,9 +39,13 @@ from .hlsl_wave_extended import (
     hlsl_subgroup_lane_mask_expression,
 )
 from .hlsl_word_views import refuse_hlsl_view_write
+from .selected_operands import computes_with_selection
 from .storage_image_texels import (
     image_load_swizzle_extent,
 )
+
+# The text of an expression of integer literals, which HLSL gives no type of its own.
+_INTEGER_CONSTANT = re.compile(r"[-+~()*/%&|^<>\d ]+")
 
 
 class DirectXExpressionFormMixin:
@@ -168,18 +174,31 @@ class DirectXExpressionFormMixin:
             self, expr.name, self.hlsl_identifier_name(expr.name)
         )
 
-    def hlsl_integer_operands_in_float_context(self, expr):
-        """Whether ``expr`` computes with integers and its result becomes a float: ``float x = (c ? 7 : n) / 2``."""
+    def hlsl_integer_operands_in_other_context(self, expr):
+        """Whether ``expr`` computes with integers and its result becomes a float: ``float x = (c ? 7 : n) / 2``.
+
+        Or another integer, where an operand is a conditional expression: ``uint8 x = (c ? 7 : n) / 2``.
+        """
         expected = self.current_expression_expected_type
-        if (
-            expected is None
-            or self.hlsl_floating_arithmetic_type_info(expected) is None
+        if expected is None or (
+            self.hlsl_floating_arithmetic_type_info(expected) is None
+            and (
+                self.hlsl_integer_arithmetic_type_info(expected) is None
+                or not computes_with_selection(expr)
+            )
         ):
             return False
         computed = self.hlsl_integer_arithmetic_type_info(
             self.expression_result_type(expr)
         )
         return computed is not None and computed["width"] == 1
+
+    def hlsl_uint_operand(self, *types):
+        """Whether one of ``types`` is ``uint`` itself, not an 8-bit integer that HLSL holds in one."""
+        return any(
+            self.map_type(name) == "uint" and self.hlsl_byte_integer_shape(name) is None
+            for name in types
+        )
 
     def hlsl_scalar_selection_type(self, expr, true_type, false_type):
         """The type both arms of ``c ? a : b`` convert to, as the operands of ``a + b`` do."""
@@ -190,14 +209,39 @@ class DirectXExpressionFormMixin:
                 else true_type or false_type
             )
         mapped = self.map_type(true_type), self.map_type(false_type)
+        if "float" in mapped:
+            return "float"
+        floating = [
+            name
+            for name in (true_type, false_type)
+            if self.hlsl_floating_arithmetic_type_info(name) is not None
+        ]
+        if len(floating) == 1:
+            return floating[0]
+        integers = [
+            self.hlsl_integer_arithmetic_type_info(name)
+            for name in (true_type, false_type)
+        ]
+        wide = [
+            name
+            for name, info in zip((true_type, false_type), integers)
+            if info is not None and info["base_type"] in {"int64_t", "uint64_t"}
+        ]
+        if "bool" in mapped and wide:
+            return wide[0]
+        if any(
+            name == "bool" or self.hlsl_byte_integer_shape(arm_type) is not None
+            for name, arm_type in zip(mapped, (true_type, false_type))
+        ) and all(
+            name == "bool" or info is not None and info["width"] == 1
+            for name, info in zip(mapped, integers)
+        ):
+            # A bool or an 8-bit integer beside another type is an int. HLSL holds the latter in 32 bits.
+            return "uint" if self.hlsl_uint_operand(true_type, false_type) else "int"
         if mapped[0] == mapped[1]:
             # Operands of one type, such as the bits of two half values, are not promoted.
             return true_type
-        if "float" in mapped:
-            return "float"
-        if None not in map(
-            self.hlsl_integer_arithmetic_type_info, (true_type, false_type)
-        ):
+        if None not in integers:
             return self.expression_result_type(
                 BinaryOpNode(expr.true_expr, "+", expr.false_expr)
             )
@@ -256,7 +300,7 @@ class DirectXExpressionFormMixin:
             "||",
             "<<",
             ">>",
-        } or self.hlsl_integer_operands_in_float_context(expr):
+        } or self.hlsl_integer_operands_in_other_context(expr):
             previous_expected_type = self.current_expression_expected_type
             self.current_expression_expected_type = None
             try:
@@ -642,6 +686,37 @@ class DirectXExpressionFormMixin:
             obj = f"({obj})"
         return f"{obj}.{member}"
 
+    def hlsl_mixes_integer_arms(self, expr):
+        """Whether the arms of the conditional expression ``expr`` have different types."""
+        arms = [
+            self.type_name_string(self.expression_result_type(arm))
+            for arm in (expr.true_expr, expr.false_expr)
+        ]
+        return arms[0] != arms[1]
+
+    def hlsl_promoted_arms(self, expr, true_expr, false_expr):
+        """The arms of ``c ? a : b``, an ``int``, where HLSL would give the chosen value another type.
+
+        HLSL holds a ``uint8_t`` in a ``uint``. It takes ``uint16_t`` for a ``bool`` and a ``uint16_t``, and the type of
+        the other arm for a constant: ``c ? int16_t(1) : 100000`` is -31072.
+        """
+        texts = [true_expr, false_expr]
+        held = [
+            self.map_type(self.expression_result_type(arm))
+            for arm in (expr.true_expr, expr.false_expr)
+        ]
+        constant = [_INTEGER_CONSTANT.fullmatch(text) is not None for text in texts]
+        return [
+            (
+                f"int({text})"
+                if name == "uint"
+                or name != "int"
+                and (held[other] != "int" or constant[other])
+                else text
+            )
+            for name, text, other in zip(held, texts, (1, 0))
+        ]
+
     def generate_hlsl_ternary_expression(
         self,
         expr,
@@ -677,6 +752,12 @@ class DirectXExpressionFormMixin:
             if self.hlsl_floating_arithmetic_type_info(expected_type) is None:
                 # ``uint16_t z = c ? i : f`` selects a float, which may hold what ``uint16_t(i)`` cannot.
                 expected_type = source_type
+        elif (
+            expected_type is None
+            or self.hlsl_floating_arithmetic_type_info(expected_type) is not None
+        ) and self.hlsl_integer_arithmetic_type_info(source_type) is not None:
+            # ``float z = c ? i : 1u`` converts ``i`` to ``uint`` first.
+            expected_type = source_type if self.hlsl_mixes_integer_arms(expr) else None
         condition = self.hlsl_precise_condition(
             getattr(expr, "condition", None),
             self.generate_expression_with_expected(
@@ -701,4 +782,11 @@ class DirectXExpressionFormMixin:
             true_expr, false_expr = self.hlsl_wide_integer_operands(
                 wide_integer_contract, true_expr, false_expr
             )
+        elif source_type == "int" and self.map_type(expected_type) in {
+            "int",
+            "uint",
+            "int64_t",
+            "uint64_t",
+        }:
+            true_expr, false_expr = self.hlsl_promoted_arms(expr, true_expr, false_expr)
         return f"({condition} ? {true_expr} : {false_expr})"

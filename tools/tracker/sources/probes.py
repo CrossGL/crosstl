@@ -25,7 +25,6 @@ from tools.coverage import (
     gles_shared,
     ir,
     linking,
-    opencl_float_vectors,
     pairs,
     validators,
 )
@@ -126,12 +125,30 @@ class _Probe:
             and self.reason.endswith(f"; no uniform-shaped {self.source} probe yet")
         )
 
+    def webgl_reference(self, reason: str) -> bool:
+        pairs = execution.webgl_pairs
+        return (
+            pairs.supports(self.source, self.language)
+            and pairs.scalar_name(self.category, self.name)
+            and reason.startswith(
+                f"on {pairs.device(self.language)}, its native probe "
+            )
+        )
+
     def invalid_reference(self, reason: str | None = None) -> bool:
         """Only a direct comparison can attribute a validator error to the original source."""
+        reason = self.reason if reason is None else reason
+        if self.webgl_reference(reason):
+            return bool(
+                re.match(
+                    r"on [^,]+, its native probe did not run \(invalid\)\nERROR: [0-9]+:[0-9]+: \S",
+                    reason,
+                )
+            )
         return bool(
             self.source
             and execution.runs_pair(self.source, self.language)
-            and _INVALID_REFERENCE.match(self.reason if reason is None else reason)
+            and _INVALID_REFERENCE.match(reason)
         )
 
     @property
@@ -192,6 +209,12 @@ class _Probe:
         # Native results in a direct matrix comparison come from the source.
         # A stand-in uses the target's own reference instead.
         language = self.checker
+        if self.webgl_reference(self.reason):
+            # The same browser rejection can be present in both direct rows.
+            language = self.source
+            header = header.replace(
+                execution.webgl_pairs.device(self.language), execution.webgl.RUNTIME, 1
+            )
         if (
             self.source
             and _reference_check(self.reason)
@@ -644,10 +667,9 @@ def _readback_failure(
         scalar = opencl_compute.scalar_check(probe.name, probe.group)
         if scalar and message == scalar.MISMATCH:
             return probe.category == "function"
-        if message == opencl_float_vectors.MISMATCH:
-            return probe.category == "function" and opencl_float_vectors.checked(
-                probe.name, probe.group
-            )
+        exact = opencl_compute.exact_words(probe.name, probe.group)
+        if exact and message == exact.MISMATCH:
+            return probe.category == "function"
         if message == "native atomic update did not produce the expected changes":
             from tools.coverage import opencl_atomics
 
