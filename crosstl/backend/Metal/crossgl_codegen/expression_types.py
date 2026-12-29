@@ -36,7 +36,7 @@ from ..MetalAst import (
     VectorConstructorNode,
 )
 from ..narrow_float_constants import narrow_float_constant
-from ..portable_builtins import packing_result_type
+from ..portable_builtins import fixed_result_type
 from ..texture_method_results import (
     is_depth_texture_name,
     texture_method_result_shape,
@@ -1135,9 +1135,9 @@ class MetalExpressionTypeMixin:
             builtin_result_type = self.metal_math_builtin_result_type(expr)
             if builtin_result_type is not None:
                 return builtin_result_type
-            packing_type = packing_result_type(self, expr.name)
-            if packing_type is not None:
-                return packing_type
+            fixed_type = fixed_result_type(self, expr.name)
+            if fixed_type is not None:
+                return fixed_type
             atomic_name = str(expr.name).lstrip(":")
             if atomic_name.startswith("metal::"):
                 atomic_name = atomic_name[len("metal::") :]
@@ -1193,15 +1193,26 @@ class MetalExpressionTypeMixin:
         CrossGL ``texture``/``texelFetch`` family returns ``vec4(depth, 0, 0, 1)`` for every texture, so the
         import keeps the source type by reading component ``x``.
         """
-        texture_type = self.expression_metal_type(texture_expr)
-        if not texture_type:
-            return call
-        base_name, _generic_args = self.generic_type_parts(
-            self.resolve_type_alias(texture_type)
-        )
-        if is_depth_texture_name(base_name):
+        if is_depth_texture_name(self.metal_texture_type_name(texture_expr)):
             return f"{call}.x"
         return call
+
+    def metal_texture_type_name(self, texture_expr):
+        """``depth2d`` for a ``depth2d<float>``, or ``""`` for an expression of unknown type."""
+        texture_type = self.expression_metal_type(texture_expr)
+        if not texture_type:
+            return ""
+        return self.generic_type_parts(self.resolve_type_alias(texture_type))[0]
+
+    def refuse_color_comparison(self, texture_expr, method):
+        """Refuse ``sample_compare`` and ``gather_compare`` on a texture whose type lacks them (MSL 3.2, 6.12)."""
+        name = self.metal_texture_type_name(texture_expr).removeprefix("metal::")
+        if name.startswith("texture"):
+            depth = name.replace("texture", "depth", 1)
+            hint = is_depth_texture_name(depth) and f"; declare the texture as {depth}"
+            self.refuse_import(
+                f"Metal texture {method} on a {name}: only depth textures compare{hint or ''}"
+            )
 
     def storage_image_write_value(self, texture_expr, value_expr, value):
         """Spell the implicit conversion of a texture ``write`` value to the texel type.

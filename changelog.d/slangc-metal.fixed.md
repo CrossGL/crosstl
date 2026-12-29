@@ -2,3 +2,4 @@
 - OpenGL and HLSL output of an atomic function on `(atomic_int threadgroup*)(&cell)` compiles.
 - `*(depth2d<float> thread*)(&t)`, with which slangc compares samples of an ordinary texture, declares `t` as a depth texture, and `gather` accepts `component(1)` for `component::y`.
 - Metal ray queries, their parameters and intersectors may be used through a pointer, `(&query)->next()`, and passed as one. HLSL, WGSL and Slang output kept Metal's method names. `get_intersection_params()` and its getters are read, and `reset` takes the parameters that a function returns.
+- `gather_compare` and `sample_compare` on a color texture, which Metal does not have, are refused with that reason. WGSL output was invalid.

@@ -5,6 +5,7 @@ import re
 import pytest
 
 import crosstl
+from crosstl.backend.import_refusals import MetalImportRefused
 from crosstl.backend.Metal.depth_views import MetalDepthViewError
 from tools.coverage import validators
 
@@ -131,3 +132,17 @@ def test_a_ray_query_used_through_pointers(tmp_path, target):
         assert "query.RayFlags()" in code
         assert re.search(r"query\.TraceRayInline\(\w+, params_of\(17u?\)\.flags", code)
     _check(code, target)
+
+
+@pytest.mark.parametrize("method", ["gather_compare", "sample_compare"])
+@pytest.mark.parametrize("texture, hint", [("2d", "as depth2d"), ("3d", "compare")])
+def test_color_textures_do_not_compare(tmp_path, method, texture, hint):
+    position = "float2(0.5)" if texture == "2d" else "float3(0.5)"
+    source = tmp_path / "shader.metal"
+    source.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        f"fragment float4 shade(texture{texture}<float> t [[texture(0)]], sampler s [[sampler(0)]]) {{ "
+        f"return float4(t.{method}(s, {position}, 0.5)); }}\n"
+    )
+    with pytest.raises(MetalImportRefused, match=f"only depth textures .*{hint}"):
+        crosstl.translate(str(source), backend="wgsl")

@@ -604,6 +604,8 @@ class MetalExpressionMixin:
             )
             if diagnostic is not None:
                 return diagnostic
+        if method in {"sample_compare", "gather_compare"}:
+            self.refuse_color_comparison(expr.object, method)
         if method == "sample_compare":
             option_call = self.texture_compare_option_method_call(
                 obj,
