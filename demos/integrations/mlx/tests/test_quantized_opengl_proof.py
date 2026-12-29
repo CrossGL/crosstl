@@ -234,7 +234,7 @@ def _translated_payload(module, mlx_root, work_dir, generated=None):
                     "unsupported": [],
                     "accounting": {
                         "reachableSpecializationCount": 5,
-                        "prunedCandidateCount": 110861,
+                        "prunedCandidateCount": 110807,
                     },
                 },
                 "generatedHash": {
@@ -358,7 +358,7 @@ def _translated_gather_payload(module, mlx_root, work_dir, generated=None):
                     "unsupported": [],
                     "accounting": {
                         "reachableSpecializationCount": 10,
-                        "prunedCandidateCount": 110861,
+                        "prunedCandidateCount": 110807,
                     },
                 },
                 "execution": {
@@ -606,6 +606,18 @@ def test_quantized_opengl_artifact_and_index_contract_reject_report_drift(tmp_pa
             mlx_root=mlx_root,
             work_dir=work_dir,
         )
+
+    for count in (110806, 110808, 110861):
+        wrong_pruning = copy.deepcopy(payload)
+        wrong_pruning["artifacts"][0]["templateMaterialization"]["accounting"][
+            "prunedCandidateCount"
+        ] = count
+        with pytest.raises(module.MlxQuantizedOpenGLProofError, match="accounting"):
+            module._translated_artifact(
+                wrong_pruning,
+                mlx_root=mlx_root,
+                work_dir=work_dir,
+            )
 
     wrong_ranges = copy.deepcopy(payload)
     wrong_ranges["project"]["indexRangeAssertions"][0]["maximum"] = 2**32 - 1
