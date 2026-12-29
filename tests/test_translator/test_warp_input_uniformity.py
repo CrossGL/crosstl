@@ -191,3 +191,119 @@ def test_a_jump_out_of_a_switch_past_the_shuffle_is_refused(tmp_path, jump):
             str(path), backend="wgsl", source_options={"threadgroup_size": [64, 1, 1]}
         )
     assert raised.value.reason_code == "non-uniform-control-flow"
+
+
+_WARP_BOUND = """
+__device__ void add_warp(int& x) { x += int(threadIdx.x >> 5); }
+__device__ void forward(int& x) { add_warp(x); }
+__global__ void exchange(const int* __restrict__ bounds, int* dst) {
+    int i = int(threadIdx.x);
+    int index = int(blockIdx.x);
+    int count = bounds[index];
+    int v = i;
+    for (int k = 0; k < count; ++k) {
+        __syncwarp();
+        v = __shfl_xor_sync(0xffffffffu, v, 1, 32);
+    }
+    dst[i] = v;
+}
+"""
+
+
+def _warp_bound(tmp_path, source, target="directx"):
+    path = tmp_path / "bound.cu"
+    path.write_text(source)
+    return crosstl.translate(
+        str(path),
+        backend=target,
+        format_output=False,
+        source_options={"threadgroup_size": [64, 1, 1]},
+    )
+
+
+@pytest.mark.parametrize("target", ["directx", "vulkan", "metal", "wgsl"])
+@pytest.mark.parametrize(
+    "source",
+    [
+        _WARP_BOUND.replace("int count =", "add_warp(index); int count ="),
+        _WARP_BOUND.replace("int v =", "forward(count); int v ="),
+    ],
+    ids=["index", "count"],
+)
+def test_each_warp_can_observe_a_different_count_after_a_call(tmp_path, source, target):
+    # Each CUDA warp agrees on the number of turns, but the second warp
+    # can take an extra turn that the first cannot reach as a workgroup.
+    with pytest.raises(CudaWarpIntrinsicUnsupportedError) as failure:
+        _warp_bound(tmp_path, source, target)
+    assert failure.value.reason_code == "non-uniform-control-flow"
+
+
+def test_an_unrelated_mutable_argument_leaves_the_bound_uniform(tmp_path):
+    source = _WARP_BOUND.replace(
+        "int v =", "{ int count = 1; add_warp(count); } int v ="
+    )
+    assert "GroupMemoryBarrierWithGroupSync()" in _warp_bound(tmp_path, source)
+
+
+def test_warp_bound_written_through_a_pointer(tmp_path):
+    source = (
+        "__device__ void add(int* n) { *n += int(threadIdx.x >> 5); }\n"
+        + _WARP_BOUND.replace("int v =", "add(&count); int v =")
+    )
+    with pytest.raises(CudaWarpIntrinsicUnsupportedError) as failure:
+        _warp_bound(tmp_path, source)
+    assert failure.value.reason_code == "non-uniform-control-flow"
+
+
+def test_warp_bound_read_through_a_pointer(tmp_path):
+    source = "__device__ int read(const int* n) { return *n; }\n" + _WARP_BOUND.replace(
+        "int v = i;", "int v = i + read(&count);"
+    )
+    assert "GroupMemoryBarrierWithGroupSync()" in _warp_bound(tmp_path, source)
+
+
+def test_warp_bound_incremented_in_a_repeated_condition(tmp_path):
+    source = _WARP_BOUND.replace(
+        "int count = bounds[index];",
+        """int count = 0;
+        while (++count < 4) {
+            if (count > int(threadIdx.x >> 5)) break;
+        }""",
+    )
+    with pytest.raises(CudaWarpIntrinsicUnsupportedError) as failure:
+        _warp_bound(tmp_path, source)
+    assert failure.value.reason_code == "non-uniform-control-flow"
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "set(count);",
+        "set(count + 0);",
+        "int* p = count; set(p);",
+        "int* p = count; p[0] += int(threadIdx.x >> 5);",
+    ],
+)
+def test_warp_bound_passed_as_an_array(tmp_path, write):
+    source = (
+        "__device__ void set(int* n) { n[0] += int(threadIdx.x >> 5); }\n"
+        + _WARP_BOUND.replace(
+            "int count = bounds[index];",
+            "int count[1]; count[0] = bounds[index]; " + write,
+        ).replace("k < count;", "k < count[0];")
+    )
+    with pytest.raises(CudaWarpIntrinsicUnsupportedError) as failure:
+        _warp_bound(tmp_path, source)
+    assert failure.value.reason_code == "non-uniform-control-flow"
+
+
+def test_warp_bound_unchanged_when_used_as_a_pointer_offset(tmp_path):
+    source = (
+        "__device__ void set(int* n) { n[0] += int(threadIdx.x >> 5); }\n"
+        + _WARP_BOUND.replace(
+            "int index = int(blockIdx.x);", "int index = int(blockIdx.x) & 1;"
+        ).replace(
+            "int v = i;", "int a[2]; a[index] = i; set(a + index); int v = a[index];"
+        )
+    )
+    assert "GroupMemoryBarrierWithGroupSync()" in _warp_bound(tmp_path, source)

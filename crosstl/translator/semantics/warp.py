@@ -77,6 +77,8 @@ from .uniform_functions import uniform_functions
 from .warp_exchanges import SharedExchanges
 from .warp_exits import divided_branches, returns_before
 from .warp_helpers import (
+    _is_pointer,
+    _is_reference,
     fresh_warp_name,
     inline_warp_helpers,
     refuse_returning_warp_helpers,
@@ -343,6 +345,9 @@ class WarpLegalizer:
         self.uniform_functions = frozenset()
         self.shared = SharedExchanges()
         self.private_names = set()
+        self.readers = set()
+        self.writable_arguments = {}
+        self.indirect_writes = []
 
     # Program structure ------------------------------------------------------------------------------------------
     def is_warp_call(self, node):
@@ -374,6 +379,7 @@ class WarpLegalizer:
             return False
         # enum_values reads this module's entries through sized_enums.
         from .enum_values import enumerator_names
+        from .exits_before_barriers import _is_writable
 
         self.uniform_globals |= enumerator_names(self.program)
         for constant in getattr(self.program, "constants", None) or []:
@@ -384,6 +390,18 @@ class WarpLegalizer:
         self.uniform_functions = uniform_functions(
             self.program, self.uniform_globals | _UNIFORM_BUILTINS
         )
+        self.readers = set(self.uniform_functions)
+        # An overloaded helper can write an argument if any of its
+        # declarations takes that position by mutable reference.
+        for function in iter_functions(self.program):
+            if not isinstance(function.return_type, A.PrimitiveType):
+                self.readers.discard(function.name)
+            for position, parameter in enumerate(function.parameters or []):
+                if _is_writable(parameter) or _is_reference(parameter):
+                    self.writable_arguments.setdefault(function.name, set()).add(
+                        position
+                    )
+
         reached = _reached_functions(self.program, self.selected)
         for function in getattr(self.program, "functions", None) or []:
             if is_compute_function_entry(function):
@@ -467,15 +485,34 @@ class WarpLegalizer:
         # Check once per entry before the uniformity analysis visits each loop repeatedly.
         self.may_exit = self.has_syncwarp = self.has_combine = False
         found, declared, others = False, set(), set()
+        self.indirect_writes = []
+        borrowed = set()
         for node in entry.walk():
             if isinstance(node, A.VariableNode):
                 is_private = set(node.qualifiers or []) <= {"const"}
                 (declared if is_private else others).add(node.name)
+                if (
+                    isinstance(node.var_type, A.ReferenceType)
+                    and node.var_type.is_mutable
+                ):
+                    self.indirect_writes.append(node.initial_value)
+            elif isinstance(node, A.UnaryOpNode) and node.op == "&":
+                if id(node) not in borrowed:
+                    self.indirect_writes.append(node.operand)
             elif isinstance(node, self.escapes):
                 self.may_exit = True
             elif isinstance(node, A.FunctionCallNode):
-                if call_name(node) == SYNCWARP:
+                name = call_name(node)
+                if name == SYNCWARP:
                     self.has_syncwarp = True
+                if name in self.readers:
+                    # A pure scalar helper cannot modify or return the
+                    # address it receives directly.
+                    borrowed.update(id(arg) for arg in node.arguments or [])
+                else:
+                    for index in self.writable_arguments.get(name, ()):
+                        if index < len(node.arguments):
+                            self.indirect_writes.append(node.arguments[index])
                 if self.is_warp_call(node):
                     found = True
                     self.has_combine = self.has_combine or self.combines(node)
@@ -1136,10 +1173,15 @@ class WarpLegalizer:
         if isinstance(node, A.ExpressionStatementNode):
             node = node.expression
         if isinstance(node, A.AssignmentNode):
-            root = _root_identifier(node.target)
-            return not self._is_nonuniform(root) and self.is_uniform(node.value)
+            root = _storage_base(node.target)
+            return (
+                isinstance(root, A.IdentifierNode)
+                and not self._is_nonuniform(root)
+                and self.is_uniform(node.value)
+            )
         if isinstance(node, A.UnaryOpNode):
-            return not self._is_nonuniform(_root_identifier(node.operand))
+            root = _storage_base(node.operand)
+            return isinstance(root, A.IdentifierNode) and not self._is_nonuniform(root)
         return self.is_uniform(node)
 
     def _uniform_expression(self, node):
@@ -1196,6 +1238,10 @@ class WarpLegalizer:
         self.bindings = local_bindings(body)
         self.nonuniform = set()
         self.nonuniform_names = set()
+        # A helper can change a loop bound or an index after an otherwise
+        # uniform read. Seed the same scoped fixed point as a direct write.
+        for place in self.indirect_writes:
+            self._mark_storage(place)
         while True:
             before = len(self.nonuniform)
             for _, node, children in writes:
@@ -1222,6 +1268,24 @@ class WarpLegalizer:
         self.nonuniform.add(key)
         self.nonuniform_names.add(name)
 
+    def _mark_storage(self, place):
+        root = _storage_base(place)
+        if isinstance(root, A.IdentifierNode):
+            self._mark_nonuniform(self._variable_key(root), root.name)
+        elif isinstance(root, A.TernaryOpNode):
+            self._mark_storage(root.true_expr)
+            self._mark_storage(root.false_expr)
+        elif isinstance(root, A.BinaryOpNode) and root.op in {"+", "-"}:
+            # Both p + i and i + p name storage in p. A scalar offset
+            # is read, never overwritten by a write through that pointer.
+            for operand in (root.left, root.right) if root.op == "+" else (root.left,):
+                local = self.bindings.get(id(operand))
+                if local and isinstance(
+                    getattr(local[1], "var_type", None), A.PrimitiveType
+                ):
+                    continue
+                self._mark_storage(operand)
+
     def _writes(self, node, children, divergent):
         if isinstance(node, A.VariableNode):
             if divergent or (
@@ -1229,18 +1293,23 @@ class WarpLegalizer:
                 and not self._uniform_expression(node.initial_value)
             ):
                 self._mark_nonuniform(id(node), node.name)
+            # An array can decay to a pointer without an address operator.
+            # A write through that pointer can change its original storage.
+            if id(node) in self.nonuniform and _is_pointer(node.var_type):
+                self._mark_storage(node.initial_value)
         elif isinstance(node, A.AssignmentNode):
-            root = _root_identifier(node.target)
-            if root is not None and (
+            if (
                 divergent
                 or not self._uniform_expression(node.value)
                 or not self._uniform_expression(node.target)
             ):
-                self._mark_nonuniform(self._variable_key(root), root.name)
-        elif isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"):
-            root = _root_identifier(node.operand)
-            if root is not None and divergent:
-                self._mark_nonuniform(self._variable_key(root), root.name)
+                self._mark_storage(node.target)
+                if node.operator == "=" and isinstance(node.target, A.IdentifierNode):
+                    local = self.bindings.get(id(node.target))
+                    if local and _is_pointer(getattr(local[1], "var_type", None)):
+                        self._mark_storage(node.value)
+        elif divergent and isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"):
+            self._mark_storage(node.operand)
         nested = divergent
         if isinstance(node, A.IfNode):
             nested = divergent or not all(
@@ -1256,7 +1325,10 @@ class WarpLegalizer:
         elif isinstance(node, A.SwitchNode):
             nested = divergent or not self._uniform_expression(node.expression)
         for field, child, subtree in children:
-            self._writes(child, subtree, divergent if field == "condition" else nested)
+            # A loop can evaluate its condition again after only some
+            # invocations broke out. An if evaluates its condition once.
+            once = field == "condition" and isinstance(node, A.IfNode)
+            self._writes(child, subtree, divergent if once else nested)
 
     def divergent_exit(self, body):
         """True when a jump out of ``body`` or its turn sits under a non-uniform condition (strict mode only).
@@ -1314,14 +1386,22 @@ def _collect_writes(node, declared, writes, field=None):
         writes.append((field, node, children))
 
 
-def _root_identifier(node):
-    while isinstance(node, (A.ArrayAccessNode, A.MemberAccessNode, A.SwizzleNode)):
-        node = (
-            getattr(node, "array_expr", None)
-            or getattr(node, "object_expr", None)
-            or getattr(node, "vector_expr", None)
-        )
-    return node if isinstance(node, A.IdentifierNode) else None
+def _storage_base(node):
+    while True:
+        if isinstance(node, (A.ArrayAccessNode, A.MemberAccessNode, A.SwizzleNode)):
+            node = (
+                getattr(node, "array_expr", None)
+                or getattr(node, "object_expr", None)
+                or getattr(node, "vector_expr", None)
+            )
+        elif isinstance(node, A.PointerAccessNode):
+            node = node.pointer_expr
+        elif isinstance(node, (A.CastNode, A.PointerReinterpretNode)):
+            node = node.expression
+        elif isinstance(node, A.UnaryOpNode) and node.op in {"*", "&"}:
+            node = node.operand
+        else:
+            return node
 
 
 def clone_type(node):
