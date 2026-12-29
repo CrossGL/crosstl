@@ -1469,6 +1469,17 @@ def _execute(
             if role == "translated" and index in rebound:
                 continue
             identity = f"{index:05d}-{role}"
+            view = write
+            if (
+                role == "translated"
+                and write
+                and result.reference
+                and result.storage_format
+            ):
+                # A raw uchar4 surface write and its normalized reference
+                # must leave the same bytes, each in its own image view.
+                shape, _, layer, texel = write
+                view = (shape, result.storage_format, layer, texel)
             case = _case(
                 identity,
                 path,
@@ -1481,7 +1492,7 @@ def _execute(
                 omitted_input=role == omitted,
                 half_unpack=unpack if role == "native" else None,
                 receiver=receiver,
-                storage_write=write,
+                storage_write=view,
                 half_square=square if role == "native" else None,
                 classification=classification if role == "native" else None,
             )
@@ -1624,8 +1635,8 @@ def _judge(
             elif result.feature.language == "opencl":
                 stand_in += " The OpenCL C probe requires one work-item per workgroup."
     if rebound:
-        # An OpenCL C argument has no binding number, but the host can supply
-        # its exact format. Require a successful readback of that view and an
+        # A host format or typed store fixes the image view independently
+        # of binding numbers. Require a successful reference readback and an
         # explicit conflicting declaration, never a guessed descriptor.
         format_changed = (
             result.storage_format

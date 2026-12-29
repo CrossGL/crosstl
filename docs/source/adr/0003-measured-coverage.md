@@ -382,8 +382,10 @@ kernel text. The host chooses the format, so the importer receives `storage_imag
 normalized and single-channel probes. The native kernel, its round trip and the CrossGL output each
 write one texel. The tests compare the full image, the input buffer and the guarded output buffer.
 
-The matrix still runs the target language's own probe beside the translation. A conflicting explicit
-pixel format counts as wrong only after a successful reference readback of the requested image view.
+The matrix still runs the target language's own probe beside the translation. In the normalized image
+probe CUDA and HIP quantize the input before storing a raw `uchar4`. Their translations write RGBA8UI
+and the reference writes RGBA8. Each must store the same four bytes and preserve the other texels.
+A conflicting explicit pixel format counts as wrong only after a successful reference readback.
 A different binding number or an inferred format for an untyped SPIR-V image cannot prove that error.
 
 The scheduled and manual Linux resource checks also run the original OpenCL C sampler probes on PoCL.

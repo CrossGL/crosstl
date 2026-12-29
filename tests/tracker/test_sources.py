@@ -260,6 +260,78 @@ def test_a_missing_entry_or_output_is_urgent_and_reuses_an_identical_output_bug(
     assert not findings()
 
 
+def test_matrix_replay_translates_with_the_measured_image_view(
+    matrix_report, monkeypatch, tmp_path
+):
+    from tests.coverage.construct_grammar import construct_feature
+    from tools.coverage import probes
+
+    name = "integer-storage-image"
+    detail = f"on vulkan-lavapipe, the translation {execution.REBOUND}"
+    item = gap(name, detail, "wrong", category="resource")
+    matrix_report["pairs"] = [matrix_cell("opencl", "hlsl", item)]
+    [issue] = [
+        f for f in coverage.matrix(matrix_report, "o/r").findings if not f.structural
+    ]
+    # A per-probe view takes precedence over a compiler-wide default.
+    monkeypatch.setitem(
+        runner.SOURCE_OPTIONS, "opencl", {"storage_image_formats": {"img": "rgba32ui"}}
+    )
+    [replay] = [
+        f for f in coverage.matrix(matrix_report, "o/r").findings if not f.structural
+    ]
+    assert replay.key == issue.key and replay.body == issue.body
+    assert (
+        "python - probes/opencl-input/integer-storage-image/probe.* <<'PY'"
+        in replay.body
+    )
+    assert "--runtimes vulkan-lavapipe --execute" in replay.body
+    program = replay.body.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    feature = construct_feature("opencl", name)
+    probe = probes.build(feature, "opencl")
+    path = tmp_path / ("probe" + probe.suffix)
+    path.write_text(probe.source)
+    output = subprocess.run(
+        [sys.executable, "-", str(path)],
+        input=program,
+        text=True,
+        cwd=ROOT,
+        capture_output=True,
+        check=True,
+    )
+    expected = runner.translate(
+        probe.source, probe.suffix, "directx", "opencl", **runner.probe_options(feature)
+    )
+    assert output.stdout == expected
+    assert "RWTexture2D<uint> img" in expected
+
+
+def test_construct_replay_keeps_the_metal_image_view(matrix_report):
+    name = "unorm-storage-image"
+    detail = f"on vulkan-lavapipe, the translation {execution.DIVERGED}\n{execution.STAND_IN}, because no metal probe runs on this runtime."
+    item = gap(name, detail, "wrong", category="resource")
+    matrix_report["pairs"] = [matrix_cell("metal", "spirv", item)]
+    [issue] = [
+        f for f in coverage.matrix(matrix_report, "o/r").findings if not f.structural
+    ]
+    assert issue.key == f"construct/metal/{name}"
+    assert "'storage_image_formats': {'img': 'rgba8'}" in issue.body
+    assert "--runtimes vulkan-lavapipe --execute" in issue.body
+
+
+def test_hlsl_replay_combines_the_image_view_and_compiler_precision(matrix_report):
+    item = gap(
+        "integer-storage-image", "the output was rejected", "wrong", category="resource"
+    )
+    matrix_report["pairs"] = [matrix_cell("hlsl", "glsl", item)]
+    [issue] = [
+        f for f in coverage.matrix(matrix_report, "o/r").findings if not f.structural
+    ]
+    assert "'enable_16bit_types': True" in issue.body
+    assert "'storage_image_formats': {'img': 'r32ui'}" in issue.body
+    assert "--execute" not in issue.body
+
+
 @pytest.mark.parametrize(
     ("source", "name", "failure", "stand_in"),
     [
