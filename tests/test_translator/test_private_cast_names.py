@@ -64,3 +64,90 @@ def test_a_dynamic_subword_write_keeps_the_pointer_and_both_stores():
     assert [
         node.name for node in function.walk() if isinstance(node, A.VariableNode)
     ] == ["x", "halves"]
+
+
+def test_multiple_private_pointer_offsets_share_a_scan(monkeypatch):
+    visits = {}
+
+    def counted(read):
+        def children(node):
+            if isinstance(node, A.BlockNode):
+                visits[id(node)] = visits.get(id(node), 0) + 1
+            return read(node)
+
+        return children
+
+    for name in ("child_slot_list", "child_values"):
+        monkeypatch.setattr(private_views, name, counted(getattr(private_views, name)))
+    first = "uint a=1u; float* p=(float*)&a; float x=*p;"
+    one = _lower(first)
+    many = _lower(
+        first
+        + "uint b=2u; float* q=(float*)&b; float y=*(q+0);"
+        + "uint c=3u; float* r=(float*)&c; float z=r[0];"
+    )
+    assert visits[id(many.body)] == visits[id(one.body)]
+    assert not any(isinstance(n, A.PointerReinterpretNode) for n in many.walk())
+    assert (
+        sum(
+            isinstance(n, A.FunctionCallNode) and call_name(n) == "asfloat"
+            for n in many.walk()
+        )
+        == 3
+    )
+
+
+def test_retry_restores_a_nested_step_and_store_without_copying_the_body(
+    monkeypatch,
+):
+    original = private_views.copy.deepcopy
+
+    def checked(value, *args, **kwargs):
+        if isinstance(value, A.BlockNode):
+            pytest.fail("A retry needs only the replaced children")
+        return original(value, *args, **kwargs)
+
+    monkeypatch.setattr(private_views.copy, "deepcopy", checked)
+    function = _lower(
+        "uint a=1u; uint b=2u; float* p=(float*)&a; float x=*p;"
+        "if (n>0) { uint16_t* q=(uint16_t*)&b; q[0]++; q[n]=4u; }"
+    )
+    nodes = list(function.walk())
+    assert [n.name for n in nodes if isinstance(n, A.VariableNode)] == [
+        "a",
+        "b",
+        "x",
+        "q",
+    ]
+    [step] = [n for n in nodes if isinstance(n, A.UnaryOpNode) and n.operator == "++"]
+    assert step.operand.array_expr.name == "q"
+    [store] = [n for n in nodes if isinstance(n, A.AssignmentNode)]
+    assert store.left is store.target
+    assert store.right is store.value
+    assert store.target.array_expr.name == "q"
+    assert store.target.index_expr.name == "n"
+    assert [call_name(n) for n in nodes if isinstance(n, A.FunctionCallNode)] == [
+        "asfloat"
+    ]
+
+
+@pytest.mark.parametrize(
+    "pointer, escape",
+    [
+        ("q", "take(q);"),
+        ("q", "float* alias=q;"),
+        # Lowering the first load introduces a call before this local hides its name.
+        ("asfloat", ""),
+    ],
+)
+def test_later_declaration_keeps_an_escaped_or_shadowed_pointer(pointer, escape):
+    function = _lower(
+        "uint a=1u; uint b=2u; float* p=(float*)&a; float x=*p;"
+        f"float* {pointer}=(float*)&b; {escape} float y=*{pointer};"
+    )
+    [cast] = [n for n in function.walk() if isinstance(n, A.PointerReinterpretNode)]
+    assert cast.expression.operand.name == "b"
+    [read] = [
+        n for n in function.walk() if isinstance(n, A.VariableNode) and n.name == "y"
+    ]
+    assert read.initial_value.operand.name == pointer

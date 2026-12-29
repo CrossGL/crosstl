@@ -31,6 +31,11 @@ WRITES = {
         "thread uchar* b = (thread uchar*)&s; b[0] = 0x12; r = s; b[1] = 0x34;",
         {1: 0x3412, 4: 0x8812},
     ),
+    "two local pointers in declaration order": (
+        "thread ushort* h = (thread ushort*)&w; h[0]++; "
+        "thread uchar* b = (thread uchar*)&s; b[1] = uchar(h[0]); h[1] = s; r = w;",
+        {0: 0x12772212, 1: 0x1277, 4: 0x12772212},
+    ),
     "a signed byte": ("((thread char*)&w)[0] = -2;", {0: 0x443322FE}),
     "compound assignments": (
         "thread ushort* h = (thread ushort*)&w; h[0] += 0xF000; h[1] *= 2;",

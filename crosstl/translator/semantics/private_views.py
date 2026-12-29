@@ -373,10 +373,15 @@ class _Views(ScopedWalker):
         if not self.locals:
             return
         self.kept = set()
-        self.unwritten = {}
-        original = copy.deepcopy(function.body)
         while True:
+            # Only an unreplaced use needs a retry. Keep the replaced children,
+            # including removed declarations, instead of copying the whole body.
+            self.unwritten = {}
+            self.changes = []
+            self.recheck = None
             super().run(function, stage)
+            if not self.pointers:
+                return
             left = {
                 node.name
                 for node in _nodes(function.body)
@@ -387,36 +392,50 @@ class _Views(ScopedWalker):
             # An access through these pointers has no form on the variable, so none of theirs is rewritten.
             self.kept |= left
             self.pointers = {}
-            function.body = copy.deepcopy(original)
+            # Restore nested edits before their parents, including a step
+            # that first became an assignment and then a helper call.
+            for owner, field, key, original in reversed(self.changes):
+                set_child(owner, field, key, original)
 
     def _walk(self, node):
         if node is None or isinstance(node, (A.FunctionNode, A.StructNode)):
             return
+        if self.recheck is not None and isinstance(node, A.IdentifierNode):
+            # A later declaration can hide this use or a name introduced
+            # by a replacement. Check such names in the current body.
+            self.recheck.add(node.name)
         scoped = isinstance(node, (A.BlockNode, A.ForNode))
         if scoped:
             self.scope.push()
         for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             if _is_step(child) and _is_statement(node, field):
-                child = self._step_statement(child)
-                set_child(node, field, key, child)
+                step = self._step_statement(child)
+                if step is not child:
+                    self.changes.append((node, field, key, child))
+                    set_child(node, field, key, step)
+                    child = step
             # An assignment that has no form keeps its target: a value read there cannot be assigned to.
             assigned = isinstance(node, A.AssignmentNode) and field == "target"
             replacement = None if assigned else self._lowered(child)
             if replacement is not None:
                 replacement.source_location = getattr(child, "source_location", None)
+                self.changes.append((node, field, key, child))
                 set_child(node, field, key, replacement)
                 child = replacement
             self._walk(child)
         if isinstance(node, A.VariableNode):
             self.scope.declare(node.name, node.var_type)
             self._note_pointer(node)
-        if isinstance(node, A.BlockNode):
-            node.statements = [
+        if isinstance(node, A.BlockNode) and self.pointers:
+            kept = [
                 s
                 for s in node.statements
                 if not (isinstance(s, A.VariableNode) and s.name in self.pointers)
             ]
+            if len(kept) != len(node.statements):
+                self.changes.append((node, "statements", None, node.statements))
+                node.statements = kept
         if scoped:
             self.scope.pop()
 
@@ -436,7 +455,16 @@ class _Views(ScopedWalker):
             or node.name in self.kept
             or not pointer.cast
             or pointer.memory.index
-            or not _only_dereferenced(self.function, node.name)
+        ):
+            return
+        if self.recheck is None:
+            # Most functions never reach this point. For the rest, read
+            # the untouched uses of all their pointer locals together.
+            self.recheck = set(_pointer_values(self.function.body))
+            if node.name in self.recheck:
+                return
+        elif node.name in self.recheck and not _only_dereferenced(
+            self.function, node.name
         ):
             return
         self.pointers[node.name] = pointer._replace(pointee=pointee)
@@ -804,29 +832,29 @@ def _private_cast_names(function):
     return set()
 
 
+def _pointer_values(node, dereferenced=False):
+    """Names used as values, outside a dereference or an offset under one."""
+    if isinstance(node, A.IdentifierNode):
+        if not dereferenced:
+            yield node.name
+        return
+    indirect = (
+        (isinstance(node, A.UnaryOpNode) and node.operator == "*")
+        or isinstance(node, A.PointerAccessNode)
+        or (
+            dereferenced
+            and isinstance(node, A.BinaryOpNode)
+            and node.operator in ("+", "-")
+        )
+    )
+    for child in child_values(node):
+        indexed = isinstance(node, A.ArrayAccessNode) and child is node.array_expr
+        yield from _pointer_values(child, indirect or indexed)
+
+
 def _only_dereferenced(function, name):
     """Whether every use of the pointer local ``name`` reads or writes what it points at."""
-
-    def allowed(node, dereferenced):
-        if isinstance(node, A.IdentifierNode):
-            return node.name != name or dereferenced
-        for field, key in child_slot_list(node):
-            child = get_child(node, field, key)
-            inner = (
-                (isinstance(node, A.UnaryOpNode) and node.operator == "*")
-                or (isinstance(node, A.ArrayAccessNode) and child is node.array_expr)
-                or isinstance(node, A.PointerAccessNode)
-                or (
-                    dereferenced
-                    and isinstance(node, A.BinaryOpNode)
-                    and node.operator in ("+", "-")
-                )
-            )
-            if not allowed(child, inner):
-                return False
-        return True
-
-    return allowed(function.body, False)
+    return name not in _pointer_values(function.body)
 
 
 def lower_private_views(program, target, source="") -> None:
