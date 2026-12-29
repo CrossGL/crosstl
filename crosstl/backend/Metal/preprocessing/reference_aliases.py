@@ -25,7 +25,7 @@ from ..forwarding_reference_accessors import (
 from ..function_parameter_lists import parameter_list_start
 from ..library_arrays import names_subscripted_storage
 from ..method_arity import named_parameter_arguments
-from ..receiver_visibility import parameter_scope_end
+from ..receiver_visibility import is_product, parameter_scope_end
 from ..reference_alias_arguments import call_argument_designates
 from ..text_scanners import call_name_start, declares_function
 from .support import (
@@ -1252,6 +1252,8 @@ class MetalReferenceAliasMixin:
             if self._containing_span(
                 position, ignored_spans
             ) is not None or declares_function(code, match.end("name")):
+                continue
+            if is_product(masked, match):
                 continue
 
             scope_start, scope_end = (

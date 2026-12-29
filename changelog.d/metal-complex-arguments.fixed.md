@@ -1,0 +1,1 @@
+Metal functions with a `float` or integer parameter take a complex number, which gives its real part, as the C++ conversion does. MLX's `steel_gemm_fused` kernels for `complex64` gave GLSL and SPIR-V that compilers reject.

@@ -16,7 +16,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
-__all__ = ["name_elided_static_members", "record_elided_static_member"]
+__all__ = [
+    "name_elided_static_members",
+    "named_structure",
+    "record_elided_static_member",
+]
 
 _USE_RE = re.compile(
     r"(?<![\w.:>])(?:::\s*)?(?P<owner>[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)\s*::\s*(?P<member>[A-Za-z_]\w*)\b(?!\s*[(<:])"
@@ -31,6 +35,19 @@ def record_elided_static_member(
     preprocessor._elided_static_members[(owner, member.name)] = (member, value, named)
 
 
+def named_structure(
+    preprocessor: Any, structures: dict[str, Any], use: re.Match[str]
+) -> Any:
+    """The structure whose member ``use`` names, also ``Row::kSize`` with ``typedef Tile_float_2 Row;``."""
+
+    owner = re.sub(r"\s*::\s*", "::", use.group("owner"))
+    return structures.get(owner) or structures.get(
+        preprocessor._resolve_struct_type_alias_at(
+            preprocessor._source_type_alias_bindings, owner, use.start()
+        )
+    )
+
+
 def name_elided_static_members(preprocessor: Any, code: str) -> str:
     """``code`` with each concrete use of a removed static data member replaced by what the member was."""
 
@@ -39,10 +56,24 @@ def name_elided_static_members(preprocessor: Any, code: str) -> str:
         return code
     masked = preprocessor._mask_comments_and_literals(code)
     template_spans = preprocessor._find_template_declaration_spans(code)
+    aliases = None
+    members = {member for _owner, member in elided}
     replacements = []
     for match in _USE_RE.finditer(masked):
+        if match.group("member") not in members:
+            continue
         owner = re.sub(r"\s+", "", match.group("owner"))
         found = elided.get((owner, match.group("member")))
+        if found is None:
+            # ``typedef Tile_float_2 Row;`` makes ``Row::kSize`` a member of the tile.
+            if aliases is None:
+                aliases = preprocessor._collect_local_type_alias_bindings(
+                    code, [(0, len(code))], skip_spans=template_spans
+                )
+            owner = preprocessor._resolve_struct_type_alias_at(
+                aliases, owner, match.start()
+            )
+            found = elided.get((owner, match.group("member")))
         if (
             found is None
             or preprocessor._containing_span(match.start(), template_spans) is not None

@@ -252,6 +252,25 @@ def separate_local_names(program, source, target) -> None:
     separate_initializer_scopes(program, source, target)
     if str(target or "").lower() in _HLSL_TARGETS and isinstance(program, A.ShaderNode):
         separate_pointer_names(program, _is_pointer_or_buffer)
+    elif str(target or "").lower() == "wgsl" and isinstance(program, A.ShaderNode):
+        separate_reference_names(program)
+
+
+def separate_reference_names(program) -> None:
+    """Rename the locals that hide a reference parameter, which WGSL output reads through a pointer everywhere."""
+    fresh = None
+    for function in iter_functions(program):
+        names = {
+            parameter.name
+            for parameter in function.parameters or []
+            if {"inout", "out"}.intersection(parameter.qualifiers or [])
+        }
+        if not names or not isinstance(function.body, A.BlockNode):
+            continue
+        hidden = names & declared_names(function.body)
+        if hidden:
+            fresh = fresh or FreshNames(program)
+            fresh.hide(function.body, *hidden)
 
 
 class BindingRenamer(ScopedRenamer):

@@ -183,20 +183,20 @@ def convert_user_call_arguments(codegen, function_name, expression, rendered, is
 
 
 def _sole_candidate(codegen, candidates, expression):
-    """The only non-template overload of the callee when its arity matches the call.
+    """The only overload of the callee that takes as many arguments as the call has, unless it is a template.
 
     The importer's overload ranking has no user-defined conversion sequences, so a call that needs one ranks no
     candidate; the call still names that single function, which is the one C++ selects when it is viable.
     """
-    signatures = {codegen.metal_function_source_signature(item) for item in candidates}
-    if len(signatures) != 1:
+    viable = [
+        candidate
+        for candidate in candidates
+        if len(getattr(candidate, "params", None) or []) == len(expression.args)
+    ]
+    signatures = {codegen.metal_function_source_signature(item) for item in viable}
+    if len(signatures) != 1 or getattr(viable[0], "template_parameters", None):
         return None
-    candidate = candidates[0]
-    if getattr(candidate, "template_parameters", None):
-        return None
-    if len(getattr(candidate, "params", None) or []) != len(expression.args):
-        return None
-    return candidate
+    return viable[0]
 
 
 def _class_parameter_candidate(codegen, parameter):

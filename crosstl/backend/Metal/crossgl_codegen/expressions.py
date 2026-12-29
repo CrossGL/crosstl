@@ -766,11 +766,8 @@ class MetalExpressionMixin:
             return f"cooperative_matrix_negate({operand})"
         wide_vector = self.wide_vector_expression_info(expr.operand)
         if wide_vector is not None and expr.op != "&":
-            raise MetalWideVectorLoweringError(
-                wide_vector["source_type"],
-                "the unary operator has no semantics-preserving aggregate lowering",
-                getattr(expr, "source_location", None),
-                operation=expr.op,
+            return self.generate_wide_vector_unary_expression(
+                expr, wide_vector, is_main
             )
         if expr.op == "&" and self.is_structured_buffer_element_access(expr.operand):
             operand = self.generate_without_structured_buffer_index_lowering(

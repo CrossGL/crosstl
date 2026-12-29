@@ -17,6 +17,7 @@ import re
 from collections import Counter
 
 from ...translator.structure_conversions import (
+    StructureFieldValue,
     registered_structure_conversion_for_identity,
 )
 from .free_operator_names import operator_label
@@ -159,7 +160,9 @@ def render_aggregate_scalar_conversion(
     """Render ``value`` converted for a scalar destination, or return ``None``."""
     conversion = aggregate_scalar_conversion(codegen, target_type, value, operator)
     if conversion is None:
-        return None
+        return _registered_scalar_conversion(
+            codegen, target_type, value, operator, is_main
+        )
     helper, converted_type = conversion
     name = codegen.sanitize_identifier(codegen.function_output_name(helper))
     rendered = f"{name}({codegen.generate_expression(value, is_main)})"
@@ -315,12 +318,55 @@ def _program_structure(codegen, operand) -> str | None:
     return name
 
 
+def _registered_scalar_conversion(codegen, target_type, value, operator, is_main):
+    """The member that a registered structure gives when it initializes a scalar, or ``None``.
+
+    Its conversion operator is no helper, because the contract (``crosstl.translator.structure_conversions``) names the
+    member: ``complex64_t`` gives its real part.
+    """
+    target_value = codegen.metal_source_overload_value_type(target_type)
+    if operator != "=" or not target_value or not _scalar_type(codegen, target_value):
+        return None
+    try:
+        value_type = codegen.metal_source_overload_value_type(
+            codegen.expression_metal_type(value)
+        )
+    except ValueError:
+        return None
+    if (
+        not value_type
+        or value_type.endswith("*")
+        or codegen.metal_lowered_readonly_scalar_conversions(value_type)
+    ):
+        return None
+    contract = _registered_contract(codegen, value_type)
+    if contract is None:
+        return None
+    field = next(
+        field
+        for field in contract.fields
+        if field.scalar_value is StructureFieldValue.CONVERTED_SOURCE
+    )
+    rendered = f"({codegen.generate_expression(value, is_main)}).{field.name}"
+    if codegen.normalized_metal_type(
+        codegen.resolve_type_alias(target_value)
+    ) != codegen.normalized_metal_type(field.type_name):
+        rendered = f"{codegen.map_type(target_value)}({rendered})"
+    return rendered
+
+
 def _registered_structure_value(codegen, value_type) -> bool:
+    return _registered_contract(codegen, value_type) is not None
+
+
+def _registered_contract(codegen, value_type):
+    """The registered conversion of the structure ``value_type``, or ``None``."""
     resolved = codegen.normalized_metal_type(codegen.resolve_type_alias(value_type))
-    return any(
-        registered_structure_conversion_for_identity(identity) is not None
+    contracts = (
+        registered_structure_conversion_for_identity(identity)
         for identity in (resolved, codegen.map_type(resolved))
     )
+    return next((contract for contract in contracts if contract is not None), None)
 
 
 def render_explicit_aggregate_scalar_conversion(
@@ -459,9 +505,23 @@ def passes_convertible_class(codegen, arguments) -> bool:
             value_type = codegen.expression_metal_type(argument)
         except ValueError:
             continue
-        if value_type and codegen.metal_lowered_readonly_scalar_conversions(value_type):
+        if value_type and (
+            codegen.metal_lowered_readonly_scalar_conversions(value_type)
+            or _registered_structure_value(codegen, value_type)
+        ):
             return True
     return False
+
+
+def converts_classes(functions, structures) -> bool:
+    """Whether a program with these function and structure names may convert a class to a scalar."""
+    return any(
+        "__operator_" in name and not name.endswith("__operator_call")
+        for name in functions
+    ) or any(
+        registered_structure_conversion_for_identity(name) is not None
+        for name in structures
+    )
 
 
 def mark_conversion_operators(functions):

@@ -88,6 +88,7 @@ class MetalTemporaryFunctorMixin:
             "case",
             "co_return",
             "co_yield",
+            "decltype",
             "do",
             "else",
             "for",

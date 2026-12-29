@@ -14,6 +14,7 @@ from typing import (
 
 from crosstl.translator.codegen.metal_library_functions import MSL_LIBRARY_FUNCTIONS
 
+from ..deduced_types import write_deduced_types
 from ..explicit_specialization_aliases import (
     resolve_explicit_specialization_aliases,
 )
@@ -216,13 +217,17 @@ class MetalStatelessGlobalMixin:
         # than emitting a half-rewritten translation.
         previous_sizeof_source = self._enter_sizeof_source(code)
         try:
-            return self._materialize_explicit_template_struct_instantiations_impl(
-                code,
-                work_budget=work_budget,
-                allow_partial_object_specializations=(
-                    allow_partial_object_specializations
-                ),
+            materialized = (
+                self._materialize_explicit_template_struct_instantiations_impl(
+                    code,
+                    work_budget=work_budget,
+                    allow_partial_object_specializations=(
+                        allow_partial_object_specializations
+                    ),
+                )
             )
+            # The structures that functions return have their names now.
+            return write_deduced_types(self, materialized)
         except MetalTemplateSpecializationError:
             raise
         except Exception:

@@ -79,6 +79,7 @@ def test_conditional_argument_has_the_common_arm_type(argument, expected):
         ("-v", "float4"),
         ("- -f", "float"),
         ("-n * 2", "int"),
+        ("-p", "Pair"),  # what the program's own operator- returns
     ],
 )
 def test_unary_sign_argument_has_the_promoted_operand_type(argument, expected):
@@ -102,7 +103,6 @@ def test_operator_arguments_select_the_constrained_overload(argument, floating):
     [
         "c ? h : b",  # half and bfloat have equal rank and no common type
         "c ? p : f",  # a struct arm and a scalar arm
-        "-p",  # a user-defined operator- chooses its own result type
         "c ? f : undeclared",
     ],
 )

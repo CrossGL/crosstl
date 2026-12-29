@@ -49,6 +49,7 @@ from ..semantics.direct3d_draw_bases import DRAW_BASE_PROFILE
 from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
 from ..semantics.hub_types import iter_functions
+from ..semantics.quad_inputs import lower_quad_lanes
 from ..semantics.rewrite import pure_user_function_names
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..semantics.vulkan_hlsl import VULKAN_HLSL
@@ -1100,6 +1101,8 @@ class HLSLCodeGen(
         self.hlsl_function_body_scans = HlslFunctionBodyScans(self)
         self.hlsl_program_functions = None
         ast = self._lower_shared_views(ast, owned)
+        if self.software_subgroup_width is None:
+            lower_quad_lanes(ast, clustered=True)
         self.hlsl_type_aliases = {
             node.name: getattr(node, "var_type", None)
             for node in getattr(ast, "global_variables", []) or []

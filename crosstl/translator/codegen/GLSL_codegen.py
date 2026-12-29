@@ -59,6 +59,7 @@ from ..matrix_shape import (
 )
 from ..refusals import OpenGLRefusal
 from ..semantics.hub_types import call_name
+from ..semantics.quad_inputs import lower_quad_lanes
 from ..semantics.rewrite import is_pure, pure_user_function_names
 from ..source_licenses import source_license_comments
 from ..structure_conversions import StructureConversionKind
@@ -2858,6 +2859,8 @@ class GLSLCodeGen(
 
     def _generate_program_attempt(self, ast, target_stage, early_exits):
         ast = self._lower_shared_views(ast)
+        if self.software_subgroup_width is None:
+            lower_quad_lanes(ast)
         separate_ast = ast
         ast, self.combined_sampler_records = lower_combined_sampler_pairs(
             ast, self.LOWERING_REFUSAL_TYPE.label

@@ -54467,19 +54467,19 @@ def test_translate_project_lowers_struct_alias_wide_vector(tmp_path):
 def test_translate_project_rejects_unsupported_wide_vector_operation(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "wide_vector_negate.metal").write_text(
+    (repo / "wide_vector_decrement.metal").write_text(
         textwrap.dedent("""
             using Wide = metal::vec<float, 8>;
 
-            Wide negate(Wide value) {
-                return -value;
+            Wide decrement(Wide value) {
+                return --value;
             }
 
-            [[kernel]] void wide_vector_negate(
+            [[kernel]] void wide_vector_decrement(
                 device float* out_buffer [[buffer(0)]],
                 uint gid [[thread_position_in_grid]]) {
                 Wide value = Wide(1.0f);
-                value = negate(value);
+                value = decrement(value);
                 out_buffer[gid] = value[gid & 7u];
             }
             """).strip(),
@@ -54501,7 +54501,7 @@ def test_translate_project_rejects_unsupported_wide_vector_operation(tmp_path):
     assert payload["diagnostics"][0]["missingCapabilities"] == [
         "metal.wide-vector-aggregate-lowering"
     ]
-    assert "operation '-'" in payload["diagnostics"][0]["message"]
+    assert "operation '--'" in payload["diagnostics"][0]["message"]
     assert payload["artifacts"][0]["status"] == "failed"
     assert not (repo / payload["artifacts"][0]["path"]).exists()
 
@@ -54826,7 +54826,7 @@ def test_translate_project_reports_escaping_metal_callable_alias(tmp_path):
     assert not (repo / artifact["path"]).exists()
 
 
-def test_translate_project_preserves_unverified_dispatch_bool_helper(tmp_path):
+def test_translate_project_passes_the_library_tag_to_a_callback(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "dispatch_bool.metal").write_text(
@@ -54853,23 +54853,15 @@ def test_translate_project_preserves_unverified_dispatch_bool_helper(tmp_path):
 
     payload = translate_project(
         repo,
-        targets=["vulkan"],
+        targets=["vulkan", "opengl"],
         output_dir="out",
         format_output=False,
     ).to_json()
 
-    assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 1
-    artifact = payload["artifacts"][0]
-    assert artifact["status"] == "failed"
-    assert not (repo / artifact["path"]).exists()
-    diagnostic = next(
-        item
-        for item in payload["diagnostics"]
-        if item["code"] == "project.translate.template-materialization-unsupported"
-    )
-    assert diagnostic["missingCapabilities"] == ["template.specialization"]
-    assert diagnostic["details"]["sourceDeclarations"][0]["name"] == "dispatch_bool"
+    assert payload["summary"]["translatedCount"] == 2
+    paths = {item["target"]: item["path"] for item in payload["artifacts"]}
+    glsl = (repo / paths["opengl"]).read_text(encoding="utf-8")
+    assert re.search(r"result_data\[\w+\] = \(true \? 1u : 0u\);", glsl)
 
 
 def test_translate_project_reports_callback_helper_without_semantic_lowering(tmp_path):

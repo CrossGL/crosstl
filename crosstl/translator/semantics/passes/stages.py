@@ -67,6 +67,7 @@ from ..pointer_members import split_pointer_members
 from ..private_view_copies import copy_private_views
 from ..private_views import lower_private_views
 from ..program_words import WAVE_WORDS
+from ..quad_inputs import lower_quad_inputs
 from ..ray_queries import adapt_ray_queries
 from ..resource_shadows import rename_workgroup_shadows
 from ..returned_output_structures import return_output_structures
@@ -125,6 +126,7 @@ def run(program, report, entry_point=None) -> None:
     spell_slang_vertex_indices(program, report.target)
     return_output_structures(program, report.target)
     require_metal_simd_group_width(program, report.source, report.target)
+    lower_quad_inputs(program, report.target)
     lower_metal_dispatch_inputs(program, report.source, report.target)
     lower_compute_input_parameters(program, report.target, report.source)
     if report.may_use_part(*WAVE_WORDS):

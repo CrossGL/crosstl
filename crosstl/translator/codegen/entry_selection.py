@@ -9,7 +9,7 @@ from ..ast import ASTNode, FunctionCallNode, IdentifierNode, NamedType, StageMap
 from ..explicit_specializations import functions_by_called_name
 from ..semantics.declared_types import _dead_functions
 from ..stage_utils import STAGE_QUALIFIER_NAMES
-from .metal_argument_tables import ENTRY_ARGUMENT_ANNOTATION
+from .hlsl_entry_arguments import entry_argument_owners
 from .stage_utils import function_stage_name
 
 __all__ = [
@@ -181,9 +181,8 @@ def _entry_names(ast):
 
 
 def _other_kernel_declaration(node, selected, entry_names):
-    get = getattr(node, "get_annotation", None)
-    kernel = get(ENTRY_ARGUMENT_ANNOTATION) if callable(get) else None
-    return isinstance(kernel, str) and kernel != selected and kernel in entry_names
+    kernels = entry_argument_owners(node)
+    return bool(kernels) and selected not in kernels and entry_names.issuperset(kernels)
 
 
 def scope_to_entry(ast, entry_point, error=EntryPointSelectionError, target="Target"):

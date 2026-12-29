@@ -1,0 +1,1 @@
+Metal kernels that number their quads of threads (`quadgroup_index_in_threadgroup`, `thread_index_in_quadgroup`) or add their values (`quad_sum`), such as MLX's `qmv_quad` kernels, translate to HLSL, SPIR-V, WGSL, Slang, Rust, CUDA, HIP, OpenCL C and Mojo. GLSL output numbers the threads of a quad like its `subgroupClusteredAdd` does.

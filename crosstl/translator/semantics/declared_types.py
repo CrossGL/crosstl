@@ -49,8 +49,10 @@ __all__ = [
 ]
 
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# The annotation the kernel-parameter lowering puts on a hoisted resource: the name of the entry it belongs to.
+# The annotations the kernel-parameter lowering puts on a hoisted resource: the name of the entry it belongs to, or the
+# names of those that share it.
 ENTRY_ARGUMENT_ANNOTATION = "entry_argument"
+SHARED_ENTRY_ARGUMENT_ANNOTATION = "shared_entry_argument"
 # ``id(program) -> (program, dead function ids)`` inside :func:`shared_dead_functions`, ``None`` outside it.
 _DEAD_FUNCTIONS: ContextVar[dict | None] = ContextVar(
     "crosstl_shared_dead_functions", default=None
@@ -437,8 +439,11 @@ def entry_dropped_function_ids(program, entry_point=None) -> set:
         getattr(program, "cbuffers", None) or []
     ):
         get = getattr(variable, "get_annotation", None)
-        owner = get(ENTRY_ARGUMENT_ANNOTATION) if callable(get) else None
-        if isinstance(owner, str) and owner in entry_names and owner not in requested:
+        if not callable(get):
+            continue
+        owner = get(ENTRY_ARGUMENT_ANNOTATION)
+        owners = {owner} if owner else {*get(SHARED_ENTRY_ARGUMENT_ANNOTATION, ())}
+        if owners and owners <= entry_names and owners.isdisjoint(requested):
             dropped.add(id(variable))
     return dropped
 

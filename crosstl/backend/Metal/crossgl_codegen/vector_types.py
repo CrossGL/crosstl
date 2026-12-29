@@ -10,6 +10,8 @@ from .support import (
     MetalWideVectorLoweringError,
 )
 
+_UNARY_OPERATION_NAMES = {"-": "negate", "~": "bit_not", "!": "not"}
+
 
 class MetalVectorTypeMixin:
     """Members of ``MetalToCrossGLConverter``: wide and small vector types and their helpers."""
@@ -176,6 +178,9 @@ class MetalVectorTypeMixin:
         return self.wide_vector_helper_name(
             info, f"{operation_name}_{left_kind}_{right_kind}"
         )
+
+    def wide_vector_unary_helper_name(self, info, operator):
+        return self.wide_vector_helper_name(info, _UNARY_OPERATION_NAMES[operator])
 
     def wide_vector_compound_helper_name(self, info, operator, right_kind):
         operation_name = self.wide_vector_binary_operation_name(operator)
@@ -583,6 +588,20 @@ class MetalVectorTypeMixin:
             code += f"{body_pad}return result;\n"
             code += f"{pad}}}\n\n"
 
+        for key, operator in sorted(self.wide_vector_unary_helpers):
+            info = self.wide_vector_types[key]
+            type_name = info["type_name"]
+            helper_name = self.wide_vector_unary_helper_name(info, operator)
+            code += f"{pad}@metal_static\n"
+            code += f"{pad}{type_name} {helper_name}({type_name} value) {{\n"
+            code += f"{body_pad}{type_name} result;\n"
+            for lane in range(info["width"]):
+                code += (
+                    f"{body_pad}result.lanes[{lane}] = {operator}value.lanes[{lane}];\n"
+                )
+            code += f"{body_pad}return result;\n"
+            code += f"{pad}}}\n\n"
+
         for key, operator, right_kind in sorted(
             self.wide_vector_compound_helpers,
             key=lambda item: (item[0], item[1], item[2]),
@@ -744,6 +763,28 @@ class MetalVectorTypeMixin:
             return None
         return resolved_type[:-1].strip()
 
+    def generate_wide_vector_unary_expression(self, expression, info, is_main=False):
+        """Write `-v`, `~v`, `+v` or `!v` of a vector ``info`` with more than four lanes."""
+        operator = expression.op
+        element_type = info["element_type"]
+        accepted = (
+            operator in {"-", "+"}
+            or (operator == "!" and element_type == "bool")
+            or (operator == "~" and re.search("int|[iu][0-9]", element_type))
+        )
+        if not accepted:
+            raise MetalWideVectorLoweringError(
+                info["source_type"],
+                "the unary operator has no semantics-preserving aggregate lowering",
+                getattr(expression, "source_location", None),
+                operation=operator,
+            )
+        operand = self.generate_expression(expression.operand, is_main)
+        if operator == "+":
+            return operand
+        self.wide_vector_unary_helpers.add((info["key"], operator))
+        return f"{self.wide_vector_unary_helper_name(info, operator)}({operand})"
+
     def generate_wide_vector_binary_expression(self, expression, is_main=False):
         left_info = self.wide_vector_expression_info(expression.left)
         right_info = self.wide_vector_expression_info(expression.right)
@@ -799,7 +840,11 @@ class MetalVectorTypeMixin:
         if not wide_arguments:
             return
 
-        if str(expression.name) in self.user_function_names:
+        scope, _, name = str(expression.name).partition("<")[0].rpartition("::")
+        if name in self.user_function_names and scope.strip(": ") not in (
+            "metal",
+            "simd",
+        ):
             return
 
         binding, _function = self.resolve_metal_user_function_overload(

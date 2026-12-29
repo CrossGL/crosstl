@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any, Callable
 
+from .deduced_types import write_deduced_types
 from .local_scope_declarations import (
     ScopeDeclaration,
     matching_close,
@@ -42,6 +43,12 @@ _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 _LITERAL = re.compile(r"(?<![\w\])\[])\s*\[(?!\s*\[)")
 _DECLARATION = re.compile(
     r"(?P<head>(?:(?:const|constexpr)\s+)*auto\s+(?:const\s+)?(?P<name>[A-Za-z_]\w*)\s*=\s*)\Z"
+)
+# Clang takes ``__attribute__`` on either side of the specifiers ([expr.prim.lambda] has no such form).
+_LAMBDA_HEAD = re.compile(
+    r"\s*(?P<specifiers>(?:(?:mutable|constexpr|noexcept)\b\s*|"
+    r"__attribute__\s*\(\(\s*\w+(?:\s*,\s*\w+)*\s*\)\)\s*)*)"
+    r"(?:->\s*(?P<result>[^{};()=]+?)\s*)?(?=\{)"
 )
 _ADDRESS_SPACE = re.compile(r"\b(?:thread|threadgroup|device|constant)\b")
 _HANDLE = re.compile(
@@ -96,6 +103,7 @@ class _Lifted:
 
 def lift_local_lambdas(preprocessor: Any, code: str) -> str:
     """Turn the lambda expressions of ``code``'s functions into functions (see the module docstring)."""
+    code = write_deduced_types(preprocessor, code)
     if not _has_lambda(preprocessor._mask_comments_and_literals(code)):
         return code
     given_up: set[str] = set()
@@ -120,6 +128,7 @@ def lift_local_lambdas(preprocessor: Any, code: str) -> str:
         # together for calls that depend on a newly introduced helper.
         parts = []
         cursor = 0
+        deduces = False
         for start, end, text, body in candidates:
             rewrite = _FunctionRewrite(source, text, start, body)
             lifted = rewrite.run()
@@ -130,6 +139,7 @@ def lift_local_lambdas(preprocessor: Any, code: str) -> str:
             copied |= rewrite.copied
             lead = len(text) - len(text.lstrip())
             replacement = "\n" + "\n".join(definitions) + "\n" + text[lead:]
+            deduces |= any("decltype" in definition for definition in definitions)
             # Only names that survived a successful lift can collide with
             # names in later functions. Failed probes also try fresh names.
             source.identifiers.update(_IDENTIFIER.findall(replacement))
@@ -139,6 +149,9 @@ def lift_local_lambdas(preprocessor: Any, code: str) -> str:
             return _without_unused_templates(preprocessor, code, copied)
         parts.append(code[cursor:])
         code = "".join(parts)
+        if deduces:
+            # ``auto`` parameters have a type now, which the lambdas inside these may depend on.
+            code = write_deduced_types(preprocessor, code)
 
 
 def instantiate_lambda_templates(
@@ -214,9 +227,7 @@ def _lambda_expressions(text: str, masked: str, start: int = 0):
                 continue
             parameters = text[opened.end() : end]
             position = end + 1
-        head = re.compile(
-            r"\s*(?P<specifiers>(?:(?:mutable|constexpr|noexcept)\b\s*)*)(?:->\s*(?P<result>[^{};()=]+?)\s*)?(?=\{)"
-        ).match(masked, position)
+        head = _LAMBDA_HEAD.match(masked, position)
         if head is None:
             continue
         body_end = matching_close(masked, head.end())
@@ -279,12 +290,20 @@ def _chosen_objects(masked: str) -> str:
     return " ".join(found)
 
 
-def _is_changed(masked: str, name: str) -> bool:
+def _is_changed(masked: str, name: str, pointer: bool = False) -> bool:
     """Whether ``masked`` may change ``name``: an assignment, ``&name``, a method call or a call argument.
 
-    So may the same of a conditional that can choose ``name``, and a reference to it.
+    So may the same of a conditional that can choose ``name``, and a reference to it. What a ``pointer`` points to is
+    no part of it: ``p[i] = 1`` leaves ``p`` as it is.
     """
-    path = rf"(?<![\w.]){re.escape(name)}\b(?:\s*(?:\.\s*\w+|\[[^\[\]]*\]))*"
+    path = rf"(?<![\w.]){re.escape(name)}\b"
+    if pointer:
+        # ``(p)[i]``, which a macro writes, passes nothing.
+        masked = re.sub(
+            rf"(?<![\w>\])\s])\s*\(\s*({path})\s*\)(?=\s*\[)", r" \1", masked
+        )
+    else:
+        path += r"(?:\s*(?:\.\s*\w+|\[[^\[\]]*\]))*"
     return bool(
         re.search(rf"{path}\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--|\()", masked)
         or re.search(rf"(?:\+\+|--|(?<![\w\])&\s])\s*&)\s*{path}", masked)
@@ -368,6 +387,7 @@ class _FunctionRewrite:
 
     def inferrer(self, text: str, position: int):
         """A function that types an expression written at ``position`` of the function ``text``."""
+        start = position
         preprocessor = self.preprocessor
         if text is self.text:
             probe, context, offsets = self.source.caller_context
@@ -397,9 +417,25 @@ class _FunctionRewrite:
                 )
             if found is None and _is_condition(expression):
                 return "bool"
+            if found is None and _IDENTIFIER.fullmatch(expression.strip()):
+                return self.declared_name(text, expression.strip(), start)
             return None if found is None else str(found)
 
         return infer
+
+    def declared_name(self, text: str, name: str, position: int) -> str | None:
+        """The file's name for the type of the object ``name``: ``Row`` for ``thread Row& r``, or ``None``."""
+        masked = self.preprocessor._mask_comments_and_literals(text)
+        body = self.body if text == self.text else masked.find("{")
+        visible = visible_declarations(masked, body, position)
+        declaration = visible.get(name)
+        if declaration is None or declaration.kind == "definition":
+            return None
+        named = _ADDRESS_SPACE.sub("", _without_storage(declaration.type_text)).strip()
+        reference = "".join(declaration.pointer.split())
+        if declaration.extents or reference not in {"", "&"} or named in visible:
+            return None
+        return named if named != "auto" and _IDENTIFIER.fullmatch(named) else None
 
     # One lambda
 
@@ -558,7 +594,9 @@ class _FunctionRewrite:
                     used, found, "", "", declaration.position, declaration.end, 0
                 )
             value = explicit.get(used, by_value)
-            changed = _is_changed(body, used)
+            written = f"{declaration.type_text}{declaration.pointer}"
+            pointer = "*" in written and not declaration.extents
+            changed = _is_changed(body, used, pointer)
             argument = used
             later = self.masked[expression.end :] if declared else ""
             if value and (_is_changed(later, used) or (expression.mutable and changed)):
@@ -901,6 +939,9 @@ def _capture_parameter(
     pointer = "".join(declaration.pointer.split())
     if base.endswith("*"):
         base, pointer = base[:-1].strip(), "*"
+    if pointer.startswith("*"):
+        # A reference to a pointer is passed on as the pointer itself or as another reference.
+        pointer = re.sub(r"(?:thread)?&\Z", "", pointer)
     if "[[" in base or pointer not in {"", "*", "&", "*const"}:
         raise _NotLifted
     spaced = base if _ADDRESS_SPACE.search(base) else f"thread {base}"

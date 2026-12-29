@@ -542,6 +542,7 @@ class MetalTypeTraitMixin:
         names = set(self._METAL_SCALAR_VECTOR_TYPES)
         names.update(self._METAL_SCALAR_TYPE_SIZES)
         names.update({"void", "atomic_bool", "atomic_int", "atomic_uint"})
+        names.add("integral_constant")
         for struct in structs or self._find_concrete_struct_definitions(code):
             names.add(struct.name)
             if struct.qualified_name:

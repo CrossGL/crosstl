@@ -5,6 +5,9 @@ vector type, so the vector argument selects the overload, and the scalar convert
 before it fills the vector (MSL 4.1, sections 2.2.3 and 6.5). CrossGL's functions of the same name compare or
 combine the values they are given, so a target would use ``n`` at its own precision. The import writes the
 conversion down, ``min(c, float16(n))``, wherever it can change the value.
+
+``max(b, 1e-6f)`` with a ``bfloat b`` calls ``float max(float, float)``: the library has no ``bfloat`` overload of
+these functions, and a ``float`` converts to a ``bfloat`` only explicitly. That conversion is written down as well.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from .library_overloads import (
     library_parameter_lists,
     library_type_spelling,
 )
+from .MetalAst import FunctionCallNode
 
 __all__ = ["convert_scalar_library_arguments"]
 
@@ -103,6 +107,21 @@ def _selected_parameters(name, types):
     return matching[0] if len(matching) == 1 else None
 
 
+def _convert_bfloats_to_float(converter, name, expr, types, arguments) -> None:
+    """Convert the ``bfloat`` arguments of a call whose other arguments select the library's ``float`` overload.
+
+    CrossGL's ``exp(b)`` is a ``bfloat16``, so the result of a call is converted too.
+    """
+    elements = {element for element, _width in types}
+    if elements != {"bfloat", "float"} or types[0][1] != 1:
+        return
+    if ("float",) * len(types) not in library_parameter_lists(name):
+        return
+    for index, (element, _width) in enumerate(types):
+        if element == "bfloat" or isinstance(expr.args[index], FunctionCallNode):
+            arguments[index] = f"{converter.map_type('float')}({arguments[index]})"
+
+
 def convert_scalar_library_arguments(
     converter: Any, name: str | None, expr: Any, arguments: list[str]
 ) -> None:
@@ -123,6 +142,7 @@ def convert_scalar_library_arguments(
             return
         types.append((element, width))
     if len({width for _element, width in types}) == 1:
+        _convert_bfloats_to_float(converter, name, expr, types, arguments)
         return
     parameters = _selected_parameters(name, types)
     if parameters is None:

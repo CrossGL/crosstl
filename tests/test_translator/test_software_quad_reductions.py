@@ -243,11 +243,12 @@ def test_quad_sums_reject_inexact_payloads(target, kind):
         )
 
 
-def test_native_directx_refuses_quad_sums():
-    with pytest.raises(ValueError, match="requires software subgroup lowering"):
-        _codegen("directx", software=False).generate_stage(
-            parse(_canonical("uint total = QuadActiveSum(invocation);")), "compute"
-        )
+def test_native_directx_sums_the_lanes_of_a_quad():
+    generated = _codegen("directx", software=False).generate_stage(
+        parse(_canonical("uint total = QuadActiveSum(invocation);")), "compute"
+    )
+    assert "= WaveGetLaneIndex();" in generated
+    assert "__crossgl_WaveClusteredSum_uint(invocation, 4u)" in generated
 
 
 def _source(kind, size):

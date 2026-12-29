@@ -61,6 +61,9 @@ from crosstl.backend.Metal.concrete_qualified_aliases import (
     resolve_concrete_qualified_type_aliases,
     resolve_instance_qualified_type_aliases,
 )
+from crosstl.backend.Metal.constant_class_parameters import (
+    read_constant_class_parameters,
+)
 from crosstl.backend.Metal.declarator_lists import declarator_statements
 from crosstl.backend.Metal.defaulted_template_arguments import (
     primary_template_structs_by_name,
@@ -91,6 +94,7 @@ from crosstl.backend.Metal.member_lowering_layers import (
 )
 from crosstl.backend.Metal.mpp_matmul2d import lower_matmul2d_operations
 from crosstl.backend.Metal.name_patterns import any_name
+from crosstl.backend.Metal.numeric_limits_constants import fold_numeric_limits_constants
 from crosstl.backend.Metal.orphaned_explicit_specializations import (
     prune_orphaned_explicit_specializations,
 )
@@ -124,6 +128,7 @@ from crosstl.backend.Metal.unused_specialization_members import (
     prune_unreferenced_specialization_members,
 )
 from crosstl.backend.Metal.variable_templates import (
+    fold_boolean_variable_templates,
     materialize_value_variable_templates,
 )
 from crosstl.glsl_builtins import GLSL_BUILTIN_INT_LIMITS
@@ -20692,7 +20697,8 @@ def _metal_relocated_member_function_contexts(
         "_materialized_struct_specializations",
         {},
     )
-    if not materialized_structs:
+    lowered_namespaces = preprocessor.lowered_member_namespaces
+    if not materialized_structs and not lowered_namespaces:
         return {}
     concrete_structs = preprocessor._find_concrete_struct_definitions(source)
     concrete_name_counts = Counter(struct.name for struct in concrete_structs)
@@ -20702,7 +20708,7 @@ def _metal_relocated_member_function_contexts(
         if concrete_name_counts.get(struct.name) == 1
         and struct.name in materialized_structs
     }
-    if not concrete_by_name:
+    if not concrete_by_name and not lowered_namespaces:
         return {}
 
     owner_names = tuple(sorted(concrete_by_name, key=len, reverse=True))
@@ -20729,6 +20735,12 @@ def _metal_relocated_member_function_contexts(
             owner for owner in owner_names if function.name.startswith(f"{owner}__")
         ]
         if not matching_owners:
+            # A member of a structure that is no template: ``Frag::load(src, Int<1>{})``.
+            namespace = lowered_namespaces.get(function.name)
+            if namespace is not None:
+                contexts[function.span] = frozenset(
+                    preprocessor._metal_enclosing_namespaces(namespace)
+                )
             continue
         longest = len(matching_owners[0])
         exact_owners = {owner for owner in matching_owners if len(owner) == longest}
@@ -24052,6 +24064,7 @@ def _project_template_materialization_for_artifact(
     # can name a helper specialization nothing materialized (`get_twiddle<float>` in a dead `write_strided`).
     # Drop those members, as direct preprocessing does, before the residue scanners below.
     materialized = prune_unreferenced_specialization_members(preprocessor, materialized)
+    materialized = read_constant_class_parameters(preprocessor, materialized)
     with_unused_callers = materialized
     materialized = remove_unused_callers_of_dropped_templates(
         preprocessor, materialized, source_template_function_names
@@ -24169,6 +24182,10 @@ def _project_template_materialization_for_artifact(
     # alias templates can leave `decltype(float(0) + int(0))`, which names one built-in type (alias_template_types.py).
     materialized = fold_expression_decltypes(
         preprocessor, fold_concrete_enablers(preprocessor, materialized)
+    )
+    # A template instantiated here names constants of its concrete types, as numeric_limits<float>::digits.
+    materialized = fold_boolean_variable_templates(
+        preprocessor, fold_numeric_limits_constants(preprocessor, materialized)
     )
     materialized = spell_matrix_templates(preprocessor, materialized)
     materialized = prune_orphaned_explicit_specializations(preprocessor, materialized)

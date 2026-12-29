@@ -1,0 +1,1 @@
+Translating chosen kernels of a Metal file to SPIR-V no longer fails with a duplicate resource binding when other kernels share an argument structure in the same buffer. WGSL, Slang and Rust output leave the block of the other kernels out.

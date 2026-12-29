@@ -18,6 +18,7 @@ from ..free_operator_names import (
     OPERATOR_TOKEN,
     operator_label,
 )
+from ..generic_free_operators import generic_operand_structures
 from ..integral_constant_locals import (
     fold_concrete_function_integral_constant_arithmetic,
     is_folded_integral_constant_operator,
@@ -1138,7 +1139,7 @@ class MetalStaticAggregateMixin:
         # An operator between two integral constants has a known constant result; fold it rather than instantiate it.
         code = fold_concrete_function_integral_constant_arithmetic(self, code)
         code = materialize_concrete_free_operators(self, code)
-        if not self._materialized_struct_specializations or "operator" not in code:
+        if "operator" not in code:
             return code
         operators = self._find_free_operator_definitions(code)
         if not operators:
@@ -1197,10 +1198,28 @@ class MetalStaticAggregateMixin:
             )
             if name in declared_structs and is_reachable_materialized_type(name)
         }
-        for definition in operators:
+        reachable_structures = [
+            structure
+            for structure in self._find_concrete_struct_definitions(code)
+            if is_reachable_materialized_type(structure.name)
+        ]
+        # A template over any type yields to one for the structure's own template ([temp.func.order]).
+        generic_structures = {
+            id(definition): generic_operand_structures(
+                self, definition, reachable_structures
+            )
+            for definition in operators
+        }
+        for definition in sorted(
+            operators, key=lambda found: bool(generic_structures[id(found)])
+        ):
             if is_folded_integral_constant_operator(self, definition):
                 continue
             generated = []
+            instances = [
+                {definition.template_parameters[0]: name}
+                for name in generic_structures[id(definition)]
+            ]
             for materialized_name, (source_name, source_arguments) in sorted(
                 retained_structs.items()
             ):
@@ -1250,8 +1269,9 @@ class MetalStaticAggregateMixin:
                         bindings = {}
                         break
                     bindings[parameter] = lane_type
-                if not bindings:
-                    continue
+                if bindings:
+                    instances.append(bindings)
+            for bindings in instances:
                 try:
                     if not all(
                         self._free_operator_constraint_enabled(
@@ -1301,9 +1321,13 @@ class MetalStaticAggregateMixin:
                     definition.operator,
                     parameter_types,
                 )
-                if helper_name in emitted_names:
+                if helper_name in emitted_names or (
+                    # The program's own operator for this structure goes first.
+                    generic_structures[id(definition)] and f"{helper_name}(" in code
+                ):
                     continue
                 emitted_names.add(helper_name)
+                self._free_operator_results[helper_name] = return_type
                 # Template instantiations can recur in separately translated units;
                 # private definitions must not coalesce across those units.
                 linkage = "static inline" if definition.internal_linkage else "inline"

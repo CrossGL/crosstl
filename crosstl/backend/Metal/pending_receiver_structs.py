@@ -434,14 +434,25 @@ def keeps_members_for_a_later_pass(preprocessor: Any, struct_name: str) -> bool:
 def receiver_keeps_members(preprocessor: Any, declaration: Any) -> bool:
     """Whether a later pass lowers the member calls on the object that ``declaration`` declares.
 
-    Its structure is kept whole, or its type is ``auto`` (value_receiver_calls.py).
+    Its structure is kept whole, or its type is ``auto`` (value_receiver_calls.py). A type name of the file, such as
+    ``typedef Tile<float, 2> Row;``, stands for its structure.
     """
 
-    return declaration is not None and (
-        deduces_receiver_type(declaration)
-        or keeps_members_for_a_later_pass(
-            preprocessor, declaration.raw_type_text.strip().rsplit(maxsplit=1)[-1]
-        )
+    if declaration is None:
+        return False
+    if deduces_receiver_type(declaration):
+        return True
+    names = {
+        declaration.raw_type_text.strip().rsplit(maxsplit=1)[-1],
+        declaration.declared_type,
+        preprocessor._resolve_struct_type_alias_at(
+            preprocessor._source_type_alias_bindings,
+            declaration.declared_type,
+            declaration.type_position,
+        ),
+    }
+    return any(
+        name and keeps_members_for_a_later_pass(preprocessor, name) for name in names
     )
 
 

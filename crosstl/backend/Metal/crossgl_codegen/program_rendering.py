@@ -2,6 +2,7 @@
 
 from itertools import count
 
+from ..aggregate_scalar_conversions import converts_classes
 from ..base_structures import refuse_inherited_members
 from ..bit_field_members import has_dependent_bit_fields, with_bit_fields
 from ..color_attachments import (
@@ -58,6 +59,7 @@ class MetalProgramRenderingMixin:
         self.metal_enum_storage_types = {}
         self.wide_vector_types = {}
         self.wide_vector_binary_helpers = set()
+        self.wide_vector_unary_helpers = set()
         self.wide_vector_compound_helpers = set()
         self.wide_vector_reserved_names = set()
         self.metal_precise_math_helper_names = {}
@@ -179,9 +181,12 @@ class MetalProgramRenderingMixin:
                     function.name, []
                 ).append(function)
         # Whether a class may have a conversion operator to a scalar (..aggregate_scalar_conversions).
-        self.converts_classes = any(
-            "__operator_" in name and not name.endswith("__operator_call")
-            for name in self.user_function_overloads_by_name
+        self.converts_classes = converts_classes(
+            self.user_function_overloads_by_name,
+            [
+                str(getattr(struct, "name", ""))
+                for struct in getattr(ast, "structs", None) or []
+            ],
         )
         for enum in getattr(ast, "enums", []) or []:
             if isinstance(enum, EnumNode):
