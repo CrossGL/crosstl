@@ -509,6 +509,18 @@ class RustOperatorMixin:
         if plan is None:
             return None
 
+        if operator in {"&", "|", "^"}:
+            # glam implements the eager operators between masks of the same
+            # width. Splat a scalar in place so both operands run once, in order.
+            mask = self.map_type(plan["result_type"])
+            left = self.generate_expression(left_expr)
+            right = self.generate_expression(right_expr)
+            if self.normalize_scalar_type(left_type) == "bool":
+                left = f"{mask}::splat({left})"
+            if self.normalize_scalar_type(right_type) == "bool":
+                right = f"{mask}::splat({right})"
+            return f"({left} {operator} {right})"
+
         temp_bindings = []
         left_lanes = self.vector_comparison_operand_lanes(
             left_expr, left_type, "bool", plan["size"], temp_bindings
