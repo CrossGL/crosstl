@@ -168,6 +168,7 @@ from crosstl.project.helper_specializations import (
 )
 from crosstl.project.host_reflection import (
     empty_host_interface_record,
+    hlsl_graphics_source,
     host_interface_record,
     reflect_target_host_interface,
 )
@@ -59774,13 +59775,17 @@ def _directx_dxc_profile_for_stage(stage: str) -> str | None:
 def _directx_dxc_entry_profiles_from_source(
     source: str,
 ) -> tuple[tuple[str, str], ...] | None:
-    struct_semantics = _directx_hlsl_struct_semantics(source)
+    declarations, graphics = hlsl_graphics_source(source)
+    struct_semantics = _directx_hlsl_struct_semantics(declarations)
     candidates = []
-    for match in DIRECTX_HLSL_FUNCTION_RE.finditer(source):
+    for match in DIRECTX_HLSL_FUNCTION_RE.finditer(declarations):
         name = match.group("name")
         stage, uses_generic_profile = _directx_hlsl_function_stage_candidate(
             match, struct_semantics
         )
+        if name in graphics:
+            # The numbered siblings do not supersede a marked VSMain or PSMain.
+            stage, uses_generic_profile = graphics[name], False
         if stage is None:
             continue
         profile = _directx_dxc_profile_for_stage(stage)
