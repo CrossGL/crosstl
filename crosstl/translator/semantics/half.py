@@ -216,6 +216,14 @@ class HalfFloatUnsupportedError(TranslationDiagnostic):
 
 
 # Types ----------------------------------------------------------------------------------------------------------
+def _stage_types(node):
+    """Declaration fields that actually hold a type, including those added by earlier passes."""
+    for field in _STAGE_FIELDS:
+        value = getattr(node, field, None)
+        if value is not None:
+            yield field, value
+
+
 def half_from_name(name) -> HubType | None:
     name = str(name or "").replace(" ", "")
     if name in _SCALARS:
@@ -439,8 +447,9 @@ class HalfLegalizer(MatrixRules):
         if not self._mentions_half():
             return
         self._refuse_matrices()
+        reserved = _reserved_names()
         for function in _functions(self.program):
-            if function.name in _reserved_names() and not H.is_half_helper(function):
+            if function.name in reserved and not H.is_half_helper(function):
                 self.refuse(
                     f"the program defines {function.name}, a name reserved for a binary16 helper",
                     "reserved-name",
@@ -483,45 +492,38 @@ class HalfLegalizer(MatrixRules):
         self.inject()
 
     def _mentions_half(self) -> bool:
+        # Buffer elements normally keep their storage type. A bit cast can
+        # read their encoding, so check for both in either traversal order.
+        elements = []
+        reads_bits = False
         for node in self.program.walk():
-            for field in _STAGE_FIELDS:
-                value = getattr(node, field, None)
+            for field, value in _stage_types(node):
                 if self.widen(value) is not None or self.is_matrix(value):
                     return True
-            if isinstance(node, A.FunctionCallNode) and (
-                self.type_from_name(call_name(node))
-                or self.is_matrix(call_name(node))
-                or self.FROM_BITS.fullmatch(call_name(node))
-            ):
-                return True
+                if field in ("var_type", "param_type"):
+                    elements.extend(getattr(value, "generic_args", None) or ())
+            if isinstance(node, A.FunctionCallNode):
+                name = call_name(node)
+                if (
+                    self.type_from_name(name)
+                    or self.is_matrix(name)
+                    or self.FROM_BITS.fullmatch(name)
+                ):
+                    return True
+                if self.TO_BITS.fullmatch(name):
+                    reads_bits = True
             if (
                 isinstance(node, A.CastNode)
                 and self.type_of(node.target_type) is not None
             ):
                 return True
-        return self._reads_bits_of_buffers()
-
-    def _reads_bits_of_buffers(self) -> bool:
-        """Whether a bit cast may read an element of a buffer of such values, which needs no lowering otherwise."""
-        nodes = list(self.program.walk())
-        if not any(
-            isinstance(node, A.FunctionCallNode)
-            and self.TO_BITS.fullmatch(call_name(node))
-            for node in nodes
-        ):
-            return False
-        return any(
-            self.type_of(element) is not None
-            for node in nodes
-            for field in ("var_type", "param_type")
-            for element in (
-                getattr(getattr(node, field, None), "generic_args", None) or []
-            )
+        return reads_bits and any(
+            self.type_of(element) is not None for element in elements
         )
 
     def _refuse_matrices(self):
         for node in self.program.walk():
-            types = [getattr(node, field, None) for field in _STAGE_FIELDS]
+            types = [value for _, value in _stage_types(node)]
             if isinstance(node, A.FunctionCallNode):
                 types.append(call_name(node))
             if isinstance(node, A.CastNode):
@@ -1192,8 +1194,7 @@ class HalfLegalizer(MatrixRules):
     # Retyping and helpers ---------------------------------------------------------------------------------------
     def retype(self):
         for node in self.program.walk():
-            for field in _STAGE_FIELDS:
-                old = getattr(node, field, None)
+            for field, old in _stage_types(node):
                 new = self.widen(old)
                 if new is None:
                     continue
@@ -1205,12 +1206,10 @@ class HalfLegalizer(MatrixRules):
     def verify(self):
         """No half register type or conversion is left; one that remains sits where the pass does not reach."""
         for node in self.program.walk():
-            left = [
-                field
-                for field in _STAGE_FIELDS
-                if self.widen(getattr(node, field, None)) is not None
-                or self.is_matrix(getattr(node, field, None))
-            ]
+            left = any(
+                self.widen(value) is not None or self.is_matrix(value)
+                for _, value in _stage_types(node)
+            )
             if (
                 left
                 or (
