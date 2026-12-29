@@ -1,0 +1,2 @@
+- Metal output of an array of structured buffers with three-component elements stored only the first component: `points[i][k] = v` became `v.x`.
+- Metal output keeps the declared layout (`std430`, `scalar` or HLSL's) of the buffers in an array whose length the host decides. It wrote GLSL storage blocks with Metal's own layout and refused structured buffers of vectors and structures.

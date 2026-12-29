@@ -173,7 +173,8 @@ class MetalStageIOStructMixin:
         declaration_kind = "union" if is_union else "struct"
         alignment = self.metal_struct_alignment(node)
         alignment_suffix = f" alignas({alignment})" if alignment is not None else ""
-        code = f"{declaration_kind}{alignment_suffix} {node.name} {{\n"
+        code = getattr(self, "metal_hlsl_slot_definitions", {}).get(node.name, "")
+        code += f"{declaration_kind}{alignment_suffix} {node.name} {{\n"
         dependencies = set()
         default_member_semantics = self.metal_default_struct_member_semantics(node)
         for member in getattr(node, "members", []) or []:

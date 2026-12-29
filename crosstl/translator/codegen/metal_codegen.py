@@ -2724,6 +2724,8 @@ class MetalCodeGen(
         if isinstance(expr, UnaryOpNode):
             operand_type = self.expression_result_type(expr.operand)
             if getattr(expr, "operator", None) == "*":
+                if self.is_structured_buffer_type(operand_type):
+                    return self.structured_buffer_element_type(operand_type)
                 return self.pointer_pointee_type_name(operand_type) or operand_type
             if getattr(expr, "operator", None) == "&" and operand_type is not None:
                 return f"{self.type_name_string(operand_type)}*"
