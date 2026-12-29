@@ -50,6 +50,7 @@ from ..semantics.derivative_groups import has_formed_derivatives
 from ..semantics.direct3d_draw_bases import DRAW_BASE_PROFILE
 from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
+from ..semantics.matrix_functions import MATRIX_FUNCTIONS
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..semantics.vulkan_hlsl import VULKAN_HLSL
 from ..source_licenses import source_license_comments
@@ -384,6 +385,9 @@ from .texture_residency import (
 from .type_query_memo import scoped_type_query
 from .uniform_returns import UniformReturnAnalysis, storage_load_call
 from .union_lanes import hlsl_lane_helpers
+
+# Functions whose result has the shape of their matrix operands.
+_MATRIX_CALLS = MATRIX_FUNCTIONS | {"matrixCompMult", "outerProduct"}
 
 
 class HLSLCodeGen(
@@ -6168,7 +6172,7 @@ class HLSLCodeGen(
                 return self.hlsl_transpose_result_type(
                     self.expression_result_type(args[0])
                 )
-            if func_name in {"matrixCompMult", "outerProduct"} and func_name not in (
+            if func_name in _MATRIX_CALLS and func_name not in (
                 getattr(self, "function_return_types", {})
             ):
                 matrix_call_type = self.hlsl_matrix_orientation.call_type(
@@ -6306,7 +6310,8 @@ class HLSLCodeGen(
                 argument_type = self.expression_result_type(args[0])
                 if argument_type is not None:
                     mapped_argument = self.map_type(argument_type)
-                    if mapped_argument in {"float", "float2", "float3", "float4"}:
+                    kinds = "u?int|" if func_name in {"abs", "sign"} else ""
+                    if re.fullmatch(f"({kinds}float(16_t)?)[234]?", mapped_argument):
                         return mapped_argument
             unsupported_functions = getattr(
                 self, "unsupported_glsl_buffer_block_functions", {}

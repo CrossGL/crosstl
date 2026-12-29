@@ -35,6 +35,8 @@ from .import_tables import (
 )
 from .narrow_arithmetic import (
     converted_narrow_operands,
+    converted_narrow_values,
+    import_call_arguments,
     import_narrow_binary,
     import_narrow_unary,
     narrow_store_targets,
@@ -369,6 +371,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         self.variable_type_scopes = []
         self.function_name_renames = {}
         self.user_function_arities = set()
+        self.overloaded_functions = {}
         self.glsl_function_return_types = {}
         self.struct_type_renames = {}
 
@@ -3003,6 +3006,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
                 constructed_array(self, value, self.generate_operand(value))
                 for value in (node.true_expr, node.false_expr)
             ]
+            chosen = converted_narrow_values(
+                self, (node.true_expr, node.false_expr), chosen
+            )
             return f"({condition} ? {chosen[0]} : {chosen[1]})"
         elif isinstance(node, VectorConstructorNode):
             args = ", ".join(self.generate_expression(arg) for arg in node.args)
@@ -3026,10 +3032,10 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             return f"float16_t({half_float_match.group('body')})"
         long_integer_match = LONG_INTEGER_LITERAL_SUFFIX_RE.match(text)
         if long_integer_match:
-            suffix = long_integer_match.group("suffix")
-            if "u" in suffix.lower():
-                return crossgl_legacy_octal(f"{long_integer_match.group('body')}u")
-            return crossgl_legacy_octal(long_integer_match.group("body"))
+            # A 64-bit literal keeps its type: `~0ul` has 64 bits set, `~0u` has 32.
+            body = long_integer_match.group("body")
+            unsigned = "u" in long_integer_match.group("suffix").lower()
+            return crossgl_legacy_octal(body + ("ul" if unsigned else "l"))
         match = SHORT_INTEGER_LITERAL_SUFFIX_RE.match(text)
         if not match:
             return crossgl_legacy_octal(text)
@@ -3147,7 +3153,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
                 self.texture_function_arguments(node.args, descriptor.get("operation"))
             )
         else:
-            args = ", ".join(self.generate_expression(arg) for arg in node.args)
+            args = ", ".join(import_call_arguments(self, name, node.args))
 
         return f"{mapped_name}({args})"
 

@@ -448,7 +448,7 @@ class ProgramDeclarationMixin:
             # DXC folds global initializers with exact math at compile time.
             self.constant_initializer_depth += 1
             try:
-                initializer = f" = {self.generate_expression(node.value, expected_type=node.vtype)}"
+                initializer = f" = {self.global_initializer_text(node)}"
             finally:
                 self.constant_initializer_depth -= 1
         if storage_prefix == "const " and precise_prefix:

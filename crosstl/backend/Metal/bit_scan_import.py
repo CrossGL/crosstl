@@ -1,4 +1,4 @@
-"""MSL ``clz`` and ``ctz`` imported as CrossGL bit scans.
+"""MSL ``clz``, ``ctz`` and ``popcount`` imported as CrossGL bit scans and counts.
 
 MSL ``clz(x)`` counts the leading zero bits of ``x`` and ``ctz(x)`` its trailing zero bits, per component; for a
 zero component both return the component's bit width (MSL 3.2 section 6.13, "Integer functions"). CrossGL has the
@@ -9,6 +9,9 @@ component, the import scans the component's unsigned bit pattern ``u``:
 * ``clz(x) = T((W - 1) - findMSB(u))``, which is ``W`` for zero;
 * ``ctz(x) = T(min(U(findLSB(u)), W))``, where ``findLSB`` of zero converts to the all-ones unsigned value.
 
+``popcount`` counts in the type of its operand, where CrossGL's ``bitCount`` gives an ``int`` as GLSL's does. An unsigned
+operand's count is therefore converted: ``popcount(u) < i`` compares unsigned numbers.
+
 8- and 16-bit components are widened to 32 bits and masked to their own width. 64-bit components, which
 ``findMSB`` does not take, and arguments whose integer type is unknown are refused rather than guessed.
 """
@@ -16,6 +19,7 @@ component, the import scans the component's unsigned bit pattern ``u``:
 import re
 
 SCANS = frozenset({"clz", "ctz"})
+COUNT = "popcount"
 
 _UNSIGNED_VECTOR = {1: "uint", 2: "uvec2", 3: "uvec3", 4: "uvec4"}
 
@@ -37,11 +41,11 @@ class MetalBitScanError(ValueError):
 
 
 def scan_function(name, user_function_names):
-    """``clz``/``ctz`` when ``name`` calls the MSL function (``metal::`` qualified or unqualified), else ``None``."""
+    """``clz``, ``ctz`` or ``popcount`` when ``name`` calls the MSL function (``metal::`` qualified or unqualified), else ``None``."""
     text = str(name).lstrip(":")
     qualified = text.startswith("metal::")
     unscoped = text[len("metal::") :] if qualified else text
-    if unscoped not in SCANS:
+    if unscoped not in SCANS and unscoped != COUNT:
         return None
     if not qualified and unscoped in user_function_names:
         return None
@@ -56,6 +60,14 @@ def lower_scan(function, argument, metal_type, mapped_type, vector_parts, scalar
     """
     element, width = vector_parts(metal_type) or (metal_type, 1)
     info = scalar_info(element) if element else None
+    if function == COUNT:
+        count = f"bitCount({argument})"
+        if info is None or info[0] != "integer" or not mapped_type:
+            return count
+        _family, signed, bits = info
+        # A narrow scalar is an ``int`` in every operation.
+        is_int = bits == 32 and signed if bits >= 32 or width > 1 else True
+        return count if is_int else f"{mapped_type}({count})"
     if (
         info is None
         or info[0] != "integer"

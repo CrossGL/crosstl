@@ -276,7 +276,8 @@ class SlangCodeGen(
         "/": 10,
         "%": 10,
     }
-    ASSOCIATIVE_BINARY_OPS = {"&&", "||", "&", "|", "^"}
+    # `&`, `|` and `^` join operands of different widths, so `u16 | (i16 | 3)` differs from `(u16 | i16) | 3`.
+    ASSOCIATIVE_BINARY_OPS = {"&&", "||"}
     SLANG_WAVE_INTRINSIC_ARITIES = {
         "WaveGetLaneCount": 0,
         "WaveGetLaneIndex": 0,

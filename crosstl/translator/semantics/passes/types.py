@@ -12,6 +12,7 @@ from ..integer_matrices import lower_integer_matrices
 from ..intersection_results import lower_intersection_results
 from ..match_values import lower_match_values
 from ..matrix_constructors import build_matrices_by_column
+from ..matrix_functions import compute_matrices_by_column
 from ..matrix_relations import lower_matrix_relations
 from ..memory_dereferences import (
     dereference_vector_pointers,
@@ -49,6 +50,7 @@ def run(program, report, entry_point=None) -> None:
     fold_sizeof_values(program, report.target)
     resolve_type_aliases(program, report.target)
     if report.may_use_part(*MATRIX_TYPE_WORDS):
+        compute_matrices_by_column(program, report.target)
         lower_matrix_relations(program, report.target, report.source)
         build_matrices_by_column(program, report.target)
     lower_integer_matrices(program, report.target)

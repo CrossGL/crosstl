@@ -72,7 +72,7 @@ def test_hlsl_value_that_writes_the_target_is_evaluated_first(
 def test_values_that_cannot_write_the_target_are_not_hoisted(outputs):
     lines = _lines(outputs["directx"])
     assert "acc = int((uint(acc) + uint(int((uint(y) * 2u)))));" in lines
-    assert "acc = int((uint(acc) + asuint(abs(y))));" in lines
+    assert "acc = int((uint(acc) + uint(abs(y))));" in lines
     # ``bump`` writes ``y``, not the local ``acc``.
     assert "acc = int((uint(acc) - uint(bump(y))));" in lines
     assert sum("cgl_compound_value_" in line for line in lines) == 6

@@ -1,5 +1,6 @@
 """Typed buffer atomics and aggregate conditionals in the HLSL generator: image atomics, helpers, statements and returns, render targets, assignments and lvalues."""
 
+import re
 from hashlib import sha1
 
 from ..ast import (
@@ -249,6 +250,10 @@ class DirectXTypedBufferAtomicMixin:
             return None
         object_name = self.expression_name(object_expr)
         if object_name not in self.hlsl_struct_buffer_resource_types:
+            return None
+        # A parameter or local variable may hide a buffer.
+        local_type = self.type_name_string(self.local_variable_types.get(object_name))
+        if local_type and not re.search(r"[*&]|Buffer\b|\bptr\b", local_type):
             return None
         member = getattr(expr, "member", "")
         return f"{object_name}[0].{member}"

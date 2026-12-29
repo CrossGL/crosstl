@@ -5,7 +5,6 @@ from ..ast import (
     LiteralNode,
     PointerType,
     ReferenceType,
-    UnaryOpNode,
 )
 from ..matrix_shape import matrix_type_spelling
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
@@ -163,8 +162,6 @@ class SlangDeclarationsMixin:
             left = self.format_array_size_expression(expr.left)
             right = self.format_array_size_expression(expr.right)
             return f"({left} {expr.op} {right})"
-        if isinstance(expr, UnaryOpNode):
-            return f"{expr.op}{self.format_array_size_expression(expr.operand)}"
         return self.generate_expression(expr)
 
     def format_declaration(self, type_name, name, node=None):

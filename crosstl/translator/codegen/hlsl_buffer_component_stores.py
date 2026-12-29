@@ -27,6 +27,7 @@ from .glsl_buffer_layout import (
     glsl_buffer_compound_binary_operator,
     std430_layout_type_name,
 )
+from .hlsl_byteaddress_typed_access import hlsl_byteaddress_word_value
 
 __all__ = [
     "buffer_component_access",
@@ -164,6 +165,8 @@ def _component_store(codegen, target, value, op, backend):
         if binary_op is not None:
             current = backend.load(buffer_name, offset, scalar)
             source = f"({current} {binary_op} {source})"
+        if len(offsets) == 1:
+            source = hlsl_byteaddress_word_value(codegen, value, source, scalar, op)
         lines.append(backend.store(buffer_name, offset, source, scalar))
     return "\n".join(lines)
 

@@ -21,6 +21,7 @@ import re
 
 from ..ast import ArrayAccessNode, MemberAccessNode
 from ..matrix_shape import crossgl_matrix_shape
+from ..semantics.matrix_functions import MATRIX_FUNCTIONS
 from .hlsl_matrix_column_writes import hlsl_column_write
 
 __all__ = ["HLSLMatrixOrientation", "is_integer_matrix_name"]
@@ -144,14 +145,19 @@ class HLSLMatrixOrientation:
         return generator.map_type(matrix_type)
 
     def call_type(self, func_name, arg_types):
-        """The type of ``matrixCompMult(a, b)`` or ``outerProduct(c, r)``, or ``None``.
+        """The type of a componentwise function of matrices or of ``outerProduct(c, r)``, or ``None``.
 
-        ``matrixCompMult`` keeps its operands' type, and ``outerProduct(c, r)`` has as many rows as ``c`` has
+        A function such as ``max(m, 2.0)`` or ``matrixCompMult`` has the type of its matrices, and ``outerProduct(c, r)`` has as many rows as ``c`` has
         components and as many columns as ``r`` (GLSL 4.60 section 8.6).
         """
+        generator = self.generator
+        if func_name in MATRIX_FUNCTIONS:
+            for arg_type in arg_types:
+                if self.dimensions(arg_type) is not None:
+                    return generator.map_type(arg_type)
+            return None
         if len(arg_types) != 2:
             return None
-        generator = self.generator
         if func_name == "matrixCompMult":
             if self.dimensions(arg_types[0]) is None:
                 return None
