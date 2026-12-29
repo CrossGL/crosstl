@@ -1,0 +1,127 @@
+"""A signed compound assignment or step that is a statement evaluates the indices of its target once.
+
+Targets without wrapping signed arithmetic rewrite ``t += v`` as ``t = asint(asuint(t) + asuint(v))``, which names
+``t`` twice. The program's function has the name of a built-in one in half of the cases.
+"""
+
+import re
+
+import pytest
+
+import crosstl
+from crosstl.translator.semantics import RuleInexpressibleError
+
+GLSL = """#version 450
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Data { int o[]; };
+int NAME(inout int j) { int k = j; j = j + 1; return k; }
+int five(inout int j) { j = 1; return 5; }
+void main() {
+    int i = 0;
+    int t = 0;
+    int n[2];
+    int m[2][2];
+    n[0] = 1;
+    n[1] = 11;
+    m[0][0] = 1;
+    STATEMENT
+    o[0] = n[0] + m[0][0];
+    o[1] = n[1];
+    o[2] = i;
+}
+"""
+HLSL = (
+    GLSL.replace("#version 450\nlayout(local_size_x = 1) in;\n", "")
+    .replace(
+        "layout(std430, binding = 0) buffer Data { int o[]; };",
+        "RWStructuredBuffer<int> o : register(u0);",
+    )
+    .replace("void main()", "[numthreads(1, 1, 1)] void main()")
+)
+NAMES = ["select", "next_index"]
+
+
+def translate(tmp_path, source, statement, name, backend):
+    path = tmp_path / ("shader.comp" if source is GLSL else "shader.hlsl")
+    path.write_text(source.replace("STATEMENT", statement).replace("NAME", name))
+    return crosstl.translate(str(path), backend=backend, format_output=False)
+
+
+def body(code):
+    """The lines of ``main`` from the first local, an index or a value, to the assignment."""
+    lines = [line.strip() for line in code.splitlines()]
+    named = [index for index, line in enumerate(lines) if "cgl_compound_" in line]
+    return lines[named[0] : named[-1] + 1]
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize(
+    "backend, call, access",
+    [
+        ("metal", r"\w+\(i\)", "n[{0}]"),
+        ("directx", r"\w+\(i\)", "n[{0}]"),
+        ("slang", r"\w+\(i\)", "n[{0}]"),
+        ("mojo", r"\w+\(i\)", "n[Int({0})]"),
+        ("opencl", r"\w+\(&i\)", "n[{0}]"),
+    ],
+)
+@pytest.mark.parametrize(
+    "statement", ["n[NAME(i)] += 5;", "n[NAME(i)]++;", "if (i < 5) --n[NAME(i)];"]
+)
+def test_index_is_evaluated_once(tmp_path, statement, name, backend, call, access):
+    code = translate(tmp_path, GLSL, statement, name, backend)
+    declaration, assignment = body(code)
+    local = "cgl_compound_index_0"
+    assert re.fullmatch(rf"(int|var) {local}(: Int32)? = {call};?", declaration)
+    element = access.format(local)
+    assert assignment.startswith(f"{element} = ") and assignment.count(element) == 2
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_spirv_evaluates_the_index_once(tmp_path, name):
+    code = translate(tmp_path, GLSL, "n[NAME(i)] += 5;", name, "vulkan")
+    assert len(re.findall(r'OpName %\d+ "cgl_compound_index_\d+"', code)) == 1
+
+
+@pytest.mark.parametrize(
+    "source, order", [(GLSL, ["index"]), (HLSL, ["value", "index"])]
+)
+@pytest.mark.parametrize("name", NAMES)
+def test_index_and_value_keep_the_order_of_the_source(tmp_path, source, order, name):
+    # glslang evaluates the index before the value, which can then stay in place. DXC evaluates it after the value.
+    code = translate(tmp_path, source, "n[NAME(i)] += five(i);", name, "slang")
+    declared = re.findall(r"int cgl_compound_(index|value)_0 = ", code)
+    assert declared == order
+
+
+def test_indices_before_the_one_with_side_effects_are_read_first(tmp_path):
+    code = translate(tmp_path, GLSL, "m[i][NAME(i)] -= 3;", "select", "directx")
+    first, second, assignment = body(code)
+    assert first == "int cgl_compound_index_0 = i;"
+    assert second.startswith("int cgl_compound_index_1 = ")
+    assert assignment.startswith("m[cgl_compound_index_0][cgl_compound_index_1] = ")
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("statement", ["m[i][NAME(i)] -= 3;", "m[NAME(i)][NAME(i)]++;"])
+def test_hlsl_subscripts_that_change_each_other_are_refused(tmp_path, statement, name):
+    # DXC evaluates the last subscript of an array first.
+    with pytest.raises(RuleInexpressibleError, match="lvalue with side effects"):
+        translate(tmp_path, HLSL, statement, name, "slang")
+
+
+def test_hlsl_subscripts_that_do_not_change_each_other_are_kept(tmp_path):
+    code = translate(tmp_path, HLSL, "m[t][NAME(i)] -= 3;", "select", "slang")
+    assert code.count("select(i)") == 1
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_step_in_a_loop_header_is_refused(tmp_path, name):
+    statement = "for (int k = 0; k < 2; n[NAME(i)]++) k++;"
+    with pytest.raises(RuleInexpressibleError, match="lvalue with side effects"):
+        translate(tmp_path, GLSL, statement, name, "metal")
+
+
+def test_index_without_side_effects_stays_in_place(tmp_path):
+    code = translate(tmp_path, GLSL, "n[t + 1] += 5;", "select", "directx")
+    assert "cgl_compound_index" not in code
