@@ -45,6 +45,7 @@ def test_linux_checks_the_interface_and_readback_of_each_spirv_compiler():
         "Install pinned glslang and SPIRV-Tools",
         "Install Mesa llvmpipe and lavapipe",
         "Install naga",
+        "Activate Tint",
         "Install slangc ${{ env.SLANG_VERSION }}",
     ):
         assert job["steps"].index(_step(job, name)) < job["steps"].index(check)
@@ -59,6 +60,8 @@ def test_linux_checks_the_interface_and_readback_of_each_spirv_compiler():
             "test_the_reference_compiler_keeps_the_harness_interface",
         )
         for language in ("hlsl", "slang", "wgsl")
+    } | {
+        "tests/coverage/test_wgsl_election.py::test_election_rejects_an_inverted_vulkan_result"
     }
 
 

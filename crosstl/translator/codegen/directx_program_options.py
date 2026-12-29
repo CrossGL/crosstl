@@ -36,6 +36,7 @@ from ..metadata_preconditions import (
     with_metadata_precondition_header,
 )
 from ..refusals import DirectXRefusal, TranslatorArgumentError
+from ..semantics.builtin_values import BuiltinValueUnsupportedError
 from ..semantics.declared_types import declared_type_names
 from ..semantics.direct3d_draw_bases import (
     DRAW_BASE_PROFILE,
@@ -43,6 +44,7 @@ from ..semantics.direct3d_draw_bases import (
     request_draw_bases,
 )
 from ..semantics.narrowing_constructors import select_narrowing_constructor_components
+from ..semantics.vulkan_hlsl import SPIRV_GUARD, VULKAN_HLSL, request_vulkan_hlsl
 from .array_utils import evaluate_literal_int_expression
 from .barrier_peephole import merge_adjacent_hlsl_barriers
 from .call_graph import end_guarded_recursion
@@ -68,6 +70,7 @@ from .hlsl_fragment_interlock import lower_hlsl_fragment_interlocks
 from .hlsl_intrinsic_functions import rename_hlsl_intrinsic_functions
 from .hlsl_keyword_names import legalize_hlsl_keyword_names
 from .hlsl_specialized_workgroup_size import name_specialized_workgroup_sizes
+from .hlsl_vk_locations import validate_vulkan_points
 from .hlsl_work_graph_nodes import pin_hlsl_node_names
 from .lane_symmetry import UNIFORM, LaneSymmetryAnalysis, SymmetryRules
 from .loop_induction import fixed_stride_loop_terminates, geometric_loop_terminates
@@ -102,6 +105,7 @@ class DirectXProgramOptionMixin:
         normalized = str(target_profile).strip().lower().replace("_", "-")
         # Every accepted spelling, including the canonical one, so that an unknown profile is refused.
         aliases = {
+            VULKAN_HLSL: VULKAN_HLSL,
             "dx10": "dx10",
             "dx11": "dx11",
             "dx12": "dx12",
@@ -126,7 +130,7 @@ class DirectXProgramOptionMixin:
         if canonical is None:
             raise DirectXRefusal(
                 "DirectX target profile must be one of: dx10, dx11, dx12, "
-                f"directx-10, directx-11, directx-12, {DRAW_BASE_PROFILE}"
+                f"directx-10, directx-11, directx-12, {DRAW_BASE_PROFILE}, {VULKAN_HLSL}"
             )
         return canonical
 
@@ -600,6 +604,7 @@ class DirectXProgramOptionMixin:
 
         Raises :class:`DirectXLoweringRefused` listing every construct that has no faithful HLSL lowering.
         """
+        vulkan = self.target_profile == VULKAN_HLSL
         if self.preserve_draw_bases and not ast.annotations.get(DRAW_BASE_PROFILE):
             # A caller of get_codegen() may supply a freshly parsed CGL program.
             # After default lowering SV_VertexID and gl_VertexID share a spelling.
@@ -614,18 +619,34 @@ class DirectXProgramOptionMixin:
             ast = deepcopy(ast)
             request_draw_bases(ast, DRAW_BASE_PROFILE)
             apply_rule_carrying(ast, "cgl", "directx")
+        elif vulkan and not ast.annotations.get(VULKAN_HLSL):
+            # Default lowering maps PointSize to PSIZE, which can also be an
+            # ordinary user semantic. Do not guess from that spelling.
+            if "rule_carrying" in ast.annotations:
+                raise BuiltinValueUnsupportedError(
+                    "Select hlsl-vulkan before lowering point inputs and outputs",
+                    VULKAN_HLSL,
+                )
+            from ..semantics import apply_rule_carrying
+
+            ast = deepcopy(ast)
+            request_vulkan_hlsl(ast, VULKAN_HLSL)
+            apply_rule_carrying(ast, "cgl", "directx")
         end_guarded_recursion(ast)
         ast = separate_entry_argument_names(ast)
         pin_hlsl_node_names(ast)
         ast = legalize_hlsl_keyword_names(ast)
         ast = rename_hlsl_intrinsic_functions(ast)
-        ast = lower_hlsl_builtin_input_members(ast)
+        ast = lower_hlsl_builtin_input_members(ast, vulkan=vulkan)
+        if vulkan:
+            validate_vulkan_points(ast)
         ast = lower_hlsl_fragment_interlocks(ast)
         lower_relational_builtins(ast)
         select_narrowing_constructor_components(ast)
-        return merge_adjacent_hlsl_barriers(
+        code = merge_adjacent_hlsl_barriers(
             self.refusals.run(self.render_program, ast, target_stage)
         )
+        return SPIRV_GUARD + code if vulkan else code
 
     def render_program(self, ast, target_stage=None):
         ast = name_specialized_workgroup_sizes(

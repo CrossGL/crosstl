@@ -44,8 +44,9 @@ class IntegralBindingTable(dict):
     Add bindings with :meth:`add`. Any other edit of the mapping disables the index, and queries then return ``None``.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, collecting: bool = False) -> None:
         super().__init__()
+        self._collecting = collecting
         self._order: List[Tuple[int, Any]] = []
         self._name_index: Dict[str, int] = {}
         self._names: List[str] = []
@@ -72,7 +73,19 @@ class IntegralBindingTable(dict):
             index = self._name_index[name] = len(self._names)
             self._names.append(name)
         self._order.append((index, binding))
-        dict.__setitem__(self, name, dict.get(self, name, ()) + (binding,))
+        if self._collecting:
+            # A parameter can have thousands of declarations across kernel specializations.
+            # While collecting, the sweep and its fallback only need iteration and indexing.
+            dict.setdefault(self, name, []).append(binding)
+        else:
+            dict.__setitem__(self, name, dict.get(self, name, ()) + (binding,))
+
+    def finish(self) -> None:
+        """Freeze each sequence once before sharing the table with its readers."""
+        if self._collecting:
+            for name, bindings in self.items():
+                dict.__setitem__(self, name, tuple(bindings))
+            self._collecting = False
 
     def visible_at(
         self, position: int, names: Optional[Iterable[str]] = None

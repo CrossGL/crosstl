@@ -12,6 +12,7 @@ from ..ast import (
     BinaryOpNode,
     BlockNode,
     CastNode,
+    CommaExpressionNode,
     ConstructorNode,
     DoWhileNode,
     ExpressionStatementNode,
@@ -2119,6 +2120,12 @@ class WGSLCodeGen(
             return self._struct_member_types.get((struct_name, expr.member))
         if isinstance(expr, BinaryOpNode):
             return self.binary_expression_type(expr)
+        if isinstance(expr, AssignmentNode):
+            return self.expression_type(expr.target)
+        if isinstance(expr, CommaExpressionNode):
+            return self.expression_type(expr.expressions[-1])
+        if isinstance(expr, UnaryOpNode) and expr.operator in {"++", "--"}:
+            return self.expression_type(expr.operand)
         if isinstance(expr, TernaryOpNode):
             # WGSL lowers a ternary to select, whose branches share one type;
             # an int branch is converted to the other branch's type.

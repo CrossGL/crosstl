@@ -10,6 +10,7 @@ import crosstl
 from crosstl.translator import parse
 from crosstl.translator.codegen import host_workgroup_size_ids
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
+from crosstl.translator.semantics import buffer_identity
 from crosstl.translator.semantics.buffer_identity import ask_host_about_buffers
 from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
@@ -63,6 +64,33 @@ def test_buffer_constants_scan_specialization_ids_once_across_entries():
         ("first_a_is_b", 7),
         ("main_a_is_null", 8),
         ("main_a_is_b", 9),
+    ]
+
+
+def test_one_kernel_shadowing_a_global_buffer_does_not_hide_it_from_the_next():
+    program = parse("""shader S {
+        StructuredBuffer<int> data @binding(0);
+        @compute void shadow(int data) { bool empty = data == 0; }
+        @compute void local(StructuredBuffer<int> secondary @buffer(1)) {
+            bool same = secondary == data;
+        }
+        @compute void last() { bool empty = data == nullptr; }
+    }""")
+    with patch.object(
+        buffer_identity, "iter_functions", wraps=buffer_identity.iter_functions
+    ) as scans:
+        with patch.object(
+            buffer_identity,
+            "_tested_by_helpers",
+            wraps=buffer_identity._tested_by_helpers,
+        ) as lookups:
+            assert ask_host_about_buffers(program, "opengl") == 2
+    assert scans.call_count == 1
+    assert [call.args[1].name for call in lookups.call_args_list] == ["last"]
+    assert [variable.name for variable in program.global_variables] == [
+        "data",
+        "local_secondary_is_data",
+        "last_data_is_null",
     ]
 
 

@@ -558,7 +558,10 @@ class OpenGLStructuredBufferMixin:
                 referenced = referenced_types(parameter_type)
                 if not referenced:
                     continue
-                if self.is_stage_entry_resource_parameter(parameter):
+                if self.is_stage_entry_resource_parameter(
+                    parameter
+                ) and not self.is_structured_buffer_type(parameter_type):
+                    # A block has the members of its structure. The elements of a structured buffer are values.
                     continue
                 value_structs.update(referenced)
 

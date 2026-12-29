@@ -16,6 +16,7 @@ from ..buffer_identity import ask_host_about_buffers
 from ..comma_statements import split_comma_statements
 from ..complex_conversions import convert_registered_structures
 from ..composed_functions import lower_composed_functions
+from ..conditional_places import write_to_chosen_places
 from ..constant_table_arguments import copy_constant_arrays
 from ..declaration_scopes import separate_local_names
 from ..device_references import lower_device_references
@@ -31,7 +32,7 @@ from ..local_references import lower_local_references
 from ..match_chains import join_match_arms
 from ..match_statements import lower_match_statements
 from ..matrix_scalar_operands import convert_matrix_scalar_operands
-from ..metal_math_spellings import lower_metal_math_spellings
+from ..metal_math_spellings import METAL_MATH_SPELLINGS, lower_metal_math_spellings
 from ..narrow_list_values import convert_narrow_list_values
 from ..narrow_operands import convert_narrow_operands
 from ..non_uniform_indices import strip_non_uniform_qualifiers
@@ -93,13 +94,16 @@ def run(program, report, entry_point=None) -> None:
     lower_integer_dots(program, report.target)
     lower_packed_functions(program, report.target)
     rewrite_hlsl_call_forms(program, report.target)
-    lower_metal_math_spellings(program, report.target)
+    # An exported OpenCL call such as native_exp10 can already have become exp10.
+    if report.may_use_part(*METAL_MATH_SPELLINGS):
+        lower_metal_math_spellings(program, report.target)
     lower_powi_calls(program, report.target)
     lower_float_relations(program, report.target)
     if lower_enum_values(program, report.target, source=report.source):
         # An enumeration that is a number now has a number's zero.
         zero_empty_scalar_initializers(program, report.target)
-    lower_local_references(program, report.target)
+    if lower_local_references(program, report.target):
+        write_to_chosen_places(program, report.target)
     write_out_union_byte_updates(program, report.target)
     split_union_word_views(program, report.target)
     read_union_lanes(program, report.target)

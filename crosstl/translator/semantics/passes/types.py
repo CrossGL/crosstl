@@ -47,7 +47,8 @@ def run(program, report, entry_point=None) -> None:
     inline_pointer_functions(program, report.target)
     flatten_walked_arrays(program, report.target)
     index_array_element_loops(program, report.target)
-    lower_match_values(program, report.target)
+    if report.may_use(("MatchNode", "MatchArmNode")):
+        lower_match_values(program, report.target)
     index_memory_dereferences(program, report.target)
     lower_bit_fields(program, report.target)
     lower_intersection_results(program, report.target)

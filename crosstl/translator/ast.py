@@ -723,6 +723,10 @@ class StageMap(dict):
     def all_for_stage(self, key):
         return list(self._stage_lists.get(key, []))
 
+    def stage_at(self, key, index):
+        """Read one current slot without copying the other entries of this stage."""
+        return self._stage_lists.get(key, [])[index]
+
     def replace_stage(self, key, index, value):
         """Replace the ``index``-th stage declared for ``key``; ``map[key]`` stays the first one."""
         entries = self._stage_lists[key]

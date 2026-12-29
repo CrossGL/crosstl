@@ -42,28 +42,21 @@ def bind_stage_functions(program) -> int:
     stages = _stages(program)
     if not functions or not stages:
         return 0
-    overloads = {}
-    for function in functions:
-        overloads.setdefault(function.name, []).append(function)
     shader_names = _shader_names(program)
-    free = {name: _free_names(group) for name, group in overloads.items()}
-    builtin_calls = {
-        name: _called_names(group) & BUILTIN_FUNCTION_NAMES
-        for name, group in overloads.items()
+    stage_names_by_id = {
+        id(stage): _stage_names(stage) - shader_names for stage in stages
     }
-    calls = {
-        name: _called_names(group) & set(overloads) for name, group in overloads.items()
-    }
+    if not any(stage_names_by_id.values()):
+        return 0
 
-    reached_by_stage = [(stage, _reached(stage, overloads)) for stage in stages]
+    free, calls = _uses(functions)
+    reached_by_stage = [(stage, _reached(stage, calls)) for stage in stages]
     plans = []
     for stage, reached in reached_by_stage:
-        stage_names = _stage_names(stage) - shader_names
+        stage_names = stage_names_by_id[id(stage)]
         if not stage_names or not reached:
             continue
-        needs = {
-            name for name in reached if (free[name] - builtin_calls[name]) & stage_names
-        }
+        needs = {name for name in reached if free[name] & stage_names}
         changed = bool(needs)
         while changed:
             changed = False
@@ -163,8 +156,8 @@ def _stage_names(stage):
     return names
 
 
-def _function_names(function):
-    """Names the function declares itself: its parameters, generic parameters and locals."""
+def _parameter_names(function):
+    """Names the function declares in its signature, including generic parameters."""
     names = {
         parameter.name
         for parameter in getattr(function, "parameters", None) or []
@@ -174,25 +167,27 @@ def _function_names(function):
         name = getattr(generic, "name", generic)
         if isinstance(name, str):
             names.add(name)
-    names.update(
-        node.name
-        for node in _walk(getattr(function, "body", None))
-        if isinstance(node, A.VariableNode) and isinstance(node.name, str)
-    )
     return names
 
 
-def _free_names(group):
-    """Identifiers the overloads name that they do not declare themselves."""
-    free = set()
-    for function in group:
-        named = {
-            node.name
-            for node in _walk(getattr(function, "body", None))
-            if isinstance(node, A.IdentifierNode) and isinstance(node.name, str)
-        }
-        free |= named - _function_names(function)
-    return free
+def _uses(functions):
+    """Read each body once. Each overload has its own locals, but calls can reach every overload of a name."""
+    free, calls = {}, {}
+    for function in functions:
+        declared = _parameter_names(function)
+        named = set()
+        called = calls.setdefault(function.name, set())
+        for node in _walk(getattr(function, "body", None)):
+            if isinstance(node, A.IdentifierNode) and isinstance(node.name, str):
+                named.add(node.name)
+            elif isinstance(node, A.VariableNode) and isinstance(node.name, str):
+                declared.add(node.name)
+            elif isinstance(node, A.FunctionCallNode):
+                called.add(call_name(node))
+        free.setdefault(function.name, set()).update(named - declared)
+    for name, called in calls.items():
+        free[name] -= called & BUILTIN_FUNCTION_NAMES
+    return free, calls
 
 
 def _called_names(group):
@@ -204,7 +199,7 @@ def _called_names(group):
     }
 
 
-def _reached(stage, overloads):
+def _reached(stage, calls):
     """Shader-scope function names the stage's entry point and functions call, directly or not."""
     roots = [getattr(stage, "entry_point", None)]
     roots += list(getattr(stage, "local_functions", None) or [])
@@ -212,8 +207,8 @@ def _reached(stage, overloads):
     reached = set()
     while pending:
         name = pending.pop()
-        if name in reached or name not in overloads:
+        if name in reached or name not in calls:
             continue
         reached.add(name)
-        pending.extend(_called_names(overloads[name]))
+        pending.extend(calls[name])
     return reached

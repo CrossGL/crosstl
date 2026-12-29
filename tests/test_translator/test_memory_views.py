@@ -25,6 +25,8 @@ from crosstl.translator.codegen.resource_aggregates import ResourceAggregateErro
 from tests.conformance.runtimes import provision
 from tools.coverage import execution, lowering
 
+from .test_memory_pointers import _buffer_arguments
+
 TARGETS = ("vulkan", "wgsl", "slang", "directx", "opengl")
 LANGUAGES = {"directx": "hlsl", "opengl": "glsl"}
 # HLSL and GLSL output raise the refusal of their generator.
@@ -180,7 +182,7 @@ def _run(tmp_path, env, assembly, buffers):
             str(binary),
             entry,
             *("1", "1", "1"),
-            *(f"{index}:inout:{path}" for index, path in enumerate(files)),
+            *_buffer_arguments(assembly, files),
         ],
         capture_output=True,
         text=True,

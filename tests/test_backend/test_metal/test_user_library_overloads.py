@@ -143,3 +143,48 @@ template [[host_name("a")]] kernel void k<float>(device const float* a [[buffer(
         output = translate(tmp_path, source, backend)
         assert re.search(r"groupshared float|shared float", output)
         assert "inner_float" in output
+
+
+SCALAR_DOT = """
+inline float dot(float a, float b) { return a - b; }
+kernel void probe(device float* values [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    if (i != 0) return;
+    float x = values[i];
+    float vector_result = dot(float4(x, 2.0f, 3.0f, 4.0f), float4(2.0f, 3.0f, 4.0f, 5.0f));
+    float scalar_result = dot(x, 2.0f);
+    values[i + 1] = vector_result;
+    values[i + 2] = scalar_result;
+}
+"""
+
+
+def test_no_library_ranking_when_only_the_scalar_overload_is_declared(
+    monkeypatch, tmp_path
+):
+    from crosstl.backend.Metal.MetalCrossGLCodeGen import MetalToCrossGLConverter
+
+    rank = MetalToCrossGLConverter.metal_source_overload_argument_match_rank
+    ranked = set()
+
+    def record(self, argument, actual_type, parameter):
+        if actual_type == "float4":
+            ranked.add(parameter.name)
+        return rank(self, argument, actual_type, parameter)
+
+    monkeypatch.setattr(
+        MetalToCrossGLConverter, "metal_source_overload_argument_match_rank", record
+    )
+    output = translate(tmp_path, SCALAR_DOT, "opengl")
+    assert called(output, "vector_result") == "dot"
+    assert called(output, "scalar_result") != "dot"
+    assert ranked and ranked <= {"a", "b"}
+
+
+@pytest.mark.parametrize("target", ["opengl", "directx", "vulkan"])
+def test_scalar_and_vector_dot_execute(tmp_path, target):
+    from tests.kernel_value_helpers import kernel_values
+
+    source = HEADER + SCALAR_DOT.replace("probe(", "run_dot(")
+    words = [4.0, -7.0, -7.0, 99.0]
+    result = kernel_values(tmp_path, source, target, [("f", words)], 1)
+    assert result == [[4.0, 46.0, 2.0, 99.0]]

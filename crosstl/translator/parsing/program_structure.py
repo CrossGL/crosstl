@@ -51,7 +51,7 @@ class ParserProgramStructureMixin:
             elif self.current_token[0] == "PRECISION":
                 preprocessors.append(self.parse_precision_statement())
             elif self.current_token[0] == "SHADER":
-                shader_node = self.parse_shader_declaration()
+                shader_node = self.parse_shader_declaration(defer_workgroup_sizes=True)
             elif self.current_token_starts_attributed_cbuffer_declaration():
                 self.append_constant_block(
                     self.parse_attributed_cbuffer(), cbuffers, structs, global_variables
@@ -142,7 +142,7 @@ class ParserProgramStructureMixin:
                 shader.cbuffers = cbuffers
             return self.finalize_shader(shader)
 
-    def parse_shader_declaration(self):
+    def parse_shader_declaration(self, *, defer_workgroup_sizes=False):
         """Parse a named ``shader`` block and its contained declarations."""
         self.eat("SHADER")
         name = self.parse_binding_identifier()
@@ -266,7 +266,7 @@ class ParserProgramStructureMixin:
         )
         if cbuffers:
             shader.cbuffers = cbuffers
-        return self.finalize_shader(shader)
+        return self.finalize_shader(shader, defer_workgroup_sizes=defer_workgroup_sizes)
 
     def append_shader_declaration(
         self,

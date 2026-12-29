@@ -372,16 +372,27 @@ class MetalDeclarationMixin:
         return positional_array_initializer(self, element_type, extents, initializer)
 
     def map_variable_type(self, var):
-        mapped_type = self.map_variable_type_by_declaration(var)
-        if mapped_type == "sampler" and id(var) in self.comparison_sampler_ids:
-            return "comparison_sampler"
-        return mapped_type
+        return self._declaration_mapping(var)[0]
 
     def map_variable_type_by_declaration(self, var):
+        return self._declaration_mapping(var, comparison=False)[0]
+
+    def _declaration_mapping(self, var, *, comparison=True):
+        """Map one declaration and retain whether its pointer became a buffer."""
         raw_type = self.effective_metal_variable_type(var)
         structured_buffer_type = self.structured_buffer_pointer_type(var)
         if structured_buffer_type:
-            return structured_buffer_type
+            return structured_buffer_type, True
+        mapped = self._non_buffer_type(var, raw_type)
+        if (
+            comparison
+            and mapped == "sampler"
+            and id(var) in self.comparison_sampler_ids
+        ):
+            mapped = "comparison_sampler"
+        return mapped, False
+
+    def _non_buffer_type(self, var, raw_type):
         array_type = self.metal_array_type_parts(raw_type)
         if self.zero_extent_metal_array_type_parts(raw_type):
             array_type = None
@@ -427,8 +438,10 @@ class MetalDeclarationMixin:
     def map_declared_variable_type(self, var):
         return self.map_variable_type(var)
 
-    def address_space_qualifier_prefix(self, var):
-        if self.structured_buffer_pointer_type(var):
+    def address_space_qualifier_prefix(self, var, *, is_buffer=None):
+        if is_buffer is None:
+            is_buffer = self.structured_buffer_pointer_type(var) is not None
+        if is_buffer:
             return ""
 
         if self.standard_array_of_pointers(var):
@@ -585,7 +598,7 @@ class MetalDeclarationMixin:
             annotations.append("@uniform_value")
         return " ".join(annotations)
 
-    def resource_address_space_qualifier_annotations(self, var):
+    def resource_address_space_qualifier_annotations(self, var, *, is_buffer=None):
         """Retain source-only address-space identity after pointer resource lowering.
 
         Stage pointer parameters become portable StructuredBuffer declarations in
@@ -596,7 +609,9 @@ class MetalDeclarationMixin:
         without silently substituting device storage.  Other targets treat this as
         Metal declaration metadata and continue to use the portable resource type.
         """
-        if self.structured_buffer_pointer_type(var) is None:
+        if is_buffer is None:
+            is_buffer = self.structured_buffer_pointer_type(var) is not None
+        if not is_buffer:
             return ""
         qualifiers = set(self.effective_declaration_qualifiers(var))
         attributes = {
@@ -632,7 +647,7 @@ class MetalDeclarationMixin:
                 else:
                     parts.append(f"alignas({self.generate_expression(item, False)})")
             alignas_prefix = " ".join(parts) + " "
-        mapped_type = self.map_declared_variable_type(var)
+        mapped_type, is_buffer = self._declaration_mapping(var)
         name_array_suffix = ""
         include_declarator_arrays = True
         grouped_type_suffix = (
@@ -642,7 +657,7 @@ class MetalDeclarationMixin:
         )
         decayed_stage_entry_array = bool(
             getattr(var, "array_sizes", None)
-            and self.structured_buffer_pointer_type(var) is not None
+            and is_buffer
             and self.pointer_element_type(getattr(var, "vtype", None)) is None
         )
         if decayed_stage_entry_array:
@@ -670,7 +685,7 @@ class MetalDeclarationMixin:
             if dimensions and pointers.rstrip().endswith("*"):
                 # ``array<device T*, N> p`` declares what ``device T* p[N]`` does.
                 type_str, name_array_suffix = pointers, dimensions
-        address_space = self.address_space_qualifier_prefix(var)
+        address_space = self.address_space_qualifier_prefix(var, is_buffer=is_buffer)
         qualifiers = set(self.effective_declaration_qualifiers(var))
         alias_name = str(getattr(var, "vtype", ""))
         if (
@@ -689,7 +704,6 @@ class MetalDeclarationMixin:
                     self.current_type_resolution_context, "source_location", None
                 ),
             )
-        lowered_buffer_type = self.structured_buffer_pointer_type(var)
         resolved_effective_type = self.resolve_type_alias(
             self.effective_metal_variable_type(var)
         )
@@ -758,7 +772,7 @@ class MetalDeclarationMixin:
                 or const_pointer_pointee
                 or const_device_indirection
             )
-            and lowered_buffer_type is None
+            and not is_buffer
             and address_space.strip() != "constant"
             and not self.standard_array_of_pointers(var)
             else ""
@@ -772,7 +786,7 @@ class MetalDeclarationMixin:
         )
         address_space_annotations = self.address_space_qualifier_annotations(var)
         resource_address_space_annotations = (
-            self.resource_address_space_qualifier_annotations(var)
+            self.resource_address_space_qualifier_annotations(var, is_buffer=is_buffer)
         )
         semantic = " ".join(
             part

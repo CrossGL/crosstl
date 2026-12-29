@@ -135,6 +135,43 @@ to preserve the relative Direct3D IDs. For shaders that also read an explicit
 base, use ``-fspv-target-env=vulkan1.3`` on compatible devices. DXC 1.9 can
 emit duplicate base inputs for these shaders with the Vulkan 1.1 target.
 
+Point sprites in HLSL for Vulkan
+---------------------------------
+
+Select ``hlsl-vulkan`` when DXC will compile the generated HLSL to SPIR-V.
+This profile reads the rasterizer's two-component point coordinate in a
+fragment shader and writes a point size from a vertex output structure.
+A GLSL fragment shader that uses ``gl_PointCoord`` can be translated directly.
+
+.. code-block:: python
+
+   from pathlib import Path
+   import crosstl
+
+   code = crosstl.translate("sprite.frag", backend="hlsl-vulkan")
+   Path("sprite.hlsl").write_text(code, encoding="utf-8")
+
+.. code-block:: console
+
+   $ dxc -spirv -fspv-target-env=vulkan1.1 -T ps_6_6 -E PSMain sprite.hlsl -Fo sprite.spv
+   $ spirv-val --target-env vulkan1.1 sprite.spv
+
+In CrossGL, put ``@gl_PointCoord`` on a ``vec2`` fragment input or a member of
+its input structure. Put ``@gl_PointSize`` on one ``float`` member of the vertex
+output structure. SPIR-V input can also supply these built-ins as stage
+variables. Leave both without a location. The generated shader reads the
+rasterizer's point coordinate through a static input with SPIR-V built-in
+number 16. This keeps the other inputs at their declared Vulkan locations,
+including inputs listed out of order.
+
+Compute shaders read the dispatch dimensions directly through Vulkan's
+``NumWorkgroups`` built-in. They need no extra dispatch-count constant buffer.
+
+Project reports record ``hlsl-vulkan`` in ``provenance.targetProfile``. The
+generated source requires DXC's ``-spirv`` option. The DirectX loader reports
+a ``compile-vulkan-hlsl`` action and leaves the artifact unavailable for DXIL
+execution. Standard DirectX targets continue to reject point coordinates.
+
 Domain Shaders without Their Hull Shader
 ----------------------------------------
 

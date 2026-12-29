@@ -27,6 +27,7 @@ class MemberFunctionOwners:
         self.converter = converter
         self._lowered = None
         self._nested = None
+        self._namespaces = None
 
     def lowered(self, function_name):
         """The one struct with the longest name that starts ``function_name``, or None when there is not exactly one."""
@@ -50,6 +51,27 @@ class MemberFunctionOwners:
             if owners:
                 return next(iter(owners)) if len(owners) == 1 else None
         return None
+
+    def namespace(self, function_name):
+        """All matching owner spellings must agree on the enclosing namespace.
+
+        Unlike lowered(), lookup considers every prefix and only the exact
+        struct names. Two owners from one namespace still give a unique scope.
+        """
+        structs = self.converter.alias_template_structs
+        known = self._namespaces
+        if known is None or known[0] is not structs or known[1] != len(structs):
+            scopes = {}
+            for struct in structs:
+                namespace = str(getattr(struct, "namespace", "") or "")
+                scopes.setdefault(str(struct.name), set()).add(namespace)
+            known = self._namespaces = structs, len(structs), scopes
+        namespaces = {
+            namespace
+            for prefix in member_function_owner_prefixes(function_name)
+            for namespace in known[2].get(prefix, ())
+        }
+        return namespaces.pop() if len(namespaces) == 1 else ""
 
     def nested(self, function_name):
         """The first of the owners of nested structs, longest name first, that starts ``function_name``."""
