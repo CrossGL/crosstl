@@ -21,9 +21,7 @@ A used value is wrapped in a function-style cast to its own type, because DXC fl
 expression that initializes a variable, a parameter or a return value (``-Wcomma-in-init``).
 
 An ``out`` or ``inout`` argument in that range is passed through a temporary as well: its location is fixed and
-an ``inout`` value is copied in at its turn, and the temporary is copied back after the call. A Metal reference
-(``inout`` with an address space) names the caller's variable for the whole call, so it stays in place with its
-indices fixed: in ``after(s, next(s))`` the function sees what ``next`` wrote. A memory argument of
+an ``inout`` value is copied in at its turn, and the temporary is copied back after the call. A memory argument of
 a built-in (the object or expected value of an atomic operation, a result it writes, ``&lvalue``) and a pointer
 or resource view argument keep their place with their indices fixed at their turn; the callee reads that memory
 after every argument is evaluated, whichever order DXC takes. Arguments after the last ordered side effect read
@@ -66,7 +64,6 @@ from ..ast import (
 )
 from .array_utils import split_array_type_suffix
 from .hlsl_matrix_column_writes import column_copy_back, dynamic_matrix_column
-from .spirv_value_result_arguments import is_source_reference
 from .wgsl_conditional_effects import (
     _callee_name,
     _nodes,
@@ -626,8 +623,6 @@ def _ordered_argument(
     qualifiers = set()
     if parameters is not None and index < len(parameters):
         qualifiers = set(codegen.hlsl_parameter_qualifiers(parameters[index]))
-    if "inout" in qualifiers and is_source_reference(parameters[index]):
-        return sequencer.location(argument)
     if qualifiers & {"out", "inout"}:
         replacement = sequencer.reference(argument, copy_in="inout" in qualifiers)
     else:

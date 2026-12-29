@@ -37,15 +37,6 @@ REFERENCE_ADDRESS_SPACES = frozenset(
 )
 
 
-def is_source_reference(parameter) -> bool:
-    """Whether ``parameter`` is ``inout`` with an address space: a Metal reference, which names its argument."""
-    qualifiers = {
-        str(qualifier).lower()
-        for qualifier in getattr(parameter, "qualifiers", None) or []
-    }
-    return "inout" in qualifiers and bool(qualifiers & REFERENCE_ADDRESS_SPACES)
-
-
 def value_result_qualifier(gen, param) -> str | None:
     """``"out"`` or ``"inout"`` when ``param`` is passed by value-result, else None."""
     qualifiers = gen.parameter_qualifier_names(param)
