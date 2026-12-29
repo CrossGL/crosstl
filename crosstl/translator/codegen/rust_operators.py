@@ -127,7 +127,25 @@ class RustOperatorMixin:
                 operand_type,
             )
 
+        if operand_type in {"u32", "u64"} and mapped_op in {"+", "-", "*"}:
+            # rustc folds reads of constant array elements. State the
+            # modulo arithmetic explicitly even when both values are known.
+            if self._fixed_element(left_expr) or self._fixed_element(right_expr):
+                method = {
+                    "+": "wrapping_add",
+                    "-": "wrapping_sub",
+                    "*": "wrapping_mul",
+                }[mapped_op]
+                return f"{operand_type}::{method}({left}, {right})"
         return f"({left} {mapped_op} {right})"
+
+    def _fixed_element(self, expr):
+        if not isinstance(
+            expr, ArrayAccessNode
+        ) or not self.is_integer_literal_expression(expr.index_expr):
+            return False
+        _, sizes = self.c_array_type_parts(self.expression_result_type(expr.array_expr))
+        return bool(sizes and sizes[0] is not None)
 
     def generate_shift_expression(self, left_expr, right_expr, left_type, operator):
         """``left`` shifted by ``right``, in the type of ``left``.
@@ -621,7 +639,7 @@ class RustOperatorMixin:
         zero_literal = "0.0" if condition_type in {"f16", "f32", "f64"} else "0"
         return f"({generated_expr} != {zero_literal})"
 
-    def generate_ternary_expression(self, expr, target_type=None):
+    def generate_ternary_expression(self, expr, target_type=None, *, returning=False):
         condition_expr = getattr(expr, "condition", "")
         true_expr = getattr(expr, "true_expr", "")
         false_expr = getattr(expr, "false_expr", "")
@@ -633,17 +651,34 @@ class RustOperatorMixin:
             return bool_vector_ternary
 
         condition = self.generate_condition_expression(condition_expr)
-        branch_type = target_type or self.expression_result_type(expr)
-
-        true_value = self.generate_expression_with_type(true_expr, branch_type)
-        false_value = self.generate_expression_with_type(false_expr, branch_type)
+        # A conditional first produces the common type of its operands.
+        # In particular, -1 in ``c ? -1 : u`` becomes UINT_MAX before a
+        # conversion to float or a wider integer at the point of use.
+        result_type = self.expression_result_type(expr)
+        common = self.normalize_scalar_type(result_type)
+        if common in {"i32", "u32", "i64", "u64"} and self.normalize_scalar_type(
+            target_type
+        ):
+            branch_type = result_type
+        else:
+            branch_type = target_type or result_type
+        generate = (
+            self.generate_return_branch_expression_with_type
+            if returning
+            else self.generate_expression_with_type
+        )
         true_value = self.normalize_typed_expression_value(
-            true_expr, true_value, branch_type
+            true_expr, generate(true_expr, branch_type), branch_type
         )
         false_value = self.normalize_typed_expression_value(
-            false_expr, false_value, branch_type
+            false_expr, generate(false_expr, branch_type), branch_type
         )
-        return f"(if {condition} {{ {true_value} }} else {{ {false_value} }})"
+        value = f"(if {condition} {{ {true_value} }} else {{ {false_value} }})"
+        if target_type is None or branch_type == target_type:
+            return value
+        return self.normalize_scalar_assignment_value(
+            expr, value, branch_type, target_type
+        )
 
     def generate_bool_vector_ternary_expression(
         self, condition_expr, true_expr, false_expr, target_type=None
@@ -1239,4 +1274,4 @@ class RustOperatorMixin:
                 return f"({generated_expr} as f16)"
             return self.retyped_integer_literal(expr, generated_expr, target_type)
 
-        return integer_cast(generated_expr, source_type, target_type)
+        return integer_cast(generated_expr, source_type, target_type, expr)

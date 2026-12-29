@@ -698,3 +698,39 @@ def test_slang_flips_the_signs_of_constant_wide_comparisons_only(tmp_path):
     flips = re.findall(r"9223372036854775808", code)
     assert len(flips) == 2, code
     assert re.search(r"i < n\b", code) and re.search(r"n > 5", code)
+
+
+def test_rust_converts_a_conditional_before_widening_the_return(tmp_path):
+    functions = "long widen(bool c, uint u) { return c ? -1 : u; }"
+    code = _translated(
+        tmp_path,
+        "rust",
+        "o[0] = int(widen(a[0] != 0, uint(a[1])) >> 16);",
+        functions,
+    )
+    assert "as u32) } else { u }" in code
+    assert "as u64) as i64" in code
+
+
+@pytest.mark.parametrize("chosen", [0, 1])
+def test_rust_shifts_and_nested_integer_conversions(tmp_path, chosen):
+    """Exercise both branches and a shift count wider than the stored byte."""
+    source = _kernel(
+        """
+        bool c = a[0] != 0;
+        uint u = uint(a[1]);
+        o[0] = int(nested(c, u) >> 16);
+        uchar x = uchar(a[2]); x >>= a[3]; o[1] = x;
+        char y = char(a[2]); y >>= a[3]; o[2] = y;
+        uint t[2] = {uint(~4), uint(-4)};
+        o[3] = int(t[0] + t[1]); o[4] = int(t[0] - t[1]); o[5] = int(t[0] * t[1]);
+        o[6] = (c ? y : x) < 0;
+        o[7] = int(uint(~-7));
+        o[8] = int(uint(-(3 + 7)));
+        o[9] = int(ulong((c ? -1 : u) + 2L) >> 32);
+        """,
+        "long nested(bool c, uint u) { return c ? (u > 2 ? -(3 + 7) : u) : 3L; }",
+    )
+    buffers = [("i", [chosen, 9, 255, 12]), ("i", [71] * 11)]
+    expected = [65535 if chosen else 0, 0, -1, -9, -1, 20, chosen, 6, -10, chosen, 71]
+    assert kernel_values(tmp_path, source, "rust", buffers, 1)[1] == expected

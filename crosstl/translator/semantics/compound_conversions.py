@@ -294,14 +294,21 @@ class _CompoundConversions(ScopedWalker):
         unless the place has an effect.
         """
         if node.operator in ("<<=", ">>="):
-            # HLSL takes the count of a 16-bit shift modulo 16, C that of the promoted ``int`` as it is.
+            # C shifts the promoted int. Rust and HLSL shift in the storage
+            # width, so counts at or above that width need the promotion.
+            if self.target == "rust" and stored.lanes == 1:
+                narrow = stored.kind in ("i", "u") and stored.bits < 32
+            else:
+                narrow = self.target == "directx" and stored in (
+                    HubType("i", 16),
+                    HubType("u", 16),
+                )
             count = getattr(node.value, "value", None)
             return (
-                self.target != "directx"
-                or stored not in (HubType("i", 16), HubType("u", 16))
+                not narrow
                 or value.lanes != 1
                 or type(count) is int
-                and 0 <= count < 16
+                and 0 <= count < stored.bits
             )
         if not is_pure(node.target, self.pure):
             if self.target == "opengl" and stored.scalar != value.scalar:
