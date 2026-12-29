@@ -325,7 +325,7 @@ and version alongside the glslang diagnostic. In the translation matrix, the dri
 own ES probe alongside the shader translated from the recorded source language. Without such a driver
 these probes stay untested.
 
-The OpenCL C rows run scalar-buffer compute probes on a PoCL CPU device with PyOpenCL. Each pair uses the
+The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global
 invocation ID. For signed integer atomic probes, the output is preloaded and each work-item updates
@@ -366,6 +366,12 @@ the result with unbounded integers before comparing the final 32 bits. For `mul2
 both factors are signed 24-bit values and the product and sum fit in a signed word. The host
 checks the six scalar helpers emitted for bit counts, rotation and halving addition before
 launching those round trips. The 64-bit result of `upsample` does not fit this check.
+
+The OpenCL C vector probes check each output lane against independently computed words. The
+`vloadn` and `vstoren` rows exercise four floats at each of four bounded offsets in a private
+array. The `shuffle` and `shuffle2` rows check both selectors, including masks with high bits set.
+Small integer-valued operands keep all three components of `cross` exact and its fourth lane must
+be zero. The vector memory checks exclude the half-precision overloads.
 
 The eight packed byte dot products use adjacent 32-bit words. The host unpacks each byte
 with the signedness of its operand and applies saturation after adding the accumulator.

@@ -1,6 +1,6 @@
 """Run a native OpenCL C kernel and its translation on the same PoCL CPU device.
 
-Only the scalar-buffer probes with a known launch shape are eligible. Each launch
+Only probes with a known buffer layout and launch shape are eligible. Each launch
 uses fresh storage. A failed or partial reference keeps the compiler verdict,
 without credit for execution. Isolate the compiler and driver in child processes.
 """
@@ -20,6 +20,7 @@ from pathlib import Path
 from . import (
     opencl_atomics,
     opencl_conversions,
+    opencl_float_vectors,
     opencl_groups,
     opencl_integers,
     opencl_packed_dot,
@@ -135,6 +136,8 @@ def output_difference(native: str, translated: str) -> str:
 
 def accepts(result: Result) -> bool:
     f = result.feature
+    if opencl_float_vectors.checked(f.name, f.group):
+        return opencl_float_vectors.accepts(result, _KERNEL)
     if opencl_groups.checked(f.name, f.group):
         from . import execution
 
@@ -251,7 +254,12 @@ def _compare(queue, name, group, sources, started):
     grouped = opencl_groups.checked(name, group)
     subgroup = grouped and group in opencl_subgroups.OPERATIONS
     local_size = 1
-    if group in opencl_atomics.OPERATIONS:
+    vector = opencl_float_vectors.checked(name, group)
+    if vector:
+        kind = "uint"
+        inputs, expected = opencl_float_vectors.prepare(name)
+        initial = np.resize(initial, len(expected) + _GUARD_WORDS)
+    elif group in opencl_atomics.OPERATIONS:
         try:
             opencl_atomics.check_layout(queue.context)
         except cl.Error as error:
@@ -286,7 +294,17 @@ def _compare(queue, name, group, sources, started):
         return {"unrun": f"native probe failed: {str(error)[:350]}"}
     if reference is None:
         return {"unrun": "native probe changed an input or a guard"}
-    if grouped:
+    if vector:
+        differences = np.flatnonzero(reference != expected)
+        if len(differences):
+            i = int(differences[0])
+            return {
+                "unrun": (
+                    f"{opencl_float_vectors.MISMATCH}\n"
+                    f"Native word {i} is 0x{reference[i]:08x}, expected 0x{expected[i]:08x}."
+                )
+            }
+    elif grouped:
         reference = opencl_groups.words(name, reference, execution._UNWRITTEN)
         if not np.array_equal(reference, expected):
             return {"unrun": opencl_groups.mismatch(group)}

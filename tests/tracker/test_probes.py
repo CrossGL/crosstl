@@ -421,6 +421,25 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "sub_group_reduce_add",
             "native subgroup result differs from the verified lane layout",
         ),
+        (
+            "vstoren",
+            "vector-data-load-and-store",
+            "vstore_halfn",
+            "native vector result differs from the expected words\n"
+            "Native word 3 is 0x3f800000, expected 0x40000000.",
+        ),
+        (
+            "shuffle2",
+            "miscellaneous-vector",
+            "shuffle4",
+            "native vector result differs from the expected words",
+        ),
+        (
+            "cross",
+            "geometric",
+            "dot",
+            "native vector result differs from the expected words",
+        ),
     ],
 )
 def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, reason):
