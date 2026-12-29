@@ -310,6 +310,8 @@ def _chosen_objects(masked: str) -> str:
             ):
                 found.append(text)
     return " ".join(found)
+
+
 @dataclass
 class _Source:
     """Analysis shared only until the next edit to this translation unit."""
