@@ -7,7 +7,7 @@ from .opencl_expressions import Symbol, call_name
 from .opencl_memory import ADDRESS_SPACES
 from .opencl_names import cl_name
 from .opencl_refusals import OpenCLLoweringRefused, refuse
-from .opencl_types import declaration, image_type, spell
+from .opencl_types import CLType, declaration, image_type, spell
 
 # The kind of kernel resource each declaration qualifier makes.
 RESOURCE_KINDS = {
@@ -85,6 +85,10 @@ class Resource:
 
     def capture_declarator(self):
         """The parameter a function that reads this resource takes it through."""
+        if self.kind == "buffer":
+            # Two arguments of this helper may derive from one restricted
+            # kernel argument. Capturing it introduces no new alias promise.
+            return declaration(self.type, self.cl)
         if self.kind == "cbuffer":
             return self.parameter
         if self.kind in ("shared", "private"):
@@ -93,6 +97,25 @@ class Resource:
                 return f"{space}{declaration(self.type, self.cl)}"
             return f"{space}{spell(self.type)}* {self.cl}"
         return self.parameter
+
+
+def buffer_resource(node, element, readonly):
+    """Qualify accesses through a storage pointer and the original binding separately."""
+    names = {a.name for a in getattr(node, "attributes", None) or []}
+    for owner in (node, node.var_type):
+        for field in ("qualifiers", "resource_qualifiers"):
+            names.update(str(q) for q in getattr(owner, field, None) or [])
+    pointer = CLType(
+        "pointer",
+        element=element,
+        space="__global",
+        const=readonly,
+        volatile="volatile" in names,
+    )
+    argument = cl_name(node.name)
+    if "restrict" in names:
+        argument = f"restrict {argument}"
+    return Resource(node.name, "buffer", pointer, declaration(pointer, argument))
 
 
 _STRUCTURED_BUFFERS = frozenset({"StructuredBuffer", "RWStructuredBuffer"})
