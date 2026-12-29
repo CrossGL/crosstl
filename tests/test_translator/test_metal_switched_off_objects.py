@@ -111,18 +111,15 @@ fragment float4 plain(VOut in [[stage_in]],
                       constant rasterization_rate_map_data* rates [[buffer(7)]]) {
     rasterization_rate_map_decoder decoder(*rates);
     float2 at = decoder.map_screen_to_physical_coordinates(in.position.xy);
-    float2 back = rasterization_rate_map_decoder(*rates).map_physical_to_screen_coordinates(at);
-    return float4(back, 0, 1);
+    return float4(at, 0, 1);
 }
 """
 
 
 @pytest.mark.parametrize("target", ["directx", "opengl", "vulkan"])
-def test_an_entry_decoder_without_a_guard_is_the_identity(tmp_path, target):
-    # With no rate map bound, screen and physical coordinates are the same coordinates.
-    code = _translate(tmp_path, target, UNGUARDED)
-    assert "rasterization" not in code
-    assert not re.search(r"\brates\b", code)
+def test_an_unguarded_rate_map_is_refused(tmp_path, target):
+    with pytest.raises(MetalRuntimeTypeUnsupportedError):
+        _translate(tmp_path, target, UNGUARDED)
 
 
 @pytest.mark.parametrize(
