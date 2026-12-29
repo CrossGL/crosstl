@@ -30,6 +30,7 @@ from crosstl.backend.Metal.operator_argument_types import (
     infer_conditional_type,
     infer_unary_sign_type,
 )
+from crosstl.backend.Metal.overload_precedence import exact_declaration_outranks
 from crosstl.backend.Metal.scalar_literal_types import integer_literal_type
 from crosstl.backend.Metal.text_scanners import mask_comments_and_literals
 from crosstl.project.arithmetic_result_types import arithmetic_result_type
@@ -170,11 +171,33 @@ class MetalReturnTypes(Mapping[str, str]):
     Thousands of call sites can share a table. Use its token in environment
     keys so each lookup avoids copying, sorting and hashing the whole table.
     A new snapshot always gets a distinct token, even across overload changes.
+
+    ``overloads`` holds the parameter types and the return type of each function whose name doesn't tell the type of
+    a call, because overloads or templates share it.
     """
 
-    def __init__(self, types: Mapping[str, str]):
+    def __init__(
+        self,
+        types: Mapping[str, str],
+        overloads: Mapping[str, list[tuple[tuple[str, ...], str]]] | None = None,
+    ):
+        if overloads is None and isinstance(types, MetalReturnTypes):
+            overloads = types.overloads
         self._types = MappingProxyType(dict(types))
+        self.overloads = overloads or {}
         self.token = object()
+
+    def of_call(
+        self, preprocessor: Any, name: str, argument_types: list[str | None]
+    ) -> str | None:
+        """The result of the overload of ``name`` that takes each argument as it is, which no other one outranks."""
+        results = {
+            result
+            for parameters, result in self.overloads.get(name, ())
+            if len(parameters) == len(argument_types)
+            and exact_declaration_outranks(preprocessor, argument_types, parameters)
+        }
+        return results.pop() if len(results) == 1 else None
 
     def __getitem__(self, name: str) -> str:
         return self._types[name]
@@ -705,6 +728,16 @@ class _Typer:
         declared = self.return_types.get(short)
         if declared:
             return declared
+        if (
+            not rest
+            and isinstance(self.return_types, MetalReturnTypes)
+            and short in self.return_types.overloads
+        ):
+            chosen = self.return_types.of_call(
+                self.pre, short, [self.infer(argument) for argument in arguments]
+            )
+            if chosen is not None:
+                return chosen
         rendered = self._written_type(callee)
         if self._is_type_name(rendered):
             return rendered

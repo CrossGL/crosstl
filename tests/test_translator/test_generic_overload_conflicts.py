@@ -65,13 +65,14 @@ def test_a_list_of_numbers_is_a_vector(tmp_path, target):
 
 
 @pytest.mark.parametrize(
-    "source,call",
-    [(ARRAYS, r"place_int_overload1\(uint2"), (LISTS, r"locate_int_overload1\(\{")],
+    "source,call,vector",
+    [(ARRAYS, r"(\w+)\(uint2\(", "uint2 at"), (LISTS, r"(\w+)\(\{", "uint3 at")],
 )
-def test_metal_output_calls_the_overload_for_vectors(tmp_path, source, call):
+def test_metal_output_calls_the_overload_for_vectors(tmp_path, source, call, vector):
     path = tmp_path / "kernel.metal"
     path.write_text(PRELUDE + source, encoding="utf-8")
-    assert re.search(call, crosstl.translate(str(path), "metal", format_output=False))
+    output = crosstl.translate(str(path), "metal", format_output=False)
+    assert f" {re.search(call, output)[1]}({vector}" in output
 
 
 WIDENED = """
