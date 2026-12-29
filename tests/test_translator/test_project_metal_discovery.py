@@ -474,6 +474,8 @@ def discovery_project(tmp_path):
         "                      uint gid [[thread_position_in_grid]]) {\n"
         "    out[gid] = adjust<T>(T(gid + Offset));\n"
         "}\n"
+        "#define instantiate_kernel(name, func, ...) template [[host_name(name)]] "
+        "[[kernel]] decltype(func<__VA_ARGS__>) func<__VA_ARGS__>;\n"
         'instantiate_kernel("first", launch, float, 1)\n'
         'instantiate_kernel("second", launch, float, 2)\n',
         encoding="utf-8",

@@ -48,8 +48,11 @@ from ..ast import (
     ArrayAccessNode,
     ArrayType,
     AssignmentNode,
+    BinaryOpNode,
+    BlockNode,
     FunctionCallNode,
     IdentifierNode,
+    IfNode,
     LiteralNode,
     MemberAccessNode,
     MeshOpNode,
@@ -548,6 +551,83 @@ def _call_name(expr):
     return None
 
 
+def task_payload_statements(generator, func, shader_type, stage_node, statements):
+    """Keep the launch after reconvergence for a two-lane task payload store.
+
+    rust-gpu places the launch inside the successful bounds check for a
+    dynamic subscript. Even if both invocations take it, some Vulkan drivers
+    emit no mesh workgroups. Use two literal indices in a safe Rust branch.
+    """
+    if shader_type not in _TASK_STAGES or len(statements) != 2:
+        return statements
+    store, launch = (getattr(stmt, "expression", stmt) for stmt in statements)
+    if (
+        not isinstance(store, AssignmentNode)
+        or store.operator != "="
+        or not isinstance(store.value, LiteralNode)
+        or not isinstance(store.target, ArrayAccessNode)
+        or not isinstance(launch, MeshOpNode)
+        or launch.operation != "DispatchMesh"
+    ):
+        return statements
+    field, index = store.target.array, store.target.index
+    if (
+        not isinstance(field, MemberAccessNode)
+        or not isinstance(field.object, IdentifierNode)
+        or not isinstance(index, IdentifierNode)
+    ):
+        return statements
+
+    # Only the actual entry inputs count. No aliases, intervening statements
+    # or changes to either binding can precede the first statement.
+    bindings = {
+        item["node"].name: item
+        for item in generator.rust_entry_resource_params_by_function_id.get(
+            id(func), ()
+        )
+    }
+    lane = bindings.get(index.name, {})
+    payload = bindings.get(field.object.name, {})
+    if (
+        lane.get("builtin") != "local_invocation_index"
+        or payload.get("attribute") != _PAYLOAD_ATTRIBUTE
+        or not generator.is_rust_workgroup_reference(field.object.name)
+    ):
+        return statements
+    # A literal default with a local_size_*_id is still specializable.
+    axes = {"local_size_x", "local_size_y", "local_size_z"}
+    config = generator.rust_entry_execution_config(func, stage_node) or {}
+    if set(config) - axes or any(
+        entry.name not in axes
+        for layout in getattr(stage_node, "layout_qualifiers", ()) or ()
+        for entry in layout.entries
+    ):
+        return statements
+    threads = generator.rust_entry_workgroup_size(func, stage_node, shader_type)
+    if not threads or sorted(threads) != ["1", "1", "2"]:
+        return statements
+    source = generator.rust_variable_source_type(payload["node"])
+    members = generator.rust_stage_io_members(source) or ()
+    types = [member.member_type for name, _, member in members if name == field.member]
+    if (
+        len(types) != 1
+        or not isinstance(types[0], ArrayType)
+        or not isinstance(types[0].element_type, PrimitiveType)
+        or _literal(types[0].size) != 2
+    ):
+        return statements
+
+    def literal(value):
+        return LiteralNode(value, PrimitiveType("uint"))
+
+    def write(slot):
+        target = ArrayAccessNode(clone(field), literal(slot))
+        return BlockNode([AssignmentNode(target, clone(store.value))])
+
+    condition = BinaryOpNode(clone(index), "==", literal(0))
+    return [IfNode(condition, write(0), write(1)), statements[1]]
+
+
 def generate_rust_mesh_call(generator, expr):
     """The ``spirv_std::arch`` call of a mesh or task built-in, or ``None`` when ``expr`` is not one."""
     name = _call_name(expr)
@@ -575,11 +655,30 @@ def generate_rust_mesh_call(generator, expr):
         if len(arguments) != 2:
             return None
         return f"unsafe {{ spirv_std::arch::set_mesh_outputs_ext({values[0]}, {values[1]}) }}"
+    records = getattr(generator, "rust_stage_values", None) or {}
     if len(arguments) == 3:
-        return f"unsafe {{ spirv_std::arch::emit_mesh_tasks_ext({', '.join(values)}) }}"
-    payload = arguments[3] if len(arguments) == 4 else None
-    payload_name = getattr(payload, "name", None)
-    record = (getattr(generator, "rust_stage_values", None) or {}).get(payload_name)
+        # GLSL and the SPIR-V importer carry the implicit operand on the
+        # declaration. Only a payload used by this entry is passed on.
+        references = getattr(generator, "current_rust_workgroup_references", None) or {}
+        implicit = [
+            key
+            for key, record in records.items()
+            if key in references
+            and record.get("attribute") == _PAYLOAD_ATTRIBUTE
+            and "taskpayloadsharedext" in _lower_names(record["node"].attributes)
+        ]
+        if not implicit:
+            return f"unsafe {{ spirv_std::arch::emit_mesh_tasks_ext({', '.join(values)}) }}"
+        if len(implicit) != 1:
+            return generator.refuse_lowering(
+                f"function: '{name}' has multiple taskPayloadSharedEXT variables",
+                "()",
+            )
+        payload_name = implicit[0]
+    else:
+        payload = arguments[3] if len(arguments) == 4 else None
+        payload_name = getattr(payload, "name", None)
+    record = records.get(payload_name)
     if (
         record is None
         or record.get("attribute") != _PAYLOAD_ATTRIBUTE
@@ -589,5 +688,5 @@ def generate_rust_mesh_call(generator, expr):
             f"function: '{name}' hands on a payload that is not the task payload variable",
             "()",
         )
-    reference = generator.rust_identifier(payload.name)
+    reference = generator.rust_identifier(payload_name)
     return f"unsafe {{ spirv_std::arch::emit_mesh_tasks_ext_payload({', '.join(values)}, {reference}) }}"

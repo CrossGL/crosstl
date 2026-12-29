@@ -12,6 +12,7 @@ from ..ast import (
     BinaryOpNode,
     BlockNode,
     CastNode,
+    CommaExpressionNode,
     ConstructorNode,
     DoWhileNode,
     ExpressionStatementNode,
@@ -69,7 +70,6 @@ from .wgsl_call_lowering import WGSLCallLoweringMixin
 from .wgsl_clip_distances import (
     CLIP_DISTANCES_SEMANTICS,
     is_scalar_clip_distance_access,
-    scalar_clip_distance_value,
 )
 from .wgsl_comparison_samplers import declare_comparison_samplers
 from .wgsl_composite_conditionals import WGSLCompositeConditionalMixin
@@ -189,6 +189,10 @@ from .wgsl_value_types import WGSLValueTypeMixin
 from .wgsl_vector_initializers import (
     wgsl_vector_array_initializer,
     wgsl_vector_initializer,
+)
+from .wgsl_whole_stage_members import (
+    wgsl_stage_structure_value,
+    whole_stage_array_value,
 )
 from .wgsl_workgroup_locals import hoist_workgroup_locals, workgroup_array_storage
 from .wgsl_workgroup_size_inputs import lower_workgroup_size_inputs
@@ -987,6 +991,7 @@ class WGSLCodeGen(
         self._frexp_modf_helpers = {}
         self._matrix_inverse_helpers = {}
         self._matrix_operator_helpers = {}
+        self._stage_structure_helpers = {}
         self._matrix_resize_helpers = {}
         self._nan_aware_min_max_helpers = {}
         self._uniform_registers = None
@@ -1564,6 +1569,9 @@ class WGSLCodeGen(
             stage_matrix = self.generate_stage_interface_matrix_access(expr)
             if stage_matrix is not None:
                 return stage_matrix
+            stage_array = whole_stage_array_value(self, expr)
+            if stage_array is not None:
+                return stage_array
             member_name = self.member_access_identifier_name(expr)
             uniform_bool_type = self.uniform_bool_member_type(expr)
             if uniform_bool_type is not None:
@@ -1876,16 +1884,15 @@ class WGSLCodeGen(
             ]
             # Only a call with one argument per member: zip would drop any argument past the last member.
             if members and len(node.arguments) == len(members):
-                args = ", ".join(
-                    scalar_clip_distance_value(
-                        self,
-                        struct.name,
-                        member.name,
-                        self.generate_expression_for_target(arg, member.member_type),
-                    )
-                    for arg, member in zip(node.arguments, members)
+                return wgsl_stage_structure_value(
+                    self,
+                    struct.name,
+                    self.type_name_string(function_name),
+                    [
+                        self.generate_expression_for_target(arg, member.member_type)
+                        for arg, member in zip(node.arguments, members)
+                    ],
                 )
-                return f"{self.type_name_string(function_name)}({args})"
         resolved_function = None
         if isinstance(node.function, IdentifierNode):
             resolved_function = self.resolve_function_overload(
@@ -2118,6 +2125,12 @@ class WGSLCodeGen(
             return self._struct_member_types.get((struct_name, expr.member))
         if isinstance(expr, BinaryOpNode):
             return self.binary_expression_type(expr)
+        if isinstance(expr, AssignmentNode):
+            return self.expression_type(expr.target)
+        if isinstance(expr, CommaExpressionNode):
+            return self.expression_type(expr.expressions[-1])
+        if isinstance(expr, UnaryOpNode) and expr.operator in {"++", "--"}:
+            return self.expression_type(expr.operand)
         if isinstance(expr, TernaryOpNode):
             # WGSL lowers a ternary to select, whose branches share one type;
             # an int branch is converted to the other branch's type.

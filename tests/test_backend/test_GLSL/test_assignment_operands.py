@@ -63,3 +63,28 @@ def test_targets_keep_the_assignment_grouped(tmp_path, backend):
     code = _flat(_translate(tmp_path, COMPUTE, backend))
     grouped = re.search(r"float c = \(*b = \(?b \+ 1\.0\)?\) \* 2\.0\)?;", code)
     assert grouped, code
+
+
+ACCESSES = """#version 450
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Data { float values[]; } data;
+struct Pair { float n[2]; };
+void main() {
+    vec4 v = vec4(0.0), w = vec4(1.0, 2.0, 3.0, 4.0);
+    Pair a, b;
+    b.n[0] = 5.0; b.n[1] = 6.0;
+    data.values[0] = (v = w).y;
+    data.values[1] = (v.xy = w.zw).x;
+    data.values[2] = (v.zw += w.xy).y;
+    data.values[3] = (a = b).n[1];
+}
+"""
+
+
+@pytest.mark.parametrize("backend", ["cgl", "opengl", "metal", "directx"])
+def test_member_accesses_keep_the_assignment_grouped(tmp_path, backend):
+    code = _flat(_translate(tmp_path, ACCESSES, backend))
+    assert "(v = w).y" in code
+    assert "(v.xy = w.zw).x" in code
+    assert "(v.zw += w.xy).y" in code
+    assert "(a = b).n[1]" in code

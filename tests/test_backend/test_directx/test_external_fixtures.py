@@ -158,9 +158,6 @@ EXTERNAL_FIXTURES = [
         commit=DIRECTX_GRAPHICS_SAMPLES_COMMIT,
         path="MiniEngine/Core/Shaders/PresentSDRPS.hlsl",
         code=textwrap.dedent("""
-            #include "ShaderUtility.hlsli"
-            #include "PresentRS.hlsli"
-
             Texture2D<float3> ColorTex : register(t0);
 
             [RootSignature(Present_RootSig)]
@@ -182,8 +179,6 @@ EXTERNAL_FIXTURES = [
         commit=DIRECTX_GRAPHICS_SAMPLES_COMMIT,
         path="MiniEngine/Core/Shaders/ScreenQuadCommonVS.hlsl",
         code=textwrap.dedent("""
-            #include "CommonRS.hlsli"
-
             [RootSignature(Common_RootSig)]
             void main(
                 in uint VertID : SV_VertexID,

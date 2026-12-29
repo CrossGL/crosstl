@@ -8,6 +8,7 @@ from crosstl.backend.CUDA.assertions import (
 )
 from crosstl.backend.DirectX.macro_expansion import CPP_MACROS
 from crosstl.backend.DirectX.preprocessor import HLSLPreprocessor
+from crosstl.backend.toolkit_headers import CUDA_HEADERS
 
 PRESERVED_INCLUDE_SENTINEL = "__CROSSGL_CUDA_PRESERVED_INCLUDE__ "
 
@@ -24,6 +25,7 @@ class CudaPreprocessor(HLSLPreprocessor):
     """
 
     macro_dialect = CPP_MACROS
+    toolkit_headers = CUDA_HEADERS
 
     DEVICE_PASS_DEFINES = {
         "__NVCC__": "1",

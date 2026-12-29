@@ -246,10 +246,10 @@ def test_an_assignment_target_with_an_increment_evaluates_it_once(tmp_path):
     assert lines[start + 1 : start + 7] == [
         "var __cgl_increment_5: Int32 = x",
         "x += 1",
-        "vals[__cgl_increment_5] = 1",
+        "vals[Int(__cgl_increment_5)] = 1",
         "var __cgl_increment_6: Int32 = x",
         "x += 1",
-        "vals[__cgl_increment_6] = 2",
+        "vals[Int(__cgl_increment_6)] = 2",
     ]
 
 

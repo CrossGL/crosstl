@@ -13,7 +13,7 @@ in the rest of the unit starts the next one, and so does the member after an unn
 bit-field leaves its bits unused. DXC, slangc and the Itanium C++ ABI (Clang and nvcc on Linux, Metal) place
 bit-fields of one type size this way. They differ where sizes mix, so a run of bit-fields of several type sizes, and a
 smaller member that C++ would place inside a partly used unit, are refused unless a ``: 0`` member ends the unit. A
-``bool`` bit-field takes a 32-bit unit, as a ``bool`` member does in HLSL.
+``bool`` bit-field takes a 32-bit unit, as a ``bool`` member does in HLSL, or one of ``@bit_unit(8)`` bits, as in Metal.
 
 Values. A write converts to the member's type and keeps the low bits; a signed member sign-extends when it is read.
 An initializer packs the values of a unit's members into one. An assignment, ``++`` or ``--`` of a bit-field reads and
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .enum_values import scalar_enums
 from .hub_types import (
     INT32,
     call_name,
@@ -153,6 +154,18 @@ def _has_width(member):
     return getattr(member, "bit_width", None) is not None
 
 
+def _bit_unit(member):
+    """The bits that a ``@bit_unit`` attribute of ``member`` names, or ``None``, and its other attributes."""
+    others, bits = [], None
+    for attribute in member.attributes or []:
+        number = getattr((attribute.arguments or [None])[0], "value", None)
+        if attribute.name == "bit_unit" and number in _UNSIGNED:
+            bits = number
+        else:
+            others.append(attribute)
+    return bits, others
+
+
 class _Planner:
     """Places the bit-fields of a structure into storage units."""
 
@@ -160,12 +173,7 @@ class _Planner:
         self.target = target
         self.aliases = ProgramTypeAliases(program)
         self.structs = {struct.name: struct for struct in iter_structs(program)}
-        self.enums = {
-            enum.name: enum
-            for owner in (program, *program_stages(program))
-            for field in ("enums", "local_enums")
-            for enum in getattr(owner, field, None) or []
-        }
+        self.enums = {enum.name: enum for enum in scalar_enums(program)}
         self.constants = {
             constant.name: constant.value
             for constant in getattr(program, "constants", None) or []
@@ -198,6 +206,8 @@ class _Planner:
             if width == 0:
                 unit = None
                 continue
+            if unit is not None and unit.used == unit.bits:
+                unit = None
             if unit is not None and unit.bits != bits:
                 self.refuse(
                     f"structure {struct.name!r} mixes bit-fields of {unit.bits}-bit and {bits}-bit types, which "
@@ -233,7 +243,8 @@ class _Planner:
         if member.name:
             what += " of structure"
         what += f" {struct.name!r}"
-        if member.attributes or member.default_value is not None:
+        unit_bits, attributes = _bit_unit(member)
+        if attributes or member.default_value is not None:
             self.refuse(
                 f"{what} has an attribute or a default value, which its storage unit cannot carry",
                 member,
@@ -249,7 +260,9 @@ class _Planner:
             or value_type.kind not in {"i", "u", "b"}
         ):
             self.refuse(f"{what} is not of an integer type", member)
-        return value_type.kind, 32 if value_type.kind == "b" else value_type.bits
+        if value_type.kind == "b":
+            return "b", unit_bits or 32
+        return value_type.kind, value_type.bits
 
     def width(self, struct, member, bits):
         width = self.constant(member.bit_width)

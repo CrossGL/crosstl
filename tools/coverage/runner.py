@@ -119,6 +119,17 @@ def probe_options(feature: Feature) -> dict:
     return {}
 
 
+def import_options(source_backend: str, overrides: dict) -> dict:
+    """Resolve compiler defaults and per-probe overrides for translation and replay."""
+    return {**SOURCE_OPTIONS.get(source_backend, {}), **overrides}
+
+
+def reported_import_options(language: str, feature: dict) -> dict:
+    """Recover settings from the probe definition, never from options in an artifact."""
+    probe = Feature(language, feature["category"], feature["name"], None)
+    return import_options(INPUT_BACKENDS[language], probe_options(probe))
+
+
 def translate(
     source: str, suffix: str, backend: str, source_backend: str, **source_options
 ) -> str:
@@ -138,11 +149,7 @@ def translate(
                 backend=backend,
                 source_backend=source_backend,
                 format_output=False,
-                source_options={
-                    **SOURCE_OPTIONS.get(source_backend, {}),
-                    **source_options,
-                }
-                or None,
+                source_options=import_options(source_backend, source_options) or None,
             )
         except Exception as error:  # noqa: BLE001 - every failure is classified
             code = getattr(error, "project_diagnostic_code", None)

@@ -56,8 +56,8 @@ def _translate(tmp_path, body):
             "var v: vec2<f32> = (t0 * vec2<f32>(1.0, 2.0));",
         ),
         (
-            "data[2] = 1.0 + (c ? (i > 1 ? p : q).a : 2.0);",
-            "if (c) { var t1: Pair; if ((i > 1)) { t1 = p; } else { t1 = q; } t0 = t1.a; } else { t0 = 2.0; }",
+            "data[2] = 1.0 + (c ? total(i > 1 ? p : q) : 2.0);",
+            "if (c) { var t1: Pair; if ((i > 1)) { t1 = p; } else { t1 = q; } t0 = total(t1); } else { t0 = 2.0; }",
         ),
         ("if (c && i++ > 0) { cnt[2] = i; }", "} else { t0 = false; } if (t0) {"),
         ("bool b = c || bump() + i++ > 0; cnt[2] = int(b);", "{ t0 = true; } else {"),

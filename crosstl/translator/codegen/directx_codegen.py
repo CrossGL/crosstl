@@ -25,12 +25,14 @@ from ..ast import (
     MatchNode,
     MemberAccessNode,
     MeshOpNode,
+    ParameterNode,
     PointerReinterpretNode,
     PointerType,
     RayQueryOpNode,
     RayTracingOpNode,
     ReferenceType,
     ReturnNode,
+    StructMemberNode,
     StructNode,
     SwitchNode,
     TernaryOpNode,
@@ -650,6 +652,7 @@ class HLSLCodeGen(
         self.required_hlsl_physical_subgroup_id_helper = False
         self.hlsl_physical_subgroup_id_helper_names = {}
         self.hlsl_borrowed_subgroup_tables = {}
+        self.hlsl_simd_row_marker_count = 0
         self.hlsl_lowered_struct_resource_members = {}
         self.generic_struct_definitions = {}
         self.generic_struct_specializations = {}
@@ -2760,9 +2763,15 @@ class HLSLCodeGen(
     def hlsl_software_subgroup_uses_system_inputs(self, root):
         """Whether ``root`` reads a subgroup lane, ID, size or count input."""
         inputs = self.SOFTWARE_SUBGROUP_SYSTEM_INPUTS
+        # Only declarations that can supply a value have input semantics.
+        # In particular, @numthreads on an entry is an execution attribute.
+        declarations = (ParameterNode, StructMemberNode, VariableNode)
         return bool(self.hlsl_software_subgroup_lane_query_nodes(root)) or any(
-            self.semantic_from_node(node) in inputs
-            or (isinstance(node, IdentifierNode) and node.name in inputs)
+            (isinstance(node, IdentifierNode) and node.name in inputs)
+            or (
+                isinstance(node, declarations)
+                and self.semantic_from_node(node) in inputs
+            )
             for node in self.walk_ast(root)
         )
 
@@ -4271,6 +4280,7 @@ class HLSLCodeGen(
         # consumed by the post-loop compute-builtin parameter pass.
         self.current_hlsl_compute_group_index_param = None
         self.current_hlsl_compute_subgroup_id_local = None
+        self.current_hlsl_simd_row_shape = None
         self.current_hlsl_compute_subgroup_id_group_index = None
         self.current_hlsl_stage_output_lowering = stage_output_lowering
         self.current_identifier_reserved_names = (
@@ -4744,12 +4754,11 @@ class HLSLCodeGen(
                 self.local_variable_types[group_index_param] = "uint"
             subgroup_id_local = self.current_hlsl_compute_subgroup_id_local
             if subgroup_id_local is not None:
-                helper_name = self.hlsl_entry_subgroup_id_helper(func)
                 group_index_name = self.current_hlsl_compute_subgroup_id_group_index
+                rank = self.hlsl_entry_subgroup_rank(func, group_index_name)
                 parameter_prologue_statements.insert(
                     narrowed_parameters,
-                    f"uint {subgroup_id_local} = "
-                    f"{helper_name}({group_index_name});",
+                    f"uint {subgroup_id_local} = {rank};",
                 )
         elif effective_shader_type == "node":
             params_str = self.append_hlsl_node_builtin_parameters(
@@ -5869,6 +5878,9 @@ class HLSLCodeGen(
         ):
             true_type = self.expression_result_type(getattr(expr, "true_expr", None))
             false_type = self.expression_result_type(getattr(expr, "false_expr", None))
+            # An arm that names a constant buffer is the structure in it.
+            true_type = constant_buffer_element(true_type) or true_type
+            false_type = constant_buffer_element(false_type) or false_type
             wide_integer_contract = self.hlsl_wide_integer_arithmetic_contract(
                 expr, "?:", true_type, false_type
             )

@@ -13,9 +13,9 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..refusals import TargetRefusal
 from .array_utils import format_c_style_array_declaration, split_array_type_suffix
 from .enum_utils import (
-    collect_generic_parameter_names,
     default_value_expression,
     generator_type_name_string,
+    generic_specialization_inputs,
     generic_type_depth,
     generic_type_parts,
     sanitize_type_name,
@@ -90,9 +90,8 @@ def collect_generic_struct_specializations(nodes, definitions, type_name_string)
     if not definitions:
         return {}
 
-    generic_names = collect_generic_parameter_names(nodes)
+    generic_names, candidates = generic_specialization_inputs(nodes, definitions)
     specializations = {}
-    visited = set()
 
     def add_type_text(type_text):
         type_text = normalize_specialization_type_text(type_text)
@@ -118,47 +117,20 @@ def collect_generic_struct_specializations(nodes, definitions, type_name_string)
         specializations[type_text] = specialization
         return specialization
 
-    def visit(value):
-        if value is None:
-            return
+    for value in candidates:
         if isinstance(value, str):
             # A spelling in the program is CrossGL's; the specialization keys are the target's.
             if "<" in value and generic_type_parts(value)[0] in definitions:
                 value = target_generic_struct_text(value, type_name_string)
             add_type_text(value)
-            return
-        if isinstance(value, (int, float, bool)):
-            return
-        if isinstance(value, (list, tuple, set)):
-            for item in value:
-                visit(item)
-            return
-        if isinstance(value, dict):
-            for item in value.values():
-                visit(item)
-            return
-
-        value_id = id(value)
-        if value_id in visited:
-            return
-        visited.add(value_id)
-        if not hasattr(value, "__dict__"):
-            return
-
-        name = getattr(value, "name", None)
-        generic_args = getattr(value, "generic_args", None)
-        if name in definitions and generic_args:
-            definition = definitions[name]
-            if len(generic_args) == len(definition["generic_params"]) and not any(
-                type_node_contains_generic_parameter(arg, generic_names)
-                for arg in generic_args
-            ):
-                add_type_text(type_name_string(value))
-
-        for child in vars(value).values():
-            visit(child)
-
-    visit(nodes)
+            continue
+        generic_args = value.generic_args
+        definition = definitions[value.name]
+        if len(generic_args) == len(definition["generic_params"]) and not any(
+            type_node_contains_generic_parameter(arg, generic_names)
+            for arg in generic_args
+        ):
+            add_type_text(type_name_string(value))
 
     changed = True
     while changed:

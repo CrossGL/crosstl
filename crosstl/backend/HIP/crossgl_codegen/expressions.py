@@ -2,6 +2,7 @@
 
 import re
 
+from ...assignment_operands import grouped_operand
 from ...CUDA.function_literals import FunctionNameLiteral
 from ...CUDA.keyword_renames import spells_built_in_type
 from ...pointer_elements import pointed_element
@@ -285,7 +286,7 @@ class HipExpressionMixin:
             if member_query_expression is not None:
                 return member_query_expression
 
-        obj = self.visit(node.object)
+        obj = grouped_operand(self, node.object)
         operator = "->" if getattr(node, "is_pointer", False) else "."
         if node.member == "x" and operator == "." and self.is_vector1_name(node.object):
             return obj
@@ -345,7 +346,7 @@ class HipExpressionMixin:
             if member_query_expression is not None:
                 return member_query_expression
 
-        array = self.visit(node.array)
+        array = grouped_operand(self, node.array)
         index = self.visit(node.index)
         return f"{array}[{index}]"
 

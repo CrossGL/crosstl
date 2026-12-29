@@ -183,3 +183,180 @@ def test_second_upload_failure_is_not_a_match():
     second = {"case": "alternate", "outcome": "timeout"}
     [found] = gles_vulkan.combine([first, second], {}, {"primary": "alternate"})
     assert found == {**first, "outcome": "timeout"}
+
+
+def test_shared_sampler_payloads_detect_an_image_exchange():
+    from tests.conformance import glsl_resources
+
+    probe = buffer_probe(_row("shared-sampler"))
+    (coordinates,) = probe.inputs()
+    assert np.min(coordinates) < 0 and np.max(coordinates) > 1
+    x = np.floor((coordinates % 1) * 4).astype(int)
+    assert set(x) == {0, 1, 2, 3}
+
+    def texels(seed):
+        record = {"dimension": "2D", "format": "rgba32f"}
+        data = glsl_resources.texels(record, seed)
+        return np.frombuffer(data, "<f4").reshape(4, 4, 4)[2, x]
+
+    for current, seed in (
+        (probe, 0),
+        (probe.alternate(None)[0], gles_vulkan.SECOND_SEED),
+    ):
+        a, b = texels(seed), texels(seed + 1)
+        actual = (a[:, 0] + b[:, 1]).view(np.uint32)
+        swapped = (b[:, 0] + a[:, 1]).view(np.uint32)
+        assert current.check_native(actual) == (True, {})
+        assert current.check_native(swapped)[0] == (seed == 0)
+
+
+def _swap_images(source):
+    assert "binding = 3)" in source and "binding = 4)" in source
+    return (
+        source.replace("binding = 3)", "binding = 9)")
+        .replace("binding = 4)", "binding = 3)")
+        .replace("binding = 9)", "binding = 4)")
+    )
+
+
+@pytest.mark.parametrize("direction", DIRECTIONS)
+def test_shared_sampler_needs_two_images_and_both_payloads(direction):
+    _vulkan()
+    action = runner.run_input if direction == "input" else runner.run_output
+    row = action(_feature("shared-sampler"), "gles")
+    assert row.outcome == "supported", row.detail
+    native, generated = row.sources
+    assert not linking.linkable(row)
+    sampler = 2 if direction == "output" else 5
+    relocated = generated.replace(
+        f"binding = {sampler}) uniform sampler ", "binding = 6) uniform sampler "
+    )
+    combined = generated.replace("#ifdef VULKAN", "#if 0")
+    assert generated != relocated and generated != combined
+    cases = [
+        row,
+        replace(row, sources=(native, _swap_images(generated))),
+        replace(row, sources=(native, relocated)),
+        replace(row, sources=(native, combined)),
+        replace(row, sources=(_swap_images(native), generated)),
+    ]
+    (same, swapped, moved, joined, bad_native), used = execution.run(
+        cases, _VULKAN, workers=1
+    )
+    assert used == [_VULKAN] and same.runtime == _VULKAN and same.outcome == "supported"
+    assert swapped.outcome == "wrong" and execution.DIVERGED in swapped.detail
+    for wrong in (moved, joined):
+        assert wrong.outcome == "wrong" and execution.REBOUND in wrong.detail
+    assert (
+        not bad_native.runtime
+        and "unexpected native shared-sampler" in bad_native.unrun
+    )
+
+
+@pytest.mark.parametrize(
+    "name,default,override",
+    [
+        ("specialization-constant", (3, 0), (5, 0)),
+        ("specialization-constant-bool", (-1, 0), (1, 0)),
+        ("specialization-constant-expression", (7, 0), (11, 0)),
+        ("specialization-constant-float", (1.5, 0), (-2.25, 0)),
+        ("specialization-constant-in-helper", (3, 1), (5, 1)),
+        ("specialization-constant-vector", (4, 0), (6, 0)),
+        ("specialization-array-size", (4, 4), (6, 6)),
+        ("specialization-workgroup-size", (1, 0), (4, 0)),
+    ],
+)
+def test_specialization_needs_both_exact_readbacks(name, default, override):
+    feature = Feature("gles", "compute", name, None, target="vulkan")
+    row = replace(_row(), feature=feature)
+    assert execution.executable(row) and not linking.linkable(row)
+    assert not gles_compute.accepts(row)
+    assert not buffer_probe(row, via_spirv=False)
+    first = buffer_probe(row)
+    second, upload = first.alternate(None)
+    assert upload is None
+    for probe, other, (scale, bias) in (
+        (first, second, default),
+        (second, first, override),
+    ):
+        values = probe.inputs()[0] * scale
+        if bias:
+            values += bias
+        words = values.view(np.uint32)
+        assert probe.check_native(words)[0]
+        assert not other.check_native(words)[0]
+        assert not probe.check_native(words[:-1])[0]
+        words[-1] ^= 1
+        assert not probe.check_native(words)[0]
+
+
+@pytest.mark.parametrize("direction", DIRECTIONS)
+def test_vulkan_uses_the_module_default_and_a_real_override(direction):
+    _vulkan()
+    action = runner.run_input if direction == "input" else runner.run_output
+    rows = {
+        name: action(Feature("gles", "compute", name, None, target="vulkan"), "gles")
+        for name in gles_vulkan.SPECIALIZATIONS
+    }
+    assert len(rows) == 8 and all(r.outcome == "supported" for r in rows.values())
+    scalar = rows["specialization-constant"]
+    native, generated = scalar.sources
+    # Both mutants keep a working specification ID. Only the last invocation
+    # of one dispatch diverges, so a check of either dispatch alone can pass.
+    broken = [
+        generated.replace(
+            "float(scale)", f"float(scale) + float(i == 63u && scale == {value})"
+        )
+        for value in (3, 5)
+    ]
+    bad_native = native.replace("float(scale)", "float(scale == 3 ? 3 : 0)")
+    moved = generated.replace("constant_id = 0", "constant_id = 1")
+    tile = rows["specialization-array-size"]
+    fixed = tile.sources[1].replace("tile[count]", "tile[6]")
+    assert all(s != generated for s in [*broken, moved])
+    assert bad_native != native and fixed != tile.sources[1]
+    cases = [
+        *rows.values(),
+        *(replace(scalar, sources=(native, s)) for s in [*broken, moved]),
+        replace(tile, sources=(tile.sources[0], fixed)),
+        replace(scalar, sources=(bad_native, generated)),
+    ]
+    results, used = execution.run(cases, _VULKAN, workers=1)
+    assert used == [_VULKAN]
+    *same, default, override, relocated, fixed_size, missing = results
+    for r in same:
+        assert (
+            r.runtime == _VULKAN and r.outcome == "supported" and not r.linked
+        ), r.unrun
+    for r in (default, override):
+        assert r.outcome == "wrong" and execution.DIVERGED in r.detail
+    for r in (relocated, fixed_size):
+        assert r.outcome == "wrong" and execution.REBOUND in r.detail
+    assert not missing.runtime and "unexpected native specialization" in missing.unrun
+
+
+@pytest.mark.parametrize("direction", DIRECTIONS)
+def test_workgroup_size_is_observed_and_bound_to_x(direction):
+    _vulkan()
+    action = runner.run_input if direction == "input" else runner.run_output
+    row = action(
+        Feature("gles", "compute", gles_vulkan.GROUP_X, None, target="vulkan"), "gles"
+    )
+    native, generated = row.sources
+    frozen = generated.replace("gl_WorkGroupSize.x", "1u")
+    moved = generated.replace("local_size_x_id", "local_size_y_id")
+    reference = native.replace("gl_WorkGroupSize.x", "1u")
+    assert generated != frozen and generated != moved and reference != native
+    (wrong, rebound, missing), used = execution.run(
+        [
+            replace(row, sources=(native, frozen)),
+            replace(row, sources=(native, moved)),
+            replace(row, sources=(reference, generated)),
+        ],
+        _VULKAN,
+        workers=1,
+    )
+    assert used == [_VULKAN]
+    assert wrong.outcome == "wrong" and execution.DIVERGED in wrong.detail
+    assert rebound.outcome == "wrong" and execution.REBOUND in rebound.detail
+    assert not missing.runtime and "unexpected native specialization" in missing.unrun

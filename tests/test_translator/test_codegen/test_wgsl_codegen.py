@@ -6334,18 +6334,18 @@ def test_frexp_and_modf_write_through_parameters(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "declaration, call",
+    "declaration, call, written",
     [
-        ("ivec3 e;", "frexp(x, e.x)"),
-        ("ivec4 e;", "frexp(vec2(x), e.xy).x"),
-        ("int e[2];", "frexp(x, e[1])"),
-        ("Parts e;", "modf(x, e.whole)"),
-        ("", "frexp(x, counts[i])"),
-        ("", "frexp(x, shared_exponent)"),
+        ("ivec3 e;", "frexp(x, e.x)", "e.x = _crosstl_ref_"),
+        ("ivec4 e;", "frexp(vec2(x), e.xy).x", "let e_xy: vec2<i32> = _crosstl_ref_"),
+        ("int e[2];", "frexp(x, e[1])", "e[1] = _crosstl_ref_"),
+        ("Parts e;", "modf(x, e.whole)", "e.whole = _crosstl_ref_"),
+        ("", "frexp(x, counts[i])", "counts[i] = _crosstl_ref_"),
+        ("", "frexp(x, shared_exponent)", "shared_exponent = _crosstl_ref_"),
     ],
 )
-def test_frexp_and_modf_refuse_written_arguments_without_a_function_pointer(
-    declaration, call
+def test_frexp_and_modf_write_other_places_through_a_copy(
+    tmp_path, declaration, call, written
 ):
     # A ptr<function, T> argument must be a whole function-scope variable
     # (WGSL 11.3.1), and no pointer may name a vector component (WGSL 8.14).
@@ -6366,10 +6366,9 @@ def test_frexp_and_modf_refuse_written_arguments_without_a_function_pointer(
         }}
     }}
     """
-    with pytest.raises(
-        ValueError, match="a ptr<function, T> argument must be a whole function-scope"
-    ):
-        WGSLCodeGen().generate(parse_shader(code))
+    generated = WGSLCodeGen().generate(parse_shader(code))
+    assert written in generated
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
 def test_wgsl_maps_glsl_imported_fine_and_coarse_fwidth(tmp_path):

@@ -376,12 +376,57 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
     assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
 
 
-def test_pocl_conversion_reference_only_recovers_on_checked_device():
+@pytest.mark.parametrize(
+    "name,group,unchecked,reason",
+    [
+        (
+            "convert_char_sat_rte",
+            "explicit-conversions",
+            "convert_long_sat_rte",
+            "native conversion differs from the expected integer words",
+        ),
+        (
+            "mul_hi",
+            "integer",
+            "upsample",
+            "native signed integer result differs from the expected word",
+        ),
+        (
+            "dot_acc_sat_4x8packed_su_int",
+            "cl_khr_integer_dot_product",
+            "dot_acc_sat",
+            "native packed byte dot product differs from the expected word",
+        ),
+        (
+            "isunordered",
+            "relational",
+            "vector_mask",
+            "native relational result differs from the expected word",
+        ),
+        (
+            "work_group_reduce_max",
+            "work-group",
+            "work_group_barrier",
+            "native work-item or workgroup result differs from the host grid",
+        ),
+        (
+            "get_global_linear_id",
+            "work-item",
+            "get_num_sub_groups",
+            "native work-item or workgroup result differs from the host grid",
+        ),
+        (
+            "sub_group_shuffle_xor",
+            "cl_khr_subgroup_shuffle",
+            "sub_group_reduce_add",
+            "native subgroup result differs from the verified lane layout",
+        ),
+    ],
+)
+def test_pocl_reference_only_recovers_on_checked_device(name, group, unchecked, reason):
     device = "opencl-pocl"
-    message = f"on {device}, native conversion differs from the expected integer words"
-    failed = _supported(
-        "convert_char_sat_rte", group="explicit-conversions", unrun=[message]
-    )
+    message = f"on {device}, {reason}"
+    failed = _supported(name, group=group, unrun=[message])
 
     def scan(**changes):
         return _rows(_row(failed | changes, language="opencl"))
@@ -390,7 +435,7 @@ def test_pocl_conversion_reference_only_recovers_on_checked_device():
     assert finding.key == "probe/opencl/runtime/opencl-pocl"
     assert message in finding.body
     assert not _matrix(_runtime_cell("opencl", failed)).findings
-    assert not scan(name="convert_long_sat_rte").findings
+    assert not scan(name=unchecked).findings
     assert not scan(group="as-type").findings
     assert not scan(category="operator").findings
     assert not scan(unrun=[message.replace(device, "vulkan-lavapipe")]).findings
@@ -399,6 +444,12 @@ def test_pocl_conversion_reference_only_recovers_on_checked_device():
     assert not _plan(scan(), issue)
     assert not _plan(scan(unrun=[]), issue)
     assert not _plan(scan(unrun=[], runtime="vulkan-lavapipe"), issue)
+    unavailable = scan(
+        unrun=[
+            f"on {device}, cannot verify a single PoCL subgroup with consecutive lane IDs"
+        ]
+    )
+    assert not unavailable.findings and not _plan(unavailable, issue)
     assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
 
 

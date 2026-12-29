@@ -103,6 +103,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import (
+    bit_queries,
     executed,
     float_predicates,
     gles_compute,
@@ -118,7 +119,7 @@ from . import (
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
-from .storage_probes import BufferProbe, ConstantProbe, buffer_probe
+from .storage_probes import BufferProbe, VulkanESProbe, buffer_probe
 from .storage_writes import expected as expected_storage_write
 
 # Row comparators with their own native host. Each decides which two-source probes
@@ -1139,6 +1140,7 @@ def _case(
     capture,
     group: int,
     *,
+    bit_query=None,
     slots=None,
     omitted_input=False,
     half_unpack=None,
@@ -1156,6 +1158,8 @@ def _case(
 
     def check(_, output):
         capture[identity] = np.array(output)
+        if bit_query is not None:
+            return bit_queries.check_native(bit_query, capture[identity])
         if receiver and identity.endswith("-native"):
             return receiver.check_native(output)
         if half_square is not None or half_unpack is not None:
@@ -1331,6 +1335,9 @@ def _execute(
             if receiver
             else tuple(probe_inputs(result.feature, name) for name in names)
         )
+        bit_query = bit_queries.prepare(
+            result, runtime, names, data, THREADS, WORDS, _UNWRITTEN
+        )
         classification = float_predicates.prepare(result, runtime, names, data, THREADS)
         write = None
         if runs_as in ("spirv", "glsl") and (
@@ -1441,13 +1448,19 @@ def _execute(
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
             paths.append(path)
-        profiled = isinstance(receiver, ConstantProbe)
+        profiled = isinstance(receiver, VulkanESProbe)
         if profiled:
             native_error, changed = (
                 gles_vulkan.layout_error(
-                    result.feature.name, path, text, _spirv_buffers(text)[0]
+                    result.feature.name,
+                    path,
+                    text,
+                    _spirv_buffers(text)[0],
+                    output=output,
                 )
-                for path, text in zip(paths, texts)
+                for path, text, output in zip(
+                    paths, texts, (False, result.direction == "output")
+                )
             )
             if native_error:
                 skipped[index] = f"its native probe has an unexpected Vulkan interface\n{native_error}"
@@ -1456,7 +1469,11 @@ def _execute(
                 # Reflected bindings could silently follow a misplaced block.
                 # Establish a native verdict before reporting the static disagreement.
                 rebound[index] = f"Translation not dispatched: {changed}"
-        block = profiled or declares_constants(runs_as, paths[0], input_count=len(data))
+        block = (
+            receiver.operation in gles_vulkan.OFFSETS
+            if profiled
+            else declares_constants(runs_as, paths[0], input_count=len(data))
+        )
         constants = CONSTANTS if block else None
         # A subgroup operation's probes run as one workgroup (:mod:`.lanes`), every other probe one per invocation.
         group = THREADS if lanes.cooperative(result.feature) else 1
@@ -1469,6 +1486,17 @@ def _execute(
             if role == "translated" and index in rebound:
                 continue
             identity = f"{index:05d}-{role}"
+            view = write
+            if (
+                role == "translated"
+                and write
+                and result.reference
+                and result.storage_format
+            ):
+                # A raw uchar4 surface write and its normalized reference
+                # must leave the same bytes, each in its own image view.
+                shape, _, layer, texel = write
+                view = (shape, result.storage_format, layer, texel)
             case = _case(
                 identity,
                 path,
@@ -1477,11 +1505,12 @@ def _execute(
                 constants,
                 outputs,
                 group,
+                bit_query=bit_query if role == "native" else None,
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
                 half_unpack=unpack if role == "native" else None,
                 receiver=receiver,
-                storage_write=write,
+                storage_write=view,
                 half_square=square if role == "native" else None,
                 classification=classification if role == "native" else None,
             )
@@ -1497,22 +1526,30 @@ def _execute(
                 language=runs_as, source=text
             )
             if profiled:
-                # A second upload catches a constant folded into the shader.
+                # A second payload catches hard-coded values or exchanged image bindings.
                 second = repeats[identity] = f"alternate-{identity}"
                 probe, payload = receiver.alternate(constants)
-                cases.append(
-                    _case(
-                        second,
-                        path,
-                        runs_as,
-                        data,
-                        payload,
-                        outputs,
-                        group,
-                        slots=case.slots,
-                        receiver=probe,
-                    )
+                alternate = _case(
+                    second,
+                    path,
+                    runs_as,
+                    data,
+                    payload,
+                    outputs,
+                    group,
+                    slots=case.slots,
+                    receiver=probe,
                 )
+                if receiver.operation == gles_vulkan.SHARED_SAMPLER:
+                    alternate.sampled_image_seed = gles_vulkan.SECOND_SEED
+                elif receiver.operation in gles_vulkan.SPECIALIZATIONS:
+                    alternate.specialize_group_x = (
+                        receiver.operation == gles_vulkan.GROUP_X
+                    )
+                    alternate.spec_id_zero = gles_vulkan.SPECIALIZATIONS[
+                        receiver.operation
+                    ]
+                cases.append(alternate)
                 environments[second] = environments[identity]
         if profiled:
             continue  # Both interfaces were checked before dispatch.
@@ -1624,8 +1661,8 @@ def _judge(
             elif result.feature.language == "opencl":
                 stand_in += " The OpenCL C probe requires one work-item per workgroup."
     if rebound:
-        # An OpenCL C argument has no binding number, but the host can supply
-        # its exact format. Require a successful readback of that view and an
+        # A host format or typed store fixes the image view independently
+        # of binding numbers. Require a successful reference readback and an
         # explicit conflicting declaration, never a guessed descriptor.
         format_changed = (
             result.storage_format
@@ -1773,7 +1810,7 @@ def _pass(
 # naga 30 writes ArrayStride on these Workgroup arrays, which spirv-val rejects under
 # VUID-StandaloneSpirv-None-10684. Both WGSL programs still have to pass naga and Tint.
 # These six constructs have a WGSL reference with one input and one invocation per workgroup.
-# For specialization-array-size a native Vulkan reference can also check a WGSL translation.
+# Selected native Vulkan references can also check a WGSL translation.
 _WGSL_SHARED_ARRAYS = frozenset(
     {
         "barrier-in-loop",
@@ -1890,26 +1927,33 @@ def _mixed_wgsl(result: Result) -> bool:
 
 
 def _wgsl_array_output(result: Result) -> bool:
-    """Pairs whose translated specialization array has one invocation per workgroup."""
+    """Pairs with a known input buffer and workgroup size on both runtimes."""
     feature = result.feature
-    if not (
-        result.direction == PAIR
-        and result.into == "wgsl"
-        and not result.reference
-        and feature.language in {"glsl", "gles", "slang", "spirv"}
+    if result.direction != PAIR or result.into != "wgsl" or result.reference:
+        return False
+    if (
+        feature.language in {"glsl", "gles", "slang", "spirv"}
         and feature.category == "compute"
         and feature.name == "specialization-array-size"
         and input_buffers(result.sources[0]) == ("fin",)
     ):
+        size = 1
+    elif (
+        feature.name == "workgroup_memory_barrier_with_group_sync"
+        and lanes.rust_group_barrier(feature)
+        and input_buffers(result.sources[0]) == ("uin",)
+    ):
+        size = THREADS
+    else:
         return False
-    # Dispatch only literal unit groups. A shader with another layout, host overrides
-    # or nested block comments keeps the ordinary Vulkan check.
+    # Dispatch only literal matching groups. A shader with another layout,
+    # host overrides or nested block comments keeps the ordinary Vulkan check.
     source = re.sub(r"//[^\r\n]*", "", result.sources[1])
     sizes = re.findall(r"@\s*workgroup_size\s*\(([^)]*)\)", source)
     return bool(
         "/*" not in result.sources[1]
         and len(sizes) == 1
-        and re.fullmatch(r"\s*1[ui]?(?:\s*,\s*1[ui]?){0,2}\s*", sizes[0])
+        and re.fullmatch(rf"\s*{size}[ui]?(?:\s*,\s*1[ui]?){{0,2}}\s*", sizes[0])
     )
 
 
@@ -2022,7 +2066,23 @@ def _judge_wgsl_output(result, records, index, floating) -> tuple[Result, bool]:
     if not (native.get("inputSHA256") == translated.get("inputSHA256") == digest):
         return checked, False
     bits = words.tolist()
-    values, reason = tint.translation(result.sources[1], bits, count)
+    if lanes.rust_group_barrier(result.feature):
+        # rust_sync.kernel gives each writer a distinct tag and reads the peer
+        # half a workgroup away. A faulty reference cannot judge the translation.
+        tagged = words[:THREADS] + np.arange(THREADS, dtype=np.uint32) * 16
+        peer = np.roll(tagged ^ 1, THREADS // 2)
+        if (
+            floating
+            or exact is not None
+            or within is not None
+            or not np.array_equal(reference[:THREADS], peer)
+        ):
+            return checked, False
+        values, reason = tint.translation(
+            result.sources[1], bits, count, single_group=True
+        )
+    else:
+        values, reason = tint.translation(result.sources[1], bits, count)
     if values is None:
         missing = " (no Vulkan adapter)" if reason == "no Vulkan adapter" else ""
         return (

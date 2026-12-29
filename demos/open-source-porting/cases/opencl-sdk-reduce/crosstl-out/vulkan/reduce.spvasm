@@ -6,7 +6,7 @@ OpCapability Shader
 OpCapability Int64
 %1 = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450
-OpEntryPoint GLCompute %4152 "reduce" %4156 %4166 %4170 %4190
+OpEntryPoint GLCompute %4152 "reduce" %4158 %4167 %4171 %4191
 OpExecutionMode %4152 LocalSize 64 1 1
 OpName %10 "reduce_Args"
 OpMemberName %10 0 "length"
@@ -28,18 +28,18 @@ OpName %37 "shared__1"
 OpName %4144 "a"
 OpName %4145 "b"
 OpName %4150 "shared_"
-OpName %4156 "gl_LocalInvocationID"
-OpName %4158 "lid"
-OpName %4163 "gl_WorkGroupSize"
-OpName %4164 "lsi"
-OpName %4166 "gl_WorkGroupID"
-OpName %4167 "wid"
-OpName %4170 "gl_NumWorkGroups"
-OpName %4171 "wsi"
+OpName %4155 "lid"
+OpName %4158 "gl_LocalInvocationID"
+OpName %4161 "lsi"
+OpName %4164 "gl_WorkGroupSize"
+OpName %4166 "wid"
+OpName %4167 "gl_WorkGroupID"
+OpName %4170 "wsi"
+OpName %4171 "gl_NumWorkGroups"
 OpName %4174 "wg_stride"
 OpName %4178 "valid_count"
-OpName %4190 "gl_LocalInvocationIndex"
-OpName %4191 "cgl_k"
+OpName %4189 "cgl_k"
+OpName %4191 "gl_LocalInvocationIndex"
 OpName %4220 "i"
 OpDecorate %10 Block
 OpMemberDecorate %10 0 Offset 0
@@ -55,11 +55,11 @@ OpDecorate %17 BufferBlock
 OpMemberDecorate %17 0 Offset 0
 OpDecorate %19 DescriptorSet 0
 OpDecorate %19 Binding 1
-OpDecorate %4156 BuiltIn LocalInvocationId
-OpDecorate %4163 BuiltIn WorkgroupSize
-OpDecorate %4166 BuiltIn WorkgroupId
-OpDecorate %4170 BuiltIn NumWorkgroups
-OpDecorate %4190 BuiltIn LocalInvocationIndex
+OpDecorate %4158 BuiltIn LocalInvocationId
+OpDecorate %4164 BuiltIn WorkgroupSize
+OpDecorate %4167 BuiltIn WorkgroupId
+OpDecorate %4171 BuiltIn NumWorkgroups
+OpDecorate %4191 BuiltIn LocalInvocationIndex
 %2 = OpTypeVoid
 %3 = OpTypeBool
 %4 = OpTypeInt 32 1
@@ -1109,15 +1109,15 @@ OpDecorate %4190 BuiltIn LocalInvocationIndex
 %4142 = OpTypeFunction %29 %29 %29
 %4149 = OpTypePointer Workgroup %26
 %4151 = OpTypeFunction %2
-%4154 = OpTypeVector %29 3
-%4155 = OpTypePointer Input %4154
-%4157 = OpTypePointer Function %29
-%4161 = OpConstant %29 64
-%4162 = OpConstant %29 1
-%4163 = OpConstantComposite %4154 %4161 %4162 %4162
+%4154 = OpTypePointer Function %29
+%4156 = OpTypeVector %29 3
+%4157 = OpTypePointer Input %4156
+%4162 = OpConstant %29 64
+%4163 = OpConstant %29 1
+%4164 = OpConstantComposite %4156 %4162 %4163 %4163
 %4176 = OpConstant %29 2
 %4180 = OpTypePointer Uniform %9
-%4189 = OpTypePointer Input %29
+%4190 = OpTypePointer Input %29
 %4205 = OpTypePointer Uniform %4
 %4209 = OpTypePointer Workgroup %4
 %4218 = OpConstant %29 72
@@ -1127,10 +1127,10 @@ OpDecorate %4190 BuiltIn LocalInvocationIndex
 %16 = OpVariable %15 Uniform
 %19 = OpVariable %18 Uniform
 %4150 = OpVariable %4149 Workgroup
-%4156 = OpVariable %4155 Input
-%4166 = OpVariable %4155 Input
-%4170 = OpVariable %4155 Input
-%4190 = OpVariable %4189 Input
+%4158 = OpVariable %4157 Input
+%4167 = OpVariable %4157 Input
+%4171 = OpVariable %4157 Input
+%4191 = OpVariable %4190 Input
 %21 = OpFunction %4 None %20
 %22 = OpFunctionParameter %4
 %23 = OpFunctionParameter %4
@@ -5264,77 +5264,77 @@ OpReturnValue %4148
 OpFunctionEnd
 %4152 = OpFunction %2 None %4151
 %4153 = OpLabel
-%4158 = OpVariable %4157 Function
-%4164 = OpVariable %4157 Function
-%4167 = OpVariable %4157 Function
-%4171 = OpVariable %4157 Function
-%4174 = OpVariable %4157 Function
-%4178 = OpVariable %4157 Function
-%4191 = OpVariable %4157 Function
-%4220 = OpVariable %4157 Function
+%4155 = OpVariable %4154 Function
+%4161 = OpVariable %4154 Function
+%4166 = OpVariable %4154 Function
+%4170 = OpVariable %4154 Function
+%4174 = OpVariable %4154 Function
+%4178 = OpVariable %4154 Function
+%4189 = OpVariable %4154 Function
+%4220 = OpVariable %4154 Function
 %4239 = OpVariable %28 Function
 %7319 = OpVariable %28 Function
-%4159 = OpLoad %4154 %4156
+%4159 = OpLoad %4156 %4158
 %4160 = OpCompositeExtract %29 %4159 0
-OpStore %4158 %4160
-%4165 = OpCompositeExtract %29 %4163 0
-OpStore %4164 %4165
-%4168 = OpLoad %4154 %4166
+OpStore %4155 %4160
+%4165 = OpCompositeExtract %29 %4164 0
+OpStore %4161 %4165
+%4168 = OpLoad %4156 %4167
 %4169 = OpCompositeExtract %29 %4168 0
-OpStore %4167 %4169
-%4172 = OpLoad %4154 %4170
+OpStore %4166 %4169
+%4172 = OpLoad %4156 %4171
 %4173 = OpCompositeExtract %29 %4172 0
-OpStore %4171 %4173
-%4175 = OpLoad %29 %4164
+OpStore %4170 %4173
+%4175 = OpLoad %29 %4161
 %4177 = OpIMul %29 %4175 %4176
 OpStore %4174 %4177
 %4179 = OpLoad %29 %4174
 %4181 = OpAccessChain %4180 %12 %39
 %4182 = OpLoad %9 %4181
 %4183 = OpUConvert %29 %4182
-%4184 = OpLoad %29 %4167
+%4184 = OpLoad %29 %4166
 %4185 = OpLoad %29 %4174
 %4186 = OpIMul %29 %4184 %4185
 %4187 = OpISub %29 %4183 %4186
 %4188 = OpFunctionCall %29 %4143 %4179 %4187
 OpStore %4178 %4188
-%4192 = OpLoad %29 %4190
-OpStore %4191 %4192
+%4192 = OpLoad %29 %4191
+OpStore %4189 %4192
 OpBranch %4193
 %4193 = OpLabel
-%4197 = OpLoad %29 %4191
+%4197 = OpLoad %29 %4189
 %4198 = OpLoad %29 %4178
 %4199 = OpULessThan %3 %4197 %4198
 OpLoopMerge %4196 %4195 None
 OpBranchConditional %4199 %4194 %4196
 %4194 = OpLabel
-%4200 = OpLoad %29 %4167
+%4200 = OpLoad %29 %4166
 %4201 = OpLoad %29 %4174
 %4202 = OpIMul %29 %4200 %4201
-%4203 = OpLoad %29 %4191
+%4203 = OpLoad %29 %4189
 %4204 = OpIAdd %29 %4202 %4203
 %4206 = OpAccessChain %4205 %16 %39 %4204
 %4207 = OpLoad %4 %4206
-%4208 = OpLoad %29 %4191
+%4208 = OpLoad %29 %4189
 %4210 = OpAccessChain %4209 %4150 %4208
 OpStore %4210 %4207
 OpBranch %4195
 %4195 = OpLabel
-%4211 = OpLoad %29 %4191
-%4212 = OpCompositeExtract %29 %4163 0
-%4213 = OpCompositeExtract %29 %4163 1
+%4211 = OpLoad %29 %4189
+%4212 = OpCompositeExtract %29 %4164 0
+%4213 = OpCompositeExtract %29 %4164 1
 %4214 = OpIMul %29 %4212 %4213
-%4215 = OpCompositeExtract %29 %4163 2
+%4215 = OpCompositeExtract %29 %4164 2
 %4216 = OpIMul %29 %4214 %4215
 %4217 = OpIAdd %29 %4211 %4216
-OpStore %4191 %4217
+OpStore %4189 %4217
 OpBranch %4193
 %4196 = OpLabel
-OpMemoryBarrier %4162 %4218
+OpMemoryBarrier %4163 %4218
 OpControlBarrier %4176 %4176 %4219
-OpMemoryBarrier %4162 %4218
+OpMemoryBarrier %4163 %4218
 OpControlBarrier %4176 %4176 %4219
-%4221 = OpLoad %29 %4164
+%4221 = OpLoad %29 %4161
 OpStore %4220 %4221
 OpBranch %4222
 %4222 = OpLabel
@@ -5343,7 +5343,7 @@ OpBranch %4222
 OpLoopMerge %4225 %4224 None
 OpBranchConditional %4228 %4223 %4225
 %4223 = OpLabel
-%4229 = OpLoad %29 %4158
+%4229 = OpLoad %29 %4155
 %4230 = OpLoad %29 %4220
 %4231 = OpULessThan %3 %4229 %4230
 OpSelectionMerge %4232 None
@@ -5352,7 +5352,7 @@ OpBranchConditional %4231 %4233 %4234
 %4235 = OpLoad %29 %4178
 %4236 = OpAccessChain %4205 %12 %43
 %4237 = OpLoad %4 %4236
-%4238 = OpLoad %29 %4158
+%4238 = OpLoad %29 %4155
 %4240 = OpAccessChain %4209 %4150 %39
 %4241 = OpAccessChain %38 %4239 %39
 %4242 = OpLoad %4 %4240
@@ -9453,7 +9453,7 @@ OpStore %7310 %7311
 %7313 = OpLoad %29 %4178
 %7314 = OpAccessChain %4205 %12 %43
 %7315 = OpLoad %4 %7314
-%7316 = OpLoad %29 %4158
+%7316 = OpLoad %29 %4155
 %7317 = OpLoad %29 %4220
 %7318 = OpIAdd %29 %7316 %7317
 %7320 = OpAccessChain %4209 %4150 %39
@@ -13554,7 +13554,7 @@ OpStore %10387 %10388
 OpStore %10390 %10391
 %10392 = OpFunctionCall %4 %31 %7319 %7313 %7315 %7318
 %10393 = OpFunctionCall %4 %21 %7312 %10392
-%10394 = OpLoad %29 %4158
+%10394 = OpLoad %29 %4155
 %10395 = OpAccessChain %4209 %4150 %10394
 OpStore %10395 %10393
 OpBranch %4232
@@ -13570,14 +13570,14 @@ OpBranch %4224
 OpStore %4220 %10398
 OpBranch %4222
 %4225 = OpLabel
-%10399 = OpLoad %29 %4158
+%10399 = OpLoad %29 %4155
 %10400 = OpIEqual %3 %10399 %4227
 OpSelectionMerge %10401 None
 OpBranchConditional %10400 %10402 %10403
 %10402 = OpLabel
 %10404 = OpAccessChain %4209 %4150 %39
 %10405 = OpLoad %4 %10404
-%10406 = OpLoad %29 %4167
+%10406 = OpLoad %29 %4166
 %10407 = OpAccessChain %4205 %19 %39 %10406
 OpStore %10407 %10405
 OpBranch %10401

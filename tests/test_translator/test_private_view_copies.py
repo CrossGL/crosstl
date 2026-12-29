@@ -6,6 +6,7 @@ See :mod:`crosstl.translator.semantics.private_view_copies`.
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.opengl_values import OpenGLPrivatePointerParameterError
 from tests.kernel_value_helpers import kernel_values
 
 HELPERS = """
@@ -40,6 +41,11 @@ CASES = {
         "const uint8_t* p = (const uint8_t*) aux; o[i] += through(p); }",
         # 3 + 0 + 7 + 4, and the lowest byte of both words is higher by i
         [14.0, 16.0, 18.0, 20.0],
+    ),
+    "write through a saved pointer before the copy": (
+        "uint32_t aux[1]; uint32_t* saved = &aux[0]; *saved = x[1]; "
+        "const uint8_t* sc = (const uint8_t*) aux; o[i] = through(sc);",
+        [11.0] * 4,
     ),
     "64-bit integers": (
         "uint32_t aux[4]; for (int n = 0; n < 4; n++) { aux[n] = x[n == 2]; } "
@@ -82,3 +88,38 @@ def test_a_view_that_shares_a_write_is_no_copy(tmp_path, body):
     except ValueError:
         return
     assert "aux_view" not in code
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("uint32_t* saved = aux;", "saved[0] = x[1];"),
+        ("auto saved = aux;", "saved[0] = x[1];"),
+        ("uint32_t* saved = &aux[0];", "*saved = x[1];"),
+        ("uint32_t* saved; saved = aux;", "*saved = x[1];"),
+        ("uint32_t* a = aux; uint32_t* saved = a + 0;", "saved[0] = x[1];"),
+        ("uint8_t* saved = (uint8_t*) aux;", "saved[0] = 18;"),
+        ("uint32_t* saved = aux;", "change(saved, x[1]);"),
+        ("", "put(aux[0], x[1]);"),
+    ],
+)
+def test_a_saved_address_can_change_the_view(tmp_path, before, after):
+    helpers = """
+    __device__ void put(uint32_t& a, uint32_t v) { a = v; }
+    __device__ void change(uint32_t* a, uint32_t v) { a[0] = v; }
+    """
+    source = HELPERS.replace("__global__", helpers + "__global__")
+    source += f"""
+        uint32_t aux[1]; aux[0] = x[0];
+        {before}
+        const uint8_t* sc = (const uint8_t*) aux;
+        {after}
+        o[i] = through(sc);
+    }}
+    """
+    path = tmp_path / "kernel.cu"
+    path.write_text(source)
+    # A snapshot here used to return 3, the sum before the write. Without
+    # the copy the ordinary pointer pass reports the unsupported escape.
+    with pytest.raises(OpenGLPrivatePointerParameterError, match="last.bytes"):
+        crosstl.translate(str(path), backend="opengl", format_output=False)

@@ -79,6 +79,7 @@ from .wgsl_uniform_registers import (
     plan_uniform_registers,
     wgsl_uniform_register_helpers,
 )
+from .wgsl_whole_stage_members import wgsl_stage_structure_helpers
 
 
 class WGSLProgramSectionMixin:
@@ -141,6 +142,7 @@ class WGSLProgramSectionMixin:
         self._frexp_modf_helpers = {}
         self._matrix_inverse_helpers = {}
         self._matrix_operator_helpers = {}
+        self._stage_structure_helpers = {}
         self._matrix_resize_helpers = {}
         self._nan_aware_min_max_helpers = {}
         self._uniform_registers = None
@@ -531,6 +533,9 @@ class WGSLProgramSectionMixin:
         matrix_operator_helpers = wgsl_matrix_operator_helpers(self)
         if matrix_operator_helpers:
             emitted_sections.append(matrix_operator_helpers)
+        stage_structure_helpers = wgsl_stage_structure_helpers(self)
+        if stage_structure_helpers:
+            emitted_sections.append(stage_structure_helpers)
         matrix_resize_helpers = wgsl_matrix_resize_helpers(self)
         if matrix_resize_helpers:
             emitted_sections.append(matrix_resize_helpers)

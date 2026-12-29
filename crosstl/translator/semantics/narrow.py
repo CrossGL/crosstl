@@ -300,15 +300,23 @@ def _exempt(node):
     return node
 
 
+def integer_constant(expr):
+    """The value of an integer literal with or without a minus sign, or ``None``."""
+    negative = isinstance(expr, A.UnaryOpNode) and expr.op == "-"
+    literal = expr.operand if negative else expr
+    if (
+        not isinstance(literal, A.LiteralNode) or type(literal.value) is not int
+    ):  # noqa: E721
+        return None  # A ``bool`` is no number here.
+    return -literal.value if negative else literal.value
+
+
 def normalized(expr, narrow: HubType):
     """``expr`` converted to ``int`` (lane-wise) and reduced modulo 2^bits into ``narrow``'s range."""
     lanes = narrow.lanes
-    if (
-        lanes == 1
-        and isinstance(expr, A.LiteralNode)
-        and type(expr.value) is int  # noqa: E721 - bool literals are not folded
-    ):
-        reduced = expr.value & ((1 << narrow.bits) - 1)
+    number = integer_constant(expr) if lanes == 1 else None
+    if number is not None:
+        reduced = number & ((1 << narrow.bits) - 1)
         if narrow.kind == "i" and reduced >= 1 << (narrow.bits - 1):
             reduced -= 1 << narrow.bits
         folded = A.LiteralNode(abs(reduced), A.PrimitiveType("int"))

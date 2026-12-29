@@ -121,3 +121,88 @@ void main() {
                     rgba = (u, v, 0.375, float(x < 2))
                 expected.extend(struct.pack("<4f", *rgba))
     assert pixels == expected
+
+
+@pytest.mark.parametrize(
+    "memory_model, geometry, expected",
+    [
+        (True, False, ["--vulkan-memory-model"]),
+        (False, True, ["--geometry-shader"]),
+        (True, True, ["--vulkan-memory-model", "--geometry-shader"]),
+    ],
+)
+def test_vulkan_draw_forwards_feature_requirements_to_the_device(
+    tmp_path, monkeypatch, memory_model, geometry, expected
+):
+    feature = "geometry shader support" if geometry else "Vulkan memory model"
+
+    def unsupported(command, **kwargs):
+        assert list(command[6:]) == expected
+        return process.CommandResult(
+            tuple(command),
+            "rejected",
+            3,
+            f"unavailable the device has no {feature}",
+        )
+
+    monkeypatch.setattr(native, "run", unsupported)
+    with pytest.raises(native.RuntimeUnavailable, match=f"no {feature}"):
+        native.execute_vulkan_draw(
+            dict(
+                directory=tmp_path,
+                vertex="v.spv",
+                binary="f.spv",
+                entry="main",
+                colors=1,
+                vulkan_memory_model=memory_model,
+                geometry_shader=geometry,
+            )
+        )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+@pytest.mark.parametrize("mode", ["flat", "noperspective"])
+def test_interpolation_changes_every_pixel_compared_with_smooth(tmp_path, mode):
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    vertex = _module(
+        tmp_path, "tiles.vert", vulkan_draw.vertex(variable_w=mode == "noperspective")
+    )
+    jobs = []
+    for qualifier in (mode, "smooth"):
+        fragment = _module(
+            tmp_path,
+            qualifier + ".frag",
+            f"""#version 450
+layout(location = 0) {qualifier} in vec2 uv;
+layout(location = 0) out vec4 color;
+void main() {{ color = vec4(uv, 0.0, 1.0); }}
+""",
+        )
+        jobs.append(
+            vulkan_draw.stage(
+                tmp_path / qualifier, runtime, vertex, fragment, "main", 1
+            )
+        )
+    records = runtimes.execute(device, jobs, tmp_path)
+    assert all(record["status"] == "executed" for record in records)
+    actual, smooth = (
+        list(struct.iter_unpack("<4f", (job.parent / "pixels.bin").read_bytes()))
+        for job in jobs
+    )
+    assert len(actual) == len(smooth) == 16
+    assert all(a != b for a, b in zip(actual, smooth))
+    if mode == "flat":
+        # Four provoking vertices, with no sample exactly on an edge.
+        uv = [(0, 0), (0, 1), (0.5, 0), (1, 0)]
+        assert actual == [
+            (*uv[i], 0, 1) for i in (0, 0, 2, 2, 0, 1, 2, 3, 0, 1, 2, 3, 1, 1, 3, 3)
+        ]
+    else:
+        assert actual == [
+            ((x + 0.5) / 4, (y + 0.5) / 4, 0, 1) for y in range(4) for x in range(4)
+        ]

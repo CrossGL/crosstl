@@ -254,6 +254,8 @@ def execute_vulkan(job):
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
     directory = Path(job["directory"])
     args = [executable, job["binary"], job["entry"], _groups(job), 1, 1]
+    if "specialization" in job:
+        args.append(f"spec0:{job['specialization']:08x}")
     for binding, filename in zip(
         job["bindings"], buffer_files(len(job["bindings"]) - 1)
     ):
@@ -298,6 +300,10 @@ def execute_vulkan_draw(job):
         job["entry"],
         output,
     ]
+    if job.get("vulkan_memory_model"):
+        args.append("--vulkan-memory-model")
+    if job.get("geometry_shader"):
+        args.append("--geometry-shader")
     identity = _run_vulkan(job, args)
     if not output.is_file() or output.stat().st_size != colors * 4 * 4 * 16:
         raise RuntimeError("Missing or incomplete Vulkan color readback")
