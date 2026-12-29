@@ -510,10 +510,29 @@ For direct ES derivatives, three smooth input planes have distinct, nonzero slop
 axis. Per-pixel outputs expose every signed derivative or absolute width and an independent
 varying in alpha. Pair and IR checks keep the original buffer-based probes.
 
+Direct ES fragment samples use a 16 by 16 RGBA32F texture with five distinct mip levels.
+A four-pixel span selects level two, or level one after projection by two. Signed offsets
+wrap across opposite edges. The worker checks the linked sampler type and unit and every
+channel of each output pixel. The second draw changes the texels on all levels. Pair and
+IR checks retain their storage buffers.
+
 The vertex checks use transform feedback before clipping. Three positions across two instances
 expose both indices, all four position components, point size and signed clip or cull distances.
 Four guard words catch extra writes. Each extension still requires its independent driver
 validation. Position values alone cannot verify an invariant declaration.
+
+Geometry stages receive two primitives with distinct positions, including adjacency vertices
+where required. The worker checks the linked input and output topology, maximum vertices and
+invocation count before drawing. It compares every emitted position in order and the four
+untouched guard words with an independent host calculation. This also checks both invocations
+and all vertices of each line or triangle strip.
+
+Tessellation evaluation uses a companion control stage with one writer per patch constant.
+An independent draw measures the tessellator's input coordinates and primitive order. The
+worker checks linked modes, the mesh, winding and guard words before using these coordinates.
+Power-of-two inputs let the host calculate each expected position exactly, including the
+driver's quantized centre of the fractional-even mesh. Both programs must produce the expected
+bytes in order. A missing or invalid coordinate draw leaves the row unmeasured.
 
 The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a
