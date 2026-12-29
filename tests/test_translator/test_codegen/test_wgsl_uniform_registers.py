@@ -279,3 +279,90 @@ def test_writes_to_register_block_members_stay_refused(tmp_path):
                 "m[0][0] = 1.0; outp[i] = m[1][1];",
             ),
         )
+
+
+def _validate_uniform_spirv(tmp_path, code):
+    # Checking WGSL alone does not exercise the conversion of uniform columns.
+    naga = shutil.which("naga")
+    validator = shutil.which("spirv-val")
+    if not naga or not validator:
+        pytest.skip("requires naga and spirv-val")
+    source = tmp_path / "read.wgsl"
+    binary = tmp_path / "read.spv"
+    source.write_text(code)
+    for command in (
+        [naga, str(source), str(binary)],
+        [validator, "--target-env", "vulkan1.3", str(binary)],
+    ):
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
+def _nested_matrix(tmp_path, columns):
+    path = tmp_path / "read.metal"
+    path.write_text(f"""#include <metal_stdlib>
+using namespace metal;
+struct Params {{ float lead; float{columns}x2 m; float2 tail; }};
+kernel void read_values(constant Params& p [[buffer(0)]], device float* outp [[buffer(1)]],
+                        uint i [[thread_position_in_grid]]) {{
+    outp[0] = p.lead;
+    outp[1] = p.m[0].y;
+    outp[2] = p.m[i + 1].x;
+    outp[3] = p.m[{columns - 1}].y;
+    outp[4] = p.tail.y;
+}}""")
+    return crosstl.translate(str(path), backend="wgsl", format_output=False)
+
+
+@pytest.mark.parametrize("columns", (2, 3, 4))
+def test_two_row_uniform_matrix_in_a_structure_reads_at_its_word_offsets(
+    tmp_path, columns
+):
+    code = _nested_matrix(tmp_path, columns)
+    assert "registers: array<vec4<f32>" in code
+    _validate_uniform_spirv(tmp_path, code)
+
+
+@pytest.mark.parametrize("columns", (2, 3, 4))
+def test_nested_uniform_matrix_columns_and_neighbors_on_vulkan(tmp_path, columns):
+    from tests.kernel_value_helpers import run_code
+
+    # The first column begins at byte 8. Include a distinct padding word,
+    # the two trailing components, and guards after both buffers.
+    data = [float(k) + 0.25 for k in range(16)]
+    last = 2 + 2 * columns
+    source, output = run_code(
+        tmp_path,
+        "wgsl",
+        _nested_matrix(tmp_path, columns),
+        [("f", data), ("f", [-1.0] * 7)],
+        1,
+    )
+    assert source == data
+    assert output == [data[0], data[3], data[4], data[last - 1], data[last + 1], -1, -1]
+
+
+def test_nested_array_of_two_row_matrices_avoids_an_eight_byte_uniform_stride(tmp_path):
+    path = tmp_path / "array.metal"
+    path.write_text("""#include <metal_stdlib>
+using namespace metal;
+struct Params { float2x2 m[2]; float2 tail; };
+kernel void read_values(constant Params& p [[buffer(0)]], device float* outp [[buffer(1)]],
+                        uint i [[thread_position_in_grid]]) {
+    outp[0] = p.m[i][1].x + p.tail.y;
+}""")
+    code = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    assert "registers: array<vec4<f32>" in code
+    _validate_uniform_spirv(tmp_path, code)
+
+
+def test_two_row_matrices_at_the_block_boundary_keep_the_typed_uniform(tmp_path):
+    code = translate_wgsl(
+        tmp_path,
+        compute(
+            "cbuffer Params @binding(3) @buffer_layout(std430) { mat2 m; mat2 a[2]; };",
+            "outp[i] = m[1].x + a[k & 1][0].y;",
+        ),
+    )
+    assert "registers:" not in code
+    _validate_uniform_spirv(tmp_path, code)
