@@ -122,12 +122,14 @@ integer results and negating the finite float makes this store distinguishable f
 memory. The host checks both successful and unsuccessful comparisons, every prior value and
 the remaining padding against the initial buffer. These launches do not test contention.
 
-The scalar WGSL and desktop GLSL atomics that return a word start with a distinct value
+The scalar WGSL, GLSL and GLSL ES atomics that return a word start with a distinct value
 in each destination. A second range receives the complement of the original word. The
 host checks each update, each returned word and the remaining padding independently.
 The WGSL load must leave the destination unchanged. GLSL compare-and-swap sees both a
 matching and a mismatching comparison. The baseline includes the second store so the
-probe's identity still describes the operation under test.
+probe's identity still describes the operation under test. The direct ES host permits
+the second store only at the fixed per-invocation offset. It can observe a dropped
+store without dispatching a translation with an unknown or overlapping address.
 
 HLSL and Slang `sincos` store both sine lanes and both cosine lanes in a four-component output.
 The native check uses double-precision host values at the same binary32 inputs and the existing

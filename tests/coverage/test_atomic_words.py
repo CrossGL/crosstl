@@ -48,7 +48,7 @@ def test_keep_the_returned_word_and_cancel_the_second_store_in_the_baseline(
         assert store in source and store in baseline
     for change in (
         {"group": "other"},
-        {"language": "gles"},
+        {"language": "webgl"},
         {"stage": "fragment"},
         {"name": "atomicStore", "crossgl": "atomicStore"},
         {"counterpart": f.signature},

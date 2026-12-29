@@ -27,7 +27,12 @@ def _row(name="atomicAdd"):
             inputs = 2 if name == "atomicCompSwap" else 1
             params = (Param(word, "inout"),) + (Param(word),) * inputs
         feature = Feature(
-            "gles", "function", name, Signature(word, params), crossgl=name
+            "gles",
+            "function",
+            name,
+            Signature(word, params),
+            crossgl=name,
+            group="atomic-memory-functions" if name in gles_atomics.OPERATIONS else "",
         )
     native = probes.build(feature, "gles").source
     return Result(feature, "output", "supported", sources=(native, native))
@@ -47,6 +52,16 @@ def _run(cases):
 def test_only_known_unsigned_operations_in_private_slots_are_dispatched():
     case = _row()
     assert execution.executable(case)
+    for change in (
+        {"group": "other"},
+        {"category": "operator"},
+        {"stage": "fragment"},
+        {"counterpart": case.feature.signature},
+        {"signature": None},
+    ):
+        assert not execution.executable(
+            replace(case, feature=replace(case.feature, **change))
+        )
     source = case.sources[0]
     for before, after in (
         ("binding = 0", "binding = 1"),
@@ -55,6 +70,9 @@ def test_only_known_unsigned_operations_in_private_slots_are_dispatched():
         ("uint outp", "int outp"),
         ("outp[i]", "outp[0]"),
         ("outp[i]", "outp[i + 1u]"),
+        ("outp[i + 64u]", "outp[i + 1u]"),
+        ("outp[i + 64u]", "outp[i + 128u]"),
+        ("outp[i + 64u] = ~original;", ""),
         ("outp[i]", "uin[i]"),
         ("i + 0u", "i + 80u"),
         ("atomicAdd", "atomicMin"),
@@ -84,6 +102,35 @@ def test_unsigned_wraparound_ordering_and_conditional_updates():
         assert result.tolist() == expected
 
 
+def test_all_storage_atomics_require_the_return_and_a_verified_reference():
+    cases = []
+    for name in sorted(gles_atomics.OPERATIONS):
+        row = _row(name)
+        native = row.sources[0]
+        store = f"outp[i + {execution.THREADS}u] = ~original;"
+        assert store in native
+        inverted = native.replace("~original", "original")
+        missing = native.replace(store, "")
+        unsafe = native.replace(store, "outp[i + 1u] = ~original;")
+        cases.extend(
+            replace(row, sources=pair)
+            for pair in (
+                (native, inverted),
+                (native, missing),
+                (inverted, inverted),
+                (native, unsafe),
+            )
+        )
+    results = _run(cases)
+    for i in range(0, len(results), 4):
+        inverted, missing, reference, unsafe = results[i : i + 4]
+        for wrong in (inverted, missing):
+            assert wrong.runtime == gles_compute.RUNTIME and wrong.outcome == "wrong"
+            assert execution.DIVERGED in wrong.detail
+        assert not reference.runtime and "native atomic return" in reference.unrun
+        assert not unsafe.runtime and "different dispatch" in unsafe.unrun
+
+
 def test_generated_atomic_updates_in_both_directions():
     cases = []
     for name in sorted(
@@ -110,7 +157,9 @@ def test_invalid_reference_cannot_confirm_a_translation_and_dropped_updates_dive
     case = _row("atomicCompSwap")
     native = case.sources[0]
     swapped = native.replace(", a1, a2);", ", a2, a1);")
-    missing = native.replace("atomicCompSwap(outp[i], a1, a2);", "")
+    missing = native.replace(
+        "uint original = atomicCompSwap(outp[i], a1, a2);", ""
+    ).replace("outp[i + 64u] = ~original;", "")
     shifted = native.replace("i + 0u", "i + 1u")
     results = _run(
         [

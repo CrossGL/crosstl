@@ -19,8 +19,10 @@ _UPDATES = {
     "atomicOr",
     "atomicXor",
 }
+UNSIGNED = _UPDATES | {"atomicCompSwap"}
 _RETURNED = {
-    "glsl": ("atomic-memory-functions", "uint", _UPDATES | {"atomicCompSwap"}),
+    "glsl": ("atomic-memory-functions", "uint", UNSIGNED),
+    "gles": ("atomic-memory-functions", "uint", UNSIGNED),
     "wgsl": ("atomics", "int", _UPDATES | {"atomicLoad", "atomicSub"}),
 }
 
@@ -91,16 +93,22 @@ def stores(dialect, arguments, signature, call, baseline):
     ]
 
 
-def _word_buffers(name, dtype, inputs, threads, words, unwritten):
+def seed(old, unwritten):
     """Seed distinct destinations so a constant return or a wrong lane cannot pass."""
+    import numpy as np
+
+    old[:] = np.arange(len(old), dtype=np.uint32)
+    old[1::2] = ~old[1::2]
+    # Match the first comparison operand while keeping distinct later destinations.
+    old[0] = unwritten
+
+
+def _word_buffers(name, dtype, inputs, threads, words, unwritten):
     import numpy as np
 
     initial = np.full(threads * words, unwritten, dtype=np.uint32)
     old = initial[:threads]
-    old[:] = np.arange(threads, dtype=np.uint32)
-    old[1::2] = ~old[1::2]
-    # Match the first comparison operand while keeping distinct later destinations.
-    old[0] = unwritten
+    seed(old, unwritten)
     expected = initial.copy()
     expected[threads : 2 * threads] = ~old
     operand = inputs[:threads]

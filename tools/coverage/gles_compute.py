@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import (
+    atomic_results,
     bit_queries,
     float_results,
     gles_atomics,
@@ -130,6 +131,14 @@ def accepts(result: Result) -> bool:
         return False
     source = result.sources[0]
     inputs = execution.input_buffers(source)
+    if feature.name in gles_atomics.OPERATIONS and (
+        feature.language != "gles"
+        or result.into
+        or result.reference
+        or not atomic_results.accepts(feature)
+        or inputs != ("uin",)
+    ):
+        return False
     if feature.name in float_results.GLES and (
         feature.language != "gles"
         or result.into
@@ -350,7 +359,9 @@ def compare(
         stride = 4 if width == 3 else width
         # Extended integer arithmetic and floating-point decomposition store two
         # three-component vectors per invocation.
-        if bit_reference is not None:
+        if atomic:
+            count = 2 * execution.THREADS
+        elif bit_reference is not None:
             count = bit_reference.size
         elif paired is not None:
             count = execution.THREADS * 8
@@ -359,6 +370,8 @@ def compare(
         initial = np.full(
             count + execution.WORDS, execution._UNWRITTEN, dtype=np.uint32
         )
+        if atomic:
+            atomic_results.seed(initial[: execution.THREADS], execution._UNWRITTEN)
         data = initial.tobytes()
         end = count * 4
         constants = _constants(feature)
@@ -402,12 +415,18 @@ def compare(
             elif atomic:
                 # A conditional update may legitimately leave a slot unchanged. Check
                 # every word and require some updates to have taken effect.
-                old = initial[:count]
+                old = initial[: execution.THREADS]
                 values = np.frombuffer(inputs[0], dtype=np.uint32)
                 expected = gles_atomics.expected(feature, values, old)
-                if np.array_equal(words, old) or not np.array_equal(words, expected):
+                if np.array_equal(expected, old) or not np.array_equal(
+                    words[: execution.THREADS], expected
+                ):
                     return {
                         "unrun": "native atomic update differs from the expected words"
+                    }
+                if not np.array_equal(words[execution.THREADS :], ~old):
+                    return {
+                        "unrun": "native atomic return differs from the expected words"
                     }
             else:
                 # Require every declared component, excluding padding. For structs with

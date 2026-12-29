@@ -487,10 +487,10 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
     name = probe.name
     layout = "its native probe has an invalid layout: "
     if name in gles_atomics.OPERATIONS:
-        return (
-            probe.category == "function"
-            and message == "native atomic update differs from the expected words"
-        )
+        return probe.category == "function" and message in {
+            "native atomic update differs from the expected words",
+            "native atomic return differs from the expected words",
+        }
     if name in gles_atomics.SHARED:
         return (
             probe.category == "compute"
