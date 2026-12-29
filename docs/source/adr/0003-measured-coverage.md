@@ -62,6 +62,12 @@ Input probes are validated by emitting the imported CrossGL back to the source l
 on both the native round trip and the separate CrossGL output probes. Older reports checked OpenCL C input by
 translating to HLSL. The OpenCL C to HLSL cell now measures that translation separately with DXC.
 
+The Mojo coverage job also runs selected host tests with the pinned compiler. For boolean
+vectors it appends one CPU caller to a complete translated module and checks its results
+against the expected truth tables. This covers the generated signatures, scalar broadcasts
+and reductions over the logical lanes of padded vectors. These CPU checks give no GPU
+execution credit. Run them with `CROSSTL_COVERAGE_MOJO=/path/to/mojo python -m tools.coverage.mojo_native`.
+
 The SPIR-V to Metal cell builds the GLSL inputs locally. When DXC or slangc is absent on macOS,
 it can reuse the original assembly from a supported Linux compute input. The published input row
 keeps at most 16 modules of up to 16 KiB each. A digest binds each module to the current probe source,
