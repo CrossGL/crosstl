@@ -804,7 +804,12 @@ def test_scratch_directory_changes_do_not_edit_the_report(path):
     (finding,) = scan("ab0_q123").findings
     issue = _issue(finding)
     assert "ab0_q123" not in finding.body and ":6:6" in finding.body
+    assert path.split("crosstl-coverage")[0] not in finding.body
     assert _plan(scan("xyz98765"), issue) == []
+    other = path.replace("/tmp/", "/home/runner/tmp/").replace(
+        "C:\\Temp\\", "D:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\"
+    )
+    assert _plan(scan("xyz98765", other), issue) == []
     for updated in (
         scan("xyz98765", path.replace("probe.", "other.")),
         scan("xyz98765", path.replace(":6:6", ":7:6")),
@@ -813,13 +818,55 @@ def test_scratch_directory_changes_do_not_edit_the_report(path):
         assert _plan(updated, issue)[0].kind == "edit"
 
 
+def test_reordered_execution_batches_keep_the_route_role_and_location():
+    def scan(path):
+        message = f"{path}:7:15: error: invalid layout"
+        reason = INVALID.replace("invalid layout", message)
+        return _rows(_row(_supported("asfloat16", unrun=[reason]), language="hlsl"))
+
+    first = (
+        r"C:\Users\RUNNER~1\AppData\Local\Temp\crosstl-coverage-execution-2_px8_t5"
+        r"\hlsl\3\00954-native\hlsl\reference\shader.hlsl"
+    )
+    next_run = (
+        r"D:\Temp\crosstl-coverage-execution-abc34567"
+        r"\hlsl\1\00112-native\hlsl\reference\shader.hlsl"
+    )
+    (finding,) = scan(first).findings
+    issue = _issue(finding)
+    assert r"hlsl\native\hlsl\reference\shader.hlsl:7:15" in finding.body
+    assert "RUNNER" not in finding.body and "00954" not in finding.body
+    assert _plan(scan(next_run), issue) == []
+    for part, change in (
+        ("native", "translated"),
+        ("hlsl", "slang"),
+        ("reference", "other"),
+    ):
+        assert _plan(scan(next_run.replace(part, change)), issue)[0].kind == "edit"
+
+
+def test_other_paths_and_diagnostics_keep_their_meaning():
+    source = "at crosstl-coverage-execution/inputs/3/00400-native/a.slang:3:14, unrelated /tmp/file"
+    assert probes._stable(source) == source
+    message = (
+        f"{source}\n  --> /tmp/crosstl-coverage-abc12345/probe.slang:9:5\n"
+        "note: /private/var/tmp/crosstl-coverage-linking-xyz54321/probe.glsl:2"
+    )
+    assert probes._stable(message) == (
+        f"{source}\n  --> crosstl-coverage/probe.slang:9:5\n"
+        "note: crosstl-coverage-linking/probe.glsl:2"
+    )
+
+
 def test_stable_paths_are_used_for_matrix_summaries_and_matching_row_diagnostics():
-    def failure(token, template):
-        reason = f"{template} /tmp/crosstl-coverage-{token}/probe.slang:7:2"
+    def failure(token, template, root="/tmp"):
+        reason = f"{template} {root}/crosstl-coverage-{token}/probe.slang:7:2"
         return _supported("size", unrun=[reason])
 
     row = _row(failure("aaa12345", INVALID), language="slang")
-    first = _runtime_cell("slang", failure("bbb12345", TRANSLATED))
+    first = _runtime_cell(
+        "slang", failure("bbb12345", TRANSLATED, "/home/runner/build")
+    )
     again = _runtime_cell("slang", failure("ccc12345", TRANSLATED))
     (finding,) = _matrix(first).findings
     assert _plan(_matrix(again), _issue(finding)) == []
