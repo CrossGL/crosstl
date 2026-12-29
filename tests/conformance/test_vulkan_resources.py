@@ -402,6 +402,30 @@ def test_manifest_lists_every_descriptor_with_its_texels(tmp_path):
     assert len((tmp_path / "resource1.bin").read_bytes()) == (16 + 4) * 16
 
 
+def test_alternate_texture_payload_does_not_reorder_descriptors(tmp_path):
+    records = vulkan_resources.declarations(_SEPARATE)
+    original = vulkan_resources.manifest(records, tmp_path).read_bytes()
+    paths = [tmp_path / f"resource{i}.bin" for i in (0, 1)]
+    before = [p.read_bytes() for p in paths]
+    vulkan_resources.seed_sampled_images(records, 5)
+    assert vulkan_resources.manifest(records, tmp_path).read_bytes() == original
+    assert "texel_seed" not in records[2]
+    for i, path in enumerate(paths):
+        assert records[i]["ordinal"] == i
+        assert before[i] == vulkan_resources.element_bytes(records[i], i)
+        assert path.read_bytes() == vulkan_resources.element_bytes(records[i], i + 5)
+        assert path.read_bytes() != before[i]
+
+
+@pytest.mark.parametrize("seed", [-1, True, 0.5])
+def test_invalid_image_seeds_are_rejected(seed):
+    records = vulkan_resources.declarations(_SEPARATE)
+    with pytest.raises(InterfaceChanged):
+        vulkan_resources.seed_sampled_images(records, seed)
+    with pytest.raises(InterfaceChanged):
+        vulkan_resources.seed_sampled_images(records[2:], 5)
+
+
 @pytest.mark.parametrize("depth, array", [(0, 1), (1, 0), (1, 1)])
 def test_widened_textures_keep_the_source_rows_and_mip_levels(tmp_path, depth, array):
     source = _SEPARATE.replace("2D 0 0", f"1D {depth} {array}")
@@ -460,6 +484,80 @@ def test_interface_takes_constants_from_another_set_and_refuses_storage_there(tm
         interface(path, "spirv", 1)
 
 
+@pytest.mark.parametrize(
+    "declaration,value,word",
+    [
+        ("OpSpecConstant %int 3", -5, 0xFFFFFFFB),
+        ("OpSpecConstant %float 1.5", -2.25, 0xC0100000),
+        ("OpSpecConstantTrue %bool", False, 0),
+        ("OpSpecConstantFalse %bool", True, 1),
+    ],
+)
+def test_vulkan_specialization_is_an_optional_typed_word(
+    tmp_path, declaration, value, word
+):
+    path = tmp_path / "probe.spvasm"
+    path.write_text(
+        _module(
+            "OpDecorate %k SpecId 0\n",
+            f"%bool = OpTypeBool\n%k = {declaration}\n",
+        )
+    )
+    assert "specialization" not in interface(path, "spirv", 1)
+    assert interface(path, "spirv", 1, spec_id_zero=value)["specialization"] == word
+
+
+def test_vulkan_rejects_missing_ambiguous_or_incompatible_specializations(tmp_path):
+    path = tmp_path / "probe.spvasm"
+    module = _module("OpDecorate %k SpecId 0\n", "%k = OpSpecConstant %int 3\n")
+    for source, value in (
+        (_module(), 5),
+        (module.replace("SpecId 0", "SpecId 1"), 5),
+        (module.replace("SpecId 0", "SpecId 0\nOpDecorate %other SpecId 1"), 5),
+        (module.replace("OpTypeInt 32 1", "OpTypeInt 64 1"), 5),
+        (module, False),
+        (module, 5.0),
+        (module, 2**31),
+        (module, -(2**31) - 1),
+    ):
+        path.write_text(source)
+        with pytest.raises(InterfaceChanged, match="(?i)specialization"):
+            interface(path, "spirv", 1, spec_id_zero=value)
+
+
+def test_vkrun_checks_specialization_arguments_before_dispatch():
+    import subprocess
+
+    from .toolchains import vkrun
+
+    tool = vkrun()
+    if not tool.available:
+        pytest.skip(tool.reason)
+    for arguments in (
+        [""],
+        ["0000000G"],
+        ["-0000001"],
+        ["000000000"],
+        ["00000000"] * 2,
+    ):
+        result = subprocess.run(
+            [
+                *tool.command,
+                "unused.spv",
+                "main",
+                "1",
+                "1",
+                "1",
+                *(f"spec0:{arg}" for arg in arguments),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert result.returncode == 1
+        assert "invalid specialization word" in result.stdout
+
+
 def test_interface_reads_the_workgroup_size_builtin_and_size_ids(tmp_path):
     path = tmp_path / "probe.spvasm"
     spec = _module(
@@ -469,6 +567,8 @@ def test_interface_reads_the_workgroup_size_builtin_and_size_ids(tmp_path):
     )
     path.write_text(spec)
     assert interface(path, "spirv", 1)["group"] == (8, 1, 1)
+    with pytest.raises(InterfaceChanged, match="fixed workgroup"):
+        interface(path, "spirv", 1, spec_id_zero=4)
     identified = _module(
         types="%uint_4 = OpConstant %uint 4\n%uint_1 = OpConstant %uint 1\n"
     ).replace(
@@ -477,6 +577,86 @@ def test_interface_reads_the_workgroup_size_builtin_and_size_ids(tmp_path):
     )
     path.write_text(identified)
     assert interface(path, "spirv", 1)["group"] == (4, 1, 1)
+
+
+_GROUP_X = _module(
+    "OpDecorate %x SpecId 0\nOpDecorate %size BuiltIn WorkgroupSize\n",
+    "%v3 = OpTypeVector %uint 3\n%one = OpConstant %uint 1\n%x = OpSpecConstant %uint 1\n"
+    "%size = OpSpecConstantComposite %v3 %x %one %one\n",
+)
+
+
+def test_specialized_group_x_preserves_the_invocation_count(tmp_path):
+    from .native import _groups
+
+    path = tmp_path / "probe.spvasm"
+    path.write_text(_GROUP_X)
+    default = interface(path, "spirv", 1)
+    assert "specialization" not in default
+    assert _groups(dict(default, threads=64)) == 64
+    for width in (1, 4, 128):
+        abi = interface(path, "spirv", 1, spec_id_zero=width, specialize_group_x=True)
+        assert abi["specialization"] == width and abi["group"] == (width, 1, 1)
+        assert _groups(dict(abi, threads=128)) * width == 128
+
+
+def test_group_x_override_requires_the_exact_axis_and_fixed_other_dimensions(tmp_path):
+    path = tmp_path / "probe.spvasm"
+    for before, after in (
+        ("SpecId 0", "SpecId 1"),
+        ("%x %one %one", "%one %x %one"),
+        ("%x %one %one", "%x %one %x"),
+        ("OpConstant %uint 1", "OpConstant %uint 2"),
+        ("OpSpecConstant %uint 1", "OpSpecConstant %uint 8"),
+        ("OpTypeInt 32 0", "OpTypeInt 32 1"),
+        ("OpSpecConstantComposite", "OpConstantComposite"),
+        ("OpDecorate %size BuiltIn WorkgroupSize", ""),
+    ):
+        assert before in _GROUP_X
+        path.write_text(_GROUP_X.replace(before, after))
+        with pytest.raises(InterfaceChanged):
+            interface(path, "spirv", 1, spec_id_zero=4, specialize_group_x=True)
+    path.write_text(_GROUP_X)
+    for width in (None, False, 4.0, -1, 0, 129):
+        with pytest.raises(InterfaceChanged):
+            interface(path, "spirv", 1, spec_id_zero=width, specialize_group_x=True)
+
+
+def test_incomplete_specialized_workgroups_are_never_dispatched(tmp_path):
+    import numpy as np
+
+    from . import runner
+    from .cases import Case
+
+    path = tmp_path / "probe.spvasm"
+    path.write_text(_GROUP_X)
+    case = Case(
+        "size",
+        "coverage",
+        "size",
+        "size",
+        np.arange(64, dtype=np.float32),
+        np.float32,
+        src=path,
+        lang="spirv",
+        group=1,
+        threads=64,
+        out_count=64,
+        spec_id_zero=3,
+        specialize_group_x=True,
+    )
+    cell = runner.prepare(
+        case,
+        "spirv",
+        "reference",
+        "default",
+        path,
+        {"status": "reference"},
+        environment="",
+        profile="",
+    )
+    assert cell.outcome == "harness-error"
+    assert "whole workgroups" in cell.base["message"]
 
 
 def test_image_atomics_run_ordered(tmp_path):
