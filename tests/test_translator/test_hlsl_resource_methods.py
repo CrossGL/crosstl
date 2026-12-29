@@ -133,7 +133,10 @@ int Barrier(int a, int b) { return a * b; }
 
 @pytest.mark.parametrize("target", LANGUAGES)
 def test_loads_take_unsigned_coordinates_and_an_offset(tmp_path, target):
-    _translated(tmp_path, OFFSET_LOADS, target)
+    code = _translated(tmp_path, OFFSET_LOADS, target)
+    if target == "metal":
+        # Metal adds no signed vector to an unsigned one.
+        assert "t.read(uint2((p.xy + uint2(int2(1, 2)))), uint(0))" in code
 
 
 @pytest.mark.parametrize("target", VALUE_TARGETS)
