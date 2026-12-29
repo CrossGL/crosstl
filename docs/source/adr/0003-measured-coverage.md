@@ -510,6 +510,12 @@ the eight guard words after the array. Bit transfers retain NaN payloads and sig
 Rounding probes include exact ties, and `step` includes equal operands. The scalar
 `distance` result uses three-component differences with exactly representable lengths.
 
+For the unsigned ES atomic AND, OR, XOR and exchange probes, each invocation has a
+distinct preloaded word. The second 64-word region records the complement of the
+returned word. Both regions must match the independent host values. Before a launch
+PoCL must confirm that the size and alignment of `atomic_uint` match those of `uint`.
+These disjoint accesses measure values and do not establish ordering between lanes.
+
 The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global

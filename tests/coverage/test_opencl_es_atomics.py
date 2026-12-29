@@ -2,6 +2,7 @@
 
 import os
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,6 +10,9 @@ from tools.coverage import (
     execution,
     gles_from_opencl,
     gles_opencl_atomics,
+    opencl_atomics,
+    opencl_es_unsigned,
+    opencl_from_gles,
     pairs,
     probes,
     validators,
@@ -174,3 +178,93 @@ def test_es_atomic_updates_and_returned_values_are_checked_independently():
             ), failure
         assert not reference.runtime and "native probe diverged" in reference.unrun
         assert not unsafe.runtime and "indexing" in unsafe.unrun
+
+
+_UNSIGNED = {
+    "atom_and": "atomicAnd",
+    "atom_or": "atomicOr",
+    "atom_xor": "atomicXor",
+    "atom_xchg": "atomicExchange",
+}
+
+
+@pytest.mark.parametrize("name,operation", _UNSIGNED.items())
+def test_unsigned_es_references_check_both_regions_and_untouched_words(name, operation):
+    partner, es = _members(name, operation)
+    assert opencl_from_gles.matches(es, partner)
+    assert not opencl_from_gles.matches(
+        replace(es, signature=partner.signature), partner
+    )
+    source = probes.build(es, "gles").source
+    row = Result(es, "pair", "supported", into="opencl", sources=(source, "kernel"))
+    assert execution.executable(row)
+    assert not execution.executable(
+        replace(row, sources=(source.replace("~original", "original"), "kernel"))
+    )
+    (operand,), initial, expected = opencl_es_unsigned.samples(operation)
+    n = execution.THREADS
+    assert len(operand) == n and len(expected) == 2 * n and len(initial) == 2 * n + 8
+    assert len(set(initial[:n])) == n
+    assert (initial[:n] != expected[:n]).all()
+    assert (initial[n:] == execution._UNWRITTEN).all()
+    assert (expected[n:] == ~initial[:n]).all()
+    assert (expected[n:] != execution._UNWRITTEN).all()
+    record = {"version": "ES", "words": expected.tolist()}
+    assert not opencl_from_gles._unverified(row, record)
+    for i in (0, n - 1, n, 2 * n - 1):
+        changed = expected.tolist()
+        changed[i] ^= 1
+        assert f"Word {i}:" in opencl_from_gles._unverified(
+            row, {**record, "words": changed}
+        )
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PoCL and llvmpipe"
+)
+def test_opencl_preserves_the_es_atomic_result_and_its_prior_word(monkeypatch):
+    rows = []
+    for name, operation in _UNSIGNED.items():
+        partner, es = _members(name, operation)
+        row = pairs.run_pair(es, "gles", "opencl", partner)
+        assert execution.executable(row), row
+        src, kernel = row.sources
+        store = "b1[(i + 64u)] = (~original);"
+        update = next(
+            line for line in kernel.splitlines() if "uint original = atomic_" in line
+        )
+        assert store in kernel
+        rows.extend(
+            (
+                row,
+                replace(row, sources=(src, kernel.replace(store, ""))),
+                replace(
+                    row,
+                    sources=(src, kernel.replace(update, "    uint original = b1[i];")),
+                ),
+                replace(row, sources=(src, kernel.replace("i + 64u", "i + 63u"))),
+                replace(row, sources=(src, kernel.replace("&b1[i]", "&b1[0]"))),
+            )
+        )
+    checked, used = execution.run(rows, opencl_from_gles.RUNTIME)
+    assert set(used) == set(opencl_from_gles.DEVICES)
+    for i in range(0, len(rows), 5):
+        ok, returned, updated, overlap, shared = checked[i : i + 5]
+        assert ok.outcome == "supported" and ok.runtime == opencl_from_gles.RUNTIME, ok
+        assert returned.outcome == "wrong" and "Word 64:" in returned.detail, returned
+        assert updated.outcome == "wrong" and "Word 0:" in updated.detail, updated
+        for unsafe in (overlap, shared):
+            assert not unsafe.runtime and "storage indexing" in unsafe.unrun, unsafe
+
+    def unavailable(context, *, unsigned):
+        assert unsigned
+        raise RuntimeError("unexpected alignment")
+
+    monkeypatch.setattr(opencl_atomics, "check_layout", unavailable)
+    verdict = opencl_from_gles.dispatch(
+        SimpleNamespace(context=None),
+        {"translation": kernel, "inputs": ["uin"]},
+        operation,
+        lambda: pytest.fail("unsigned atomic launch without a proven ABI"),
+    )
+    assert "cannot verify the unsigned atomic layout" in verdict["unrun"]

@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from . import gles_compute
 from . import gles_from_opencl as shared
-from . import opencl_compute, opencl_es_vectors
+from . import opencl_atomics, opencl_compute, opencl_es_unsigned, opencl_es_vectors
 from .model import PAIR
 
 DEVICES = (gles_compute.RUNTIME, opencl_compute.RUNTIME)
@@ -19,6 +19,8 @@ _INDEX = "    uint i = ((uint)(get_global_id(0)));\n"
 
 
 def profile(name):
+    if name in opencl_es_unsigned.FUNCTIONS:
+        return opencl_es_unsigned
     if name in opencl_es_vectors.FUNCTIONS:
         return opencl_es_vectors
     return None
@@ -123,6 +125,13 @@ def dispatch(queue, job, name, started):
     if not _bounded(source, names, name):
         return {"unrun": "unverified OpenCL kernel arguments or storage indexing"}
     check = profile(name)
+    if check is opencl_es_unsigned:
+        try:
+            opencl_atomics.check_layout(queue.context, unsigned=True)
+        except (cl.Error, RuntimeError) as error:
+            return {
+                "unrun": f"cannot verify the unsigned atomic layout: {str(error)[:350]}"
+            }
     inputs = check.samples(name)[:2] if check else shared._inputs(names, name)
     started()
     version = queue.device.version

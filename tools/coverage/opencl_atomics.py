@@ -178,16 +178,17 @@ def _operation(body, returned, *, native):
     return update
 
 
-@lru_cache(maxsize=1)
-def check_layout(context):
-    """Verify the driver's atomic ABI before allocating the signed slots."""
+@lru_cache(maxsize=2)
+def check_layout(context, *, unsigned=False):
+    """Verify the driver's atomic ABI before allocating the signed or unsigned slots."""
     import pyopencl as cl
 
+    word = "uint" if unsigned else "int"
     cl.Program(
         context,
-        """
-        _Static_assert(sizeof(atomic_int) == sizeof(int), "signed atomic slots must be 32-bit words");
-        _Static_assert(_Alignof(atomic_int) == _Alignof(int), "signed atomic and plain words must align alike");
+        f"""
+        _Static_assert(sizeof(atomic_{word}) == sizeof({word}), "atomic slots must be 32-bit words");
+        _Static_assert(_Alignof(atomic_{word}) == _Alignof({word}), "atomic and plain words must align alike");
         """,
     ).build(options=["-cl-std=CL3.0"])
 

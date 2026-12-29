@@ -28,11 +28,19 @@ OPERATIONS = {
 def matches(feature, partner):
     # The ES catalog records the unsigned overload. The generated program
     # must declare signed input and output buffers for the OpenCL kernel.
-    word = Type("uint")
     return (
         feature.name in OPERATIONS
         and opencl_atomics.returns_word(feature)
-        and partner.name == partner.crossgl == feature.crossgl
+        and partner.name == feature.crossgl
+        and unsigned(partner)
+    )
+
+
+def unsigned(partner):
+    word = Type("uint")
+    return (
+        partner.name in OPERATIONS.values()
+        and partner.name == partner.crossgl
         and partner.stage == "compute"
         and partner.category == "function"
         and partner.group == "atomic-memory-functions"
@@ -72,7 +80,7 @@ def bounded(body):
     return not re.search(r"\b(?:fin|iin|outp|i)\b|#", rest)
 
 
-def samples(name):
+def unsigned_samples(operation):
     """Use different low-bit patterns so every update changes the preloaded word."""
     import numpy as np
 
@@ -82,5 +90,11 @@ def samples(name):
     old = (lane << 8) | ((lane & 1) << 31) | 5
     operand = (lane << 8) | (lane << 16) | ((lane & 2) << 30) | 3
     # Exchange and bitwise operations are identical on signed and unsigned bits.
-    updated = gles_atomics.expected(OPERATIONS[name], operand, old)
+    return operand, old, gles_atomics.expected(operation, operand, old)
+
+
+def samples(name):
+    import numpy as np
+
+    operand, old, updated = unsigned_samples(OPERATIONS[name])
     return operand.view(np.int32), old, np.concatenate((updated, old))

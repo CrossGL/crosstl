@@ -224,7 +224,9 @@ def dispatch(driver, identity, job):
         ("x", "1") not in dimensions
         or any(size != "1" for _, size in dimensions)
         or len(declarations) != len(gles_compute._BLOCK.findall(source))
-        or gles_compute._extra_resources(resources, job["feature"])
+        or gles_compute._extra_resources(
+            resources, job["feature"], native=bool(job.get("native"))
+        )
     ):
         return {"unrun": "unverified ES storage layout or workgroup"}
     if sorted(declarations) != [
