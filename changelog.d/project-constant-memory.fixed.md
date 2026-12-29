@@ -1,0 +1,1 @@
+CUDA and HIP projects now report the initial value and binding of `__constant__` scalars with 32-bit literal defaults on Metal, DirectX, WGSL, OpenGL and Vulkan. Runtime fixtures can replace a value for one dispatch without affecting later runs.

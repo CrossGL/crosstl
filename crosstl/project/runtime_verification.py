@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 
+from crosstl.project import constant_memory
 from crosstl.project.buffer_requirements import valid_minimum_binding_size
 from crosstl.project.directx_toolchain import (
     dxc_compiler_arguments_for_source,
@@ -6542,14 +6543,26 @@ def _runtime_bound_resources(
     artifact: Mapping[str, Any],
 ) -> tuple[tuple[RuntimeBoundResource, ...], list[dict[str, Any]]]:
     input_values, output_values = _runtime_fixture_values_by_name(fixture)
+    defaults = constant_memory.defaults(artifact)
     bindings: list[RuntimeBoundResource] = []
     diagnostics: list[dict[str, Any]] = []
     for binding in contract.resource_bindings:
-        initial_value, _ = _runtime_resource_value(binding, input_values)
+        default = constant_memory.for_binding(defaults, artifact.get("target"), binding)
+        initial_value, _ = _runtime_resource_value(
+            binding, input_values, symbol=default["name"] if default else None
+        )
         expected_output, _ = _runtime_resource_value(binding, output_values)
         access = _runtime_resource_access(binding.access)
         if access == "read":
             value, source = initial_value, "input"
+            if default and value is None:
+                initial_value = value = RuntimeValue(
+                    name=default["name"],
+                    dtype=default["dtype"],
+                    shape=(1,),
+                    values=[default["value"]],
+                )
+                source = "constant-memory-default"
         elif access == "write":
             value, source = expected_output, "expectedOutput"
         elif access == "read_write":
@@ -6560,6 +6573,25 @@ def _runtime_bound_resources(
             source = "input" if initial_value is not None else "expectedOutput"
 
         binding_diagnostics: list[dict[str, Any]] = []
+        if (
+            default
+            and source == "input"
+            and (
+                _runtime_compatible_dtype(value.dtype) != default["dtype"]
+                or value.shape not in ((), (1,))
+                or len(flatten_values(value.values)) != 1
+            )
+        ):
+            diagnostic = _runtime_execution_diagnostic(
+                "error",
+                "project.runtime-verification.resource-value-incompatible",
+                f"Constant memory '{default['name']}' needs one {default['dtype']} value.",
+                artifact,
+                resource=_runtime_resource_binding_name(binding),
+                binding=binding.to_json(),
+            )
+            diagnostics.append(diagnostic)
+            binding_diagnostics.append(diagnostic)
         allocation, allocation_mismatches = _runtime_resource_allocation_view(
             binding,
             initial_value=initial_value,
@@ -7279,13 +7311,18 @@ def _runtime_scalar_layout_signature(metadata: Mapping[str, Any]) -> dict[str, A
 def _runtime_resource_value(
     binding: RuntimeResourceBinding,
     values_by_name: Mapping[str, tuple[RuntimeValue, str]],
+    *,
+    symbol: str | None = None,
 ) -> tuple[RuntimeValue | None, str | None]:
     candidate_names = []
-    for value in (binding.value, binding.name, binding.binding_id):
+    for value in (binding.value, binding.name, binding.binding_id, symbol):
         if isinstance(value, str) and value not in candidate_names:
             candidate_names.append(value)
     for candidate in candidate_names:
-        for lookup_name in _runtime_resource_lookup_names(candidate):
+        # A constant's source symbol is exact. Shortening every generated
+        # "name_block" to "block" could bind an unrelated kernel parameter.
+        names = (candidate,) if symbol else _runtime_resource_lookup_names(candidate)
+        for lookup_name in names:
             match = values_by_name.get(lookup_name)
             if match is not None:
                 return match

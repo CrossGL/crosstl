@@ -137,7 +137,7 @@ from crosstl.integral_literals import (
     parse_c_family_integral_expression,
     parse_c_family_integral_literal,
 )
-from crosstl.project import preprocessed_locations
+from crosstl.project import constant_memory, preprocessed_locations
 from crosstl.project.directx_toolchain import (
     directx_target_profiles_for_source,
     dxc_file_path,
@@ -2059,6 +2059,7 @@ REPORT_HASH_FIELDS = frozenset(("algorithm", "value"))
 REPORT_ARTIFACT_PROVENANCE_FIELDS = frozenset(
     (
         "pipeline",
+        constant_memory.DEFAULTS,
         "intermediate",
         "dispatchRegion",
         "dispatchRegionProgram",
@@ -28135,6 +28136,7 @@ def _crossgl_ast_for_project_target(
     word_views: bool = False,
     narrow_buffer_layout: str = "widened",
     imported_only: bool = False,
+    provenance: dict[str, Any] | None = None,
 ) -> Any:
     register_default_sources()
     source_spec = SOURCE_REGISTRY.get(source_backend)
@@ -28195,7 +28197,8 @@ def _crossgl_ast_for_project_target(
     keep_native_matrices(ast, profile or target)
     request_draw_bases(ast, profile)
     request_vulkan_hlsl(ast, profile or target)
-    apply_rule_carrying(ast, original_source_backend, target, entry_point)
+    with constant_memory.record(provenance):
+        apply_rule_carrying(ast, original_source_backend, target, entry_point)
     return ast
 
 
@@ -30723,6 +30726,7 @@ def _translate_project_impl(
                     crossgl_ast = None
                     import_crossgl_ast = functools.partial(
                         _crossgl_ast_for_project_target,
+                        provenance=artifact["provenance"],
                         profile=profile,
                         input_path=translation_input_path,
                         source_backend=translation_source_backend,
@@ -31177,7 +31181,9 @@ def _translate_project_impl(
                         )
                         keeps_source_bytes = kept_source_bytes(crossgl_ast)
                     else:
-                        with recording_helper_specializations() as copies:
+                        with constant_memory.record(
+                            artifact["provenance"]
+                        ), recording_helper_specializations() as copies:
                             with recording_kept_source_bytes() as kept:
                                 with deferring_undeclared_identifier_refusals() as deferred:
                                     generated_source = translate(
@@ -33914,7 +33920,8 @@ def _runtime_manifest_reflected_host_interface(
     ):
         return None
     normalized_target = _normalized_targets([str(target)])[0]
-    if normalized_target not in {
+    wgsl_defaults = normalized_target == "wgsl" and constant_memory.defaults(artifact)
+    if not wgsl_defaults and normalized_target not in {
         "directx",
         "metal",
         "opengl",
@@ -33925,6 +33932,10 @@ def _runtime_manifest_reflected_host_interface(
     artifact_path = (root_path / str(path)).resolve()
     if not _is_relative_to(artifact_path, root_path) or not artifact_path.is_file():
         return None
+    if wgsl_defaults:
+        return _runtime_host_interface_from_wgsl_source(
+            artifact_path.read_text(encoding="utf-8"), source="compiled-artifact"
+        )
     catalog_entry = _runtime_adapter_catalog_entry(normalized_target)
     return reflect_target_host_interface(
         artifact_path,
@@ -33945,6 +33956,8 @@ def _runtime_manifest_host_interface(
     source_interfaces: dict[tuple[Any, ...], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any] | None:
     reflected = _runtime_manifest_reflected_host_interface(root_path, artifact)
+    if reflected:
+        constant_memory.attach(artifact, reflected.get("resources", ()))
     if source_interfaces is None:
         source_interface = _runtime_manifest_source_host_interface(root_path, artifact)
     else:
@@ -48699,6 +48712,12 @@ def _provenance_contract_reasons(
         if require_closed_fields
         else []
     )
+    if constant_memory.DEFAULTS in provenance and not constant_memory.defaults(
+        artifact
+    ):
+        reasons.append(
+            f"{prefix}.{constant_memory.DEFAULTS} must describe CUDA or HIP scalar constant memory"
+        )
     if "softwareSubgroupPolicy" in provenance:
         reasons.extend(
             _software_subgroup_policy_contract_reasons(

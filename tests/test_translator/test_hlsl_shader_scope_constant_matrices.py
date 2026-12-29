@@ -106,10 +106,7 @@ def _compile(tmp_path, hlsl):
 
 def test_static_const_matrix_is_declared_and_multiplied_with_mul(tmp_path):
     hlsl = _translate(tmp_path, STATIC_CONST, ".cgl", "directx")
-    assert (
-        "static const float2x2 ROTATE = transpose(float2x2(0.5, -1.0, 2.0, 1.5));"
-        in hlsl
-    )
+    assert "static const float2x2 ROTATE = float2x2(0.5, 2.0, -1.0, 1.5);" in hlsl
     assert "mul(ROTATE, float2(values[i], 1.0)).x" in hlsl
     _compile(tmp_path, hlsl)
 
@@ -126,10 +123,7 @@ def test_matrix_elements_and_fields_of_compile_time_aggregates(tmp_path):
     hlsl = _translate(tmp_path, AGGREGATES, ".cgl", "directx")
     assert "static const float3x3 STACK[2] = {" in hlsl
     assert "transpose(float3x3(float3(1.0, 2.0, 3.0), float3(4.0, 5.0, 6.0)" in hlsl
-    assert (
-        "static const Frame FRAME = {transpose(float2x2(1.0, 2.0, 3.0, 4.0)), 0.5};"
-        in (hlsl)
-    )
+    assert "static const Frame FRAME = {float2x2(1.0, 3.0, 2.0, 4.0), 0.5};" in (hlsl)
     assert "mul(STACK[1], float3(values[i], 1.0, 0.0))" in hlsl
     assert "mul(FRAME.basis, a.xy)" in hlsl
     _compile(tmp_path, hlsl)
@@ -147,8 +141,8 @@ def test_hlsl_import_reads_one_matrix_constructor_per_array_element(tmp_path):
 def test_hlsl_constant_matrices_round_trip_to_hlsl(tmp_path):
     crossgl = _translate(tmp_path, HLSL_SOURCE, ".hlsl", "cgl")
     hlsl = _translate(tmp_path, crossgl, ".cgl", "directx")
-    assert "static const float2x2 R = transpose(float2x2(0.5, 2.0, -1.0, 1.5));" in hlsl
-    assert "transpose(float3x3(1, 4, 7, 2, 5, 8, 3, 6, 9))" in hlsl
+    assert "static const float2x2 R = float2x2(0.5, -1.0, 2.0, 1.5);" in hlsl
+    assert "float3x3(1, 2, 3, 4, 5, 6, 7, 8, 9)" in hlsl
     assert "mul(R, float2(values[i], 1.0))" in hlsl
     assert "mul(STACK[1], float3(v, 1.0))" in hlsl
     _compile(tmp_path, hlsl)

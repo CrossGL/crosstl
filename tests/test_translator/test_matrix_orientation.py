@@ -23,6 +23,7 @@ from crosstl.translator.matrix_shape import (
     crossgl_matrix_shape,
 )
 from crosstl.translator.parser import Parser
+from tests.kernel_value_helpers import kernel_values
 from tests.test_translator.test_memory_views import _assembly, _run, _vulkan_runtime
 from tools.coverage import lowering
 
@@ -86,17 +87,73 @@ def test_linear_algebra_product_types(left, right, product):
 def test_hlsl_declares_rows_by_columns_and_lowers_columns():
     hlsl = HLSLCodeGen().generate(parse(SHADER))
 
-    assert "float3x2 m = transpose(float2x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0));" in hlsl
+    assert "float3x2 m = float3x2(1.0, 4.0, 2.0, 5.0, 3.0, 6.0);" in hlsl
     assert "float3x3 d = float3x3(2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0);" in hlsl
     # A constant column is a matrix swizzle, a dynamic one goes through transpose() or a setter.
     assert "float3 c1 = m._m01_m11_m21;" in hlsl
     assert "float3 ck = transpose(m)[k];" in hlsl
     assert "m = __crossgl_set_column_float3x2(m, k, float3(7.0, 8.0, 9.0));" in hlsl
     assert "m[2][0] = 10.0;" in hlsl
-    assert "float3x2 g = transpose(float2x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0));" in hlsl
+    assert "float3x2 g = float3x2(1.0, 4.0, 2.0, 5.0, 3.0, 6.0);" in hlsl
     assert "float3 mv = mul(m, float2(1.0, 10.0));" in hlsl
     assert "int(2)" in hlsl
     assert "loaded[0][1]" in hlsl
+
+
+@pytest.mark.parametrize("generator", [HLSLCodeGen, SlangCodeGen])
+def test_literal_constructors_write_rows_without_reordering_calls(generator):
+    source = """
+shader Literals {
+    compute {
+        buffer float* dst;
+        void main() {
+            int i = 0;
+            mat3x2 a = mat3x2(1.0, -2.0, 3.0, 4.0, 5.0, 6.0);
+            mat2 b = mat2(1.0, float(i++), 3.0, 4.0);
+            dst[0] = a[1][0] + b[0][1];
+        }
+    }
+}
+"""
+    code = generator().generate(parse(source))
+    assert "float2x3 a = float2x3(1.0, 3.0, 5.0, -2.0, 4.0, 6.0);" in code
+    assert "float2x2 b = transpose(float2x2(1.0, float(i++), 3.0, 4.0));" in code
+    assert code.count("i++") == 1
+
+
+def test_hlsl_pads_literal_columns_before_arranging_the_rows():
+    source = SHADER.replace("{{1.0, 2.0, 3.0}, {4.0, 5.0, 6.0}}", "{{1.0, -2.0}}")
+    hlsl = HLSLCodeGen().generate(parse(source))
+    assert (
+        "float3x2 g = float3x2(1.0, float(0), -2.0, float(0), float(0), float(0));"
+        in hlsl
+    )
+
+
+@pytest.mark.parametrize("target", ["directx", "slang"])
+def test_literal_matrix_products_keep_their_columns(tmp_path, target):
+    source = """
+shader Products {
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer float* dst;
+        void main() {
+            mat2x3 m = mat2x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0);
+            vec3 c = m * vec2(2.0, 3.0);
+            vec2 r = vec3(2.0, 3.0, 5.0) * m;
+            mat2x3 p = m * mat2(2.0, 3.0, 5.0, 7.0);
+            dst[0] = c.x; dst[1] = c.y; dst[2] = c.z;
+            dst[3] = r.x; dst[4] = r.y;
+            dst[5] = p[0].x; dst[6] = p[0].y; dst[7] = p[0].z;
+            dst[8] = p[1].x; dst[9] = p[1].y; dst[10] = p[1].z;
+        }
+    }
+}
+"""
+    (out,) = kernel_values(
+        tmp_path, source, target, [("f", [-1.0] * 14)], 1, suffix=".cgl"
+    )
+    assert list(out) == [14, 19, 24, 23, 53, 14, 19, 24, 33, 45, 57, -1, -1, -1]
 
 
 def test_hlsl_storage_block_matrices_are_stored_by_column():
@@ -210,10 +267,7 @@ def test_hlsl_half_matrix_constructors_fill_columns(tmp_path):
 
     assert "float16_t2x2 columns = transpose(float16_t2x2(a, b));" in hlsl
     # f16mat2x3 is float16_t3x2 in HLSL: two columns of three rows.
-    assert (
-        "float16_t3x2 scalars = transpose(float16_t2x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0));"
-        in hlsl
-    )
+    assert "float16_t3x2 scalars = float16_t3x2(1.0, 4.0, 2.0, 5.0, 3.0, 6.0);" in hlsl
     assert (
         "float16_t3x3 diagonal = float16_t3x3(s, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, s);"
         in hlsl

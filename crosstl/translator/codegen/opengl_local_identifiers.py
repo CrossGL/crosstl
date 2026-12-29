@@ -42,6 +42,27 @@ class OpenGLLocalIdentifierMixin:
     """Local identifier members of ``GLSLCodeGen``."""
 
     def glsl_scalar_array_view_locals(self, function, *, lexical=None):
+        # Only bare address arguments can create a one-element view.
+        # Find them before building the call-site and declaration maps.
+        addressed_calls = []
+        for call in self.walk_ast(getattr(function, "body", [])):
+            if not isinstance(call, FunctionCallNode):
+                continue
+            arguments = list(
+                getattr(call, "arguments", getattr(call, "args", [])) or []
+            )
+            indices = [
+                index
+                for index, argument in enumerate(arguments)
+                if isinstance(argument, UnaryOpNode)
+                and self.map_operator(argument.op) == "&"
+                and isinstance(argument.operand, (IdentifierNode, VariableNode))
+            ]
+            if indices:
+                addressed_calls.append((call, arguments, indices))
+        if not addressed_calls:
+            return {}
+
         lexical = lexical or self.glsl_scalar_array_view_lexical_bindings(function)
         lexical_bindings = lexical["call_bindings"]
         lexical_call_source_types = lexical["call_source_types"]
@@ -109,22 +130,12 @@ class OpenGLLocalIdentifierMixin:
             )
 
         views = {}
-        for call in self.walk_ast(getattr(function, "body", [])):
-            if not isinstance(call, FunctionCallNode):
-                continue
+        for call, arguments, indices in addressed_calls:
             function_name = self.function_call_name(call)
-            arguments = list(
-                getattr(call, "arguments", getattr(call, "args", [])) or []
-            )
             bindings = lexical_bindings.get(id(call), {})
             addressed_candidates = []
-            for index, argument in enumerate(arguments):
-                if not (
-                    isinstance(argument, UnaryOpNode)
-                    and self.map_operator(argument.op) == "&"
-                    and isinstance(argument.operand, (IdentifierNode, VariableNode))
-                ):
-                    continue
+            for index in indices:
+                argument = arguments[index]
                 name = getattr(argument.operand, "name", None)
                 binding_id = bindings.get(index)
                 binding = all_declarations.get(binding_id)

@@ -83,6 +83,10 @@ def test_fragment_compares_coordinates_discards_flat_values_and_each_attachment(
         ("flat-interpolation", "vec4(uv,", "vec4(uv.yx,"),
         ("fragment-coordinate", "gl_FragCoord.z", "0.0"),
         ("fragment-coordinate", "gl_FragCoord.xy", "gl_FragCoord.yx"),
+        ("point-coordinate", "gl_PointCoord", "gl_PointCoord.yx"),
+        ("point-coordinate", "gl_PointCoord, uv.x", "gl_PointCoord, 0.25"),
+        ("primitive-id", "float(gl_PrimitiveID)", "0.0"),
+        ("fragment-depth", "uv.x * 0.5", "uv.y * 0.5"),
         (
             "multiple-render-targets",
             "extra = vec4(uv.y, uv.x",
@@ -106,13 +110,49 @@ def test_fragment_compares_coordinates_discards_flat_values_and_each_attachment(
         assert wrong.outcome == "wrong" and execution.DIVERGED in wrong.detail, wrong
         if wrong.feature.name == "multiple-render-targets":
             assert "attachment 1" in wrong.detail
-        if wrong.feature.name == "front-facing":
+        if wrong.feature.name in {"front-facing", "primitive-id"}:
             assert "Draw 1" in wrong.detail
         assert (
             failed.linked
             and not failed.runtime
             and gles_fragments.NATIVE_MISMATCH in failed.unrun
         ), failed
+
+
+def test_depth_is_exact_on_both_windings_and_rejects_a_lost_depth_write():
+    cases = []
+    for direction in ("input", "output"):
+        row = _row("fragment-depth", direction)
+        native, translated = row.sources
+        (write,) = (
+            line for line in translated.splitlines() if "gl_FragDepth =" in line
+        )
+        for replacement in (
+            "",
+            "gl_FragDepth = uintBitsToFloat(floatBitsToUint(uv.x * 0.5 + 0.25) + 1u);",
+            "gl_FragDepth = gl_FrontFacing ? uv.x * 0.5 + 0.25 : 0.0;",
+        ):
+            cases.append(
+                replace(row, sources=(native, translated.replace(write, replacement)))
+            )
+    results = _run(cases)
+    assert len(results) == len(cases)
+    for i, wrong in enumerate(results):
+        assert wrong.outcome == "wrong" and execution.DIVERGED in wrong.detail, wrong
+        assert ("Draw 1" if i % 3 == 2 else "Draw 0") in wrong.detail
+
+
+def test_depth_comparison_and_point_footprints_have_independent_clear_regions():
+    np = pytest.importorskip("numpy")
+    clear = np.array(gles_fragments._CLEAR)
+    depth = gles_fragments._expected("fragment-depth")
+    assert len(depth) == 4
+    assert np.all(depth[:2, 0, 1:-1, 1:-1, 3] == 1)
+    assert np.all(depth[2:] == clear)
+    points = gles_fragments._expected("point-coordinate")
+    assert (points[0, 0, 1, 1] == (0.125, 0.875, 0.25, 1)).all()
+    assert (points[1, 0, 2, 2] == (0.25, 0.75, 0.75, 1)).all()
+    assert np.sum(np.all(points[1, 0] == clear, axis=-1)) == 32
 
 
 def test_discard_and_border_stay_at_the_sentinel():
@@ -155,11 +195,15 @@ def test_only_direct_vec3_derivatives_use_pixel_gradients(name):
         assert f"vec3 r = {name}(a0);" in direct.source
         assert "outp[i] = r;" in original.source and "outp[" not in direct.source
         assert "uv.x" in direct.source and "uv.y" in direct.source
+    # A desktop derivative may run through Vulkan, never this ES host.
+    desktop = replace(feature, language="glsl")
+    assert not gles_fragments.derivative(desktop)
+    assert not gles_fragments.accepts(replace(row, feature=desktop))
     scalar = Type("float")
     for fields in (
         dict(signature=None),
         dict(signature=Signature(scalar, (Param(scalar),))),
-        dict(language="glsl"),
+        dict(language="crossgl"),
         dict(crossgl=""),
         dict(spelling="other"),
         dict(extension="GL_EXT_other"),

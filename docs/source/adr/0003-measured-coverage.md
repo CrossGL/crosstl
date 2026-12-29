@@ -69,7 +69,12 @@ and reductions over the logical lanes of padded vectors. These CPU checks give n
 execution credit. Run them with `CROSSTL_COVERAGE_MOJO=/path/to/mojo python -m tools.coverage.mojo_native`.
 
 The SPIR-V to Metal cell builds the GLSL inputs locally. When DXC or slangc is absent on macOS,
-it can reuse the original assembly from a supported Linux compute input. The published input row
+it can reuse the original assembly from a supported Linux compute input. For scheduled and manual
+matrix runs, Linux checks these few inputs before measuring its full row. The Metal worker can
+retrieve them independently of when the coverage branch is updated. It retries once after a minute
+if Linux starts later. Only a complete set from the same run, attempt and checkout can be used.
+If neither download provides a verified set, the published inputs must pass the same source,
+recipe and module checks. Neither transfer supplies a verdict. The published input row
 keeps at most 16 modules of up to 16 KiB each. A digest binds each module to the current probe source,
 entry point, compiler version and lowering recipe. The recipe includes the compiler installers,
 lowering and validation code, and the workflow settings for both hosts. After resolving YAML aliases,
@@ -127,6 +132,14 @@ atomic destination. Each invocation writes the returned word into a separate slo
 integer results and negating the finite float makes this store distinguishable from untouched
 memory. The host checks both successful and unsuccessful comparisons, every prior value and
 the remaining padding against the initial buffer. These launches do not test contention.
+
+For 64-bit and floating-point atomics on HLSL's `RWByteAddressBuffer`, the Windows WARP
+worker reads the receiver as well as the ordinary result. A method without a return
+value writes a constant zero to the result buffer. Each of two
+invocations gets a disjoint aligned byte offset. The host checks both 32-bit words
+of 64-bit updates, including a carry and signed comparisons. Conditional stores must
+distinguish a high-word difference or opposite signs of zero. A failed native check or
+incomplete readback supplies no reference for the translation.
 
 The scalar WGSL, GLSL and GLSL ES atomics that return a word start with a distinct value
 in each destination. A second range receives the complement of the original word. The
@@ -424,9 +437,21 @@ viewport inside a 6 by 6 RGBA32F framebuffer with both triangle windings. A host
 checks every component, including discarded pixels, the border, fragment coordinates, flat
 interpolation and both attachments of the multiple-output probe. The native shader must agree
 with this calculation before the translated shader can earn a readback.
+
+A second triangle preceded by an offscreen primitive checks a nonzero primitive ID. Two point
+sizes check the point-coordinate origin, each footprint and the untouched pixels around it.
+For fragment depth, the worker primes each column of a DEPTH_COMPONENT32F attachment with its
+expected value. Both windings must pass the equality test and fail the inequality test while
+depth writes are disabled. This verifies the depth result without relying on the colour alone.
+
 For direct ES derivatives, three smooth input planes have distinct, nonzero slopes along each
 axis. Per-pixel outputs expose every signed derivative or absolute width and an independent
 varying in alpha. Pair and IR checks keep the original buffer-based probes.
+
+The vertex checks use transform feedback before clipping. Three positions across two instances
+expose both indices, all four position components, point size and signed clip or cull distances.
+Four guard words catch extra writes. Each extension still requires its independent driver
+validation. Position values alone cannot verify an invariant declaration.
 
 The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a
@@ -670,6 +695,12 @@ reference at its own slots. The host checks both interfaces and compares the sam
 bytes. An unexpected slot still prevents the comparison. Running the target pair provides
 no evidence of native execution on the source platform.
 
+The `imageStore` and `textureStore` function probes on desktop OpenGL and Vulkan write
+zero to their output buffers. Four invocations write distinct RGBA32F colors to the
+pixels (1, 2), (2, 3), (3, 0) and (0, 1) in a 4 by 4 image. The host checks all four
+colors, the twelve untouched pixels and the four output words. A failed native check
+leaves the comparison unmeasured. The direct OpenGL ES host uses its own two image sizes.
+
 The HLSL `cross` probe writes a `float3` every twelve bytes. The Slang translation requests
 `ScalarDataLayout`. On lavapipe, the harness carries that request into SPIR-V validation only
 after checking both compiled modules. They must bind a float input and a packed `float3` output
@@ -708,6 +739,13 @@ SPIR-V, or 9 for GLSL, GLSL ES and Slang. Rust's `IncrementCounter` only binds t
 counter. Check the complete native queue before comparing those two buffers. All runs
 start from the same nonzero counter. The native result must match the expected bytes
 before the matrix compares the translation.
+
+The Direct3D input and output rows check `Append`, `Consume`, `IncrementCounter` and
+`DecrementCounter` with the same one-invocation fixture. Direct3D attaches the counter
+allocation to the queue's UAV at u8 (u2 for a generated output). The worker reads back
+the result, all three queue elements, the count and its guard. An incorrect native
+index, lost store or damaged guard prevents a comparison. The ordinary multi-threaded
+harness still rejects counter operations whose returned indices depend on thread order.
 
 ### 4. The CrossGL IR is measured as its own row
 

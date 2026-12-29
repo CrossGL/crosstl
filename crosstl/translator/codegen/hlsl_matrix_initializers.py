@@ -4,16 +4,44 @@ GLSL 4.60 section 4.1.11 makes each element of a matrix initializer list one col
 list or a vector, as in ``mat2 m = {vec2(1.0, 0.0), vec2(0.0, x)}``. CrossGL also accepts a flat
 list of scalars, which fills the columns in order. Missing trailing elements are zero.
 
-HLSL constructors fill rows, so the columns are written as the rows of the transposed matrix,
-``transpose(float2x2(...))``, which keeps the elements in evaluation order. A vector column is
+HLSL constructors fill rows. Scalar literals can be written in row order. For other expressions,
+``transpose(float2x2(...))`` keeps the elements in evaluation order. A vector column is
 passed whole: an HLSL matrix constructor takes vectors and spreads their components.
 """
 
 from __future__ import annotations
 
-from ..ast import ArrayLiteralNode
+from ..ast import ArrayLiteralNode, LiteralNode, UnaryOpNode
 
-__all__ = ("hlsl_matrix_aggregate_initializer",)
+__all__ = ("hlsl_matrix_aggregate_initializer", "hlsl_matrix_components")
+
+
+def _scalar_literal(node):
+    if isinstance(node, UnaryOpNode) and node.operator in ("+", "-"):
+        node = node.operand
+    return isinstance(node, LiteralNode) and isinstance(node.value, (int, float))
+
+
+def _literal_column_or_scalar(node):
+    if isinstance(node, ArrayLiteralNode):
+        return all(_scalar_literal(element) for element in node.elements or ())
+    return _scalar_literal(node)
+
+
+def hlsl_matrix_components(scalar, rows, columns, elements, rendered):
+    """Arrange literal components by row, including any trailing zero padding."""
+    # A transpose of a literal matrix can survive in unoptimized Slang SPIR-V.
+    # Only change the order when every element is a literal or a list of literals.
+    if len(rendered) == rows * columns and all(
+        _literal_column_or_scalar(element) for element in elements
+    ):
+        by_row = (
+            rendered[column * rows + row]
+            for row in range(rows)
+            for column in range(columns)
+        )
+        return f"{scalar}{rows}x{columns}({', '.join(by_row)})"
+    return f"transpose({scalar}{columns}x{rows}({', '.join(rendered)}))"
 
 
 def _is_column(codegen, element):
@@ -108,5 +136,4 @@ def hlsl_matrix_aggregate_initializer(codegen, expr, mapped_type):
         )
         missing = expected_count - len(elements)
     rendered.extend(_zeros(codegen, expr, component_type, missing))
-    transposed_type = f"{component_type}{columns}x{rows}"
-    return f"transpose({transposed_type}({', '.join(rendered)}))"
+    return hlsl_matrix_components(component_type, rows, columns, elements, rendered)

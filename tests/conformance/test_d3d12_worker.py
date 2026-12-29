@@ -6,14 +6,12 @@ The worker binds each view at the register the artifact declares with the descri
 without the raw flag is invalid, and WARP then removes the device when the pipeline is created.
 """
 
-import shutil
 import struct
 
 import pytest
 
 from . import native
 from .process import run
-from .runtimes import REPOSITORY
 
 SHADER = b"DXBC" + bytes(60)
 
@@ -177,23 +175,8 @@ def test_readbacks_and_runtime_identity_decode():
 @pytest.mark.parametrize(
     ("kind", "count"), [("raw", 1), ("structured", 1), ("structured", 3)]
 )
-def test_the_worker_accepts_the_request(tmp_path, kind, count):
+def test_the_worker_accepts_the_request(tmp_path, kind, count, d3d12_request_parser):
     """The worker's request parser is portable C++; its ``--validate`` mode runs on any host."""
-    compiler = shutil.which("c++") or shutil.which("clang++") or shutil.which("g++")
-    if compiler is None:
-        pytest.skip("no C++ compiler builds the worker's request parser")
-    worker = tmp_path / "worker"
-    built = run(
-        [
-            compiler,
-            "-std=c++17",
-            REPOSITORY / "crosstl/project/directx_runtime_worker.cpp",
-            "-o",
-            worker,
-        ],
-        timeout=180,
-    )
-    assert built.status == "accepted", built.log
     stride = {"raw": 0, "structured": 4}[kind]
     inputs = [
         {"register": f"t{slot}", "kind": kind, "stride": stride}
@@ -208,6 +191,6 @@ def test_the_worker_accepts_the_request(tmp_path, kind, count):
     _inputs(tmp_path, count)
     request = tmp_path / "request.bin"
     request.write_bytes(native.d3d12_request(job, SHADER)[0])
-    checked = run([worker, request, "--validate"])
+    checked = run([d3d12_request_parser, request, "--validate"])
     assert checked.status == "accepted", checked.log
     assert checked.log.strip() == f"{count + 2} allocations, 1 dispatches"

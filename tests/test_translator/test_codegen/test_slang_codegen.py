@@ -11188,10 +11188,7 @@ def test_matrix_and_non_float_vector_types_emit_slang_names():
     )
     assert "float3x2 nonSquare;" in generated_code
     assert "double2 preciseUV = double2(1.0, 2.0);" in generated_code
-    assert (
-        "double2x2 precise = transpose(double2x2(1.0, 0.0, 0.0, 1.0));"
-        in generated_code
-    )
+    assert "double2x2 precise = double2x2(1.0, 0.0, 0.0, 1.0);" in generated_code
     assert "double3x4 jacobian;" in generated_code
     assert "return mul(m, p);" in generated_code
     assert "dvec2(" not in generated_code

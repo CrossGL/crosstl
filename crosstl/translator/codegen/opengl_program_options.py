@@ -18,6 +18,7 @@ from ..ast import (
     IfNode,
     LiteralNode,
     MatchNode,
+    NamedType,
     PreprocessorNode,
     StageMap,
     TernaryOpNode,
@@ -172,6 +173,7 @@ class OpenGLProgramOptionMixin:
         if selected_stage is not None:
             scoped_ast.stages = StageMap()
             scoped_ast.stages.append(*selected_stage)
+        function_count = len(scoped_ast.functions)
         reachable_names = self.entry_reachable_function_names(
             scoped_ast, selected_function
         )
@@ -216,16 +218,22 @@ class OpenGLProgramOptionMixin:
                 reason="copy-failed",
             )
 
-        reachable_names = self.entry_reachable_function_names(
-            scoped_ast,
-            scoped_entry,
-        )
-        scoped_ast.functions = [
-            function
-            for function in getattr(scoped_ast, "functions", []) or []
-            if function is scoped_entry
-            or getattr(function, "name", None) in reachable_names
-        ]
+        # A batch of compute kernels can arrive with exactly the reachable
+        # helpers already selected. Recheck calls only after a change of scope.
+        if (
+            getattr(ast, "stages", None)
+            or scoped_entry is not selected_function
+            or len(scoped_ast.functions) != function_count
+        ):
+            reachable_names = self.entry_reachable_function_names(
+                scoped_ast, scoped_entry
+            )
+            scoped_ast.functions = [
+                function
+                for function in scoped_ast.functions
+                if function is scoped_entry
+                or getattr(function, "name", None) in reachable_names
+            ]
         for _stage_type, stage in scoped_ast.stages.items():
             stage.local_functions = [
                 function
@@ -245,7 +253,9 @@ class OpenGLProgramOptionMixin:
         functions = list(getattr(ast, "functions", []) or [])
         for _stage_type, stage in getattr(ast, "stages", {}).items():
             functions.extend(getattr(stage, "local_functions", []) or [])
-        functions.append(entry_function)
+        # A stage-qualified function is itself in the module's function list.
+        if not any(function is entry_function for function in functions):
+            functions.append(entry_function)
 
         function_names = {
             getattr(function, "name", None)
@@ -273,10 +283,8 @@ class OpenGLProgramOptionMixin:
                 if isinstance(node, VariableNode) and getattr(node, "name", None)
             )
             referenced_names.update(
-                self.entry_identifier_references(function) - local_names
-            )
-            referenced_types.update(
-                entry_type_references(function, self.entry_ast_nodes)
+                self.entry_identifier_references(function, types=referenced_types)
+                - local_names
             )
         referenced_names.difference_update(function_names)
         referenced_names.update(referenced_types)
@@ -333,10 +341,10 @@ class OpenGLProgramOptionMixin:
                     continue
                 retained_ids.add(declaration_id)
                 referenced_names.update(
-                    self.entry_identifier_references(declaration) - names
-                )
-                referenced_names.update(
-                    entry_type_references(declaration, self.entry_ast_nodes)
+                    self.entry_identifier_references(
+                        declaration, types=referenced_names
+                    )
+                    - names
                 )
                 reached.extend(structures.add(declaration))
                 changed = True
@@ -361,12 +369,15 @@ class OpenGLProgramOptionMixin:
         walk = getattr(root, "walk", None)
         return walk() if callable(walk) else self.walk_ast(root)
 
-    def entry_identifier_references(self, root):
-        return {
-            str(node.name)
-            for node in self.entry_ast_nodes(root)
-            if isinstance(node, IdentifierNode) and getattr(node, "name", None)
-        }
+    def entry_identifier_references(self, root, *, types=None):
+        """Collect value and type names together. Only values can be shadowed by locals."""
+        names = set()
+        for node in self.entry_ast_nodes(root):
+            if isinstance(node, IdentifierNode) and getattr(node, "name", None):
+                names.add(str(node.name))
+            if types is not None and isinstance(node, NamedType) and node.name:
+                types.add(str(node.name))
+        return names
 
     def entry_declaration_names(self, declaration, *, include_members):
         name = getattr(

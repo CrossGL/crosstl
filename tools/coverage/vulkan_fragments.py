@@ -1,11 +1,13 @@
-"""Vulkan fragment comparisons with a fixed, descriptor-free graphics interface."""
+"""Vulkan vertex and fragment comparisons with a fixed, descriptor-free graphics interface."""
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
-from . import lowering, rustgpu, validators
+from . import lowering, rustgpu, validators, vulkan_vertices
 from .model import DIRECTIONS, PAIR, Feature, Result
 
 LANGUAGES = frozenset({"glsl", "hlsl", "slang", "spirv", "wgsl", "rust"})
@@ -42,32 +44,43 @@ PROBES = {
     "fragment-coordinate": "graphics",
     "multiple-render-targets": "graphics",
 }
-NOT_SELECTED = "no Vulkan runtime was selected for a fragment draw"
+NOT_SELECTED = "no Vulkan runtime was selected for a graphics draw"
 
 
 def _supported(language: str, target: str, name: str) -> bool:
     # The regular DirectX and WGSL templates have no rasterized point input.
     # A Vulkan-only DXC output profile does not supply the native HLSL half.
-    if name == "point-coordinate" and language in ("hlsl", "wgsl"):
+    if name in vulkan_vertices.PARAMETERS and (
+        language == "wgsl" or (name == "draw-index" and language == "hlsl")
+    ):
+        return False
+    if name == "cull-distance" and language == "wgsl":
+        return False
+    if name in ("point-coordinate", "point-size") and language in ("hlsl", "wgsl"):
         return False
     if language == "wgsl" and (name == "conservative-depth" or name in _ROUTES):
         return False
     if language == "rust":
-        return (
-            name in rustgpu.FRAGMENT_PROFILES
-            and target == rustgpu.FRAGMENT_PROFILES[name]
-        )
+        return name in rustgpu.DRAW_PROFILES and target == rustgpu.DRAW_PROFILES[name]
     return language in LANGUAGES and target == ""
 
 
 def supports(feature: Feature) -> bool:
     return (
         _supported(feature.language, feature.target, feature.name)
-        and feature.stage == "fragment"
+        and (
+            (
+                feature.stage == "fragment"
+                and PROBES.get(feature.name) == feature.category
+            )
+            or (
+                feature.stage == "vertex"
+                and vulkan_vertices.PROBES.get(feature.name) == feature.category
+            )
+        )
         and feature.signature is None
         and not feature.extension
         and not feature.counterpart
-        and PROBES.get(feature.name) == feature.category
     )
 
 
@@ -139,6 +152,8 @@ def expected(name: str):
     """RGBA32F words in attachment, row, column and channel order, then any depth plane."""
     import numpy as np
 
+    if name in vulkan_vertices.PROBES:
+        return vulkan_vertices.expected(name)
     if name in _SAMPLES:
         return (
             np.asarray(list(_sample_pixels(name)), dtype="<f4").reshape(-1).view("<u4")
@@ -347,11 +362,11 @@ def _vertex(root: Path, location: int, variant: str):
 
 
 def _fixture(source: Path, shader: str):
-    """Build and validate the exact vertex or sample reader module used by the driver."""
+    """Build and validate the exact fixture module used by the driver."""
     root = source.parent
     binary = source.with_suffix(".spv")
     source.write_text(shader)
-    label = "vertex" if source.suffix == ".vert" else "sample reader"
+    label = {".vert": "vertex", ".geom": "geometry", ".frag": "fragment"}[source.suffix]
     for tool, args in (
         ("glslangValidator", ["-V", source, "-o", binary]),
         ("spirv-val", [binary]),
@@ -367,32 +382,44 @@ def _fixture(source: Path, shader: str):
     return binary, ""
 
 
-def _lower(language: str, source: str, profile: str):
+def _lower(language: str, source: str, profile: str, stage="fragment"):
     if language == "spirv":
         return source, ""
     if not lowering.can_lower(language):
         return "", f"the {language} compiler or spirv-dis is unavailable"
     symbol = "main"
     if language == "hlsl":
-        symbol = validators.hlsl_entry(source, "fragment")
+        symbol = validators.hlsl_entry(source, stage)
     elif language == "slang":
-        symbol = validators.slang_entry(source, "fragment")
+        symbol = validators.slang_entry(source, stage)
     return lowering.lower(
         language,
         source,
         symbol,
-        stage="fragment",
+        stage=stage,
+        capture_position=stage == "vertex",
         debug=False,
         keep_bindings=True,
         rust_profile=profile,
     )
 
 
-def _supported_module(assembly: str, profile: str, name: str = "fragment") -> bool:
+def _supported_module(
+    assembly: str,
+    profile: str,
+    name: str = "fragment",
+    *,
+    parameters=False,
+    language="",
+) -> bool:
     """Require only the exact capabilities and extensions the worker enables."""
     capabilities = set(re.findall(r"^\s*OpCapability (\w+)", assembly, re.M))
     extensions = set(re.findall(r'^\s*OpExtension "([^"]+)"', assembly, re.M))
     required = {"Shader"}
+    if parameters:
+        required.add("DrawParameters")
+    if name in ("clip-distance", "cull-distance"):
+        required.add(vulkan_vertices.EXTRA[name])
     if name == "primitive-id":
         required.add("Geometry")
     # Slang's SPIR-V 1.5 uses the dedicated capabilities. The vertex
@@ -408,26 +435,70 @@ def _supported_module(assembly: str, profile: str, name: str = "fragment") -> bo
     if name in ("sample-index", "sample-interpolation"):
         required.add("SampleRateShading")
     if profile:
-        if profile != rustgpu.FRAGMENT_PROFILES.get(name):
+        if profile != rustgpu.DRAW_PROFILES.get(name):
             return False
         required.add("VulkanMemoryModel")
         return capabilities == required and extensions == {
             "SPV_KHR_vulkan_memory_model"
         }
+    if parameters and language == "spirv":
+        # glslang's vertex modules use the core SPIR-V 1.3 instructions.
+        # Older translations also declare the extension. Both require the
+        # capability above and the device's shaderDrawParameters feature.
+        if not extensions:
+            return capabilities == required and bool(
+                re.search(r"^; Version: 1\.[3-6]$", assembly, re.M)
+            )
+        return capabilities == required and extensions == {
+            "SPV_KHR_shader_draw_parameters"
+        }
     return capabilities == required and not extensions
 
 
+@dataclass(frozen=True)
+class _Module:
+    binary: Path
+    symbol: str
+    geometry: bool
+    block_members: int
+    parameters: bool
+
+
 def _module(
-    folder: Path, language: str, source: str, name: str, uv_location: int, profile: str
+    folder: Path,
+    language: str,
+    source: str,
+    name: str,
+    uv_location: int,
+    profile: str,
+    origin: str = "",
 ):
     """Only validated, reflected SPIR-V without host resource requirements can be drawn."""
     from tests.conformance import validators as checks
     from tests.conformance.interface import InterfaceChanged
 
+    vertex = name in vulkan_vertices.PROBES
+    stage = "vertex" if vertex else "fragment"
     if language in ("hlsl", "slang"):
+        code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
+    if vertex and language in ("hlsl", "slang"):
+        semantics = re.findall(r"\bFLOAT4\s+\w+\s*:\s*(\w+)", code.upper())
+        # Explicit source location zero maps to TEXCOORD0. A named
+        # DirectX position or the template's default attribute uses POSITION.
+        semantic = (
+            "TEXCOORD" if origin in ("glsl", "spirv", "rust", "wgsl") else "POSITION"
+        )
+        if [item for item in semantics if not item.startswith("SV_")] not in (
+            [semantic],
+            [semantic + "0"],
+        ):
+            return None, {
+                "outcome": "interface-changed",
+                "message": f"Expected one {semantic}0 input",
+            }
+    elif language in ("hlsl", "slang"):
         # With a single varying DXC can also number TEXCOORD1 as 0.
         # Check the template semantic before relying on its Vulkan location.
-        code = re.sub(r"//[^\n]*|/\*.*?\*/", " ", source, flags=re.S)
         uv = re.findall(r"\bFLOAT2\s+\w+\s*:\s*(\w+)", code.upper())
         if name == "point-coordinate" and language == "slang":
             if uv.count("SV_POINTCOORD") != 1:
@@ -441,12 +512,12 @@ def _module(
                 "outcome": "interface-changed",
                 "message": "Expected one TEXCOORD0 input",
             }
-    text, reason = _lower(language, source, profile)
+    text, reason = _lower(language, source, profile, stage)
     if not text:
         return None, {"outcome": "unavailable", "message": reason}
     folder.mkdir()
-    path = folder / "fragment.spvasm"
-    binary = folder / "fragment.spv"
+    path = folder / f"{stage}.spvasm"
+    binary = folder / f"{stage}.spv"
     path.write_text(text)
     results, _ = checks.validate(
         path, "spirv", binary, "main", environment=validators.spirv_environment([text])
@@ -469,19 +540,30 @@ def _module(
     assembly = module.read_text()
     # A missing primitive input can remove the Geometry capability too.
     # Diagnose the actual layout change before checking device requirements.
+    block_members = 0
+    parameters = False
     try:
-        symbol = entry(assembly, name, uv_location)
+        if vertex:
+            symbol, block_members, parameters = vulkan_vertices.entry(
+                assembly, name, language, origin
+            )
+        else:
+            symbol = entry(assembly, name, uv_location)
     except InterfaceChanged as error:
         return None, {"outcome": "interface-changed", "message": str(error)}
-    if not _supported_module(assembly, profile, name):
+    except vulkan_vertices.IndirectOutput as error:
+        return None, {"outcome": "unavailable", "message": str(error)}
+    if not _supported_module(
+        assembly, profile, name, parameters=parameters, language=language
+    ):
         return None, {
             "outcome": "unavailable",
             "message": (
-                "fragment draw needs additional Vulkan capabilities or extensions"
+                "graphics draw needs additional Vulkan capabilities or extensions"
             ),
         }
     geometry = bool(re.search(r"^\s*OpCapability Geometry$", assembly, re.M))
-    return (binary, symbol, geometry), {}
+    return _Module(binary, symbol, geometry, block_members, parameters), {}
 
 
 def _alternate_centroid(words, inputs):
@@ -556,6 +638,24 @@ def _readback(job, record, key, outputs, name, runtime):
     return dict(outcome="preserved", execution=record)
 
 
+def _variant(name):
+    if name in vulkan_vertices.EXTRA:
+        return "capture-extra"
+    if name in vulkan_vertices.PROBES:
+        return "capture"
+    if name in _SAMPLE_BUILTINS:
+        return "multisample"
+    if name in (
+        "noperspective-interpolation",
+        "centroid-interpolation",
+        "conservative-depth",
+        "point-coordinate",
+        *_ROUTES,
+    ):
+        return name
+    return "fixed"
+
+
 def run(items, selection, root: Path):
     """Return separate draw records. Only immutable compiled modules may be reused."""
     from tests.conformance import runner, runtimes, vulkan_draw
@@ -573,49 +673,69 @@ def run(items, selection, root: Path):
         if device.available
     ]
     if not available:
-        return unavailable("no Vulkan device for fragment comparisons")
+        return unavailable("no Vulkan device for graphics comparisons")
     runtime, device = available[0]
     root.mkdir()
-    vertices = {}
-    reader = None
     modules, jobs, records, outputs = {}, {}, {}, {}
+
+    @cache
+    def fixture(location, variant):
+        if variant == "capture":
+            return _fixture(root / "capture.frag", vulkan_draw.CAPTURE_FRAGMENT)
+        if variant == "capture-extra":
+            return _fixture(
+                root / "capture-extra.frag", vulkan_draw.CAPTURE_EXTRA_FRAGMENT
+            )
+        if variant == "reader":
+            return _fixture(root / "samples.frag", vulkan_draw.SAMPLE_READER)
+        return _vertex(root, location, variant)
+
+    @cache
+    def geometry(count, extra):
+        return _fixture(
+            root / f"capture-{count}-{extra}.geom",
+            vulkan_draw.capture_geometry(block_members=count, extra=extra),
+        )
+
     for i, row in items:
         name = row.feature.name
-        if name in _SAMPLES and reader is None:
-            reader = _fixture(root / "samples.frag", vulkan_draw.SAMPLE_READER)
+        capture = name in vulkan_vertices.PROBES
         source = row.feature.language
         for side, language, text in zip(
             ("native", "translated"), (source, row.into or source), row.sources
         ):
             label = f"{i:05d}-{side}"
-            location = _uv_location(source, language)
-            variant = (
-                name
-                if name in (
-                    "noperspective-interpolation",
-                    "centroid-interpolation",
-                    "conservative-depth",
-                    "point-coordinate",
-                    *_ROUTES,
-                )
-                else "fixed"
-            )
-            if name in _SAMPLE_BUILTINS:
-                variant = "multisample"
-            fixture = (location, variant)
-            if fixture not in vertices:
-                vertices[fixture] = _vertex(root, *fixture)
-            vertex, reason = vertices[fixture]
-            if name in _SAMPLES and not reader[0]:
-                vertex, reason = reader
+            location = 0 if capture else _uv_location(source, language)
             profile = row.rust_profile if language == "rust" else ""
-            key = (language, text, name, location, profile)
-            if not vertex:
+            helper, reason = fixture(location, _variant(name))
+            options = {}
+            if helper and name in _SAMPLES:
+                options["sample_reader"], reason = fixture(0, "reader")
+            if reason:
                 module, problem = None, {"outcome": "unavailable", "message": reason}
             else:
+                origin = source
+                if side == "translated" and row.direction == "output":
+                    origin = "crossgl"
+                key = (
+                    language,
+                    text,
+                    name,
+                    location,
+                    profile,
+                    origin if capture else "",
+                )
                 if key not in modules:
                     modules[key] = _module(root / f"module-{len(modules)}", *key)
                 module, problem = modules[key]
+            if module and capture:
+                extra = name if name in vulkan_vertices.EXTRA else ""
+                options["capture"], reason = geometry(module.block_members, extra)
+                if reason:
+                    module, problem = None, {
+                        "outcome": "unavailable",
+                        "message": reason,
+                    }
             records[label] = {
                 "runtime": runtime.id,
                 "outcome": "harness-error",
@@ -626,21 +746,27 @@ def run(items, selection, root: Path):
                     records[f"{i:05d}-translated"] = {"outcome": "unavailable"}
                     break
                 continue
-            binary, symbol, geometry = module
+            if capture:
+                vertex, fragment = module.binary, helper
+                route = vulkan_vertices.route(name)
+            else:
+                vertex, fragment = helper, module.binary
+                route = name if name in _ROUTES else ""
             job = vulkan_draw.stage(
                 root / label,
                 runtime,
                 vertex,
-                binary,
-                symbol,
+                fragment,
+                module.symbol,
                 2 if name == "multiple-render-targets" else 1,
-                vulkan_memory_model=profile in rustgpu.FRAGMENT_FLAGS,
-                geometry_shader=geometry,
+                vulkan_memory_model=profile in rustgpu.DRAW_FLAGS,
+                geometry_shader=module.geometry,
+                draw_parameters=module.parameters,
                 depth=name in _DEPTH,
                 point=name == "point-coordinate",
-                sample_reader=reader[0] if name in _SAMPLES else None,
                 standard_samples=name in _STANDARD_SAMPLES,
-                route=name if name in _ROUTES else "",
+                route=route,
+                **options,
             )
             jobs[job] = (label, name)
     if jobs:

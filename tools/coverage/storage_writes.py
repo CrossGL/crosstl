@@ -4,7 +4,54 @@ from __future__ import annotations
 
 import struct
 
-from .model import Feature
+from .model import VOID, Feature, Param, Signature, Type
+
+_IMAGE_STORES = {
+    ("glsl", "imageStore"): "image2D",
+    ("gles", "imageStore"): "image2D",
+    ("wgsl", "textureStore"): "texture_storage_2d<F, W>",
+}
+
+
+def image_store(feature: Feature) -> bool:
+    """The direct GLSL and WGSL function probes, including ES sources on Vulkan."""
+    return (
+        feature.category == "function"
+        and (feature.language, feature.name) in _IMAGE_STORES
+    )
+
+
+def seed_image_store(feature: Feature, names, data):
+    """Give each invocation a different in-bounds pixel and four distinguishable components."""
+    import numpy as np
+
+    image = Type.other(_IMAGE_STORES[feature.language, feature.name])
+    if (
+        feature.stage != "compute"
+        or feature.signature != Signature(
+            VOID, (Param(image), Param(Type("int", (2,))), Param(Type("float", (4,))))
+        )
+        or names != ("fin", "iin")
+        or len(data) != 2
+        or data[0].dtype != np.float32
+        or data[1].dtype != np.int32
+        or data[0].ndim != 1
+        or data[0].size < 7
+        or data[1].shape != data[0].shape
+    ):
+        return None
+    # The probes read overlapping windows at i. No coordinate is on the
+    # diagonal and swapping x and y writes four untouched pixels instead.
+    coordinates = (1, 2, 3, 0, 1)
+    colors = (9.25, -12.5, 15.75, -18.875, 21.5, -24.25, 27.75)
+    data[0][: len(colors)] = colors
+    data[1][: len(coordinates)] = coordinates
+    positions = tuple(zip(coordinates, coordinates[1:]))
+    texels = b"".join(
+        struct.pack("<4f", *colors[i : i + 4]) for i in range(len(positions))
+    )
+    return ("2D", "rgba32f", 0, texels), positions
+
 
 # Each template writes texel zero. An array writes layer one. Distinct
 # inputs avoid both the initial value and an out-of-range uint conversion.

@@ -39,6 +39,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from .compute_entry_values import _global_names, _unique
+from .constant_memory import record_block_name
 from .device_private_globals import _make_names_unique
 from .hub_types import iter_functions, type_from_node
 from .rewrite import child_slot_list, get_child, set_child
@@ -270,6 +271,7 @@ def lower_uniform_variables(program, target) -> None:
             attributes=[a for a in attributes if a not in packed],
         )
         block.is_cbuffer = True
+        record_block_name(variable, block)
         block.annotations.update(variable.annotations)
         block.source_location = getattr(variable, "source_location", None)
         program.cbuffers.append(block)

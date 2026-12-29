@@ -178,7 +178,7 @@ def run(items: list[tuple[int, Result]], root: Path, workers: int):
 
     # Draw on the fresh worker before any compute program can be marked for
     # deletion while still current. The original result indexes remain intact.
-    ordered = sorted(items, key=lambda item: item[1].feature.stage != "fragment")
+    ordered = sorted(items, key=lambda item: item[1].feature.stage == "compute")
     yield from linking.readbacks(ordered, root, workers)
 
 
