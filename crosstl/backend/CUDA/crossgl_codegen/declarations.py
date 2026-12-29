@@ -23,6 +23,7 @@ from ..group_parameters import tile_in_block
 from ..local_memory_spaces import crossgl_zero_value
 from ..local_reference_import import local_variable_type, referenced_object
 from ..parameter_defaults import merge_declared_defaults
+from ..record_views import read_record_views
 from ..reference_parameters import ReferenceParameters
 from ..union_layout_import import anonymous_union_members
 
@@ -61,6 +62,7 @@ class CudaImportDeclarationMixin:
                 self.emit("")
 
         adjust_array_parameters(node)
+        read_record_views(node)
         self.reference_parameters = ReferenceParameters(node)
         merge_declared_defaults(getattr(node, "functions", None))
         if hasattr(node, "functions") and node.functions:

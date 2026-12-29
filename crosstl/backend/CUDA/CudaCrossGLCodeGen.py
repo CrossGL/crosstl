@@ -52,6 +52,7 @@ from .directed_rounding import (
     insert_directed_rounding_functions,
 )
 from .distinct_locals import separate_local_types
+from .function_names import write_function_names
 from .function_templates import (
     collect_function_templates,
     generic_prefix,
@@ -365,6 +366,7 @@ class CudaToCrossGLConverter(
         )
         drop_generated_matrix_functions(self, ast_node.functions)
         name_standard_functions(ast_node)
+        write_function_names(ast_node)
         separate_local_types(ast_node)
         if "decltype" in source_identifier_names(ast_node):
             # A lambda expression takes the types of what it captures along.

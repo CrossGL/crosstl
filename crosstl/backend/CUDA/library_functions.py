@@ -2,7 +2,7 @@
 
 NVIDIA's headers declare many small functions on packed integers and half-precision values. The importers write the
 common ones as CrossGL expressions. The definition of each other one is CUDA source (:mod:`.packed_integers`,
-:mod:`.half_functions`, :mod:`.math_functions`, :mod:`.complex_functions`), and :func:`define_library_functions` reads
+:mod:`.half_functions`, :mod:`.math_functions`, :mod:`.complex_functions`, :mod:`.matrix_instructions`), and :func:`define_library_functions` reads
 it with the program: ``__vsubss4(a, b)`` calls the function ``cgl_vsubss4``, because GLSL and C++ reserve names
 with two underscores. A function that the program defines itself stays the one it calls.
 """
@@ -13,6 +13,7 @@ from ..common_ast import FunctionCallNode, FunctionNode
 from .complex_functions import complex_definition
 from .half_functions import half_definition
 from .math_functions import math_definition
+from .matrix_instructions import matrix_instruction_definition
 from .minifloats import _PROGRAM_LISTS, _walk
 from .packed_integers import packed_integer_definition
 
@@ -55,6 +56,17 @@ def define_library_functions(program, type_of, parse) -> None:
         for caller, node in _calls(pending):
             name = node.name.removeprefix("::")
             if name in defined:
+                continue
+            matrix = matrix_instruction_definition(name)
+            if matrix:
+                types = tuple(type_of(item, caller) for item in node.args)
+                key = name, types
+                if key not in made:
+                    count = sum(other == name for other, _ in made)
+                    made[key] = f"{name}_{count}" if count else name
+                    source = matrix_instruction_definition(name, types)
+                    sources.append(source.replace(f"{name}(", f"{made[key]}(", 1))
+                node.name = made[key]
                 continue
             # The operand type selects a spelling, never whether the
             # library defines this name. Skip type lookup for other calls.

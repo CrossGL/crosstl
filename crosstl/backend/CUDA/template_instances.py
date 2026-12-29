@@ -72,7 +72,14 @@ from .record_reference_calls import exact_record_overload
 from .record_templates import RecordTemplates, is_record_template, strip_declarator
 from .record_types import walk
 from .std_array_types import array_parts, extents_spelling
-from .type_traits import fold_traits, has_types, keep_chosen_branches, names_traits
+from .type_traits import (
+    fold_traits,
+    has_constexpr_branches,
+    has_types,
+    keep_chosen_branches,
+    names_traits,
+    stopping_functions,
+)
 
 __all__ = ["TypeReader", "explicit_instantiation_name", "instantiate_templates"]
 
@@ -246,6 +253,7 @@ class _Instances:
         self.records = RecordTemplates(program, self)
         self.members = MemberTemplates(self)
         self.trait_queries = {}
+        self.stops = frozenset()
         self.needed = self.needed_templates()
         self.operator_templates = any(
             name.startswith("operator") for name in self.templates
@@ -372,11 +380,12 @@ class _Instances:
 
     def run(self):
         if not self.templates and not self.has_records():
-            if self.types.has_static_members:
-                for function in self.functions:
-                    self.records.rewrite(function)
+            for function in self.functions:
+                self.records.rewrite(function)
             return 0
         self.taken = set(source_identifier_names(self.program))
+        self.stops = stopping_functions(self.functions)
+        self.stops &= self.taken
         # DeducedTypes.rewrite handles decltype and auto pointer casts. Template
         # arguments can introduce either spelling, so check the entire program.
         self.deduced = self.parsed is not None and not self.taken.isdisjoint(
@@ -514,6 +523,8 @@ class _Instances:
         self.constants.push()
         try:
             self.declare_locals(function)
+            if self.stops or has_constexpr_branches(function):
+                keep_chosen_branches(function, self.constants, self.stops)
             if self.deduced:
                 DeducedTypes(self.types, self.parsed).rewrite(function)
             self.records.rewrite(function)
@@ -918,7 +929,6 @@ class TypeReader:
 
     def __init__(self, program):
         self.functions, self.members, self.methods = {}, {}, {}
-        self.has_static_members = False
         self._declarations, self._deducing = {}, set()
         self.aliases, self.owners = {}, {}
         for name in (*_PROGRAM_LISTS, "structs"):
@@ -938,10 +948,6 @@ class TypeReader:
             *(getattr(record, "methods", None) or []),
             *(getattr(record, "static_methods", None) or []),
         ]:
-            if not self.has_static_members and "static" in (
-                getattr(item, "qualifiers", None) or ()
-            ):
-                self.has_static_members = True
             if isinstance(item, FunctionNode) and not template_parameters(item):
                 methods.setdefault(str(item.name), []).append(item)
 

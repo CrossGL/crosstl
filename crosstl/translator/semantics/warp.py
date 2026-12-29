@@ -74,6 +74,7 @@ from .rewrite import (
     set_child,
 )
 from .uniform_functions import uniform_functions
+from .warp_exchanges import SharedExchanges
 from .warp_exits import divided_branches, returns_before
 from .warp_helpers import (
     fresh_warp_name,
@@ -178,6 +179,8 @@ _UNIFORM_BUILTINS = frozenset(
 # SV_GroupID is a parameter semantic, not a built-in identifier.
 _UNIFORM_INPUTS = _UNIFORM_BUILTINS | {"SV_GroupID"}
 _UNIFORM_QUALIFIERS = frozenset({"uniform", "const", "constant"})
+# Nobody writes these while the program runs, so one element is the same for all (WGSL section 15.2.8 agrees).
+_READ_ONLY_BUFFERS = frozenset({"StructuredBuffer", "ByteAddressBuffer"})
 _ESCAPES = (A.BreakNode, A.ContinueNode, A.ReturnNode)
 _LANE = "gl_LocalInvocationIndex"
 # A workgroup barrier of these targets waits for the invocations that have not returned, as CUDA's does.
@@ -330,6 +333,7 @@ class WarpLegalizer:
         self.tainted = False
         self.left_divergently = False
         self.skipped_divergently = False
+        self.continued_divergently = False
         self.locals = frozenset()
         self.bindings = {}
         self.nonuniform = set()
@@ -337,6 +341,8 @@ class WarpLegalizer:
         self.uniform_globals = set()
         self.uniform_inputs = {}
         self.uniform_functions = frozenset()
+        self.shared = SharedExchanges()
+        self.private_names = set()
 
     # Program structure ------------------------------------------------------------------------------------------
     def is_warp_call(self, node):
@@ -409,7 +415,10 @@ class WarpLegalizer:
     def _declare_globals(self, variables):
         for variable in variables:
             self.scope.declare(variable.name, variable.var_type)
-            if set(variable.qualifiers or []) & _UNIFORM_QUALIFIERS:
+            if (
+                set(variable.qualifiers or []) & _UNIFORM_QUALIFIERS
+                or getattr(variable.var_type, "name", None) in _READ_ONLY_BUFFERS
+            ):
                 self.uniform_globals.add(variable.name)
 
     def _declare_blocks(self, blocks):
@@ -457,9 +466,12 @@ class WarpLegalizer:
         # Neither lowering nor checking a warp operation adds a break, continue or return.
         # Check once per entry before the uniformity analysis visits each loop repeatedly.
         self.may_exit = self.has_syncwarp = self.has_combine = False
-        found = False
+        found, declared, others = False, set(), set()
         for node in entry.walk():
-            if isinstance(node, self.escapes):
+            if isinstance(node, A.VariableNode):
+                is_private = set(node.qualifiers or []) <= {"const"}
+                (declared if is_private else others).add(node.name)
+            elif isinstance(node, self.escapes):
                 self.may_exit = True
             elif isinstance(node, A.FunctionCallNode):
                 if call_name(node) == SYNCWARP:
@@ -467,6 +479,7 @@ class WarpLegalizer:
                 if self.is_warp_call(node):
                     found = True
                     self.has_combine = self.has_combine or self.combines(node)
+        self.private_names = declared - others
         return found
 
     def entry(self, stage, entry):
@@ -555,7 +568,7 @@ class WarpLegalizer:
         result = []
         for item in items:
             result.extend(self.statement(item))
-        return result
+        return self.shared.join(result)
 
     def branch(self, node, uniform=True):
         """Rewrite a nested statement; ``uniform`` says whether control reaching it stays uniform."""
@@ -617,6 +630,8 @@ class WarpLegalizer:
             self.tainted = True
             if isinstance(node, (A.BreakNode, A.ContinueNode)):
                 self.skipped_divergently = True
+                if isinstance(node, A.ContinueNode):
+                    self.continued_divergently = True
             else:
                 self.left_divergently = True
 
@@ -643,6 +658,7 @@ class WarpLegalizer:
     def loop(self, node):
         prelude = []
         tainted, skipped = self.tainted, self.skipped_divergently
+        continued = self.continued_divergently
         uniform = not self.divergent_exit(node.body)
         self.scope.push()
         if isinstance(node, A.ForNode) and isinstance(node.init, list):
@@ -661,7 +677,7 @@ class WarpLegalizer:
                 uniform = uniform and self.is_uniform_statement(part)
         set_child(node, "body", None, self.branch(node.body, uniform))
         self.scope.pop()
-        self.skipped_divergently = skipped
+        self.skipped_divergently, self.continued_divergently = skipped, continued
         # Every invocation that does not return leaves the loop, so a divergent condition, break or continue in it does
         # not reach past it: GLSL 4.60 section 8.16 (and Vulkan, Direct3D and Metal) ask only that the conditions that
         # lead to a barrier be dynamically uniform, and the loop's do not. WGSL section 15.2.6 likewise gives a loop that
@@ -672,6 +688,8 @@ class WarpLegalizer:
     def switch(self, node):
         prelude = self.eager(node, "expression", node)
         uniform = self.is_uniform(node.expression)
+        tainted, skipped = self.tainted, self.skipped_divergently
+        continued, self.continued_divergently = self.continued_divergently, False
         for case in node.cases or []:
             self.forbid(getattr(case, "value", None), "a case label")
             outer = self.uniform_here
@@ -682,6 +700,10 @@ class WarpLegalizer:
             self.uniform_here = outer
         if node.default_case is not None:
             node.default_case = self.branch(node.default_case, uniform)
+        if not self.continued_divergently and not self.left_divergently:
+            # A break leaves the switch alone, and the lanes meet again behind it.
+            self.tainted, self.skipped_divergently = tainted, skipped
+        self.continued_divergently = self.continued_divergently or continued
         return prelude + [node]
 
     def forbid(self, node, where):
@@ -827,23 +849,14 @@ class WarpLegalizer:
         source_name = self.source_lane(SHUFFLES[name], operand, width, prelude)
         exchange = self.exchange(value_type)
         result_name = self.fresh("cgl_warp_result")
-        prelude.extend(
-            [
-                _statement(
-                    A.AssignmentNode(
-                        A.ArrayAccessNode(_ident(exchange), _ident(_LANE)),
-                        _ident(value_name),
-                    )
-                ),
-                self.barrier(),
-                A.VariableNode(
-                    result_name,
-                    clone_type(value_type),
-                    A.ArrayAccessNode(_ident(exchange), _ident(source_name)),
-                ),
-                self.barrier(),
-            ]
-        )
+        slot = A.ArrayAccessNode(_ident(exchange), _ident(_LANE))
+        store = _statement(A.AssignmentNode(slot, _ident(value_name)))
+        load = A.ArrayAccessNode(_ident(exchange), _ident(source_name))
+        result = A.VariableNode(result_name, clone_type(value_type), load)
+        opening, closing = self.barrier(), self.barrier()
+        prelude.extend([store, opening, result, closing])
+        own = isinstance(value, A.IdentifierNode) and value.name in self.private_names
+        self.shared.add(exchange, value.name if own else None, store, opening, closing)
         self.scope.declare(value_name, value_type)
         self.scope.declare(result_name, value_type)
         return _ident(result_name)
@@ -1246,15 +1259,15 @@ class WarpLegalizer:
             self._writes(child, subtree, divergent if field == "condition" else nested)
 
     def divergent_exit(self, body):
-        """True when a break, continue or return in ``body`` sits under a non-uniform condition (strict mode only).
+        """True when a jump out of ``body`` or its turn sits under a non-uniform condition (strict mode only).
 
-        Where barriers wait for the invocations that have not returned, a return leaves the others in step.
+        A break or continue in a loop of ``body`` stays in it. Where barriers wait for the invocations that have not
+        returned, a return leaves the others in step.
         """
         if not self.strict or not self.may_exit:
             return False
-        escapes = self.escapes
 
-        def search(node, divergent):
+        def search(node, divergent, escapes):
             if isinstance(node, escapes) and divergent:
                 return True
             if isinstance(node, A.IfNode):
@@ -1264,14 +1277,16 @@ class WarpLegalizer:
                 )
             elif isinstance(node, (A.ForNode, A.WhileNode, A.DoWhileNode)):
                 divergent = divergent or not self._uniform_expression(node.condition)
+                escapes = tuple({A.ReturnNode} & {*escapes})
             elif isinstance(node, A.SwitchNode):
                 divergent = divergent or not self._uniform_expression(node.expression)
+                escapes = tuple({*escapes} - {A.BreakNode})
             return any(
-                search(get_child(node, field, key), divergent)
+                search(get_child(node, field, key), divergent, escapes)
                 for field, key in child_slots(node)
             )
 
-        return body is not None and search(body, False)
+        return body is not None and search(body, False, tuple(self.escapes))
 
 
 def _collect_writes(node, declared, writes, field=None):
