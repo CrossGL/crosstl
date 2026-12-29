@@ -3,7 +3,7 @@
 import os
 import re
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple, Union
 
 from crosstl.translator.diagnostics import SourceSpan
 from crosstl.translator.preprocessor.engine import (
@@ -570,7 +570,8 @@ class HLSLPreprocessor:
             included = self._handle_include(f"<{header}>", file_path)
         if included is None:
             return []
-        if self._include_depth >= MAX_INCLUDE_DEPTH:
+        # The main file counts as a level, as in Clang and in the CrossGL preprocessor.
+        if self._include_depth + 1 >= MAX_INCLUDE_DEPTH and self._opens_file(included):
             raise self._include_error(
                 f"#include nested deeper than {MAX_INCLUDE_DEPTH} levels",
                 origin,
@@ -592,6 +593,16 @@ class HLSLPreprocessor:
         if not isinstance(included, tuple) or included_path == file_path:
             nested.origins = [origin] * len(nested)
         return nested
+
+    def _opens_file(self, included: Union[str, Tuple[str, str]]) -> bool:
+        """Whether ``included`` is the text of a file. It is not for a header that is read only once and was
+        read before, or for a system include that is kept for the target."""
+        if not isinstance(included, tuple):
+            return False
+        text, path = included
+        if text.startswith(PRESERVED_SYSTEM_INCLUDE_SENTINEL):
+            return False
+        return bool(text) or self._canonical_path(path) not in self.pragma_once_files
 
     def _include_operand(self, rest: str, origin: Tuple) -> str:
         """The ``"header"`` or ``<header>`` that ``#include rest`` names. Anything else is macro replaced first

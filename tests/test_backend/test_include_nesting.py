@@ -49,16 +49,41 @@ def test_guarded_header_that_includes_itself_is_read(tmp_path, name):
     assert "SCALE" not in translate(tmp_path, name, '#include "a.h"', "SCALE")
 
 
-@pytest.mark.parametrize("levels", [MAX_INCLUDE_DEPTH, MAX_INCLUDE_DEPTH + 1])
-def test_limit_is_the_number_of_nested_headers(tmp_path, levels):
-    for level in range(1, levels):
-        (tmp_path / f"h{level}.h").write_text(f'#include "h{level + 1}.h"\n')
-    (tmp_path / f"h{levels}.h").write_text("#define SCALE 3.0f\n")
+def chain(folder, headers, last="#define SCALE 3.0f\n"):
+    """``h1.h`` includes ``h2.h`` and so on; ``last`` is the text of the last one."""
+    for level in range(1, headers):
+        text = f'#pragma once\n#include "h{level + 1}.h"\n'
+        (folder / f"h{level}.h").write_text(text)
+    (folder / f"h{headers}.h").write_text(last)
 
-    def program():
-        return translate(tmp_path, "k.cu", '#include "h1.h"', "SCALE")
 
-    if levels > MAX_INCLUDE_DEPTH:
-        assert refused(program).file == str(tmp_path / f"h{levels - 1}.h")
-    else:
-        assert "SCALE" not in program()
+@pytest.mark.parametrize("last", ["#define SCALE 3.0f\n", ""])
+@pytest.mark.parametrize("name", PROGRAMS)
+def test_main_file_counts_as_a_level(tmp_path, name, last):
+    value = "SCALE" if last else "1.0f"
+    chain(tmp_path, MAX_INCLUDE_DEPTH - 1, last)
+    assert "SCALE" not in translate(tmp_path, name, '#include "h1.h"', value)
+    chain(tmp_path, MAX_INCLUDE_DEPTH, last)
+    span = refused(lambda: translate(tmp_path, name, '#include "h1.h"', value))
+    assert span.file == str(tmp_path / f"h{MAX_INCLUDE_DEPTH - 1}.h")
+
+
+@pytest.mark.parametrize("name", PROGRAMS)
+def test_header_read_once_may_be_named_at_the_limit(tmp_path, name):
+    chain(tmp_path, MAX_INCLUDE_DEPTH - 1, '#include "h1.h"\n#define SCALE 3.0f\n')
+    assert "SCALE" not in translate(tmp_path, name, '#include "h1.h"', "SCALE")
+
+
+def test_metal_import_of_a_header_that_was_read_is_accepted_at_the_limit(tmp_path):
+    (tmp_path / "scale.h").write_text("#define SCALE 3.0f\n")
+    chain(tmp_path, MAX_INCLUDE_DEPTH - 1, '#import "scale.h"\n')
+    directives = '#include "scale.h"\n#include "h1.h"'
+    assert "SCALE" not in translate(tmp_path, "k.metal", directives, "SCALE")
+
+
+@pytest.mark.parametrize(
+    "name, header", [("k.cu", "<cuda.h>"), ("k.metal", "<metal_stdlib>")]
+)
+def test_toolkit_header_may_be_named_at_the_limit(tmp_path, name, header):
+    chain(tmp_path, MAX_INCLUDE_DEPTH - 1, f"#include {header}\n#define SCALE 3.0f\n")
+    assert "SCALE" not in translate(tmp_path, name, '#include "h1.h"', "SCALE")
