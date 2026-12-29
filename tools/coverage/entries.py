@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from . import constructs, validators
+from . import constructs, kernel_outputs, validators
 
 MISSING = "CrossTL dropped the probe's entry point"
 EMPTY_IMPORT = "CrossTL returned an empty CrossGL import"
@@ -100,7 +100,7 @@ def _empty_entry(language: str, code: str) -> bool:
 
 
 def missing(language: str, stage: str, source: str, *, probe: str = "") -> str:
-    """A diagnostic for missing code, a lost shader entry or an empty output-producing kernel."""
+    """A diagnostic for missing code, a lost shader entry or a missing output write."""
     if language == "spirv":
         code = re.sub(r";[^\n]*", "", source)
     elif language == "mojo":
@@ -128,11 +128,19 @@ def missing(language: str, stage: str, source: str, *, probe: str = "") -> str:
         and not _COMPUTE[language].search(code)
     ):
         return f"{MISSING}\nThe translation defines no compute kernel."
-    if (
-        stage == "compute"
-        and probe
-        and _empty_entry(language, code)
-        and re.search(r"\boutp\[i\]\s*=(?!=)", _IGNORED.sub(" ", probe))
-    ):
-        return f"{OUTPUT}\nThe compute entry is empty."
+    if stage != "compute" or not probe:
+        return ""
+    empty = _empty_entry(language, code)
+    if not empty and not kernel_outputs.candidate(language, code):
+        return ""
+    original = _IGNORED.sub(" ", probe)
+    if not empty and re.search(r"^\s*#(?:if\w*|else|elif|define)\b", original, re.M):
+        return ""
+    if language == "mojo":
+        original = re.sub(r"#[^\n]*", "", original)
+    if re.search(r"\boutp\[i\]\s*=(?!=)", original):
+        if empty:
+            return f"{OUTPUT}\nThe compute entry is empty."
+        if kernel_outputs.dropped(language, code, original):
+            return f"{OUTPUT}\nThe compute entry only initializes local values."
     return ""

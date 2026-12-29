@@ -452,7 +452,10 @@ of Rust, Slang and SPIR-V modules. Losing the probe's entry point counts as a wr
 
 For CUDA, HIP, OpenCL C, GLSL, GLSL ES and Mojo, the checker also catches an empty compute entry when the
 original probe writes an output. For Mojo this check applies only to a single undecorated function
-containing just `pass` or a bare `return`. The OpenCL C rows compare known scalar buffer layouts before dispatch.
+containing just `pass` or a bare `return`. For CUDA, HIP and Mojo, the checker also catches a single
+entry that keeps the expected scalar inputs but reduces the probe to local initializers. Helper definitions,
+renamed buffers and unfamiliar pointer accesses leave this check inconclusive.
+The OpenCL C rows compare known scalar buffer layouts before dispatch.
 A missing output argument, an unused read-only output or a direct vector store at the scalar index
 counts as a wrong result even if Clang accepts the kernel. These source checks give no execution credit.
 Different launch shapes and unrecognised storage layouts alone do not establish a failure.
