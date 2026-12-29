@@ -54,7 +54,8 @@ def scale(value):
 
 
 NEXT = "#include_next <values.h>\n"
-# Each expected value is what GCC gives.
+CLANG = ["k.hip", "k.cl", "k.metal"]
+# Each expected value is what GCC gives for CUDA (NVCC agrees) and Clang for the other three.
 SEARCHES = {
     "found_in_the_nested_entry": (
         ["inc", "inc/wrap", "tail"],
@@ -96,7 +97,20 @@ SEARCHES = {
             "a/values.h": scale("1.0"),
             "b/values.h": scale("2.0"),
         },
-        "1.0",
+        {"k.cu": "1.0", **dict.fromkeys(CLANG, "2.0")},
+    ),
+    "sibling_of_a_sibling_in_the_second_entry": (
+        ["a", "b", "c"],
+        "#include <config.h>",
+        {
+            "b/config.h": '#include "sub/near.h"\n',
+            "b/sub/near.h": '#include "nearer.h"\n',
+            "b/sub/nearer.h": NEXT,
+            "a/values.h": scale("1.0"),
+            "b/values.h": scale("2.0"),
+            "c/values.h": scale("3.0"),
+        },
+        {"k.cu": "1.0", **dict.fromkeys(CLANG, "3.0")},
     ),
     "in_the_main_file": (
         ["a"],
@@ -113,11 +127,23 @@ SEARCHES = {
 }
 
 
+def guarded(text):
+    """``text`` that asks ``__has_include_next`` before each ``#include_next``."""
+    guard = r"#if __has_include_next(\1)\n#include_next \1\n#endif"
+    return re.sub(r"#include_next (\S+)", guard, text)
+
+
+@pytest.mark.parametrize("wrap", [str, guarded])
 @pytest.mark.parametrize("search", SEARCHES)
 @pytest.mark.parametrize("name", C_FAMILY)
-def test_search_goes_on_after_the_entry_that_found_the_header(tmp_path, name, search):
+def test_search_goes_on_after_the_entry_that_found_the_header(
+    tmp_path, name, search, wrap
+):
     paths, directive, files, expected = SEARCHES[search]
-    write(tmp_path, files)
+    if isinstance(expected, dict):
+        expected = expected[name]
+    directive = wrap(directive)
+    write(tmp_path, {path: wrap(text) for path, text in files.items()})
     include_paths = [str(tmp_path / path) for path in paths]
     output = translate(tmp_path, name, directive, "SCALE", include_paths=include_paths)
     assert re.findall(r"\b[1-9]\.0f", output) == [f"{expected}f"]

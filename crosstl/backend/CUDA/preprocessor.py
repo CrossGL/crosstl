@@ -27,6 +27,7 @@ class CudaPreprocessor(HLSLPreprocessor):
     macro_dialect = CPP_MACROS
     toolkit_headers = CUDA_HEADERS
     has_include_next = True
+    sibling_keeps_include_position = False
 
     DEVICE_PASS_DEFINES = {
         "__NVCC__": "1",

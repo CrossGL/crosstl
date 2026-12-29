@@ -102,6 +102,9 @@ class HLSLPreprocessor:
     toolkit_headers: FrozenSet[str] = HLSL_HEADERS
     # ``#include_next`` is an extension of GCC and Clang. DXC, slangc and glslang reject it.
     has_include_next = False
+    # Where ``#include_next`` goes on in a header found next to the file that includes it: after that file's own
+    # include path entry, as in Clang, or at the start of the include path, as in GCC and NVCC.
+    sibling_keeps_include_position = True
 
     def __init__(
         self,
@@ -122,7 +125,7 @@ class HLSLPreprocessor:
         self._include_depth = 0
         self._base_file: Optional[str] = None
         # The include path entry that the file being read was found in, and the one of the last header found.
-        # None for the main file and for a header next to the file that includes it.
+        # None for a file that was not found through the include path.
         self._include_position: Optional[int] = None
         self._found_position: Optional[int] = None
         self._joined_line_numbers: Optional[List[int]] = None
@@ -141,7 +144,7 @@ class HLSLPreprocessor:
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
         self._macro_counter = 0
         self._include_depth = 0
-        self._include_position = None
+        self._include_position = self._position_of(file_path)
         self._base_file = file_path
         logical_lines = self._split_logical_lines(code)
         self._include_site = None
@@ -666,26 +669,44 @@ class HLSLPreprocessor:
         looked for next to ``file_path`` first, then on the include path. ``after_current`` searches only the
         include path entries after the one that the current file was found in, as ``#include_next`` does. A file
         that was not found through the include path searches all of it, and in the main file the directive is
-        an ``#include``, as in GCC."""
+        an ``#include``, as in GCC and Clang, unless that file is itself on the include path.
+        """
         search_paths: List[Tuple[Optional[int], str]] = []
-        if quoted and file_path and not (after_current and self._include_depth):
-            search_paths.append((None, os.path.dirname(file_path)))
+        position = self._include_position
+        in_main_file = not self._include_depth and position is None
+        if quoted and file_path and (not after_current or in_main_file):
+            sibling = position if self.sibling_keeps_include_position else None
+            search_paths.append((sibling, os.path.dirname(file_path)))
         entries = list(enumerate(self.include_paths))
-        if after_current and self._include_position is not None:
+        if after_current and position is not None:
             # A directory that is listed again counts once.
-            start = self._include_position + 1
+            start = position + 1
             searched = {self._canonical_path(base) for _, base in entries[:start]}
             entries = [
-                (position, base)
-                for position, base in entries[start:]
+                (index, base)
+                for index, base in entries[start:]
                 if self._canonical_path(base) not in searched
             ]
         search_paths.extend(entries)
-        for position, base in search_paths:
+        for found, base in search_paths:
             candidate = os.path.join(base, target)
             if os.path.isfile(candidate):
-                self._found_position = position
+                self._found_position = found
                 return candidate
+        return None
+
+    def _position_of(self, file_path: Optional[str]) -> Optional[int]:
+        """The include path entry that ``file_path``, a file the caller names directly, belongs to: the one that
+        is its directory, or else the first one above it."""
+        if not file_path or not self.include_paths:
+            return None
+        directory = self._canonical_path(os.path.dirname(file_path))
+        roots = [self._canonical_path(base) for base in self.include_paths]
+        if directory in roots:
+            return roots.index(directory)
+        for index, root in enumerate(roots):
+            if directory.startswith(os.path.join(root, "")):
+                return index
         return None
 
     def _is_pragma_once(self, rest: str) -> bool:
