@@ -133,7 +133,13 @@ def _verdict(result: Result) -> dict:
         **({"linked": result.linked} if result.linked else {}),
         **({"detail": result.detail} if result.detail else {}),
         **({"runtime": result.runtime} if result.runtime else {}),
-        **({"unrun": [result.unrun]} if result.unrun else {}),
+        # A WARP-only replay never requested a Vulkan draw. Keep its absence
+        # out of merged evidence from a separately measured Vulkan row.
+        **(
+            {"unrun": [result.unrun]}
+            if result.unrun and result.unrun != execution.vulkan_fragments.NOT_SELECTED
+            else {}
+        ),
         **(
             {"runtime_failures": result.runtime_failures}
             if result.runtime_failures
@@ -276,6 +282,7 @@ def build(
         # HLSL features that need shader model 6.10 are checked by DXC's Shader Model 6.10 preview.
         | ({"dxc-preview"} if "hlsl" in languages else set())
         | ({"spirv-dis"} if set(languages) & set(lowering.SPIRV_COMPILERS) else set())
+        | execution.vulkan_fragments.tools(results)
         # GLSL constructs use glslang. The rest use DXC or slangc.
         | (
             {"glslangValidator", "dxc", "slangc", "spirv-dis"}

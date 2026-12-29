@@ -35,6 +35,9 @@ GLSL runs on llvmpipe's OpenGL, which lacks extensions such as the explicit arit
 probe, or a translation that it compiles at a lower version than the translation declares, both probes run again as
 the SPIR-V glslang writes for them, on the Vulkan runtime, and that run decides the result.
 
+A Vulkan draw checks the descriptor-free fragment templates on two oppositely wound quads. Every color component
+must match its native counterpart, after checking the native image against the expected pixel values.
+
 Most probes run :data:`THREADS` invocations, each in a workgroup of its own. A subgroup operation runs them as
 one workgroup (:mod:`.lanes`). HLSL buffer methods run once per affected element (:mod:`.storage_probes`).
 The harness binds input buffers in declaration order at slots 0 through n-1, followed by the output at slot n.
@@ -108,6 +111,7 @@ from . import (
     ray_addresses,
     tint,
     validators,
+    vulkan_fragments,
     webgl,
 )
 from .model import PAIR, Feature, Result, Type
@@ -376,6 +380,8 @@ def executable(result: Result) -> bool:
     """
     if result.outcome != "supported" or len(result.sources) != 2:
         return False
+    if vulkan_fragments.accepts(result):
+        return True
     if result.feature.language == "webgl":
         return not result.into and webgl.accepts(result)
     if result.feature.stage != "compute" or ray_addresses.synthetic_address(
@@ -1827,6 +1833,7 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     runtimes = ",".join(r for r in selected if r not in separate) or "none"
     kept = _kept(runtimes) if runtimes != "none" else None
     mixed = set()
+    draws = []
     by_language: dict[tuple[str, str], list[tuple[int, Result]]] = {}
     used = set()
     for index, result in enumerate(results):
@@ -1841,6 +1848,9 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
         if not result.into and result.feature.language in _DIRECT:
             if result.feature.language in direct:
                 direct[result.feature.language].append((index, result))
+            continue
+        if vulkan_fragments.accepts(result):
+            draws.append((index, result))
             continue
         # Keep direct WebGPU comparisons out of the SPIR-V harness's execution cache.
         if webgpu and _webgpu(result):
@@ -1871,6 +1881,20 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
         own = result.feature.language
         by_language.setdefault((own, result.into or own), []).append((index, result))
     with tempfile.TemporaryDirectory(prefix="crosstl-coverage-execution-") as scratch:
+        if draws:
+            records, device, skipped = vulkan_fragments.run(
+                draws, runtimes, Path(scratch, "fragments")
+            )
+            used.add(device)
+            for index, reason in skipped.items():
+                results[index] = replace(results[index], unrun=reason)
+            for index, pair in records.items():
+                checked = _judge(
+                    results[index], *pair, False, "", True, None, None, index
+                )
+                if not checked.runtime and checked.unrun:
+                    checked = replace(checked, unrun=f"on {device}, {checked.unrun}")
+                results[index] = checked
         for language, items in direct.items():
             if not items:
                 continue
@@ -2006,17 +2030,21 @@ def idle(results: list[Result]) -> list[str]:
         for r in results
         if r.feature.language == "wgsl"
         and executable(r)
-        and not (_webgpu(r) or _mixed_wgsl(r))
+        and not (_webgpu(r) or _mixed_wgsl(r) or vulkan_fragments.accepts(r))
     }
+    # A draw cannot establish that compute ran, or vice versa.
     ran = {
-        _label(r)
+        (_label(r), vulkan_fragments.accepts(r))
         for r in results
         if r.runtime and not (_label(r) in needs_naga and r.runtime.startswith(_WEBGPU))
     }
     skipped = set(unlowered(results))
     tried = {
-        _label(r)
+        (_label(r), vulkan_fragments.accepts(r))
         for r in results
-        if not r.reference and executable(r) and _attempted(r)
+        if not r.reference
+        and executable(r)
+        and _attempted(r)
+        and r.unrun != vulkan_fragments.NOT_SELECTED
     }
-    return sorted(tried - skipped - ran)
+    return sorted({label for label, _ in tried - ran if label not in skipped})

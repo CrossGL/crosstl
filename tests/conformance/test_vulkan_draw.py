@@ -83,7 +83,7 @@ def test_lavapipe_draw_reads_every_pixel(tmp_path, colors):
     device = runtimes.provision(runtime)
     if not device.available:
         pytest.skip(device.reason)
-    vertex = _module(tmp_path, "tiles.vert", vulkan_draw.VERTEX)
+    vertex = _module(tmp_path, "tiles.vert", vulkan_draw.vertex())
     source = """#version 450
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 color;
