@@ -143,8 +143,10 @@ def test_successful_compilation_still_requires_the_entry_query_and_full_store(ol
     not validators.available("slang", "optix"),
     reason="needs Slang, nvcc and OptiX SDK headers",
 )
-def test_optix_transform_compiles_on_the_configured_sdk():
-    result = runner.run_input(_feature(_DECLARATIONS[3]), "slang")
+@pytest.mark.parametrize("run", [runner.run_input, runner.run_output])
+@pytest.mark.parametrize("declaration", _DECLARATIONS)
+def test_optix_queries_compile_on_the_configured_sdk(declaration, run):
+    result = run(_feature(declaration), "slang")
     assert result.outcome == "supported", result.detail
 
 

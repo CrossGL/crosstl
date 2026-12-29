@@ -21,6 +21,7 @@ from typing import (
 
 from crosstl.backend.DirectX.macro_expansion import HAS_INCLUDE_MACROS, METAL_MACROS
 from crosstl.backend.DirectX.preprocessor import HLSLPreprocessor, Macro
+from crosstl.backend.toolkit_headers import METAL_HEADERS
 from crosstl.translator.refusals import MetalSourceRefusal
 
 from .address_space_overloads import (
@@ -333,6 +334,7 @@ class MetalPreprocessor(
     """Small Metal preprocessor used before lexing imported source files."""
 
     macro_dialect = METAL_MACROS
+    toolkit_headers = METAL_HEADERS
 
     def __init__(
         self,

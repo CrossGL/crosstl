@@ -73,7 +73,9 @@ input. Older records and checkouts without PyYAML require an exact workflow matc
 The worker checks the compute entry point and runs
 `spirv-as` and `spirv-val` again. Missing or mismatched inputs stay untested. The worker translates the
 module afresh and checks the result with `xcrun metal`. This cell measures compilation only.
-Slang's eight OptiX traversal queries need the SDK headers in addition to slangc and nvcc. To check them,
+Slang's eight OptiX traversal queries need the SDK headers in addition to slangc and nvcc. The Linux
+coverage job checks both translation directions with the [pinned OptiX 9.1.0 headers](https://github.com/NVIDIA/optix-dev/tree/f1f6dd803f3159992d248178f6e09421c6eb8b6d)
+in the runner's temporary directory. To check them locally with a licensed copy of the SDK,
 set `CROSSTL_COVERAGE_OPTIX_INCLUDE` to the SDK's `include` directory containing `optix.h` and `optix_device.h`.
 For example, with the [OptiX 9.1.0 headers](https://github.com/NVIDIA/optix-dev/tree/v9.1.0/include) installed
 under `/opt/optix`, run
@@ -90,6 +92,13 @@ valid traversable handles. Without the SDK headers both directions stay untested
 CUDA and Slang reports identify nvcc by its release and build. An unreadable release prevents the
 checker from reusing a cached compiler verdict. When the Slang worker checks an OptiX probe, the
 report also records the SHA-256 digest of the SDK headers used for that check.
+
+On lavapipe, the signed integer vector probes for bit counts, searches and reversal in GLSL, HLSL,
+Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns.
+Native GLSL and GLSL ES rows use the same inputs on their respective OpenGL and OpenGL ES contexts
+on llvmpipe. The host checks the result of each lane, including the
+signed high-bit search and the distinct zero cases for a trailing-zero count and a bit position.
+Only a verified native result can establish a translation mismatch.
 
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output

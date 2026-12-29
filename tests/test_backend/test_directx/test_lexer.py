@@ -502,7 +502,7 @@ def test_preprocessor_directives_tokenization():
     float3 Lighting(float3 n) { return n; }
     #endif
     #pragma pack_matrix(row_major)
-    #include "common.hlsl"
+    #include <common.hlsl>
 
     float4 main() : SV_Target0 {
         return float4(1.0, 1.0, 1.0, 1.0);

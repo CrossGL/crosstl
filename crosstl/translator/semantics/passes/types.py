@@ -11,7 +11,10 @@ from ..flat_arrays import flatten_walked_arrays
 from ..integer_matrices import lower_integer_matrices
 from ..intersection_results import lower_intersection_results
 from ..match_values import lower_match_values
-from ..memory_dereferences import index_memory_dereferences
+from ..memory_dereferences import (
+    dereference_vector_pointers,
+    index_memory_dereferences,
+)
 from ..program_constants import gather_program_constants
 from ..program_words import STATIC_ASSERTIONS
 from ..returned_pointers import inline_pointer_functions
@@ -50,6 +53,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use(("MatchNode", "MatchArmNode")):
         lower_match_values(program, report.target)
     index_memory_dereferences(program, report.target)
+    dereference_vector_pointers(program, report.target)
     lower_bit_fields(program, report.target)
     lower_intersection_results(program, report.target)
     lower_storage_variables(program, report.target)

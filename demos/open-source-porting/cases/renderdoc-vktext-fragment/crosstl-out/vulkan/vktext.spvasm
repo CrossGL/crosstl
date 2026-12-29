@@ -1,7 +1,7 @@
 ; SPIR-V
 ; Version: 1.0
 ; Generator: CrossGL Vulkan SPIR-V Generator
-; Bound: 109
+; Bound: 99
 OpCapability Shader
 %1 = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450
@@ -17,7 +17,7 @@ OpName %23 "CrossGL_fragment_input_input_glyphuv"
 OpName %27 "input"
 OpName %29 "color_out"
 OpName %31 "text"
-OpName %62 "uv"
+OpName %58 "uv"
 OpDecorate %13 DescriptorSet 0
 OpDecorate %13 Binding 3
 OpDecorate %18 Location 0
@@ -44,9 +44,9 @@ OpDecorate %23 Location 1
 %32 = OpConstant %5 0.0
 %33 = OpConstant %4 1
 %34 = OpTypePointer Function %6
-%44 = OpConstant %5 1.0
-%63 = OpConstant %4 0
-%101 = OpConstant %5 0.5
+%42 = OpConstant %5 1.0
+%59 = OpConstant %4 0
+%91 = OpConstant %5 0.5
 %13 = OpVariable %12 UniformConstant
 %18 = OpVariable %17 Output
 %20 = OpVariable %19 Input
@@ -56,90 +56,80 @@ OpDecorate %23 Location 1
 %27 = OpVariable %26 Function
 %29 = OpVariable %28 Function
 %31 = OpVariable %30 Function
-%62 = OpVariable %34 Function
+%58 = OpVariable %34 Function
 %21 = OpLoad %8 %20
 %24 = OpLoad %6 %23
 %25 = OpCompositeConstruct %9 %21 %24
 OpStore %27 %25
 OpStore %31 %32
 %35 = OpAccessChain %34 %27 %33
-%36 = OpAccessChain %34 %27 %33
-%37 = OpLoad %6 %36
-%38 = OpCompositeExtract %5 %37 0
-%39 = OpFOrdGreaterThanEqual %3 %38 %32
-%40 = OpAccessChain %34 %27 %33
-%41 = OpAccessChain %34 %27 %33
-%42 = OpLoad %6 %41
-%43 = OpCompositeExtract %5 %42 0
-%45 = OpFOrdLessThanEqual %3 %43 %44
-%46 = OpLogicalAnd %3 %39 %45
-%47 = OpAccessChain %34 %27 %33
-%48 = OpAccessChain %34 %27 %33
-%49 = OpLoad %6 %48
-%50 = OpCompositeExtract %5 %49 1
-%51 = OpFOrdGreaterThanEqual %3 %50 %32
-%52 = OpLogicalAnd %3 %46 %51
-%53 = OpAccessChain %34 %27 %33
-%54 = OpAccessChain %34 %27 %33
-%55 = OpLoad %6 %54
-%56 = OpCompositeExtract %5 %55 1
-%57 = OpFOrdLessThanEqual %3 %56 %44
-%58 = OpLogicalAnd %3 %52 %57
-OpSelectionMerge %59 None
-OpBranchConditional %58 %60 %61
-%60 = OpLabel
-%64 = OpAccessChain %28 %27 %63
-%65 = OpAccessChain %28 %27 %63
-%66 = OpLoad %8 %65
-%67 = OpCompositeExtract %5 %66 0
-%68 = OpAccessChain %28 %27 %63
-%69 = OpAccessChain %28 %27 %63
-%70 = OpLoad %8 %69
-%71 = OpCompositeExtract %5 %70 2
-%72 = OpAccessChain %34 %27 %33
-%73 = OpAccessChain %34 %27 %33
-%74 = OpLoad %6 %73
-%75 = OpCompositeExtract %5 %74 0
-%76 = OpExtInst %5 %1 FMix %67 %71 %75
-%77 = OpLoad %6 %62
-%78 = OpCompositeInsert %6 %76 %77 0
-OpStore %62 %78
-%79 = OpAccessChain %28 %27 %63
-%80 = OpAccessChain %28 %27 %63
-%81 = OpLoad %8 %80
-%82 = OpCompositeExtract %5 %81 1
-%83 = OpAccessChain %28 %27 %63
-%84 = OpAccessChain %28 %27 %63
-%85 = OpLoad %8 %84
-%86 = OpCompositeExtract %5 %85 3
-%87 = OpAccessChain %34 %27 %33
-%88 = OpAccessChain %34 %27 %33
-%89 = OpLoad %6 %88
-%90 = OpCompositeExtract %5 %89 1
-%91 = OpExtInst %5 %1 FMix %82 %86 %90
-%92 = OpLoad %6 %62
-%93 = OpCompositeInsert %6 %91 %92 1
-OpStore %62 %93
-%94 = OpLoad %11 %13
-%95 = OpLoad %6 %62
-%96 = OpImageSampleImplicitLod %8 %94 %95
-%97 = OpCompositeExtract %5 %96 0
-OpStore %31 %97
-OpBranch %59
-%61 = OpLabel
-OpBranch %59
-%59 = OpLabel
-%98 = OpLoad %5 %31
-%99 = OpCompositeConstruct %7 %98 %98 %98
-%100 = OpLoad %5 %31
-%102 = OpFAdd %5 %100 %101
-%103 = OpExtInst %5 %1 FClamp %102 %32 %44
-%104 = OpCompositeExtract %5 %99 0
-%105 = OpCompositeExtract %5 %99 1
-%106 = OpCompositeExtract %5 %99 2
-%107 = OpCompositeConstruct %8 %104 %105 %106 %103
-OpStore %29 %107
-%108 = OpLoad %8 %29
-OpStore %18 %108
+%36 = OpLoad %6 %35
+%37 = OpCompositeExtract %5 %36 0
+%38 = OpFOrdGreaterThanEqual %3 %37 %32
+%39 = OpAccessChain %34 %27 %33
+%40 = OpLoad %6 %39
+%41 = OpCompositeExtract %5 %40 0
+%43 = OpFOrdLessThanEqual %3 %41 %42
+%44 = OpLogicalAnd %3 %38 %43
+%45 = OpAccessChain %34 %27 %33
+%46 = OpLoad %6 %45
+%47 = OpCompositeExtract %5 %46 1
+%48 = OpFOrdGreaterThanEqual %3 %47 %32
+%49 = OpLogicalAnd %3 %44 %48
+%50 = OpAccessChain %34 %27 %33
+%51 = OpLoad %6 %50
+%52 = OpCompositeExtract %5 %51 1
+%53 = OpFOrdLessThanEqual %3 %52 %42
+%54 = OpLogicalAnd %3 %49 %53
+OpSelectionMerge %55 None
+OpBranchConditional %54 %56 %57
+%56 = OpLabel
+%60 = OpAccessChain %28 %27 %59
+%61 = OpLoad %8 %60
+%62 = OpCompositeExtract %5 %61 0
+%63 = OpAccessChain %28 %27 %59
+%64 = OpLoad %8 %63
+%65 = OpCompositeExtract %5 %64 2
+%66 = OpAccessChain %34 %27 %33
+%67 = OpLoad %6 %66
+%68 = OpCompositeExtract %5 %67 0
+%69 = OpExtInst %5 %1 FMix %62 %65 %68
+%70 = OpLoad %6 %58
+%71 = OpCompositeInsert %6 %69 %70 0
+OpStore %58 %71
+%72 = OpAccessChain %28 %27 %59
+%73 = OpLoad %8 %72
+%74 = OpCompositeExtract %5 %73 1
+%75 = OpAccessChain %28 %27 %59
+%76 = OpLoad %8 %75
+%77 = OpCompositeExtract %5 %76 3
+%78 = OpAccessChain %34 %27 %33
+%79 = OpLoad %6 %78
+%80 = OpCompositeExtract %5 %79 1
+%81 = OpExtInst %5 %1 FMix %74 %77 %80
+%82 = OpLoad %6 %58
+%83 = OpCompositeInsert %6 %81 %82 1
+OpStore %58 %83
+%84 = OpLoad %11 %13
+%85 = OpLoad %6 %58
+%86 = OpImageSampleImplicitLod %8 %84 %85
+%87 = OpCompositeExtract %5 %86 0
+OpStore %31 %87
+OpBranch %55
+%57 = OpLabel
+OpBranch %55
+%55 = OpLabel
+%88 = OpLoad %5 %31
+%89 = OpCompositeConstruct %7 %88 %88 %88
+%90 = OpLoad %5 %31
+%92 = OpFAdd %5 %90 %91
+%93 = OpExtInst %5 %1 FClamp %92 %32 %42
+%94 = OpCompositeExtract %5 %89 0
+%95 = OpCompositeExtract %5 %89 1
+%96 = OpCompositeExtract %5 %89 2
+%97 = OpCompositeConstruct %8 %94 %95 %96 %93
+OpStore %29 %97
+%98 = OpLoad %8 %29
+OpStore %18 %98
 OpReturn
 OpFunctionEnd

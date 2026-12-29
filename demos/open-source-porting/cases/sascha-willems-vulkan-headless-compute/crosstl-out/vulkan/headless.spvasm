@@ -5,7 +5,7 @@
 OpCapability Shader
 %1 = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450
-OpEntryPoint GLCompute %46 "main" %50
+OpEntryPoint GLCompute %46 "main" %51
 OpExecutionMode %46 LocalSize 1 1 1
 OpName %10 "BUFFER_ELEMENTS"
 OpName %13 "Pos"
@@ -16,15 +16,15 @@ OpName %26 "curr"
 OpName %27 "prev"
 OpName %28 "i"
 OpName %36 "temp"
-OpName %50 "gl_GlobalInvocationID"
-OpName %51 "index"
+OpName %48 "index"
+OpName %51 "gl_GlobalInvocationID"
 OpDecorate %10 SpecId 0
 OpDecorate %13 BufferBlock
 OpMemberDecorate %13 0 Offset 0
 OpDecorate %12 ArrayStride 4
 OpDecorate %15 DescriptorSet 0
 OpDecorate %15 Binding 0
-OpDecorate %50 BuiltIn GlobalInvocationId
+OpDecorate %51 BuiltIn GlobalInvocationId
 %2 = OpTypeVoid
 %3 = OpTypeBool
 %4 = OpTypeInt 32 1
@@ -43,13 +43,13 @@ OpDecorate %50 BuiltIn GlobalInvocationId
 %25 = OpTypePointer Function %9
 %29 = OpConstant %9 2
 %45 = OpTypeFunction %2
-%48 = OpTypeVector %9 3
-%49 = OpTypePointer Input %48
+%49 = OpTypeVector %9 3
+%50 = OpTypePointer Input %49
 %60 = OpConstant %4 0
 %61 = OpTypePointer Uniform %12
 %63 = OpTypePointer Uniform %9
 %15 = OpVariable %14 Uniform
-%50 = OpVariable %49 Input
+%51 = OpVariable %50 Input
 %17 = OpFunction %9 None %16
 %18 = OpFunctionParameter %9
 %19 = OpLabel
@@ -95,11 +95,11 @@ OpReturnValue %44
 OpFunctionEnd
 %46 = OpFunction %2 None %45
 %47 = OpLabel
-%51 = OpVariable %25 Function
-%52 = OpLoad %48 %50
+%48 = OpVariable %25 Function
+%52 = OpLoad %49 %51
 %53 = OpCompositeExtract %9 %52 0
-OpStore %51 %53
-%54 = OpLoad %9 %51
+OpStore %48 %53
+%54 = OpLoad %9 %48
 %55 = OpUGreaterThanEqual %3 %54 %10
 OpSelectionMerge %56 None
 OpBranchConditional %55 %57 %58
@@ -108,12 +108,12 @@ OpReturn
 %58 = OpLabel
 OpBranch %56
 %56 = OpLabel
-%59 = OpLoad %9 %51
+%59 = OpLoad %9 %48
 %62 = OpAccessChain %61 %15 %60
 %64 = OpAccessChain %63 %62 %59
 %65 = OpLoad %9 %64
 %66 = OpFunctionCall %9 %17 %65
-%67 = OpLoad %9 %51
+%67 = OpLoad %9 %48
 %68 = OpAccessChain %61 %15 %60
 %69 = OpAccessChain %63 %68 %67
 OpStore %69 %66

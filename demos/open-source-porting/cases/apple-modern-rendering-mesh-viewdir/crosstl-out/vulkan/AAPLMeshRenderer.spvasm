@@ -1,7 +1,7 @@
 ; SPIR-V
 ; Version: 1.0
 ; Generator: CrossGL Vulkan SPIR-V Generator
-; Bound: 192
+; Bound: 190
 OpCapability Shader
 %1 = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450
@@ -88,7 +88,7 @@ OpDecorate %159 Binding 0
 %170 = OpConstant %4 3
 %171 = OpTypePointer Function %9
 %173 = OpTypePointer Function %8
-%179 = OpTypePointer Function %7
+%177 = OpTypePointer Function %7
 %149 = OpVariable %148 Output
 %151 = OpVariable %150 Input
 %159 = OpVariable %158 Uniform
@@ -250,23 +250,21 @@ OpStore %155 %153
 OpStore %167 %165
 %172 = OpAccessChain %171 %167 %160
 %174 = OpAccessChain %173 %172 %170
-%175 = OpAccessChain %171 %167 %160
-%176 = OpAccessChain %173 %175 %170
-%177 = OpLoad %8 %176
-%178 = OpVectorShuffle %7 %177 %177 0 1 2
-%180 = OpAccessChain %179 %155 %160
-%181 = OpLoad %7 %180
-%182 = OpFSub %7 %178 %181
-%183 = OpExtInst %7 %1 Normalize %182
-%184 = OpCompositeExtract %5 %183 0
-%185 = OpCompositeExtract %5 %183 1
-%186 = OpCompositeExtract %5 %183 2
-%187 = OpCompositeConstruct %7 %184 %185 %186
-%188 = OpFunctionCall %7 %135 %187
-%189 = OpAccessChain %179 %169 %160
-OpStore %189 %188
-%190 = OpLoad %12 %169
-%191 = OpCompositeExtract %7 %190 0
-OpStore %149 %191
+%175 = OpLoad %8 %174
+%176 = OpVectorShuffle %7 %175 %175 0 1 2
+%178 = OpAccessChain %177 %155 %160
+%179 = OpLoad %7 %178
+%180 = OpFSub %7 %176 %179
+%181 = OpExtInst %7 %1 Normalize %180
+%182 = OpCompositeExtract %5 %181 0
+%183 = OpCompositeExtract %5 %181 1
+%184 = OpCompositeExtract %5 %181 2
+%185 = OpCompositeConstruct %7 %182 %183 %184
+%186 = OpFunctionCall %7 %135 %185
+%187 = OpAccessChain %177 %169 %160
+OpStore %187 %186
+%188 = OpLoad %12 %169
+%189 = OpCompositeExtract %7 %188 0
+OpStore %149 %189
 OpReturn
 OpFunctionEnd
