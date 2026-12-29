@@ -1268,11 +1268,12 @@ def _mentions_pointers(program, structured_parameters):
     return False
 
 
-def _writes_shared_references(program):
-    """Whether a helper writes through a reference to buffer or workgroup memory.
+def _copies_shared_references(program, target):
+    """Whether ``target`` would copy the buffer or workgroup memory that a helper takes by reference.
 
     HLSL and GLSL copy an ``inout`` argument in and out, which also writes back the parts of the object that the
-    helper leaves alone, over what other invocations wrote to them in the meantime.
+    helper leaves alone, over what other invocations wrote to them in the meantime. The GLSL generator names the memory
+    where the helper only reads it. HLSL's copies it back all the same, and a barrier in the helper does not reach it.
     """
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
@@ -1283,6 +1284,12 @@ def _writes_shared_references(program):
             if memory_parameter_kind(parameter, False) == "reference"
         }
         if references and writes_to(function, references):
+            return True
+        if target == "directx" and any(
+            parameter.name in references
+            and {str(q).lower() for q in parameter.qualifiers or []} & _WORKGROUP_SPACES
+            for parameter in function.parameters
+        ):
             return True
     return False
 
@@ -2141,7 +2148,7 @@ def lower_memory_pointers(program, target, source="") -> None:
         )
         pointers = moved or _mentions_pointers(program, target not in _PASSES_BUFFERS)
         if target in _ON_REQUEST:
-            needed = _writes_shared_references(program)
+            needed = _copies_shared_references(program, target)
         else:
             needed = (
                 opened
@@ -2170,7 +2177,7 @@ def lower_memory_pointers(program, target, source="") -> None:
         and program.annotations.get("narrow_buffer_layout") != "source"
     ):
         misread = _misread(program, target, source)
-        if misread is lost is None and not _writes_shared_references(program):
+        if misread is lost is None and not _copies_shared_references(program, target):
             program.annotations[WORD_VIEWS] = False
             return
     for work in _forms(program, target):
