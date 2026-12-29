@@ -621,10 +621,7 @@ class HLSLCodeGen(
         self.hlsl_wide_integer_reserved_names = set()
         self.required_hlsl_inverse_hyperbolic_helpers = set()
         self.hlsl_inverse_hyperbolic_helper_names = {}
-        self.required_hlsl_precise_hyperbolic_helpers = set()
-        self.hlsl_precise_hyperbolic_helper_names = {}
-        self.required_hlsl_precise_difference_helpers = set()
-        self.hlsl_precise_difference_helper_names = {}
+        self.reset_hlsl_precise_helpers()
         self.required_hlsl_atan2_helpers = set()
         self.hlsl_atan2_helper_names = {}
         self.required_hlsl_half_helpers = set()
@@ -1302,10 +1299,7 @@ class HLSLCodeGen(
         self.hlsl_wide_integer_reserved_names = set()
         self.required_hlsl_inverse_hyperbolic_helpers = set()
         self.hlsl_inverse_hyperbolic_helper_names = {}
-        self.required_hlsl_precise_hyperbolic_helpers = set()
-        self.hlsl_precise_hyperbolic_helper_names = {}
-        self.required_hlsl_precise_difference_helpers = set()
-        self.hlsl_precise_difference_helper_names = {}
+        self.reset_hlsl_precise_helpers()
         self.required_hlsl_atan2_helpers = set()
         self.hlsl_atan2_helper_names = {}
         self.required_hlsl_half_helpers = set()
@@ -2694,6 +2688,7 @@ class HLSLCodeGen(
         code += self.generate_hlsl_inverse_hyperbolic_helpers()
         code += self.generate_hlsl_precise_hyperbolic_helpers()
         code += self.generate_hlsl_precise_difference_helpers()
+        code += self.generate_hlsl_precise_product_helpers()
         code += self.generate_hlsl_atan2_helpers()
         code += self.generate_hlsl_complex64_helpers()
         code += self.generate_hlsl_software_subgroup_helpers()

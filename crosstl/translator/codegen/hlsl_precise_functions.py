@@ -39,6 +39,7 @@ class HLSLPreciseFunctionMixin:
     """``precise`` function members of ``HLSLCodeGen``."""
 
     current_hlsl_precise_function = False
+    guard_hlsl_precise_products = False
     hlsl_precise_captures = None
     current_hlsl_precise_locals = frozenset()
 
@@ -51,11 +52,17 @@ class HLSLPreciseFunctionMixin:
         """Start emitting ``func``'s body; return the state :meth:`leave_hlsl_precise_function` restores."""
         previous = (
             self.current_hlsl_precise_function,
+            self.guard_hlsl_precise_products,
             self.hlsl_precise_captures,
             self.current_hlsl_precise_locals,
         )
         precise = self.hlsl_has_precise_modifier(func)
         self.current_hlsl_precise_function = precise
+        # A precise local can consume a product computed earlier in a different
+        # statement. Use the existing body scan to cover its dependencies.
+        self.guard_hlsl_precise_products = (
+            precise or self.hlsl_function_body_scan(func).precise_declaration
+        )
         self.hlsl_precise_captures = [] if precise else None
         self.current_hlsl_precise_locals = (
             frozenset(self.hlsl_precise_local_names(body))
@@ -67,9 +74,46 @@ class HLSLPreciseFunctionMixin:
     def leave_hlsl_precise_function(self, previous):
         (
             self.current_hlsl_precise_function,
+            self.guard_hlsl_precise_products,
             self.hlsl_precise_captures,
             self.current_hlsl_precise_locals,
         ) = previous
+
+    def hlsl_precise_product(self, expression, rendered):
+        """Keep a binary32 product rounded before a later addition on WARP.
+
+        Even an unflagged DXIL fmul followed by fsub can contract in the JIT.
+        Use the integer identity from wgsl_precise_arithmetic. An odd square
+        is 1 modulo 8, so bit 2 is always clear, including after uint wrap.
+        All product bits survive, including both signs of zero.
+        """
+        mapped = self.hlsl_precise_expression_type(expression)
+        if mapped not in {"float", "float2", "float3", "float4"}:
+            return rendered
+        names = self.hlsl_precise_product_helper_names
+        if mapped not in names:
+            used = self.hlsl_precise_helper_reserved_names()
+            # This set also covers declarations in functions emitted later.
+            used.update(self.hlsl_wide_integer_reserved_names)
+            used.update(self.current_identifier_reserved_names)
+            name = f"__crossgl_precise_product_{mapped}"
+            while name in used:
+                name += "_"
+            names[mapped] = name
+        return f"{names[mapped]}({rendered})"
+
+    def generate_hlsl_precise_product_helpers(self):
+        helpers = []
+        for value_type, name in sorted(self.hlsl_precise_product_helper_names.items()):
+            uint = value_type.replace("float", "uint")
+            helpers.append(
+                f"precise {value_type} {name}({value_type} product) {{\n"
+                f"    {uint} bits = asuint(product);\n"
+                f"    {uint} odd = bits | 1u;\n"
+                "    return asfloat(bits ^ ((odd * odd) & 4u));\n"
+                "}\n\n"
+            )
+        return "".join(helpers)
 
     def hlsl_precise_value_type(self, mapped_type):
         return isinstance(mapped_type, str) and bool(

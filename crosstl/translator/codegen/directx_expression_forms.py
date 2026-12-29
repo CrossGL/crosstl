@@ -346,7 +346,10 @@ class DirectXExpressionFormMixin:
         )
         if minimum_precision_integer is not None:
             return minimum_precision_integer
-        return f"({left} {mapped_op} {right})"
+        rendered = f"({left} {mapped_op} {right})"
+        if mapped_op == "*" and self.guard_hlsl_precise_products:
+            return self.hlsl_precise_product(expr, rendered)
+        return rendered
 
     def generate_hlsl_comparison_or_logical_operand(self, operand, operator):
         """One operand of a comparison, shift or logical operator, generated without the enclosing context.
