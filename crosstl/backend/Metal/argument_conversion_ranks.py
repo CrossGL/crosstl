@@ -14,10 +14,12 @@ from __future__ import annotations
 import re
 from typing import Any, Sequence
 
+from .builtin_type_spellings import canonical_vector_types
 from .function_specialization import _metal_declared_type_and_name
+from .preprocessing.support import _MetalStructMethod
 from .scalar_type_identity import canonical_scalar_type_spelling
 
-__all__ = ["without_worse_conversions"]
+__all__ = ["parameter_text", "without_worse_conversions"]
 
 _QUALIFIERS = re.compile(r"\b(?:device|constant|threadgroup|thread|const|volatile)\b")
 # The types a conversion of another argument type can make: a class argument of a template takes its class as it is.
@@ -28,7 +30,14 @@ _NUMBERS = re.compile(
 
 def _value_type(spelling: str) -> str:
     text = " ".join(_QUALIFIERS.sub(" ", spelling).replace("&", " ").split())
-    return canonical_scalar_type_spelling(text) or text
+    return canonical_scalar_type_spelling(canonical_vector_types(text)) or text
+
+
+def parameter_text(preprocessor: Any, template: Any) -> str:
+    """The parameters of a template function or template method, as the source writes them."""
+    if isinstance(template, _MetalStructMethod):
+        return template.parameters
+    return preprocessor._template_function_parameter_text(template) or ""
 
 
 def without_worse_conversions(
@@ -44,7 +53,7 @@ def without_worse_conversions(
     exact = []
     for template, bindings in enabled:
         parameters = preprocessor._split_top_level_commas(
-            preprocessor._template_function_parameter_text(template) or ""
+            parameter_text(preprocessor, template)
         )
         matches = set()
         for position, (parameter, argument) in enumerate(zip(parameters, given)):

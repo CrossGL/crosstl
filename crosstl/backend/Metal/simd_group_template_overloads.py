@@ -49,11 +49,13 @@ the materialized struct before its body is scanned.
 import re
 from typing import Any, Collection, List, Mapping, Optional, Sequence, Tuple
 
+from .preprocessing.support import _MetalConstexprCall
 from .static_member_constants import materialized_struct_for_template_id
 
 __all__ = [
     "SIMD_GROUP_FUNCTION_NAMES",
     "canonicalize_struct_template_ids",
+    "library_outranks_match",
     "only_simd_group_overloads",
     "overloads_simd_group_function",
     "simd_group_library_overload_selected",
@@ -279,9 +281,37 @@ def simd_group_library_overload_selected(
                 call,
                 f"the template competes with the Metal library's '{call.name}', and which one "
                 "overload resolution selects is unproven",
+                ambiguous=True,
             )
         selected = selected or outcome == "library"
     return selected
+
+
+def library_outranks_match(
+    preprocessor: Any,
+    source: str,
+    name: str,
+    span: Tuple[int, int],
+    arguments: Sequence[str],
+    argument_types: Sequence[Optional[str]],
+    template: Any,
+    template_arguments: Sequence[str],
+) -> bool:
+    """The same question for a call without template arguments that the project materializer gives to ``template``."""
+    qualified = name != template.name or source[: span[0]].rstrip().endswith("::")
+    if qualified or template.namespace:
+        return False  # Such a call names the user's function only, or that function hides the library's.
+    call = _MetalConstexprCall(name, name, None, list(arguments), span, span[1])
+    return bool(
+        simd_group_library_overload_selected(
+            preprocessor,
+            source,
+            call,
+            argument_types,
+            template,
+            dict(zip(template.template_parameters, template_arguments)),
+        )
+    )
 
 
 def canonicalize_struct_template_ids(
