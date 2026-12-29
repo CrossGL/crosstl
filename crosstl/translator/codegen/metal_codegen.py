@@ -133,6 +133,7 @@ from .metal_refusals import metal_refusals
 from .metal_render_walks import MetalRenderWalks
 from .metal_resource_arguments import MetalResourceArgumentMixin
 from .metal_result_types import MetalResultTypeMixin
+from .metal_safe_math import METAL_SAFE_MATH_PRAGMA
 from .metal_signed_builtins import (
     metal_signed_member_assignment,
 )
@@ -736,6 +737,7 @@ class MetalCodeGen(
         self.function_resource_array_size_hints = {}
         self.literal_int_constants = {}
         self.current_function_name = None
+        self.current_metal_half_conversions = None
         self.current_function_return_type = None
         self.current_function_return_wrapper = None
         self.current_expression_expected_type = None
@@ -1849,6 +1851,10 @@ class MetalCodeGen(
                 + code
             )
 
+        body_start = len(code)
+        self.current_metal_half_conversions = (
+            None if getattr(self, "metal_safe_math", False) else set()
+        )
         if precise_arithmetic:
             code += "    #pragma clang fp contract(off)\n"
             code += "    #pragma clang fp reassociate(off)\n"
@@ -1926,6 +1932,15 @@ class MetalCodeGen(
             code += (
                 f"    return {fallback} "
                 "/* fallback for unmatched generated control flow */;\n"
+            )
+        # Under fast math a float -> half -> float path can lose both
+        # roundings, even across a half product (#6375). MSL 1.6.3 scopes
+        # the pragma to this compound statement when it precedes the body.
+        if self.current_metal_half_conversions == {"half", "float"}:
+            code = (
+                code[:body_start]
+                + f"    {METAL_SAFE_MATH_PRAGMA}\n"
+                + code[body_start:]
             )
         restore_metal_function_state(self, previous_resource_parameter_state)
         restore_metal_function_state(self, previous_function_body_state)
