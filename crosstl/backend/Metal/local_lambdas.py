@@ -263,6 +263,7 @@ class _FunctionRewrite:
         self.masked = preprocessor._mask_comments_and_literals(text)
         self.taken = set(_IDENTIFIER.findall(code))
         self.copied: set[str] = set()
+        self._caller_context = None
 
     def run(self) -> tuple[list[str], str] | None:
         for expression in _lambda_expressions(self.text, self.masked, self.body):
@@ -284,15 +285,23 @@ class _FunctionRewrite:
     def inferrer(self, text: str, position: int):
         """A function that types an expression written at ``position`` of the function ``text``."""
         preprocessor = self.preprocessor
-        probe = f"{self.code}\n{text}"
+        # Calls in the original function see the same declarations, though
+        # shadowing and deduction depend on each call's exact position.
+        # A generated helper has its own parameters and body.
+        if text is self.text and self._caller_context is not None:
+            probe, context = self._caller_context
+        else:
+            probe = f"{self.code}\n{text}"
+            structs = preprocessor._find_concrete_struct_definitions(probe)
+            context = preprocessor._reachability_type_context(
+                probe,
+                preprocessor._find_template_declaration_spans(probe),
+                structs,
+                preprocessor._find_template_structs(probe),
+            )
+            if text is self.text:
+                self._caller_context = probe, context
         position += len(self.code) + 1
-        structs = preprocessor._find_concrete_struct_definitions(probe)
-        context = preprocessor._reachability_type_context(
-            probe,
-            preprocessor._find_template_declaration_spans(probe),
-            structs,
-            preprocessor._find_template_structs(probe),
-        )
         views = (
             *preprocessor._lazy_variable_type_views_at(
                 probe,

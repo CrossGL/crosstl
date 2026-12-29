@@ -243,3 +243,34 @@ def test_arguments_split_outside_brackets_and_template_lists():
         "vec<float, 2>(d)",
         "x < y",
     ]
+
+
+def test_repeated_lambda_calls_share_declarations_but_resolve_at_each_position(
+    monkeypatch,
+):
+    from crosstl.backend.Metal.local_lambdas import lift_local_lambdas
+    from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+
+    source = """float test(float x) {
+  auto same = [](auto v) { return v; };
+  float a = same(x);
+  { int x = 3; int b = same(x); }
+  return same(x);
+}"""
+    preprocessor = MetalPreprocessor()
+    collect = preprocessor._reachability_type_context
+    probes = []
+
+    def record(probe, *args, **kwargs):
+        probes.append(probe)
+        return collect(probe, *args, **kwargs)
+
+    monkeypatch.setattr(preprocessor, "_reachability_type_context", record)
+    output = lift_local_lambdas(preprocessor, source)
+    assert "inline float same_lambda(float v)" in output
+    assert "inline int same_lambda_2(int v)" in output
+    assert "float a = same_lambda(x);" in output
+    assert "int b = same_lambda_2(x);" in output
+    assert "return same_lambda(x);" in output
+    # Each generated definition gets its own probe for return type deduction.
+    assert len(probes) == len(set(probes)) == 3
