@@ -273,8 +273,8 @@ class WGSL(Dialect):
         return f"atomic<{self.type(kind)}>" if atomic else self.type(kind)
 
     # The predeclared structures frexp, modf and atomicCompareExchangeWeak return (WGSL sections 17.5.18, 17.5.31
-    # and 17.8.7), as :mod:`.features.wgsl` names them. A probe keeps the fraction frexp and modf compute, which the
-    # other languages' functions return; an atomic probe keeps the buffer element and drops the structure.
+    # and 17.8.7), as :mod:`.features.wgsl` names them. The generic projection reads the fraction. The three-lane
+    # decomposition probes in float_results keep the exponent or whole part as well.
     _RESULTS = re.compile(
         r"__(frexp|modf|atomic_compare_exchange)_result(?:_vec([2-4]))?_(f32|i32|u32)"
     )

@@ -888,7 +888,7 @@ def build(
         ):
             paired = extended_arithmetic.stores
         elif language in (feature.language, "crossgl") and float_results.accepts(
-            feature
+            feature, building=True
         ):
             paired = float_results.stores
     body, output = builder.body(

@@ -120,6 +120,11 @@ HLSL and Slang `sincos` store both sine lanes and both cosine lanes in a four-co
 The native check uses double-precision host values at the same binary32 inputs and the existing
 matrix tolerance for approximate functions. The shader comparison retains its original precision.
 
+The three-lane `frexp` and `modf` probes for GLSL, GLSL ES, WGSL and the SPIR-V pointer forms
+store the fraction and the exponent or whole part independently. The host checks both against
+the same finite binary32 inputs and checks every padding word in the two output vectors.
+The WGSL and SPIR-V probes keep their native result forms and operation identities.
+
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
 at slot n: `tools/coverage/execution.py` gives the native probe and CrossTL's translation the same inputs through the
