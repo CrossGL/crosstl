@@ -697,6 +697,8 @@ class TypeScope:
         if name in ("and", "or") and name not in self.functions:
             lanes = [value.lanes for value in map(self.infer, arguments) if value]
             return BOOL.with_lanes(max(lanes, default=1))
+        if name == "select" and len(arguments) == 3 and name not in self.functions:
+            return self._infer_selection(arguments[2], *arguments[:2])
         first = self.infer(arguments[0]) if arguments else None
         lanes = first.lanes if first is not None else 1
         if name in ("asuint", "floatBitsToUint"):
@@ -729,8 +731,6 @@ class TypeScope:
             return _PACKED_DOTS[name]
         if name == "ilogb" and name not in self.functions:
             return INT32.with_lanes(lanes)
-        if name == "select" and len(arguments) == 3 and name not in self.functions:
-            return self._infer_selection(arguments[2], *arguments[:2])
         if name in SAME_AS_ARGUMENTS and arguments:
             result = first
             for argument in arguments[1:]:

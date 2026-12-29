@@ -164,6 +164,7 @@ from .stage_utils import (
     collect_stage_entry_records,
     normalize_stage_name,
 )
+from .type_query_memo import scoped_type_query
 
 FRAGMENT_INVOCATION_DENSITY_CAPABILITIES = (
     "glsl.extension.GL_EXT_fragment_invocation_density",
@@ -2676,6 +2677,7 @@ class MetalCodeGen(
         source_field = converted_fields[0].name
         return f"{mapped_destination}(({rendered}).{source_field})"
 
+    @scoped_type_query
     def expression_result_type(self, expr):
         if expr is None:
             return None

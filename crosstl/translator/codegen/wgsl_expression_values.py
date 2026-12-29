@@ -108,8 +108,12 @@ class WGSLExpressionValueMixin:
         return False
 
     def generate_vector_narrowing_conversion(self, target_type, expr):
+        source_type = self.expression_type(expr)
+        # Written only when it is used: the caller writes it again otherwise, which doubles the work at each level.
+        if self.vector_narrowing_expression("", target_type, source_type) is None:
+            return None
         return self.vector_narrowing_expression(
-            self.generate_expression(expr), target_type, self.expression_type(expr)
+            self.generate_expression(expr), target_type, source_type
         )
 
     def vector_splat_expression(self, rendered, target_type, source_type, expr=None):

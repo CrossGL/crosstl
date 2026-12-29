@@ -1,5 +1,7 @@
 """Buffer attributes, stage entry buffer bindings and structured buffer access."""
 
+from itertools import count
+
 from ..aggregate_scalar_conversions import render_aggregate_scalar_conversion
 from ..atomic_result_conversions import (
     convert_atomic_result,
@@ -28,9 +30,9 @@ class MetalStructuredBufferMixin:
             for attr in getattr(node, "attributes", []) or []
         )
 
-    def buffer_attribute_binding(self, node):
+    def buffer_attribute_binding(self, node, kind="buffer"):
         for attr in getattr(node, "attributes", []) or []:
-            if str(getattr(attr, "name", "")).lower() != "buffer":
+            if str(getattr(attr, "name", "")).lower() != kind:
                 continue
             args = getattr(attr, "args", getattr(attr, "arguments", [])) or []
             if not args:
@@ -99,33 +101,38 @@ class MetalStructuredBufferMixin:
             )
         return element_type
 
-    def apply_implicit_stage_entry_buffer_bindings(self, func):
-        params = list(getattr(func, "params", []) or [])
-        used_bindings = {
-            binding
-            for param in params
-            for binding in [self.buffer_attribute_binding(param)]
-            if binding is not None
-        }
+    def is_threadgroup_argument(self, var):
+        """Whether ``var`` is a pointer or reference to threadgroup memory that the host sizes."""
+        declared = str(self.resolve_type_alias(getattr(var, "vtype", None)) or "")
+        return "threadgroup" in self.effective_declaration_qualifiers(
+            var
+        ) and declared.rstrip().endswith(("*", "&"))
+
+    def apply_implicit_stage_entry_bindings(self, func):
+        """Number the arguments of an entry point without an index as Metal does, each kind from its first free index.
+
+        Returns each changed parameter with the attributes that it had.
+        """
         snapshots = []
-        next_binding = 0
-        for param in params:
-            if not self.is_stage_entry_buffer_resource_parameter(param):
-                continue
-            if self.buffer_attribute_binding(param) is not None:
-                continue
-            previous_attributes = list(getattr(param, "attributes", []) or [])
-            # An argument with only ``[[function_constant(flag)]]`` takes the next index too.
-            if any(item.name != "function_constant" for item in previous_attributes):
-                continue
-            while next_binding in used_bindings:
-                next_binding += 1
-            param.attributes = previous_attributes + [
-                AttributeNode("buffer", [str(next_binding)])
-            ]
-            snapshots.append((param, previous_attributes))
-            used_bindings.add(next_binding)
-            next_binding += 1
+        for kind, takes in (
+            ("buffer", self.is_stage_entry_buffer_resource_parameter),
+            ("threadgroup", self.is_threadgroup_argument),
+        ):
+            params = list(getattr(func, "params", []) or [])
+            used = {self.buffer_attribute_binding(param, kind) for param in params}
+            free = (index for index in count() if index not in used)
+            for param in params:
+                attributes = list(getattr(param, "attributes", []) or [])
+                # An argument with only ``[[function_constant(flag)]]`` takes the next index too.
+                if not takes(param) or any(
+                    item.name != "function_constant" for item in attributes
+                ):
+                    continue
+                param.attributes = [
+                    *attributes,
+                    AttributeNode(kind, [str(next(free))]),
+                ]
+                snapshots.append((param, attributes))
         return snapshots
 
     def standard_array_of_pointers(self, var):

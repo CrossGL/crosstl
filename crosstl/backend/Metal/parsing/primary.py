@@ -331,7 +331,10 @@ class MetalPrimaryParsingMixin:
             method_call.is_pointer = getattr(callee, "is_pointer", False)
             return method_call
         if isinstance(callee, VariableNode):
-            if callee.name == "discard_fragment" and not args:
+            if (
+                callee.name in ("discard_fragment", "metal::discard_fragment")
+                and not args
+            ):
                 return DiscardNode()
             call_name = callee.name
             if getattr(callee, "globally_qualified", False):
