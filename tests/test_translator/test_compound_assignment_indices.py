@@ -10,6 +10,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.semantics import RuleInexpressibleError
+from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
 
 GLSL = """#version 450
 layout(local_size_x = 1) in;
@@ -125,3 +126,55 @@ def test_step_in_a_loop_header_is_refused(tmp_path, name):
 def test_index_without_side_effects_stays_in_place(tmp_path):
     code = translate(tmp_path, GLSL, "n[t + 1] += 5;", "select", "directx")
     assert "cgl_compound_index" not in code
+
+
+CUDA_HIP = """RWStructuredBuffer<float> o : register(u0);
+static int g = 3;
+int five(inout int j) { j = 1; return 5; }
+int bump() { g = 7; return 1; }
+[numthreads(1, 1, 1)] void main() {
+    int i = 0;
+    int n[2];
+    n[0] = 1;
+    n[1] = 11;
+    STATEMENT
+    o[0] = n[0];
+    o[1] = n[1];
+    o[2] = i;
+}
+"""
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+@pytest.mark.parametrize(
+    "statement, expected",
+    [
+        ("n[i++] += 5;", [6, 11, 1]),
+        ("n[i++]++;", [2, 11, 1]),
+        ("--n[i++];", [0, 11, 1]),
+        # DXC evaluates the value before the index, which changes a variable that the value reads.
+        ("n[i++] += i;", [1, 11, 1]),
+        ("n[bump()] += g;", [1, 14, 0]),
+        ("n[i++] += five(i);", [1, 16, 2]),
+    ],
+)
+def test_cuda_and_hip_compute_the_values_of_dxc(tmp_path, statement, expected, backend):
+    code = translate(tmp_path, CUDA_HIP, statement, "", backend)
+    assert run_on_host(tmp_path, code, {"o": [0.0] * 3})["o"] == expected
+
+
+@pytest.mark.parametrize("name", ["select", "set_value"])
+@pytest.mark.parametrize("backend", ["metal", "directx", "slang", "vulkan"])
+def test_value_that_writes_the_target_is_evaluated_before_it_is_read(
+    tmp_path, backend, name
+):
+    # A function of the program with the name of a built-in one can write its argument.
+    source = GLSL.replace("five(inout int j) { j = 1;", "NAME(inout int j) { j = 12;")
+    source = source.replace(
+        "int NAME(inout int j) { int k", "int next(inout int j) { int k"
+    )
+    path = tmp_path / "shader.comp"
+    statement = "n[next(i)] += NAME(n[0]);"
+    path.write_text(source.replace("STATEMENT", statement).replace("NAME", name))
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    assert "cgl_compound_value_0" in code

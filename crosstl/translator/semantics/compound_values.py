@@ -122,6 +122,10 @@ class CompoundValueHoister:
             }
         return self._functions
 
+    def is_defined(self, name):
+        """Whether the program itself defines a function ``name``, which may be the name of a built-in one."""
+        return name in self.functions() and not name.startswith(("__cgl_", "cgl_rule_"))
+
     def plain_locals(self, function):
         if function is None:
             return set()
@@ -146,7 +150,7 @@ class CompoundValueHoister:
             if not isinstance(node, A.FunctionCallNode):
                 continue
             name = call_name(node)
-            if name and is_pure_callee(name):
+            if name and is_pure_callee(name) and not self.is_defined(name):
                 continue
             if not local and (not name or name in self.functions()):
                 return True
