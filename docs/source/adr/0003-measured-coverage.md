@@ -133,6 +133,14 @@ integer results and negating the finite float makes this store distinguishable f
 memory. The host checks both successful and unsuccessful comparisons, every prior value and
 the remaining padding against the initial buffer. These launches do not test contention.
 
+For 64-bit and floating-point atomics on HLSL's `RWByteAddressBuffer`, the Windows WARP
+worker reads the receiver as well as the ordinary result. A method without a return
+value writes a constant zero to the result buffer. Each of two
+invocations gets a disjoint aligned byte offset. The host checks both 32-bit words
+of 64-bit updates, including a carry and signed comparisons. Conditional stores must
+distinguish a high-word difference or opposite signs of zero. A failed native check or
+incomplete readback supplies no reference for the translation.
+
 The scalar WGSL, GLSL and GLSL ES atomics that return a word start with a distinct value
 in each destination. A second range receives the complement of the original word. The
 host checks each update, each returned word and the remaining padding independently.

@@ -213,8 +213,22 @@ class ByteWriteProbe(_BufferLayout):
         expected = np.array([*self.results, 43, *self.after, 47], np.int32).view(
             np.uint32
         )
-        if not np.array_equal(words, expected):
-            return False, {"reason": "unexpected native result or byte address buffer"}
+        if words.shape != expected.shape or words.dtype != expected.dtype:
+            return False, {"reason": "incomplete native result or byte address buffer"}
+        mismatches = np.flatnonzero(words != expected)
+        if len(mismatches):
+            index = int(mismatches[0])
+            receiver = index - len(self.results)
+            where = (
+                f"result word {index}"
+                if receiver < 0
+                else f"byte address buffer word {receiver}"
+            )
+            return False, {
+                "reason": (
+                    f"native {where} is {int(words[index]):#010x}, expected {int(expected[index]):#010x}"
+                )
+            }
         return True, {}
 
 
@@ -248,7 +262,9 @@ _WRITES = {
 _FLOAT_ORIGINALS = (0x3FC00000, 0x40100001)  # 1.5 and one ULP above 2.25
 _WIDE_ORIGINALS = (0x10203040, 0x11223344, 0x55667788, 0x22334455)
 _COMPARE_ORIGINALS = (16, 0, 0x12345678, 7)
-_WARP_EXCHANGES = {
+_UNSIGNED_ARGS = (8, 16, 0x0F0F0F0F)
+_WIDE_BUFFER = (29, *_WIDE_ORIGINALS, 31)
+_WARP_WRITES = {
     "InterlockedExchangeFloat": ByteWriteProbe(
         (4, 8),
         _FLOAT_ORIGINALS,
@@ -266,7 +282,7 @@ _WARP_EXCHANGES = {
     # Two extra guard words align each 64-bit destination to eight bytes.
     "InterlockedExchange64": ByteWriteProbe(
         (8, 16),
-        (29, *_WIDE_ORIGINALS, 31),
+        _WIDE_BUFFER,
         (29, -13, -1, 17, 0, 31),
         _WIDE_ORIGINALS,
         signed=(-13, 17),
@@ -278,6 +294,54 @@ _WARP_EXCHANGES = {
         (29, 0x12345678, 0, 0x12345678, 7, 31),
         _COMPARE_ORIGINALS,
         result_width=2,
+    ),
+    # Compare-store has no return value. Both shaders write zero to the result
+    # buffer, so only the receiver can show a lost store or a spurious match.
+    # The second comparison differs by the high word or just the sign of zero.
+    "InterlockedCompareStore64": ByteWriteProbe(
+        (8, 16, 0x12345678, 0x31415926),
+        (29, *_COMPARE_ORIGINALS, 31),
+        (29, 0x12345678, 0, 0x12345678, 7, 31),
+        (0, 0),
+    ),
+    "InterlockedCompareStoreFloatBitwise": ByteWriteProbe(
+        (4, 8),
+        (0x3FC00000, 0),
+        (-0x80000000, 0),
+        (0, 0),
+        floats=(1.5, -0.0, 3.5),
+    ),
+    # Lane zero adds 16 to a low word of 0xfffffff8 and must carry.
+    "InterlockedAdd64": ByteWriteProbe(
+        _UNSIGNED_ARGS,
+        (29, -8, 17, 0x55667788, 0x22334455, 31),
+        (29, 8, 18, 0x64758697, 0x22334455, 31),
+        (0, 0),
+    ),
+    "InterlockedAnd64": ByteWriteProbe(
+        _UNSIGNED_ARGS,
+        _WIDE_BUFFER,
+        (29, 0, 0, 0x05060708, 0, 31),
+        (0, 0),
+    ),
+    "InterlockedOr64": ByteWriteProbe(
+        _UNSIGNED_ARGS,
+        _WIDE_BUFFER,
+        (29, 0x10203050, 0x11223344, 0x5F6F7F8F, 0x22334455, 31),
+        (0, 0),
+    ),
+    "InterlockedXor64": ByteWriteProbe(
+        _UNSIGNED_ARGS,
+        _WIDE_BUFFER,
+        (29, 0x10203050, 0x11223344, 0x5A697887, 0x22334455, 31),
+        (0, 0),
+    ),
+    # Each signed comparison would go the other way using the low words alone.
+    "InterlockedMin64": ByteWriteProbe(
+        (8, 16), (29, 7, -1, -7, 0, 31), (29, 7, -1, -3, -1, 31), (0, 0), (3, -3)
+    ),
+    "InterlockedMax64": ByteWriteProbe(
+        (8, 16), (29, 7, -1, -7, 0, 31), (29, 3, 0, -7, 0, 31), (0, 0), (3, -3)
     ),
 }
 
@@ -430,12 +494,8 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
         owner, _, method = name.partition(".")
         if owner == "RWByteAddressBuffer" and method in _WRITES:
             return replace(_WRITES[method], output=result.direction == "output")
-        if (
-            not via_spirv
-            and owner == "RWByteAddressBuffer"
-            and method in _WARP_EXCHANGES
-        ):
-            return replace(_WARP_EXCHANGES[method], output=result.direction == "output")
+        if not via_spirv and owner == "RWByteAddressBuffer" and method in _WARP_WRITES:
+            return replace(_WARP_WRITES[method], output=result.direction == "output")
         if owner in _BYTE_SLOTS:
             slot = _BYTE_SLOTS[owner]
             target = 2 if result.direction == "output" else slot
