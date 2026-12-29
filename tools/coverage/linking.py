@@ -460,6 +460,13 @@ def _serve(request: Path, answers: Path) -> int:
                 out.flush()
                 continue
             extension = job.get("extension")
+            if "opencl_pair" in job:
+                from . import gles_from_opencl
+
+                reply = gles_from_opencl.dispatch(context, identity, job)
+                out.write(json.dumps({"id": job["id"], **reply}) + "\n")
+                out.flush()
+                continue
             if "webgl_pair" in job:
                 from . import webgl_pair_draw
 

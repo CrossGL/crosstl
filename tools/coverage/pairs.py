@@ -787,6 +787,13 @@ def run_pair(
         ):
             return replace(checked, sources=(probe.source, translated))
         return checked
+    if (
+        feature.language == source
+        and partner.language == target
+        and not driver
+        and execution.gles_from_opencl.matches(feature, partner)
+    ):
+        return replace(result("supported"), sources=(probe.source, translated))
     if execution.runs_pair(source, target):
         return replace(result("supported"), sources=(probe.source, translated))
     native = stand_in(feature, source, target, partner)

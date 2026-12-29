@@ -112,10 +112,11 @@ def _loops(k, f):
         512 + 4 * ((k + 1) // 2),
     )[j]
     return {
-        "for-loop": f * k,
-        "while-loop": f * k,
+        # The accumulator starts at positive zero for an empty loop.
+        "for-loop": f * k if k else 0.0,
+        "while-loop": f * k if k else 0.0,
         "do-while-loop": f * max(k, 1),
-        "break": f * min(k, 8),
+        "break": f * min(k, 8) if k else 0.0,
         "continue": f * (7 if k < 8 else 8),
         "loop-return": f + k if k < 8 else -1,
         "nested-loop": (

@@ -1,0 +1,283 @@
+"""Read the original OpenCL C kernel on PoCL and its GLSL ES translation on llvmpipe."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import replace
+
+from . import gles_compute, opencl_compute, webgl
+from .model import PAIR
+
+DEVICES = (opencl_compute.RUNTIME, gles_compute.RUNTIME)
+RUNTIME = "-to-".join(DEVICES)
+NOT_SELECTED = "PoCL and the translated ES context were not both selected"
+
+
+def supports(source, target):
+    return source == "opencl" and target == "gles"
+
+
+def selected(runtimes):
+    return (
+        "available" in runtimes
+        or RUNTIME in runtimes
+        or set(DEVICES).issubset(runtimes)
+    )
+
+
+def _construct(feature):
+    # The raw OpenCL swizzle probe only reads constant components.
+    return (
+        feature.stage == "compute"
+        and feature.category in webgl._SCALARS
+        and feature.name != "swizzle"
+        and feature.name in webgl.scalar_results(feature.category)
+        and not any(
+            (
+                feature.signature,
+                feature.counterpart,
+                feature.extension,
+                feature.spelling,
+                feature.crossgl,
+                feature.target,
+            )
+        )
+    )
+
+
+def matches(feature, partner):
+    return (
+        supports(feature.language, partner.language)
+        and feature.name == partner.name
+        and feature.category == partner.category
+        and _construct(feature)
+        and _construct(partner)
+    )
+
+
+def accepts(row):
+    if not (
+        row.direction == PAIR
+        and supports(row.feature.language, row.into)
+        and _construct(row.feature)
+        and not (row.reference or row.partner_target)
+        and len(row.sources) == 2
+    ):
+        return False
+    native = row.sources[0]
+    layout = opencl_compute._interface(native)
+    return bool(
+        layout
+        and layout[1] == "float"
+        and layout[0] in (("iin",), ("fin",), ("fin", "iin"))
+        and _per_invocation(opencl_compute._KERNEL.fullmatch(native)[3])
+    )
+
+
+def _per_invocation(body):
+    # No dynamic storage indexing, second aliases or writes to the invocation index.
+    if re.search(r"(?<!&)&\s*[( ]*\b(?:fin|iin|outp)\[", body):
+        return False
+    residue = re.sub(r"\b(?:fin|iin|outp)\[i\]", "", body)
+    return not re.search(r"\b(?:fin|iin|outp|i)\b|#", residue)
+
+
+def _inputs(names, name):
+    import numpy as np
+
+    from . import execution
+
+    if name == "short-circuit-logic":
+        buffers = [execution.direct_inputs(name, n) for n in names]
+    else:
+        k = np.resize(np.arange(16, dtype=np.int32), execution.THREADS + execution.SPAN)
+        f = (k * 5 % 16).astype(np.float32) * 0.5 - 3.75
+        buffers = [{"iin": k, "fin": f}[n] for n in names]
+    initial = np.full(
+        execution.THREADS + opencl_compute._GUARD_WORDS,
+        execution._UNWRITTEN,
+        dtype=np.uint32,
+    )
+    return buffers, initial
+
+
+def _expected(feature, values):
+    import numpy as np
+
+    from . import execution
+
+    if feature.name == "short-circuit-logic":
+        return execution.short_circuit_writes("float", values)
+    # The first component is the unprojected scalar output. Use the same
+    # sixteen exact dyadic inputs as the independent construct definitions.
+    samples = webgl.scalar_results(feature.category)[feature.name][::4]
+    expected = np.resize(np.array(samples, np.float32), execution.THREADS)
+    return np.array_equal(expected.view(np.uint32), values)
+
+
+def reference(queue, source, name):
+    """Inside the PoCL worker. _dispatch also verifies the inputs and guard words."""
+    import pyopencl as cl
+
+    try:
+        names, _ = opencl_compute._interface(source)
+        result = opencl_compute._dispatch(queue, source, *_inputs(names, name))
+    except (cl.Error, RuntimeError, ValueError) as error:
+        return {"unrun": str(error)}
+    if result is None:
+        return {"corrupted": True}
+    return {"words": result.tolist(), "version": queue.device.version}
+
+
+def dispatch(driver, identity, job):
+    """Inside the EGL worker. Launch the unmodified translation with fresh buffers."""
+    from . import execution, linking
+
+    if identity != gles_compute.RUNTIME:
+        return {"unrun": "no llvmpipe ES context"}
+    version = (driver.glGetString(linking._GL_VERSION) or b"").decode(errors="replace")
+    source, names = job["opencl_pair"], job["inputs"]
+    linked = driver.link(linking.SHADER_TYPES["compute"], source)
+    if linked["status"] != "linked":
+        return {"version": version, "wrong": execution.REJECTED, "log": linked["log"]}
+    types = {"iin": "int", "fin": "float", "outp": "float"}
+    declarations = re.findall(
+        r"layout\(std430, binding = (\d+)\) buffer \w+ \{ (\w+) (\w+)\[\]; \};",
+        source,
+    )
+    params = [*names, "outp"]
+    # Match the template by binding, type and variable, independent of declaration order.
+    # An unfamiliar buffer representation is not proof of a different binding.
+    dimensions = gles_compute._SIZE.findall(source)
+    if (
+        ("x", "1") not in dimensions
+        or any(size != "1" for _, size in dimensions)
+        or len(declarations) != len(gles_compute._BLOCK.findall(source))
+        or gles_compute._extra_resources(source, job["feature"])
+    ):
+        return {"unrun": "unverified ES storage layout or workgroup"}
+    if sorted(declarations) != [(str(i), types[n], n) for i, n in enumerate(params)]:
+        return {"version": version, "wrong": execution.REBOUND}
+    before, index, body = source.partition("uint i = gl_GlobalInvocationID.x;")
+    if (
+        not index
+        or not before.startswith("#version 310 es\n")
+        or "#" in before[1:]
+        or not _per_invocation(body)
+        or re.search(r"\b(?:fin|iin|outp)\b(?!\[\];)", before)
+    ):
+        return {"unrun": "unverified ES storage indexing"}
+    try:
+        import moderngl
+        import numpy as np
+    except ImportError as error:
+        return {"unrun": str(error)}
+    buffers, initial = _inputs(names, job["feature"])
+    try:
+        reads, _ = gles_compute._readbacks(
+            moderngl.get_context(),
+            source,
+            [data.tobytes() for data in buffers],
+            initial.tobytes(),
+            [None],
+        )
+    except (RuntimeError, moderngl.Error) as error:
+        return {"unrun": str(error)}
+    ((data, changed),) = reads
+    words = np.frombuffer(data, np.uint32)
+    if words.size != initial.size:
+        return {"unrun": "incomplete ES readback"}
+    if changed or not np.array_equal(
+        words[execution.THREADS :], initial[execution.THREADS :]
+    ):
+        return {"version": version, "wrong": execution._BROKEN["memory-corruption"]}
+    return {"version": version, "words": words[: execution.THREADS].tolist()}
+
+
+def _complete(record):
+    from . import execution
+
+    words = record.get("words")
+    return (
+        isinstance(words, list)
+        and len(words) == execution.THREADS
+        and all(type(word) is int and 0 <= word <= 0xFFFFFFFF for word in words)
+    )
+
+
+def _judge(row, native, other):
+    from . import execution
+
+    reason = other.get("wrong")
+    if (
+        other.get("unrun")
+        or not other.get("version")
+        or not (reason or _complete(other))
+    ):
+        message = other.get("unrun") or "no translated ES readback"
+        return replace(row, unrun=f"on {gles_compute.RUNTIME}, {message}")
+    detail = other.get("log", "")[:600]
+    if not reason:
+        for index, (expected, actual) in enumerate(
+            zip(native["words"], other["words"])
+        ):
+            if actual != expected:
+                reason = execution.DIVERGED
+                detail = f"Word {index}: expected 0x{expected:08x}, got 0x{actual:08x}."
+                break
+    if not reason:
+        return replace(row, runtime=RUNTIME)
+    return replace(
+        row,
+        runtime=RUNTIME,
+        outcome="wrong",
+        detail=f"on {RUNTIME}, the translation {reason}\n{detail}\n{native['version']}. {other['version']}.",
+    )
+
+
+def run(items, root):
+    from . import linking
+
+    for start in range(0, len(items), 48):
+        batch = items[start : start + 48]
+        path = root / str(start)
+        jobs = [(i, r.feature.name, "", {"reference": r.sources[0]}) for i, r in batch]
+        native = opencl_compute._batch((path / "opencl", jobs))
+        shaders = []
+        for i, row in batch:
+            record = native.get(i, {})
+            if record.get("corrupted"):
+                yield i, replace(
+                    row,
+                    unrun=f"on {RUNTIME}, its native probe changed an input or the output guard",
+                )
+            elif (
+                record.get("unrun")
+                or not record.get("version")
+                or not _complete(record)
+            ):
+                reason = record.get("unrun") or "no native OpenCL readback"
+                yield i, replace(row, unrun=f"on {opencl_compute.RUNTIME}, {reason}")
+            elif not _expected(row.feature, record["words"]):
+                yield i, replace(
+                    row,
+                    unrun=f"on {RUNTIME}, its native probe diverged from the expected output\nPoCL returned different words for the scalar construct.",
+                )
+            else:
+                shaders.append(
+                    {
+                        "id": i,
+                        "opencl_pair": row.sources[1],
+                        "inputs": opencl_compute._interface(row.sources[0])[0],
+                        "feature": row.feature.name,
+                    }
+                )
+        if shaders:
+            replies, device = linking._link_chunk(
+                linking.CONTEXTS["gles"][0], shaders, path / "gles"
+            )
+            rows = dict(batch)
+            for job in shaders:
+                i = job["id"]
+                other = replies.get(i, {}) if device == gles_compute.RUNTIME else {}
+                yield i, _judge(rows[i], native[i], other)
