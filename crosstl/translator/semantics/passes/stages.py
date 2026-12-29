@@ -175,7 +175,7 @@ def run(program, report, entry_point=None) -> None:
     # Values read from words are unpacked with functions that some targets lack.
     define_builtin_functions(program, report.target, report.source)
     split_unions_after_pointers(program, report.target)
-    read_union_lanes(program, report.target)
+    read_union_lanes(program, report.target, after_pointers=True)
     resolve_object_pointers(program, report.target)
     adopt_module_stage_outputs(program, report.target)
     return_output_parameters(program, report.target)

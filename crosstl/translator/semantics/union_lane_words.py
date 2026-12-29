@@ -13,6 +13,10 @@ union as 32-bit words (:mod:`..codegen.spirv_union_storage`) and refused each la
 of its own with an index that can be evaluated twice. Byte order is little-endian, which ``@union_layout`` requires.
 A union with any other use keeps its views, and the generator names the one it cannot carry.
 
+Only a private word may be updated with a load, a mask and a store. Two invocations can update distinct
+lanes of the same buffer word. Give the pointer pass a view of the destination lane so its generated store
+clears and sets just those bits atomically (:mod:`.memory_views`).
+
 A direct copy between half lanes transfers the stored bits. Even a round trip through a wider floating-point
 type can quiet a signaling NaN or replace its payload. Use word operations for those copies on HLSL and GLSL
 too, leaving ordinary lane accesses to their generators.
@@ -22,7 +26,10 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..codegen.union_layout import LANE_ELEMENTS, valid_union_lane_layout
+from .buffer_array_pointers import is_buffer_type
 from .hub_types import call_name, element_type_node
+from .memory_pointers import WORD_VIEWS
+from .pointer_places import is_pointer_type
 from .rewrite import call, child_slots, clone, get_child, set_child
 from .union_word_views import _TARGETS as _WORD_TARGETS
 from .union_word_views import (
@@ -87,6 +94,7 @@ class _Uses(_Rewriter):
     """The lanes a program reads and writes, and the unions with a use that words cannot carry."""
 
     def __init__(self, program, unions, target, views):
+        self.buffers = set()
         super().__init__(program, unions, target)
         self.views = views
         self.names = {name for members in views.values() for name in members}
@@ -94,6 +102,38 @@ class _Uses(_Rewriter):
         self.lanes = set()
         self.statements = set()
         self.copies = {}
+        self.buffer_writes = set()
+
+    def declared_type(self, declaration):
+        """Track buffer declarations, leaving explicit buffer layouts to the structured-layout pass."""
+        declared = super().declared_type(declaration)
+        if _attribute(declaration, "buffer_layout") is None and (
+            is_buffer_type(declared)
+            or (isinstance(declared, A.ArrayType) and declared.size is None)
+            or getattr(declared, "address_space", None)
+            in {"device", "global", "storage"}
+        ):
+            self.buffers.add((declaration.name, id(declared)))
+        return declared
+
+    def _in_buffer(self, record):
+        """Follow a record access or a pointer initializer back to its scoped binding."""
+        while not isinstance(record, A.IdentifierNode):
+            if isinstance(record, A.MemberAccessNode):
+                record = record.object_expr
+            elif isinstance(record, A.ArrayAccessNode):
+                record = record.array_expr
+            elif isinstance(record, A.PointerAccessNode):
+                record = record.pointer_expr
+            elif isinstance(record, A.PointerReinterpretNode):
+                record = record.expression
+            elif isinstance(record, A.UnaryOpNode) and record.op in ("&", "*"):
+                record = record.operand
+            elif isinstance(record, A.BinaryOpNode) and record.op in ("+", "-"):
+                record = record.left
+            else:
+                return False
+        return (record.name, id(self.scope.lookup(record.name))) in self.buffers
 
     def _view(self, node):
         """``(union, element, bits)`` of the lane view ``node`` names."""
@@ -113,6 +153,8 @@ class _Uses(_Rewriter):
         for field, key in list(child_slots(node)):
             self._walk(get_child(node, field, key))
         if isinstance(node, A.VariableNode):
+            if is_pointer_type(node.var_type) and self._in_buffer(node.initial_value):
+                self.buffers.add((node.name, id(node.var_type)))
             self.scope.declare(node.name, node.var_type)
         if scoped:
             self.scope.pop()
@@ -173,6 +215,8 @@ class _Uses(_Rewriter):
             self.kept.add(view[0])
             return
         self.writes.append((assignment, view))
+        if self._in_buffer(target.array_expr.object_expr):
+            self.buffer_writes.add(id(assignment))
         value = assignment.value
         if (
             view[1] == "float16"
@@ -225,6 +269,15 @@ def _bits_of(value, element):
     return call("uint", [value])
 
 
+def _write_view(assignment, element):
+    """Write lane i as ((element *)&record)[i]. Every accepted lane array starts at byte zero."""
+    access = assignment.target
+    record = access.array_expr.object_expr
+    pointer = A.PointerType(A.PrimitiveType(element))
+    base = A.PointerReinterpretNode(A.UnaryOpNode("&", record), pointer)
+    assignment.target = A.ArrayAccessNode(base, access.index_expr)
+
+
 def _write(assignment, element, bits, words):
     access, value = assignment.target, assignment.value
     if assignment.operator != "=":
@@ -274,8 +327,11 @@ def _word_member(struct):
     return name, count
 
 
-def read_union_lanes(program, target) -> int:
-    """Read and write the lane views of ``program``'s unions through words; returns the rewritten uses."""
+def read_union_lanes(program, target, *, after_pointers=False) -> int:
+    """Read and write the lane views of the program's unions through words.
+
+    The second pass handles unions split after pointer lowering. It can no longer introduce pointers.
+    """
     lower_lanes = target in TARGETS
     if (not lower_lanes and target not in _WORD_TARGETS) or not isinstance(
         program, A.ShaderNode
@@ -290,7 +346,8 @@ def read_union_lanes(program, target) -> int:
     views = {
         name: members
         for name, members in views.items()
-        if members and (lower_lanes or ("float16", 16) in members.values())
+        if members
+        and (lower_lanes or not after_pointers or ("float16", 16) in members.values())
     }
     if not views:
         return 0
@@ -302,7 +359,8 @@ def read_union_lanes(program, target) -> int:
         for key, owners in uses.copies.items()
         if uses.kept.isdisjoint(owners)
     }
-    if not lower_lanes and not copies:
+    buffers = set() if after_pointers else uses.buffer_writes
+    if not lower_lanes and not copies and not buffers:
         return 0
     needed = (
         views
@@ -322,14 +380,20 @@ def read_union_lanes(program, target) -> int:
             changed += 1
     for assignment, (union, element, bits) in uses.writes:
         if id(assignment) in copies:
-            destination, source = copies[id(assignment)]
+            _, source = copies[id(assignment)]
             raw, shift = _place(assignment.value, bits, words[source])
             assignment.value = _binary(raw, ">>", shift)
-            _write(assignment, "uint16", bits, words[destination])
-            changed += 1
-        elif lower_lanes and union in words:
+            element = "uint16"
+        elif union in uses.kept or (not lower_lanes and id(assignment) not in buffers):
+            continue
+        if id(assignment) in buffers:
+            _write_view(assignment, element)
+            if not lower_lanes:
+                # HLSL and GLSL need these generated pointers lowered on the first pass.
+                program.annotations[WORD_VIEWS] = True
+        else:
             _write(assignment, element, bits, words[union])
-            changed += 1
+        changed += 1
     if lower_lanes:
         for name in words:
             struct = known.structs[name]
