@@ -91,6 +91,13 @@ CUDA and Slang reports identify nvcc by its release and build. An unreadable rel
 checker from reusing a cached compiler verdict. When the Slang worker checks an OptiX probe, the
 report also records the SHA-256 digest of the SDK headers used for that check.
 
+On lavapipe, the signed integer vector probes for bit counts, searches and reversal in GLSL, HLSL,
+Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns.
+Native GLSL and GLSL ES rows use the same inputs on their respective OpenGL and OpenGL ES contexts
+on llvmpipe. The host checks the result of each lane, including the
+signed high-bit search and the distinct zero cases for a trailing-zero count and a bit position.
+Only a verified native result can establish a translation mismatch.
+
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
 at slot n: `tools/coverage/execution.py` gives the native probe and CrossTL's translation the same inputs through the
