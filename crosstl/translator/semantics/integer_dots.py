@@ -7,7 +7,7 @@ WGSL generator converted the operands to ``f32``, which rounds products above 2^
 :func:`lower_integer_dots` makes such a call one of a CrossGL helper that adds the products, computed as unsigned
 integers so that no target's rule for signed overflow applies. Operands of two integer types take their common type,
 as in ``a * b``, also for the targets whose generators have an integer form (MSL, GLSL, CUDA and HIP). The product of
-two vectors of one 8- or 16-bit type has that type, so it is the 32-bit product converted back. A call whose operand
+two vectors of one 8- or 16-bit type is converted back to that type, except for OpenCL byte4 dot. A call whose operand
 types cannot be inferred, or are not integer vectors of one length, is left to the generator, and so is a function the
 program defines itself.
 """
@@ -50,7 +50,7 @@ def lower_integer_dots(program, target) -> int:
     target = str(target or "").lower()
     if target in _KEEPING_TARGETS or not isinstance(program, A.ShaderNode):
         return 0
-    walker = _IntegerDots(program, target in _HELPER_TARGETS)
+    walker = _IntegerDots(program, target)
     if "dot" in walker.scope.functions:
         return 0
     walker.run_program()
@@ -87,9 +87,10 @@ def _definition(value):
 
 
 class _IntegerDots(ScopedWalker):
-    def __init__(self, program, uses_helpers):
+    def __init__(self, program, target):
         super().__init__(program)
-        self.uses_helpers = uses_helpers
+        self.uses_helpers = target in _HELPER_TARGETS
+        self.opencl = target == "opencl"
         self.needed: set[HubType] = set()
         self.rewritten = 0
 
@@ -102,6 +103,10 @@ class _IntegerDots(ScopedWalker):
             return
         narrow = _NARROW.get((types[0].kind, types[0].bits))
         if narrow is not None and types[0] == types[1]:
+            # OpenCL's four-byte dot returns a full int or uint. Keep its
+            # operands intact for both the device overload and its fallback.
+            if self.opencl and types[0].bits == 8 and types[0].lanes == 4:
+                return
             if types[0].lanes > 1:
                 self.widen(node, arguments, narrow)
             return

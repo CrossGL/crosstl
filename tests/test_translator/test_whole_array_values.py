@@ -100,6 +100,16 @@ void main() {
 """
 
 
+def test_metal_block_parameter_avoids_array_and_scalar_locals(tmp_path):
+    source = CONSTANTS.replace("float3x3 c[2]", "float c1 = 0; float3x3 c[2]")
+    code = _translate(tmp_path, source, "metal", format_output=False)
+    assert "constant C& c2 [[" in code
+    assert "float3x3 c[2] =" in code
+    for member in ("ms", "ns", "cs"):
+        assert f"c2.{member}[" in code
+    assert "o[0] = c[1][2][0];" in code
+
+
 @pytest.mark.parametrize(
     "target", ["directx", "opengl", "vulkan", "wgsl", "slang", "metal"]
 )
