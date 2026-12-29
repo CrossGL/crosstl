@@ -438,6 +438,12 @@ raises a typed diagnostic), `wrong` (invalid or divergent output, or output with
 placeholder) or `untested` (no validator available). The score
 for a backend and direction is `supported / (supported + refused + wrong)`; `untested` is reported separately.
 
+A compiler timeout leaves the verdict unknown. A probe whose native reference timed out remains
+`untested`. A translation whose validation timed out stays in the `wrong` count so a slow compiler
+cannot raise the score. Both carry `validation_timeout` with the validator identity. The tracker
+groups these checks with the affected validator and keeps previous shader findings open until
+fresh evidence arrives. Only a successful check with the same validator clears the timeout.
+
 `python -m tools.coverage run [--backend B] [--direction input|output]` runs the probes locally and writes
 `coverage.json`. A language whose reference tool is missing comes out untested; `python -m tools.coverage tools`
 shows which tools a local run will find.

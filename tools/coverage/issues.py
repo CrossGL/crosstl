@@ -25,7 +25,7 @@ from ..tracker.model import ITEMS, items_marker, items_of
 from . import chart, decorations, entries, execution, ir, linking, placeholders, publish
 from .causes import Causes, causes_of, diagnostic, grouped, headline
 from .model import MATRIX_AGE_HOURS, kept_folder
-from .report import execution_verdicts, link_verdicts
+from .report import execution_verdicts, link_verdicts, timed_out
 
 if TYPE_CHECKING:
     from .github import GitHub
@@ -334,6 +334,15 @@ def _summary(row: dict, repository: str) -> str:
     )
 
 
+def _gap_note(row: dict, explanation: str) -> str:
+    if any(timed_out(row, f) for f in row["features"]):
+        return (
+            "Compiler timeouts on generated shaders remain in the score. The validator checks track "
+            "these separately until the compiler returns a verdict."
+        )
+    return explanation
+
+
 def tracking_body(row: dict, repository: str, bugs: dict[str, int]) -> str:
     """The tracking issue body: a summary, then the gaps grouped by category, each with its diagnostic.
 
@@ -344,7 +353,10 @@ def tracking_body(row: dict, repository: str, bugs: dict[str, int]) -> str:
         _summary(row, repository),
         "",
         "The coverage workflow keeps this issue up to date and closes it when every measured feature is supported, "
-        "so edits to this description are overwritten. Each wrong result of a backend also has its own `bug` issue.",
+        "so edits to this description are overwritten. "
+        + _gap_note(
+            row, "Each wrong result of a backend also has its own `bug` issue."
+        ),
     ]
     causes = causes_of(row)
 
@@ -353,17 +365,17 @@ def tracking_body(row: dict, repository: str, bugs: dict[str, int]) -> str:
         number = bugs.get(bug_key(row, text)) if text is not None else None
         return f" (#{number})" if number else ""
 
-    return _checklist(lines, _gaps(row), link, "COVERAGE.md")
+    return _checklist(lines, row, link, "COVERAGE.md")
 
 
 def _checklist(
-    lines: list[str], gaps: list[dict], link: Callable[[dict], str], rest: str
+    lines: list[str], row: dict, link: Callable[[dict], str], rest: str
 ) -> str:
     """An issue body: ``lines``, then ``gaps`` as a checklist grouped by category, each with its diagnostic.
 
     ``link`` gives the text that follows a gap's outcome. Gaps past :data:`BODY_LIMIT` are counted and left to ``rest``.
     """
-    gaps = sorted(gaps, key=lambda f: (f["category"], f["name"]))
+    gaps = sorted(_gaps(row), key=lambda f: (f["category"], f["name"]))
     used = sum(len(line) + 1 for line in lines)
     category = ""
     for index, feature in enumerate(gaps):
@@ -373,9 +385,12 @@ def _checklist(
             else []
         )
         detail = f": {publish.cell(feature['detail'])}" if feature.get("detail") else ""
-        item.append(
-            f"- [ ] `{feature['name']}` {feature['outcome']}{link(feature)}{detail}"
+        label = (
+            "validation pending"
+            if timed_out(row, feature)
+            else feature["outcome"] + link(feature)
         )
+        item.append(f"- [ ] `{feature['name']}` {label}{detail}")
         cost = sum(len(line) + 1 for line in item) + 2
         if used + cost > BODY_LIMIT:
             lines += ["", f"{len(gaps) - index} more gaps are listed in {rest}."]
@@ -736,9 +751,12 @@ def pair_body(
         "",
         "The coverage workflow measures the matrix nightly and whenever a push to main finds it more than "
         f"{MATRIX_AGE_HOURS} hours old, keeps this issue up to date and closes it when every "
-        "measured feature is supported, so edits to this description are overwritten. A gap is in the "
-        f"{source} frontend or the {target} code generator; the {source} input and {target} output rows show "
-        "which.",
+        "measured feature is supported, so edits to this description are overwritten. "
+        + _gap_note(
+            cell,
+            f"A gap is in the {source} frontend or the {target} code generator; "
+            f"the {source} input and {target} output rows show which.",
+        ),
     ]
     if items := _pair_gaps(cell) | pending:
         # The visible checklist can be truncated. Keep every identity for the next run.
@@ -757,7 +775,7 @@ def pair_body(
                 lines.append(f"- `{publish.cell(item)}`")
         if len(pending) > 20:
             lines.append(f"- {len(pending) - 20} more checks")
-    return _checklist(lines, _gaps(cell), lambda feature: "", "the cell's page")
+    return _checklist(lines, cell, lambda feature: "", "the cell's page")
 
 
 def _pair(plan: _Plan, cell: dict) -> None:
@@ -880,6 +898,19 @@ def _bugs(plan: _Plan, rows: list[tuple[dict, Causes]], new_bugs: int) -> None:
         )
 
 
+def _bug_evidence(row: dict) -> dict:
+    """Only the bug planner sees timeouts as unmeasured. Keep every gap in the score and checklist."""
+    if not any(timed_out(row, feature) for feature in row["features"]):
+        return row
+    return {
+        **row,
+        "features": [
+            {**f, "outcome": "untested"} if timed_out(row, f) else f
+            for f in row["features"]
+        ],
+    }
+
+
 def plan(
     report: dict,
     issues: Iterable[Issue],
@@ -899,7 +930,10 @@ def plan(
     state = _Plan(managed, repository)
     rows = _rows(report)
     cells = _pair_cells(report)
-    measured = [(row, grouped(row)) for row in rows if row["language"] != ir.LANGUAGE]
+    backend_rows = (
+        _bug_evidence(row) for row in rows if row["language"] != ir.LANGUAGE
+    )
+    measured = [(row, grouped(row)) for row in backend_rows]
     observed = {tracking_key(row) for row in rows} | {pair_key(cell) for cell in cells}
     observed.update(
         bug_key(row, text) for row, groups in measured for text, _ in groups

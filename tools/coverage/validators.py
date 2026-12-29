@@ -280,7 +280,9 @@ def run(
         )
     except subprocess.TimeoutExpired:
         return Verdict(
-            False, f"{arguments[0]} timed out after {TIMEOUT} s", timed_out=True
+            False,
+            f"{Path(arguments[0]).name} timed out after {TIMEOUT} s",
+            timed_out=True,
         )
     log = _ANSI.sub("", (result.stdout if stdout else "") + result.stderr)
     # Some compilers (mojo) print the scratch directory's real path, which on macOS is under /private; the longer

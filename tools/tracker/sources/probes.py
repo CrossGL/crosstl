@@ -30,6 +30,7 @@ from tools.coverage.report import (
     execution_verdicts,
     link_verdicts,
     successful_executions,
+    timed_out,
 )
 
 from .. import coverage_revisions, text
@@ -141,7 +142,22 @@ class _Probe:
             else f"{self.language}/{self.direction}"
         )
         device = f"{self.check}/{self.runtime}/" if self.runtime else ""
+        if self.check == "timeout":
+            device = f"validator/{validators.TOOLS[self.language]}/"
         return f"{device}{route}/{self.category}/{self.name}"
+
+    def observe(self, entry: dict, feature: dict, observed: set[str]) -> None:
+        item = self.item
+        observed.add(item)
+        # A translator refusal or compiler fallback can preempt the checker that timed out.
+        tool = validators.TOOLS.get(self.language)
+        if (
+            tool
+            and feature["outcome"] == "supported"
+            and feature.get("validator", entry.get("validator")) == tool
+            and not feature.get("validation_timeout")
+        ):
+            observed.add(f"validator/{tool}/{item}")
 
     def command(self, *, prefix: str = "") -> str:
         route = (
@@ -191,7 +207,7 @@ def _batches(items: set[str] | frozenset[str]) -> dict[str, str]:
     """An exceptional checker outage can affect thousands of probes. Keep the exact inventory per route."""
     routes = defaultdict(list)
     for item in items:
-        segments = 4 if item.startswith(("runtime/", "linked/")) else 2
+        segments = 4 if item.startswith(("runtime/", "linked/", "validator/")) else 2
         route = "/".join(item.split("/", segments)[:segments])
         routes[route].append(item)
     return {
@@ -255,6 +271,7 @@ def _report(
     marker, batched = inventory_marker(items, observed)
     first = probes[0]
     matrix = bool(first.source)
+    timeouts = any(p.check == "timeout" for p in probes)
     pipelines = [p for p in probes if p.reason == _METAL_PIPELINE]
     if first.check == "uniform":
         title = f"Check {text.name(first.source)} reference probes for {text.name(first.language)} translations"
@@ -262,9 +279,13 @@ def _report(
         title = (
             f"Restore {text.name(first.checker)} matrix comparisons on {first.runtime}"
         )
+    elif matrix and timeouts:
+        title = f"Check unfinished {key.rsplit('/', 1)[-1]} matrix validations"
     elif matrix:
         tool = first.reason.partition(" is not installed")[0]
         title = f"Provide {tool} for translation matrix checks"
+    elif timeouts:
+        title = f"Check unfinished {text.name(first.language)} probe validations"
     elif first.check == "linked":
         title = f"Check {text.name(first.language)} probe linking on {first.runtime}"
     elif len(pipelines) == len(probes):
@@ -293,6 +314,11 @@ def _report(
         "A missing check leaves the result unknown. A compiler or driver limitation can also cause this."
     ]
     construction = sum(bool(_PARAMETER.fullmatch(probe.reason)) for probe in probes)
+    if timeouts:
+        intro.append(
+            "A compiler exceeded its time limit. Retry with the same tool and options. "
+            "A timeout on a translation still counts against coverage, but the compiler has not rejected the shader."
+        )
     if pipelines:
         intro.append(
             "Metal compiled the native reference source but failed to create its compute pipeline. "
@@ -740,6 +766,11 @@ def rows(
                 detail,
                 group=feature.get("group", ""),
             )
+            if timed_out(row, feature):
+                groups[make_key("probe", language, "validator")].append(
+                    replace(probe, check="timeout")
+                )
+                continue
             if feature["outcome"] == "untested":
                 if (
                     detail.startswith(
@@ -751,7 +782,7 @@ def rows(
                     groups[make_key("probe", language, "validator")].append(probe)
                 continue
             if feature["outcome"] in _MEASURED:
-                observed.add(probe.item)
+                probe.observe(row, feature, observed)
                 if feature["outcome"] == "supported" and feature.get("unrun"):
                     for missing in _missing_checks(
                         feature,
@@ -809,8 +840,13 @@ def matrix(
                 reason,
                 source=cell["source"],
             )
+            if tool := timed_out(cell, feature):
+                groups[make_key("pair-check", tool)].append(
+                    replace(probe, check="timeout")
+                )
+                continue
             if feature["outcome"] in _MEASURED:
-                observed.add(probe.item)
+                probe.observe(cell, feature, observed)
                 if (
                     executing
                     and feature["outcome"] == "supported"
