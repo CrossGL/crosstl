@@ -1,5 +1,7 @@
 """Materialized standard-library wrappers and math builtin overload resolution."""
 
+import re
+
 from ....translator.math_namespaces import metal_precise_math_operation
 from ..dependent_builtins import (
     NOT_DEPENDENT,
@@ -25,6 +27,9 @@ _KEEPS_FIRST_ARGUMENT = frozenset(
     "popcount reverse_bits rhadd rotate subsat".split()
 )
 _FIRST_ARGUMENT_COMPONENTS = frozenset({"distance_squared", "length_squared"})
+_MATRIX_TYPE = re.compile(
+    r"(?:(?:::\s*)?metal\s*::\s*)?(float|half|bfloat)([234])x([234])"
+)
 _UNSIGNED = {"char": "uchar", "short": "ushort", "int": "uint", "long": "ulong"}
 
 
@@ -572,6 +577,24 @@ class MetalMathBuiltinMixin:
             self.metal_vector_type_from_element(scalar, shape[0]) if shape else scalar
         )
 
+    def metal_matrix_builtin_result_type(self, builtin_name, expression):
+        """``float`` for the determinant of a ``float3x3``, and ``float3x2`` for the transpose of a ``float2x3``."""
+        if len(expression.args) != 1:
+            return None
+        matrix = _MATRIX_TYPE.fullmatch(
+            str(
+                self.metal_source_overload_value_type(
+                    self.expression_metal_type(expression.args[0])
+                )
+            )
+        )
+        if matrix is None:
+            return None
+        element, columns, rows = matrix.groups()
+        if builtin_name == "determinant":
+            return element
+        return f"{element}{rows}x{columns}" if builtin_name == "transpose" else None
+
     def metal_math_builtin_result_type(self, expression):
         builtin_name = self.resolve_metal_math_builtin_name(
             expression.name, expression.args
@@ -580,7 +603,7 @@ class MetalMathBuiltinMixin:
             return self.metal_first_argument_result_type(expression)
         rule = self.metal_math_builtin_result_rules.get(builtin_name)
         if rule is None:
-            return None
+            return self.metal_matrix_builtin_result_type(builtin_name, expression)
         result_kind, family, arity = rule
         argument_types = [
             self.metal_source_overload_value_type(self.expression_metal_type(argument))

@@ -217,10 +217,18 @@ class _FunctionRows:
     """Rewrites the array pointers of one function."""
 
     def __init__(
-        self, function, signatures, global_arrays, member_arrays, copies, views=()
+        self,
+        function,
+        signatures,
+        global_arrays,
+        member_arrays,
+        copies=None,
+        views=(),
     ):
         self.function = function
-        self.copies = copies
+        self.copies = (
+            copies  # the functions copied for arguments that point to other types
+        )
         # The parameters and locals that have to point to scalars, whatever they are set to here.
         self.scalar_names = frozenset(views)
         self.signatures = signatures

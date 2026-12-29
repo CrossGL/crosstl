@@ -423,9 +423,10 @@ class SpirvBuiltinCallMixin:
     def can_emit_derivative_function(self) -> bool:
         execution_models = self.current_derivative_execution_models()
         derivative_execution_models = {"Fragment", "GLCompute", "MeshEXT", "TaskEXT"}
-        return bool(execution_models) and execution_models.issubset(
-            derivative_execution_models
-        )
+        if not execution_models:
+            # Nothing limits a function that no entry point of the module calls.
+            return any(self.function_execution_models.values())
+        return execution_models.issubset(derivative_execution_models)
 
     def call_derivative_function(
         self, function_name: str, args: List[SpirvId]

@@ -46,8 +46,8 @@ _FLOATING_TYPES = _with_vectors(_FLOATING_SCALARS)
 _NUMERIC_TYPES = _INTEGER_TYPES | _FLOATING_TYPES
 
 _UNARY_FLOATING = (
-    "acos acosh asin asinh atan atanh ceil cos cosh cospi exp exp10 exp2 fabs floor fract log log10 log2 rint "
-    "round rsqrt saturate sign sin sinh sinpi sqrt tan tanh tanpi trunc"
+    "acos acosh asin asinh atan atanh ceil cos cosh cospi dfdx dfdy exp exp10 exp2 fabs floor fract fwidth log log10 "
+    "log2 rint round rsqrt saturate sign sin sinh sinpi sqrt tan tanh tanpi trunc"
 )
 _BINARY_FLOATING = "atan2 copysign fdim fmax fmin fmod pow powr step"
 _TERNARY_FLOATING = "fma fmax3 fmedian3 fmin3 mix smoothstep"

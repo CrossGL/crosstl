@@ -43,7 +43,11 @@ from ..matrix_array_lists import assign_matrix_lists
 from ..metal_half_unpacks import lower_metal_half_unpacks
 from ..narrow_float_atomics import add_narrow_floats_in_words
 from ..one_dimensional_textures import widen_one_dimensional_arrays
-from ..overloaded_functions import rename_enum_overloads, rename_overloaded_functions
+from ..overloaded_functions import (
+    rename_enum_overloads,
+    rename_overloaded_functions,
+    rename_reference_overloads,
+)
 from ..pointer_places import point_into_arrays
 from ..portable_opencl_math import lower_exported_opencl_math
 from ..program_words import STATIC_ASSERTIONS
@@ -51,6 +55,7 @@ from ..raw_buffer_access import write_raw_buffer_access_as_references
 from ..rectangle_textures import lower_rectangle_textures
 from ..render_target_samples import lower_render_target_samples
 from ..resource_shadows import rename_resource_shadows
+from ..resource_values import pass_resources_beside_values
 from ..shared_atomic_types import (
     ATOMIC_TYPE_WORDS,
     write_atomic_types_as_scalars,
@@ -135,6 +140,7 @@ def run(program, report, entry_point=None) -> None:
     bind_stage_functions(program)
     lower_cooperative_vectors(program, report.target)
     lower_struct_methods(program, report.target)
+    pass_resources_beside_values(program, report.target)
     lower_descriptor_heaps(program, report.target, report.source)
     pass_launch_sized_memory(program, report.target)
     # Copying a host structure would otherwise make the binding pass load every
@@ -202,6 +208,7 @@ def run(program, report, entry_point=None) -> None:
     resolve_unsized_parameters(program, report.target)
     rename_enum_overloads(program, report.target)
     rename_overloaded_functions(program, report.target)
+    rename_reference_overloads(program, report.target)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)

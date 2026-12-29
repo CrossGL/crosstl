@@ -31,13 +31,86 @@ _MODULE_ARGUMENTS = frozenset(
 _GENERATED = {"wgsl": frozenset({"bitcast", "select"})}
 # Targets in which a variable is not visible in its own initializer.
 _LATE_NAMES = frozenset({"wgsl"})
-# Functions that a generator may write under another name.
+# Functions that a generator writes under another name, or with other functions: HLSL's ``frac`` for ``fract``.
 _SPELLED = {
+    "exp10": ("exp2",),
+    "fabs": ("abs",),
     "fmax": ("max",),
     "fmin": ("min",),
-    "fabs": ("abs",),
+    "inverseSqrt": ("rsqrt",),
+    "inversesqrt": ("rsqrt",),
+    "isnormal": ("abs", "isfinite"),
+    "length_squared": ("dot",),
     "lerp": ("mix",),
     "mix": ("lerp",),
+    "powr": ("pow",),
+}
+_HLSL_SPELLED = {
+    "bitCount": ("countbits",),
+    "bitfieldReverse": ("reversebits",),
+    "copysign": ("asfloat", "asuint"),
+    "dFdx": ("ddx",),
+    "dFdxCoarse": ("ddx_coarse",),
+    "dFdxFine": ("ddx_fine",),
+    "dFdy": ("ddy",),
+    "dFdyCoarse": ("ddy_coarse",),
+    "dFdyFine": ("ddy_fine",),
+    "findLSB": ("firstbitlow",),
+    "findMSB": ("firstbithigh",),
+    "floatBitsToInt": ("asint",),
+    "floatBitsToUint": ("asuint",),
+    "fma": ("mad",),
+    "fract": ("floor", "frac"),
+    "intBitsToFloat": ("asfloat",),
+    "rint": ("round",),
+    "roundEven": ("rint", "round"),
+    "uintBitsToFloat": ("asfloat",),
+}
+_TARGET_SPELLED = {
+    **dict.fromkeys(
+        ("d3d11", "d3d12", "directx", "dx11", "dx12", "hlsl"), _HLSL_SPELLED
+    ),
+    "slang": {
+        **_HLSL_SPELLED,
+        "fwidthCoarse": ("fwidth_coarse",),
+        "fwidthFine": ("fwidth_fine",),
+        "saturate": ("clamp",),
+        "unpackSnorm2x16": ("unpackSnorm2x16ToFloat",),
+        "unpackSnorm4x8": ("unpackSnorm4x8ToFloat",),
+        "unpackUnorm2x16": ("unpackUnorm2x16ToFloat",),
+        "unpackUnorm4x8": ("unpackUnorm4x8ToFloat",),
+    },
+    "wgsl": {
+        "bitCount": ("countOneBits",),
+        "bitfieldExtract": ("extractBits",),
+        "bitfieldInsert": ("insertBits",),
+        "bitfieldReverse": ("reverseBits",),
+        "dFdx": ("dpdx",),
+        "dFdxCoarse": ("dpdxCoarse",),
+        "dFdxFine": ("dpdxFine",),
+        "dFdy": ("dpdy",),
+        "dFdyCoarse": ("dpdyCoarse",),
+        "dFdyFine": ("dpdyFine",),
+        "faceforward": ("faceForward",),
+        "findLSB": ("firstTrailingBit",),
+        "findMSB": ("firstLeadingBit",),
+        "inverseSqrt": ("inverseSqrt",),
+        "inversesqrt": ("inverseSqrt",),
+        "log10": ("log2",),
+        "packHalf2x16": ("pack2x16float",),
+        "packSnorm2x16": ("pack2x16snorm",),
+        "packSnorm4x8": ("pack4x8snorm",),
+        "packUnorm2x16": ("pack2x16unorm",),
+        "packUnorm4x8": ("pack4x8unorm",),
+        "rint": ("round",),
+        "roundEven": ("round",),
+        "rsqrt": ("inverseSqrt",),
+        "unpackHalf2x16": ("unpack2x16float",),
+        "unpackSnorm2x16": ("unpack2x16snorm",),
+        "unpackSnorm4x8": ("unpack4x8snorm",),
+        "unpackUnorm2x16": ("unpack2x16unorm",),
+        "unpackUnorm4x8": ("unpack4x8unorm",),
+    },
 }
 
 
@@ -53,6 +126,7 @@ class _VariableRenamer(ScopedRenamer):
 
 def _called(function, target):
     names = set()
+    spelled = _TARGET_SPELLED.get(target, {})
     pending = [(function.body, None)]
     while pending:
         node, declared = pending.pop()
@@ -60,7 +134,8 @@ def _called(function, target):
             declared = node.name
         if isinstance(node, A.FunctionCallNode):
             name = call_name(node)
-            names.update({name, *_SPELLED.get(name, ())} - {declared})
+            written = {name, *_SPELLED.get(name, ()), *spelled.get(name, ())}
+            names.update(written - {declared})
         pending += [
             (get_child(node, field, key), declared)
             for field, key in child_slot_list(node)
