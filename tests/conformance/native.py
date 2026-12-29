@@ -285,27 +285,65 @@ def execute_vulkan(job):
 
 
 def execute_vulkan_draw(job):
-    """Draw the descriptor-free, two-quad fragment fixture with a fresh readback."""
+    """Draw the descriptor-free fragment fixture with a fresh readback."""
     executable = os.environ.get("CROSSTL_CONFORMANCE_VKRUN", "vkrun")
     colors = job["colors"]
+    depth = job.get("depth", False)
+    point = job.get("point", False)
+    reader = job.get("sample_reader")
+    standard = job.get("standard_samples", False)
+    if type(standard) is not bool or (standard and reader is None):
+        raise ValueError("Standard sample locations require a multisample draw")
     if type(colors) is not int or colors not in (1, 2):
         raise ValueError("Expected one or two color attachments")
+    if type(depth) is not bool or (depth and colors != 1):
+        raise ValueError("Depth readback requires exactly one color attachment")
+    if type(point) is not bool or (point and (depth or colors != 1)):
+        raise ValueError(
+            "A point draw requires a single color attachment without depth"
+        )
+    route = job.get("route", "")
+    if route not in ("", "layer", "viewport-index") or (
+        route and (colors != 1 or point or depth or reader is not None)
+    ):
+        raise ValueError(
+            "A layer or viewport draw requires one single-sample color attachment"
+        )
+    mode = "--draw" if colors == 1 else "--draw-mrt"
+    if route:
+        mode = "--draw-layers" if route == "layer" else "--draw-viewports"
+    elif reader is not None:
+        if not isinstance(reader, str) or not reader or point or depth or colors != 1:
+            raise ValueError(
+                "A multisample draw requires a reader and a single color attachment"
+            )
+        mode = "--draw-standard-samples" if standard else "--draw-samples"
+    elif point:
+        mode = "--draw-point"
+    elif depth:
+        mode = "--draw-depth"
     output = Path(job["directory"]) / "pixels.bin"
     output.unlink(missing_ok=True)
     args = [
         executable,
-        "--draw" if colors == 1 else "--draw-mrt",
+        mode,
         job["vertex"],
         job["binary"],
         job["entry"],
         output,
     ]
+    if reader is not None:
+        args.append(reader)
     if job.get("vulkan_memory_model"):
         args.append("--vulkan-memory-model")
     if job.get("geometry_shader"):
         args.append("--geometry-shader")
     identity = _run_vulkan(job, args)
-    if not output.is_file() or output.stat().st_size != colors * 4 * 4 * 16:
+    # The optional D32_SFLOAT plane follows the tightly packed RGBA32F image.
+    layers = 2 if route == "layer" else 1
+    outputs = 4 if reader is not None else colors * layers
+    expected = (outputs * 4 + int(depth)) * 4 * 4 * 4
+    if not output.is_file() or output.stat().st_size != expected:
         raise RuntimeError("Missing or incomplete Vulkan color readback")
     return identity
 

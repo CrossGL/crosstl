@@ -24,11 +24,14 @@ from .construct_grammar import construct_feature
 def test_the_draw_profile_is_required_at_either_end_of_a_comparison(name):
     native = construct_feature("rust", name)
     partner = construct_feature("glsl", name)
-    profile = (
-        rustgpu.FRAGMENT_PRIMITIVE if name == "primitive-id" else rustgpu.FRAGMENT_CORE
-    )
+    profile = {
+        "primitive-id": rustgpu.FRAGMENT_PRIMITIVE,
+        "layer": rustgpu.FRAGMENT_PRIMITIVE,
+        "viewport-index": rustgpu.FRAGMENT_VIEWPORT,
+        "sample-index": rustgpu.FRAGMENT_SAMPLE,
+    }.get(name, rustgpu.FRAGMENT_CORE)
     assert native.target == profile
-    assert construct_feature("rust", "fragment-depth").target == ""
+    assert construct_feature("rust", "vertex").target == ""
     row = Result(native, "input", "supported", sources=("native", "translation"))
     for match in (
         row,

@@ -1,4 +1,4 @@
-"""A two-quad Vulkan fixture for fragment stages with no bound resources."""
+"""Vulkan fixtures for fragment stages with no bound resources."""
 
 import json
 
@@ -6,20 +6,95 @@ import json
 # A 4x4 viewport gives exact binary32 pixel-center coordinates (x + 0.5)/4,
 # (y + 0.5)/4. The first two triangles face forward and the last two face
 # backward. No pixel center lies on an internal triangle edge.
-def vertex(location=0, *, variable_w=False):
+def vertex(
+    location=0,
+    *,
+    variable_w=False,
+    conservative_depth=False,
+    multisample=False,
+    centroid=False,
+    route="",
+):
     """Supply the same UV at the host's requested varying location."""
     # Scale every clip coordinate together. Pixel centers stay fixed, but
     # a smooth UV differs from a non-perspective UV at every sample.
     scale = " * (1.0 + uv.y)" if variable_w else ""
-    return f"""#version 450
+    # The minimum depth written by a DepthGreater probe is 0.3125, below
+    # the ordinary raster depth. This fixture keeps the promise at every pixel.
+    z = "0.25" if conservative_depth else "0.375"
+    # A constant per half of the viewport removes any dependence on where a
+    # device interpolates an ordinary (non-sample) input during sample shading.
+    varying = (
+        "\n    uv = gl_VertexIndex < 6 ? vec2(0.625, 0.25) : vec2(0.125, 0.875);"
+        if multisample
+        else ""
+    )
+    # Rasterize only the outer quarter-pixel at each edge. Each touched
+    # pixel contains one covered standard sample and an uncovered center.
+    # The reader in the second subpass needs the original full-width quads.
+    clip = ""
+    if centroid:
+        if route or multisample or variable_w or conservative_depth:
+            raise ValueError("Expected a dedicated centroid fixture")
+        clip = """
+    if (gl_InstanceIndex == 0)
+        uv.x = gl_VertexIndex < 6 ? uv.x * 0.125 : uv.x * 0.125 + 0.875;"""
+    extension = ""
+    if route:
+        if (
+            route not in ("layer", "viewport-index")
+            or variable_w
+            or conservative_depth
+            or multisample
+        ):
+            raise ValueError("Expected a two-layer or two-viewport color draw")
+        extension = "\n#extension GL_ARB_shader_viewport_layer_array : require"
+        # Every vertex of each triangle selects the same destination. For
+        # two viewports, expand each half to span its own local clip space.
+        varying = "\n    int side = gl_VertexIndex < 6 ? 0 : 1;"
+        if route == "layer":
+            varying += "\n    gl_Layer = side;"
+        else:
+            varying += """
+    gl_ViewportIndex = side;
+    gl_Position.x = 4.0 * uv.x - 2.0 * float(side) - 1.0;"""
+    return f"""#version 450{extension}
 layout(location = {location}) out vec2 uv;
 const ivec2 corners[12] = ivec2[12](
     ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(0, 1), ivec2(1, 0), ivec2(1, 1),
     ivec2(1, 0), ivec2(1, 1), ivec2(2, 0), ivec2(2, 0), ivec2(1, 1), ivec2(2, 1));
 void main() {{
-    uv = vec2(corners[gl_VertexIndex]) * vec2(0.5, 1.0);
-    gl_Position = vec4(uv * 2.0 - 1.0, 0.375, 1.0){scale};
+    uv = vec2(corners[gl_VertexIndex]) * vec2(0.5, 1.0);{clip}
+    gl_Position = vec4(uv * 2.0 - 1.0, {z}, 1.0){scale};{varying}
 }}
+"""
+
+
+def point_vertex(location=0):
+    """Cover the 4x4 viewport with one point and a separate, constant UV varying."""
+    return f"""#version 450
+layout(location = {location}) out vec2 uv;
+void main() {{
+    uv = vec2(0.625, 0.25);
+    gl_Position = vec4(0.0, 0.0, 0.375, 1.0);
+    gl_PointSize = 4.0;
+}}
+"""
+
+
+# Load samples into distinct locations without an averaging resolve.
+SAMPLE_READER = """#version 450
+layout(input_attachment_index = 0, set = 0, binding = 0) uniform subpassInputMS image;
+layout(location = 0) out vec4 sample0;
+layout(location = 1) out vec4 sample1;
+layout(location = 2) out vec4 sample2;
+layout(location = 3) out vec4 sample3;
+void main() {
+    sample0 = subpassLoad(image, 0);
+    sample1 = subpassLoad(image, 1);
+    sample2 = subpassLoad(image, 2);
+    sample3 = subpassLoad(image, 3);
+}
 """
 
 
@@ -33,6 +108,11 @@ def stage(
     *,
     vulkan_memory_model=False,
     geometry_shader=False,
+    depth=False,
+    point=False,
+    sample_reader=None,
+    standard_samples=False,
+    route="",
 ):
     """Stage two validated modules for a fresh draw in the isolated Vulkan worker."""
     if runtime.adapter != "vulkan":
@@ -53,6 +133,11 @@ def stage(
                 colors=colors,
                 vulkan_memory_model=vulkan_memory_model,
                 geometry_shader=geometry_shader,
+                depth=depth,
+                point=point,
+                sample_reader=str(sample_reader) if sample_reader is not None else None,
+                standard_samples=standard_samples,
+                route=route,
             )
         )
     )

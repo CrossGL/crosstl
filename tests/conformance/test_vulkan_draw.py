@@ -14,12 +14,22 @@ def test_draw_rejects_an_invalid_attachment_count(colors):
         native.execute_vulkan_draw({"colors": colors})
 
 
-@pytest.mark.parametrize("length", [None, 255, 257])
-def test_draw_requires_a_fresh_complete_image(tmp_path, monkeypatch, length):
+@pytest.mark.parametrize("colors, depth", [(2, True), (1, 1), (1, "true")])
+def test_depth_readback_requires_one_color_and_a_boolean_selector(colors, depth):
+    with pytest.raises(ValueError, match="Depth readback"):
+        native.execute_vulkan_draw({"colors": colors, "depth": depth})
+
+
+@pytest.mark.parametrize(
+    "depth, length",
+    [(False, None), (False, 255), (False, 257), (True, 256), (True, 319), (True, 321)],
+)
+def test_draw_requires_a_fresh_complete_image(tmp_path, monkeypatch, depth, length):
     pixels = tmp_path / "pixels.bin"
-    pixels.write_bytes(bytes(256))
+    pixels.write_bytes(bytes(320 if depth else 256))
 
     def incomplete(job, args):
+        assert args[1] == ("--draw-depth" if depth else "--draw")
         assert not pixels.exists()
         if length is not None:
             pixels.write_bytes(bytes(length))
@@ -33,6 +43,7 @@ def test_draw_requires_a_fresh_complete_image(tmp_path, monkeypatch, length):
                 binary="f.spv",
                 entry="main",
                 colors=1,
+                depth=depth,
             )
         )
 
@@ -77,16 +88,25 @@ def _module(root, name, source):
     os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1",
     reason="set CROSSTL_CONFORMANCE_NATIVE=1 for a Vulkan draw",
 )
-@pytest.mark.parametrize("colors", [1, 2])
-def test_lavapipe_draw_reads_every_pixel(tmp_path, colors):
+@pytest.mark.parametrize(
+    "colors, mode", [(1, ""), (2, ""), (1, "depth"), (1, "greater")]
+)
+def test_lavapipe_draw_reads_every_pixel(tmp_path, colors, mode):
     runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
     device = runtimes.provision(runtime)
     if not device.available:
         pytest.skip(device.reason)
-    vertex = _module(tmp_path, "tiles.vert", vulkan_draw.vertex())
+    depth = bool(mode)
+    greater = mode == "greater"
+    vertex = _module(
+        tmp_path, "tiles.vert", vulkan_draw.vertex(conservative_depth=greater)
+    )
     source = """#version 450
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 color;
+#ifdef GREATER
+layout(depth_greater) out float gl_FragDepth;
+#endif
 #ifdef EXTRA
 layout(location = 1) out vec4 extra;
 #endif
@@ -96,13 +116,20 @@ void main() {
 #ifdef EXTRA
     extra = vec4(gl_FragCoord.xy, uv.yx);
 #endif
+#ifdef DEPTH
+    gl_FragDepth = uv.x * 0.5 + 0.25;
+#endif
 }
 """
     if colors == 2:
         source = source.replace("#version 450", "#version 450\n#define EXTRA")
+    if depth:
+        source = source.replace("#version 450", "#version 450\n#define DEPTH")
+    if greater:
+        source = source.replace("#version 450", "#version 450\n#define GREATER")
     fragment = _module(tmp_path, "colors.frag", source)
     job = vulkan_draw.stage(
-        tmp_path / "draw", runtime, vertex, fragment, "main", colors
+        tmp_path / "draw", runtime, vertex, fragment, "main", colors, depth=depth
     )
     [result] = runtimes.execute(device, [job], tmp_path)
     assert result["status"] == "executed", result
@@ -118,8 +145,14 @@ void main() {
                 elif attachment:
                     rgba = (x + 0.5, y + 0.5, v, u)
                 else:
-                    rgba = (u, v, 0.375, float(x < 2))
+                    rgba = (u, v, 0.25 if greater else 0.375, float(x < 2))
                 expected.extend(struct.pack("<4f", *rgba))
+    if depth:
+        # Discard keeps the depth clear at (0, 3), even though the other
+        # pixels replace the original rasterized depth.
+        depths = [0.3125, 0.4375, 0.5625, 0.6875] * 4
+        depths[12] = 1.0
+        expected.extend(struct.pack("<16f", *depths))
     assert pixels == expected
 
 
@@ -206,3 +239,324 @@ void main() {{ color = vec4(uv, 0.0, 1.0); }}
         assert actual == [
             ((x + 0.5) / 4, (y + 0.5) / 4, 0, 1) for y in range(4) for x in range(4)
         ]
+
+
+@pytest.mark.parametrize(
+    "colors, depth, point", [(2, False, True), (1, True, True), (1, False, 1)]
+)
+def test_point_draw_requires_one_color_and_no_depth(colors, depth, point):
+    with pytest.raises(ValueError, match="point draw"):
+        native.execute_vulkan_draw({"colors": colors, "depth": depth, "point": point})
+
+
+def test_unsupported_point_size_cannot_fall_back_to_a_triangle(tmp_path, monkeypatch):
+    def unsupported(command, **kwargs):
+        assert command[1] == "--draw-point"
+        return process.CommandResult(
+            tuple(command),
+            "rejected",
+            3,
+            "unavailable the device cannot rasterize a four-pixel point",
+        )
+
+    monkeypatch.setattr(native, "run", unsupported)
+    with pytest.raises(native.RuntimeUnavailable, match="four-pixel point"):
+        native.execute_vulkan_draw(
+            dict(
+                directory=tmp_path,
+                vertex="v.spv",
+                binary="f.spv",
+                entry="main",
+                colors=1,
+                point=True,
+            )
+        )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_lavapipe_draw_reads_point_coordinates(tmp_path):
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    vertex = _module(tmp_path, "point.vert", vulkan_draw.point_vertex(location=5))
+    fragment = _module(
+        tmp_path,
+        "point.frag",
+        """#version 450
+layout(location = 5) in vec2 uv;
+layout(location = 0) out vec4 color;
+void main() { color = vec4(gl_PointCoord, uv); }
+""",
+    )
+    job = vulkan_draw.stage(
+        tmp_path / "draw", runtime, vertex, fragment, "main", 1, point=True
+    )
+    [record] = runtimes.execute(device, [job], tmp_path)
+    assert record["status"] == "executed", record
+    assert record["runtime"] == runtime.id and runtime.expect in record["device"]
+    data = (job.parent / "pixels.bin").read_bytes()
+    assert list(struct.iter_unpack("<4f", data)) == [
+        (u, v, 0.625, 0.25)
+        for v in (0.125, 0.375, 0.625, 0.875)
+        for u in (0.125, 0.375, 0.625, 0.875)
+    ]
+
+
+@pytest.mark.parametrize(
+    "colors, depth, point, reader",
+    [
+        (2, False, False, "r"),
+        (1, True, False, "r"),
+        (1, False, True, "r"),
+        (1, False, False, ""),
+        (1, False, False, True),
+    ],
+)
+def test_multisample_draw_requires_one_color_and_a_reader(colors, depth, point, reader):
+    with pytest.raises(ValueError, match="multisample draw"):
+        native.execute_vulkan_draw(
+            dict(colors=colors, depth=depth, point=point, sample_reader=reader)
+        )
+
+
+@pytest.mark.parametrize("standard, reader", [(True, None), (1, "r.spv")])
+def test_standard_sample_locations_need_a_multisample_reader(standard, reader):
+    with pytest.raises(ValueError, match="Standard sample"):
+        native.execute_vulkan_draw(
+            dict(colors=1, standard_samples=standard, sample_reader=reader)
+        )
+
+
+@pytest.mark.parametrize(
+    "standard, mode, requirement",
+    [
+        (False, "--draw-samples", "individual color samples"),
+        (True, "--draw-standard-samples", "standard sample locations"),
+    ],
+)
+def test_missing_sample_support_cannot_fall_back_to_a_resolve(
+    tmp_path, monkeypatch, standard, mode, requirement
+):
+    def unsupported(command, **kwargs):
+        assert command[1] == mode
+        assert list(command[6:]) == ["r.spv", "--vulkan-memory-model"]
+        return process.CommandResult(
+            tuple(command),
+            "rejected",
+            3,
+            f"unavailable the device lacks {requirement}",
+        )
+
+    monkeypatch.setattr(native, "run", unsupported)
+    with pytest.raises(native.RuntimeUnavailable, match=requirement):
+        native.execute_vulkan_draw(
+            dict(
+                directory=tmp_path,
+                vertex="v.spv",
+                binary="f.spv",
+                entry="main",
+                colors=1,
+                sample_reader="r.spv",
+                standard_samples=standard,
+                vulkan_memory_model=True,
+            )
+        )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+@pytest.mark.parametrize("mask", [15, 10])
+def test_lavapipe_draw_keeps_each_sample(tmp_path, mask):
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    vertex = _module(tmp_path, "samples.vert", vulkan_draw.vertex(multisample=True))
+    reader = _module(tmp_path, "reader.frag", vulkan_draw.SAMPLE_READER)
+    fragment = _module(
+        tmp_path,
+        "samples.frag",
+        f"""#version 450
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+void main() {{
+    color = vec4(uv, float(gl_SampleID), float(gl_SampleMaskIn[0]));
+    gl_SampleMask[0] = {mask};
+}}
+""",
+    )
+    job = vulkan_draw.stage(
+        tmp_path / "draw", runtime, vertex, fragment, "main", 1, sample_reader=reader
+    )
+    [record] = runtimes.execute(device, [job], tmp_path)
+    assert record["status"] == "executed", record
+    assert record["runtime"] == runtime.id and runtime.expect in record["device"]
+    data = (job.parent / "pixels.bin").read_bytes()
+    expected = []
+    for index in range(4):
+        bit = 1 << index
+        for _ in range(4):
+            for x in range(4):
+                uv = (0.625, 0.25) if x < 2 else (0.125, 0.875)
+                expected.append(
+                    (*uv, index, bit) if mask & bit else (-51, -52, -53, -54)
+                )
+    assert list(struct.iter_unpack("<4f", data)) == expected
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"colors": 2},
+        {"point": True},
+        {"depth": True},
+        {"sample_reader": "reader.spv"},
+        {"route": "viewport"},
+        {"route": False},
+    ],
+)
+def test_unsupported_routing_combinations_never_reach_the_device(changes):
+    with pytest.raises(ValueError, match="layer or viewport"):
+        native.execute_vulkan_draw(dict(colors=1, route="layer") | changes)
+
+
+@pytest.mark.parametrize(
+    "route, mode", [("layer", "--draw-layers"), ("viewport-index", "--draw-viewports")]
+)
+def test_missing_vertex_routing_support_cannot_fall_back_to_zero(
+    tmp_path, monkeypatch, route, mode
+):
+    def unsupported(command, **kwargs):
+        assert command[1] == mode
+        return process.CommandResult(
+            tuple(command),
+            "rejected",
+            3,
+            "unavailable the device cannot route vertices",
+        )
+
+    monkeypatch.setattr(native, "run", unsupported)
+    with pytest.raises(native.RuntimeUnavailable, match="cannot route vertices"):
+        native.execute_vulkan_draw(
+            dict(
+                directory=tmp_path,
+                vertex="v.spv",
+                binary="f.spv",
+                entry="main",
+                colors=1,
+                route=route,
+            )
+        )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+@pytest.mark.parametrize(
+    "route, builtin, layers",
+    [("layer", "gl_Layer", 2), ("viewport-index", "gl_ViewportIndex", 1)],
+)
+def test_lavapipe_draw_routes_both_halves(tmp_path, route, builtin, layers):
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    vertex = _module(
+        tmp_path, "route.vert", vulkan_draw.vertex(location=5, route=route)
+    )
+    fragment = _module(
+        tmp_path,
+        "route.frag",
+        f"""#version 450
+layout(location = 5) in vec2 uv;
+layout(location = 0) out vec4 color;
+void main() {{
+    color = vec4(uv, float({builtin}), gl_FragCoord.x);
+}}
+""",
+    )
+    job = vulkan_draw.stage(
+        tmp_path / "draw",
+        runtime,
+        vertex,
+        fragment,
+        "main",
+        1,
+        route=route,
+        geometry_shader=route == "layer",
+    )
+    [record] = runtimes.execute(device, [job], tmp_path)
+    assert record["status"] == "executed", record
+    assert record["runtime"] == runtime.id and runtime.expect in record["device"]
+    data = (job.parent / "pixels.bin").read_bytes()
+    expected = []
+    for plane in range(layers):
+        for y in range(4):
+            for x in range(4):
+                side = x // 2
+                if layers == 2 and plane != side:
+                    expected.append((-11, -12, -13, -14))
+                else:
+                    expected.append(((x + 0.5) / 4, (y + 0.5) / 4, side, x + 0.5))
+    assert list(struct.iter_unpack("<4f", data)) == expected
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        dict(route="layer"),
+        dict(variable_w=True),
+        dict(multisample=True),
+        dict(conservative_depth=True),
+    ],
+)
+def test_centroid_geometry_cannot_replace_other_vertex_fixtures(other):
+    with pytest.raises(ValueError, match="centroid"):
+        vulkan_draw.vertex(centroid=True, **other)
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_centroid_positions_on_lavapipe_differ_from_all_eight_pixel_centers(tmp_path):
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    vertex = _module(tmp_path, "edges.vert", vulkan_draw.vertex(centroid=True))
+    reader = _module(tmp_path, "reader.frag", vulkan_draw.SAMPLE_READER)
+    fragment = _module(
+        tmp_path,
+        "edges.frag",
+        """#version 450
+layout(location = 0) centroid in vec2 uv;
+layout(location = 0) out vec4 color;
+void main() {
+    vec2 center = (floor(gl_FragCoord.xy) + 0.5) * 0.25;
+    color = vec4(uv, center);
+}
+""",
+    )
+    job = vulkan_draw.stage(
+        tmp_path / "draw",
+        runtime,
+        vertex,
+        fragment,
+        "main",
+        1,
+        sample_reader=reader,
+        standard_samples=True,
+    )
+    [record] = runtimes.execute(device, [job], tmp_path)
+    assert record["status"] == "executed", record
+    assert record["runtime"] == runtime.id and runtime.expect in record["device"]
+    data = (job.parent / "pixels.bin").read_bytes()
+    expected = [(-51, -52, -53, -54)] * 64
+    for y in range(4):
+        expected[19 + 4 * y] = (0.96875, (y + 0.375) / 4, 0.875, (y + 0.5) / 4)
+        expected[32 + 4 * y] = (0.03125, (y + 0.625) / 4, 0.125, (y + 0.5) / 4)
+    assert list(struct.iter_unpack("<4f", data)) == expected
