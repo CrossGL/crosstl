@@ -18,7 +18,12 @@ A function with external linkage (a plain ``__device__`` or ``__host__`` functio
 unit can call it, and so does an operator or conversion function, which a use need not name. Uses are counted by
 name, so every overload stays unless all uses are direct calls on records with one exact reference overload.
 Taking an address, passing a name as a template argument or reading an unknown argument keeps the full set. A function that launches a kernel runs on the host
-(:mod:`.host_functions`), so of what it names only the launched kernels and their template arguments count.
+(:mod:`.host_functions`), so only its launches matter for device helpers.
+
+Once the unit has a concrete kernel, an uninstantiated static kernel template is like any other internal
+template. A class template and its partial specializations can in turn name device functions, for example through
+a table of function pointers. Count those declarations as a group by the primary name and follow their uses
+only when the program reaches that name. Keep concrete kernels and records, including explicit specializations.
 """
 
 from __future__ import annotations
@@ -27,8 +32,9 @@ import re
 from collections import Counter
 from typing import Iterable
 
-from ..common_ast import FunctionCallNode, FunctionNode
+from ..common_ast import FunctionCallNode, FunctionNode, StructNode
 from .CudaAst import CudaAsmNode
+from .function_templates import template_parameters
 from .host_functions import host_functions, launched_names
 from .record_reference_calls import exact_record_overload
 from .template_instances import TypeReader
@@ -41,7 +47,7 @@ _USE_EMITTED_QUALIFIERS = frozenset(
 )
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 # The top-level lists of the CUDA program node and of the HIP program node.
-_PROGRAM_LISTS = ("functions", "kernels", "statements")
+_PROGRAM_LISTS = ("functions", "kernels", "statements", "structs")
 
 
 def _qualifiers(function) -> set[str]:
@@ -130,23 +136,69 @@ def _program_items(program) -> Iterable[object]:
         yield from getattr(program, attribute, None) or []
 
 
+def _dependent_name(item):
+    """The primary name of an uninstantiated class or internal kernel template."""
+    if not template_parameters(item):
+        return None
+    if isinstance(item, StructNode):
+        return str(item.name).partition("<")[0].strip()
+    if (
+        isinstance(item, FunctionNode)
+        and _is_kernel(item)
+        and "static" in _qualifiers(item)
+    ):
+        return item.name
+    return None
+
+
+def _follow_uses(candidates, live_names, resolve=None, exact=()):
+    """Add transitive uses to ``live_names`` and return the ids of all declarations reached."""
+    live: set[int] = set()
+    changed = True
+    while changed:
+        changed = False
+        for name, candidate in candidates:
+            if id(candidate) in live or (
+                name not in live_names and id(candidate) not in exact
+            ):
+                continue
+            live.add(id(candidate))
+            # A partial specialization can name another template in its arguments.
+            skip = candidate if isinstance(candidate, FunctionNode) else None
+            live_names |= _names_in(candidate, skip_name_of=skip, selected=resolve)
+            changed = True
+    return live
+
+
 def drop_unreferenced_functions(program) -> None:
-    """Remove, in place, the use-emitted functions of ``program`` that no kernel or kept declaration reaches."""
+    """Remove, in place, the use-emitted declarations that no kernel or kept declaration reaches."""
     items = list(_program_items(program))
-    if not any(isinstance(item, FunctionNode) and _is_kernel(item) for item in items):
-        return
-    candidates = [
-        item
-        for item in items
-        if isinstance(item, FunctionNode)
-        and _is_plain_name(getattr(item, "name", None))
-        and _is_use_emitted(item)
+    kernels = [
+        item for item in items if isinstance(item, FunctionNode) and _is_kernel(item)
     ]
+    if not kernels:
+        return
+    concrete_kernel = any(
+        item.body is not None and not template_parameters(item) for item in kernels
+    )
+    candidates = []
+    dependent_names = set()
+    counts = Counter()
+    for item in items:
+        if isinstance(item, FunctionNode) and _is_use_emitted(item):
+            name = item.name
+            if _is_plain_name(name):
+                candidates.append((name, item))
+                counts[name] += 1
+        elif concrete_kernel:
+            name = _dependent_name(item)
+            if _is_plain_name(name):
+                candidates.append((name, item))
+                dependent_names.add(name)
     if not candidates:
         return
-    candidate_ids = {id(candidate) for candidate in candidates}
+    candidate_ids = {id(item) for _, item in candidates}
     host = host_functions(program)
-    counts = Counter(item.name for item in candidates)
     overloaded = {name for name, count in counts.items() if count > 1}
     exact = set()
     types = None
@@ -169,6 +221,12 @@ def drop_unreferenced_functions(program) -> None:
 
     resolve = selected if overloaded else None
     live_names: set[str] = launched_names(host.values())
+    if dependent_names and host:
+        # Host code can take a kernel address through an inline wrapper. Follow
+        # those calls for templates without making host-only helpers device roots.
+        host_names = _names_in(list(host.values()))
+        _follow_uses(candidates, host_names)
+        live_names |= dependent_names & host_names
     for attribute, value in vars(program).items():
         if attribute in _PROGRAM_LISTS and isinstance(value, list):
             for item in value:
@@ -176,19 +234,7 @@ def drop_unreferenced_functions(program) -> None:
                     live_names |= _names_in(item, selected=resolve)
         else:
             live_names |= _names_in(value)
-    live: set[int] = set()
-    changed = True
-    while changed:
-        changed = False
-        for candidate in candidates:
-            if id(candidate) in live or (
-                candidate.name not in live_names and id(candidate) not in exact
-            ):
-                continue
-            live.add(id(candidate))
-            live_names |= _names_in(candidate, skip_name_of=candidate, selected=resolve)
-            changed = True
-    dropped = candidate_ids - live
+    dropped = candidate_ids - _follow_uses(candidates, live_names, resolve, exact)
     if not dropped:
         return
     for attribute in _PROGRAM_LISTS:
