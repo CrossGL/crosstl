@@ -395,6 +395,7 @@ class DirectXComputeBuiltinMixin:
         # hardware row and another by the lane can mix independent sums.
         # A dense wave rank gives each wave one complete logical row.
         wave = self.hlsl_compute_physical_subgroup_id_dependency_name(param_list)
+        self.current_hlsl_simd_row_shape = (x, y, z)
         row = wave if z == 1 else f"{wave} % {y}u"
         plane = "0u" if z == 1 else f"{wave} / {y}u"
         return f"uint3(WaveGetLaneIndex(), {row}, {plane})"

@@ -211,6 +211,37 @@ def test_exact_wave_reduces_one_metal_row(tmp_path, width):
     _compile(code, "directx", tmp_path)
 
 
+@pytest.mark.parametrize("width", [4, 8, 16, 32, 64, 128])
+def test_full_rows_count_one_marker_per_wave(tmp_path, width):
+    source = ROWS.replace("32u", f"{width}u")
+    code = _artifact(_rows(tmp_path, (width, 4, 2), width, source))
+    assert f"groupshared uint __crossgl_simd_row_leaders[{8 * width}];" in code
+    assert (
+        "__crossgl_simd_row_leaders[groupIndex] = uint(groupIndex == leader);" in code
+    )
+    assert f"= __crossgl_physical_subgroup_id(groupIndex, {width}u);" in code
+    assert "index < leader; index += width" in code
+    assert "return WaveActiveSum(earlier);" in code
+    assert code.count("GroupMemoryBarrierWithGroupSync();") == 1
+    assert "Interlocked" not in code
+    _compile(code, "directx", tmp_path)
+
+
+def test_full_rows_keep_compact_rank_with_other_threadgroup_storage(tmp_path):
+    source = ROWS.replace(
+        "uint head =", "threadgroup uint storage[256]; uint head ="
+    ).replace(
+        "result[32u * head + lane] = sum + row.x;",
+        "uint i = 32u * (head % 8u) + lane; storage[i] = sum; "
+        "result[32u * head + lane] = storage[i] + row.x;",
+    )
+    code = _artifact(_rows(tmp_path, source=source))
+    assert "__crossgl_simd_row_leaders" not in code
+    assert "InterlockedOr(__crossgl_physical_subgroup_leaders" in code
+    assert "uint3 row = uint3(WaveGetLaneIndex()," in code
+    _compile(code, "directx", tmp_path)
+
+
 def test_two_dimensional_heads_share_one_wave_rank(tmp_path):
     source = (
         ROWS.replace(

@@ -597,6 +597,7 @@ class DirectXSubgroupHelperMixin:
         names = {}
         for key, base_name in (
             ("leaders", "__crossgl_physical_subgroup_leaders"),
+            ("rows", "__crossgl_simd_row_leaders"),
             ("helper", "__crossgl_physical_subgroup_id"),
         ):
             name = base_name
@@ -606,6 +607,7 @@ class DirectXSubgroupHelperMixin:
             used_names.add(name)
         self.hlsl_physical_subgroup_id_helper_names = names
         self.hlsl_borrowed_subgroup_tables = {}
+        self.hlsl_simd_row_marker_count = 0
 
     def hlsl_physical_subgroup_id_helper_name(self):
         helper_name = self.hlsl_physical_subgroup_id_helper_names.get("helper")
@@ -613,6 +615,17 @@ class DirectXSubgroupHelperMixin:
             return helper_name
         self.prepare_hlsl_physical_subgroup_id_helper_names(())
         return self.hlsl_physical_subgroup_id_helper_names["helper"]
+
+    def hlsl_entry_subgroup_rank(self, function, group_index):
+        """Use one marker per invocation for full SIMD rows with free group memory."""
+        shape = self.current_hlsl_simd_row_shape
+        if shape and not self.hlsl_groupshared_variable_names:
+            width, rows, planes = shape
+            self.hlsl_simd_row_marker_count = max(
+                self.hlsl_simd_row_marker_count, width * rows * planes
+            )
+            return f"{self.hlsl_physical_subgroup_id_helper_name()}({group_index}, {width}u)"
+        return f"{self.hlsl_entry_subgroup_id_helper(function)}({group_index})"
 
     def hlsl_entry_subgroup_id_helper(self, function):
         """The helper that numbers the waves of the entry point ``function``."""
@@ -623,9 +636,28 @@ class DirectXSubgroupHelperMixin:
         return self.hlsl_physical_subgroup_id_helper_name()
 
     def generate_hlsl_physical_subgroup_id_helper(self):
-        borrowing = render_borrowing_helpers(self)
+        code = render_borrowing_helpers(self)
+        if self.hlsl_simd_row_marker_count:
+            # An exact row fills a wave. Split the prefix among the lanes
+            # and add the counts once they have all rejoined. Each marker
+            # has a single writer. No clearing pass or atomic is needed.
+            markers = self.hlsl_physical_subgroup_id_helper_names["rows"]
+            helper = self.hlsl_physical_subgroup_id_helper_name()
+            code += f"""groupshared uint {markers}[{self.hlsl_simd_row_marker_count}];
+uint {helper}(uint groupIndex, uint width) {{
+    uint leader = WaveActiveMin(groupIndex);
+    {markers}[groupIndex] = uint(groupIndex == leader);
+    GroupMemoryBarrierWithGroupSync();
+    uint earlier = 0u;
+    for (uint index = WaveGetLaneIndex(); index < leader; index += width) {{
+        earlier += {markers}[index];
+    }}
+    return WaveActiveSum(earlier);
+}}
+"""
+
         if not self.required_hlsl_physical_subgroup_id_helper:
-            return borrowing
+            return code
         leaders = self.hlsl_physical_subgroup_id_helper_names["leaders"]
         helper_name = self.hlsl_physical_subgroup_id_helper_name()
         # Source languages number subgroups by thread position: subgroup 0
@@ -633,7 +665,7 @@ class DirectXSubgroupHelperMixin:
         # the bit of the smallest SV_GroupIndex it holds, and its ID is the
         # number of waves whose smallest index is smaller. One bit per
         # invocation covers D3D12's 1024-invocation limit in 32 words.
-        return f"""{borrowing}groupshared uint {leaders}[32];
+        return f"""{code}groupshared uint {leaders}[32];
 uint {helper_name}(uint groupIndex) {{
     if (groupIndex < 32u) {{
         {leaders}[groupIndex] = 0u;
