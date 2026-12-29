@@ -114,14 +114,23 @@ class _ScalarStores(ScopedWalker):
 
     def _is_sampled_scalar(self, node):
         """Whether ``node`` is a depth comparison's result, or one component of a sample, as of a depth texture."""
-        if not self.repeats:
-            return False
-        prefix = "textureCompare"
+        return self.repeats and self._is_sample(node, "textureCompare")
+
+    def _is_sample(self, node, prefix):
+        """Whether ``node`` is a call of a function whose name starts with ``prefix``, or chooses the result of one."""
         if isinstance(node, (A.MemberAccessNode, A.SwizzleNode)):
             components = _components(node)
             if components is None or len(components) != 1:
                 return False
             node, prefix = _object(node), "texture"
+        if isinstance(node, A.TernaryOpNode):
+            arms = [node.true_expr, node.false_expr]
+        elif isinstance(node, A.FunctionCallNode) and call_name(node) == "select":
+            arms = (node.arguments or [])[:2]
+        else:
+            arms = []
+        if arms and "select" not in self.scope.functions:
+            return any(self._is_sample(arm, prefix) for arm in arms)
         name = call_name(node) if isinstance(node, A.FunctionCallNode) else None
         return (
             isinstance(name, str)
