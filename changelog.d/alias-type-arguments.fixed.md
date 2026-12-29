@@ -1,0 +1,1 @@
+- A CrossGL call that names a type alias as its type argument, `keep(Real, 2.0)` with `typedef float Real;`, calls the overload with the other arguments. The alias became a value, which no target compiles.
