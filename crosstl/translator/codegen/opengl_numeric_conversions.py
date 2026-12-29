@@ -1173,10 +1173,18 @@ class OpenGLNumericConversionMixin:
         narrow = self.glsl_narrow_integer_contract(value_type)
         if narrow is None:
             return generated
-        literal = re.fullmatch(r"int\((\d+)\)", generated)
-        if literal is not None and int(literal[1]) < 1 << (narrow["bits"] - 1):
-            # The initializer of a global constant may not call ``bitfieldExtract``.
-            return literal[1]
+        literal = re.fullmatch(r"(uint\(|int\(|)\(?(-?\d+)(u?)\)*", generated)
+        if literal is not None and narrow["width"] == 1:
+            value = int(literal[2]) & (1 << narrow["bits"]) - 1
+            if narrow["signed"] and value >> (narrow["bits"] - 1):
+                value -= 1 << narrow["bits"]
+            if literal[1] == "uint(" or literal[3]:
+                return f"{value & 0xffffffff}u"
+            return f"({value})" if value < 0 else str(value)
+        if self.glsl_generating_global_initializer:
+            # glslang takes no call of ``bitfieldExtract`` for a constant.
+            shift = 32 - narrow["bits"]
+            return f"(({generated} << {shift}) >> {shift})"
         return f"bitfieldExtract({generated}, 0, {narrow['bits']})"
 
     def glsl_explicit_literal_conversion(self, generated, expected):
