@@ -18,6 +18,7 @@ from ..builtin_output_writes import (
 from ..builtin_values import canonicalize_builtin_values
 from ..byte_address_wide_atomics import lower_byte_address_wide_atomics
 from ..chosen_locals import gather_chosen_locals
+from ..compute_derivatives import DERIVATIVE_WORDS, write_compute_derivatives
 from ..compute_entry_resources import (
     hoist_compute_entry_resources,
     separate_compute_entry_resources,
@@ -26,6 +27,7 @@ from ..compute_entry_values import lower_compute_entry_values
 from ..compute_input_parameters import lower_compute_input_parameters
 from ..constant_array_arguments import bind_constant_arrays
 from ..constant_block_pointers import lower_pointers_and_blocks
+from ..derivative_groups import QUAD_OPERATIONS, check_formed_quads
 from ..distance_parameters import pass_distance_arrays
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
 from ..fragment_colour_outputs import name_fragment_colour_outputs
@@ -37,6 +39,7 @@ from ..fragment_rate_barycentrics import (
 from ..geometry_streams import lower_geometry_streams
 from ..glsl_hit_objects import lower_hit_objects, split_hit_object_declarations
 from ..glsl_mesh_stages import raise_glsl_mesh_stages
+from ..grid_quads import exchange_grid_quads
 from ..group_arrays import join_group_arrays
 from ..hlsl_geometry_streams import raise_glsl_geometry_streams
 from ..hlsl_tess_factors import fit_tess_factors_to_domain
@@ -97,7 +100,7 @@ from ..union_word_views import split_unions_after_pointers
 from ..unread_control_points import declare_unread_control_points
 from ..untyped_buffers import declare_untyped_buffers
 from ..vertex_input_positions import attribute_vertex_input_positions
-from ..warp import WARP_INTRINSICS
+from ..warp import GROUP_SHUFFLE, WARP_INTRINSICS
 from ..wave_operation_helpers import lower_missing_wave_operations
 from ..webgl_interface_blocks import split_webgl_interface_blocks
 from ..wgsl_mesh_stages import lower_wgsl_mesh_stages
@@ -127,6 +130,12 @@ def run(program, report, entry_point=None) -> None:
     require_metal_simd_group_width(program, report.source, report.target)
     lower_metal_dispatch_inputs(program, report.source, report.target)
     lower_compute_input_parameters(program, report.target, report.source)
+    if report.may_use_part("derivative_group", *DERIVATIVE_WORDS):
+        check_formed_quads(program, report.target)
+        if write_compute_derivatives(program, report.target):
+            report.add_names(QUAD_OPERATIONS)
+        if exchange_grid_quads(program, report.target):
+            report.add_names({GROUP_SHUFFLE})
     if report.may_use_part(*WAVE_WORDS):
         lower_metal_lane_functions(program, report.target)
         lower_missing_wave_operations(program, report.target)

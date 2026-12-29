@@ -1,0 +1,1 @@
+HLSL's `GatherRaw` and Shader Model 6.8's `Barrier` translate to every target. A `Load` with unsigned coordinates and an offset is valid GLSL and WGSL, and `frexp` with a floating-point exponent translates to WGSL, Rust and OpenCL.

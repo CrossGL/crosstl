@@ -101,7 +101,10 @@ SHUFFLES = {
     "__shfl_up_sync": "up",
     "__shfl_down_sync": "down",
     "__shfl_xor_sync": "bfly",
+    # The value of the invocation with a local index, which :mod:`.grid_quads` writes for a quad.
+    "__cgl_shfl_group": "group",
 }
+GROUP_SHUFFLE = "__cgl_shfl_group"
 # Votes: the predicate's truth per lane, combined over the warp (CUDA "Warp Vote Functions").
 VOTES = {"__ballot_sync": "ballot", "__any_sync": "any", "__all_sync": "all"}
 # Reductions over a warp's 32-bit integers (CUDA "Warp Reduce Functions"); and, or and xor take unsigned values.
@@ -318,7 +321,7 @@ class WarpLegalizer:
         self.is_host_sized = False
         # The intrinsic whose barrier may be out of some invocations' reach.
         self.unproven = None
-        self.strict = False
+        self.strict = self.has_group_shuffle = False
         self.escapes = _ESCAPES[:2] if target in _WAITS_FOR_RUNNING else _ESCAPES
         self.may_exit = self.has_syncwarp = self.has_combine = False
         self.exchanges = {}
@@ -457,6 +460,7 @@ class WarpLegalizer:
         # Neither lowering nor checking a warp operation adds a break, continue or return.
         # Check once per entry before the uniformity analysis visits each loop repeatedly.
         self.may_exit = self.has_syncwarp = self.has_combine = False
+        self.has_group_shuffle = False
         found = False
         for node in entry.walk():
             if isinstance(node, self.escapes):
@@ -464,6 +468,8 @@ class WarpLegalizer:
             elif isinstance(node, A.FunctionCallNode):
                 if call_name(node) == SYNCWARP:
                     self.has_syncwarp = True
+                if call_name(node) == GROUP_SHUFFLE:
+                    self.has_group_shuffle = True
                 if self.is_warp_call(node):
                     found = True
                     self.has_combine = self.has_combine or self.combines(node)
@@ -479,6 +485,7 @@ class WarpLegalizer:
             or self.target == "wgsl"
             or self.lanes > WARP_SIZE
             or self.has_syncwarp
+            or self.has_group_shuffle
         )
         self.exchanges, self.declarations = {}, []
         self.scope.push()
@@ -815,16 +822,26 @@ class WarpLegalizer:
 
     def shuffle(self, node, arguments, prelude):
         name = call_name(node)
-        if len(arguments) not in (3, 4):
+        is_group = name == GROUP_SHUFFLE
+        if is_group:
+            name = "a quad read"
+            value, operand = arguments
+        elif len(arguments) not in (3, 4):
             self.refuse(f"{name} with {len(arguments)} arguments", "arguments", node)
+        else:
+            mask, value, operand = arguments[:3]
         self.require_convergence(name, node)
-        mask, value, operand = arguments[:3]
-        self.check_mask(name, mask)
-        width = self.width(name, arguments[3] if len(arguments) == 4 else None)
+        if not is_group:
+            self.check_mask(name, mask)
+            width = self.width(name, arguments[3] if len(arguments) == 4 else None)
         value_type = self.exchange_type(name, value)
         value_name = self.fresh("cgl_warp_value")
         prelude.append(A.VariableNode(value_name, clone_type(value_type), value))
-        source_name = self.source_lane(SHUFFLES[name], operand, width, prelude)
+        source_name = (
+            self.temporary(operand, prelude)
+            if is_group
+            else self.source_lane(SHUFFLES[name], operand, width, prelude)
+        )
         exchange = self.exchange(value_type)
         result_name = self.fresh("cgl_warp_result")
         prelude.extend(

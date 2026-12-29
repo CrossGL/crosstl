@@ -152,6 +152,7 @@ def stage_takes_derivatives(codegen):
 def compute_derivative_group_extension_lines(codegen, ast, target_stage=None):
     """The ``#extension`` lines of the derivative groups the emitted stages declare, unless the program enables them.
 
+    glslang refuses the extension in a fragment stage of the same program, so each line stands under its stage's guard.
     ``codegen.glsl_derivative_group_stages`` keeps the stages that declare one, which may take derivatives.
     """
     codegen.glsl_derivative_group_stages = set()
@@ -172,7 +173,9 @@ def compute_derivative_group_extension_lines(codegen, ast, target_stage=None):
             continue
         codegen.glsl_derivative_group_stages.add(stage_name)
         extension = DERIVATIVE_GROUP_EXTENSIONS[group]
-        line = f"#extension {extension} : require"
+        line = codegen.wrap_stage_guard(
+            f"#extension {extension} : require", stage_name
+        ).rstrip("\n")
         if extension not in enabled and line not in lines:
             lines.append(line)
     return lines

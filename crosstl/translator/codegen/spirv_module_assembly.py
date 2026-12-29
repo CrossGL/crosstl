@@ -431,6 +431,11 @@ class SpirvModuleAssemblyMixin:
         lower_per_vertex_builtin_arrays(ast, self)
         self.reset_generation_state()
         self.geometry_output_streams = geometry_output_streams(ast)
+        self.quad_execution_models = {
+            self.spirv_execution_model(self.stage_key(stage_type))
+            for stage_type, stage in (getattr(ast, "stages", None) or {}).items()
+            if declared_derivative_group(self, stage) is not None
+        }
         ast = lower_constant_buffer_resources(
             ast,
             lambda name: self.refuse_lowering(

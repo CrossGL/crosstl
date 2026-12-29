@@ -1,5 +1,7 @@
 """Texture offsets, projection, gather and comparison in the Slang generator, with their rank and type checks."""
 
+import re
+
 from ..ast import LiteralNode
 from .array_utils import (
     evaluate_literal_int_expression,
@@ -160,8 +162,15 @@ class SlangTextureSamplingMixin:
         ):
             return None
         result_type = self.convert_type(result_type)
-        # Metal's texture2d<half> reads halves; Slang converts the floats of a texel to them.
-        if expected_type in {result_type, result_type.replace("float", "half")}:
+        # Metal's texture2d<half> reads halves, and HLSL adds the integers of a texel to floats: Slang converts
+        # between numeric vectors of one size.
+        numeric = {
+            result_type.replace(kind, other)
+            for kind in ("float", "int", "uint")
+            if re.fullmatch(rf"{kind}[234]?", result_type)
+            for other in ("float", "half", "int", "uint")
+        }
+        if expected_type == result_type or expected_type in numeric:
             return None
         return f"returns {result_type} but target expects {expected_type}"
 

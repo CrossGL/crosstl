@@ -94,6 +94,17 @@ class OpenGLImageOperationMixin:
             f"{func_name}({', '.join([self.generate_expression(args[0]), *operands])})"
         )
 
+    def signed_texel_fetch_expression(self, func_name, args):
+        """A fetch whose unsigned coordinate or level is converted to ``int``; ``None`` when both are signed."""
+        if not any(self.glsl_expression_is_unsigned(argument) for argument in args[1:3]):
+            return None
+        operands = [
+            self.generate_expression(args[0]),
+            *(self.glsl_signed_coordinate_expression(argument) for argument in args[1:3]),
+            *(self.generate_expression(argument) for argument in args[3:]),
+        ]
+        return f"{func_name}({', '.join(operands)})"
+
     def generate_texture_gather_call(self, func_name, args):
         parts = self.texture_call_parts(args)
         if parts is None:

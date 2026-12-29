@@ -843,16 +843,31 @@ class WGSLTextureCallMixin:
         split = self.split_array_texture_coordinates(texture, coords, function_name)
         if split is not None:
             texel, layer = split
+            texel = self.signed_texel_coordinate(coords, texel, 2)
             return (
                 f"textureLoad({self.generate_expression(texture)}, "
                 f"({texel} + {self.generate_expression(offset)}), {layer}, "
                 f"{self.generate_expression(level)})"
             )
+        texel = self.signed_texel_coordinate(coords, self.generate_expression(coords))
         return (
             f"textureLoad({self.generate_expression(texture)}, "
-            f"({self.generate_expression(coords)} + {self.generate_expression(offset)}), "
+            f"({texel} + {self.generate_expression(offset)}), "
             f"{self.generate_expression(level)})"
         )
+
+    def signed_texel_coordinate(self, coords_expr, rendered, size=None):
+        """``rendered``, the whole coordinate or its first ``size`` components, in the signed type of an offset.
+
+        HLSL indexes texels with unsigned values and adds signed offsets to them; WGSL adds only equal types.
+        """
+        coords_type = self.expression_type(coords_expr)
+        shape = self.vector_shape(coords_type)
+        if shape is not None and shape[0] == "u32":
+            return f"vec{size or shape[1]}<i32>({rendered})"
+        if self.scalar_type_name(coords_type) == "u32":
+            return f"i32({rendered})"
+        return rendered
 
     def generate_image_load_call(self, node, function_name):
         if len(node.arguments) != 2:

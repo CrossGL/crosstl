@@ -34,15 +34,23 @@ does the same for every target (error E31211 or E31210 for any other thread grou
 ``ImplicitLod`` instruction in the GLCompute execution model, and WGSL allows ``textureSample`` in no compute shader.
 For those targets the implicit-LOD samples a compute stage reaches are therefore rewritten to level 0 as well; nothing
 is refused there, because derivative functions in compute shaders remain the emitter's decision.
+
+A compute stage that declares a derivative group (:mod:`.derivative_groups`) does have implicit derivatives, and its
+samples take their level from them, as those of a Shader Model 6.6 compute shader do. They are left as they are:
+DirectX, OpenGL, Slang and SPIR-V output sample with them, and :mod:`.compute_derivatives` has written explicit
+gradients for the other targets.
 """
 
 from __future__ import annotations
+
+import functools
 
 from .. import ast as A
 from ..codegen.call_graph import CallGraph
 from ..codegen.texture_lod_clamp import TEXTURE_LOD_CLAMP_FORMS
 from ..diagnostics import CODE_PREFIX, SourceSpan, TranslationDiagnostic
 from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
+from .derivative_groups import declared_derivative_group
 from .hub_types import call_name, element_type_node
 from .rewrite import child_slots, clone, get_child
 
@@ -77,6 +85,8 @@ EXPLICIT_LOD_TARGETS = frozenset(
 # Targets whose compute-stage samples are rewritten to the base level, without the base-level stages' refusals.
 _COMPUTE_BASE_LEVEL_TARGETS = frozenset({"directx", "hlsl", "slang", "rust", "wgsl"})
 _COMPUTE_STAGES = frozenset({"compute"})
+# How a compute stage that declares a derivative group is named among the stages that reach a function.
+COMPUTE_WITH_QUADS = "compute_with_quads"
 
 # Targets that print CrossGL itself and keep the program unchanged.
 _CROSSGL_TARGETS = frozenset({"", "cgl", "crossgl"})
@@ -172,6 +182,14 @@ _CLAMP_REASON = (
 )
 
 
+# Why an operation that has no form with gradients needs a fragment shader.
+FRAGMENT_ONLY_REASONS = {
+    **{name: _BIAS_REASON for name in _IMPLICIT_FORMS},
+    **{name: _CLAMP_REASON for name in _IMPLICIT_CLAMP_FORMS},
+    "textureQueryLod": _QUERY_LOD_REASON,
+}
+
+
 class ImplicitLodStageUnsupportedError(TranslationDiagnostic):
     """A derivative-dependent operation reached from a stage that has no derivatives."""
 
@@ -248,9 +266,12 @@ def _type_name(type_node):
 
 
 class _StageReach:
-    """For each function of the call graph, the stages whose entry points may reach it."""
+    """For each function of the call graph, the stages whose entry points may reach it.
 
-    def __init__(self, program, graph):
+    With ``quads``, a compute stage that declares a derivative group counts as :data:`COMPUTE_WITH_QUADS`.
+    """
+
+    def __init__(self, program, graph, quads=False):
         self.graph = graph
         self.stages = [set() for _ in graph.functions]
         pending = []
@@ -258,6 +279,8 @@ class _StageReach:
             stage_node = graph.stage_of(index)
             if stage_node is not None:
                 stage = normalize_stage_name(getattr(stage_node, "stage", None))
+                if quads and stage == "compute" and declared_derivative_group(stage_node):
+                    stage = COMPUTE_WITH_QUADS
             else:
                 stage = _function_stage_qualifier(function)
             if stage:
@@ -451,14 +474,30 @@ def legalize_implicit_lod(program, target) -> None:
     needs = _fragment_only_closure(graph)
     if not any(needs):
         return
-    reach = _StageReach(program, graph)
+    reach = _StageReach(program, graph, quads=True)
     rewrite = target in EXPLICIT_LOD_TARGETS
     rewritten_stages = BASE_LEVEL_STAGES
-    if target in _COMPUTE_BASE_LEVEL_TARGETS:
+    has_quads = any(COMPUTE_WITH_QUADS in stages for stages in reach.stages)
+    # SPIR-V's emitter samples the base level in a compute stage unless the program has one with quads.
+    if target in _COMPUTE_BASE_LEVEL_TARGETS or has_quads:
         rewritten_stages = BASE_LEVEL_STAGES | _COMPUTE_STAGES
 
+    rewriter_for = functools.partial(_BaseLevelRewriter, graph, target, rewrite)
+    rewrite_stage_functions(
+        program, graph, reach, needs, rewritten_stages, rewriter_for, clones=rewrite
+    )
+
+
+def rewrite_stage_functions(
+    program, graph, reach, needs, rewritten_stages, rewriter_for, clones=True
+) -> None:
+    """Rewrite the functions that ``rewritten_stages`` reach and that ``needs`` names, by index.
+
+    With ``clones``, a function that other stages reach as well is copied first. ``rewriter_for`` makes the rewriter from
+    the names of the copies.
+    """
     clone_groups = set()
-    if rewrite:
+    if clones:
         for index, stages in enumerate(reach.stages):
             if needs[index] and stages & rewritten_stages and stages - rewritten_stages:
                 clone_groups.add(graph.functions[index].name)
@@ -474,7 +513,7 @@ def legalize_implicit_lod(program, target) -> None:
     if clone_groups:
         taken = _program_names(program)
         clone_names = {name: _unique_name(name, taken) for name in sorted(clone_groups)}
-    rewriter = _BaseLevelRewriter(graph, target, rewrite, clone_names)
+    rewriter = rewriter_for(clone_names)
     for index in base_level:
         function = graph.functions[index]
         stage_node = graph.stage_of(index)

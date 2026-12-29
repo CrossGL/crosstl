@@ -248,6 +248,8 @@ class SpirvTypeConstantMixin:
         self.packed_halves = {}
         self.main_fn_id = None
         self.requires_compute_derivatives = False
+        # The execution models of the stages that declare a derivative group.
+        self.quad_execution_models = set()
 
         self.current_label = None
         self.loop_merge_labels = []
