@@ -90,6 +90,8 @@ class _Copies(ScopedWalker):
         self.stores = 0
         self.comparisons = {}
         self.extrema = {}
+        self.seed_types = {}
+        self.updated = {}
         self.forwarders = forwarders
         self.word_returns = {id(node) for node in forwarders.values()}
         self.conversions = {}
@@ -100,9 +102,23 @@ class _Copies(ScopedWalker):
         if kind is None:
             return False
         if local:
-            # A local must already hold the same kind of word or buffer.
-            # The later visits still have to prove every use of the name.
-            if self.kind(node.initial_value) != kind:
+            initial = node.initial_value
+            if (
+                kind == _VALUE
+                and node.is_mutable
+                and not node.qualifiers
+                and not node.resource_qualifiers
+                and isinstance(initial, A.LiteralNode)
+                and type(initial.value) is int
+                and initial.value == 0
+            ):
+                # An integer zero has the same bits as binary64 positive zero.
+                # Give each candidate its own type for lexical lookup, even
+                # when declarations share a type node in the incoming tree.
+                local = copy(declared)
+                self.seed_types[id(node)] = local
+                self.updated[id(local)] = False
+            elif self.kind(initial) != kind:
                 raise _NotACopy
         elif (
             getattr(node, "default_value", None) is not None
@@ -249,10 +265,18 @@ class _Copies(ScopedWalker):
                 self.kinds[id(node)] = _VALUE
                 return
         if isinstance(node, A.AssignmentNode):
-            if node.operator != "=" or not isinstance(node.target, A.ArrayAccessNode):
+            if node.operator != "=":
                 raise _NotACopy
             target, source = self.kind(node.target), self.kind(node.value)
-            if target == _VALUE and self.is_scalar_call(node.value, {"double", "f64"}):
+            if isinstance(node.target, A.IdentifierNode):
+                if target != _VALUE or source != _VALUE:
+                    raise _NotACopy
+                self.accumulate(node.target, node.value)
+            elif not isinstance(node.target, A.ArrayAccessNode):
+                raise _NotACopy
+            elif target == _VALUE and self.is_scalar_call(
+                node.value, {"double", "f64"}
+            ):
                 bits = _zero_bits(node.value.arguments[0])
                 if bits is None:
                     raise _NotACopy
@@ -276,6 +300,34 @@ class _Copies(ScopedWalker):
         ):
             return
         raise _NotACopy
+
+    def declare(self, node):
+        if id(node) in self.seed_types:
+            self.scope.declare(node.name, self.seed_types[id(node)])
+        else:
+            super().declare(node)
+
+    def accumulate(self, target, value):
+        """Permit a first load and same-local extrema updates in a reduction."""
+        local = self.scope.lookup(target.name)
+        if id(local) not in self.updated:
+            raise _NotACopy
+        if isinstance(value, A.ArrayAccessNode):
+            return
+        if not isinstance(value, A.FunctionCallNode) or (
+            id(value) not in self.extrema and call_name(value) not in self.forwarders
+        ):
+            raise _NotACopy
+        previous, other = value.arguments
+        if isinstance(previous, A.ArrayAccessNode):
+            previous, other = other, previous
+        if not (
+            isinstance(previous, A.IdentifierNode)
+            and self.scope.lookup(previous.name) is local
+            and isinstance(other, A.ArrayAccessNode)
+        ):
+            raise _NotACopy
+        self.updated[id(local)] = True
 
     def conversion(self, node, target, source):
         # Keep implicit conversions to a single load and store. CUDA's
@@ -339,6 +391,8 @@ class _Copies(ScopedWalker):
             setattr(node, field, word)
             if isinstance(node, A.VariableNode):
                 node.vtype = word
+                if id(node) in self.seed_types:
+                    node.initial_value = A.LiteralNode(0, word)
 
 
 def copy_double_words(program, source_backend):
@@ -353,8 +407,9 @@ def copy_double_words(program, source_backend):
     try:
         check.collect()
         check.run_program()
-        # Reject any remaining member, cast or unproven return type.
-        if check.types != doubles:
+        # All double types need proof. A zero-initialized local must
+        # participate in at least one validated minimum or maximum.
+        if check.types != doubles or not all(check.updated.values()):
             raise _NotACopy
     except _NotACopy:
         # Another entry in the translation unit may require unsupported
