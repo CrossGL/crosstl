@@ -115,6 +115,7 @@ from . import (
     opencl_compute,
     ray_addresses,
     rust_runtime_arrays,
+    slang_dst,
     tint,
     validators,
     vulkan_fragments,
@@ -555,6 +556,22 @@ def languages(result: Result) -> tuple[str, str]:
     too where that stands in for the source's (:func:`stands_in`)."""
     own = result.feature.language
     return result.reference or own, result.into or own
+
+
+def _compiler_languages(result: Result) -> tuple[str, ...]:
+    """Include the intermediate compiler in reported versions and kept verdicts."""
+    if slang_dst.accepts(result):
+        return "slang", "hlsl", result.into
+    return languages(result)
+
+
+def _can_keep(result: Result) -> bool:
+    # An absent tool and an unreadable version both give an empty string.
+    # Do not reuse the two-step reference in either case.
+    return not slang_dst.accepts(result) or all(
+        validators.version(validators.TOOLS[language])
+        for language in _compiler_languages(result)
+    )
 
 
 def runs_pair(source: str, target: str) -> bool:
@@ -1360,7 +1377,7 @@ def _case(
     bit_query=None,
     slots=None,
     omitted_input=False,
-    half_reference=None,
+    word_reference=None,
     receiver: BufferProbe | None = None,
     storage_write=None,
     classification=None,
@@ -1378,8 +1395,8 @@ def _case(
             return bit_queries.check_native(bit_query, capture[identity])
         if receiver and identity.endswith("-native"):
             return receiver.check_native(output)
-        if half_reference is not None:
-            expected, operation, active, rule = half_reference
+        if word_reference is not None:
+            expected, operation, active, rule = word_reference
             if (
                 capture[identity].shape != expected.shape
                 or capture[identity].dtype != expected.dtype
@@ -1540,6 +1557,7 @@ def _execute(
     environments = {}
     for index, result in chunk:
         omitted = ""
+        dst_reference = None
         receiver = buffer_probe(result, via_spirv=via_spirv)
         if (
             isinstance(receiver, SlangWordProbe)
@@ -1574,6 +1592,21 @@ def _execute(
             cell = _cell(result)
             roles = ("native", "translated")
             errors = {"native": [], "translated": []}
+            ends, sources = languages(result), result.sources
+            if runtime == "vulkan-lavapipe" and slang_dst.accepts(result):
+                dst_reference = slang_dst.reference(
+                    names, data, THREADS, WORDS, SPAN, _UNWRITTEN
+                )
+                if dst_reference is None:
+                    skipped[index] = "its native dst probe needs one float input buffer"
+                    continue
+                # Slang 2026.20's direct SPIR-V emitter fails with E29000 for dst.
+                # Compile the unchanged reference through the checked HLSL target.
+                hlsl, reason = validators.checked_slang_hlsl(result.sources[0])
+                if not hlsl:
+                    skipped[index] = f"native dst via {slang_dst.COMPILERS}: {reason}"
+                    continue
+                ends, sources = ("hlsl", result.into), (hlsl, result.sources[1])
             texts = [
                 as_spirv(
                     spoken,
@@ -1586,9 +1619,14 @@ def _execute(
                         else {}
                     ),
                 )
-                for role, spoken, text in zip(roles, languages(result), result.sources)
+                for role, spoken, text in zip(roles, ends, sources)
             ]
             if not all(texts):
+                if dst_reference is not None and not texts[0]:
+                    skipped[index] = (
+                        f"no native SPIR-V for dst via {slang_dst.COMPILERS}"
+                    )
+                    continue
                 if cell and texts[0] and errors["translated"]:
                     # Only compilation is known here. The reference has not run yet.
                     compiler = validators.TOOLS[result.into]
@@ -1662,7 +1700,8 @@ def _execute(
         if runs_as == "hlsl" and any(_UNREPEATABLE_HLSL.search(t) for t in texts):
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
-        if half_reference is not None:
+        word_reference = dst_reference or half_reference
+        if word_reference is not None:
             within, floating = None, False
         elif _cell(result):
             # Approximate arithmetic introduced by a translation cannot relax
@@ -1748,7 +1787,7 @@ def _execute(
                 bit_query=bit_query if role == "native" else None,
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
-                half_reference=half_reference if role == "native" else None,
+                word_reference=word_reference if role == "native" else None,
                 receiver=receiver,
                 storage_write=view,
                 classification=classification if role == "native" else None,
@@ -1892,6 +1931,8 @@ def _judge(
             if spoken != "spirv"
         )
     )
+    if runtime == "vulkan-lavapipe" and slang_dst.accepts(result):
+        compilers = f"{slang_dst.COMPILERS} (native) and {validators.TOOLS[result.into]} (translation)"
     where = f"on {runtime}" + (
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""
     )
@@ -2126,7 +2167,7 @@ _MIXED = _WEBGPU + "-to-"
 def comparison_tools(results: list[Result]) -> set[str]:
     """Extra compilers and SPIR-V tools required by comparisons that reached the device."""
     comparisons = {
-        (device, languages(result))
+        (device, _compiler_languages(result))
         for result in results
         if result.direction == PAIR or _gles_vulkan_row(result)
         for device in (result.runtime, *result.runtime_failures)
@@ -2496,8 +2537,8 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
                 )
                 mixed.add(index)
         again = (
-            kept.lookup(result, languages(result))
-            if kept and index not in mixed
+            kept.lookup(result, _compiler_languages(result))
+            if kept and index not in mixed and _can_keep(result)
             else None
         )
         if again:
@@ -2590,8 +2631,8 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
                 reason = "" if judged.runtime else skipped.get(index, judged.unrun)
                 if reason:
                     judged = replace(judged, unrun=f"on {where[index]}, {reason}")
-                if kept and index not in mixed:
-                    kept.store(results[index], languages(judged), judged)
+                if kept and index not in mixed and _can_keep(judged):
+                    kept.store(results[index], _compiler_languages(judged), judged)
                 results[index] = judged
     if kept:
         kept.forget_unused()

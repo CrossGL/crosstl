@@ -524,6 +524,15 @@ identifies the target compiler and quotes up to six lines of the diagnostic. It 
 target-language reference when one stands in for the source. These probes keep their original
 validation verdict and receive no execution credit.
 
+Slang 2026.20 fails to emit SPIR-V for the native `dst(float4, float4)` compute probe
+with E29000. The Slang rows retain this direct check. For translations to GLSL, GLSL ES,
+HLSL and Rust on lavapipe, the matrix sends the original Slang source through its HLSL
+target. DXC must validate that HLSL and lower it to SPIR-V using Direct3D buffer layout.
+The report names this path in `reference_compiler` and records both compiler versions.
+The translation still uses its own compiler. Before comparing it bit for bit, the host
+checks the native result `(1, a.y * b.y, a.z, b.w)` in all 64 invocations and every
+untouched output word. A failed reference leaves the comparison unmeasured.
+
 GLSL ES compute pairs run on Vulkan alongside GLSL, HLSL, Rust, Slang, SPIR-V and WGSL.
 glslang reads the original ES version and precision declarations when lowering either end.
 The runtime records the Vulkan device that performed the comparison. An ES probe never

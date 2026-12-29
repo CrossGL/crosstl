@@ -27,7 +27,16 @@ from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
-from . import execution, ir, linking, lowering, spirv_fallback, upstream, validators
+from . import (
+    execution,
+    ir,
+    linking,
+    lowering,
+    slang_dst,
+    spirv_fallback,
+    upstream,
+    validators,
+)
 from .features import metal
 from .model import DIRECTIONS, OUTCOMES, PAIR, Result, Score
 from .optix import fingerprint as optix_fingerprint
@@ -147,6 +156,15 @@ def _verdict(result: Result) -> dict:
             else {}
         ),
         **({"rust_profile": result.rust_profile} if result.rust_profile else {}),
+        **(
+            {"reference_compiler": slang_dst.COMPILERS}
+            if slang_dst.accepts(result)
+            and (
+                "vulkan-lavapipe" in (result.runtime, *result.runtime_failures)
+                or result.unrun.startswith("on vulkan-lavapipe, its native probe ")
+            )
+            else {}
+        ),
         **(
             {"validator": result.validator}
             if result.validator and result.validator != validators.TOOLS.get(language)
