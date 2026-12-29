@@ -217,6 +217,40 @@ def test_legacy_workflow_fingerprints_require_the_original_bytes(
     assert len(apple) == 1
 
 
+def test_only_known_mesa_write_checks_leave_the_recipe_unchanged():
+    raw = (ROOT / WORKFLOW).read_bytes()
+    writes = (
+        b"tests/test_translator/test_private_view_writes.py",
+        b"tests/test_translator/test_union_buffer_lane_writes.py::test_concurrent_subword_updates_keep_every_lane_and_guard",
+        b"tests/test_translator/test_union_shared_byte_writes.py",
+    )
+    before = raw
+    for selector in writes:
+        line = b"          " + selector + b"\n"
+        assert before.count(line) == 1
+        before = before.replace(line, b"")
+    fingerprint = spirv_fallback._workflow
+    assert fingerprint(raw) == fingerprint(before)
+    for unsupported in (
+        b"tests/test_translator/test_other.py",
+        writes[0] + b"::test_extra",
+        writes[1].split(b"::")[0],
+        writes[2] + b" && postprocess",
+        writes[2] + b" --collect-only",
+    ):
+        assert fingerprint(raw.replace(writes[2], unsupported)) != fingerprint(before)
+
+    # The lavapipe step has its own test list. A new translator command there
+    # still changes the recipe even if the very same file runs on Mesa.
+    other = b"Check SPIR-V interfaces and readbacks on lavapipe"
+    prefix, step = raw.split(other, 1)
+    command = b"python -m tools.pytest_required -q -rs\n"
+    extra = b"          " + writes[0] + b"\n"
+    assert fingerprint(
+        prefix + other + step.replace(command, command + extra, 1)
+    ) != fingerprint(raw)
+
+
 def test_compiler_and_validation_changes_require_a_fresh_input(apple, checkout):
     # A sibling job can define an anchor used by the producer. Changing that
     # shared step matters even though running another sibling test does not.
