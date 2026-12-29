@@ -19,7 +19,13 @@ from __future__ import annotations
 import copy
 import re
 
-from ..common_ast import FunctionNode, StructNode, TypeAliasNode, VariableNode
+from ..common_ast import (
+    FunctionNode,
+    StructNode,
+    SwitchNode,
+    TypeAliasNode,
+    VariableNode,
+)
 from .array_extents import fold_integer_constant
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import unused_identifier_name
@@ -113,20 +119,27 @@ def rewrite_text(node, change, *, record_names=None):
             return aliases[name]
         return name if name in record_names else None
 
-    def rewrite_block(items):
+    def rewrite_block(items, *, case_body=False):
         nonlocal aliases
         # The alias starts after its declaration, and ends with this block.
         outer = aliases
         for index, item in enumerate(items):
+            if case_body and isinstance(item, list):
+                # The parsers keep grouped declarations inside a case as a list.
+                # A nested block instead has its own BlockNode.
+                rewrite_block(item, case_body=True)
+                continue
             declares = isinstance(item, (TypeAliasNode, VariableNode))
             if declares and aliases.get(item.name):
                 aliases = {**aliases, item.name: None}
             items[index] = changed(item)
             if isinstance(item, TypeAliasNode):
                 aliases = {**aliases, item.name: record_target(item)}
-        aliases = outer
+        if not case_body:
+            aliases = outer
 
     def changed(value):
+        nonlocal aliases
         if isinstance(value, str):
             if aliases and not value.startswith('"'):
                 value = _LOCAL_NAME.sub(named, value)
@@ -146,6 +159,20 @@ def rewrite_text(node, change, *, record_names=None):
         elif hasattr(value, "__dict__") and id(value) not in seen:
             seen.add(id(value))
             if value is not node and template_parameters(value):
+                return value
+            if (
+                record_names
+                and isinstance(value, SwitchNode)
+                and getattr(value, "ordered_cases", None) is not None
+            ):
+                # A label does not open a scope. Traverse the shared bodies once in source order,
+                # including a default label before another case.
+                value.expression = changed(value.expression)
+                outer = aliases
+                for case in value.ordered_cases:
+                    case.value = changed(case.value)
+                    rewrite_block(case.body, case_body=True)
+                aliases = outer
                 return value
             for field, item in vars(value).items():
                 if field in _FIXED_FIELDS:

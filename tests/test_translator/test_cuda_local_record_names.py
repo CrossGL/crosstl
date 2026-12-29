@@ -51,3 +51,44 @@ def test_default_members_are_set(tmp_path, source, expected, target, suffix):
         tmp_path, source, target, [("i", [-1] * 4)], 1, suffix=suffix
     )
     assert list(words) == expected
+
+
+_SWITCH = """
+struct First { int x; };
+struct Second { int y; };
+__global__ void lookup(int *out) {
+    typedef First T;
+    int i = int(threadIdx.x);
+    switch (i & 3) {
+        default:
+            typedef Second T;
+            T inside;
+            inside.y = 5;
+            out[i] = inside.y;
+            break;
+        case 1:
+            T next;
+            next.y = 7;
+            { typedef First T; T nested; nested.x = 8; out[i] = next.y + nested.x; }
+            break;
+    }
+    T after;
+    after.x = 3;
+    out[i] += after.x;
+}
+"""
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_labels_share_an_alias_until_the_end_of_the_switch(tmp_path, suffix, target):
+    (out,) = kernel_values(
+        tmp_path,
+        _SWITCH,
+        target,
+        [("i", [-77] * 68)],
+        1,
+        suffix=suffix,
+        source_options={"threadgroup_size": (64, 1, 1)},
+    )
+    assert list(out) == [8, 18, 8, 8] * 16 + [-77] * 4
