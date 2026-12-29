@@ -2932,6 +2932,25 @@ def test_scan_report_records_runtime_reference_evidence(tmp_path):
     ]
 
 
+def test_runtime_references_preserve_all_columns_and_rule_order_on_sparse_hits():
+    text = (
+        "\nno_cudaFree\r\n"
+        "hipFree(a); cudaMalloc(b); cudaFree(c); hipFree(d);\u2028"
+        "find_package(CUDAToolkit)\n"
+    )
+    references = (
+        (3, 13, "cuda", "runtime-api", "cudaMalloc"),
+        (3, 28, "cuda", "runtime-api", "cudaFree"),
+        (3, 1, "hip", "runtime-api", "hipFree"),
+        (3, 41, "hip", "runtime-api", "hipFree"),
+    )
+    scan = project_pipeline._runtime_text_references
+    assert scan(text, build_candidate=False) == references
+    assert scan(text, build_candidate=True) == references + (
+        (4, 1, "cuda", "build-system", "cuda-build-system"),
+    )
+
+
 def test_runtime_reference_scan_prunes_output_directory_before_descent(
     tmp_path,
     monkeypatch,
