@@ -228,9 +228,13 @@ class _Program:
     """What the passes over the functions share: the uniform globals, the pure functions and the barriers inside."""
 
     def __init__(self, program, target):
-        self.barriers = _BARRIERS | (
-            _WGSL_BARRIERS if target == "wgsl" else frozenset()
-        )
+        self.barriers = _BARRIERS
+        if target == "wgsl":
+            self.barriers |= _WGSL_BARRIERS
+        elif target == "metal":
+            # Metal lowers a workgroup fence to a threadgroup barrier. The
+            # fence and the execution barrier must leave a branch together.
+            self.barriers |= _FENCES
         self.functions = {}
         self.steps = _constant_values(program)
         for function in iter_functions(program):

@@ -149,6 +149,21 @@ def test_syncwarp_is_a_workgroup_barrier_at_uniform_points(tmp_path):
         )
 
 
+@pytest.mark.parametrize("condition", ["i < 32u", "i >= 32u", "(i & 32u) == 0u"])
+def test_metal_syncwarp_fences_wait_outside_the_warp_branch(tmp_path, condition):
+    # Only one warp may enter. Metal's memory fence waits for the
+    # entire threadgroup, just like the barrier it surrounds.
+    body = f"if ({condition}) {{ data[i] = v; __syncwarp(); v = data[i ^ 1u]; }}"
+    generated = translate(tmp_path, program(body, lanes=64), "metal")
+    assert generated.count("threadgroup_barrier(") == 1
+    assert re.search(
+        r"if \(taken\) \{\s*data\[i\] = v;\s*\}\s*"
+        r"threadgroup_barrier\(mem_flags::mem_device \| mem_flags::mem_threadgroup \| mem_flags::mem_texture\);\s*"
+        r"if \(taken\) \{\s*v = data\[i \^ 1u\];\s*\}",
+        generated,
+    )
+
+
 def test_a_vote_result_is_not_workgroup_uniform(tmp_path):
     # The two warps of 48 invocations see different ballots (32 and 16 lanes), so a shuffle in a loop that depends on
     # it may run more often for one warp.
