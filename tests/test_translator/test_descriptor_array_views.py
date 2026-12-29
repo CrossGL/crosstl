@@ -53,6 +53,34 @@ def test_reads_packed_indices_without_touching_other_words(tmp_path, kind, fmt):
     assert got == [packed + guard, flags, words]
 
 
+@pytest.mark.parametrize(
+    "flag,expected", [(0, (0x032F807B, 0x59585756)), (1, (0xFFFF, 0x807B))]
+)
+def test_descriptor_array_reads_past_the_first_word(tmp_path, flag, expected):
+    # The array of BufferBlock structures takes a storage descriptor. With a uniform
+    # descriptor lavapipe could still read the first word through the narrow view.
+    body = """
+    if (subs[0].flags != 0) {
+        constant ushort *small = (constant ushort *)subs[0].indices;
+        result[0] = uint(small[1]); result[1] = uint(small[2]);
+    } else {
+        constant uint *wide = (constant uint *)subs[0].indices;
+        result[0] = wide[1]; result[1] = wide[2];
+    }
+    """
+    code = _translate(tmp_path, KERNEL.replace("BODY", body), "vulkan")
+    assert "OpCapability RuntimeDescriptorArray" in code
+    _validate_spirv(tmp_path, code)
+    env = _vulkan_runtime()
+    if not env or not shutil.which("spirv-as"):
+        pytest.skip("needs a Vulkan runtime with vkrun and spirv-as")
+    guard = bytes.fromhex("deadbeef") * 4
+    words = bytes.fromhex("0180ffff7b802f0356575859") + guard
+    flags = struct.pack("<I", flag) + guard
+    got = _run(tmp_path, env, code, [bytes(8) + guard, flags, words])
+    assert got == [struct.pack("<2I", *expected) + guard, flags, words]
+
+
 def test_index_variable_can_change_after_selecting_the_buffer(tmp_path):
     source = KERNEL.replace(
         "BODY",

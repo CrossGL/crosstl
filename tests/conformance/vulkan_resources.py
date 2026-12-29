@@ -291,7 +291,16 @@ def buffer_bindings(text: str) -> dict[tuple[int, int], str]:
         if pointer != "OpTypePointer" or len(words) != 2:
             raise InterfaceChanged(f"The SPIR-V buffer {name} has no pointer type")
         # Before SPIR-V 1.3 a storage buffer is Uniform with a BufferBlock decoration.
-        uniform = operands[1] == "Uniform" and words[1] not in storage
+        # For a descriptor array the decoration belongs to its element, not the array.
+        block = words[1]
+        kind, element = defined.get(block, ("", []))
+        if kind in {"OpTypeArray", "OpTypeRuntimeArray"}:
+            if not element:
+                raise InterfaceChanged(
+                    f"The SPIR-V buffer array {name} has no element type"
+                )
+            block = element[0]
+        uniform = operands[1] == "Uniform" and block not in storage
         # Slang can give a ByteAddressBuffer several typed storage views, all
         # referring to the same binding. A single descriptor backs every view.
         mode = "uniform" if uniform else "inout"

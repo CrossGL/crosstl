@@ -95,6 +95,37 @@ OpDecorate %sampler DescriptorSet 0
     }
 
 
+@pytest.mark.parametrize(
+    "wrapper", ["OpTypeArray %block %one", "OpTypeRuntimeArray %block"]
+)
+@pytest.mark.parametrize(
+    "decoration,mode", [("Block", "uniform"), ("BufferBlock", "inout")]
+)
+def test_descriptor_arrays_take_the_buffer_mode_from_the_element(
+    wrapper, decoration, mode
+):
+    text = _bound("buffers", 6, 2) + f"""
+OpDecorate %block {decoration}
+%uint = OpTypeInt 32 0
+%one = OpConstant %uint 1
+%block = OpTypeStruct %uint
+%array = {wrapper}
+%pointer = OpTypePointer Uniform %array
+%buffers = OpVariable %pointer Uniform
+"""
+    assert vulkan_resources.buffer_bindings(text) == {(2, 6): mode}
+
+
+def test_a_missing_array_element_cannot_default_to_a_uniform_buffer():
+    text = _bound("data", 0) + """
+%array = OpTypeRuntimeArray
+%ptr = OpTypePointer Uniform %array
+%data = OpVariable %ptr Uniform
+"""
+    with pytest.raises(InterfaceChanged, match="no element type"):
+        vulkan_resources.buffer_bindings(text)
+
+
 def test_buffer_aliases_share_one_descriptor_and_keep_its_mode():
     shared = _HEADER.replace("Binding 1", "Binding 0")
     assert vulkan_resources.buffer_bindings(shared + _TYPES) == {(0, 0): "inout"}
