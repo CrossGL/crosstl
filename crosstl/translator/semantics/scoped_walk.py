@@ -65,8 +65,14 @@ class ScopedWalker:
     buffers within the functions of that stage; parameters and block-local declarations as they appear. Subclasses
     override :meth:`visit`. With :attr:`infers_locals` a local declared without a type (``let x = f(y)``) has the
     type its initializer is inferred to have.
+
+    A pass that only replaces existing children can implement ``visit_slots(node, slots)`` instead. It receives
+    the nonempty slot list used for the descent, after all children and before declaring a local. Read the slots'
+    current values so replacements of later siblings are visible. Use the regular hooks when a pass can change
+    which slots exist during the descent.
     """
 
+    visit_slots = None
     infers_locals = False
     scope_type = TypeScope
 
@@ -140,15 +146,21 @@ class ScopedWalker:
             return
         if kind == _SCOPED:
             self.scope.push()
-        for field, key in child_slot_list(node):
+        slots = child_slot_list(node)
+        for field, key in slots:
             self._walk(
                 getattr(node, field) if key is None else get_child(node, field, key)
             )
-        if isinstance(node, A.VariableNode):
+        declaration = isinstance(node, A.VariableNode)
+        if self.visit_slots is not None:
+            if slots:
+                self.visit_slots(node, slots)
+        elif declaration:
             self.visit_declaration(node)
-            self.declare(node)
         else:
             self.visit(node)
+        if declaration:
+            self.declare(node)
         if kind == _SCOPED:
             self.scope.pop()
 

@@ -65,7 +65,12 @@ translating to HLSL. The OpenCL C to HLSL cell now measures that translation sep
 The SPIR-V to Metal cell builds the GLSL inputs locally. When DXC or slangc is absent on macOS,
 it can reuse the original assembly from a supported Linux compute input. The published input row
 keeps at most 16 modules of up to 16 KiB each. A digest binds each module to the current probe source,
-entry point, compiler version and lowering recipe. The worker checks the compute entry point and runs
+entry point, compiler version and lowering recipe. The recipe includes the compiler installers,
+lowering and validation code, and the workflow settings for both hosts. After resolving YAML aliases,
+the fingerprint excludes independent compute, Rust and Direct3D jobs and the test names in two
+standalone Linux readback checks. Changes to flags, commands and environments still invalidate the
+input. Older records and checkouts without PyYAML require an exact workflow match.
+The worker checks the compute entry point and runs
 `spirv-as` and `spirv-val` again. Missing or mismatched inputs stay untested. The worker translates the
 module afresh and checks the result with `xcrun metal`. This cell measures compilation only.
 Slang's eight OptiX traversal queries need the SDK headers in addition to slangc and nvcc. To check them,
@@ -96,6 +101,12 @@ compiles both probes to SPIR-V with the language's reference compiler (DXC, slan
 naga or rust-gpu) and runs both on lavapipe. On a backend row, a probe keeps its validation result if the
 compiler cannot lower it, if its SPIR-V declares a 16-bit float without a checked reference, or if
 rust-gpu omits the probe's unused input. The matrix can independently verify that last case as described below.
+
+Slang's `unpackHalf2x16ToHalf` takes two binary16 values already encoded in one unsigned word. On lavapipe
+the native module must use `UnpackHalf2x16` and write two float32 lanes per invocation. Feed distinct signed
+zeros and finite normal values into both positions. Check all 128 widened words, including the sign of zero,
+and every unused word against the host before comparing the translation bit for bit. Normalized integer
+unpacks still need a separate rounding check and remain outside this comparison.
 
 lavapipe can drop a float-to-half conversion immediately widened back to float. The scalar `half` probe
 instead multiplies two half operands. For this probe on lavapipe, require a native SPIR-V binary16 multiply
@@ -144,6 +155,12 @@ the translation. A separate calibration shader records the subgroup width and la
 on both devices. Compare only if both layouts have the same contiguous lanes, the guards are intact and
 the reference elects exactly one active lane per subgroup. Check the original, unmodified shaders' output
 words including inactive lanes and the trailing guard. A different width or assignment leaves the pair unmeasured.
+
+For `specialization-array-size` from GLSL, GLSL ES, Slang and SPIR-V, the same naga rejection can affect the translated
+WGSL. The reference must execute on Vulkan with the original input and intact guards. Dawn then runs the WGSL
+unchanged with its default array length in 64 one-invocation workgroups. The result covers every output word
+and guard. Its runtime is `vulkan-lavapipe-to-webgpu-vulkan` on lavapipe. The original Vulkan validation failure
+stays in `unrun` and a comparison on Dawn cannot clear that failure.
 
 A mixed comparison records both devices as one runtime, for example `webgpu-vulkan-to-vulkan-lavapipe`.
 Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. Selecting only
@@ -397,6 +414,12 @@ probe declarations. It binds the translated shader at those slots and the target
 reference at its own slots. The host checks both interfaces and compares the same input
 bytes. An unexpected slot still prevents the comparison. Running the target pair provides
 no evidence of native execution on the source platform.
+
+The HLSL `cross` probe writes a `float3` every twelve bytes. The Slang translation requests
+`ScalarDataLayout`. On lavapipe, the harness carries that request into SPIR-V validation only
+after checking both compiled modules. They must bind a float input and a packed `float3` output
+at slots 0 and 1 of set zero, each starting at offset zero. The shader loads and stores remain
+unchanged and both programs must compute the same output.
 
 Some generated compute probes declare a float input at binding 0 solely for the host.
 Rust can omit that unused declaration. A matrix comparison can still run if the original

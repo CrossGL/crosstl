@@ -1117,6 +1117,87 @@ def test_expected_exclusions_and_translated_faults_do_not_open_probe_reports(rea
     assert _rows(row).findings == []
 
 
+_PIPELINE = (
+    "on metal-apple, its native probe did not run (driver-rejected)\n"
+    'Metal pipeline: Error Domain=CompilerError Code=2 "Compilation failed" '
+    "UserInfo={NSLocalizedDescription=Compilation failed}"
+)
+
+
+def _metal(*features, direction="input"):
+    return dict(
+        _row(
+            _supported("sin", runtime="metal-apple"),
+            *features,
+            language="metal",
+            direction=direction,
+        ),
+        runtime="metal-apple",
+        validator="metal",
+    )
+
+
+def test_metal_pipeline_rejections_form_one_reference_issue_until_both_directions_run():
+    failed = _supported("interleave", unrun=[_PIPELINE])
+    scan = _rows(_metal(failed), _metal(failed, direction="output"))
+    (finding,) = scan.findings
+    assert finding.key == "probe/metal/runtime/metal-apple"
+    assert "enhancement" in finding.labels and "bug" not in finding.labels
+    assert "native Metal compute pipeline" in finding.title
+    assert "native reference source" in finding.body
+    assert _PIPELINE in finding.body
+    assert "--feature interleave --execute --runtimes metal-apple" in finding.body
+    assert items_of(finding.body) == {
+        f"runtime/metal-apple/metal/{direction}/function/interleave"
+        for direction in ("input", "output")
+    }
+    issue = _issue(finding)
+    passed = _supported("interleave", runtime="metal-apple")
+    assert not _plan(scan, issue)
+    assert not _plan(_rows(_metal(passed)), issue)
+    for other in (
+        _supported("interleave"),
+        _supported("interleave", runtime="vulkan-lavapipe"),
+        _supported("interleave", runtime="metal-apple", unrun=[_PIPELINE]),
+        _supported("interleave", unrun=["on metal-apple, unsupported pipeline"]),
+    ):
+        assert not _plan(
+            _rows(_metal(passed), _metal(other, direction="output")), issue
+        )
+    fixed = _rows(_metal(passed), _metal(passed, direction="output"))
+    assert [a.kind for a in _plan(fixed, issue)] == ["close"]
+
+
+def test_metal_pipeline_failures_need_a_live_apple_row_and_exact_stage_diagnostic():
+    failed = _supported("atomic_max", unrun=[_PIPELINE])
+    row = _metal(failed)
+    for other in (
+        dict(row, validator="dxc"),
+        dict(row, language="hlsl"),
+        dict(row, offered=False),
+        dict(row, executes=False),
+        dict(row, executed=2),
+        dict(row, executions={}),
+        dict(row, runtime="vulkan-lavapipe"),
+        dict(_row(failed, language="metal"), validator="metal"),
+        _metal(dict(failed, runtime_failures={"metal-apple": "timeout"})),
+        _metal(dict(failed, outcome="untested")),
+        _metal(dict(failed, outcome="wrong")),
+    ):
+        assert not _rows(other).findings
+    assert not _matrix(_runtime_cell("metal", failed)).findings
+    for reason in (
+        _PIPELINE.replace("native probe", "translation"),
+        _PIPELINE.replace("metal-apple", "vulkan-lavapipe"),
+        _PIPELINE.replace("Metal pipeline", "Metal driver compile"),
+        _PIPELINE.replace("CompilerError", "UnsupportedFeature"),
+        _PIPELINE.replace("Code=2", "Code=3"),
+        _PIPELINE + "\nunsupported on this GPU family",
+        _PIPELINE.partition("\n")[0],
+    ):
+        assert not _rows(_metal(dict(failed, unrun=[reason]))).findings
+
+
 def test_missing_native_and_translated_execution_are_distinct_reports():
     device = "vulkan-lavapipe"
     (finding,) = _rows(_row(_supported("sqrt", unrun=[INVALID]))).findings

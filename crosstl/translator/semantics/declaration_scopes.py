@@ -51,6 +51,7 @@ _HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 _GLSL_SCOPED_SOURCES = frozenset({"opengl", "glsl", "cgl", "crossgl", ""})
 _SKIPPED = frozenset({"parent", "annotations", "source_location", "expression_type"})
 _CALLEE_FIELDS = frozenset({"function", "name"})
+_CHILD_VALUES = (A.ASTNode, list, A.StageMap)
 
 
 def _children(node):
@@ -60,16 +61,33 @@ def _children(node):
     ``AssignmentNode.target`` and ``left``); yielding both would make every walk visit them twice, which doubles
     the work with every level of nested calls.
     """
-    seen = set()
+    # Most nodes have at most two distinct children, often under several
+    # names. Only larger nodes need an identity set.
+    first = second = None
+    seen = None
     call = isinstance(node, A.FunctionCallNode)
     for field, value in vars(node).items():
+        if value is None or type(value) is str:
+            continue
         if field in _SKIPPED or (call and field in _CALLEE_FIELDS):
             continue
-        if not isinstance(value, (A.ASTNode, list, A.StageMap)):
+        if not isinstance(value, _CHILD_VALUES):
             continue
-        if id(value) in seen:
+        if first is None:
+            first = value
+        elif value is first:
             continue
-        seen.add(id(value))
+        elif second is None:
+            second = value
+        elif value is second:
+            continue
+        else:
+            if seen is None:
+                seen = set()
+            key = id(value)
+            if key in seen:
+                continue
+            seen.add(key)
         yield value
 
 
