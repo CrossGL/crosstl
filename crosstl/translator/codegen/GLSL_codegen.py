@@ -2835,6 +2835,7 @@ class GLSLCodeGen(
     def _lower_shared_views(self, ast):
         ast = lower_resource_aggregates(
             ast,
+            storage_word_views=True,
             workgroup_float_views=True,
             storage_pointer_parameters=True,
             workgroup_access_assertions=self.workgroup_access_assertions,
@@ -2849,8 +2850,7 @@ class GLSLCodeGen(
         ast = lower_private_vector_views(ast, "opengl")
         # Shared arrays cannot alias another element type, so views of
         # another width share one array of 32-bit words.
-        ast = lower_glsl_groupshared_word_views(ast)
-        return ast
+        return lower_glsl_groupshared_word_views(ast)
 
     def _generate_program_attempt(self, ast, target_stage, early_exits):
         ast = self._lower_shared_views(ast)

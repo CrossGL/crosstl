@@ -1074,10 +1074,9 @@ class HLSLCodeGen(
     def _lower_shared_views(self, ast, owned):
         ast = lower_resource_aggregates(
             ast,
+            storage_word_views=True,
             workgroup_float_views=True,
-            workgroup_access_assertions=getattr(
-                self, "workgroup_access_assertions", ()
-            ),
+            workgroup_access_assertions=self.workgroup_access_assertions,
         )
         self.software_matrix_exchange = None
         if (
