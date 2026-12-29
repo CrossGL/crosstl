@@ -63,8 +63,11 @@ _SAME_TYPES = {
 _AFTER_NAME = frozenset({";", ",", "=", "[", ")", ":"})
 
 
-def rename_keyword_types(tokens):
-    """``tokens`` with every type the program declares under a CrossGL keyword renamed; the same list when none is."""
+def rename_keyword_types(tokens, *, source_names=None):
+    """Rename types declared under CrossGL keywords, returning the same list when none need renaming.
+
+    When supplied, source_names records the original spelling under each fresh name.
+    """
     if not isinstance(tokens, list):
         return tokens
     texts = [_text(token) for token in tokens]
@@ -79,6 +82,8 @@ def rename_keyword_types(tokens):
             candidate += "_"
         used.add(candidate)
         names[text] = candidate
+    if source_names is not None:
+        source_names.update((new, old) for old, new in names.items())
     renamed = list(tokens)
     for index in _uses(tokens, texts, names, declared):
         renamed[index] = _renamed(tokens[index], names[texts[index]])

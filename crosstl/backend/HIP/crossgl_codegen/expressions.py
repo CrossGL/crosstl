@@ -2,6 +2,7 @@
 
 import re
 
+from ...CUDA.function_literals import FunctionNameLiteral
 from ...CUDA.keyword_renames import spells_built_in_type
 from ...pointer_elements import pointed_element
 from ..HipAst import (
@@ -336,6 +337,8 @@ class HipExpressionMixin:
         return None
 
     def visit_ArrayAccessNode(self, node):
+        if isinstance(node.array, FunctionNameLiteral):
+            return node.array.element(self, node.index)
         self.validate_record_subscript(node)
         if self.suppress_device_query_value_access == 0:
             member_query_expression = self.format_hip_member_query_read(node)

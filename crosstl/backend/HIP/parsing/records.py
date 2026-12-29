@@ -466,11 +466,14 @@ class HipRecordMixin:
         self.consume("RPAREN")
         self.skip_newlines()
         self.skip_post_function_qualifiers()
-        initializers = self.parse_member_initializers()
+        source_name = self.constructor_name(function_name)
+        initializers = self.parse_in_function(
+            source_name, self.parse_member_initializers
+        )
 
         body = None
         if self.match("LBRACE"):
-            body = self.parse_block()
+            body = self.parse_in_function(source_name, self.parse_block)
         elif self.match("ASSIGN"):
             self.advance()
             body = [] if self.current_token.value == "default" else None
@@ -531,7 +534,7 @@ class HipRecordMixin:
             self.skip_newlines()
             self.skip_post_function_qualifiers()
             marker.struct_method_is_const = self.post_function_const
-            marker.body = self.parse_block()
+            marker.body = self.parse_in_function(marker.name, self.parse_block)
         except SyntaxError:
             marker.body = None
             self.pos = start
