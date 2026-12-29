@@ -50,6 +50,11 @@ def _open(row):
         ("slang", "DeviceMemoryBarrierWithGroupSync", "slangc"),
         ("slang", "AllMemoryBarrierWithGroupSync", "slangc"),
         ("spirv", "OpControlBarrier", ""),
+        *[
+            ("hlsl", f"{scope}MemoryBarrierWithGroupSync", compiler)
+            for scope in ("Group", "Device", "All")
+            for compiler in ("dxc", "")
+        ],
     ],
 )
 def test_a_withheld_barrier_shader_needs_a_real_device_comparison_to_recover(
@@ -58,20 +63,23 @@ def test_a_withheld_barrier_shader_needs_a_real_device_comparison_to_recover(
     def source(feature):
         return _row(feature) | {"language": language}
 
+    host, other = (
+        (OTHER, DEVICE) if language == "hlsl" and not compiler else (DEVICE, OTHER)
+    )
     via = f" as SPIR-V from {compiler}" if compiler else ""
-    detail = f"on {DEVICE}{via}, the translation {execution.LOST_BARRIER}"
+    detail = f"on {host}{via}, the translation {execution.LOST_BARRIER}"
     failed = source(feature_entry(name, "wrong", detail=detail))
     assert failed["executed"] == 0
     state, bug = _open(failed)
     assert "withheld to avoid a data race" in bug.body
-    assert "--runtimes vulkan-lavapipe" in bug.body
+    assert f"--runtimes {host}" in bug.body
     passed = feature_entry(name, "supported")
-    for row in (failed, source(passed), source(passed | {"runtime": OTHER})):
+    for row in (failed, source(passed), source(passed | {"runtime": other})):
         assert not any(
             a.number == bug.number or a.kind == "create"
             for a in issues.plan(coverage_report(row), state)
         )
-    fixed = source(passed | {"runtime": DEVICE})
+    fixed = source(passed | {"runtime": host})
     closed = issues.plan(coverage_report(fixed), state)
     assert any(a.number == bug.number and a.kind == "close" for a in closed)
 

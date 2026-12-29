@@ -12,7 +12,7 @@ An operation that reads the value of a lane it names (a shuffle, a broadcast fro
 rotation) returns an undefined value when that lane is inactive (GL_KHR_shader_subgroup, ``subgroupShuffle()``), so
 its probe keeps every invocation active, and so does the probe of an operation that every invocation of the subgroup
 must call: OpenCL C's ``cl_khr_subgroups`` functions and its subgroup pipe reservations ("must be encountered by all
-work items in a sub-group", OpenCL C 3.0, section 6.15.16). The GLSL, GLSL ES, WGSL and Slang workgroup barrier probes
+work items in a sub-group", OpenCL C 3.0, section 6.15.16). The GLSL, GLSL ES, WGSL, HLSL, Slang and SPIR-V barrier probes
 publish one invocation's word to the whole group. Rust's synchronizing barriers also exchange values between invocations. Its
 storage image write probe uses one to publish each texel to the group. Other barriers return no value to compare and
 stay single-invocation probes.
@@ -126,22 +126,27 @@ def glsl_collective(feature: Feature) -> bool:
 
 
 def checked_group_barrier(feature: Feature) -> bool:
-    """The workgroup barriers with a checked native Vulkan exchange."""
-    return (
-        (feature.language, feature.name, feature.crossgl, feature.spelling)
-        in {
+    """The workgroup barriers with a checked native word exchange."""
+    if feature.language in ("hlsl", "slang"):
+        supported = (
+            feature.name in workgroup_barrier.HLSL_BARRIERS
+            and feature.crossgl == workgroup_barrier.HLSL_BARRIERS[feature.name]
+            and not feature.spelling
+            and (feature.language != "hlsl" or feature.group == "intrinsics")
+        )
+    else:
+        supported = (
+            feature.language,
+            feature.name,
+            feature.crossgl,
+            feature.spelling,
+        ) in {
             ("wgsl", "workgroupBarrier", "barrier", ""),
             ("wgsl", "storageBarrier", "memoryBarrierBuffer", ""),
-            ("slang", "GroupMemoryBarrierWithGroupSync", "barrier", ""),
-            ("slang", workgroup_barrier.COMBINED, workgroup_barrier.COMBINED, ""),
-            (
-                "slang",
-                "DeviceMemoryBarrierWithGroupSync",
-                "DeviceMemoryBarrierWithGroupSync",
-                "",
-            ),
             ("spirv", "OpControlBarrier", "barrier", "barrier"),
         }
+    return (
+        supported
         and (feature.language != "spirv" or feature.group == "core-barrier")
         and feature.category == "function"
         and feature.signature == Signature(VOID, ())

@@ -1,9 +1,30 @@
-"""Check the workgroup word exchanged by WGSL, Slang and SPIR-V barrier probes."""
+"""Check the workgroup word exchanged by WGSL, HLSL, Slang and SPIR-V barrier probes."""
 
 from __future__ import annotations
 
 COMBINED = "AllMemoryBarrierWithGroupSync"
-STORAGE = frozenset({"storageBarrier", "DeviceMemoryBarrierWithGroupSync", COMBINED})
+DEVICE = "DeviceMemoryBarrierWithGroupSync"
+STORAGE = frozenset({"storageBarrier", DEVICE, COMBINED})
+HLSL_BARRIERS = {
+    "GroupMemoryBarrierWithGroupSync": "barrier",
+    DEVICE: DEVICE,
+    COMBINED: COMBINED,
+}
+
+
+def verified(record, case, runtime):
+    """A compiler success or a report from another dispatch cannot prove an exchange."""
+    execution = record.get("execution") or {}
+    return (
+        record.get("runtime") == runtime
+        and record.get("case") == case
+        and execution.get("status") == "executed"
+        and execution.get("runtime") == runtime
+        and all(
+            record.get(key) is True
+            for key in ("numericalMatch", "inputUnchanged", "outputGuardIntact")
+        )
+    )
 
 
 def reference(operation, names, data, threads, words, unwritten):
