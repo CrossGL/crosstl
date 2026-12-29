@@ -37,6 +37,7 @@ from .metal_varyings import (
 )
 from .stage_utils import (
     requests_early_fragment_tests,
+    requests_post_depth_coverage,
 )
 
 
@@ -848,6 +849,12 @@ class MetalFunctionPartsMixin:
                     code += self.generate_return_wrapper_struct(return_wrapper)
                     return_type = return_wrapper["struct_name"]
                 self.current_function_return_wrapper = return_wrapper
+            if requests_post_depth_coverage(
+                getattr(stage_node, "layout_qualifiers", None)
+            ):
+                params_str = params_str.replace(
+                    "[[sample_mask]]", "[[sample_mask, post_depth_coverage]]"
+                )
             # MSL's [[early_fragment_tests]] precedes the fragment function (MSL 4.1 section 5.1.2).
             early_tests = (
                 "[[early_fragment_tests]] "

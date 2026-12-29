@@ -26,6 +26,7 @@ from .slang_wave_shuffles import (
 from .stage_utils import (
     is_fragment_output_parameter,
     requests_early_fragment_tests,
+    requests_post_depth_coverage,
 )
 
 # The interpolation modifier an implicit entry parameter needs besides its system value: SV_Barycentrics is the
@@ -376,6 +377,14 @@ class SlangFunctionPartsMixin:
                 # Slang spells layout(early_fragment_tests) in; as HLSL's [earlydepthstencil]; slangc writes
                 # the EarlyFragmentTests execution mode for SPIR-V.
                 result += "[earlydepthstencil]\n"
+            if shader_stage == "fragment" and requests_post_depth_coverage(
+                getattr(
+                    getattr(self, "current_slang_stage_node", None),
+                    "layout_qualifiers",
+                    None,
+                )
+            ):
+                result += "[postdepthcoverage]\n"
             result += f'[shader("{shader_stage}")]\n'
         function_name = entry_name or node.name
         precise_prefix = "precise " if self.slang_function_is_precise(node) else ""

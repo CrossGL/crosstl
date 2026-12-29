@@ -549,3 +549,14 @@ def requests_early_fragment_tests(function, stage) -> bool:
         stage_layout_entry(stage, name, "in") is not None
         for name in EARLY_FRAGMENT_TEST_NAMES
     )
+
+
+def requests_post_depth_coverage(layouts) -> bool:
+    """Whether a fragment stage with these layout qualifiers asks for the coverage mask after the depth test."""
+    return any(
+        normalize_layout_direction(getattr(layout, "direction", None)) == "in"
+        and normalize_layout_entry_name(getattr(entry, "name", None))
+        == "post_depth_coverage"
+        for layout in layouts or []
+        for entry in getattr(layout, "entries", None) or []
+    )

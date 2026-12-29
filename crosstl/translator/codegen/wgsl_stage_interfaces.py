@@ -18,6 +18,7 @@ from .host_workgroup_size_ids import is_host_sized_workgroup
 from .stage_utils import normalize_stage_name
 from .wgsl_builtin_stages import refuse_misplaced_builtins
 from .wgsl_clip_distances import refuse_misplaced_clip_distances
+from .wgsl_early_tests import early_test_attributes
 from .wgsl_primitive_index import refuse_misplaced_primitive_index
 from .wgsl_specialized_workgroup_size import (
     specialized_workgroup_size,
@@ -103,6 +104,7 @@ class WGSLStageInterfaceMixin:
         self._current_function_return_type = getattr(entry_point, "return_type", None)
         try:
             attributes = stage_attributes(self, stage_node, stage_name)
+            attributes += early_test_attributes(stage_node, stage_name)
             if stage_name in WORKGROUP_STAGES:
                 attributes.append(self.generate_workgroup_size_attribute(stage_node))
             stage_resource_parameter_ids = {

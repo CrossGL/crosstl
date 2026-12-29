@@ -64,6 +64,7 @@ from ..object_pointers import resolve_object_pointers
 from ..output_parameter_results import return_output_parameters
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..pointer_members import split_pointer_members
+from ..post_depth_coverage import settle_post_depth_coverage
 from ..private_view_copies import copy_private_views
 from ..private_views import lower_private_views
 from ..program_words import WAVE_WORDS
@@ -119,6 +120,7 @@ def run(program, report, entry_point=None) -> None:
     widen_fragment_positions(program, report.target)
     lower_shading_rate_flags(program, report.target)
     refuse_mixed_metal_barycentrics(program, report.target)
+    settle_post_depth_coverage(program, report.target)
     separate_inout_sample_masks(program, report.target)
     pass_distance_arrays(program, report.target)
     declare_builtin_outputs(program, report.target)

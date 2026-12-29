@@ -38,7 +38,11 @@ from ..ast import ArrayNode
 from .c_reference_parameters import is_output_parameter
 from .rust_gpu_interface import COMPUTE_SEMANTIC_BUILTINS
 from .stage_io_semantic_locations import allocate_locations, semantic_location
-from .stage_utils import is_fragment_output_parameter, requests_early_fragment_tests
+from .stage_utils import (
+    is_fragment_output_parameter,
+    requests_early_fragment_tests,
+    requests_post_depth_coverage,
+)
 
 __all__ = ["GRAPHICS_STAGES", "RustGpuStageIoMixin"]
 
@@ -782,6 +786,8 @@ class RustGpuStageIoMixin:
         modes = []
         if requests_early_fragment_tests(func, stage_node):
             modes.append("early_fragment_tests")
+        if requests_post_depth_coverage(getattr(stage_node, "layout_qualifiers", None)):
+            modes.append("post_depth_coverage")
         for value in outputs:
             attribute = value.builtin["attribute"] if value.builtin else None
             if attribute == "frag_depth":

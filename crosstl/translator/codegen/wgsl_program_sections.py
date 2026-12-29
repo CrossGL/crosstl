@@ -32,6 +32,7 @@ from .wgsl_derivative_uniformity import (
     DERIVATIVE_UNIFORMITY_DIRECTIVE,
     takes_conditional_derivatives,
 )
+from .wgsl_early_tests import drop_unseen_early_tests
 from .wgsl_enums import (
     generate_enum_constants,
     split_enums,
@@ -582,6 +583,7 @@ class WGSLProgramSectionMixin:
             )
             if used
         ]
+        drop_unseen_early_tests(lines)
         enable_directives += extension_input_directives(lines)
         if RAY_PIPELINE_ENABLE_DIRECTIVE in enable_directives and not any(
             ": ray_query" in line for line in lines
