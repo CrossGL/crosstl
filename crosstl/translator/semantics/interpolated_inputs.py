@@ -136,7 +136,11 @@ def _components(kind, step):
 
 
 class InterpolatingEntry:
-    """The rewrite of one fragment entry point and of the functions that it calls."""
+    """The rewrite of one fragment entry point and of the functions that it calls.
+
+    Each target's class adds ``pulled(place)``, the expression that names the input at ``place``, and ``declare()``, which
+    declares the inputs in :attr:`places` and the copies of the functions.
+    """
 
     is_passed = (
         False  # Whether functions get the input that they interpolate as a parameter.
@@ -236,10 +240,6 @@ class InterpolatingEntry:
         """Rename the variables of ``function`` that would hide an input; returns the new names."""
         return {}
 
-    def pulled(self, place):
-        """The expression that names the input at ``place``."""
-        raise NotImplementedError
-
     def interpolation(self, name):
         """The function that interpolates as ``name`` does."""
         return name
@@ -249,10 +249,6 @@ class InterpolatingEntry:
         raise InterpolatedValueError(
             f"{name} in function '{variant.function.name}' {reason}", target=self.target
         )
-
-    def declare(self):
-        """Declare the inputs in :attr:`places`, and the copies of the functions."""
-        raise NotImplementedError
 
     def add_function(self, original, function):
         for functions in function_lists(self.program):
@@ -385,7 +381,8 @@ class InterpolatingEntry:
             copied = clone(original)
             copied.parameters = [clone(p) for p in original.parameters or []]
             renames = self.free_names(copied)
-            inner = {renames.get(name, name): place for name, place in inner.items()}
+            for name in renames.keys() & inner.keys():
+                inner[renames[name]] = inner.pop(name)
             variant = self.variants[key] = _Variant(copied, original)
             self.rewrite(copied, inner, variant)
         if not variant.interpolates and not variant.read:
