@@ -630,6 +630,8 @@ def _webgl_pair(row, probe, translated):
         return replace(
             row, unrun=f"native original fragment failed validation\n{verdict.log}"
         )
+    if feature.name in execution.webgl_pairs.FRAGMENTS:
+        return replace(row, sources=(probe.source, translated))
     color = execution.webgl.projection(feature, pair=True)
     visible = probes.build(
         feature,

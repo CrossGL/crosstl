@@ -101,6 +101,19 @@ def test_a_failed_browser_reference_needs_the_same_measured_pair_to_close():
     }
     (derivative,) = matrix(function("dFdx")).findings
     assert items_of(derivative.body) == {f"runtime/{runtime}/webgl/gles/function/dFdx"}
+    coords = replace(
+        invalid,
+        feature=Feature(
+            "webgl", "graphics", "fragment-coordinate", None, stage="fragment"
+        ),
+    )
+    (graphics,) = matrix(coords).findings
+    assert items_of(graphics.body) == {
+        f"runtime/{runtime}/webgl/gles/graphics/fragment-coordinate"
+    }
+    assert not matrix(
+        replace(coords, feature=replace(coords.feature, category="function"))
+    ).findings
     for name in ("acos", "clamp"):
         assert not matrix(function(name)).findings
     (finding,) = matrix(invalid).findings

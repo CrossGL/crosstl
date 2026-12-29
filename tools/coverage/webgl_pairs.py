@@ -19,7 +19,19 @@ def supports(source, target):
 _DIFFERENT_OVERLOAD = {"clamp", "mix", "min", "max", "matrixCompMult"}
 
 
+# These fragments already store an observable result, without a color projection.
+FRAGMENTS = {
+    "fragment": "stage",
+    "fragment-coordinate": "graphics",
+    "front-facing": "graphics",
+    "flat-interpolation": "graphics",
+    "discard": "control-flow",
+}
+
+
 def measured_name(category, name):
+    if name in FRAGMENTS:
+        return FRAGMENTS[name] == category
     if webgl_textures.named(category, name):
         return True
     if category == "resource":
@@ -33,9 +45,9 @@ def measured_name(category, name):
     return category in webgl._SCALARS and name in webgl.scalar_results(category)
 
 
-def _scalar(feature):
+def _construct(feature):
     return (
-        feature.stage == "compute"
+        feature.stage == ("fragment" if feature.name in FRAGMENTS else "compute")
         and feature.category != "function"
         and not any(
             (
@@ -105,7 +117,7 @@ def matches(feature, partner):
         and feature.name == partner.name
         and feature.category == partner.category
         and (
-            (_scalar(feature) and _scalar(partner))
+            (_construct(feature) and _construct(partner))
             or (
                 _function(feature, "fragment")
                 and _function(partner, target_stage)
@@ -135,20 +147,22 @@ def accepts(row):
             return False
     elif row.companion_sources:
         return False
+    if row.feature.name in FRAGMENTS:
+        return _construct(row.feature) and all(row.sources)
     names = webgl._uniform_inputs(row)
     if webgl_textures.named(row.feature.category, row.feature.name):
         return (
-            _scalar(row.feature) or _function(row.feature, "fragment")
+            _construct(row.feature) or _function(row.feature, "fragment")
         ) and names == [webgl_textures.input_name(row.feature.name)]
     if _function(row.feature, "fragment"):
         return names == [webgl._function_input(row.feature)]
     if row.feature.category == "resource":
         return (
-            _scalar(row.feature)
+            _construct(row.feature)
             and names == webgl_uniforms.inputs(row.feature.name)
             and "layout(std140) uniform Params {" in row.sources[0]
         )
-    return _scalar(row.feature) and names in (["iin"], ["fin"], ["fin", "iin"])
+    return _construct(row.feature) and names in (["iin"], ["fin"], ["fin", "iin"])
 
 
 def device(target):
@@ -209,7 +223,11 @@ def _draws(items, root):
                 reason = other.get("unrun") or "no translated GL version"
                 yield index, replace(row, unrun=f"on {DEVICES[row.into]}, {reason}")
                 continue
-            projection = "Projected color readback."
+            projection = (
+                "Unmodified fragment readback."
+                if row.feature.name in FRAGMENTS
+                else "Projected color readback."
+            )
             kind = companion_kind(row.feature)
             if kind == "gradient":
                 plane = "uniform" if row.companion_sources else "varying"

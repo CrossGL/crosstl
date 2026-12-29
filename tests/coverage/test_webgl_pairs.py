@@ -67,6 +67,48 @@ def test_only_projected_webgl_scalar_pairs_use_two_devices():
         assert not webgl_pairs.matches(row.feature, replace(f, language="gles"))
 
 
+@pytest.mark.parametrize("name,category", sorted(webgl_pairs.FRAGMENTS.items()))
+@pytest.mark.parametrize("target", ("glsl", "gles"))
+def test_fragment_pairs_use_both_unmodified_programs(
+    monkeypatch, name, category, target
+):
+    feature = Feature("webgl", category, name, None, stage="fragment")
+    other = replace(feature, language=target)
+    assert webgl_pairs.matches(feature, other)
+    for change in (
+        dict(target="vulkan"),
+        dict(stage="compute"),
+        dict(category="function"),
+        dict(spelling="alias"),
+        dict(extension="GL_EXT_other"),
+    ):
+        assert not webgl_pairs.matches(feature, replace(other, **change))
+        assert not webgl_pairs.matches(replace(feature, **change), other)
+    saved, checked = {}, []
+    monkeypatch.setattr(validators, "available", lambda *args: True)
+    monkeypatch.setattr(
+        runner, "_keep", lambda f, d, l, n, text: saved.update({n: text})
+    )
+
+    def validate(language, source, stage, *args):
+        checked.append((language, source, stage))
+        return validators.Verdict(True)
+
+    monkeypatch.setattr(runner, "_validated", validate)
+    row = pairs.run_pair(feature, "webgl", target, other)
+    assert execution.executable(row)
+    assert row.sources == (saved["probe.frag"], saved["translated.frag"])
+    assert not row.companion_sources and not any("projected" in key for key in saved)
+    for language, shader in zip(("webgl", target), row.sources, strict=True):
+        assert (language, shader, "fragment") in checked
+    assert not execution.executable(
+        replace(row, feature=replace(feature, stage="compute"))
+    )
+    assert not execution.executable(replace(row, sources=(row.sources[0], "")))
+    assert not execution.executable(replace(row, companion_sources=row.sources))
+    assert not execution.executable(replace(row, partner_target="vulkan"))
+
+
 def test_witness_writes_cannot_hide_other_body_or_guard_changes():
     for name in ("early-return", "short-circuit-logic"):
         feature = _feature(name)

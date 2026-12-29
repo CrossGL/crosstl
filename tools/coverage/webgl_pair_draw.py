@@ -127,6 +127,11 @@ def _interface(driver, program, names, params, texture):
         if expected.pop(name.value.decode(), None) != (kind.value, size.value, *layout):
             return False
 
+    return _single_color(gl, program)
+
+
+def _single_color(gl, program):
+    count = _I()
     # Both desktop GL 4.5 and ES 3.2 support program interface queries.
     output, active_resources = 0x92E4, 0x92F5
     gl("glGetProgramInterfaceiv", None, _U, _U, _U, _P)(
@@ -157,7 +162,7 @@ def _uniforms(names, samples, k, feature):
     return data
 
 
-def _framebuffer(gl, color, stack):
+def _framebuffer(gl, color, stack, clear=_SENTINEL):
     # Explicitly select the color attachment for both APIs. Desktop GL's
     # glDrawBuffer and glClearDepth are not available on ES.
     fb = _U()
@@ -171,7 +176,71 @@ def _framebuffer(gl, color, stack):
     gl("glReadBuffer", None, _U)(_COLOR0)
     if gl("glCheckFramebufferStatus", _U, _U)(_FRAMEBUFFER) != 0x8CD5:
         raise RuntimeError("incomplete RGBA32F framebuffer")
-    gl("glClearBufferfv", None, _U, _I, _P)(0x1800, 0, (ct.c_float * 4)(*_SENTINEL))
+    gl("glClearBufferfv", None, _U, _I, _P)(0x1800, 0, (ct.c_float * 4)(*clear))
+
+
+def _fragment(driver, context, source, feature, stack, own):
+    """Draw the same triangle as Chromium with the last vertex supplying flat UV."""
+    import moderngl
+
+    gl = driver._gl
+    qualifier = "flat " if feature == "flat-interpolation" else ""
+    vertex = f"""{source.splitlines()[0]}
+{qualifier}out vec2 uv;
+void main() {{
+    uv = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+}}
+"""
+    try:
+        program = own(context.program(vertex_shader=vertex, fragment_shader=source))
+    except moderngl.Error as error:
+        if not str(error).startswith("GLSL Linker failed"):
+            raise
+        # Prove this context can link the same vertex shader with the
+        # expected interface before attributing a rejected link to the target.
+        control = f"""{source.splitlines()[0]}
+precision highp float;
+{qualifier}in vec2 uv;
+layout(location = 0) out vec4 color;
+void main() {{ color = vec4(uv, 0.0, 1.0); }}
+"""
+        own(context.program(vertex_shader=vertex, fragment_shader=control))
+        return {"rejected": str(error)}
+    count = _I()
+    for key in (_ACTIVE_UNIFORM_BLOCKS, _ACTIVE_UNIFORMS):
+        driver.glGetProgramiv(program.glo, key, ct.byref(count))
+        if count.value:
+            return {"rebound": "unexpected uniforms in a fragment with only a UV input"}
+    if not _single_color(gl, program):
+        return {"rebound": "expected one vec4 at location 0"}
+    vao = own(context.vertex_array(program, []))
+    # Keep (0, 0) as the origin for gl_FragCoord. Check two extra rows and
+    # columns for stray writes in addition to every covered or discarded pixel.
+    clear = (-1.0, -2.0, -3.0, -4.0)
+    color = own(context.renderbuffer((6, 6), components=4, dtype="f4"))
+    _framebuffer(gl, color, stack, clear)
+    context.viewport = (0, 0, 4, 4)
+    stack.callback(setattr, context, "front_face", context.front_face)
+    values = []
+    for image in range(2 if feature in {"front-facing", "discard"} else 1):
+        context.front_face = "cw" if feature == "front-facing" and image else "ccw"
+        if image:
+            if feature == "discard":
+                clear = (-5.0, -6.0, -7.0, -8.0)
+            gl("glClearBufferfv", None, _U, _I, _P)(0x1800, 0, (ct.c_float * 4)(*clear))
+        vao.render(vertices=3)
+        pixels = (ct.c_float * (6 * 6 * 4))()
+        gl("glReadPixels", None, _I, _I, _I, _I, _U, _U, _P)(
+            0, 0, 6, 6, 0x1908, _FLOAT, pixels
+        )
+        for i in range(36):
+            rgba = pixels[4 * i : 4 * i + 4]
+            if i // 6 < 4 and i % 6 < 4:
+                values.extend(rgba)
+            elif tuple(rgba) != clear:
+                return {"unrun": "unexpected framebuffer guard pixels"}
+    return {"values": values}
 
 
 def _render(driver, context, source, names, samples, feature):
@@ -181,6 +250,10 @@ def _render(driver, context, source, names, samples, feature):
             stack.callback(resource.release)
             return resource
 
+        from .webgl_pairs import FRAGMENTS
+
+        if feature in FRAGMENTS:
+            return _fragment(driver, context, source, feature, stack, own)
         program = own(
             context.program(
                 vertex_shader=source.splitlines()[0] + _VERTEX, fragment_shader=source

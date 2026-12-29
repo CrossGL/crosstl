@@ -1272,6 +1272,71 @@ def test_projected_derivatives_on_the_real_browser_and_both_egl_contexts():
     _assert_draws(cases, expected)
 
 
+def test_unmodified_webgl_fragments_on_the_real_browser_and_both_egl_contexts():
+    if not os.environ.get(webgl.PACKAGE):
+        pytest.skip("WebGL 2 browser worker is not configured")
+    from tools.coverage import features, pairs
+
+    catalog = {f.name: f for f in features.load("webgl", offline=True)}
+    mutations = {
+        "fragment": ("vec4(uv,", "vec4(uv.yx,"),
+        "fragment-coordinate": (
+            "gl_FragCoord.xy",
+            "vec2(gl_FragCoord.x, 4.0 - gl_FragCoord.y)",
+        ),
+        "front-facing": ("gl_FrontFacing", "true"),
+        "flat-interpolation": ("vec4(uv,", "vec4(uv.yx,"),
+        "discard": ("discard;", ";"),
+    }
+    cases, expected = [], []
+    for target in ("glsl", "gles"):
+        partners = {f.name: f for f in features.load(target, offline=True)}
+        for name, (before, after) in mutations.items():
+            row = pairs.run_pair(catalog[name], "webgl", target, partners[name])
+            assert execution.executable(row), row
+            native, shader = row.sources
+            assert before in native and before in shader
+            bad = shader.replace(before, after)
+            cases.extend(
+                (
+                    row,
+                    replace(row, sources=(native, bad)),
+                    replace(row, sources=(native.replace(before, after), bad)),
+                )
+            )
+            expected.extend(
+                (
+                    (target, "pass"),
+                    (target, execution.DIVERGED),
+                    (target, "native"),
+                )
+            )
+            if name == "discard":
+                forged = shader.replace(
+                    "discard;", "fragColor = vec4(-1.0, -2.0, -3.0, -4.0); return;"
+                )
+                cases.append(replace(row, sources=(native, forged)))
+                expected.append((target, execution.DIVERGED))
+            if name == "flat-interpolation":
+                cases.append(
+                    replace(row, sources=(native, shader.replace("flat in", "in")))
+                )
+                expected.append((target, execution.REJECTED))
+            if name == "fragment":
+                cases.append(
+                    replace(
+                        row,
+                        sources=(
+                            native,
+                            shader.replace("location = 0", "location = 1"),
+                        ),
+                    )
+                )
+                expected.append((target, execution.REBOUND))
+    assert len(cases) == 36
+    _assert_draws(cases, expected)
+
+
 def _check_bindings(catalog, changes, bad_reference):
     from tools.coverage import features, pairs
 
