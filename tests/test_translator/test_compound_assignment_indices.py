@@ -104,11 +104,23 @@ def test_indices_before_the_one_with_side_effects_are_read_first(tmp_path):
 
 
 @pytest.mark.parametrize("name", NAMES)
-@pytest.mark.parametrize("statement", ["m[i][NAME(i)] -= 3;", "m[NAME(i)][NAME(i)]++;"])
-def test_hlsl_subscripts_that_change_each_other_are_refused(tmp_path, statement, name):
+@pytest.mark.parametrize("backend", ["slang", "cuda", "hip"])
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "m[i][NAME(i)] -= 3;",
+        "m[i][NAME(i)]++;",
+        "m[NAME(i)][NAME(i)]++;",
+        "m[i][i++] += 5;",
+        "m[i][i++]++;",
+    ],
+)
+def test_hlsl_subscripts_that_change_each_other_are_refused(
+    tmp_path, statement, name, backend
+):
     # DXC evaluates the last subscript of an array first.
     with pytest.raises(RuleInexpressibleError, match="lvalue with side effects"):
-        translate(tmp_path, HLSL, statement, name, "slang")
+        translate(tmp_path, HLSL, statement, name, backend)
 
 
 def test_hlsl_subscripts_that_do_not_change_each_other_are_kept(tmp_path):
@@ -156,6 +168,9 @@ int bump() { g = 7; return 1; }
         ("n[i++] += i;", [1, 11, 1]),
         ("n[bump()] += g;", [1, 14, 0]),
         ("n[i++] += five(i);", [1, 16, 2]),
+        # Subscripts that do not change each other.
+        ("int m[2][2]; m[0][0] = 1; m[0][i++] += 5; n[0] = m[0][0];", [6, 11, 1]),
+        ("int m[2][2]; m[0][0] = 1; m[g - 3][i++]++; n[0] = m[0][0];", [2, 11, 1]),
     ],
 )
 def test_cuda_and_hip_compute_the_values_of_dxc(tmp_path, statement, expected, backend):

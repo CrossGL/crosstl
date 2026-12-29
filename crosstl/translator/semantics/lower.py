@@ -218,15 +218,20 @@ class Lowerer:
         elsewhere. The CUDA and HIP generators evaluate a target once themselves.
 
         DXC evaluates the subscripts of ``m[a][b]`` from the last to the first, except those of a vector or a matrix,
-        so for HLSL there are none either when one subscript can change another."""
-        if self.target in _ORDERING_TARGETS or self.effects.repeatable(target):
+        so for HLSL there are none either when one subscript can change another. CUDA and HIP evaluate them from the
+        first to the last, so this comes before the generators."""
+        if self.effects.repeatable(target):
             return []
-        if not (in_block or id(node) in self.statement_compounds):
-            return None
         subscripts = subscript_path(target)
-        if subscripts is None or (
-            self.report.source == "directx" and self.are_ordered(subscripts)
+        if (
+            self.report.source == "directx"
+            and subscripts is not None
+            and self.are_ordered(subscripts)
         ):
+            return None
+        if self.target in _ORDERING_TARGETS:
+            return []
+        if subscripts is None or not (in_block or id(node) in self.statement_compounds):
             return None
         return self.compound_values.declare_indices(subscripts)
 

@@ -191,6 +191,7 @@ switch.
 - On targets that need the polyfill, a compound assignment or increment that is a statement evaluates the indices of an
   lvalue with side effects into locals first. Translation from these sources refuses it in a loop header or as a value,
   and for HLSL when one subscript can change another, since DXC evaluates array subscripts from the last to the first.
+  CUDA and HIP output evaluates the indices once in place, with the same refusal for HLSL.
   It also refuses a signed increment that is used as a value on those of the targets whose emitters pass `inout`
   parameters by value (CUDA, HIP, Mojo and SPIR-V).
 - Metal, CUDA, HIP and OpenCL C sources and `.cgl` sources are unaffected: their signed overflow is undefined.
