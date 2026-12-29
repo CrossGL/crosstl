@@ -50,6 +50,10 @@ NOT_SELECTED = "no Vulkan runtime was selected for a graphics draw"
 def _supported(language: str, target: str, name: str) -> bool:
     # The regular DirectX and WGSL templates have no rasterized point input.
     # A Vulkan-only DXC output profile does not supply the native HLSL half.
+    if name in vulkan_vertices.PARAMETERS and (
+        language == "wgsl" or (name == "draw-index" and language == "hlsl")
+    ):
+        return False
     if name == "point-coordinate" and language in ("hlsl", "wgsl"):
         return False
     if language == "wgsl" and (name == "conservative-depth" or name in _ROUTES):
@@ -433,12 +437,18 @@ def _supported_module(
         return capabilities == required and extensions == {
             "SPV_KHR_vulkan_memory_model"
         }
-    expected_extensions = (
-        {"SPV_KHR_shader_draw_parameters"}
-        if parameters and language == "spirv"
-        else set()
-    )
-    return capabilities == required and extensions == expected_extensions
+    if parameters and language == "spirv":
+        # glslang's vertex modules use the core SPIR-V 1.3 instructions.
+        # Older translations also declare the extension. Both require the
+        # capability above and the device's shaderDrawParameters feature.
+        if not extensions:
+            return capabilities == required and bool(
+                re.search(r"^; Version: 1\.[3-6]$", assembly, re.M)
+            )
+        return capabilities == required and extensions == {
+            "SPV_KHR_shader_draw_parameters"
+        }
+    return capabilities == required and not extensions
 
 
 @dataclass(frozen=True)
@@ -725,7 +735,7 @@ def run(items, selection, root: Path):
                 continue
             if capture:
                 vertex, fragment = module.binary, helper
-                route = "instance" if name == "instance-index" else "vertex"
+                route = vulkan_vertices.route(name)
             else:
                 vertex, fragment = helper, module.binary
                 route = name if name in _ROUTES else ""

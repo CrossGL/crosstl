@@ -316,23 +316,28 @@ def execute_vulkan_draw(job):
         )
     route = job.get("route", "")
     capture = job.get("capture")
+    captures = {
+        "vertex": "--capture-vertices",
+        "instance": "--capture-instances",
+        "base-vertex": "--capture-base-vertex",
+        "base-instance": "--capture-base-instance",
+        "draw-index": "--capture-draw-index",
+    }
     parameters = job.get("draw_parameters", False)
     if type(parameters) is not bool or (parameters and capture is None):
         raise ValueError("Draw parameters require a vertex capture")
     if capture is not None and (
         not isinstance(capture, str)
         or not capture
-        or route not in ("vertex", "instance")
+        or not isinstance(route, str)
+        or route not in captures
+        or (not parameters and route not in ("vertex", "instance"))
         or job.get("geometry_shader")
     ):
         raise ValueError(
             "Vertex capture requires a geometry reader and a vertex or instance rate"
         )
-    routes = (
-        ("vertex", "instance")
-        if capture is not None
-        else ("", "layer", "viewport-index")
-    )
+    routes = captures if capture is not None else ("", "layer", "viewport-index")
     if route not in routes or (
         route and (colors != 1 or point or depth or reader is not None)
     ):
@@ -341,7 +346,7 @@ def execute_vulkan_draw(job):
         )
     mode = "--draw" if colors == 1 else "--draw-mrt"
     if capture is not None:
-        mode = "--capture-instances" if route == "instance" else "--capture-vertices"
+        mode = captures[route]
     elif route:
         mode = "--draw-layers" if route == "layer" else "--draw-viewports"
     elif reader is not None:

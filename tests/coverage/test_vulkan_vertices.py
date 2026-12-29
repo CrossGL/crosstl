@@ -29,8 +29,16 @@ def _row(language="glsl", name="vertex"):
     return Result(feature, "input", "supported", sources=("native", "translation"))
 
 
-@pytest.mark.parametrize("name", sorted(vulkan_vertices.PROBES))
-@pytest.mark.parametrize("language", sorted(vulkan_fragments.LANGUAGES))
+@pytest.mark.parametrize(
+    "name, language",
+    [
+        (name, lang)
+        for name in sorted(vulkan_vertices.PROBES)
+        for lang in sorted(vulkan_fragments.LANGUAGES)
+        if not (name in vulkan_vertices.PARAMETERS and lang == "wgsl")
+        and not (name == "draw-index" and lang == "hlsl")
+    ],
+)
 def test_only_the_declared_vertex_interface_is_eligible(name, language):
     row = _row(language, name)
     assert runner._runs(row.feature, language)
@@ -48,7 +56,7 @@ def test_only_the_declared_vertex_interface_is_eligible(name, language):
     profile = rustgpu.VERTEX_PROFILES[name] if language == "rust" else ""
     assert row.feature.target == profile
     cell = replace(
-        _row("hlsl" if language == "wgsl" else "wgsl", name),
+        _row("spirv" if language == "glsl" else "glsl", name),
         direction=PAIR,
         into=language,
         partner_target=profile,
@@ -60,6 +68,23 @@ def test_only_the_declared_vertex_interface_is_eligible(name, language):
         assert not execution.executable(replace(cell, partner_target=""))
         assert not execution.executable(
             replace(row, feature=replace(row.feature, target=""))
+        )
+
+
+@pytest.mark.parametrize("name", sorted(vulkan_vertices.PARAMETERS))
+def test_explicit_parameters_need_a_matching_native_profile(name):
+    row = _row("glsl", name)
+    unsupported = ["wgsl"]
+    if name == "draw-index":
+        unsupported.append("hlsl")
+    for lang in unsupported:
+        assert not execution.executable(
+            replace(row, feature=replace(row.feature, language=lang))
+        )
+        assert not execution.executable(replace(row, direction=PAIR, into=lang))
+    for profile in ("hlsl-vulkan", "directx-12-draw-bases"):
+        assert not execution.executable(
+            replace(row, direction=PAIR, into="hlsl", partner_target=profile)
         )
 
 
@@ -278,6 +303,23 @@ def test_capture_readback_includes_unwritten_pixels(tmp_path):
     "name, before, after, missing, count, first",
     [
         ("vertex", "position * 2.0", "position * 3.0", "position * 2.0", 16, 16),
+        (
+            "base-vertex",
+            "gl_BaseVertex",
+            "(gl_BaseVertex & 2)",
+            "gl_BaseInstance",
+            3,
+            20,
+        ),
+        (
+            "base-instance",
+            "gl_BaseInstance",
+            "(gl_BaseInstance & 2)",
+            "gl_BaseVertex",
+            3,
+            20,
+        ),
+        ("draw-index", "gl_DrawID", "(gl_DrawID & 2)", "gl_BaseInstance", 2, 20),
         ("vertex-index", "gl_VertexID", "(gl_VertexID & 2)", "gl_InstanceID", 2, 20),
         (
             "instance-index",
@@ -309,7 +351,10 @@ def test_capture_observes_all_clip_components_and_the_exact_index(
             return source.replace("location = 0", "location = 1")
         return source.replace(before, missing)
 
-    wrong_source = translated.replace(before, after)
+    # GLSL 4.40 emits the ARB spelling. Mutate the entire name so the
+    # control remains a legal draw with an observably different index.
+    spelling = before + "ARB" if before + "ARB" in translated else before
+    wrong_source = translated.replace(spelling, after.replace(before, spelling))
     controls = [
         (native, wrong_source),
         (native.replace(before, after), wrong_source),
@@ -375,6 +420,17 @@ def test_draw_parameters_are_not_an_unconditional_extension():
     extended = shader + 'OpExtension "SPV_KHR_shader_draw_parameters"\n'
     accepts = vulkan_fragments._supported_module
     assert accepts(extended, "", "instance-index", parameters=True, language="spirv")
+
+    def spirv(text):
+        return accepts(text, "", "base-vertex", parameters=True, language="spirv")
+
+    assert spirv("; Version: 1.3\n" + shader)
+    assert spirv("; Version: 1.0\n" + extended)
+    assert not spirv("; Version: 1.2\n" + shader)
+    assert not spirv("; Version: 1.3\nOpCapability Shader\n")
+    assert not spirv(
+        "; Version: 1.3\n" + shader + 'OpExtension "SPV_KHR_8bit_storage"\n'
+    )
     assert not accepts(extended, "", "instance-index", language="spirv")
     assert not accepts(extended, "", "vertex-index", parameters=True, language="glsl")
     assert accepts(shader, "", "vertex-index", parameters=True, language="glsl")

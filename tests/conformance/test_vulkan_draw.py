@@ -576,6 +576,10 @@ void main() {
         {"depth": True},
         {"colors": 2},
         {"draw_parameters": 1},
+        {"route": "base-vertex"},
+        {"route": "base-instance"},
+        {"route": "draw-index"},
+        {"route": ["vertex"]},
         {"capture": None, "draw_parameters": True},
     ],
 )
@@ -587,11 +591,21 @@ def test_capture_rejects_other_draw_modes(changes):
 
 @pytest.mark.parametrize(
     "route, mode",
-    [("vertex", "--capture-vertices"), ("instance", "--capture-instances")],
+    [
+        ("vertex", "--capture-vertices"),
+        ("instance", "--capture-instances"),
+        ("base-vertex", "--capture-base-vertex"),
+        ("base-instance", "--capture-base-instance"),
+        ("draw-index", "--capture-draw-index"),
+    ],
 )
 def test_vertex_capture_requires_the_requested_features(
     tmp_path, monkeypatch, route, mode
 ):
+    required = (
+        "four indirect draws" if route == "draw-index" else "shader draw parameters"
+    )
+
     def unsupported(command, **kwargs):
         assert command[1:5] == [mode, "v.spv", "f.spv", "custom_vertex"]
         assert command[6:] == ["g.spv", "--vulkan-memory-model", "--draw-parameters"]
@@ -599,11 +613,11 @@ def test_vertex_capture_requires_the_requested_features(
             tuple(command),
             "rejected",
             3,
-            "unavailable the device lacks shader draw parameters",
+            f"unavailable the device lacks {required}",
         )
 
     monkeypatch.setattr(native, "run", unsupported)
-    with pytest.raises(native.RuntimeUnavailable, match="draw parameters"):
+    with pytest.raises(native.RuntimeUnavailable, match=required):
         native.execute_vulkan_draw(
             dict(
                 directory=tmp_path,
@@ -622,22 +636,29 @@ def test_vertex_capture_requires_the_requested_features(
 @pytest.mark.skipif(
     os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
 )
-@pytest.mark.parametrize("route", ["vertex", "instance"])
+@pytest.mark.parametrize(
+    "route", ["vertex", "instance", "base-vertex", "base-instance", "draw-index"]
+)
 def test_lavapipe_captures_vertex_positions(tmp_path, route):
     runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
     device = runtimes.provision(runtime)
     if not device.available:
         pytest.skip(device.reason)
-    # Write both indices. Only the requested index may vary, and its value
-    # and the bound position must advance together at each of the four pixels.
+    # Read all the corresponding inputs. Only the requested one may vary.
+    parameters = route not in ("vertex", "instance")
+    indices = (
+        "float(gl_BaseVertex), float(gl_BaseInstance), float(gl_DrawID), 0.0"
+        if parameters
+        else "float(gl_VertexIndex), float(gl_InstanceIndex), 0.0, 0.0"
+    )
     vertex = _module(
         tmp_path,
         "position.vert",
-        """#version 450
+        f"""#version 460
 layout(location = 0) in vec4 position;
-void main() {
-    gl_Position = position * 2.0 + vec4(float(gl_VertexIndex), float(gl_InstanceIndex), 0.0, 0.0);
-}
+void main() {{
+    gl_Position = position * 2.0 + vec4({indices});
+}}
 """,
     )
     geometry = _module(
@@ -653,25 +674,43 @@ void main() {
         1,
         route=route,
         capture=geometry,
+        draw_parameters=parameters,
     )
     [record] = runtimes.execute(device, [job], tmp_path)
     assert record["status"] == "executed", record
     assert record["runtime"] == runtime.id and runtime.expect in record["device"]
     data = (job.parent / "pixels.bin").read_bytes()
     expected = [(-11, -12, -13, -14)] * 16
-    expected[4:8] = (
-        [
+    expected[4:8] = {
+        "vertex": [
             (-1.5, 0.5, 1, 2),
             (1.25, -0.75, 1.5, 3),
             (3, 1.75, 0.5, 4),
             (2.5, -1.25, 2, 1.5),
-        ]
-        if route == "vertex"
-        else [
+        ],
+        "instance": [
             (-1.5, 0.5, 1, 2),
             (0.25, 0.25, 1.5, 3),
             (1, 3.75, 0.5, 4),
             (-0.5, 1.75, 2, 1.5),
-        ]
-    )
+        ],
+        "base-vertex": [
+            (-1.5, 0.5, 1, 2),
+            (1.25, -0.75, 1.5, 3),
+            (2, 1.75, 0.5, 4),
+            (2.5, -1.25, 2, 1.5),
+        ],
+        "base-instance": [
+            (-1.5, 0.5, 1, 2),
+            (0.25, 0.25, 1.5, 3),
+            (1, 2.75, 0.5, 4),
+            (-0.5, 1.75, 2, 1.5),
+        ],
+        "draw-index": [
+            (-0.5, -1.25, 2, 1.5),
+            (1, 1.75, 1.5, 4),
+            (0.25, -0.75, 3.5, 3),
+            (-1.5, 0.5, 4, 2),
+        ],
+    }[route]
     assert list(struct.iter_unpack("<4f", data)) == expected

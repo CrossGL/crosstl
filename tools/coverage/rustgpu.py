@@ -31,6 +31,9 @@ VERTEX_PROFILES = {
     "vertex": VERTEX_CORE,
     "vertex-index": VERTEX_INDEX,
     "instance-index": VERTEX_INDEX,
+    "base-vertex": VERTEX_INDEX,
+    "base-instance": VERTEX_INDEX,
+    "draw-index": VERTEX_INDEX,
 }
 VERTEX_FLAGS = {VERTEX_CORE: (), VERTEX_INDEX: ("-Ctarget-feature=+DrawParameters",)}
 FRAGMENT_CORE = "vulkan1.1-fragment-core"

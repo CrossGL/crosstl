@@ -5,9 +5,9 @@
 //   --draw-depth appends the 4x4 D32_SFLOAT depth attachment to a single color image.
 //   --draw-layers reads both layers of one color attachment, including the clear regions of each.
 //   --draw-viewports reads one color image split between two side-by-side viewports.
-// usage: vkrun <--capture-vertices|--capture-instances> <vertex.spv> <fragment.spv> <vertex-entry> <output> <geometry.spv> [--vulkan-memory-model] [--draw-parameters]
-//   Pass four vec4 positions to the vertex entry. Fixed geometry and fragment stages (entry main) forward
-//   each result to its own pixel in the second row. The remaining twelve pixels keep the clear color.
+// usage: vkrun --capture-<mode> <vertex.spv> <fragment.spv> <vertex-entry> <output> <geometry.spv> [--vulkan-memory-model] [--draw-parameters]
+//   Modes vertices and instances vary an index. Modes base-vertex, base-instance and draw-index require --draw-parameters.
+//   Fixed stages (entry main) forward each result to a pixel in row two. The other twelve pixels keep the clear color.
 // usage: vkrun --draw-samples <vertex.spv> <fragment.spv> <fragment-entry> <output> <extract.spv> [--vulkan-memory-model]
 //   Draw the same triangles at four samples per pixel. A second subpass reads each sample into a separate
 //   4x4 RGBA32F image. The output contains the four tightly packed images in sample-index order.
@@ -385,7 +385,10 @@ static SampleReader sample_reader(VkDevice dev, VkImageView image) {
   return reader;
 }
 
-typedef enum { DRAW_TILES, DRAW_POINT, DRAW_LAYERS, DRAW_VIEWPORTS, DRAW_VERTICES, DRAW_INSTANCES } DrawRoute;
+typedef enum {
+  DRAW_TILES, DRAW_POINT, DRAW_LAYERS, DRAW_VIEWPORTS, DRAW_VERTICES, DRAW_INSTANCES,
+  DRAW_BASE_VERTEX, DRAW_BASE_INSTANCE, DRAW_INDEX
+} DrawRoute;
 typedef struct {
   uint32_t colors;
   int depth;
@@ -436,7 +439,8 @@ static VkPipeline graphics_pipeline(VkDevice dev, const char *vertex_path, const
   VkPipelineDynamicStateCreateInfo dynamic = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
                                               NULL, 0, 1, &scissor};
   if (pass.capture) {
-    if (pass.route == DRAW_INSTANCES) binding.inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
+    if (pass.route == DRAW_INSTANCES || pass.route == DRAW_BASE_INSTANCE)
+      binding.inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
     vertex.vertexBindingDescriptionCount = vertex.vertexAttributeDescriptionCount = 1;
     vertex.pVertexBindingDescriptions = &binding;
     vertex.pVertexAttributeDescriptions = &attribute;
@@ -508,7 +512,8 @@ static void require_draw_format(VkPhysicalDevice pd, VkFormat format, VkFormatFe
 
 // Vulkan primitive order is increasing vertex or instance number. With strict rasterization order,
 // no blending and a full triangle per input point, the last position in each draw reaches its pixel.
-// Vary only the count, so OpenGL and Vulkan start both indices at zero even for later instances.
+// Vary only the count for relative indices. Explicit draw parameters instead exercise nonzero origins
+// or a list of indirect draws with independent draw and vertex indices.
 static void capture_positions(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer cb, DrawRoute route) {
   const float positions[4][4] = {
       {-0.75f, 0.25f, 0.5f, 1.0f}, {0.125f, -0.375f, 0.75f, 1.5f},
@@ -518,10 +523,25 @@ static void capture_positions(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer
   host_buffer(pd, dev, sizeof(positions), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, positions, &buffer);
   VkDeviceSize offset = 0;
   vkCmdBindVertexBuffers(cb, 0, 1, &buffer, &offset);
+  // Decreasing vertex counts put the final position at vertex 3 - DrawIndex. Keeping firstInstance
+  // zero avoids requiring drawIndirectFirstInstance. All commands fit the same four-element buffer.
+  VkBuffer indirect = VK_NULL_HANDLE;
+  if (route == DRAW_INDEX) {
+    const VkDrawIndirectCommand draws[] = {{4, 1, 0, 0}, {3, 1, 0, 0}, {2, 1, 0, 0}, {1, 1, 0, 0}};
+    host_buffer(pd, dev, sizeof(draws), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, draws, &indirect);
+  }
+  // At pixel two, draw two vertices or instances from base one. Its final index differs from its base.
+  const uint32_t bases[] = {0, 1, 1, 3};
   for (uint32_t i = 0; i < 4; ++i) {
     VkRect2D pixel = {{(int32_t)i, 1}, {1, 1}};
     vkCmdSetScissor(cb, 0, 1, &pixel);
-    if (route == DRAW_INSTANCES)
+    if (route == DRAW_INDEX)
+      vkCmdDrawIndirect(cb, indirect, 0, i + 1, sizeof(VkDrawIndirectCommand));
+    else if (route == DRAW_BASE_VERTEX)
+      vkCmdDraw(cb, i + 1 - bases[i], 1, bases[i], 0);
+    else if (route == DRAW_BASE_INSTANCE)
+      vkCmdDraw(cb, 1, i + 1 - bases[i], 0, bases[i]);
+    else if (route == DRAW_INSTANCES)
       vkCmdDraw(cb, 1, i + 1, 0, 0);
     else
       vkCmdDraw(cb, i + 1, 1, 0, 0);
@@ -722,13 +742,21 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--draw-viewports")) route = DRAW_VIEWPORTS;
   if (argc > 1 && !strcmp(argv[1], "--capture-vertices")) route = DRAW_VERTICES;
   if (argc > 1 && !strcmp(argv[1], "--capture-instances")) route = DRAW_INSTANCES;
-  const int capture = route == DRAW_VERTICES || route == DRAW_INSTANCES;
+  if (argc > 1 && !strcmp(argv[1], "--capture-base-vertex")) route = DRAW_BASE_VERTEX;
+  if (argc > 1 && !strcmp(argv[1], "--capture-base-instance")) route = DRAW_BASE_INSTANCE;
+  if (argc > 1 && !strcmp(argv[1], "--capture-draw-index")) route = DRAW_INDEX;
+  const int needs_parameters = route == DRAW_BASE_VERTEX || route == DRAW_BASE_INSTANCE || route == DRAW_INDEX;
+  const int capture = route == DRAW_VERTICES || route == DRAW_INSTANCES || needs_parameters;
   const int standard_samples = argc > 1 && !strcmp(argv[1], "--draw-standard-samples");
   const int multisample = standard_samples || (argc > 1 && !strcmp(argv[1], "--draw-samples"));
   if (multisample || route != DRAW_TILES || depth || (argc > 1 && !strcmp(argv[1], "--draw"))) colors = 1;
   if (argc > 1 && !strcmp(argv[1], "--draw-mrt")) colors = 2;
   const int extra = capture || multisample;
   const int draw_parameters = capture && argc >= 8 && !strcmp(argv[argc - 1], "--draw-parameters");
+  if (needs_parameters && !draw_parameters) {
+    printf("error this vertex capture requires --draw-parameters\n");
+    return 1;
+  }
   if (draw_parameters) --argc;
   const int geometry_shader = !capture && colors && argc >= 7 && !strcmp(argv[argc - 1], "--geometry-shader");
   if (geometry_shader) --argc;
@@ -940,6 +968,10 @@ int main(int argc, char **argv) {
     return VKRUN_UNAVAILABLE;
   }
   if (capture) {
+    if (route == DRAW_INDEX && (!features.features.multiDrawIndirect || props.limits.maxDrawIndirectCount < 4)) {
+      printf("unavailable the device cannot execute four indirect draws\n");
+      return VKRUN_UNAVAILABLE;
+    }
     if (draw_parameters && !f11.shaderDrawParameters) {
       printf("unavailable the device lacks shader draw parameters\n");
       return VKRUN_UNAVAILABLE;
