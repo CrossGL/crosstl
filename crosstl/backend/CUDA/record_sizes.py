@@ -28,7 +28,7 @@ from .array_extents import (
 )
 from .buffer_layout_import import RecordAttributes, declared_placement
 from .function_templates import template_parameters
-from .record_types import base_names, walk
+from .record_types import ANONYMOUS_PREFIXES, base_names, walk
 from .record_union_sizes import UnionQueries
 
 __all__ = ["Layouts", "fold_record_sizes", "operand_type"]
@@ -280,6 +280,9 @@ class Layouts:
             f"[{size}]" for size in getattr(member, "array_sizes", ()) or ()
         )
         placed = self.layout(f"{member.vtype}{sizes}", resolving)
+        if "&" in str(member.vtype):
+            # ``sizeof(int&)`` is the size of an ``int``, but the member is a pointer.
+            placed = _POINTER
         if placed is None or own.unmodelled:
             return None
         aligned = min(placed[1], attributes.pack or placed[1])
@@ -312,18 +315,34 @@ class Layouts:
                 if text not in self.aliases:
                     break
                 text = str(self.aliases[text].alias_type).strip()
-            record = self.records.get(text)
-            placed = None if record is None else self.place(record, (text,))
-            if placed is None or name not in placed[2]:
+            found = self.member_place(text, name)
+            if found is None:
                 return None
-            total += placed[2][name]
-            node = next(
-                item
-                for item in record.members
-                if str(getattr(item, "name", "")) == name
-            )
-            text = str(node.vtype).strip()
+            total, text = total + found[0], found[1]
         return total
+
+    def member_place(self, text, name):
+        """The offset and the type of the member ``name`` of the structure ``text``, or ``None``.
+
+        The members of an unnamed union, whose name :mod:`.anonymous_members` gives, are members of the structure.
+        """
+        record = self.records.get(text)
+        placed = None if record is None else self.place(record, (text,))
+        if placed is None:
+            return None
+        types = {
+            str(item.name): str(item.vtype).strip()
+            for item in record.members
+            if isinstance(item, VariableNode)
+        }
+        if name in placed[2]:
+            return placed[2][name], types[name]
+        for holder, start in placed[2].items():
+            if holder.startswith(ANONYMOUS_PREFIXES):
+                found = self.member_place(types[holder], name)
+                if found is not None:
+                    return start + found[0], found[1]
+        return None
 
     def is_common(self, text):
         """Whether every target gives the type ``text`` the size it has here, so that a call of it can stay."""

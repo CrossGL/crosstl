@@ -192,6 +192,37 @@ def _declaration_start(source, tokens, index, value):
     return at
 
 
+def name_typedef_records(tokens, value, lexed):
+    """``tokens`` with ``typedef struct { struct { int n; } size; } Grid;`` as ``struct Grid { struct { ... } size; };``.
+
+    Only a structure with a name can have the ones that it declares moved in front of it.
+    """
+    source = Tokens(tokens, value)
+    text, dropped, names = source.text, set(), {}
+    for index in range(len(text) - 2):
+        if text[index] != "typedef" or text[index + 1] not in _KEYWORDS:
+            continue
+        opened = index + 2
+        while text[opened : opened + 1] == ["__attribute__"]:
+            opened = source.closing(opened + 1) or len(text)
+        closed = source.closing(opened) if text[opened : opened + 1] == ["{"] else None
+        if (
+            closed is None
+            or text[closed + 1 : closed + 2] != [";"]
+            or not _WORD.fullmatch(text[closed])
+            or not any(word in _KEYWORDS for word in text[opened:closed])
+        ):
+            continue
+        dropped |= {source.at[index], source.at[closed]}
+        names[source.at[opened]] = lexed(text[closed])
+    return [
+        item
+        for index, token in enumerate(tokens)
+        if index not in dropped
+        for item in (*names.get(index, ()), token)
+    ]
+
+
 def name_anonymous_records(tokens, value, lexed):
     """``tokens`` with a name for each structure without one that declares a member: ``struct { int n; } size;``.
 
@@ -230,12 +261,14 @@ def name_anonymous_records(tokens, value, lexed):
     ]
 
 
-def place_nested_records(tokens, value, renamed_token, lexed, chosen=lambda text: True):
+def place_nested_records(
+    tokens, value, renamed_token, lexed, chosen=lambda text, name: True
+):
     """``tokens`` with each structure inside another one declared before it.
 
     ``lexed(text)`` gives the tokens of a text.
     ``value(token)`` is the text of a token and ``renamed_token(token, text)`` a copy of it with another text.
-    ``chosen(text)`` says whether the inner structure with the body ``text`` is moved.
+    ``chosen(text, name)`` says whether the inner structure with the body ``text`` and that name is moved.
     """
     for _level in range(_LEVELS):
         source = Tokens(tokens, value)
@@ -244,7 +277,10 @@ def place_nested_records(tokens, value, renamed_token, lexed, chosen=lambda text
                 (outer, inner)
                 for outer in _records(source, 0, len(source.text))
                 for inner in _members(source, outer)
-                if chosen(source.text[inner.opened + 1 : inner.closed])
+                if chosen(
+                    source.text[inner.opened + 1 : inner.closed],
+                    source.text[inner.name],
+                )
             ),
             None,
         )
@@ -259,7 +295,7 @@ def place_records(
     value,
     renamed_token,
     lexed,
-    chosen=lambda text: True,
+    chosen=lambda text, name: True,
     *,
     plain=False,
     source_names=None,

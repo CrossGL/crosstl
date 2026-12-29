@@ -109,6 +109,10 @@ class CudaImportDeclarationMixin:
         return self.crossgl_safe_generic_type_argument(element_type)
 
     def visit_StructNode(self, node):
+        with self.integer_constants.record(node):
+            self.emit_record(node)
+
+    def emit_record(self, node):
         struct_name = self.convert_cuda_record_name_to_crossgl(node.name)
         layouts = getattr(self, "emitted_buffer_layouts", None)
         if layouts is not None:

@@ -792,6 +792,8 @@ def _declare_elements(declaration, element, size):
         declaration.var_type.pointee_type = element
     else:
         declaration.var_type = A.NamedType(declared.name, [element])
+    if getattr(declaration, "vtype", None) is not None:
+        declaration.vtype = declaration.var_type
     declaration.attributes = [
         a for a in declaration.attributes or [] if a.name != "buffer_layout"
     ]

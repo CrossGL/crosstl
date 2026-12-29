@@ -19,6 +19,7 @@ from ..thread_hierarchy import (
     normalize_threadgroup_size_option,
 )
 from ..union_initializers import construct_unions
+from .anonymous_members import reach_anonymous_members
 from .array_extents import IntegerConstants
 from .array_pointers import pointed_array
 from .array_unions import lower_array_unions
@@ -423,6 +424,7 @@ class CudaToCrossGLConverter(
         )
         lower_struct_methods(ast_node, self.refuse_import)
         drop_unused_static_variants(ast_node)
+        reach_anonymous_members(ast_node, TypeReader(ast_node), self.refuse_import)
         lower_bit_fields(ast_node, TypeReader(ast_node), self.refuse_import)
         hoist_static_locals(
             ast_node,

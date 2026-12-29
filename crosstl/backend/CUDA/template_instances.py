@@ -66,14 +66,16 @@ from .deduced_types import DeducedTypes, names_deduced_types
 from .function_constants import member_scope, resolve_function_constants
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
+from .matrix_library import is_unused_library_template
 from .member_templates import MemberTemplates, member_templates
 from .minifloats import MINIFLOAT
 from .numeric_limits import NUMERIC_LIMITS
 from .parameter_packs import expanded, pack_length
 from .record_reference_calls import exact_record_overload
 from .record_templates import RecordTemplates, is_record_template, strip_declarator
-from .record_types import walk
+from .record_types import parameter_type, walk, with_anonymous_members
 from .std_array_types import array_parts, extents_spelling
+from .type_calls import write_type_calls
 from .type_traits import (
     fold_traits,
     has_constexpr_branches,
@@ -255,7 +257,16 @@ class _Instances:
         self.records = RecordTemplates(program, self)
         self.members = MemberTemplates(self)
         self.trait_queries = {}
-        self.stops = frozenset()
+        self.stops = self.unused = frozenset()
+        # The templates that share their name with a function, and those of them with a call that names no instance.
+        self.shared = {
+            _base(str(item.name))
+            for item in self.functions
+            if not template_parameters(item)
+            and item.body is not None
+            and "<" not in str(item.name)
+        } & set(self.templates)
+        self.open = set()
         self.needed = self.needed_templates()
         self.operator_templates = any(
             name.startswith("operator") for name in self.templates
@@ -284,7 +295,8 @@ class _Instances:
 
     def needed_templates(self):
         """The names of the templates that CrossGL's generic functions cannot stand for."""
-        needed = set(self.special)
+        # Which of a template and a function C++ calls depends on types that CrossGL's rules do not look at.
+        needed = {*self.special, *self.shared}
         for name, functions in self.templates.items():
             if any(
                 _is_kernel(function) or _has_pack(function) or any(
@@ -406,6 +418,7 @@ class _Instances:
                 self.rewrite(function)
         while self.pending:
             self.rewrite(self.pending.pop(0))
+        self.unused = self.unused_templates()
         for items in self.lists:
             items[:] = [
                 kept
@@ -505,12 +518,61 @@ class _Instances:
     substitute = staticmethod(lambda node, bound: _substitute(node, bound))
     replace_words = staticmethod(lambda text, bound: _replace_words(text, bound))
 
+    def unused_templates(self):
+        """The names of the templates that no kernel reaches and that CrossGL's generic functions cannot stand for.
+
+        C++ never compiles one ([temp.inst]p4). A file without kernels may be a library, which keeps them, and a
+        kernel template that is not ``static`` may be what the host asks for.
+        """
+        idle = {
+            name
+            for name in self.needed
+            if not any(
+                id(item) in self.instances for item in self.templates.get(name, ())
+            )
+        }
+        functions = [f for made in self.instances.values() for f in made]
+        functions += [
+            f
+            for f in self.functions
+            if not template_parameters(f)
+            or (_is_kernel(f) and "static" not in (f.qualifiers or []))
+        ]
+        idle -= {_base(str(f.name)) for f in functions}
+        if not idle or not any(_is_kernel(f) and f.body is not None for f in functions):
+            return frozenset()
+        named = set(source_identifier_names(functions))
+        named |= source_identifier_names(
+            [
+                item
+                for items in self.lists
+                for item in items
+                if not isinstance(item, FunctionNode)
+            ]
+        )
+        found = set()
+        while named - found:
+            found |= named
+            named = {
+                name
+                for other in found & set(self.templates)
+                for item in self.templates[other]
+                for name in source_identifier_names(item.body)
+            }
+        return idle - found
+
     def kept(self, item):
         """What takes the place of ``item``: its instances, after itself when it stays a template of CrossGL's own."""
         made = self.instances.get(id(item))
+        base = _base(str(getattr(item, "name", "")))
         if made is None:
-            return [item]
-        return made if _base(str(item.name)) in self.needed else [item, *made]
+            unused = template_parameters(item) and (
+                base in self.unused
+                or base in self.shared - self.open
+                or is_unused_library_template(item, self.functions)
+            )
+            return [] if unused else [item]
+        return made if base in self.needed - self.open else [item, *made]
 
     def is_explicit_instantiation(self, item):
         return (
@@ -615,9 +677,64 @@ class _Instances:
             and not self.takes_record([*given, *types])
         ):
             return
+        if not match and self.takes_plain_function(base, types):
+            return
         made = self.instance(base, given, arguments, function)
         if made is not None:
             setattr(node, "kernel_name" if _is_launch(node) else "name", made)
+        elif base in self.shared and (
+            None in types
+            or any(
+                self.bind(item, given, arguments, function) is not None
+                for item in self.templates[base]
+            )
+        ):
+            self.open.add(base)
+
+    def takes_plain_function(self, name, types):
+        """Whether a function that is no template takes arguments of ``types`` as well as the templates ``name`` do.
+
+        C++ then calls that function ([over.match.best]p2).
+        """
+        if None in types:
+            return False
+        given = [self.unqualified(item) for item in types]
+        general = [
+            [self.unqualified(parameter_type(item)) for item in template.params or []]
+            for template in self.templates[name]
+        ]
+        for function in self.types.functions.get(name, ()):
+            declared = [
+                self.unqualified(parameter_type(item)) for item in function.params or []
+            ]
+            if template_parameters(function) or len(declared) != len(given):
+                continue
+            if all(
+                own == passed
+                or all(len(other) > index and other[index] == own for other in general)
+                or (
+                    own == f"const {passed}"
+                    and all(other[index].startswith("const ") for other in general)
+                )
+                for index, (own, passed) in enumerate(zip(declared, given))
+            ):
+                return True
+        return False
+
+    def unqualified(self, text):
+        """The type ``text`` of a parameter or an argument without its reference and the ``const`` of the value.
+
+        An array is passed as a pointer to its first element.
+        """
+        text = re.sub(r"\[[^\]]*\]", "*", str(text), count=1)
+        text = " ".join(str(text).replace("&", " ").replace("*", " * ").split())
+        base, star, rest = text.partition("*")
+        base = base.strip()
+        if not star:
+            return self.canonical(base.removeprefix("const ").strip())
+        const = "const " if re.search(r"\bconst\b", base) else ""
+        element = self.canonical(re.sub(r"\bconst\b", "", base).strip())
+        return f"{const}{element} *{rest.replace('const', '').replace(' ', '')}"
 
     def takes_record(self, types):
         """Whether one of ``types`` is made from a class template or has member functions, which no generic calls."""
@@ -705,6 +822,7 @@ class _Instances:
             clone.qualifiers = [*(clone.qualifiers or []), "inline"]
         names = [item.name for item in template_parameters(template)]
         _substitute(clone, dict(zip(names, bound)))
+        write_type_calls(clone)
         # Arguments have been substituted. The unqualified names left in
         # the signature are looked up where the function was declared.
         with self.constant_scope(self.records.declaration_constants):
@@ -1042,7 +1160,9 @@ class TypeReader:
     def add_record(self, record):
         """Know the members and member functions of the structure ``record``."""
         members = getattr(record, "members", None) or []
-        self.members[str(record.name)] = dict(map(_parameter, members))
+        self.members[str(record.name)] = with_anonymous_members(
+            dict(map(_parameter, members)), self.members
+        )
         methods = self.methods[str(record.name)] = {}
         for item in [
             *members,
