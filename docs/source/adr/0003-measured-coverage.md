@@ -333,8 +333,16 @@ a color projection and the short-circuit sentinel. For vector comparisons,
 casting Boolean lanes directly to floats avoids adding a conditional helper.
 Matrix columns, both outputs of `modf` and packed words have separate witnesses.
 Raw word transfers preserve signed zeros and carry nonfinite inputs to
-classification functions. The pair needs matching signatures. Derivatives
-and functions needing approximate bounds remain outside this comparison.
+classification functions. The pair needs matching signatures. Functions
+needing approximate bounds remain outside this comparison.
+
+For `dFdx`, `dFdy` and `fwidth`, the first draw retains the uniform argument.
+A second draw varies just that argument with both fragment coordinates.
+The host checks zero in each original lane and the exact nonzero slopes or
+sums of absolute slopes in the second draw. Both carry the original input's
+first component in alpha so the uniform remains observable even if a compiler
+folds its derivative to zero. A pass requires both comparisons.
+
 Chromium uploads loose uniform arrays. The target runs in an isolated llvmpipe
 context with its own std140 block. The host verifies array types, offsets, strides,
 block size, binding and output location, then checks all 64 components against

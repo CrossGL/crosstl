@@ -506,8 +506,9 @@ class _Builder:
                 raise ProbeError("expected a vec3 derivative input")
             # A derivative of a uniform alone is always zero. Give each pixel
             # a different position on a plane with two independent slopes.
-            a = arguments[0]
-            arguments[0] = f"{a} * gl_FragCoord.x + {a}.yzx * vec3(-2.0, 0.5, 4.0) * gl_FragCoord.y"
+            from .webgl_vectors import gradient
+
+            arguments[0] = gradient(arguments[0])
         if (
             name.startswith(("vload", "vstore"))
             and len(signature.params) >= 2

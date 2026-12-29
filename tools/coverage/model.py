@@ -375,7 +375,7 @@ class Result:
     # ``"spirv"`` when an output result is not supported but CrossTL translates the CrossGL probe to valid SPIR-V with
     # the same semantic id, so the CrossGL IR row (:mod:`.ir`) counts the feature as expressible; empty otherwise.
     expressed: str = ""
-    # A WebGL texture-offset pair also needs the direct draw's nonzero offset.
+    # WebGL texture offsets and derivatives also need a draw with varying arguments.
     # Like sources this is transient execution input, never part of the report.
     companion_sources: tuple[str, str] = field(
         default=(), kw_only=True, compare=False, repr=False

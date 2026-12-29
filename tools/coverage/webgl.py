@@ -300,6 +300,10 @@ def _judge(result, identity, pair, *, device=RUNTIME):
         # A pair carrying a companion is the original zero-offset draw.
         # Direct rows and the companion itself use the nonzero literal.
         expected = webgl_textures.cases(name, shifted=not result.companion_sources)[1]
+    elif result.into and name in webgl_vectors.DERIVATIVES:
+        expected = webgl_vectors.derivative_pixels(
+            name, uniform=bool(result.companion_sources)
+        )
     elif result.feature.category == "function" and name in webgl_vectors.cases():
         expected = webgl_vectors.cases()[name][1]
     elif result.feature.category == "resource" and name in webgl_uniforms.NAMES:

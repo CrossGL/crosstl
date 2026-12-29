@@ -16,9 +16,7 @@ def supports(source, target):
 
 
 # The GL catalog selects different signatures for these five functions.
-# Derivatives need spatial variation, not the constant-input scalar draw.
 _DIFFERENT_OVERLOAD = {"clamp", "mix", "min", "max", "matrixCompMult"}
-_DERIVATIVES = {"dFdx", "dFdy", "fwidth"}
 
 
 def measured_name(category, name):
@@ -31,7 +29,6 @@ def measured_name(category, name):
             name in webgl_vectors.cases()
             and name not in webgl_math.NAMES
             and name not in _DIFFERENT_OVERLOAD
-            and name not in _DERIVATIVES
         )
     return category in webgl._SCALARS and name in webgl.scalar_results(category)
 
@@ -68,22 +65,32 @@ def _function(feature, stage):
     )
 
 
-def needs_offset(feature):
-    return feature.name in webgl_textures.NAMES and feature.name.endswith("Offset")
+def companion_kind(feature):
+    if feature.name in webgl_vectors.DERIVATIVES:
+        return "gradient"
+    if feature.name in webgl_textures.NAMES and feature.name.endswith("Offset"):
+        return "offset"
+    return ""
 
 
-def shifted_only(original, companion):
-    """The independently generated WebGL source may change only the literal."""
-    zero = "ivec2(0, 0)"
-    return original.count(zero) == 1 and companion == original.replace(
-        zero, "ivec2(1, -1)"
-    )
+def valid_companion(feature, original, companion):
+    """Only the argument under test may change in the second native source."""
+    kind = companion_kind(feature)
+    if kind == "gradient":
+        before = f"{feature.name}(a0)"
+        after = f"{feature.name}({webgl_vectors.gradient('a0')})"
+    elif kind == "offset":
+        before, after = "ivec2(0, 0)", "ivec2(1, -1)"
+    else:
+        return False
+    return original.count(before) == 1 and companion == original.replace(before, after)
 
 
 def matches(feature, partner):
     target_stage = (
         "fragment"
-        if feature.name in {
+        if feature.name in webgl_vectors.DERIVATIVES
+        or feature.name in {
             "texture",
             "textureProj",
             "textureOffset",
@@ -117,11 +124,13 @@ def accepts(row):
         or len(row.sources) != 2
     ):
         return False
-    if needs_offset(row.feature):
+    if companion_kind(row.feature):
         if (
             len(row.companion_sources) != 2
             or not row.companion_sources[1]
-            or not shifted_only(row.sources[0], row.companion_sources[0])
+            or not valid_companion(
+                row.feature, row.sources[0], row.companion_sources[0]
+            )
         ):
             return False
     elif row.companion_sources:
@@ -201,7 +210,11 @@ def _draws(items, root):
                 yield index, replace(row, unrun=f"on {DEVICES[row.into]}, {reason}")
                 continue
             projection = "Projected color readback."
-            if needs_offset(row.feature):
+            kind = companion_kind(row.feature)
+            if kind == "gradient":
+                plane = "uniform" if row.companion_sources else "varying"
+                projection = f"Projected {plane} derivative readback."
+            elif kind == "offset":
                 offset = "(0, 0)" if row.companion_sources else "(1, -1)"
                 projection = f"Projected color readback at offset {offset}."
             identity = (
@@ -213,7 +226,7 @@ def _draws(items, root):
 
 
 def run(items, root):
-    """Require both comparisons for an offset pass. Keep both original source pairs."""
+    """Where a companion is required, both comparisons must pass."""
     originals = {}
     for index, result in _draws(items, root / "original"):
         if (
@@ -237,7 +250,7 @@ def run(items, root):
         )
         for index, row in originals.items()
     ]
-    for index, result in _draws(companions, root / "offset"):
+    for index, result in _draws(companions, root / "companion"):
         first = originals[index]
         detail = result.detail
         if result.runtime and result.outcome == "supported":

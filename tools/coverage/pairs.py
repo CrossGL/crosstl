@@ -622,7 +622,7 @@ def _webgl_projection(row, visible, label):
 
 
 def _webgl_pair(row, probe, translated):
-    """Preserve the original body and separately validate any offset companion."""
+    """Preserve the original body and separately validate any companion."""
     feature = row.feature
     source = feature.language
     verdict = runner._validated(source, probe.source, "fragment", probe.entry)
@@ -630,10 +630,11 @@ def _webgl_pair(row, probe, translated):
         return replace(
             row, unrun=f"native original fragment failed validation\n{verdict.log}"
         )
+    color = execution.webgl.projection(feature, pair=True)
     visible = probes.build(
         feature,
         source,
-        fragment_color=execution.webgl.projection(feature, pair=True),
+        fragment_color=color,
         keep_webgl_arguments=True,
     )
     original = _webgl_projection(row, visible, "projected")
@@ -645,12 +646,13 @@ def _webgl_pair(row, probe, translated):
         and _same_body(translated, original.sources[1], feature.name, function=function)
     ):
         return replace(row, unrun="projected fragment changes the original probe body")
-    if not execution.webgl_pairs.needs_offset(feature):
+    kind = execution.webgl_pairs.companion_kind(feature)
+    if not kind:
         return original
-    other = runner._row_probe(feature, source)
-    if not execution.webgl_pairs.shifted_only(visible.source, other.source):
-        return replace(row, unrun="unexpected WebGL offset companion")
-    companion = _webgl_projection(row, other, "projected-offset")
+    other = probes.build(feature, source, fragment_color=color)
+    if not execution.webgl_pairs.valid_companion(feature, visible.source, other.source):
+        return replace(row, unrun=f"unexpected WebGL {kind} companion")
+    companion = _webgl_projection(row, other, f"projected-{kind}")
     if companion.unrun:
         return companion
     return replace(original, companion_sources=companion.sources)

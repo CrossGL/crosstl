@@ -99,7 +99,9 @@ def test_a_failed_browser_reference_needs_the_same_measured_pair_to_close():
     assert items_of(offset.body) == {
         f"runtime/{runtime}/webgl/gles/function/textureOffset"
     }
-    for name in ("acos", "clamp", "dFdx"):
+    (derivative,) = matrix(function("dFdx")).findings
+    assert items_of(derivative.body) == {f"runtime/{runtime}/webgl/gles/function/dFdx"}
+    for name in ("acos", "clamp"):
         assert not matrix(function(name)).findings
     (finding,) = matrix(invalid).findings
     assert finding.key == f"pair-check/webgl/runtime/{runtime}"

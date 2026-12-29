@@ -1182,6 +1182,96 @@ def test_projected_texture_offsets_require_both_draws_on_the_real_contexts():
     _assert_draws(cases, expected)
 
 
+def test_webgl_derivatives_require_the_uniform_body_and_the_varying_argument():
+    from tools.coverage import pairs, webgl_pairs, webgl_vectors
+
+    catalog = {f.name: f for f in _vector_features()}
+    for name in ("dFdx", "dFdy", "fwidth"):
+        feature = catalog[name]
+        target = replace(feature, language="gles")
+        assert webgl_pairs.matches(feature, target)
+        assert not webgl_pairs.matches(feature, replace(target, stage="compute"))
+        assert not webgl_pairs.matches(feature, replace(target, signature=None))
+        raw = probes.build(feature, "webgl").source
+        color = webgl.projection(feature, pair=True)
+        original = probes.build(
+            feature, "webgl", fragment_color=color, keep_webgl_arguments=True
+        ).source
+        companion = probes.build(feature, "webgl", fragment_color=color).source
+        assert pairs._same_body(raw, original, name, function=True)
+        assert not pairs._same_body(raw, companion, name, function=True)
+        row = Result(
+            feature, "pair", "supported", into="gles", sources=(original, "shader")
+        )
+        assert not execution.executable(row)
+        assert execution.executable(
+            replace(row, companion_sources=(companion, "other"))
+        )
+        for other in (
+            original,
+            companion.replace("gl_FragCoord.y", "gl_FragCoord.x"),
+            companion.replace("outp[i]", "outp[1]"),
+        ):
+            assert not execution.executable(
+                replace(row, companion_sources=(other, "other"))
+            )
+        uniform = webgl_vectors.derivative_pixels(name, uniform=True)
+        varying = webgl_vectors.derivative_pixels(name, uniform=False)
+        assert len(uniform) == len(varying) == 64
+        assert uniform[3::4] == varying[3::4] and len(set(uniform[3::4])) == 16
+        for lane in range(3):
+            assert not any(uniform[lane::4])
+            assert all(varying[lane::4])
+
+
+def test_projected_derivatives_on_the_real_browser_and_both_egl_contexts():
+    if not os.environ.get(webgl.PACKAGE):
+        pytest.skip("WebGL 2 browser worker is not configured")
+    from tools.coverage import features, pairs
+
+    catalog = {f.name: f for f in _vector_features()}
+    cases, expected = [], []
+    for target in ("glsl", "gles"):
+        partners = {f.name: f for f in features.load(target, offline=True)}
+        for name, wrong in (("dFdx", "dFdy"), ("dFdy", "dFdx"), ("fwidth", "dFdx")):
+            row = pairs.run_pair(catalog[name], "webgl", target, partners[name])
+            assert execution.executable(row), row
+            native, shader = row.sources
+            extra, varying = row.companion_sources
+            assert f"{name}(a0)" in shader and "gl_FragCoord" in varying
+            assert "outp[0], a0.x" in shader
+            cases.extend(
+                (
+                    row,
+                    replace(row, sources=(native, shader.replace(f"{name}(a0)", "a0"))),
+                    replace(row, sources=(native, shader.replace("a0.x", "a0.y"))),
+                    replace(row, companion_sources=(extra, shader)),
+                    replace(
+                        row, companion_sources=(extra, varying.replace(name, wrong))
+                    ),
+                )
+            )
+            expected.append((target, "pass"))
+            expected.extend([(target, execution.DIVERGED)] * 4)
+
+            # The same fault in both programs agrees on zero derivatives
+            # but must fail the independent gradient check.
+            def swap(text):
+                assert "outp[i] = r;" in text
+                return text.replace("outp[i] = r;", "outp[i] = r.bgr;")
+
+            cases.append(
+                replace(
+                    row,
+                    sources=(swap(native), swap(shader)),
+                    companion_sources=(swap(extra), swap(varying)),
+                )
+            )
+            expected.append((target, "native"))
+    assert len(cases) == 36
+    _assert_draws(cases, expected)
+
+
 def _check_bindings(catalog, changes, bad_reference):
     from tools.coverage import features, pairs
 
@@ -1222,7 +1312,10 @@ def _assert_draws(cases, expected):
         )
         if expect == "pass":
             assert row.outcome == "supported", row
-            if row.companion_sources:
+            if row.feature.name in {"dFdx", "dFdy", "fwidth"}:
+                assert "uniform derivative" in row.detail
+                assert "varying derivative" in row.detail
+            elif row.companion_sources:
                 assert "offset (0, 0)" in row.detail and "offset (1, -1)" in row.detail
         else:
             assert row.outcome == "wrong" and expect in row.detail, row
