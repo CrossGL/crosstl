@@ -53,7 +53,8 @@ __all__ = [
 _SHARED_SPACES = frozenset({"device", "constant", "threadgroup"})
 _RESOURCE = re.compile(
     r"(?:array<\s*)?(?:metal::)?(?:raytracing::)?"
-    r"(?:texture\w*|depth\w*|sampler|\w*acceleration_structure|intersection_function_table)\b"
+    r"(?:texture\w*|depth\w*|sampler|\w*acceleration_structure|accelerationStructureEXT"
+    r"|intersection_function_table)\b"
 )
 _WORD = re.compile(r"[A-Za-z_]\w*")
 

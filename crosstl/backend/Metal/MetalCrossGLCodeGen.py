@@ -115,6 +115,7 @@ from .crossgl_codegen.texture_access import MetalTextureAccessMixin
 from .crossgl_codegen.type_mapping import MetalTypeMappingMixin
 from .crossgl_codegen.value_templates import MetalValueTemplateMixin
 from .crossgl_codegen.vector_types import MetalVectorTypeMixin
+from .depth_views import read_depth_views
 from .explicit_specialization_annotations import explicit_specialization_annotation
 from .external_functions import declare_external_functions
 from .free_operator_names import OPERATOR_HELPER_PREFIX
@@ -512,6 +513,7 @@ class MetalToCrossGLConverter(
         bind_function_arguments(ast)
         drop_unused_recursive_functions(ast)
         pass_context_resources(ast)
+        read_depth_views(ast)
         refer_to_array_objects(ast)
         share_switch_declarations(ast)
         declare_external_functions(ast)
