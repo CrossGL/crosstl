@@ -14,6 +14,7 @@ REJECTED = "the probe itself is rejected: unsupported intrinsic"
 INVALID = "on vulkan-lavapipe, its native probe did not run (invalid)\ninvalid layout"
 MISSING = "slangc or spirv-dis is not installed"
 COUNTER = "native counter probe failed the host check: computes different results from the native probe\n"
+SHARED = "native shared probe failed the host check: computes different results from the native probe\n"
 
 
 def _row(*features, language="rust", direction="output"):
@@ -375,6 +376,32 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
     assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
 
 
+def test_pocl_conversion_reference_only_recovers_on_checked_device():
+    device = "opencl-pocl"
+    message = f"on {device}, native conversion differs from the expected integer words"
+    failed = _supported(
+        "convert_char_sat_rte", group="explicit-conversions", unrun=[message]
+    )
+
+    def scan(**changes):
+        return _rows(_row(failed | changes, language="opencl"))
+
+    (finding,) = scan().findings
+    assert finding.key == "probe/opencl/runtime/opencl-pocl"
+    assert message in finding.body
+    assert not _matrix(_runtime_cell("opencl", failed)).findings
+    assert not scan(name="convert_long_sat_rte").findings
+    assert not scan(group="as-type").findings
+    assert not scan(category="operator").findings
+    assert not scan(unrun=[message.replace(device, "vulkan-lavapipe")]).findings
+    assert not scan(runtime=device).findings
+    issue = _issue(finding)
+    assert not _plan(scan(), issue)
+    assert not _plan(scan(unrun=[]), issue)
+    assert not _plan(scan(unrun=[], runtime="vulkan-lavapipe"), issue)
+    assert _plan(scan(unrun=[], runtime=device), issue)[0].kind == "close"
+
+
 def _matrix(*cells):
     return probes.matrix(
         coverage_report() | {"matrix": {"commit": "m"}, "pairs": cells}, "o/r"
@@ -408,6 +435,16 @@ def _runtime_cell(target, *features, source="spirv"):
             "compute",
             "atomic-compare-exchange",
             "native shared atomic results differ from the expected values",
+        ),
+        (
+            "compute",
+            "barrier-in-loop",
+            SHARED + "The results differ from the other lane's shared values.",
+        ),
+        (
+            "compute",
+            "shared-2d-array",
+            "native shared probe failed the host check: writes outside its output buffer or into its input buffer",
         ),
         (
             "function",
@@ -523,6 +560,27 @@ def test_skips_and_incomplete_gles_host_checks_are_not_diagnoses(name, reason):
     device = "opengles-llvmpipe"
     feature = _supported(
         name, category="resource", linked=device, unrun=[f"on {device}, {reason}"]
+    )
+    assert not _rows(_row(feature, language="gles")).findings
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "the translation needs a different dispatch or resources",
+        SHARED,
+        SHARED + "The results differ from the other lane",
+        SHARED + "Expected a zero output word.",
+        "native shared atomic results differ from the expected values",
+    ],
+)
+def test_unverified_shared_memory_exchanges_are_not_diagnoses(reason):
+    device = "opengles-llvmpipe"
+    feature = _supported(
+        "shared-memory",
+        category="compute",
+        linked=device,
+        unrun=[f"on {device}, {reason}"],
     )
     assert not _rows(_row(feature, language="gles")).findings
 

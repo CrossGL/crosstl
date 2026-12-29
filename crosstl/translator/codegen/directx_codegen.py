@@ -338,6 +338,7 @@ from .stage_utils import (
     collect_stage_local_structs,
     collect_stage_local_variables,
     deduplicate_named_declarations,
+    exports_stencil_reference,
     function_entry_execution_config,
     function_stage_name,
     normalize_stage_name,
@@ -477,6 +478,7 @@ class HLSLCodeGen(
         self.current_implicit_texture_samplers = {}
         self.current_implicit_texture_regular_samplers = {}
         self.current_implicit_texture_query_lod_samplers = {}
+        self.hlsl_combined_sampler_arrays = set()
         self.global_implicit_texture_regular_samplers = {}
         self.global_implicit_texture_query_lod_samplers = {}
         self.implicit_member_texture_samplers = {}
@@ -619,10 +621,7 @@ class HLSLCodeGen(
         self.hlsl_wide_integer_reserved_names = set()
         self.required_hlsl_inverse_hyperbolic_helpers = set()
         self.hlsl_inverse_hyperbolic_helper_names = {}
-        self.required_hlsl_precise_hyperbolic_helpers = set()
-        self.hlsl_precise_hyperbolic_helper_names = {}
-        self.required_hlsl_precise_difference_helpers = set()
-        self.hlsl_precise_difference_helper_names = {}
+        self.reset_hlsl_precise_helpers()
         self.required_hlsl_atan2_helpers = set()
         self.hlsl_atan2_helper_names = {}
         self.required_hlsl_half_helpers = set()
@@ -1075,10 +1074,9 @@ class HLSLCodeGen(
     def _lower_shared_views(self, ast, owned):
         ast = lower_resource_aggregates(
             ast,
+            storage_word_views=True,
             workgroup_float_views=True,
-            workgroup_access_assertions=getattr(
-                self, "workgroup_access_assertions", ()
-            ),
+            workgroup_access_assertions=self.workgroup_access_assertions,
         )
         self.software_matrix_exchange = None
         if (
@@ -1162,6 +1160,7 @@ class HLSLCodeGen(
         self.current_implicit_texture_samplers = {}
         self.current_implicit_texture_regular_samplers = {}
         self.current_implicit_texture_query_lod_samplers = {}
+        self.hlsl_combined_sampler_arrays = set()
         self.global_implicit_texture_regular_samplers = {}
         self.global_implicit_texture_query_lod_samplers = {}
         self.required_texture_query_helpers = set()
@@ -1299,10 +1298,7 @@ class HLSLCodeGen(
         self.hlsl_wide_integer_reserved_names = set()
         self.required_hlsl_inverse_hyperbolic_helpers = set()
         self.hlsl_inverse_hyperbolic_helper_names = {}
-        self.required_hlsl_precise_hyperbolic_helpers = set()
-        self.hlsl_precise_hyperbolic_helper_names = {}
-        self.required_hlsl_precise_difference_helpers = set()
-        self.hlsl_precise_difference_helper_names = {}
+        self.reset_hlsl_precise_helpers()
         self.required_hlsl_atan2_helpers = set()
         self.hlsl_atan2_helper_names = {}
         self.required_hlsl_half_helpers = set()
@@ -2359,7 +2355,19 @@ class HLSLCodeGen(
                 initializer = hlsl_static_global_initializer(self, node)
                 declaration += f" = {initializer}"
             image_format_prefix = self.storage_image_format_prefix(mapped_type, node)
-            code += f"{image_format_prefix}{qualifier}{declaration}{register};\n"
+            combined = ""
+            if (
+                mapped_type.startswith("Texture")
+                and self.hlsl_is_combined_descriptor(vtype)
+                and var_name in global_implicit_sampler_texture_names
+                and f"{var_name}Sampler" not in explicit_sampler_names
+            ):
+                # The two HLSL resources view one Vulkan combined descriptor.
+                descriptor_set = space[5:] if space else "0"
+                combined = f"[[vk::binding({binding}, {descriptor_set})]] "
+            code += (
+                f"{combined}{image_format_prefix}{qualifier}{declaration}{register};\n"
+            )
             if (
                 mapped_type == "SamplerState"
                 and var_name in self.global_mixed_sampler_aliases
@@ -2394,28 +2402,14 @@ class HLSLCodeGen(
                         if needs_comparison_sampler
                         else "SamplerState"
                     )
-                    self.sampler_variables.add(sampler_name)
-                    sampler_binding = self.next_available_resource_register(
-                        used_resource_registers,
-                        "s",
-                        sampler_registers,
-                        space,
-                        1,
-                    )
-                    self.reserve_resource_register_range(
-                        used_resource_registers,
-                        "s",
-                        sampler_binding,
-                        1,
+                    code += self.hlsl_implicit_sampler_declaration(
+                        sampler_type,
                         sampler_name,
                         space,
-                    )
-                    sampler_register = self.resource_register_suffix_for_space(
-                        "s", sampler_binding, space
-                    )
-                    code += f"{sampler_type} {sampler_name}{sampler_register};\n"
-                    self.advance_resource_register(
-                        sampler_registers, space, sampler_binding, 1
+                        combined,
+                        array_suffix,
+                        used_resource_registers,
+                        sampler_registers,
                     )
                 if needs_regular_sampler and needs_comparison_sampler:
                     regular_sampler_name = self.implicit_regular_sampler_name(
@@ -2433,30 +2427,14 @@ class HLSLCodeGen(
                         regular_sampler_name not in explicit_sampler_names
                         and not self.is_multisample_sampler_type(vtype)
                     ):
-                        self.sampler_variables.add(regular_sampler_name)
-                        sampler_binding = self.next_available_resource_register(
-                            used_resource_registers,
-                            "s",
-                            sampler_registers,
-                            space,
-                            1,
-                        )
-                        self.reserve_resource_register_range(
-                            used_resource_registers,
-                            "s",
-                            sampler_binding,
-                            1,
+                        code += self.hlsl_implicit_sampler_declaration(
+                            "SamplerState",
                             regular_sampler_name,
                             space,
-                        )
-                        sampler_register = self.resource_register_suffix_for_space(
-                            "s", sampler_binding, space
-                        )
-                        code += (
-                            f"SamplerState {regular_sampler_name}{sampler_register};\n"
-                        )
-                        self.advance_resource_register(
-                            sampler_registers, space, sampler_binding, 1
+                            combined,
+                            array_suffix,
+                            used_resource_registers,
+                            sampler_registers,
                         )
                 if needs_query_lod_sampler:
                     query_sampler_name = (
@@ -2472,30 +2450,14 @@ class HLSLCodeGen(
                         and query_sampler_name not in explicit_sampler_names
                         and not self.is_multisample_sampler_type(vtype)
                     ):
-                        self.sampler_variables.add(query_sampler_name)
-                        sampler_binding = self.next_available_resource_register(
-                            used_resource_registers,
-                            "s",
-                            sampler_registers,
-                            space,
-                            1,
-                        )
-                        self.reserve_resource_register_range(
-                            used_resource_registers,
-                            "s",
-                            sampler_binding,
-                            1,
+                        code += self.hlsl_implicit_sampler_declaration(
+                            "SamplerState",
                             query_sampler_name,
                             space,
-                        )
-                        sampler_register = self.resource_register_suffix_for_space(
-                            "s", sampler_binding, space
-                        )
-                        code += (
-                            f"SamplerState {query_sampler_name}{sampler_register};\n"
-                        )
-                        self.advance_resource_register(
-                            sampler_registers, space, sampler_binding, 1
+                            combined,
+                            array_suffix,
+                            used_resource_registers,
+                            sampler_registers,
                         )
 
         code += self.generate_implicit_member_texture_samplers(
@@ -2725,6 +2687,7 @@ class HLSLCodeGen(
         code += self.generate_hlsl_inverse_hyperbolic_helpers()
         code += self.generate_hlsl_precise_hyperbolic_helpers()
         code += self.generate_hlsl_precise_difference_helpers()
+        code += self.generate_hlsl_precise_product_helpers()
         code += self.generate_hlsl_atan2_helpers()
         code += self.generate_hlsl_complex64_helpers()
         code += self.generate_hlsl_software_subgroup_helpers()
@@ -4722,37 +4685,15 @@ class HLSLCodeGen(
                 self.current_identifier_reserved_names.add(base_name)
                 self.local_variable_types[base_name] = "int"
             if p.name in implicit_texture_samplers:
-                sampler_info = implicit_texture_samplers[p.name]
-                if sampler_info["synthetic"]:
-                    sampler_type = (
-                        "SamplerComparisonState"
-                        if sampler_info["comparison"]
-                        else "SamplerState"
-                    )
-                    sampler_name = sampler_info["sampler_name"]
-                    params.append(f"{sampler_type} {sampler_name}")
-                    sampler_parameters.add(sampler_name)
-                regular_sampler_name = self.implicit_regular_sampler_name(
-                    p.name, sampler_info
+                self.append_hlsl_implicit_samplers(
+                    params,
+                    sampler_parameters,
+                    param_names,
+                    p.name,
+                    raw_param_type,
+                    param_type,
+                    implicit_texture_samplers[p.name],
                 )
-                if (
-                    sampler_info.get("regular")
-                    and sampler_info.get("comparison")
-                    and regular_sampler_name != sampler_info["sampler_name"]
-                    and regular_sampler_name not in param_names
-                ):
-                    params.append(f"SamplerState {regular_sampler_name}")
-                    sampler_parameters.add(regular_sampler_name)
-                query_sampler_name = self.implicit_query_lod_sampler_name(
-                    p.name, sampler_info
-                )
-                if (
-                    sampler_info.get("query_lod")
-                    and query_sampler_name != sampler_info["sampler_name"]
-                    and query_sampler_name not in param_names
-                ):
-                    params.append(f"SamplerState {query_sampler_name}")
-                    sampler_parameters.add(query_sampler_name)
 
         params_str = ", ".join(params)
         software_subgroup_entry_index = None
@@ -5096,20 +5037,7 @@ class HLSLCodeGen(
             self.validate_hlsl_stage_parameter_requirements(func, effective_shader_type)
             if effective_shader_type == "compute":
                 code += self.generate_compute_numthreads(execution_config)
-            if (
-                stage_output_lowering is not None
-                and stage_output_lowering.get("input_struct_name") is not None
-            ):
-                input_name = stage_output_lowering["input_local_name"]
-                input_declaration = (
-                    f"{stage_output_lowering['input_struct_name']} {input_name}"
-                )
-                params_str = self.append_hlsl_parameter_declaration(
-                    params_str, input_declaration
-                )
-                self.local_variable_types[input_name] = stage_output_lowering[
-                    "input_struct_name"
-                ]
+            params_str = self.append_hlsl_stage_input(params_str, stage_output_lowering)
             code += wave_size_attribute
             code += waveops_helper_lanes_attribute
             if effective_shader_type == "fragment" and requests_early_fragment_tests(
@@ -5118,6 +5046,16 @@ class HLSLCodeGen(
                 code += "[earlydepthstencil]\n"
             function_name = entry_name or shader_map[effective_shader_type]
             code += f"{declaration_return_type} {function_name}({params_str}){return_semantic_attr} {{\n"
+            if effective_shader_type == "fragment" and exports_stencil_reference(
+                self,
+                raw_return_type,
+                return_semantic,
+                param_list,
+                self.hlsl_semantic_key,
+            ):
+                # DXC emits FragStencilRefEXT but omits SPV_EXT_shader_stencil_export's
+                # required StencilRefReplacingEXT mode (5027). Keep DXIL unchanged.
+                code += "#ifdef __spirv__\n    vk::ext_execution_mode(5027);\n#endif\n"
         else:
             shader_attr = shader_attr_map.get(effective_shader_type)
             self.validate_hlsl_stage_requirements(
@@ -6045,6 +5983,10 @@ class HLSLCodeGen(
         if isinstance(expr, WaveOpNode):
             return self.hlsl_wave_intrinsic_return_type(expr.operation, expr.arguments)
         if isinstance(expr, FunctionCallNode):
+            device_access = expr.annotations.get("hlsl_device_access")
+            if device_access:
+                verb, type_name = device_access
+                return self.map_type(type_name) if verb == "load" else "void"
             ray_query_call = self.hlsl_ray_query_call_parts(expr)
             if ray_query_call is not None:
                 operation, _query_expr, _args = ray_query_call

@@ -1754,7 +1754,7 @@ SOFTWARE_SUBGROUP_APPLICABILITY_SOURCE_OPTION = "software_subgroup_applicability
 DISPATCH_REGION_SOURCE_OPTION = "dispatch_region"
 METAL_BOOLEAN_CONVERSION_OPTION = "binary32_boolean_conversion_profile"
 STORAGE_IMAGE_FORMATS_OPTION = "storage_image_formats"
-STORAGE_IMAGE_FORMAT_SOURCES = frozenset({"directx", "metal"})
+STORAGE_IMAGE_FORMAT_SOURCES = frozenset({"directx", "metal", "opencl"})
 COOPERATIVE_MATRIX_SOFTWARE_LOWERING_SOURCE_OPTION = (
     "cooperative_matrix_software_lowering"
 )
@@ -14267,7 +14267,12 @@ def _runtime_text_references(
     matches: list[tuple[int, int, str, str, str]] = []
     for line_number, line in enumerate(text.splitlines(), start=1):
         for backend, kind, pattern, fallback_symbol in rules:
-            for match in pattern.finditer(line):
+            # Almost every rule misses. Avoid allocating a match iterator on
+            # misses, but keep all matches in rule order on a hit.
+            first = pattern.search(line)
+            if first is None:
+                continue
+            for match in pattern.finditer(line, first.start()):
                 matches.append(
                     (
                         line_number,

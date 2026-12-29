@@ -36,6 +36,51 @@ def test_linux_checks_the_webgpu_comparator_after_installing_its_tools():
     }
 
 
+def test_rust_matrix_runs_the_wgsl_reference_and_checks_a_mutated_translation():
+    workflow = yaml.safe_load(
+        WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
+    )
+    linux, rust = (workflow["jobs"][name] for name in ("linux", "rust"))
+    steps = rust["steps"]
+    measure = _step(rust, "Measure the translation matrix")
+    restore = _step(rust, "Restore Tint for the matrix")
+    install = _step(rust, "Install Tint for the matrix")
+    activate = _step(rust, "Activate Tint for the matrix")
+    check = _step(rust, "Check WGSL references for Rust translations")
+    upload = next(
+        step for step in steps if step.get("with", {}).get("name") == "coverage-rust"
+    )
+    ordered = [
+        _step(rust, "Install naga for the matrix"),
+        restore,
+        install,
+        activate,
+        measure,
+        upload,
+        check,
+    ]
+    assert sorted(ordered, key=steps.index) == ordered
+    condition = (
+        "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+    )
+    assert all(step["if"] == condition for step in (restore, activate, measure, check))
+    assert restore["id"] == "tint"
+    assert restore["with"] == _step(linux, "Restore Tint")["with"]
+    assert install["if"] == f"({condition}) && steps.tint.outputs.cache-hit != 'true'"
+    assert install["run"] == _step(linux, "Install Tint (npm webgpu)")["run"]
+    assert activate["run"] == _step(linux, "Activate Tint")["run"]
+    assert check["env"]["CROSSTL_CONFORMANCE_MESA"] == "host"
+    assert not check.get("continue-on-error")
+    assert shlex.split(check["run"]) == [
+        "python",
+        "-m",
+        "tools.pytest_required",
+        "-q",
+        "-rs",
+        "tests/coverage/test_wgsl_reference.py::test_wgsl_barrier_reference_matches_only_the_unmodified_translation[rust]",
+    ]
+
+
 def test_linux_checks_the_interface_and_readback_of_each_spirv_compiler():
     path = WORKFLOW.with_name("coverage.yml")
     job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["linux"]
@@ -88,6 +133,8 @@ def test_each_vendor_checks_the_symbols_in_its_own_module():
 
 
 def test_optional_frontends_compile_the_original_programs_and_round_trips():
+    from tools.coverage.validators import HIP_ARCH
+
     job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["frontend-smoke"]
     coverage = yaml.safe_load(
         WORKFLOW.with_name("coverage.yml").read_text(encoding="utf-8")
@@ -95,6 +142,7 @@ def test_optional_frontends_compile_the_original_programs_and_round_trips():
     vendors = coverage["jobs"]["compute"]["steps"]
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["strategy"]["fail-fast"] is False
+    assert job["env"]["HCC_AMDGPU_TARGET"] == HIP_ARCH
     assert job["name"] == "Native frontend (${{ matrix.compiler }})"
     verify = _step(job, "Verify the compiler")
     assert verify["env"]["COMPILER"] == "${{ matrix.compiler }}"
@@ -107,6 +155,11 @@ def test_optional_frontends_compile_the_original_programs_and_round_trips():
             "CUDA/test_parameter_defaults.py::test_the_cuda_round_trip_compiles_with_nvcc",
             "CUDA/test_struct_methods.py::test_the_cuda_round_trip_compiles_with_nvcc",
             "HIP/test_struct_methods.py::test_the_round_trip_compiles[cuda]",
+        },
+        "hipcc": {
+            "HIP/test_hipcc_smoke.py",
+            "HIP/test_parameter_defaults.py::test_the_hip_round_trip_compiles_with_hipcc",
+            "HIP/test_struct_methods.py::test_the_round_trip_compiles[hip]",
         },
     }
     assert set(job["strategy"]["matrix"]["compiler"]) == set(expected)
@@ -124,9 +177,48 @@ def test_optional_frontends_compile_the_original_programs_and_round_trips():
         assert not setup.get("continue-on-error") and not check.get("continue-on-error")
         args = shlex.split(check["run"])
         assert args[:3] == ["python", "-m", "tools.pytest_required"]
-        assert {arg for arg in args if arg.startswith("tests/")} == {
-            f"tests/test_backend/test_{name}" for name in tests
+        language = {"nvcc": "cuda", "hipcc": "hip"}[compiler]
+        shared = {
+            f"CUDA/test_{name}.py::test_the_round_trip_compiles[{language}]"
+            for name in ("bit_intrinsics", "block_votes", "pointer_math_import")
         }
+        assert {arg for arg in args if arg.startswith("tests/test_backend/")} == {
+            f"tests/test_backend/test_{name}" for name in tests | shared
+        }
+        emitted = [arg for arg in args if arg.startswith("tests/test_translator/")]
+        assert len(emitted) == len(set(emitted))
+        assert (
+            f"tests/test_translator/test_cuda_hip_narrow_vector_names.py::test_{compiler}_accepts_narrow_vectors"
+            in emitted
+        )
+        cube = (
+            "tests/test_translator/test_codegen/test_hip_codegen.py::TestHipCodeGen::"
+            "test_hip_cube_array_texels_compile_with_separate_layers_and_faces"
+        )
+        assert (cube in emitted) == (compiler == "hipcc")
+        assert all(compiler in selector for selector in emitted if selector != cube)
+
+
+def test_metal_compares_and_copies_binary64_on_a_device():
+    parity = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][
+        "runtime-parity"
+    ]
+    assert any(
+        row["adapter"] == "metal" for row in parity["strategy"]["matrix"]["include"]
+    )
+    setup = _step(parity, "Install the Metal Python bindings")
+    check = _step(parity, "Run binary64 copies and comparisons on Metal")
+    assert parity["steps"].index(setup) < parity["steps"].index(check)
+    for step in (setup, check):
+        assert step["if"] == "matrix.adapter == 'metal'"
+        assert not step.get("continue-on-error")
+    assert "pyobjc-framework-Metal==" in setup["run"]
+    command = shlex.split(check["run"])
+    assert command[:3] == ["python", "-m", "tools.pytest_required"]
+    assert {arg for arg in command if arg.startswith("tests/")} == {
+        "tests/test_translator/test_metal_double_copies.py::test_metal_moves_nan_payloads_subnormals_and_signed_zero",
+        "tests/test_translator/test_metal_double_comparisons.py::test_metal_comparisons",
+    }
 
 
 def test_directx_parity_runs_with_the_provisioned_windows_smoke_job():
@@ -284,6 +376,7 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         *required,
         "tests/conformance/test_glsl_resources.py::test_coverage_compares_resource_reads_on_llvmpipe",
         "tests/conformance/test_glsl_resources.py::test_llvmpipe_compares_storage_writes",
+        "tests/conformance/test_vulkan_draw.py::test_lavapipe_draw_reads_every_pixel",
         "tests/conformance/test_vulkan_resources.py::test_coverage_compares_resource_reads_on_lavapipe",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_image_sample_counts",
         "tests/conformance/test_vulkan_resources.py::test_lavapipe_compares_storage_writes",

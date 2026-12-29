@@ -226,6 +226,48 @@ def test_only_cells_whose_ends_lower_to_spirv_run():
     assert execution.as_spirv("spirv", "OpCapability Shader") == "OpCapability Shader"
 
 
+@pytest.mark.parametrize("other", ["glsl", "hlsl", "rust", "slang", "spirv", "wgsl"])
+def test_es_pairs_run_only_direct_comparisons(other):
+    assert execution.runs_pair("gles", other)
+    assert execution.runs_pair(other, "gles")
+    assert not execution.stands_in("gles", other)
+
+
+@pytest.mark.parametrize(
+    "other", ["cuda", "hip", "metal", "mojo", "opencl", "webgl", "gles"]
+)
+def test_es_never_stands_in_for_a_different_source(other):
+    assert not execution.runs_pair(other, "gles")
+    assert not execution.runs_pair("gles", other)
+    assert not execution.stands_in(other, "gles")
+
+
+def test_es_compute_keeps_the_source_profile_and_needs_glslang(monkeypatch):
+    source = "#version 320 es\nprecision highp float;\n" + GLSL_SOURCE
+    seen = []
+
+    def lower(language, text, entry, **options):
+        seen.append((language, text, entry))
+        return "module", ""
+
+    monkeypatch.setattr(lowering, "lower", lower)
+    assert execution.as_spirv("gles", source) == "module"
+    assert seen == [("glsl", source, "main")]
+    feature = Feature("gles", "function", "abs", ABS)
+    pair = Result(
+        feature, PAIR, "supported", sources=(source, GLSL_SOURCE), into="hlsl"
+    )
+    assert execution.languages(pair) == ("gles", "hlsl")
+    monkeypatch.setattr(lowering, "can_lower", lambda language: language == "hlsl")
+    assert execution.unlowered([pair]) == ["gles to hlsl"]
+    assert execution.idle([pair]) == []
+    monkeypatch.setattr(
+        lowering, "can_lower", lambda language: language in {"glsl", "hlsl"}
+    )
+    assert execution.unlowered([pair]) == []
+    assert execution.idle([pair]) == ["gles to hlsl"]
+
+
 def test_a_cell_lowers_each_source_with_its_own_language(monkeypatch, tmp_path):
     lowered = []
 
@@ -382,6 +424,36 @@ def _spirv_runtime():
     except Exception:
         return False
     return any(available.available for _, available in selection.get("spirv", []))
+
+
+@pytest.mark.parametrize(("source", "target"), [("glsl", "gles"), ("gles", "glsl")])
+@pytest.mark.skipif(
+    not (validators.available("spirv") and lowering.can_lower("glsl")),
+    reason="spirv-val, glslang or spirv-dis is not installed",
+)
+@pytest.mark.skipif(not _spirv_runtime(), reason="no Vulkan runtime")
+def test_es_compute_pairs_compare_the_two_original_programs(source, target):
+    result = pairs.run_pair(
+        _loaded(source)["ceil"], source, target, _loaded(target)["ceil"]
+    )
+    assert result.outcome == "supported", result.detail
+    assert not result.reference
+    native, translated = result.sources
+    es = native if source == "gles" else translated
+    assert es.lstrip().startswith(("#version 310 es", "#version 320 es"))
+    assert execution.run([result], "opengles-llvmpipe") == ([result], [])
+    changed = replace(result, sources=(native, translated.replace("ceil(", "floor(")))
+    (same, wrong), used = execution.run([result, changed], workers=1)
+    assert used == [same.runtime] and same.runtime.startswith("vulkan-")
+    assert same.outcome == "supported", same.unrun
+    assert wrong.outcome == "wrong" and wrong.runtime == same.runtime
+    assert execution.DIVERGED in wrong.detail
+    assert "as SPIR-V from glslangValidator," in wrong.detail
+    data = report.build([wrong], [target], [], execute=True, cells=[(source, target)])
+    (cell,) = report.loads(report.dumps(data))["pairs"]
+    assert cell["executed"] == 1 and cell["executions"] == {wrong.runtime: 1}
+    assert cell["validator"] == "glslangValidator"
+    assert cell["features"][0]["runtime"] == wrong.runtime
 
 
 @pytest.mark.skipif(

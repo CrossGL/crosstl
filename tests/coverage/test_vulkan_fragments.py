@@ -1,0 +1,199 @@
+"""Fragment draw coverage, device evidence and independent pixel checks."""
+
+import os
+from dataclasses import replace
+
+import pytest
+
+from tests.conformance import runtimes
+from tests.conformance.interface import InterfaceChanged
+from tools.coverage import (
+    execution,
+    lowering,
+    probes,
+    runner,
+    validators,
+    vulkan_fragments,
+)
+from tools.coverage.model import Result
+
+from .construct_grammar import construct_feature
+from .execution_cases import SIN
+
+
+def _row(name="fragment", language="glsl"):
+    feature = construct_feature(language, name)
+    return Result(feature, "input", "supported", sources=("native", "translated"))
+
+
+@pytest.mark.parametrize("language", ["glsl", "hlsl", "slang", "spirv", "wgsl"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "fragment",
+        "discard",
+        "front-facing",
+        "fragment-coordinate",
+        "multiple-render-targets",
+    ],
+)
+def test_the_descriptor_free_fragment_templates_retain_both_sources(name, language):
+    result = _row(name, language)
+    assert runner._runs(result.feature, language)
+    assert execution.executable(result)
+    assert execution.executable(replace(result, direction="output"))
+
+
+def test_a_name_alone_cannot_request_a_fragment_draw():
+    row = _row()
+    for changes in (
+        dict(category="function"),
+        dict(name="fragment-depth"),
+        dict(signature=SIN.signature),
+        dict(target="vulkan"),
+        dict(extension="GL_EXT_nonuniform_qualifier"),
+        dict(stage="vertex"),
+        dict(language="metal"),
+        dict(language="gles"),
+    ):
+        assert not vulkan_fragments.accepts(
+            replace(row, feature=replace(row.feature, **changes))
+        )
+    assert not execution.executable(replace(row, reference="wgsl"))
+    assert not execution.executable(replace(row, into="metal"))
+    assert not execution.executable(replace(row, outcome="untested"))
+    assert not execution.executable(replace(row, sources=()))
+
+
+def test_a_draw_and_compute_cannot_stand_in_for_each_other():
+    draw = _row()
+    feature = replace(SIN, language="glsl")
+    source = probes.build(feature, "glsl").source
+    compute = Result(feature, "output", "supported", sources=(source, source))
+    for first, second in ((compute, draw), (draw, compute)):
+        assert execution.idle([first, replace(second, runtime="vulkan-lavapipe")]) == [
+            "glsl"
+        ]
+    [unchosen], devices = execution.run([draw], "d3d12-warp")
+    assert not devices and not unchosen.runtime
+    assert unchosen.unrun == vulkan_fragments.NOT_SELECTED
+    assert not execution.idle([unchosen])
+
+
+_INTERFACE = """OpEntryPoint Fragment %1 "main" %2 %3
+OpExecutionMode %1 OriginUpperLeft
+OpDecorate %2 Location 0
+OpDecorate %3 Location 0
+%4 = OpTypeFloat 32
+%5 = OpTypeVector %4 2
+%6 = OpTypeVector %4 4
+%7 = OpTypePointer Input %5
+%8 = OpTypePointer Output %6
+%2 = OpVariable %7 Input
+%3 = OpVariable %8 Output
+"""
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("Fragment", "Vertex"),
+        ("OriginUpperLeft", "OriginLowerLeft"),
+        ("OpDecorate %3 Location 0", "OpDecorate %3 Location 1"),
+        ("OpTypeVector %4 2", "OpTypeVector %4 3"),
+        ("OpTypeVector %4 4", "OpTypeVector %4 2"),
+        ("OpTypeFloat 32", "OpTypeFloat 16"),
+        ("OpDecorate %2 Location 0", "OpDecorate %2 Location 0\nOpDecorate %2 Flat"),
+        (
+            "OpDecorate %3 Location 0",
+            "OpDecorate %3 Location 0\nOpDecorate %9 Binding 1",
+        ),
+        (
+            "OpVariable %8 Output",
+            "OpVariable %8 Output\n%9 = OpVariable %10 PushConstant",
+        ),
+    ],
+)
+def test_fragment_abi_is_checked_before_pipeline_creation(before, after):
+    assert vulkan_fragments.entry(_INTERFACE, "fragment") == "main"
+    with pytest.raises(InterfaceChanged):
+        vulkan_fragments.entry(_INTERFACE.replace(before, after), "fragment")
+
+
+@pytest.mark.parametrize("length", [None, 255, 257, 512])
+def test_missing_or_malformed_pixels_cannot_be_comparisons(tmp_path, length):
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    record = {"status": "executed", "runtime": runtime.id, "device": runtime.expect}
+    if length is not None:
+        (tmp_path / "pixels.bin").write_bytes(bytes(length))
+    outputs = {}
+    evidence = vulkan_fragments._readback(
+        tmp_path / "execute.json", record, "00000-native", outputs, "fragment", runtime
+    )
+    assert evidence["outcome"] == "harness-error"
+    assert not outputs
+
+
+@pytest.mark.parametrize(
+    "failure", ["timeout", "runtime-error", "driver-rejected", "unavailable"]
+)
+def test_no_reference_means_no_comparison(monkeypatch, failure):
+    def rejected(items, selection, root):
+        record = {
+            "outcome": failure,
+            "runtime": "vulkan-lavapipe",
+            "execution": {"status": failure},
+        }
+        return {0: (record, record, {})}, "vulkan-lavapipe", {}
+
+    monkeypatch.setattr(vulkan_fragments, "run", rejected)
+    [row], _ = execution.run([_row()], "vulkan-lavapipe")
+    assert row.outcome == "supported" and not row.runtime
+    assert f"its native probe did not run ({failure})" in row.unrun
+    assert execution.idle([row]) == ["glsl"]
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+def test_lavapipe_detects_one_wrong_pixel_wrong_facing_and_changed_bindings():
+    device = runtimes.provision(runtimes.RUNTIMES["vulkan-lavapipe"])
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("the pinned GLSL and SPIR-V compilers are required")
+    rows = [
+        runner.run_output(construct_feature("glsl", name), "glsl")
+        for name in vulkan_fragments.PROBES
+    ]
+    assert all(r.sources and r.outcome == "supported" for r in rows)
+    front = next(r for r in rows if r.feature.name == "front-facing")
+    native, translated = front.sources
+    wrong = translated.replace("gl_FrontFacing", "!gl_FrontFacing")
+    reversed_winding = replace(front, sources=(native, wrong))
+    both_wrong = replace(
+        front, sources=(native.replace("gl_FrontFacing", "!gl_FrontFacing"), wrong)
+    )
+    mrt = next(r for r in rows if r.feature.name == "multiple-render-targets")
+    native, translated = mrt.sources
+    pixel = translated.replace(
+        "return;", "if (uv.x > 0.8 && uv.y > 0.8) extra.w = 0.0; return;"
+    )
+    moved = translated.replace("layout(location = 1) out", "layout(location = 3) out")
+    changed = [replace(mrt, sources=(native, s)) for s in (pixel, moved)]
+    checked, devices = execution.run(
+        [*rows, reversed_winding, both_wrong, *changed], "vulkan-lavapipe", workers=1
+    )
+    assert devices == ["vulkan-lavapipe"]
+    assert all(
+        r.runtime == devices[0] and r.outcome == "supported" for r in checked[:-4]
+    )
+    facing, untrusted, last, layout = checked[-4:]
+    assert execution.failure(facing.detail) == execution.DIVERGED
+    assert not untrusted.runtime and "its native probe diverged" in untrusted.unrun
+    assert "color 0 pixel (0, 0)" in untrusted.unrun
+    assert execution.failure(last.detail) == execution.DIVERGED
+    assert "1 output words differ. The first, word 127" in last.detail
+    assert execution.failure(layout.detail) == execution.REBOUND
+    for failure in (facing, last, layout):
+        assert failure.outcome == "wrong" and failure.runtime == devices[0]

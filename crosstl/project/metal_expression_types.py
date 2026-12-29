@@ -18,6 +18,11 @@ import functools
 import re
 from typing import Any, Iterator, Mapping, NamedTuple
 
+from crosstl.backend.Metal.enum_declarations import (
+    ENUM,
+    arithmetic_base,
+    enumerator_types,
+)
 from crosstl.backend.Metal.function_specialization import _normalize_metal_type_text
 from crosstl.backend.Metal.narrow_float_constants import metal_predefined_constant_type
 from crosstl.backend.Metal.operator_argument_types import (
@@ -104,7 +109,7 @@ class MetalSourceTypes:
 
     @property
     def constants(self) -> Mapping[str, str]:
-        """The type of each constant at program scope that has one type in the whole source."""
+        """The type of each constant and enumerator at program scope that has one type in the whole source."""
         if self._constants is None:
             found: dict[str, str] = {}
             conflicting = set()
@@ -119,11 +124,30 @@ class MetalSourceTypes:
                 if found.setdefault(match.group("name"), declared) != declared:
                     conflicting.add(match.group("name"))
             self._constants = {
-                name: declared
-                for name, declared in found.items()
-                if name not in conflicting
+                **enumerator_types(self.code),
+                **{
+                    n: declared for n, declared in found.items() if n not in conflicting
+                },
             }
         return self._constants
+
+    @functools.cached_property
+    def enum_bases(self) -> Mapping[str, str]:
+        """The arithmetic bases of unambiguous unscoped enumeration names."""
+        if "enum" not in self.source:
+            return {}
+        bases: dict[str, str] = {}
+        seen = set()
+        for match in ENUM.finditer(self.code):
+            name = match["name"]
+            if not name:
+                continue
+            if name in seen:
+                bases.pop(name, None)
+            elif (base := arithmetic_base(self.code, match)) is not None:
+                bases[name] = base
+            seen.add(name)
+        return bases
 
     def defines(self, function: str) -> bool:
         """Whether the source defines a function or function template of this name."""
@@ -333,7 +357,9 @@ class _Typer:
         if first.text in _ASSIGNMENTS:
             return self.infer(text[: first.start])
         if first.text in {"?", ":"}:
-            return infer_conditional_type(self.pre, text, self.infer)
+            return infer_conditional_type(
+                self.pre, text, self.infer, arithmetic_operand=self._arithmetic_operand
+            )
         starts = [0, *(operator.end for operator in selected)]
         ends = [*(operator.start for operator in selected), len(text)]
         parts = [text[start:end].strip() for start, end in zip(starts, ends)]
@@ -361,7 +387,17 @@ class _Typer:
         # Only a local array is known to live in thread storage. A member lives where its object does.
         return f"thread {element}*" if text in self.environment else None
 
+    def _arithmetic_operand(self, value: str | None) -> str | None:
+        """Keep bare enumerators typed until an operator requires a number."""
+        if value is None or not self.source_types.enum_bases:
+            return value
+        base = self.source_types.enum_bases.get(_value_type(value))
+        if base is None:
+            return value
+        return self.pre._promote_small_integral_scalar(base) or value
+
     def _combine(self, left: str | None, right: str | None, operator: str):
+        left, right = self._arithmetic_operand(left), self._arithmetic_operand(right)
         if operator in _BOOLEAN_OPERATORS:
             return self._boolean_type(left, right)
         if operator in {"<<", ">>"}:
@@ -440,8 +476,10 @@ class _Typer:
         if prefix in {"++", "--"}:
             return self.infer(operand)
         if prefix in {"+", "-"}:
-            return infer_unary_sign_type(self.pre, text, self.infer)
-        inferred = self.infer(operand)
+            return infer_unary_sign_type(
+                self.pre, text, lambda arg: self._arithmetic_operand(self.infer(arg))
+            )
+        inferred = self._arithmetic_operand(self.infer(operand))
         if prefix == "!":
             return self._boolean_type(inferred, inferred)
         return self._shift_type(inferred, "int")

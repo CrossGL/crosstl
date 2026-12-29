@@ -121,6 +121,7 @@ def _rank(finding: Finding) -> tuple:
         priority,
         not finding.direct_evidence,
         -finding.weight,
+        finding.order_prefix or finding.key,
         finding.key,
     )
 

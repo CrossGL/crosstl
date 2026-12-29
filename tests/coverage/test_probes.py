@@ -22,7 +22,7 @@ def test_crossgl_probe_reads_buffers_and_stores_the_result():
     assert "outp[i] = r;" in source
 
 
-@pytest.mark.parametrize("language", ["hlsl", "slang", "glsl"])
+@pytest.mark.parametrize("language", ["hlsl", "slang", "glsl", "gles"])
 @pytest.mark.parametrize(
     "intrinsic,spelling",
     [
@@ -32,7 +32,7 @@ def test_crossgl_probe_reads_buffers_and_stores_the_result():
     ],
 )
 def test_bit_queries_check_signedness_before_assignment(language, intrinsic, spelling):
-    glsl = language == "glsl"
+    glsl = language in ("glsl", "gles")
     name = spelling if glsl else intrinsic
     width = 3 if glsl else 2
     result = Type("int" if glsl else "uint", (width,))
