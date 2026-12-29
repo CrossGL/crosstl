@@ -36,6 +36,11 @@ WRITES = {
         "thread uchar* b = (thread uchar*)&s; b[1] = uchar(h[0]); h[1] = s; r = w;",
         {0: 0x12772212, 1: 0x1277, 4: 0x12772212},
     ),
+    "nested byte pointers with the same name": (
+        "thread uchar* b = (thread uchar*)&w; b[0] = 0xAA; "
+        "if (in[2] != 0) { thread uchar* b = (thread uchar*)&s; b[1] = 0xBB; } b[1] = 0xCC;",
+        {0: 0x4433CCAA, 1: 0xBB77},
+    ),
     "a signed byte": ("((thread char*)&w)[0] = -2;", {0: 0x443322FE}),
     "compound assignments": (
         "thread ushort* h = (thread ushort*)&w; h[0] += 0xF000; h[1] *= 2;",
@@ -73,3 +78,39 @@ def test_a_part_of_a_local_variable_is_written(tmp_path, target, name):
     source = _KERNEL.format(body=body)
     _read, written = kernel_values(tmp_path, source, target, buffers, 1)
     assert [hex(v) for v in written] == [hex(v) for v in expected]
+
+
+@pytest.mark.parametrize("suffix", [".cu", ".hip"])
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "if (blockIdx.x != 0) { uint8_t *slot = (uint8_t *)&second; slot[1] = 34; }",
+        "int n = blockIdx.x; for (uint8_t *slot = (uint8_t *)&second; n > 0; --n) { slot[1] = 34; }",
+    ],
+    ids=["block", "loop"],
+)
+def test_a_shadowing_byte_pointer_only_writes_its_own_word(tmp_path, suffix, inner):
+    source = f"""
+#include <cstdint>
+__global__ void check(const uint32_t* src, uint32_t* dst) {{
+    uint32_t first = src[0], second = src[1];
+    uint8_t *slot = (uint8_t *)&first;
+    slot[0] = 17;
+    {inner}
+    slot[2] = 51;
+    dst[2 * blockIdx.x] = first;
+    dst[2 * blockIdx.x + 1] = second;
+}}
+"""
+    words = [0xAAAAAAAA, 0xBBBBBBBB]
+    guard = 0xDEDE3333
+    inputs, outputs = kernel_values(
+        tmp_path,
+        source,
+        "vulkan",
+        [("I", words), ("I", [0, 0, 0, 0, guard])],
+        2,
+        suffix=suffix,
+    )
+    assert inputs == words
+    assert outputs == [0xAA33AA11, 0xBBBBBBBB, 0xAA33AA11, 0xBBBB22BB, guard]

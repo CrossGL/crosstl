@@ -378,16 +378,23 @@ class _Views(ScopedWalker):
             # including removed declarations, instead of copying the whole body.
             self.unwritten = {}
             self.changes = []
+            self.removed = {}
+            self.loop_initializers = []
             self.recheck = None
             super().run(function, stage)
-            if not self.pointers:
+            if not self.removed:
                 return
+            names = set(self.removed.values())
             left = {
                 node.name
                 for node in _nodes(function.body)
-                if isinstance(node, A.IdentifierNode) and node.name in self.pointers
+                if isinstance(node, A.IdentifierNode) and node.name in names
             }
             if not left:
+                # A missing for initializer has no child slot to restore
+                # on a retry. Drop it only once all uses have a form.
+                for loop in self.loop_initializers:
+                    loop.init = None
                 return
             # An access through these pointers has no form on the variable, so none of theirs is rewritten.
             self.kept |= left
@@ -407,6 +414,8 @@ class _Views(ScopedWalker):
         scoped = isinstance(node, (A.BlockNode, A.ForNode))
         if scoped:
             self.scope.push()
+            outer = self.pointers
+            self.pointers = outer.copy()
         for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             if _is_step(child) and _is_statement(node, field):
@@ -426,17 +435,19 @@ class _Views(ScopedWalker):
             self._walk(child)
         if isinstance(node, A.VariableNode):
             self.scope.declare(node.name, node.var_type)
+            # Every declaration hides an older binding, even a declaration
+            # whose initializer is not a view of a local variable.
+            self.pointers.pop(node.name, None)
             self._note_pointer(node)
-        if isinstance(node, A.BlockNode) and self.pointers:
-            kept = [
-                s
-                for s in node.statements
-                if not (isinstance(s, A.VariableNode) and s.name in self.pointers)
-            ]
+        if isinstance(node, A.BlockNode) and self.removed:
+            kept = [s for s in node.statements if id(s) not in self.removed]
             if len(kept) != len(node.statements):
                 self.changes.append((node, "statements", None, node.statements))
                 node.statements = kept
+        elif isinstance(node, A.ForNode) and id(node.init) in self.removed:
+            self.loop_initializers.append(node)
         if scoped:
+            self.pointers = outer
             self.scope.pop()
 
     # Pointers -----------------------------------------------------------------------------------------------------
@@ -467,6 +478,9 @@ class _Views(ScopedWalker):
             self.function, node.name
         ):
             return
+        # A different block may declare the same name. Only this
+        # declaration can be dropped with the accesses that we replaced.
+        self.removed[id(node)] = node.name
         self.pointers[node.name] = pointer._replace(pointee=pointee)
 
     def _pointer(self, node):

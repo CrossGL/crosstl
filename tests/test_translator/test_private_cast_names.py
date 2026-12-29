@@ -151,3 +151,50 @@ def test_later_declaration_keeps_an_escaped_or_shadowed_pointer(pointer, escape)
         n for n in function.walk() if isinstance(n, A.VariableNode) and n.name == "y"
     ]
     assert read.initial_value.operand.name == pointer
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "if (n > 0) { uint16_t* part=(uint16_t*)&b; part[0]=1u; }",
+        "for (uint16_t* part=(uint16_t*)&b; n > 0; --n) { part[0]=1u; }",
+    ],
+)
+def test_outer_view_is_restored_after_a_shadowing_block_or_loop(inner):
+    function = _lower(
+        "uint a=1u; uint b=2u; uint16_t* part=(uint16_t*)&a;" + inner + "part[0]=2u;"
+    )
+    assert not any(isinstance(n, A.PointerReinterpretNode) for n in function.walk())
+    assert [
+        node.arguments[0].name
+        for node in function.walk()
+        if isinstance(node, A.FunctionCallNode)
+        and call_name(node).startswith("cgl_view_store_")
+    ] == ["b", "a"]
+
+
+def test_a_dynamic_write_keeps_the_for_initializer_and_all_its_uses():
+    function = _lower(
+        "uint bits=1u; for (uint16_t* part=(uint16_t*)&bits; n > 0; --n) "
+        "{ part[0]=1u; part[n]=2u; }"
+    )
+    [loop] = [node for node in function.walk() if isinstance(node, A.ForNode)]
+    assert loop.init.name == "part"
+    assert isinstance(loop.init.initial_value, A.PointerReinterpretNode)
+    stores = [n for n in loop.body.walk() if isinstance(n, A.AssignmentNode)]
+    assert [s.target.array_expr.name for s in stores] == ["part", "part"]
+
+
+def test_a_shadowing_scalar_keeps_its_initializer():
+    function = _lower(
+        "uint bits=1u; float* value=(float*)&bits;"
+        "if (n > 0) { float value=side_effect(); } float result=*value;"
+    )
+    assert [
+        call_name(node)
+        for node in function.walk()
+        if isinstance(node, A.FunctionCallNode)
+    ] == [
+        "side_effect",
+        "asfloat",
+    ]
