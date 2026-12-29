@@ -113,8 +113,12 @@ def _rank(found, wanted, parameter):
     """
     if found == wanted:
         return 0
-    if not isinstance(found, HubType) or not isinstance(wanted, HubType):
+    if not isinstance(found, HubType):
         return None
+    if not isinstance(wanted, HubType):
+        # ``bfloat16`` is no type of the hub: an integer converts to it as to ``float``.
+        scalar = found.lanes == 1 and found.kind in ("i", "u")
+        return 3 if scalar and str(wanted) == "bfloat16" else None
     written = _WRITTEN & {str(q).lower() for q in parameter.qualifiers or []}
     if written or found.lanes != wanted.lanes or "b" in (found.kind, wanted.kind):
         return None
