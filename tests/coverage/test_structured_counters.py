@@ -45,7 +45,13 @@ def _result(name, target):
     [
         (name, target, slot)
         for name in (APPEND, INCREMENT)
-        for target, slot in (("glsl", 9), ("slang", 9), ("spirv", 2), ("wgsl", 2))
+        for target, slot in (
+            ("gles", 9),
+            ("glsl", 9),
+            ("slang", 9),
+            ("spirv", 2),
+            ("wgsl", 2),
+        )
     ]
     + [(APPEND, "rust", 2)],
 )
@@ -196,6 +202,9 @@ def test_only_known_matrix_layouts_get_writable_buffers():
     assert not buffer_probe(_result(CONSUME, "rust"))
     assert not buffer_probe(_result(DECREMENT, "rust"))
     assert not buffer_probe(_result(CONSUME, "glsl"))
+    assert not buffer_probe(_result(CONSUME, "gles"))
+    assert not buffer_probe(_result(DECREMENT, "gles"))
+    assert not buffer_probe(_result(APPEND, "gles"), via_spirv=False)
     assert not buffer_probe(replace(candidate, direction="input"))
 
 
