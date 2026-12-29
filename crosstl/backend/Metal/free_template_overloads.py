@@ -25,6 +25,7 @@ name to a parameter of any type. Every overload then fits, and the call used to 
 * Of two viable functions, the one that converts no argument worse and at least one better is selected
   ([over.match.best]/2.1). Two conversions are compared only where both parameters are built-in values, or pointers to
   one type that differ in ``const``.
+* Otherwise the most specialized template is selected (overload_partial_order.py).
 
 An address space, a type or a signature that isn't known rules nothing out, and more than one candidate that remains is
 returned as it is, so the caller still refuses the call.
@@ -35,6 +36,7 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping, Sequence
 
+from .overload_partial_order import most_specialized_templates
 from .overload_precedence import _builtin_value_type
 
 __all__ = ["select_template_matches"]
@@ -398,4 +400,14 @@ def select_template_matches(
         others = [other for other in viable if other[0] is not match]
         if all(_outranks(ranks, other) for _match, other in others):
             return [match]
+    best = most_specialized_templates(
+        pre,
+        [
+            (match[0], match)
+            for match, ranks in viable
+            if not any(_outranks(other, ranks) for _match, other in viable)
+        ],
+    )
+    if len(best) == 1:
+        return [best[0][1]]
     return [match for match, _ranks in viable] or list(matches)

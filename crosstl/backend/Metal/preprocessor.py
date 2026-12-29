@@ -87,6 +87,7 @@ from .function_arguments import (
     static_member_function_argument,
     undeduced_argument_positions,
 )
+from .function_homonyms import distinct_function_homonyms
 from .function_name_literals import expand_function_names
 from .function_references import function_references_as_pointers
 from .function_specialization import (
@@ -504,7 +505,8 @@ class MetalPreprocessor(
         code = mark_pragma_packed_structs(self, code)
         code = normalize_typedef_declarators(code)
         code = flatten_template_template_parameters(self, code)
-        code = lift_member_types(distinct_struct_homonyms(code))
+        code = distinct_function_homonyms(distinct_struct_homonyms(code))
+        code = lift_member_types(code)
         code = declare_inherited_values(code)
         return unqualified_enumerations(code)
 

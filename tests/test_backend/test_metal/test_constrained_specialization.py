@@ -121,9 +121,10 @@ kernel void select_body""",
         .replace("= update_value(values", "= nested::update_value(values")
     )
     output = MetalPreprocessor().preprocess(text)
-    assert "= ::nested::update_value_float(values" in output
+    # The global template keeps the name, so this one gets its namespace's.
+    assert "= ::nested::nested_update_value_float(values" in output
     assert (
-        "namespace nested {\ninline float update_value_float(device float* values, "
+        "namespace nested {\ninline float nested_update_value_float(device float* values, "
         "float value, uint index) {\n    return values[index] * value;\n}\n}"
     ) in output
 

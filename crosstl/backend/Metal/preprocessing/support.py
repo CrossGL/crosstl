@@ -333,6 +333,7 @@ class MetalTemplateSpecializationError(ValueError):
         caller_specialization: Optional[str] = None,
         callee_template: Optional[str] = None,
         requested_arguments: Optional[Tuple[str, ...]] = None,
+        ambiguous: bool = False,
     ):
         super().__init__(message)
         self.limit = limit
@@ -349,6 +350,8 @@ class MetalTemplateSpecializationError(ValueError):
         self.caller_specialization = caller_specialization
         self.callee_template = callee_template
         self.requested_arguments = requested_arguments
+        #: The Metal compiler may refuse the call too, so no instance settles it.
+        self.ambiguous = ambiguous
 
 
 class MetalStaticAssertionError(ValueError):

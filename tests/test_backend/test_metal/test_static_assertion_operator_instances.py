@@ -6,6 +6,8 @@ condition needs the operator instantiations it calls even when no concrete funct
 
 import re
 
+import pytest
+
 import crosstl
 from crosstl.backend.Metal.preprocessor import MetalPreprocessor
 from crosstl.backend.Metal.static_assertion_sources import (
@@ -110,3 +112,37 @@ def test_condition_scan_without_assertions_is_empty():
         concrete_static_assertion_conditions(preprocessor, "kernel void k() {}", [])
         == []
     )
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "metal", "wgsl"])
+def test_an_assertion_hides_no_static_method_template(tmp_path, target):
+    source = tmp_path / "assertion.metal"
+    source.write_text("""#include <metal_stdlib>
+using namespace metal;
+static_assert(2 <= 3, "too large");
+template <bool R>
+struct Spread {
+  template <typename T> static T finish(T v) { return R ? v * 2 : v; }
+};
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  out[i] = Spread<true>::finish(float(i));
+}
+""")
+
+    code = crosstl.translate(str(source), target, format_output=False)
+
+    assert "Spread_true" in code
+    assert "finish_" in code
+
+
+def test_a_false_assertion_beside_a_static_method_template_is_reported(tmp_path):
+    source = tmp_path / "assertion.metal"
+    source.write_text("""#include <metal_stdlib>
+using namespace metal;
+template <bool R> struct Spread { template <typename T> static T finish(T v) { return v; } };
+static_assert(4 <= 3, "too large");
+kernel void k(device float* out [[buffer(0)]]) { out[0] = Spread<true>::finish(1.0f); }
+""")
+
+    with pytest.raises(ValueError, match="too large"):
+        crosstl.translate(str(source), "directx", format_output=False)

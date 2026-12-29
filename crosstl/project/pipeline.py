@@ -62,6 +62,15 @@ from crosstl.backend.Metal.concrete_qualified_aliases import (
     resolve_instance_qualified_type_aliases,
 )
 from crosstl.backend.Metal.declarator_lists import declarator_statements
+from crosstl.backend.Metal.declared_overloads import (
+    DeclaredOverloads,
+    declared_overload_results,
+)
+from crosstl.backend.Metal.deduction_arguments import (
+    deduced_array_extents,
+    plain_array_type,
+    vector_argument_for_parameter,
+)
 from crosstl.backend.Metal.defaulted_template_arguments import (
     primary_template_structs_by_name,
 )
@@ -105,6 +114,10 @@ from crosstl.backend.Metal.post_member_helpers import (
     lower_members_before_post_member_helpers,
 )
 from crosstl.backend.Metal.return_type_enablers import fold_concrete_enablers
+from crosstl.backend.Metal.simd_group_template_overloads import (
+    library_outranks_match,
+    overloads_simd_group_function,
+)
 from crosstl.backend.Metal.template_hiding_objects import (
     rename_template_hiding_objects,
 )
@@ -15067,6 +15080,14 @@ def _materialize_inherited_source_template_helpers(
         preprocessor, materialized, list(templates_by_name.values())
     )
 
+    function_spans_by_name: dict[str, list[tuple[int, int]]] = {}
+    template_spans = preprocessor._find_template_declaration_spans(materialized)
+    for function in preprocessor._find_non_template_function_definitions(
+        materialized,
+        template_spans,
+    ):
+        function_spans_by_name.setdefault(function.name, []).append(function.span)
+
     def helper_calls(caller: Any) -> list[str]:
         return sorted(
             name
@@ -15085,6 +15106,8 @@ def _materialize_inherited_source_template_helpers(
         if (
             template is None
             or template_name_counts.get(name, 0) != 1
+            or name in function_spans_by_name
+            or overloads_simd_group_function(template)
             or _is_metal_entry_template(template)
         ):
             # Name-only inherited bindings cannot identify one declaration from
@@ -15226,14 +15249,6 @@ def _materialize_inherited_source_template_helpers(
                 )
             )
         return materialized_name
-
-    function_spans_by_name: dict[str, list[tuple[int, int]]] = {}
-    template_spans = preprocessor._find_template_declaration_spans(materialized)
-    for function in preprocessor._find_non_template_function_definitions(
-        materialized,
-        template_spans,
-    ):
-        function_spans_by_name.setdefault(function.name, []).append(function.span)
 
     # All contexts see the same materialized text until the replacements are
     # applied. A generated child above has its own source and needs a fresh cache.
@@ -15447,6 +15462,63 @@ def _metal_template_function_parameter_types(
     return parameter_types
 
 
+def _declared_overload_outranks(
+    preprocessor: Any,
+    declared_overloads: DeclaredOverloads,
+    template: Any,
+    template_arguments: Sequence[str],
+    call_arguments: Sequence[str],
+    type_environment: Mapping[str, str],
+    return_types: Mapping[str, str],
+) -> bool:
+    """Whether a function that is no template is the better match for a call that ``template`` can take too."""
+    if not declared_overloads.signatures:
+        return False
+    return declared_overloads.outrank(
+        template,
+        template_arguments,
+        _metal_function_parameter_declarations(
+            preprocessor, _metal_template_header(template)
+        ),
+        [
+            _metal_expression_type(
+                preprocessor, argument, type_environment, return_types
+            )
+            for argument in call_arguments
+        ],
+    )
+
+
+def _simd_group_library_outranks(
+    preprocessor: Any,
+    source: str,
+    name: str,
+    span: tuple[int, int],
+    call_arguments: Sequence[str],
+    type_environment: Mapping[str, str],
+    return_types: Mapping[str, str],
+    template: Any,
+    template_arguments: Sequence[str],
+) -> bool:
+    """Whether a call that ``template`` can take calls the library's SIMD-group function of that name."""
+    if not overloads_simd_group_function(template):
+        return False
+    argument_types = [
+        _metal_expression_type(preprocessor, argument, type_environment, return_types)
+        for argument in call_arguments
+    ]
+    return library_outranks_match(
+        preprocessor,
+        source,
+        name,
+        span,
+        call_arguments,
+        argument_types,
+        template,
+        template_arguments,
+    )
+
+
 def _metal_find_implicit_template_function_calls(
     preprocessor: Any,
     source: str,
@@ -15476,6 +15548,7 @@ def _metal_find_implicit_template_function_calls(
     known_return_types = MetalReturnTypes(return_types or {})
     # Deduction compares an argument's trailing defaulted template arguments with the declared defaults.
     template_structs_by_name: dict[str, Any] | None = None
+    declared_overloads: DeclaredOverloads | None = None
     library_calls = LibraryCallVisibility(
         preprocessor,
         source,
@@ -15577,6 +15650,31 @@ def _metal_find_implicit_template_function_calls(
                 decay_local_array_arguments=decay_local_array_arguments,
             )
             if inferred_arguments:
+                if declared_overloads is None:
+                    declared_overloads = DeclaredOverloads(
+                        preprocessor, source, excluded_spans, templates_by_name
+                    )
+                if _declared_overload_outranks(
+                    preprocessor,
+                    declared_overloads,
+                    template,
+                    inferred_arguments,
+                    arguments,
+                    call_type_environment,
+                    known_return_types,
+                ) or _simd_group_library_outranks(
+                    preprocessor,
+                    source,
+                    ident,
+                    (call_position, call_position + consumed),
+                    arguments,
+                    call_type_environment,
+                    known_return_types,
+                    template,
+                    inferred_arguments,
+                ):
+                    i += consumed
+                    continue
                 calls.append(
                     (
                         ident,
@@ -16514,6 +16612,8 @@ def _collect_metal_template_type_bindings(
         )
 
     expected_element = _metal_array_element_type(expected)
+    if expected_element is not None:
+        actual = plain_array_type(preprocessor, actual)
     actual_element = _metal_array_element_type(actual)
     # Function-call array decay binds a pointer parameter through the array's
     # element type while retaining the existing template conflict checks.
@@ -16536,6 +16636,12 @@ def _collect_metal_template_type_bindings(
             template_structs_by_name=template_structs_by_name,
         )
     if expected_element is not None and actual_element is not None:
+        extents = deduced_array_extents(expected, actual, template_parameters)
+        if extents is None or not all(
+            _metal_merge_template_binding(bindings, parameter, extent)
+            for parameter, extent in extents
+        ):
+            return False
         return _collect_metal_template_type_bindings(
             preprocessor,
             expected_type=expected_element,
@@ -16552,6 +16658,7 @@ def _collect_metal_template_type_bindings(
     ):
         return False
 
+    actual = vector_argument_for_parameter(expected, actual)
     expected_base, expected_args = _metal_generic_type_parts(preprocessor, expected)
     # Concrete struct materialization replaces `Tile<T, M, N>` with a sanitized
     # identifier. Recover its recorded source arguments before structural
@@ -18840,6 +18947,7 @@ def _infer_plain_template_helper_matches(
         tuple[Mapping[str, Sequence[Any]], int, str]
     ] = (),
     decay_local_array_arguments: bool = True,
+    declared_overloads: DeclaredOverloads | None = None,
 ) -> list[tuple[Any, list[str], list[tuple[str, str, bool]]]]:
     matches: list[tuple[Any, list[str], list[tuple[str, str, bool]]]] = []
     for template in candidate_templates:
@@ -18978,6 +19086,20 @@ def _infer_plain_template_helper_matches(
             preprocessor,
             _metal_template_header(template),
         )
+        if (
+            declared_overloads is not None
+            and not explicit_template_arguments
+            and _declared_overload_outranks(
+                preprocessor,
+                declared_overloads,
+                template,
+                arguments,
+                call_arguments,
+                type_environment,
+                return_types,
+            )
+        ):
+            return []
         matches.append((template, arguments, parameter_declarations))
     if not matches and candidate_templates:
         typed_arguments = _with_typed_constants(
@@ -19000,6 +19122,7 @@ def _infer_plain_template_helper_matches(
                 static_values,
                 template_argument_alias_contexts,
                 decay_local_array_arguments,
+                declared_overloads,
             )
     if len(matches) > 1 and template_argument_alias_contexts:
         argument_types = [
@@ -19056,7 +19179,7 @@ def _metal_reachable_function_return_types(
     source: str,
     template_spans: Sequence[tuple[int, int]],
     reachable_function_spans: Sequence[tuple[int, int]],
-) -> dict[str, str]:
+) -> MetalReturnTypes:
     # A call's type is its selected overload's return type. Without overload
     # resolution here, a name is typed only when every definition of it states
     # the same return type and no function template shares the name; otherwise
@@ -19064,6 +19187,7 @@ def _metal_reachable_function_return_types(
     reachable = set(reachable_function_spans)
     declared: dict[str, set[str | None]] = {}
     reached: set[str] = set()
+    definitions: dict[str, list[tuple[Any, str | None]]] = {}
     for function in preprocessor._find_non_template_function_definitions(
         source,
         list(template_spans),
@@ -19074,19 +19198,29 @@ def _metal_reachable_function_return_types(
             function.name,
         )
         declared.setdefault(function.name, set()).add(return_type or None)
+        definitions.setdefault(function.name, []).append((function, return_type))
         if function.span in reachable:
             reached.add(function.name)
-    template_names = {
-        template.name for template in preprocessor._find_template_functions(source)
-    }
-    return {
+    templates: dict[str, list[Any]] = {}
+    for template in preprocessor._find_template_functions(source):
+        templates.setdefault(template.name, []).append(template)
+    types = {
         name: next(iter(return_types))
         for name, return_types in sorted(declared.items())
         if name in reached
-        and name not in template_names
+        and name not in templates
         and len(return_types) == 1
         and None not in return_types
     }
+    return MetalReturnTypes(
+        types,
+        declared_overload_results(
+            preprocessor,
+            source,
+            {name: definitions[name] for name in reached if name not in types},
+            templates,
+        ),
+    )
 
 
 def _qualified_template_names(template: Any) -> list[str]:
@@ -19226,12 +19360,16 @@ def _materialize_plain_template_helper_calls(
             )
         )
         concrete_function_names = {function.name for function in functions}
+        declared_overloads = DeclaredOverloads(
+            preprocessor, working, template_spans, {t.name for t in templates}
+        )
         class_scopes = class_scope_definitions(preprocessor, working)
         functions = functions + class_scopes
         reachable = {*reachable_function_spans, *(scope.span for scope in class_scopes)}
         replacements: list[tuple[int, int, str]] = []
         new_materializations: list[str] = []
         unresolved_template_names: set[str] = set()
+        undecided_names: set[str] = set()
 
         active_materializations: set[tuple[str, tuple[str, ...], tuple[str, ...]]] = (
             set()
@@ -19460,6 +19598,7 @@ def _materialize_plain_template_helper_calls(
                             ),
                             template_argument_alias_contexts=child_alias_contexts,
                             decay_local_array_arguments=decay_local_array_arguments,
+                            declared_overloads=declared_overloads,
                         )
                         if len(inferred_matches) != 1:
                             child_calls += _template_calls_in_arguments(
@@ -19540,6 +19679,7 @@ def _materialize_plain_template_helper_calls(
                     include_struct_members=include_struct_members,
                 )
                 call_alias_contexts = ((local_constant_type_aliases, span[0], working),)
+                chosen_before = len(declared_overloads.chosen)
                 inferred_matches = _infer_plain_template_helper_matches(
                     preprocessor,
                     candidate_templates,
@@ -19560,7 +19700,24 @@ def _materialize_plain_template_helper_calls(
                     ),
                     template_argument_alias_contexts=call_alias_contexts,
                     decay_local_array_arguments=decay_local_array_arguments,
+                    declared_overloads=declared_overloads,
                 )
+                if (
+                    len(inferred_matches) == 1
+                    and not template_arguments
+                    and _simd_group_library_outranks(
+                        preprocessor,
+                        working,
+                        function_name,
+                        span,
+                        call_arguments,
+                        call_type_environment,
+                        return_types,
+                        *inferred_matches[0][:2],
+                    )
+                ):
+                    materialized_template_names.add(function_name)
+                    continue
                 if len(inferred_matches) != 1:
                     calls += _template_calls_in_arguments(
                         preprocessor,
@@ -19588,6 +19745,8 @@ def _materialize_plain_template_helper_calls(
                         inferred_matches or function_name not in concrete_function_names
                     ):
                         unresolved_template_names.add(function_name)
+                    elif len(declared_overloads.chosen) == chosen_before:
+                        undecided_names.add(function_name)
                     continue
                 template, arguments, parameter_declarations = inferred_matches[0]
                 materialized_name = ensure_plain_helper(
@@ -19603,9 +19762,11 @@ def _materialize_plain_template_helper_calls(
             return (
                 working,
                 specialization_records,
-                materialized_template_names
-                - unresolved_template_names
-                - _template_names_with_qualified_calls(
+                (
+                    materialized_template_names
+                    # A template whose calls all mean a function that is no template needs no instance.
+                    | (set(declared_overloads.chosen) - undecided_names)
+                ) - unresolved_template_names - _template_names_with_qualified_calls(
                     preprocessor, working, templates
                 ),
                 materialized_names,
@@ -23013,6 +23174,11 @@ def _project_template_materialization_for_artifact(
         assertion_source = assertion_preprocessor._lower_struct_member_functions(
             assertion_source
         )
+        if re.search(
+            r"\btemplate\b",
+            assertion_preprocessor._mask_comments_and_literals(assertion_source),
+        ):
+            return None  # The assertions hold. The reader instantiates the templates of structures.
         if not assertion_source.endswith("\n"):
             assertion_source += "\n"
         return ProjectTemplateMaterializedSource(

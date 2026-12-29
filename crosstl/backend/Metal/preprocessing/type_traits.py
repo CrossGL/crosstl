@@ -17,6 +17,7 @@ from ..category_traits import (
     evaluate_category_trait,
 )
 from ..enumerator_values import with_enumerator_values
+from ..overload_partial_order import most_specialized_methods
 from ..trait_alias_templates import (
     expand_trait_alias_templates,
     find_trait_alias_templates,
@@ -1105,6 +1106,7 @@ class MetalTypeTraitMixin:
         type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]] = None,
         position: int = 0,
         lookup_position: Optional[int] = None,
+        argument_types: Optional[Sequence[Optional[str]]] = None,
     ) -> Optional[Tuple[_MetalStructMethod, Dict[str, str]]]:
         # Pick the unique overload whose SFINAE constraints ALL evaluate true for
         # that overload's bindings. Returns None when zero or more than one
@@ -1134,6 +1136,8 @@ class MetalTypeTraitMixin:
                     enabled.append((overload, bindings))
             except self._UnrecognizedConstraint:
                 return None
+        if len(enabled) > 1 and argument_types is not None:
+            enabled = most_specialized_methods(self, enabled, argument_types)
         if len(enabled) == 1:
             return enabled[0]
         return None
