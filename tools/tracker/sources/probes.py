@@ -27,6 +27,7 @@ from tools.coverage import (
     ir,
     linking,
     pairs,
+    storage_writes,
     validators,
 )
 from tools.coverage.model import Feature
@@ -85,14 +86,17 @@ _INVALID_EMISSION = re.compile(
 )
 
 
-def _reference_check(reason: str) -> bool:
+def _reference_check(reason: str, *, output_only: bool = False) -> bool:
     """The native shader executed and failed an explicit expected-value or guard check."""
     header, _, detail = reason.partition("\n")
     match = _RUNTIME.fullmatch(header)
     if not match or "No second run repeats the kernel" in reason:
         return False
     message = match[2]
-    return message == "its native probe changed an input or the output guard" or (
+    return (
+        not output_only
+        and message == "its native probe changed an input or the output guard"
+    ) or (
         message == "its native probe diverged from the expected output"
         and bool(detail.strip())
     )
@@ -155,6 +159,17 @@ class _Probe:
 
     @property
     def checker(self) -> str:
+        # The Vulkan image-store oracle checks the source image independently
+        # of the target. Each target must still supply its own comparison to recover.
+        if (
+            self.runtime == "vulkan-lavapipe"
+            and execution.runs_pair(self.source, self.language)
+            and storage_writes.image_store(
+                Feature(self.source, self.category, self.name, None)
+            )
+            and _reference_check(self.reason, output_only=True)
+        ):
+            return self.source
         # Four targets share one Slang reference and one independent host
         # calculation. Keep the per-target markers for recovery, even when
         # the same failed reference prevents all four comparisons.
