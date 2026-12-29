@@ -532,3 +532,39 @@ def test_backend_ports_build_kernel_and_the_variant_selection():
     adapter = (HOST / "prepare.py").read_text(encoding="utf-8")
     assert '"crosstl_compiled.inc": (HERE / "compiled.inc").read_bytes(),' in adapter
     assert '"Compiled", "DivMod", "Quantize"' in adapter
+
+
+@pytest.mark.parametrize(
+    "step, expected",
+    [
+        ("cast_to<float>(tmp_A)", ()),
+        ("Abs()(tmp_A)", ("unary_ops",)),
+        ("Add()(tmp_A, tmp_B)", ("binary_ops",)),
+        ("Select()(tmp_D, tmp_B, tmp_A)", ("ternary_ops",)),
+    ],
+)
+def test_directx_translates_only_the_operation_headers_used(step, expected):
+    source = CONTIGUOUS_SOURCE.replace("Add()(tmp_A, tmp_B)", step).replace(
+        "Multiply()(tmp_E, tmp_D)", "cast_to<float>(tmp_E)"
+    )
+    source = source.replace(
+        "auto tmp_D = static_cast<float>(2);", "bool tmp_D = cast_to<bool>(tmp_A);"
+    )
+    translated = packages.translation_source("directx", CONTIGUOUS, source)
+    prefix = "".join(
+        f'#include "mlx/backend/metal/kernels/{name}.h"\n'
+        for name in ("utils", *expected)
+    )
+    assert translated == prefix + source.removeprefix(layout.PREAMBLE)
+    assert layout.operations(translated) == layout.operations(source)
+    for target in ("opengl", "metal"):
+        assert packages.translation_source(target, CONTIGUOUS, source) == source
+
+
+def test_directx_keeps_all_headers_for_mixed_tapes():
+    assert (
+        packages.translation_source("directx", STRIDED, STRIDED_SOURCE)
+        == STRIDED_SOURCE
+    )
+    with pytest.raises(ValueError, match="pinned MLX headers"):
+        packages.translation_source("directx", STRIDED, STRIDED_SOURCE[1:])

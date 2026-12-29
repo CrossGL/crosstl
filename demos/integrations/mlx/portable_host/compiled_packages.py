@@ -63,6 +63,30 @@ def profiles(source):
     return tuple(sorted(selected.items()))
 
 
+def translation_source(target, entry, source):
+    """Keep the original MLX tape for the cache, and derive its translation input."""
+    if target != "directx":
+        return compiled_inputs.translation_source(target, entry, source)
+
+    # build_kernel includes the entire elementwise library even for a single
+    # operation. Casts and layout helpers live in utils. The operation kind
+    # comes from the parsed argument list of each call, not the result type.
+    body = source.removeprefix(compiled_layout.PREAMBLE)
+    if body == source:
+        raise ValueError("Compiled source lacks the pinned MLX headers")
+    kinds = {kind for kind, _, _ in compiled_layout.operations(source)}
+    utils, unary, binary, ternary = compiled_layout.PREAMBLE.splitlines(keepends=True)
+    return "".join(
+        (
+            utils,
+            unary if "v_" in kinds else "",
+            binary if "vv_" in kinds else "",
+            ternary if "ternary_v" in kinds else "",
+            body,
+        )
+    )
+
+
 def project_config(root, work, target, entry, options):
     """The single-entry project for a generated source in ``work``."""
     path = f"{work}/{SOURCE_FILE}"
@@ -182,7 +206,7 @@ class CompiledPackageCache:
         data = (directory / SOURCE_FILE).read_bytes()
         if _sha256(data) != identity["sourceHash"]:
             raise ValueError("Cached compiled source changed after translation")
-        translated = compiled_inputs.translation_source(
+        translated = translation_source(
             self.target, identity["entry"], data.decode("utf-8")
         )
         loader = build_runtime_loader_manifest(
@@ -212,9 +236,7 @@ class CompiledPackageCache:
             prefix=".compiled-translate-", dir=self.root
         ) as temporary:
             work = Path(temporary)
-            translated = compiled_inputs.translation_source(
-                self.target, entry, data.decode("utf-8")
-            )
+            translated = translation_source(self.target, entry, data.decode("utf-8"))
             (work / SOURCE_FILE).write_bytes(translated.encode("utf-8"))
             report = translate_project(
                 project_config(self.root, work.name, self.target, entry, options),
