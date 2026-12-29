@@ -250,9 +250,9 @@ def test_resolution_drops_every_alias_declaration():
     assert [variable.name for variable in stage.local_variables] == ["iin", "outp"]
 
 
-def test_native_targets_keep_program_aliases_with_resolved_chains():
+def test_metal_keeps_program_aliases_with_resolved_chains():
     program = _parse(SCOPED_ALIASES)
-    apply_rule_carrying(program, "cgl", "directx")
+    apply_rule_carrying(program, "cgl", "metal")
     aliases = {
         variable.name: variable.var_type
         for variable in program.global_variables

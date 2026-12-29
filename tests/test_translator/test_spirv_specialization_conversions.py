@@ -3,6 +3,7 @@
 A constant that follows a specialization constant is a constant instruction, so each conversion in it must be an
 ``OpSpecConstantOp``. Under the ``Shader`` capability that covers integer signedness and width, floating-point width
 and integer/Boolean conversions, but no integer/floating-point conversion (SPIR-V specification, ``OpSpecConstantOp``).
+A scalar or vector that needs one is computed where it is read. In a structure or an array it is refused.
 """
 
 import shutil
@@ -60,12 +61,35 @@ def _validate(tmp_path, code):
 
 
 @pytest.mark.parametrize(
+    "prelude, read, conversion",
+    [
+        (
+            "const vec2 v = vec2(SPEC_I, 1.0);",
+            "v.x + v.y",
+            "OpConvertSToF %float %SPEC_I",
+        ),
+        ("const float f = float(SPEC_I);", "f", "OpConvertSToF %float %SPEC_I"),
+        (
+            "const vec2 v = vec2(SPEC_B, 1.0);",
+            "v.x",
+            "OpSelect %float %SPEC_B %float_1 %float_0",
+        ),
+        ("const int n = int(SPEC_F);", "float(n)", "OpConvertFToS %int %SPEC_F"),
+        ("const float f = SPEC_F * 2.0;", "f", "OpFMul %float %SPEC_F %float_2"),
+        ("const u64 w = u64(SPEC_U);", "float(w)", "OpUConvert %ulong %SPEC_U"),
+    ],
+)
+def test_what_only_a_function_computes_is_computed_where_it_is_read(
+    tmp_path, prelude, read, conversion
+):
+    code = _spirv(tmp_path, prelude, read)
+    assert conversion in code[code.index("OpFunction ") :]
+    _validate(tmp_path, code)
+
+
+@pytest.mark.parametrize(
     "prelude, read",
     [
-        ("const vec2 v = vec2(SPEC_I, 1.0);", "v.x + v.y"),
-        ("const float f = float(SPEC_I);", "f"),
-        ("const vec2 v = vec2(SPEC_B, 1.0);", "v.x"),
-        ("const int n = int(SPEC_F);", "float(n)"),
         ("struct S { float a; float b; };\n    const S s = S(SPEC_U, 2.0);", "s.a"),
         ("const float arr[2] = {SPEC_I, 1.0};", "arr[0]"),
     ],
@@ -73,11 +97,6 @@ def _validate(tmp_path, code):
 def test_integer_floating_point_conversion_is_refused(tmp_path, prelude, read):
     with pytest.raises(SpirvLoweringRefused, match="Kernel-only"):
         _spirv(tmp_path, prelude, read)
-
-
-def test_unsigned_widening_is_refused(tmp_path):
-    with pytest.raises(SpirvLoweringRefused, match="OpUConvert"):
-        _spirv(tmp_path, "const u64 w = u64(SPEC_U);", "float(w)")
 
 
 def test_vector_constituent_changes_signedness_with_an_operation(tmp_path):

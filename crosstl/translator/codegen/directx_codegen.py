@@ -6310,8 +6310,14 @@ class HLSLCodeGen(
                 argument_type = self.expression_result_type(args[0])
                 if argument_type is not None:
                     mapped_argument = self.map_type(argument_type)
-                    kinds = "u?int|" if func_name in {"abs", "sign"} else ""
-                    if re.fullmatch(f"({kinds}float(16_t)?)[234]?", mapped_argument):
+                    keeps = func_name in {"abs", "sign"} and re.fullmatch(
+                        "u?int[234]?", mapped_argument
+                    )
+                    if (
+                        keeps
+                        or self.hlsl_floating_arithmetic_type_info(argument_type)
+                        is not None
+                    ):
                         return mapped_argument
             unsupported_functions = getattr(
                 self, "unsupported_glsl_buffer_block_functions", {}

@@ -34,6 +34,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import MetalRefusal
+from ..semantics.host_constant_queries import DEFINED_QUERY
 from .array_utils import format_c_style_array_declaration, split_array_type_suffix
 from .glsl_written_globals import written_unqualified_global_ids
 from .metal_keyword_identifiers import METAL_KEYWORD_IDENTIFIERS
@@ -465,6 +466,7 @@ class MetalHlslFunctionMixin:
                 if isinstance(callee, str) and (
                     self.is_builtin_value_constructor_type(callee)
                     or callee in self.structs_by_name
+                    or callee == DEFINED_QUERY
                 ):
                     continue
                 return True

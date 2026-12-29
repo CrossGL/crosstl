@@ -50,6 +50,7 @@ from ..warp_barrier_checks import check_warp_barriers
 from ..webgl_bit_functions import lower_webgl_bit_functions
 from ..webgl_nested_arrays import wrap_nested_arrays
 from ..wide_integers import legalize_wide_integers
+from ..wide_lane_moves import move_wide_lanes_as_words
 from ..wide_switches import lower_wide_switches
 
 __all__ = ["run"]
@@ -70,6 +71,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part(*WAVE_WORDS):
         lower_partitioned_wave_operations(program, report.target)
         lower_wave_rotations(program, report.target)
+        move_wide_lanes_as_words(program, report.target)
     widen_mixed_operands(program)
     write_compound_conversions(program, report.source, report.target)
     promote_unsigned_operands(program, report.source, report.target)

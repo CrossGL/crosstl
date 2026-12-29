@@ -1544,7 +1544,7 @@ class SlangCodeGen(
                 if self.is_structured_buffer_resource_type(operand_type):
                     return self.structured_buffer_element_type(operand_type)
                 return self.pointer_pointee_type_name(operand_type) or operand_type
-            return operand_type
+            return self.slang_not_type(operand_type) if expr.op == "!" else operand_type
         if isinstance(expr, AssignmentNode):
             return self.expression_result_type(getattr(expr, "left", None))
         if isinstance(expr, TernaryOpNode):

@@ -619,6 +619,7 @@ class MetalProgramEntryMixin:
                         name,
                         specialization_id,
                         value_code,
+                        self.metal_native_narrow_bitcast_storage_type(const_type),
                     )
                     continue
                 self.refuse_lowering(refusal)
@@ -651,7 +652,10 @@ class MetalProgramEntryMixin:
 
             var_type = getattr(node, "var_type", getattr(node, "vtype", "float"))
             self.validate_metal_function_constant_type(node, var_type)
-            mapped_type = self.map_type(var_type)
+            # The host gives the constant a value of the declared type, which Metal compares with this one.
+            mapped_type = self.metal_native_narrow_bitcast_storage_type(
+                var_type
+            ) or self.map_type(var_type)
             initial_value = getattr(node, "initial_value", None)
             if initial_value is not None:
                 self.refuse_lowering(

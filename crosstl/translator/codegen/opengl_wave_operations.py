@@ -469,6 +469,14 @@ class OpenGLWaveOperationMixin:
         reduced = f"{self.GLSL_WAVE_DIRECT_MAPPINGS[operation]}({integer_value})"
         return self.generate_glsl_explicit_bitcast(integer_type, value_type, reduced)
 
+    def glsl_wrapped_wave_result(self, operation, arguments, call):
+        """``call``, reduced to the operand's 8 or 16 bits when a sum or product of them can need more."""
+        if not operation.endswith(("Sum", "Product")):
+            return call
+        return self.glsl_apply_narrow_integer_contract(
+            call, self.glsl_source_expression_type(arguments[0])
+        )
+
     def glsl_wave_result_type(self, operation, arguments):
         if operation in WAVE_BALLOT_BIT_OPERATIONS:
             return wave_extended_result_type(operation, None)
