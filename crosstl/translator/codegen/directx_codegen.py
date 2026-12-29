@@ -48,8 +48,6 @@ from ..semantics.constant_buffers import constant_buffer_element
 from ..semantics.direct3d_draw_bases import DRAW_BASE_PROFILE
 from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
-from ..semantics.hub_types import iter_functions
-from ..semantics.rewrite import pure_user_function_names
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..semantics.vulkan_hlsl import VULKAN_HLSL
 from ..source_licenses import source_license_comments
@@ -665,6 +663,7 @@ class HLSLCodeGen(
         self.current_generic_function_substitutions = {}
         self.current_hlsl_available_functions = {}
         self.pure_user_function_names = frozenset()
+        self.functions_writing_only_locals = frozenset()
         self.hlsl_function_body_scans = HlslFunctionBodyScans(self)
         self.hlsl_program_functions = None
         self.hlsl_entry_resources = None
@@ -2552,7 +2551,7 @@ class HLSLCodeGen(
             and func.name not in self.hlsl_omitted_function_names
         }
         self.current_hlsl_available_functions = global_functions_by_name
-        self.pure_user_function_names = pure_user_function_names(iter_functions(ast))
+        self.collect_harmless_functions(ast)
         functions_code = ""
         function_declaration_sources = []
         ordered_functions = order_functions_by_dependencies(
@@ -5731,6 +5730,8 @@ class HLSLCodeGen(
             return transform_type
         if is_comma_expression(expr):
             return self.expression_result_type(comma_result_operand(expr))
+        if isinstance(expr, AssignmentNode):
+            return self.expression_result_type(expr.target)
         if isinstance(expr, PointerReinterpretNode):
             target_type = getattr(expr.target_type, "pointee_type", None)
             return self.map_type(self.type_name_string(target_type))
@@ -6091,7 +6092,7 @@ class HLSLCodeGen(
             )
             if metal_simd_result_type is not None:
                 return metal_simd_result_type
-            if func_name == "buffer_load" and args:
+            if func_name in ("buffer_load", "buffer_store") and args:
                 resource_type = self.hlsl_buffer_helper_resource_type(args[0])
                 element_type = self.hlsl_typed_buffer_element_type(
                     resource_type,

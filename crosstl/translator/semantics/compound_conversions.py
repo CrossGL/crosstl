@@ -55,7 +55,7 @@ _HALF_TARGETS = frozenset({"directx", "vulkan", "wgsl"})
 _REFUSING_TARGETS = _LEGALIZING_TARGETS | {"opengl"}
 # The targets that hold a union as the words of its bytes and write other members into them.
 _UNION_TARGETS = frozenset({"directx", "opengl"})
-# Targets that follow C, except that DXC divides a 16-bit integer by a ``uint`` in 16 bits.
+# Targets that follow C, except that DXC divides and shifts a 16-bit integer in 16 bits.
 _C_TARGETS = frozenset({"directx", "opengl", "metal", "cuda", "hip", "opencl"})
 # Targets with a comma operator, or SPIR-V, whose output computes the operands in order.
 _COMMA_TARGETS = frozenset({"directx", "opengl", "slang", "vulkan"})
@@ -277,11 +277,12 @@ class _CompoundConversions(ScopedWalker):
             set_child(node, "value", None, changed)
             value = stored.with_lanes(value.lanes)
             computed = promote(stored)
-        if self.is_rewritten(node.target, stored):
-            if node.operator in ("<<=", ">>="):
-                computed = value = promote(stored)
-        elif self.is_kept(node, stored, value):
+        if not self.is_rewritten(node.target, stored) and self.is_kept(
+            node, stored, value
+        ):
             return
+        if node.operator in ("<<=", ">>="):
+            computed = value = promote(stored)
         self.keep_operands(node, value)
         left = _converted(clone(node.target), computed.scalar, stored.lanes)
         right = node.value
@@ -333,7 +334,22 @@ class _CompoundConversions(ScopedWalker):
         unless the place has an effect.
         """
         if node.operator in ("<<=", ">>="):
-            return True
+            # C shifts the promoted int. Rust and HLSL shift in the storage
+            # width, so counts at or above that width need the promotion.
+            if self.target == "rust" and stored.lanes == 1:
+                narrow = stored.kind in ("i", "u") and stored.bits < 32
+            else:
+                narrow = self.target == "directx" and stored in (
+                    HubType("i", 16),
+                    HubType("u", 16),
+                )
+            count = getattr(node.value, "value", None)
+            return (
+                not narrow
+                or value.lanes != 1
+                or type(count) is int
+                and 0 <= count < stored.bits
+            )
         if not is_pure(node.target, self.pure):
             if self.target == "opengl" and stored.scalar != value.scalar:
                 return False
@@ -357,7 +373,10 @@ class _CompoundConversions(ScopedWalker):
         if self.target in _LEGALIZING_TARGETS:
             return narrow or stored == _HALF
         if self.target == "directx":
-            return not narrow or computed != UINT32
+            if not narrow or stored.bits == 8:
+                return not narrow or computed != UINT32
+            # ``uint16_t x /= -3`` would divide by ``uint16_t(-3)``.
+            return value.bits < stored.bits and value.kind in (stored.kind, "u")
         if self.target == "opengl":
             return is_pure(node.target, self.pure) and not self.is_written(node)
         return False

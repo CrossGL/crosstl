@@ -11,7 +11,10 @@ from ..ast import (
     SwizzleNode,
     VariableNode,
 )
+from ..semantics.hub_types import iter_functions
+from ..semantics.local_writes import functions_writing_only_locals, may_change
 from ..semantics.raw_buffer_access import spells_buffer_pointer
+from ..semantics.rewrite import pure_user_function_names
 from .directx_values import (
     DirectXBooleanCompoundAssignmentError,
     DirectXContextualConversionError,
@@ -167,7 +170,7 @@ class DirectXIntegerArithmeticMixin:
             )
         if self.hlsl_expression_has_observable_side_effects(
             value, allow_integer_constructors=True, allow_buffer_loads=True
-        ):
+        ) and self.hlsl_value_may_change(value, target):
             raise DirectXContextualConversionError(
                 "DirectX cannot preserve mixed-width compound assignment when "
                 "the right operand may modify the copied assignment target; "
@@ -202,6 +205,22 @@ class DirectXIntegerArithmeticMixin:
             self.hlsl_wide_integer_compound_helpers[key] = name
         call = f"{name}({lhs}, {rhs})"
         return f"({', '.join([*assignments, call])})" if assignments else call
+
+    def collect_harmless_functions(self, program):
+        """Record the functions whose calls write nothing, and those that write only their own variables."""
+        self.pure_user_function_names = pure_user_function_names(
+            iter_functions(program)
+        )
+        self.functions_writing_only_locals = functions_writing_only_locals(program)
+
+    def hlsl_value_may_change(self, value, target):
+        """Whether evaluating ``value`` may write to the assignment target ``target``."""
+        return may_change(
+            value,
+            target,
+            self.functions_writing_only_locals,
+            lambda name: name in self.local_variable_types,
+        )
 
     def hlsl_stabilize_inout_lvalue(
         self,
@@ -579,9 +598,13 @@ class DirectXIntegerArithmeticMixin:
                     "once; materialize its index or pointer before the assignment"
                 ),
             )
-        if self.hlsl_expression_has_observable_side_effects(
-            value, allow_numeric_constructors=True, allow_buffer_loads=True
-        ) and not self.hlsl_minimum_precision_compound_target_is_stable(target):
+        if (
+            self.hlsl_expression_has_observable_side_effects(
+                value, allow_numeric_constructors=True, allow_buffer_loads=True
+            )
+            and not self.hlsl_minimum_precision_compound_target_is_stable(target)
+            and self.hlsl_value_may_change(value, target)
+        ):
             self.hlsl_native_16_bit_arithmetic_error(
                 node,
                 binary_operator,

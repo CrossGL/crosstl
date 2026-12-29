@@ -283,6 +283,7 @@ class MetalStatementMixin:
         operator,
         *,
         right_type,
+        value_type=None,
         computation_type=None,
         is_main=False,
     ):
@@ -303,6 +304,9 @@ class MetalStatementMixin:
         component = self.shared_vector_component(target, is_main)
         if component is not None:
             return f"{component} {operator} {rendered_value}"
+        if value_type not in {None, right_type}:
+            # The helper has an overload for every type that a compound assignment computes in.
+            rendered_value = f"{right_type}({rendered_value})"
 
         vector = self.generate_postfix_operand(target.array, is_main)
         index = self.generate_index(target.index, is_main)
@@ -658,8 +662,9 @@ class MetalStatementMixin:
         if component_info is not None:
             if op == "=":
                 right_type = component_info["element_type"]
-                computation_type = None
+                value_type = computation_type = None
             else:
+                value_type = self.map_type(self.expression_metal_type(node.right))
                 right_type, computation_type = (
                     self.small_vector_compound_operation_types(
                         component_info, op, node.right, node.left
@@ -671,6 +676,7 @@ class MetalStatementMixin:
                 rhs,
                 op,
                 right_type=right_type,
+                value_type=value_type,
                 computation_type=computation_type,
                 is_main=is_main,
             )

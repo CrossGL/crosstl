@@ -896,7 +896,7 @@ class RustValueMixin:
 
         if source_type == "bool" and target_type in {"f16", "f32", "f64"}:
             return f"(({generated_expr} as u32) as {target_type})"
-        return integer_cast(generated_expr, source_type, target_type)
+        return integer_cast(generated_expr, source_type, target_type, expr)
 
     def is_integer_literal_expression(self, expr):
         if isinstance(expr, int) and not isinstance(expr, bool):

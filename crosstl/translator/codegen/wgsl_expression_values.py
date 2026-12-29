@@ -20,7 +20,7 @@ class WGSLExpressionValueMixin:
     """Expression value members of ``WGSLCodeGen``."""
 
     def concrete_negative_integer_literal(self, expr, rendered):
-        """``-1i`` for a negative integer literal ``expr`` rendered as ``-1``, else ``rendered``.
+        """``-1i`` for a negative integer literal ``expr`` rendered as ``-1``, and ``~1i`` for ``~1``, else ``rendered``.
 
         WGSL reads ``-1`` as an abstract integer, and ``u32(-1)`` converts its value, which ``u32`` cannot
         represent, so naga rejects it. ``u32(-1i)`` converts an ``i32`` and keeps its bits, 4294967295, as GLSL's
@@ -29,8 +29,13 @@ class WGSLExpressionValueMixin:
         operand = expr
         if is_literal_arithmetic(expr):
             value = self.resolve_integer_expression(expr)
-            return f"i32({rendered})" if value is not None and value < 0 else rendered
-        if isinstance(expr, UnaryOpNode) and expr.operator == "-":
+            if value is None:
+                # The complement is not folded, since that of a ``u32`` is another number.
+                negative = "~" in rendered and "u" not in rendered
+            else:
+                negative = value < 0
+            return f"i32({rendered})" if negative else rendered
+        if isinstance(expr, UnaryOpNode) and expr.operator in {"-", "~"}:
             operand = expr.operand
         elif not isinstance(expr, LiteralNode):
             return rendered
@@ -40,7 +45,7 @@ class WGSLExpressionValueMixin:
             and isinstance(value, int)
             and not isinstance(value, bool)
             and (operand is not expr or value < 0)
-            and re.fullmatch(r"\(?-\d+\)?", rendered)
+            and re.fullmatch(r"\(?[-~]\d+\)?", rendered)
         ):
             return f"{rendered.strip('()')}i"
         return rendered
@@ -252,6 +257,8 @@ class WGSLExpressionValueMixin:
         # the literal unchanged.
         if target == "u32" and self.is_integer_literal_expression(expr):
             return f"{target}({rendered}i)"
+        if target == "u32":
+            rendered = self.concrete_negative_integer_literal(expr, rendered)
         return f"{target}({rendered})"
 
     def generate_ternary_expression(self, expr):

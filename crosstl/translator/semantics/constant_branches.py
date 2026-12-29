@@ -9,7 +9,8 @@ A template that passes ``nullptr`` for an optional pointer guards its uses with 
 
 :func:`drop_constant_branches` keeps the branch that runs, so what the other one does with its pointers needs no
 lowering. The condition is evaluated as an array size is (:mod:`.local_extents`): one that reads a parameter, a
-specialization constant or a variable stays.
+specialization constant or a variable stays. A ``?:`` between numbers of two types stays too: ``true ? i : 1u`` is an
+unsigned number.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from ..codegen.generic_pointer_spaces import program_function_nodes
 from .constant_calls import _Unresolved, program_evaluators
 from .local_extents import _Folder
 from .rewrite import child_slot_list, get_child, set_child
+from .scoped_walk import ScopedWalker
 
 __all__ = ["drop_constant_branches"]
 
@@ -28,6 +30,8 @@ def drop_constant_branches(program) -> None:
     branches = _Branches()
     for scope, evaluator in program_evaluators(program):
         branches.fold_scope(scope, evaluator)
+    if any(isinstance(node, A.TernaryOpNode) for node, _ in branches.taken.values()):
+        _Conversions(program, branches.taken).run_program()
     if branches.taken:
         for function in program_function_nodes(program):
             _replace(function, branches.taken)
@@ -41,6 +45,21 @@ def _replace(node, taken):
             set_child(node, field, key, child)
         if isinstance(child, A.ASTNode):
             _replace(child, taken)
+
+
+class _Conversions(ScopedWalker):
+    """Keeps each ``?:`` that converts the number it chooses."""
+
+    def __init__(self, program, taken):
+        super().__init__(program)
+        self.taken = taken
+
+    def visit(self, node):
+        if id(node) not in self.taken or not isinstance(node, A.TernaryOpNode):
+            return
+        types = [self.scope.infer(arm) for arm in (node.true_expr, node.false_expr)]
+        if None not in types and types[0] != types[1]:
+            del self.taken[id(node)]
 
 
 class _Branches(_Folder):

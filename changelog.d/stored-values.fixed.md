@@ -1,0 +1,1 @@
+- A Metal or CrossGL store used as a value, `x = (o[1] = 2.0) * 3.0`, stores what it should: HLSL and OpenGL output stored the product, and SPIR-V and WGSL output refused it. A condition that stores a constant, `if (n[0] = 8)`, keeps the store in HLSL, OpenGL and SPIR-V output, and the value of a stored byte drops its other bits in HLSL.
