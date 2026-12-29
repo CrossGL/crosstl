@@ -50,6 +50,7 @@ import importlib
 import importlib.util
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -852,6 +853,17 @@ GPU_ONLY_TESTS = frozenset(
         *METAL_SOURCE_TESTS.difference(METAL_SOURCE_CPU_TESTS),
     )
 )
+# Tests that skip themselves on Windows, where MLX is built without GGUF: both workers must skip them there.
+WINDOWS_SKIPPED_TESTS = frozenset(
+    "test_load.TestLoad." + name
+    for name in (
+        "test_load_gguf_quantized",
+        "test_save_and_load_gguf",
+        "test_save_and_load_gguf_metadata_arrays",
+        "test_save_and_load_gguf_metadata_basic",
+        "test_save_and_load_gguf_metadata_mixed",
+    )
+)
 # CI runs each group in its own job. The normalization gradients move tens of
 # millions of elements through the host, about as long as every other test, and
 # the reduction tests sweep thousands of axis, dtype and layout subcases. The
@@ -1095,6 +1107,7 @@ def worker(args):
     import_gated_modules(mx, tests, native=host is not None)
     records = []
     for name in tests:
+        warmed = warm_dispatches(mx, host, name)
         start = host.dispatch_count if host else 0
         seed = (
             None
@@ -1107,7 +1120,10 @@ def worker(args):
         with metal_source(mx, name, native=host is not None):
             result, subtests = run_upstream_test(name)
         count = host.dispatch_count - start if host else 0
-        records.append(_test_record(name, result, subtests, count, seed, mx=mx))
+        record = _test_record(name, result, subtests, count, seed, mx=mx)
+        if warmed:
+            record["warmDispatchCount"] = warmed
+        records.append(record)
         write_json(output / "upstream.json", {"tests": records})
     if audit is not None:
         (output / Path(TRACE_AUDIT).name).write_text(
@@ -1173,6 +1189,29 @@ def import_gated_modules(mx, tests, *, native):
         function = getattr(getattr(sys.modules[module], case), method)
         if getattr(function, "__unittest_skip__", False):
             raise RuntimeError(f"{name} was imported without its Metal path")
+
+
+def _compiled_increment(mx):
+    mx.eval(mx.compile(lambda x: x + 1)(mx.array([1.0])))
+
+
+# Tests that wait a fixed time for an evaluation, with that evaluation. The
+# native worker runs it first, because translating a kernel for the first time
+# can take longer than the test waits: this one gives a thread ten seconds.
+WARMED_TESTS = {
+    "test_compile.TestCompile.test_compile_release_on_another_thread": (
+        _compiled_increment
+    ),
+}
+
+
+def warm_dispatches(mx, host, name):
+    """The dispatches made ahead of upstream test ``name``, apart from its own."""
+    if host is None or name not in WARMED_TESTS:
+        return 0
+    start = host.dispatch_count
+    WARMED_TESTS[name](mx)
+    return host.dispatch_count - start
 
 
 @contextlib.contextmanager
@@ -1301,11 +1340,14 @@ def validate_upstream(record, *, native, inventory=UPSTREAM_TESTS):
     tests = record.get("tests", [])
     if [item.get("test") for item in tests] != list(inventory):
         raise ValueError("Upstream op test inventory is incomplete")
+    skipped = set() if native else set(GPU_ONLY_TESTS)
+    if platform.system() == "Windows":
+        skipped |= WINDOWS_SKIPPED_TESTS
     for index, item in enumerate(tests):
-        skips = int(not native and item.get("test") in GPU_ONLY_TESTS)
+        skips = int(item.get("test") in skipped)
         expected = {"testsRun": 1, "failures": 0, "errors": 0, "skips": skips}
         count = item.get("dispatchCount")
-        dispatches = native and item.get("test") not in NO_DISPATCH_TESTS
+        dispatches = native and not skips and item.get("test") not in NO_DISPATCH_TESTS
         if (
             any(item.get(key) != value for key, value in expected.items())
             or type(count) is not int
@@ -1775,7 +1817,10 @@ def verify(args):
             audit,
             require_indexing=requires_indexing(args.group),
         )
-        dispatches = sum(item["dispatchCount"] for item in upstream["native"]["tests"])
+        dispatches = sum(
+            item["dispatchCount"] + item.get("warmDispatchCount", 0)
+            for item in upstream["native"]["tests"]
+        )
         if not dispatches == trace.records == audit["records"]:
             raise ValueError("Upstream op trace count differs")
         rejections = {}

@@ -7,10 +7,12 @@ against ``gpu_merge_sort``. MLX sorts stably under ``LessThan`` (NaN after
 every ordered value, complex values by real then imaginary part), so every
 stage's result is a function of its inputs: a record that keeps its values
 must have uploaded exactly those words, and its outputs are recomputed and
-compared exactly. A record compacted past ``RETAINED_LIMIT`` values keeps the
-lengths and digests of its long lists; its extents, guard uploads and
-metadata are checked, and the unchanged upstream tests compare the sorted
-result itself.
+compared exactly, except that a target may set the quiet bit of a signaling
+NaN: MLX converts ``nan`` to the signaling ``0x7d00`` in binary16, and WARP
+quiets it on the way through float registers. A record compacted past
+``RETAINED_LIMIT`` values keeps the lengths and digests of its long lists; its
+extents, guard uploads and metadata are checked, and the unchanged upstream
+tests compare the sorted result itself.
 """
 
 import functools
@@ -58,6 +60,28 @@ def decode(dtype, word):
     if dtype == "complex64":
         return (_float32(word), _float32(word >> 32))
     return word
+
+
+# The infinity and the quiet bit of each floating-point storage word.
+NAN_BITS = {
+    "float32": (0x7F800000, 0x00400000),
+    "float16": (0x7C00, 0x0200),
+    "bfloat16": (0x7F80, 0x0040),
+}
+
+
+def quieted(dtype, word):
+    """``word`` with the quiet bit set where it is a NaN of ``dtype``."""
+    if dtype == "complex64":
+        return quieted("float32", word & FLOAT32_MASK) | (
+            quieted("float32", word >> 32) << 32
+        )
+    if dtype not in NAN_BITS:
+        return word
+    infinity, quiet = NAN_BITS[dtype]
+    fraction = 2 * quiet - 1
+    is_nan = word & infinity == infinity and word & fraction
+    return word | quiet if is_nan else word
 
 
 def _is_nan(value):
@@ -300,7 +324,17 @@ def audit_event(event, cache):
             output_hash(entry, outputs) == event["outputHash"],
             "Sort host output hash changed",
         )
-        model = expected_outputs(entry, metadata, values, output_counts, threads)
+        types = sort_layout.operand_types(entry)
+        model, outputs = (
+            {
+                name: [quieted(types[name], word) for word in words]
+                for name, words in group.items()
+            }
+            for group in (
+                expected_outputs(entry, metadata, values, output_counts, threads),
+                outputs,
+            )
+        )
         if model != outputs:
             raise ValueError(_order_mismatch(model, outputs))
     else:

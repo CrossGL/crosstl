@@ -431,7 +431,7 @@ def plan_launch(entry, counts, values, threads, execution):
 
 
 def parameter_ranges(entry):
-    """Scalar ranges OpenGL's translation may assume and ``plan_launch`` enforces.
+    """Scalar ranges translations may assume and ``plan_launch`` enforces.
 
     The first pass steps its keys by ``blocks``; bounding ``N`` proves that
     loop terminates alike in every invocation of a software subgroup.
