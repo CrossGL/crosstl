@@ -9,7 +9,6 @@ from typing import (
 from ..ast import VariableNode
 from ..refusals import VulkanRefusal
 from .array_utils import parse_array_type
-from .ast_walk import walk_ast_values
 from .enum_utils import (
     generic_type_parts,
     resolve_generic_enum_specialization,
@@ -644,7 +643,7 @@ class SpirvFunctionPrepassMixin:
     def collect_ast_functions(self, root):
         return [
             value
-            for value in walk_ast_values(root)
+            for value in self.walk_ast_nodes(root)
             if hasattr(value, "body") and hasattr(value, "parameters")
         ]
 

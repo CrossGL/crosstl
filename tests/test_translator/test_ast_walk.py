@@ -355,3 +355,41 @@ def test_shared_body_descendants_cannot_multiply_the_program_walk():
     assert sum(map(len, lowered._walks.values())) <= len(
         list(reference_walk(functions))
     )
+
+
+def test_spirv_metadata_shares_walks_only_until_the_pass_ends(monkeypatch):
+    from crosstl.translator.codegen import ast_walk
+
+    shader = Parser(Lexer(SHADER).get_tokens()).parse()
+    generator = VulkanSPIRVCodeGen()
+    functions = generator.collect_ast_functions(shader)
+    function = next(node for node in functions if node.body is not None)
+    body = function.body
+    visited = []
+
+    def count(root):
+        visited.append(id(root))
+        return walk_ast_values(root)
+
+    def inspect(program):
+        for _ in range(2):
+            # Each caller can filter its own list and iterate the same body.
+            found = generator.collect_ast_functions(program)
+            assert found == functions
+            found.clear()
+            assert list(generator.walk_ast_nodes(body)) == list(reference_walk(body))
+        assert visited.count(id(shader)) == visited.count(id(body)) == 1
+        raise ValueError("stop after inspecting metadata")
+
+    monkeypatch.setattr(ast_walk, "walk_ast_values", count)
+    monkeypatch.setattr(
+        generator, "collect_resource_array_parameter_type_hints", inspect
+    )
+    with pytest.raises(ValueError, match="stop after inspecting metadata"):
+        generator.collect_spirv_function_metadata(shader, functions)
+    # An aborted generation must leave subsequent queries live, even for
+    # an in-place change to the very same list.
+    marker = IdentifierNode("later")
+    body.statements.append(marker)
+    assert marker in list(generator.walk_ast_nodes(body))
+    assert marker in list(generator.walk_ast_nodes(shader))

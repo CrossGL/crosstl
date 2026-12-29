@@ -7,7 +7,7 @@ their metadata, declare the globals, and emit the helper and entry functions in 
 from ..ast import ConstantNode, EnumNode, IdentifierNode, StructNode
 from ..host_workgroup_size import function_entry_execution_config
 from .array_utils import collect_literal_int_constants
-from .ast_walk import walk_ast_values
+from .ast_walk import WalkedProgram, walk_ast_values
 from .enum_utils import (
     collect_generic_enum_specializations,
     collect_generic_enum_struct_definitions,
@@ -291,6 +291,15 @@ class SpirvModulePhaseMixin:
         all_functions,
     ):
         """Collect the per-function resource-array, image-access, storage-buffer, execution-model, skipped-parameter, stage-object and storage-image facts, reserve explicit bindings and find the tessellation control stage."""
+        # These readers share a stable program. Generic specializations and
+        # newly built subtrees stay live, and emission can change bodies.
+        self._metadata_walk = WalkedProgram(ast)
+        try:
+            self._collect_spirv_function_metadata(ast, all_functions)
+        finally:
+            self._metadata_walk = None
+
+    def _collect_spirv_function_metadata(self, ast, all_functions):
         self.function_resource_array_type_hints = (
             self.collect_resource_array_parameter_type_hints(ast)
         )
