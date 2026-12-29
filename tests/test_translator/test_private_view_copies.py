@@ -41,6 +41,11 @@ CASES = {
         # 3 + 0 + 7 + 4, and the lowest byte of both words is higher by i
         [14.0, 16.0, 18.0, 20.0],
     ),
+    "64-bit integers": (
+        "uint32_t aux[4]; for (int n = 0; n < 4; n++) { aux[n] = x[n == 2]; } "
+        "const uint64_t* p = (const uint64_t*) aux; p++; o[i] = (uint8_t)(p[0] >> (16 * i));",
+        [4.0, 6.0, 0.0, 2.0],
+    ),
     "words of bytes": (
         "uint8_t bytes[8]; for (int n = 0; n < 8; n++) { bytes[n] = n * i; } "
         "const uint16_t* p = (const uint16_t*) bytes; p++; o[i] = p[i & 1];",
