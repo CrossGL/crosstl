@@ -357,6 +357,10 @@ outcomes of compare-and-swap. The three atomic counter probes dispatch just one 
 total per initial value. The worker reflects the active counter binding and size, then checks
 both the returned word and the final counter against a host calculation, including wraparound
 at zero and the maximum unsigned word. These probes do not measure synchronization.
+For translations between GLSL and GLSL ES, each side runs on its own API in a separate
+worker. Both must pass the same counter and guard checks. Only a valid reference can
+establish a translation error. The detail records both contexts and any desktop replay
+at a lower shader version. Original compiler validation still uses the published sources.
 
 The eight unsigned image atomic functions also return the previous texel value. Each invocation
 owns one distinct interior texel in a fresh R32UI image. The host verifies the linked image unit,
