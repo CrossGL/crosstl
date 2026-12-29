@@ -16,7 +16,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.backend.import_refusals import MetalImportRefused
 from crosstl.translator.semantics.structured_layouts import (
     StructuredLayoutUnsupportedError,
 )
@@ -97,12 +96,12 @@ def test_import_keeps_packed_members_no_other_layout_reproduces(tmp_path):
     assert re.findall(r"@buffer_layout\((\w+)\) RWStructuredBuffer", code) == ["metal"]
 
 
-def test_import_refuses_packed_elements_no_layout_reproduces(tmp_path):
-    # A two-dimensional array of packed vectors has no packed form in CrossGL: Metal gives it a 12-byte stride after
-    # the 16-byte c, where HLSL structured buffers put b at 12 and CrossGL's vec3[2][2] has a 16-byte stride.
+def test_import_marks_nested_arrays_of_packed_vectors(tmp_path):
+    # Metal gives b a 12-byte stride after the 16-byte c, where HLSL structured buffers put b at 12.
     prelude = "struct R { float3 c; packed_float3 b[2][2]; };"
-    with pytest.raises(MetalImportRefused, match="matches neither"):
-        _translate(tmp_path, "cgl", _kernel("R", prelude))
+    code = _flat(_translate(tmp_path, "cgl", _kernel("R", prelude)))
+    assert "@packed vec3[2][2] b;" in code
+    assert "@buffer_layout(metal)" in code
 
 
 def test_import_writes_through_buffer_elements(tmp_path):

@@ -37,6 +37,7 @@ from ..narrow_operands import convert_narrow_operands
 from ..non_uniform_indices import strip_non_uniform_qualifiers
 from ..numeric_traits import lower_numeric_traits
 from ..output_argument_copies import copy_output_arguments
+from ..overlapping_references import share_overlapping_references
 from ..packed_functions import lower_packed_functions
 from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
@@ -104,6 +105,7 @@ def run(program, report, entry_point=None) -> None:
         zero_empty_scalar_initializers(program, report.target)
     if lower_local_references(program, report.target):
         write_to_chosen_places(program, report.target)
+    share_overlapping_references(program, report.target)
     write_out_union_byte_updates(program, report.target)
     split_union_word_views(program, report.target)
     read_union_lanes(program, report.target)

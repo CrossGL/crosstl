@@ -40,6 +40,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import copy
+from dataclasses import replace
 
 from .. import ast as A
 from ..codegen.union_layout import union_size
@@ -64,7 +65,6 @@ from .structured_layouts import (
     _product,
     _Rewriter,
     _rust_slice_reads,
-    _same_layout,
     _Shape,
     _Shapes,
     _substitute,
@@ -72,6 +72,7 @@ from .structured_layouts import (
     _uint,
     _word_type,
     declared_layout,
+    keeps_layout,
     rewrite_buffers,
 )
 
@@ -86,6 +87,7 @@ __all__ = [
     "legalize_narrow_storage",
     "may_keep_source_bytes",
     "recording_kept_source_bytes",
+    "reports_constant_layouts",
     "request_narrow_buffer_layout",
     "split_refused_elements",
 ]
@@ -103,6 +105,7 @@ _HALFWORD_TARGETS = frozenset({"directx", "hlsl"})
 _WHOLE_STRUCTURE_TARGETS = frozenset({"mojo", "rust"})
 # The program annotation that holds the requested layout.
 _REQUEST = "narrow_buffer_layout"
+_REPORTED = "reported_constant_layouts"
 # The annotation of a program that keeps the source's layout without a request, because it has no widened one.
 _KEPT = "source_byte_buffers"
 _RECORDING = contextvars.ContextVar(_KEPT, default=None)
@@ -111,7 +114,7 @@ _BYTE_BOOL_SOURCES = frozenset({"metal", "cuda", "hip", "opencl", "mojo", "rust"
 
 
 class NarrowBufferLayoutError(TranslationDiagnostic):
-    """A ``narrow_buffer_layout`` that does not exist or that the target does not write."""
+    """A ``narrow_buffer_layout`` that does not exist, or narrow values that the target cannot write or read."""
 
     code = f"{CODE_PREFIX}narrow-buffer-layout-unsupported"
 
@@ -138,6 +141,12 @@ class _ByteShapes(_Shapes):
             source=self.source,
             bits=self.bool_bits if value.kind == "b" else value.bits,
         )
+
+    def matrix(self, type_node, bits, rows, columns):
+        shape = super().matrix(type_node, 32, rows, columns)
+        if bits not in (16, 32):
+            return super().matrix(type_node, bits, rows, columns)
+        return replace(shape, bits=bits)
 
     def union(self, struct, context):
         return self.opaque(struct.name, "u", 8 * union_size(struct), 1)
@@ -168,7 +177,7 @@ def _needs_words(shape, target):
         return False
     if target == "slang":
         # Slang has every narrow number, and stores a bool in 32 bits.
-        return 1 in widths or not _same_layout(shape, "hlsl")
+        return 1 in widths or not keeps_layout(shape, target)
     return target not in _HALFWORD_TARGETS or bool(widths & {1, 8})
 
 
@@ -315,7 +324,11 @@ class _RefusedElements(_Planner):
             return None
         if self.target == "rust":
             return None if _rust_slice_reads(whole) else (slot, shape)
-        return None if _same_layout(whole, self.target) else (slot, shape)
+        if self.target in TARGETS and _needs_words(shape, self.target):
+            return None  # The program keeps the source's bytes in all its buffers, or in none.
+        if keeps_layout(whole, self.target):
+            return None
+        return slot, shape
 
 
 def split_refused_elements(program, source, target) -> int:
@@ -327,7 +340,9 @@ def split_refused_elements(program, source, target) -> int:
     is left as it is, and the target's own diagnostic names the buffer.
     """
     target = str(target or "").lower()
-    if target not in _WHOLE_STRUCTURE_TARGETS or not isinstance(program, A.ShaderNode):
+    if target not in _WHOLE_STRUCTURE_TARGETS | TARGETS:
+        return 0
+    if not isinstance(program, A.ShaderNode):
         return 0
     source = str(source or "").lower()
     planner = _RefusedElements(program, source, target)
@@ -705,10 +720,19 @@ def check_narrow_buffer_layout(layout, target) -> None:
         )
 
 
-def request_narrow_buffer_layout(program, layout, target) -> None:
-    """Record on ``program`` the layout its storage buffers give 8- and 16-bit values in ``target`` output."""
+def request_narrow_buffer_layout(program, layout, target, reported=False) -> None:
+    """Record on ``program`` the layout its storage buffers give 8- and 16-bit values in ``target`` output.
+
+    A project has the layout of its constant blocks ``reported`` to the host.
+    """
     check_narrow_buffer_layout(layout, target)
     program.annotations[_REQUEST] = layout
+    program.annotations[_REPORTED] = reported
+
+
+def reports_constant_layouts(program) -> bool:
+    """Whether the host fills the constant blocks of ``program`` by a report of the target's own layout."""
+    return bool(program.annotations.get(_REPORTED))
 
 
 def may_keep_source_bytes(program, source, target) -> bool:

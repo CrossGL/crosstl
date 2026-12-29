@@ -603,9 +603,7 @@ def test_hlsl_writable_overloads_keep_lvalues(tmp_path, direction, width, signed
 @pytest.mark.parametrize("kind", ("char", "uchar"))
 @pytest.mark.parametrize("readonly", (False, True))
 @pytest.mark.parametrize("indexed", (False, True))
-def test_hlsl_preserves_exact_byte_aliases_and_rejects_unknown_overlap(
-    tmp_path, kind, readonly, indexed
-):
+def test_hlsl_preserves_byte_aliases(tmp_path, kind, readonly, indexed):
     second = "const thread" if readonly else "thread"
     declaration = f"{kind} value = {kind}(1);"
     arguments = "value, value"
@@ -621,14 +619,35 @@ def test_hlsl_preserves_exact_byte_aliases_and_rejects_unknown_overlap(
         "kernel void aliases(device uint* outputs [[buffer(0)]]) {\n"
         f"{declaration} change({arguments}); outputs[0] = uint({result});\n}}\n"
     )
+    generated = translate(str(source), backend="directx", format_output=False)
     if indexed:
-        with pytest.raises(DirectXContextualConversionError) as error:
-            translate(str(source), backend="directx", format_output=False)
-        assert error.value.reason == "byte-reference-alias-unsupported"
-    else:
-        generated = translate(str(source), backend="directx", format_output=False)
+        # Two elements that may be one: the function takes the array once, with both indices.
+        assert "change_overlapping(values" in generated
+    elif not indexed:
         assert "change_shared_references" in generated
-        _compile(generated, "directx", tmp_path)
+    _compile(generated, "directx", tmp_path)
+
+
+@pytest.mark.parametrize("kind", ("char", "uchar"))
+def test_hlsl_refuses_inout_bytes_that_may_overlap(kind):
+    source = f"""shader Overlap {{
+        RWStructuredBuffer<int> outputs @register(u0);
+        void change(inout {kind} first, inout {kind} other) {{ first = first + {kind}(1); other = first + other; }}
+        compute {{
+            @numthreads(1, 1, 1)
+            void main() {{
+                {kind} values[2];
+                values[0] = {kind}(1);
+                values[1] = {kind}(2);
+                int index = outputs[1];
+                change(values[index], values[0]);
+                outputs[0] = int(values[0]);
+            }}
+        }}
+    }}"""
+    with pytest.raises(DirectXContextualConversionError) as error:
+        HLSLCodeGen().generate(parse(source))
+    assert error.value.reason == "byte-reference-alias-unsupported"
 
 
 @pytest.mark.parametrize("kind", ("char", "uchar"))
@@ -658,13 +677,13 @@ def test_hlsl_byte_references_at_constant_offsets_are_disjoint(
         "  outputs[index] = uint(values[3]);\n"
         "}\n"
     )
-    if not disjoint:
-        with pytest.raises(DirectXContextualConversionError) as error:
-            translate(str(source), backend="directx", format_output=False)
-        assert error.value.reason == "byte-reference-alias-unsupported"
-        return
     generated = translate(str(source), backend="directx", format_output=False)
     assert "order_shared_references" not in generated
+    if not disjoint:
+        # The elements may be one, so the function takes the array once, with both indices.
+        assert "order_overlapping(values" in generated
+        _compile(generated, "directx", tmp_path)
+        return
     assert re.search(
         r"order\(values\[__crossgl_integer_index\w*\], "
         r"values\[__crossgl_integer_index\w*\]\)",

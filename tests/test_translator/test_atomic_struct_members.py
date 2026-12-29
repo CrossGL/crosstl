@@ -31,12 +31,12 @@ def test_atomic_operations_on_a_member_behind_a_pointer(tmp_path, target):
     assert words == [12, 7]
 
 
-def test_a_narrow_uniform_is_one_word_per_component_in_wgsl(tmp_path):
+def test_a_narrow_uniform_has_the_bytes_of_metal_in_wgsl(tmp_path):
     words, *_ = _results(
         tmp_path,
         "wgsl",
         NARROW,
         ".metal",
-        [[0, 0], [0xFFFFFFFD, 0, 0, 0], [1, 600, 7, 0]],
+        [[0, 0], [0xFD, 0, 0, 0], [1 | 600 << 16, 7, 0, 0]],
     )
     assert words == [0xFFFFFFFA, 607]

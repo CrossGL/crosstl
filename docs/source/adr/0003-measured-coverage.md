@@ -378,6 +378,10 @@ unordered comparisons with a quiet NaN. The host checks both outcomes for each p
 Scalar `all` and `any` read the sign bit of an integer, while `select` uses any nonzero selector.
 The two selection probes compare exact words using finite operands.
 
+For the scalar 32-bit `as_float`, `as_int` and `as_uint` casts, the original word is the
+expected result. The host verifies both signed zeros, the smallest and largest normal
+magnitudes and neighboring values around one before comparing the translation.
+
 To measure both directions with the pinned packages below, run
 `CROSSTL_COVERAGE_CLANG=clang-18 python -m tools.coverage run --backend opencl --execute --runtimes opencl-pocl --strict --output opencl.json`.
 

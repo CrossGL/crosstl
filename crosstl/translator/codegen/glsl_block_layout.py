@@ -129,7 +129,7 @@ CROSSGL_VECTOR_PREFIXES = {
     "i16vec": "int16",
     "u16vec": "uint16",
 }
-CROSSGL_MATRIX_PREFIXES = {"mat": "float", "dmat": "double"}
+CROSSGL_MATRIX_PREFIXES = {"mat": "float", "dmat": "double", "f16mat": "float16"}
 
 
 def declared_buffer_layout(attributes):
@@ -448,7 +448,7 @@ def crossgl_layout_type(
         return vector_type(
             CROSSGL_VECTOR_PREFIXES[vector_match.group(1)], int(vector_match.group(2))
         )
-    matrix_match = re.fullmatch(r"(mat|dmat)([234])(?:x([234]))?", type_name)
+    matrix_match = re.fullmatch(r"(mat|dmat|f16mat)([234])(?:x([234]))?", type_name)
     if matrix_match is not None:
         columns = int(matrix_match.group(2))
         rows = int(matrix_match.group(3) or columns)
