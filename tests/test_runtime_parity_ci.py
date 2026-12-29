@@ -199,7 +199,7 @@ def test_optional_frontends_compile_the_original_programs_and_round_trips():
         assert all(compiler in selector for selector in emitted if selector != cube)
 
 
-def test_metal_compares_and_copies_binary64_on_a_device():
+def test_metal_checks_buffer_strides_and_binary64_on_a_device():
     parity = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][
         "runtime-parity"
     ]
@@ -207,7 +207,7 @@ def test_metal_compares_and_copies_binary64_on_a_device():
         row["adapter"] == "metal" for row in parity["strategy"]["matrix"]["include"]
     )
     setup = _step(parity, "Install the Metal Python bindings")
-    check = _step(parity, "Run binary64 copies, comparisons and conversions on Metal")
+    check = _step(parity, "Check buffer strides and binary64 operations on Metal")
     assert parity["steps"].index(setup) < parity["steps"].index(check)
     for step in (setup, check):
         assert step["if"] == "matrix.adapter == 'metal'"
@@ -219,6 +219,10 @@ def test_metal_compares_and_copies_binary64_on_a_device():
         "tests/test_translator/test_metal_double_copies.py::test_metal_moves_nan_payloads_subnormals_and_signed_zero",
         "tests/test_translator/test_metal_double_comparisons.py::test_metal_comparisons",
         "tests/test_translator/test_metal_double_conversions.py::test_metal_conversions",
+        "tests/test_translator/test_metal_double_conversions.py::test_integer_rounding_and_truncation",
+        "tests/test_translator/test_metal_double_half_conversions.py::test_half_conversion_boundaries_on_metal",
+        "tests/test_translator/test_metal_double_float_casts.py::test_fp8_double_boundaries_on_metal",
+        "tests/test_translator/test_metal_bound_array_widths.py::test_reverse_six_elements_without_touching_padding",
     }
 
 
