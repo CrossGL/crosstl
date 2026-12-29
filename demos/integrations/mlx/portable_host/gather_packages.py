@@ -1,5 +1,6 @@
 """Build exact pinned indexing JIT specializations on demand."""
 
+import argparse
 import hashlib
 import json
 import re
@@ -153,6 +154,57 @@ def source(root, entry):
     )
 
 
+def _translation_replay(payload, relative, entry, target):
+    """Give the worker a bounded replay only for this exact Metal specialization."""
+    artifacts = payload["artifacts"]
+    diagnostics = payload["diagnostics"]
+    errors = [d for d in diagnostics if d.get("severity") == "error"]
+    if (
+        payload["summary"]["failedCount"] != 1
+        or len(artifacts) != 1
+        or len(errors) != 1
+    ):
+        return ""
+    artifact, error = artifacts[0], errors[0]
+    message = error.get("message")
+    code = error.get("code")
+    if (
+        artifact.get("status") != "failed"
+        or artifact.get("source") != relative
+        or (error.get("location") or {}).get("file") != relative
+        or (artifact.get("entryPoint") or {}).get("source") != entry
+        or any(d.get("target") not in (None, target) for d in diagnostics)
+        or any(
+            record.get("sourceBackend") != "metal" or record.get("target") != target
+            for record in (artifact, error)
+        )
+        or not isinstance(message, str)
+        or not message.strip()
+        or message.rstrip().endswith(("...", "…"))
+        or artifact.get("error") != message
+        or not isinstance(code, str)
+        or not re.fullmatch(
+            rf"project\.translate\.(resource-aggregate-unsupported|{target}-[a-z0-9-]{{1,64}})",
+            code,
+        )
+    ):
+        return ""
+    # get() checks the entry and uses a single covering storage bound for every
+    # launch. The generated wrapper's temporary path and dispatch size aren't inputs.
+    replay = (
+        f"MLX {COMMIT}. Reproduce with "
+        f"`python -m demos.integrations.mlx.portable_host.gather_packages "
+        f"--target {target} --entry {entry}`.\n"
+    )
+    # Reserve space for the native exception prefix in the worker's 400-character
+    # record. The full diagnostics follow on a separate line in native.stderr.
+    if message.isprintable() and not any(c in message for c in "/\\`"):
+        detailed = f"{code}: {message.rstrip('.')}. {replay}"
+        if len(detailed) <= 344:
+            return detailed
+    return f"{code}. {replay}"
+
+
 class GatherPackageCache:
     def __init__(self, root, directory, target):
         if target not in {"metal", "directx", "opengl"}:
@@ -301,7 +353,11 @@ class GatherPackageCache:
             payload = report.to_json()
             shutil.copytree(work, output / "translation")
             if payload["summary"]["failedCount"] or len(payload["artifacts"]) != 1:
-                raise ValueError(f"Gather translation failed: {payload['diagnostics']}")
+                replay = _translation_replay(payload, relative, entry, self.target)
+                family = "Scatter" if entry.startswith("scatter") else "Gather"
+                raise ValueError(
+                    f"{replay}{family} translation failed: {payload['diagnostics']}"
+                )
             if payload["artifacts"][0]["entryPoint"]["source"] != entry:
                 raise ValueError("Gather translation selected a different entry")
             manifest = build_runtime_artifact_manifest(work / "report.json")
@@ -320,3 +376,24 @@ class GatherPackageCache:
             (output / "index.json").write_text(
                 json.dumps({"identity": identity, "descriptor": descriptor}, indent=2)
             )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Rebuild one pinned gather or scatter package without running it."
+    )
+    parser.add_argument("--mlx-root", type=Path, default=Path("mlx-upstream"))
+    parser.add_argument(
+        "--target", choices=("metal", "directx", "opengl"), required=True
+    )
+    parser.add_argument("--entry", required=True)
+    args = parser.parse_args(argv)
+    with tempfile.TemporaryDirectory() as directory:
+        cache = GatherPackageCache(args.mlx_root, directory, args.target)
+        cache.get(args.entry, gather_layout.MAX_STORAGE_ELEMENTS - 1)
+    print(f"Built {args.entry} for {args.target}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
