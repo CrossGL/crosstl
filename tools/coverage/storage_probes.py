@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from . import gles_vulkan
+from . import gles_vulkan, rust_runtime_arrays
 from .model import DIRECTIONS, PAIR, Result
 
 _APPEND = "AppendStructuredBuffer.Append"
@@ -249,7 +249,19 @@ class ReadProbe(_BufferLayout):
     description: str = "the element count and stride in bytes"
     byte_offset: int | None = None
     indices: tuple[int, ...] = ()
+    unsigned: bool = False
     writable_inputs = ()
+
+    @classmethod
+    def indexed(cls, slot: int, direction: str, *, unsigned: bool = False):
+        return cls(
+            slot,
+            2 if direction == "output" else slot,
+            tuple(_STRUCTURED_WORDS[i] for i in _STRUCTURED_INDICES),
+            "the loaded elements",
+            indices=_STRUCTURED_INDICES,
+            unsigned=unsigned,
+        )
 
     @property
     def threads(self) -> int:
@@ -270,9 +282,10 @@ class ReadProbe(_BufferLayout):
                 _BYTE_WORDS, np.uint32
             )
         if self.indices:
-            return np.array(self.indices, np.int32), np.array(
-                _STRUCTURED_WORDS, np.uint32
-            ).view(np.float32)
+            words = np.array(_STRUCTURED_WORDS, np.uint32)
+            if self.unsigned:
+                return np.array(self.indices, np.uint32), words
+            return np.array(self.indices, np.int32), words.view(np.float32)
         # Keep all lengths distinct so querying the dummy input or returning
         # the byte count instead of the element count cannot accidentally pass.
         return np.array([6.5, 1.5, 2.5], np.float32), np.arange(7, dtype=np.float32)
@@ -357,6 +370,8 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
     """Use only probes with known operations and layouts on both ends."""
     if via_spirv and gles_vulkan.accepts(result):
         return VulkanESProbe(result.feature.name)
+    if via_spirv and rust_runtime_arrays.accepts(result):
+        return ReadProbe.indexed(8, result.direction, unsigned=True)
     feature = result.feature
     if feature.language != "hlsl" or feature.category != "method" or result.reference:
         return None
@@ -405,14 +420,7 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
     if result.direction in DIRECTIONS and not result.into:
         output = result.direction == "output"
         if name in _STRUCTURED_LOADS:
-            slot = _STRUCTURED_LOADS[name]
-            return ReadProbe(
-                slot,
-                2 if output else slot,
-                tuple(_STRUCTURED_WORDS[i] for i in _STRUCTURED_INDICES),
-                "the loaded elements",
-                indices=_STRUCTURED_INDICES,
-            )
+            return ReadProbe.indexed(_STRUCTURED_LOADS[name], result.direction)
         # A round trip preserves u8. The CrossGL output declares its receiver
         # after the two ordinary buffers, so DXC uses u3 for a counter.
         receiver = 2 if output else 8

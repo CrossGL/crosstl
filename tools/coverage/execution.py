@@ -111,6 +111,7 @@ from . import (
     lowering,
     opencl_compute,
     ray_addresses,
+    rust_runtime_arrays,
     tint,
     validators,
     vulkan_fragments,
@@ -1442,21 +1443,26 @@ def _execute(
             path.write_text(text)
             paths.append(path)
         profiled = isinstance(receiver, VulkanESProbe)
-        if profiled:
+        checked_layout = profiled or (via_spirv and rust_runtime_arrays.accepts(result))
+        if checked_layout:
             native_error, changed = (
-                gles_vulkan.layout_error(
-                    result.feature.name,
-                    path,
-                    text,
-                    _spirv_buffers(text)[0],
-                    output=output,
+                (
+                    gles_vulkan.layout_error(
+                        result.feature.name,
+                        path,
+                        text,
+                        _spirv_buffers(text)[0],
+                        output=translated and result.direction == "output",
+                    )
+                    if profiled
+                    else rust_runtime_arrays.layout_error(
+                        path, text, _spirv_buffers(text)[0], receiver.slots(translated)
+                    )
                 )
-                for path, text, output in zip(
-                    paths, texts, (False, result.direction == "output")
-                )
+                for path, text, translated in zip(paths, texts, (False, True))
             )
             if native_error:
-                skipped[index] = f"its native probe has an unexpected Vulkan interface\n{native_error}"
+                skipped[index] = f"its native probe did not run (harness-error)\nUnexpected Vulkan interface: {native_error}"
                 continue
             if changed:
                 # Reflected bindings could silently follow a misplaced block.
@@ -1543,7 +1549,7 @@ def _execute(
                     ]
                 cases.append(alternate)
                 environments[second] = environments[identity]
-        if profiled:
+        if checked_layout:
             continue  # Both interfaces were checked before dispatch.
         rebound[index] = rebinding(
             runs_as,
@@ -1616,7 +1622,10 @@ def _judge(
     webgpu_words=None,
 ) -> Result:
     """``result`` with the verdict of its run, or with the reason the run gave none in ``unrun``."""
-    rejected_layout = rebound and gles_vulkan.accepts(result)
+    rejected_layout = rebound and (
+        gles_vulkan.accepts(result)
+        or (via_spirv and rust_runtime_arrays.accepts(result))
+    )
     if not native or (not translated and not rejected_layout):
         role = "its translation" if native else "its native probe"
         return replace(result, unrun=f"the harness recorded no run of {role}")

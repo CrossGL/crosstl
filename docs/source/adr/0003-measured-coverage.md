@@ -489,6 +489,14 @@ Slang probes that need only those two buffers pin the slots explicitly when the 
 is unread. The check recognizes Slang's nonsemantic debug record for a global variable.
 An actual buffer access still prevents omission.
 
+The Rust `RuntimeArray::index` and `RuntimeArray::index_mut` probes load a word through
+a permuted index. Rust casts an unsigned 32-bit input word to `usize`, while CrossGL reads
+the same word as `uint`. Before dispatch the host checks both SPIR-V modules for unsigned
+32-bit arrays at offset zero with a four-byte stride. The indices and results use bindings
+0 and 1. The array is at binding 8 in Rust input and its round trip, or 2 in CrossGL-generated
+Rust output. Neither method should modify the array. The host checks all eight native words
+against the expected permutation before comparing the translation.
+
 The HLSL `Append` and `IncrementCounter` probes dispatch one invocation to fix the queue
 index. Their ordinary output at u1 alone cannot expose a lost append. The Vulkan run
 also checks the queue at u8 and its counter at binding 2 for DXC, Rust, WGSL and direct

@@ -203,6 +203,26 @@ def test_native_execution_requires_the_same_probe_and_device_even_after_compilat
     assert close.kind == "close"
 
 
+def test_runtime_array_layout_failures_wait_for_exact_readbacks():
+    device = "vulkan-lavapipe"
+    name = "RuntimeArray::index"
+    problem = (
+        f"on {device}, its native probe did not run (harness-error)\n"
+        "Unexpected Vulkan interface: storage binding 0 must be a runtime array of u32 with byte stride four"
+    )
+    failed = _row(_supported(name, unrun=[problem]), direction="input")
+    (finding,) = _rows(failed).findings
+    assert finding.key == "probe/rust/runtime/vulkan-lavapipe"
+    assert "storage binding 0" in finding.body
+    issue = _issue(finding)
+    passed = _supported(name, runtime=device)
+    assert _plan(_rows(failed), issue) == []
+    assert _plan(_rows(_row(passed, direction="output")), issue) == []
+    assert _plan(_rows(_row(_supported(name), direction="input")), issue) == []
+    (close,) = _plan(_rows(_row(passed, direction="input")), issue)
+    assert close.kind == "close"
+
+
 def test_linking_and_execution_on_one_device_give_distinct_verdicts():
     device = "opengl-llvmpipe"
     failure = f"on {device}, its native probe is rejected by the OpenGL driver"
