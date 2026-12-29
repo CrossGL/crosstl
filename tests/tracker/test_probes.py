@@ -558,6 +558,11 @@ def _runtime_cell(target, *features, source="spirv"):
             "native atomic update differs from the expected words",
         ),
         (
+            "function",
+            "atomicCompSwap",
+            "native atomic return differs from the expected words",
+        ),
+        (
             "compute",
             "atomic-compare-exchange",
             "native shared atomic results differ from the expected values",

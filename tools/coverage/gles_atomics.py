@@ -1,19 +1,10 @@
-"""GLSL ES atomic probes with one storage word or shared cell per invocation."""
+"""GLSL ES atomic probes with private storage words or a shared cell per invocation."""
 
 from __future__ import annotations
 
 import re
 
-OPERATIONS = {
-    "atomicAdd",
-    "atomicAnd",
-    "atomicOr",
-    "atomicXor",
-    "atomicExchange",
-    "atomicMin",
-    "atomicMax",
-    "atomicCompSwap",
-}
+from .atomic_results import UNSIGNED as OPERATIONS
 
 SHARED = {
     "atomic-add": ["atomicAdd"],
@@ -71,12 +62,16 @@ _BLOCKS = re.compile(
 _BODY = re.compile(
     r"\s*uint i = gl_GlobalInvocationID\.x;\s*"
     r"(?:uint a[12] = (?:b0\.)?uin\[(?:i \+ [01]u|\(i \+ [01]u\))\];\s*){0,2}"
-    r"(?:(atomic\w+)\((?:b1\.)?outp\[i\], a[12](?:, a[12])?\);\s*)?\}\s*"
+    r"(?:(?P<save>uint original = )?(?P<call>atomic\w+)\((?:b1\.)?outp\[i\], a[12](?:, a[12])?\);\s*)?"
+    r"(?:(?:b1\.)?outp\[(?P<slot>i \+ \d+u|\(i \+ \d+u\))\] = "
+    r"(?:~?original|\(~?original\)|\d+u);\s*)?\}\s*"
 )
 
 
 def checked_header(source: str, name: str, *, native: bool) -> str | None:
     """The remaining declarations to check, or None for an unsafe launch."""
+    from .execution import THREADS
+
     header, _, body = source.partition("void main() {")
     if len(re.findall(r"\bbuffer\b", header)) != 2 or re.search(r"#\s*define", header):
         return None
@@ -86,10 +81,17 @@ def checked_header(source: str, name: str, *, native: bool) -> str | None:
     ):
         return None
     match = _BODY.fullmatch(body)
-    if not match or (native and match[1] != name):
+    if not match:
+        return None
+    save, call, slot = match.groups()
+    if native and (call != name or not save or not slot):
+        return None
+    # A missing translation store is measurable. An unproved address might
+    # overlap another lane or the guard and cannot be dispatched.
+    if slot and slot not in (f"i + {THREADS}u", f"(i + {THREADS}u)"):
         return None
     # Even a dropped translation must run against the known initial value.
-    return header if match[1] is None or match[1] in OPERATIONS else None
+    return header if call is None or call in OPERATIONS else None
 
 
 def expected(name: str, values, old):

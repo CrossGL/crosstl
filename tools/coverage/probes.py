@@ -11,11 +11,14 @@ its boolean arguments in use, so the comparisons that make them are subtracted t
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 
 from . import (
+    atomic_results,
     constructs,
     execution,
     extended_arithmetic,
+    float_results,
     glam_arrays,
     lanes,
     opencl_results,
@@ -480,7 +483,7 @@ class _Builder:
         webgl_draw: bool = False,
         array_shape: tuple[int, ...] = (),
         check_bit_result: bool = False,
-        extended_result: bool = False,
+        paired_stores=None,
     ) -> tuple[list[str], Type]:
         """Statements that exercise ``name``, and the element type of the output buffer."""
         dialect = self.dialect
@@ -526,8 +529,8 @@ class _Builder:
         if assigned and (not baseline or dialect.language != "crossgl"):
             self.lines += assigned[0]
         call = assigned[1] if assigned else dialect.call(name, arguments)
-        if extended_result:
-            output, stores = extended_arithmetic.stores(
+        if paired_stores:
+            output, stores = paired_stores(
                 dialect, arguments, signature, call, baseline
             )
             return self.lines + stores, output
@@ -888,6 +891,20 @@ def build(
     signature = feature.signature
     if crossgl and feature.counterpart:
         signature = feature.counterpart
+    paired = None
+    if not uniforms:
+        if language in ("glsl", "gles", "crossgl") and extended_arithmetic.accepts(
+            feature, building=True
+        ):
+            paired = extended_arithmetic.stores
+        elif language in (feature.language, "crossgl") and float_results.accepts(
+            feature, building=True
+        ):
+            paired = float_results.stores
+        elif language in (feature.language, "crossgl") and atomic_results.accepts(
+            feature, building=language == "glsl"
+        ):
+            paired = partial(atomic_results.stores, source=feature.language)
     body, output = builder.body(
         name,
         signature,
@@ -910,11 +927,7 @@ def build(
             and feature.name in _BIT_QUERIES.get(feature.language, ())
             and language in (feature.language, "crossgl")
         ),
-        extended_result=(
-            not uniforms
-            and language in ("glsl", "gles", "crossgl")
-            and extended_arithmetic.accepts(feature, building=True)
-        ),
+        paired_stores=paired,
     )
     buffers = [
         (dialect.type(Type(scalar)), _BUFFERS[scalar])

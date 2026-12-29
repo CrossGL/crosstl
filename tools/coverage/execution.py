@@ -51,9 +51,9 @@ translation must declare that block too. Probes with different ordered inputs ke
 one that reads a clock or queries a ray query, because two runs of it need not agree.
 Integer inputs are small and non-negative, except for the signed overflow case of Rust saturating division.
 No probe shifts, extracts or inserts bits outside what every language defines. An atomic operation works on the
-output element, which starts as the harness's fill word, and none of those
-inputs equals it or lies beyond it, so a compare-exchange with swapped arguments would write the same words as a right
-one. Its inputs therefore hold a few chosen words too (:data:`_ATOMIC_WORDS`).
+output element. The harness starts it at the fill word, except for the GLSL and WGSL functions returning
+the old word, where distinct starting values expose reads from the wrong lane. Atomic operands include
+the fill word and values on each side of it (:data:`_ATOMIC_WORDS`) to exercise both comparison outcomes.
 
 The two probes must write the same words. When the native output buffer holds only floats, NaNs may differ in their
 payloads. An integer such as -1 has the bits of a NaN too, so integer and mixed outputs keep every bit.
@@ -104,9 +104,11 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import (
+    atomic_results,
     bit_queries,
     executed,
     float_predicates,
+    float_results,
     gles_compute,
     gles_vulkan,
     half_words,
@@ -784,7 +786,7 @@ def mantissas(feature: Feature):
     keeps the argument's sign, or ``None`` when ``feature`` is not CrossGL's ``frexp`` of a float scalar or vector.
 
     The probe reads the argument as :func:`remainders` describes, passes a local for the exponent, and stores the
-    mantissa.
+    mantissa. The paired HLSL overload stores the exponents in the last two lanes of the same vector.
     """
     import numpy as np
 
@@ -801,7 +803,12 @@ def mantissas(feature: Feature):
     ):
         return None
     [x] = _arguments(result, 1)
-    return np.frexp(x)[0].astype(np.float32).reshape(-1).view(np.uint32)
+    fractions, powers = np.frexp(x)
+    if feature.language == "hlsl" and float_results.accepts(feature):
+        # The native check already requires these exact powers. Only the
+        # mantissa sign can differ under DXC's DXIL lowering.
+        fractions = np.column_stack((fractions, powers))
+    return fractions.astype(np.float32).reshape(-1).view(np.uint32)
 
 
 def saturations(feature: Feature):
@@ -1362,6 +1369,9 @@ def _case(
     capture,
     group: int,
     *,
+    interlocked=None,
+    out_init=None,
+    paired=None,
     bit_query=None,
     slots=None,
     omitted_input=False,
@@ -1381,6 +1391,11 @@ def _case(
 
     def check(_, output):
         capture[identity] = np.array(output)
+        if interlocked is not None:
+            kind = "atomic" if out_init is not None else "interlocked"
+            return atomic_results.check_native(
+                interlocked, capture[identity], THREADS, kind
+            )
         if bit_query is not None:
             return bit_queries.check_native(bit_query, capture[identity])
         if receiver and identity.endswith("-native"):
@@ -1405,6 +1420,16 @@ def _case(
                         f"expected {int(expected[i]):#010x} ({rule})"
                     )
                 }
+        if paired is not None:
+            # Apply the matrix's existing bound for approximate functions to
+            # the native reference only. Translation comparison stays unchanged.
+            return float_results.check_native(
+                paired,
+                capture[identity],
+                THREADS * WORDS,
+                _UNWRITTEN,
+                _ROUNDING * _LARGEST_DOT,
+            )
         if classification is not None:
             return float_predicates.check_native(classification, output, _UNWRITTEN)
         if reads_storage and output[0] != 0:
@@ -1430,6 +1455,7 @@ def _case(
         threads=threads,
         group=group,
         out_count=out_count,
+        out_init=out_init,
         writable_inputs=receiver.writable_inputs if receiver else (),
         address_word=receiver.operation if isinstance(receiver, SlangWordProbe) else "",
         storage_write=storage_write,
@@ -1564,6 +1590,17 @@ def _execute(
         bit_query = bit_queries.prepare(
             result, runtime, names, data, THREADS, WORDS, _UNWRITTEN
         )
+        interlocked = out_init = None
+        if not result.reference and atomic_results.accepts(result.feature):
+            out_init, interlocked = atomic_results.prepare(
+                result.feature, names, data, THREADS, WORDS, _UNWRITTEN
+            )
+            if interlocked is None:
+                skipped[index] = (
+                    "the interlocked probe requires its original scalar input"
+                )
+                continue
+        paired = float_results.prepare(result, runtime, names, data, THREADS)
         classification = float_predicates.prepare(result, runtime, names, data, THREADS)
         write = update = None
         if runs_as in ("spirv", "glsl") and (
@@ -1679,7 +1716,11 @@ def _execute(
         elif _cell(result):
             # Approximate arithmetic introduced by a translation cannot relax
             # an exact word transfer, even when its output type is float.
-            within = None if bit_query is not None else rounding(texts)
+            within = (
+                None
+                if bit_query is not None or interlocked is not None
+                else rounding(texts)
+            )
             floating = within is not None
         else:
             within = None
@@ -1757,6 +1798,9 @@ def _execute(
                 constants,
                 outputs,
                 group,
+                interlocked=interlocked if role == "native" else None,
+                out_init=out_init,
+                paired=paired if role == "native" else None,
                 bit_query=bit_query if role == "native" else None,
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,

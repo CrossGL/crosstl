@@ -122,6 +122,46 @@ high product words, carries or borrows. The host computes each pair independentl
 negative signed products and both overflowing and non-overflowing unsigned inputs. The baseline
 uses the same two stores so their index calculations do not change the operation's semantic ID.
 
+The scalar HLSL and Slang interlocked exchanges with an out argument keep their original
+atomic destination. Each invocation writes the returned word into a separate slot. Complementing
+integer results and negating the finite float makes this store distinguishable from untouched
+memory. The host checks both successful and unsuccessful comparisons, every prior value and
+the remaining padding against the initial buffer. These launches do not test contention.
+
+The scalar WGSL, GLSL and GLSL ES atomics that return a word start with a distinct value
+in each destination. A second range receives the complement of the original word. The
+host checks each update, each returned word and the remaining padding independently.
+The WGSL load must leave the destination unchanged. GLSL compare-and-swap sees both a
+matching and a mismatching comparison. The baseline includes the second store so the
+probe's identity still describes the operation under test. The direct ES host permits
+the second store only at the fixed per-invocation offset. It can observe a dropped
+store without dispatching a translation with an unknown or overlapping address.
+
+The ten SPIR-V core atomic probes preserve the return value in both the module that
+glslang emits and the CrossGL source. The matching host check respects the signed
+and unsigned minimum and maximum instructions. The additional store uses a slot
+that only its invocation writes.
+
+The eleven Rust integer atomics with an operand also retain the original word.
+The host checks unsigned subtraction modulo 2³². It expects the desired value before
+the comparator for `atomic_compare_exchange`, matching the rust-gpu call order.
+It seeds both matching and mismatching comparisons. These checks use one
+destination per invocation and do not test contention or memory ordering.
+
+HLSL and Slang `sincos` store both sine lanes and both cosine lanes in a four-component output.
+The native check uses double-precision host values at the same binary32 inputs and the existing
+matrix tolerance for approximate functions. The shader comparison retains its original precision.
+
+The three-lane `frexp` and `modf` probes for GLSL, GLSL ES, WGSL and the SPIR-V pointer forms
+store the fraction and the exponent or whole part independently. The host checks both against
+the same finite binary32 inputs and checks every padding word in the two output vectors.
+The WGSL and SPIR-V probes keep their native result forms and operation identities.
+
+For HLSL and Slang the two-lane decomposition probes pack both vectors in one four-lane
+store. DXC can clear the signs of the `frexp` mantissas in DXIL. Only this native check
+allows a consistently nonnegative mantissa vector in place of the signed one. Both
+exponent lanes remain exact and the Vulkan reference always keeps the input signs.
+
 Where Core's conformance harness has a runtime for the language, a supported compute probe whose native probe and
 translation declare the same input buffers in the same order also runs, with the inputs at slots 0 to n-1 and the output
 at slot n: `tools/coverage/execution.py` gives the native probe and CrossTL's translation the same inputs through the
