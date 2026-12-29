@@ -1,0 +1,1 @@
+Metal now preserves the intermediate float rounding in CUDA kernels that convert between E4M3 and double precision. CUDA and HIP kernels can also explicitly cast a double buffer load to float before passing it to a helper.
