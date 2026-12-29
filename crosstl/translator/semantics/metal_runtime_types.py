@@ -12,8 +12,11 @@ argument buffers that the host binds, with the commands recorded on the host. Th
 12 and Vulkan expose no coordinate mapping. The type names are CrossGL built-ins so that the Metal generator can emit
 them, but the other generators would copy them verbatim. :func:`refuse_metal_runtime_types` raises
 :class:`MetalRuntimeTypeUnsupportedError` for a use reachable from a stage entry (directly, or through a structure
-that holds one) for every target other than Metal. A use behind a function constant is left out of HLSL and GLSL output
-instead (:mod:`.switched_off_constants`).
+that holds one) for every target other than Metal. A use behind a function constant is left out of the output
+instead (:mod:`.switched_off_constants`). A decoder an entry point itself uses unconditionally has the identity as
+its full-rate form: with no rate map bound, screen and physical coordinates are the same coordinates, so the entry's
+decoder calls become their argument and its rate-map parameter goes away. A decoder a helper receives is not lowered
+that way; it belongs to the guarded mechanism above, and a use the guard does not cover is refused.
 """
 
 from __future__ import annotations
@@ -21,7 +24,9 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .declared_types import _dead_functions, _nodes, _short
-from .switched_off_constants import switch_off_unsupported_constants
+from .hub_types import iter_functions
+from .rewrite import child_slot_list, get_child, set_child
+from .switched_off_constants import _drop_parameters, switch_off_unsupported_constants
 
 __all__ = [
     "METAL_RUNTIME_ENUMERATORS",
@@ -51,6 +56,16 @@ METAL_RUNTIME_ENUMERATORS = frozenset(
     for name in ("point", "line", "line_strip", "triangle", "triangle_strip")
 )
 _METAL_TARGETS = frozenset({"metal", "cgl", "crossgl"})
+_RATE_MAP_TYPES = frozenset(
+    {"rasterization_rate_map_data", "rasterization_rate_map_decoder"}
+)
+_RATE_MAP_METHODS = frozenset(
+    {"map_physical_to_screen_coordinates", "map_screen_to_physical_coordinates"}
+)
+# The targets whose output is the program with a guarded rate map switched off.
+_OFF_VARIANT_TARGETS = frozenset(
+    {"directx", "hlsl", "opengl", "glsl", "vulkan", "spirv"}
+)
 
 
 class MetalRuntimeTypeUnsupportedError(TranslationDiagnostic):
@@ -116,6 +131,132 @@ def metal_runtime_type_uses(program):
     return uses
 
 
+def _entry_functions(program):
+    """The stage entry functions of ``program``."""
+    stages = getattr(program, "stages", None) or {}
+    values = stages.values() if isinstance(stages, dict) else stages
+    entries = {
+        id(stage.entry_point)
+        for stage in values
+        if getattr(stage, "entry_point", None) is not None
+    }
+    return [
+        function
+        for function in iter_functions(program)
+        if id(function) in entries
+        or any(
+            str(getattr(attribute, "name", "")).lower() == "stage_entry"
+            for attribute in getattr(function, "attributes", None) or []
+        )
+    ]
+
+
+def _type_base(node):
+    """The base type name of a declaration's type, whatever wraps it (pointer, reference, buffer)."""
+    for child in _nodes(node):
+        if isinstance(child, (A.NamedType, A.PrimitiveType)):
+            base = _base_name(child)
+            if base is not None:
+                return base
+    return None
+
+
+def _decoder_name(node):
+    """The name ``node`` declares, when it declares a rate-map decoder variable or parameter."""
+    if not isinstance(node, (A.VariableNode, A.ParameterNode)):
+        return None
+    declared = (
+        getattr(node, "var_type", None)
+        or getattr(node, "vtype", None)
+        or getattr(node, "param_type", None)
+    )
+    if declared is None or _type_base(declared) != "rasterization_rate_map_decoder":
+        return None
+    name = getattr(node, "name", None)
+    return name if isinstance(name, str) else None
+
+
+def _is_decoder_constructor(node):
+    """Whether ``node`` constructs a rate-map decoder (the temporary of a direct map call)."""
+    if isinstance(node, A.ConstructorNode):
+        return _type_base(getattr(node, "constructor_type", None)) == (
+            "rasterization_rate_map_decoder"
+        )
+    if not isinstance(node, A.FunctionCallNode):
+        return False
+    callee = getattr(node, "function", None)
+    return (
+        isinstance(callee, A.IdentifierNode)
+        and _short(callee.name) == "rasterization_rate_map_decoder"
+    )
+
+
+def _map_call_argument(node, decoder_names):
+    """The coordinate argument of a decoder map call, or None when ``node`` is not one."""
+    if not isinstance(node, A.FunctionCallNode):
+        return None
+    callee = getattr(node, "function", None)
+    arguments = node.arguments or []
+    if len(arguments) == 1 and isinstance(callee, A.MemberAccessNode):
+        if callee.member in _RATE_MAP_METHODS:
+            receiver = getattr(callee, "object_expr", None) or getattr(
+                callee, "object", None
+            )
+            if (
+                isinstance(receiver, A.IdentifierNode)
+                and receiver.name in decoder_names
+            ) or _is_decoder_constructor(receiver):
+                return arguments[0]
+    # The flattened spelling, ``decoder__map_screen_to_physical_coordinates(decoder, at)``.
+    if len(arguments) == 2 and isinstance(callee, A.IdentifierNode):
+        if any(callee.name.endswith(method) for method in _RATE_MAP_METHODS):
+            receiver, argument = arguments
+            if (
+                isinstance(receiver, A.IdentifierNode)
+                and receiver.name in decoder_names
+            ):
+                return argument
+    return None
+
+
+def _identity_entry_decoders(program, held_type):
+    """Rewrite an entry point's own decoder map calls to the identity, and drop what only they read."""
+    for entry in _entry_functions(program):
+        decoder_names = {
+            name for node in _nodes(entry) if (name := _decoder_name(node)) is not None
+        }
+        if not decoder_names:
+            continue
+
+        def visit(node):
+            for field, key in child_slot_list(node):
+                child = get_child(node, field, key)
+                argument = _map_call_argument(child, decoder_names)
+                if argument is not None:
+                    set_child(node, field, key, argument)
+                    visit(argument)
+                else:
+                    visit(child)
+
+        visit(entry)
+        # The decoder declarations themselves are dead once their calls are gone.
+        seen_lists = set()
+        for node in list(_nodes(entry)):
+            for value in vars(node).values():
+                if not isinstance(value, list) or id(value) in seen_lists:
+                    continue
+                seen_lists.add(id(value))
+                value[:] = [
+                    item
+                    for item in value
+                    if not (
+                        isinstance(item, A.VariableNode)
+                        and _decoder_name(item) is not None
+                    )
+                ]
+    _drop_parameters(program, held_type)
+
+
 def refuse_metal_runtime_types(program, target):
     """Raise :class:`MetalRuntimeTypeUnsupportedError` for the first reachable use, unless ``target`` is Metal."""
     target = str(target or "").lower()
@@ -125,17 +266,28 @@ def refuse_metal_runtime_types(program, target):
     if uses:
         _structs, runtime_types, holding = _holding_structs(program)
         what, _why = METAL_RUNTIME_TYPES[uses[0][0]]
-        switch_off_unsupported_constants(
-            program,
-            target,
-            lambda declared: any(
+
+        def held_type(declared):
+            return any(
                 _base_name(node) in runtime_types or _base_name(node) in holding
                 for node in _nodes(declared)
                 if isinstance(node, (A.NamedType, A.PrimitiveType))
-            ),
+            )
+
+        switch_off_unsupported_constants(
+            program,
+            target,
+            held_type,
             f"it switches on {what}, which this target lacks",
         )
         uses = metal_runtime_type_uses(program)
+        if (
+            target in _OFF_VARIANT_TARGETS
+            and uses
+            and all(name in _RATE_MAP_TYPES for name, _node in uses)
+        ):
+            _identity_entry_decoders(program, held_type)
+            uses = metal_runtime_type_uses(program)
     for name, node in uses:
         raise MetalRuntimeTypeUnsupportedError(
             target, name, source_location=getattr(node, "source_location", None)

@@ -1,6 +1,7 @@
 """Metal programs that keep Apple's rasterization rate maps behind a function constant.
 
 HLSL and GLSL output is the program with that constant off, and compiling it with the constant on is an error.
+SPIR-V output is that program too, with the constant as an ordinary false value that carries no SpecId.
 """
 
 import re
@@ -86,10 +87,42 @@ def test_the_host_has_to_switch_the_constant_off(tmp_path, target):
         assert _compile(tmp_path, target, code, value).returncode != 0
 
 
-@pytest.mark.parametrize("target", ["vulkan", "wgsl", "slang"])
-def test_targets_that_specialize_later_refuse_it(tmp_path, target):
+def test_spirv_writes_the_constant_off_without_a_spec_id(tmp_path):
+    code = _translate(tmp_path, "vulkan")
+    assert "rasterization" not in code
+    # useRates (id 5) is a plain false constant now, so no pipeline can specialize it on.
+    assert "SpecId 5" not in code
+    assert "OpConstantFalse" in code
+    # The other function constant still specializes.
+    assert "SpecId 6" in code
+
+
+@pytest.mark.parametrize("target", ["wgsl", "slang"])
+def test_targets_without_a_switched_off_form_refuse_it(tmp_path, target):
     with pytest.raises(MetalRuntimeTypeUnsupportedError):
         _translate(tmp_path, target)
+
+
+UNGUARDED = """
+#include <metal_stdlib>
+using namespace metal;
+struct VOut { float4 position [[position]]; };
+fragment float4 plain(VOut in [[stage_in]],
+                      constant rasterization_rate_map_data* rates [[buffer(7)]]) {
+    rasterization_rate_map_decoder decoder(*rates);
+    float2 at = decoder.map_screen_to_physical_coordinates(in.position.xy);
+    float2 back = rasterization_rate_map_decoder(*rates).map_physical_to_screen_coordinates(at);
+    return float4(back, 0, 1);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "vulkan"])
+def test_an_entry_decoder_without_a_guard_is_the_identity(tmp_path, target):
+    # With no rate map bound, screen and physical coordinates are the same coordinates.
+    code = _translate(tmp_path, target, UNGUARDED)
+    assert "rasterization" not in code
+    assert not re.search(r"\brates\b", code)
 
 
 @pytest.mark.parametrize(

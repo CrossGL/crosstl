@@ -1,0 +1,1 @@
+Metal programs that keep a rasterization rate map behind a function constant now translate to SPIR-V as the program with that constant off, and an entry point that maps coordinates through a rate map unconditionally translates to GLSL, HLSL and SPIR-V with the mapping written as the identity.
