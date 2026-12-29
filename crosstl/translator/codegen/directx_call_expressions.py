@@ -27,6 +27,16 @@ class DirectXCallExpressionMixin(DirectXBuiltinCallFormMixin):
         reject_unresolved_generic_member_call(expr, "DirectX")
         func_expr = getattr(expr, "function", getattr(expr, "name", "unknown"))
         args = getattr(expr, "arguments", getattr(expr, "args", []))
+        device_access = expr.annotations.get("hlsl_device_access")
+        if device_access:
+            verb, type_name = device_access
+            address = self.generate_expression(args[0])
+            alignment = args[1].value
+            element = self.map_type(type_name)
+            if verb == "load":
+                return f"vk::RawBufferLoad<{element}>({address}, {alignment})"
+            value = self.generate_expression(args[2])
+            return f"vk::RawBufferStore<{element}>({address}, {value}, {alignment})"
         numeric_trait_call = generate_numeric_trait_method_call(
             self,
             func_expr,

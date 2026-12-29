@@ -172,6 +172,23 @@ generated source requires DXC's ``-spirv`` option. The DirectX loader reports
 a ``compile-vulkan-hlsl`` action and leaves the artifact unavailable for DXIL
 execution. Standard DirectX targets continue to reject point coordinates.
 
+Vulkan device addresses in HLSL
+---------------------------------
+
+Use the same ``hlsl-vulkan`` profile for GLSL buffer references and SPIR-V
+physical storage buffer pointers. Enable Vulkan buffer device addresses and
+64-bit integer support on the device. Supply the original 64-bit addresses
+in the shader's address table or push constants. The host must keep the
+referenced buffers alive, in bounds and aligned as declared by the source.
+
+The generated HLSL uses DXC's ``vk::RawBufferLoad`` and ``vk::RawBufferStore``
+with a byte address and the alignment guaranteed at that offset. Compile
+with ``-spirv -fspv-target-env=vulkan1.2``. Aggregate accesses follow the
+declared member offsets and array and matrix strides. The profile rejects
+atomics through a buffer reference, coherent or volatile accesses and
+8-bit or 16-bit elements. Standard DirectX output continues to reject
+Vulkan buffer references.
+
 Domain Shaders without Their Hull Shader
 ----------------------------------------
 
