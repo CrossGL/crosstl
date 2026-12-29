@@ -5,7 +5,14 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from . import gles_compute, gles_opencl_functions, opencl_compute, webgl
+from . import (
+    gles_compute,
+    gles_opencl_atomics,
+    gles_opencl_functions,
+    opencl_atomics,
+    opencl_compute,
+    webgl,
+)
 from .model import PAIR
 
 DEVICES = (opencl_compute.RUNTIME, gles_compute.RUNTIME)
@@ -48,6 +55,8 @@ def _construct(feature):
 def matches(feature, partner):
     if not supports(feature.language, partner.language):
         return False
+    if feature.name in gles_opencl_atomics.OPERATIONS:
+        return gles_opencl_atomics.matches(feature, partner)
     if feature.category == "function":
         return gles_opencl_functions.matches(feature, partner)
     return (
@@ -62,12 +71,15 @@ def accepts(row):
     if not (
         row.direction == PAIR
         and supports(row.feature.language, row.into)
-        and (_construct(row.feature) or gles_opencl_functions.accepts(row.feature))
         and not (row.reference or row.partner_target)
         and len(row.sources) == 2
     ):
         return False
     native = row.sources[0]
+    if row.feature.name in gles_opencl_atomics.OPERATIONS:
+        return gles_opencl_atomics.accepts(row.feature, native, opencl_compute._KERNEL)
+    if not (_construct(row.feature) or gles_opencl_functions.accepts(row.feature)):
+        return False
     layout = opencl_compute._interface(native)
     if row.feature.category == "function":
         return layout == gles_opencl_functions.layout(
@@ -89,12 +101,33 @@ def _per_invocation(body):
     return not re.search(r"\b(?:fin|iin|outp|i)\b|#", residue)
 
 
+def _interface(source, name):
+    if name in gles_opencl_atomics.OPERATIONS:
+        return ("iin",), "int"
+    return opencl_compute._interface(source)
+
+
+def _count(name):
+    from .execution import THREADS
+
+    return 2 * THREADS if name in gles_opencl_atomics.OPERATIONS else THREADS
+
+
 def _inputs(names, name):
     import numpy as np
 
     from . import execution
 
-    if name in gles_opencl_functions.FUNCTIONS:
+    initial = np.full(
+        _count(name) + opencl_compute._GUARD_WORDS,
+        execution._UNWRITTEN,
+        dtype=np.uint32,
+    )
+    if name in gles_opencl_atomics.OPERATIONS:
+        operand, old, _ = gles_opencl_atomics.samples(name)
+        initial[: execution.THREADS] = old
+        buffers = [operand]
+    elif name in gles_opencl_functions.FUNCTIONS:
         buffers, _ = gles_opencl_functions.samples(name)
     elif name == "short-circuit-logic":
         buffers = [execution.direct_inputs(name, n) for n in names]
@@ -102,11 +135,6 @@ def _inputs(names, name):
         k = np.resize(np.arange(16, dtype=np.int32), execution.THREADS + execution.SPAN)
         f = (k * 5 % 16).astype(np.float32) * 0.5 - 3.75
         buffers = [{"iin": k, "fin": f}[n] for n in names]
-    initial = np.full(
-        execution.THREADS + opencl_compute._GUARD_WORDS,
-        execution._UNWRITTEN,
-        dtype=np.uint32,
-    )
     return buffers, initial
 
 
@@ -115,6 +143,9 @@ def _expected(feature, values):
 
     from . import execution
 
+    if feature.name in gles_opencl_atomics.OPERATIONS:
+        _, _, expected = gles_opencl_atomics.samples(feature.name)
+        return np.array_equal(expected, values)
     if feature.category == "function":
         _, expected = gles_opencl_functions.samples(feature.name)
         return np.array_equal(expected, values)
@@ -132,7 +163,9 @@ def reference(queue, source, name):
     import pyopencl as cl
 
     try:
-        names, _ = opencl_compute._interface(source)
+        if name in gles_opencl_atomics.OPERATIONS:
+            opencl_atomics.check_layout(queue.context)
+        names, _ = _interface(source, name)
         result = opencl_compute._dispatch(queue, source, *_inputs(names, name))
     except (cl.Error, RuntimeError, ValueError) as error:
         return {"unrun": str(error)}
@@ -161,21 +194,24 @@ def dispatch(driver, identity, job):
     params = [*names, "outp"]
     # Match the template by binding, type and variable, independent of declaration order.
     # An unfamiliar buffer representation is not proof of a different binding.
+    resources = source
+    if job["feature"] in gles_opencl_atomics.OPERATIONS:
+        resources = gles_opencl_atomics.remaining(source)
     dimensions = gles_compute._SIZE.findall(source)
     if (
         ("x", "1") not in dimensions
         or any(size != "1" for _, size in dimensions)
         or len(declarations) != len(gles_compute._BLOCK.findall(source))
-        or gles_compute._extra_resources(source, job["feature"])
+        or gles_compute._extra_resources(resources, job["feature"])
     ):
         return {"unrun": "unverified ES storage layout or workgroup"}
     if sorted(declarations) != [(str(i), types[n], n) for i, n in enumerate(params)]:
         return {"version": version, "wrong": execution.REBOUND}
-    bounded = (
-        gles_opencl_functions.bounded
-        if job["feature"] in gles_opencl_functions.FUNCTIONS
-        else _per_invocation
-    )
+    bounded = _per_invocation
+    if job["feature"] in gles_opencl_atomics.OPERATIONS:
+        bounded = gles_opencl_atomics.bounded
+    elif job["feature"] in gles_opencl_functions.FUNCTIONS:
+        bounded = gles_opencl_functions.bounded
     before, index, body = source.partition("uint i = gl_GlobalInvocationID.x;")
     if (
         not index
@@ -205,20 +241,17 @@ def dispatch(driver, identity, job):
     words = np.frombuffer(data, np.uint32)
     if words.size != initial.size:
         return {"unrun": "incomplete ES readback"}
-    if changed or not np.array_equal(
-        words[execution.THREADS :], initial[execution.THREADS :]
-    ):
+    count = _count(job["feature"])
+    if changed or not np.array_equal(words[count:], initial[count:]):
         return {"version": version, "wrong": execution._BROKEN["memory-corruption"]}
-    return {"version": version, "words": words[: execution.THREADS].tolist()}
+    return {"version": version, "words": words[:count].tolist()}
 
 
-def _complete(record):
-    from . import execution
-
+def _complete(record, name):
     words = record.get("words")
     return (
         isinstance(words, list)
-        and len(words) == execution.THREADS
+        and len(words) == _count(name)
         and all(type(word) is int and 0 <= word <= 0xFFFFFFFF for word in words)
     )
 
@@ -230,7 +263,7 @@ def _judge(row, native, other):
     if (
         other.get("unrun")
         or not other.get("version")
-        or not (reason or _complete(other))
+        or not (reason or _complete(other, row.feature.name))
     ):
         message = other.get("unrun") or "no translated ES readback"
         return replace(row, unrun=f"on {gles_compute.RUNTIME}, {message}")
@@ -272,7 +305,7 @@ def run(items, root):
             elif (
                 record.get("unrun")
                 or not record.get("version")
-                or not _complete(record)
+                or not _complete(record, row.feature.name)
             ):
                 reason = record.get("unrun") or "no native OpenCL readback"
                 yield i, replace(row, unrun=f"on {opencl_compute.RUNTIME}, {reason}")
@@ -282,7 +315,7 @@ def run(items, root):
                     unrun=f"on {RUNTIME}, its native probe diverged from the expected output\nPoCL returned different words for the scalar probe.",
                 )
             else:
-                names, output = opencl_compute._interface(row.sources[0])
+                names, output = _interface(row.sources[0], row.feature.name)
                 shaders.append(
                     {
                         "id": i,
