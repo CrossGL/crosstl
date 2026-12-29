@@ -459,8 +459,8 @@ class WarpLegalizer:
         """Find the warp operations and possible exits before rewriting one entry."""
         # Neither lowering nor checking a warp operation adds a break, continue or return.
         # Check once per entry before the uniformity analysis visits each loop repeatedly.
-        self.may_exit = self.has_syncwarp = self.has_combine = False
         self.has_group_shuffle = False
+        self.may_exit = self.has_syncwarp = self.has_combine = False
         found = False
         for node in entry.walk():
             if isinstance(node, self.escapes):
@@ -468,10 +468,10 @@ class WarpLegalizer:
             elif isinstance(node, A.FunctionCallNode):
                 if call_name(node) == SYNCWARP:
                     self.has_syncwarp = True
-                if call_name(node) == GROUP_SHUFFLE:
-                    self.has_group_shuffle = True
                 if self.is_warp_call(node):
                     found = True
+                    if call_name(node) == GROUP_SHUFFLE:
+                        self.has_group_shuffle = True
                     self.has_combine = self.has_combine or self.combines(node)
         return found
 
