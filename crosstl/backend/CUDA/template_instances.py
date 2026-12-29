@@ -372,9 +372,8 @@ class _Instances:
 
     def run(self):
         if not self.templates and not self.has_records():
-            if self.types.has_static_members:
-                for function in self.functions:
-                    self.records.rewrite(function)
+            for function in self.functions:
+                self.records.rewrite(function)
             return 0
         self.taken = set(source_identifier_names(self.program))
         # DeducedTypes.rewrite handles decltype and auto pointer casts. Template
@@ -918,7 +917,6 @@ class TypeReader:
 
     def __init__(self, program):
         self.functions, self.members, self.methods = {}, {}, {}
-        self.has_static_members = False
         self._declarations, self._deducing = {}, set()
         self.aliases, self.owners = {}, {}
         for name in (*_PROGRAM_LISTS, "structs"):
@@ -938,10 +936,6 @@ class TypeReader:
             *(getattr(record, "methods", None) or []),
             *(getattr(record, "static_methods", None) or []),
         ]:
-            if not self.has_static_members and "static" in (
-                getattr(item, "qualifiers", None) or ()
-            ):
-                self.has_static_members = True
             if isinstance(item, FunctionNode) and not template_parameters(item):
                 methods.setdefault(str(item.name), []).append(item)
 
