@@ -7,7 +7,8 @@
 //   --draw-viewports reads one color image split between two side-by-side viewports.
 // usage: vkrun --capture-<mode> <vertex.spv> <fragment.spv> <vertex-entry> <output> <geometry.spv> [--vulkan-memory-model] [--draw-parameters]
 //   Modes vertices and instances vary an index. Modes base-vertex, base-instance and draw-index require --draw-parameters.
-//   Fixed stages (entry main) forward each result to a pixel in row two. The other twelve pixels keep the clear color.
+//   Fixed stages (entry main) forward each position to a pixel in row two. The point-size, clip-distance and
+//   cull-distance modes also capture a scalar in row three. All other pixels keep the clear color.
 // usage: vkrun --draw-samples <vertex.spv> <fragment.spv> <fragment-entry> <output> <extract.spv> [--vulkan-memory-model]
 //   Draw the same triangles at four samples per pixel. A second subpass reads each sample into a separate
 //   4x4 RGBA32F image. The output contains the four tightly packed images in sample-index order.
@@ -387,7 +388,8 @@ static SampleReader sample_reader(VkDevice dev, VkImageView image) {
 
 typedef enum {
   DRAW_TILES, DRAW_POINT, DRAW_LAYERS, DRAW_VIEWPORTS, DRAW_VERTICES, DRAW_INSTANCES,
-  DRAW_BASE_VERTEX, DRAW_BASE_INSTANCE, DRAW_INDEX
+  DRAW_BASE_VERTEX, DRAW_BASE_INSTANCE, DRAW_INDEX,
+  DRAW_SIZE, DRAW_CLIP, DRAW_CULL
 } DrawRoute;
 typedef struct {
   uint32_t colors;
@@ -510,6 +512,11 @@ static void require_draw_format(VkPhysicalDevice pd, VkFormat format, VkFormatFe
   }
 }
 
+// An optional second row records one more built-in supplied by the preceding vertex stage.
+static int capture_extra(DrawRoute route) {
+  return route == DRAW_SIZE || route == DRAW_CLIP || route == DRAW_CULL;
+}
+
 // Vulkan primitive order is increasing vertex or instance number. With strict rasterization order,
 // no blending and a full triangle per input point, the last position in each draw reaches its pixel.
 // Vary only the count for relative indices. Explicit draw parameters instead exercise nonzero origins
@@ -533,7 +540,7 @@ static void capture_positions(VkPhysicalDevice pd, VkDevice dev, VkCommandBuffer
   // At pixel two, draw two vertices or instances from base one. Its final index differs from its base.
   const uint32_t bases[] = {0, 1, 1, 3};
   for (uint32_t i = 0; i < 4; ++i) {
-    VkRect2D pixel = {{(int32_t)i, 1}, {1, 1}};
+    VkRect2D pixel = {{(int32_t)i, 1}, {1, capture_extra(route) ? 2u : 1u}};
     vkCmdSetScissor(cb, 0, 1, &pixel);
     if (route == DRAW_INDEX)
       vkCmdDrawIndirect(cb, indirect, 0, i + 1, sizeof(VkDrawIndirectCommand));
@@ -745,14 +752,21 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--capture-base-vertex")) route = DRAW_BASE_VERTEX;
   if (argc > 1 && !strcmp(argv[1], "--capture-base-instance")) route = DRAW_BASE_INSTANCE;
   if (argc > 1 && !strcmp(argv[1], "--capture-draw-index")) route = DRAW_INDEX;
+  if (argc > 1 && !strcmp(argv[1], "--capture-point-size")) route = DRAW_SIZE;
+  if (argc > 1 && !strcmp(argv[1], "--capture-clip-distance")) route = DRAW_CLIP;
+  if (argc > 1 && !strcmp(argv[1], "--capture-cull-distance")) route = DRAW_CULL;
   const int needs_parameters = route == DRAW_BASE_VERTEX || route == DRAW_BASE_INSTANCE || route == DRAW_INDEX;
-  const int capture = route == DRAW_VERTICES || route == DRAW_INSTANCES || needs_parameters;
+  const int capture = route == DRAW_VERTICES || route == DRAW_INSTANCES || needs_parameters || capture_extra(route);
   const int standard_samples = argc > 1 && !strcmp(argv[1], "--draw-standard-samples");
   const int multisample = standard_samples || (argc > 1 && !strcmp(argv[1], "--draw-samples"));
   if (multisample || route != DRAW_TILES || depth || (argc > 1 && !strcmp(argv[1], "--draw"))) colors = 1;
   if (argc > 1 && !strcmp(argv[1], "--draw-mrt")) colors = 2;
   const int extra = capture || multisample;
   const int draw_parameters = capture && argc >= 8 && !strcmp(argv[argc - 1], "--draw-parameters");
+  if (capture_extra(route) && draw_parameters) {
+    printf("error unexpected draw parameters for vertex output capture\n");
+    return 1;
+  }
   if (needs_parameters && !draw_parameters) {
     printf("error this vertex capture requires --draw-parameters\n");
     return 1;
@@ -968,6 +982,16 @@ int main(int argc, char **argv) {
     return VKRUN_UNAVAILABLE;
   }
   if (capture) {
+    if ((route == DRAW_CLIP && !features.features.shaderClipDistance) ||
+        (route == DRAW_CULL && !features.features.shaderCullDistance)) {
+      printf("unavailable the device cannot pass the requested clip or cull distance\n");
+      return VKRUN_UNAVAILABLE;
+    }
+    if (route == DRAW_SIZE && (!features.features.shaderTessellationAndGeometryPointSize ||
+                               !features.features.largePoints || props.limits.pointSizeRange[1] < 2.0f)) {
+      printf("unavailable the device cannot pass the point size to geometry\n");
+      return VKRUN_UNAVAILABLE;
+    }
     if (route == DRAW_INDEX && (!features.features.multiDrawIndirect || props.limits.maxDrawIndirectCount < 4)) {
       printf("unavailable the device cannot execute four indirect draws\n");
       return VKRUN_UNAVAILABLE;

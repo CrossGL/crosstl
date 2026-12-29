@@ -54,7 +54,9 @@ def _supported(language: str, target: str, name: str) -> bool:
         language == "wgsl" or (name == "draw-index" and language == "hlsl")
     ):
         return False
-    if name == "point-coordinate" and language in ("hlsl", "wgsl"):
+    if name == "cull-distance" and language == "wgsl":
+        return False
+    if name in ("point-coordinate", "point-size") and language in ("hlsl", "wgsl"):
         return False
     if language == "wgsl" and (name == "conservative-depth" or name in _ROUTES):
         return False
@@ -416,6 +418,8 @@ def _supported_module(
     required = {"Shader"}
     if parameters:
         required.add("DrawParameters")
+    if name in ("clip-distance", "cull-distance"):
+        required.add(vulkan_vertices.EXTRA[name])
     if name == "primitive-id":
         required.add("Geometry")
     # Slang's SPIR-V 1.5 uses the dedicated capabilities. The vertex
@@ -547,6 +551,8 @@ def _module(
             symbol = entry(assembly, name, uv_location)
     except InterfaceChanged as error:
         return None, {"outcome": "interface-changed", "message": str(error)}
+    except vulkan_vertices.IndirectOutput as error:
+        return None, {"outcome": "unavailable", "message": str(error)}
     if not _supported_module(
         assembly, profile, name, parameters=parameters, language=language
     ):
@@ -633,6 +639,8 @@ def _readback(job, record, key, outputs, name, runtime):
 
 
 def _variant(name):
+    if name in vulkan_vertices.EXTRA:
+        return "capture-extra"
     if name in vulkan_vertices.PROBES:
         return "capture"
     if name in _SAMPLE_BUILTINS:
@@ -674,15 +682,19 @@ def run(items, selection, root: Path):
     def fixture(location, variant):
         if variant == "capture":
             return _fixture(root / "capture.frag", vulkan_draw.CAPTURE_FRAGMENT)
+        if variant == "capture-extra":
+            return _fixture(
+                root / "capture-extra.frag", vulkan_draw.CAPTURE_EXTRA_FRAGMENT
+            )
         if variant == "reader":
             return _fixture(root / "samples.frag", vulkan_draw.SAMPLE_READER)
         return _vertex(root, location, variant)
 
     @cache
-    def geometry(count):
+    def geometry(count, extra):
         return _fixture(
-            root / f"capture-{count}.geom",
-            vulkan_draw.capture_geometry(block_members=count),
+            root / f"capture-{count}-{extra}.geom",
+            vulkan_draw.capture_geometry(block_members=count, extra=extra),
         )
 
     for i, row in items:
@@ -717,7 +729,8 @@ def run(items, selection, root: Path):
                     modules[key] = _module(root / f"module-{len(modules)}", *key)
                 module, problem = modules[key]
             if module and capture:
-                options["capture"], reason = geometry(module.block_members)
+                extra = name if name in vulkan_vertices.EXTRA else ""
+                options["capture"], reason = geometry(module.block_members, extra)
                 if reason:
                     module, problem = None, {
                         "outcome": "unavailable",

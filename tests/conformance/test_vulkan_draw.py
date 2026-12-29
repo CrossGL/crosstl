@@ -580,6 +580,9 @@ void main() {
         {"route": "base-instance"},
         {"route": "draw-index"},
         {"route": ["vertex"]},
+        {"route": "clip-distance", "draw_parameters": True},
+        {"route": "point-size", "depth": True},
+        {"route": "cull-distance", "capture": None},
         {"capture": None, "draw_parameters": True},
     ],
 )
@@ -637,7 +640,17 @@ def test_vertex_capture_requires_the_requested_features(
     os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
 )
 @pytest.mark.parametrize(
-    "route", ["vertex", "instance", "base-vertex", "base-instance", "draw-index"]
+    "route",
+    [
+        "vertex",
+        "instance",
+        "base-vertex",
+        "base-instance",
+        "draw-index",
+        "point-size",
+        "clip-distance",
+        "cull-distance",
+    ],
 )
 def test_lavapipe_captures_vertex_positions(tmp_path, route):
     runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
@@ -645,7 +658,12 @@ def test_lavapipe_captures_vertex_positions(tmp_path, route):
     if not device.available:
         pytest.skip(device.reason)
     # Read all the corresponding inputs. Only the requested one may vary.
-    parameters = route not in ("vertex", "instance")
+    parameters = route in ("base-vertex", "base-instance", "draw-index")
+    extra = {
+        "point-size": "gl_PointSize = position.z + 1.0;",
+        "clip-distance": "gl_ClipDistance[0] = position.x;",
+        "cull-distance": "gl_CullDistance[0] = position.x;",
+    }.get(route, "")
     indices = (
         "float(gl_BaseVertex), float(gl_BaseInstance), float(gl_DrawID), 0.0"
         if parameters
@@ -657,14 +675,21 @@ def test_lavapipe_captures_vertex_positions(tmp_path, route):
         f"""#version 460
 layout(location = 0) in vec4 position;
 void main() {{
-    gl_Position = position * 2.0 + vec4({indices});
+    gl_Position = position * 2.0 + vec4({"0.0" if extra else indices});
+    {extra}
 }}
 """,
     )
     geometry = _module(
-        tmp_path, "read.geom", vulkan_draw.capture_geometry(block_members=4)
+        tmp_path,
+        "read.geom",
+        vulkan_draw.capture_geometry(block_members=4, extra=route if extra else ""),
     )
-    fragment = _module(tmp_path, "read.frag", vulkan_draw.CAPTURE_FRAGMENT)
+    fragment = _module(
+        tmp_path,
+        "read.frag",
+        vulkan_draw.CAPTURE_EXTRA_FRAGMENT if extra else vulkan_draw.CAPTURE_FRAGMENT,
+    )
     job = vulkan_draw.stage(
         tmp_path / "draw",
         runtime,
@@ -681,7 +706,20 @@ void main() {{
     assert record["runtime"] == runtime.id and runtime.expect in record["device"]
     data = (job.parent / "pixels.bin").read_bytes()
     expected = [(-11, -12, -13, -14)] * 16
+    if extra:
+        values = (
+            [1.5, 1.75, 1.25, 2]
+            if route == "point-size"
+            else [-0.75, 0.125, 0.5, -0.25]
+        )
+        expected[8:12] = [(v, -3, -5, -7) for v in values]
     expected[4:8] = {
+        "position": [
+            (-1.5, 0.5, 1, 2),
+            (0.25, -0.75, 1.5, 3),
+            (1, 1.75, 0.5, 4),
+            (-0.5, -1.25, 2, 1.5),
+        ],
         "vertex": [
             (-1.5, 0.5, 1, 2),
             (1.25, -0.75, 1.5, 3),
@@ -712,5 +750,5 @@ void main() {{
             (0.25, -0.75, 3.5, 3),
             (-1.5, 0.5, 4, 2),
         ],
-    }[route]
+    }["position" if extra else route]
     assert list(struct.iter_unpack("<4f", data)) == expected

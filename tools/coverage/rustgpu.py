@@ -27,15 +27,25 @@ VERTEX_CORE = "vulkan1.1-vertex-core"
 # Rust emits BaseInstance or BaseVertex for relative OpenGL instance IDs
 # and DirectX vertex or instance IDs. Compile both halves with those capabilities.
 VERTEX_INDEX = "vulkan1.1-vertex-index"
+VERTEX_CLIP = "vulkan1.1-vertex-clip"
+VERTEX_CULL = "vulkan1.1-vertex-cull"
 VERTEX_PROFILES = {
     "vertex": VERTEX_CORE,
+    "point-size": VERTEX_CORE,
+    "clip-distance": VERTEX_CLIP,
+    "cull-distance": VERTEX_CULL,
     "vertex-index": VERTEX_INDEX,
     "instance-index": VERTEX_INDEX,
     "base-vertex": VERTEX_INDEX,
     "base-instance": VERTEX_INDEX,
     "draw-index": VERTEX_INDEX,
 }
-VERTEX_FLAGS = {VERTEX_CORE: (), VERTEX_INDEX: ("-Ctarget-feature=+DrawParameters",)}
+VERTEX_FLAGS = {
+    VERTEX_CORE: (),
+    VERTEX_INDEX: ("-Ctarget-feature=+DrawParameters",),
+    VERTEX_CLIP: ("-Ctarget-feature=+ClipDistance",),
+    VERTEX_CULL: ("-Ctarget-feature=+CullDistance",),
+}
 FRAGMENT_CORE = "vulkan1.1-fragment-core"
 FRAGMENT_PRIMITIVE = "vulkan1.1-fragment-primitive"
 FRAGMENT_SAMPLE = "vulkan1.1-fragment-sample"

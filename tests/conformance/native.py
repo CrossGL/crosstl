@@ -322,6 +322,9 @@ def execute_vulkan_draw(job):
         "base-vertex": "--capture-base-vertex",
         "base-instance": "--capture-base-instance",
         "draw-index": "--capture-draw-index",
+        "point-size": "--capture-point-size",
+        "clip-distance": "--capture-clip-distance",
+        "cull-distance": "--capture-cull-distance",
     }
     parameters = job.get("draw_parameters", False)
     if type(parameters) is not bool or (parameters and capture is None):
@@ -331,7 +334,8 @@ def execute_vulkan_draw(job):
         or not capture
         or not isinstance(route, str)
         or route not in captures
-        or (not parameters and route not in ("vertex", "instance"))
+        or (not parameters and route in ("base-vertex", "base-instance", "draw-index"))
+        or (parameters and route in ("point-size", "clip-distance", "cull-distance"))
         or job.get("geometry_shader")
     ):
         raise ValueError(

@@ -11,11 +11,17 @@ PARAMETERS = {
     "base-instance": "BaseInstance",
     "draw-index": "DrawIndex",
 }
+EXTRA = {
+    "point-size": "PointSize",
+    "clip-distance": "ClipDistance",
+    "cull-distance": "CullDistance",
+}
 PROBES = {
     "vertex": "stage",
     "vertex-index": "graphics",
     "instance-index": "graphics",
     **dict.fromkeys(PARAMETERS, "graphics"),
+    **dict.fromkeys(EXTRA, "graphics"),
 }
 _INDICES = {
     "vertex-index": ("VertexIndex", "BaseVertex"),
@@ -26,13 +32,13 @@ _INT = (("OpTypeInt", ["32", "0"]), ("OpTypeInt", ["32", "1"]))
 
 
 def route(name: str) -> str:
-    if name in PARAMETERS:
+    if name in PARAMETERS or name in EXTRA:
         return name
     return "instance" if name == "instance-index" else "vertex"
 
 
 def expected(name: str):
-    """Return four clip-space positions inside an otherwise untouched image."""
+    """Return four clip-space positions, optional scalar results and untouched pixels."""
     import numpy as np
 
     # The worker keeps four distinct attributes. A nonzero base is
@@ -55,6 +61,8 @@ def expected(name: str):
     pixels = [(-11, -12, -13, -14)] * 16
     for i, (x, y, z, w) in enumerate(row):
         pixels[4 + i] = (2 * x + offsets[i], 2 * y, 2 * z, 2 * w)
+        if name in EXTRA:
+            pixels[8 + i] = (2 if name == "point-size" else x, -3, -5, -7)
     return np.asarray(pixels, dtype="<f4").reshape(-1).view("<u4")
 
 
@@ -74,18 +82,79 @@ def _per_vertex(types, definitions):
         return False
     if definitions[types[1]] != ("OpTypeFloat", ["32"]):
         return False
-    for field in types[2:]:
-        op, args = definitions[field]
-        if op != "OpTypeArray" or args[0] != types[1]:
-            return False
-        op, length = definitions[args[1]]
-        if (
-            op != "OpConstant"
-            or length[1:] != ["1"]
-            or definitions[length[0]] not in _INT
+    return all(_distance_array(field, definitions) for field in types[2:])
+
+
+def _distance_array(field, definitions):
+    op, args = definitions[field]
+    if op != "OpTypeArray" or definitions[args[0]] != ("OpTypeFloat", ["32"]):
+        return False
+    op, length = definitions[args[1]]
+    return op == "OpConstant" and length[1:] == ["1"] and definitions[length[0]] in _INT
+
+
+class IndirectOutput(Exception):
+    """The vertex probe does not use the straight-line output store the reader can prove."""
+
+
+def _output_index(key, definitions):
+    op, args = definitions[key]
+    if op == "OpConstant":
+        return args[1]
+    # DXC can add a literal base and element offset for SV_ClipDistance
+    # and SV_CullDistance, even when both are zero.
+    if (
+        op == "OpIAdd"
+        and len(args) == 3
+        and definitions[args[0]] in _INT
+        and all(
+            definitions[operand] == ("OpConstant", [args[0], "0"])
+            for operand in args[1:]
+        )
+    ):
+        return "0"
+    raise IndirectOutput("Indirect vertex output index")
+
+
+def _require_write(text, definitions, entry, slot, member, kind):
+    # The GLSL output block may declare each built-in even when only
+    # Position was written. Never read uninitialized members in geometry.
+    from tests.conformance.interface import InterfaceChanged
+
+    match = re.search(
+        rf"^\s*{re.escape(entry)} = OpFunction .*?OpFunctionEnd", text, re.M | re.S
+    )
+    if match is None:
+        raise InterfaceChanged("Missing vertex entry body")
+    body = match[0]
+    if re.search(r"\bOp(BranchConditional|Switch|LoopMerge)\b", body):
+        raise IndirectOutput("Conditional vertex output")
+    # A standalone array can be written as a whole or at index zero.
+    required = [] if member is None else [str(member)]
+    written = False
+    for target, value in re.findall(r"^\s*OpStore (%\S+) (%\S+)", body, re.M):
+        op, args = definitions[target]
+        indices = []
+        while op in ("OpAccessChain", "OpInBoundsAccessChain"):
+            indices = args[2:] + indices
+            target = args[1]
+            op, args = definitions[target]
+        if target != slot:
+            continue
+        path = [_output_index(i, definitions) for i in indices]
+        if not indices and member is not None:
+            raise IndirectOutput("Whole vertex block store")
+        if path == required or (
+            kind in ("ClipDistance", "CullDistance") and path == required + ["0"]
         ):
-            return False
-    return True
+            written = definitions[value][0] != "OpUndef"
+        elif kind == "Position" and path[: len(required)] == required:
+            raise IndirectOutput("Partial position write")
+    if written:
+        return
+    if re.search(r"\bOp(FunctionCall|CopyObject|CopyMemory|Phi)\b", body):
+        raise IndirectOutput(f"Could not verify a direct {kind} output")
+    raise InterfaceChanged(f"Expected a vertex write to {kind}")
 
 
 def _uses_base(name: str, language: str, origin: str) -> bool:
@@ -144,17 +213,18 @@ def entry(
     """Return the entry, geometry reader layout, and DrawParameters requirement."""
     from tests.conformance.interface import InterfaceChanged
 
-    entries = re.findall(r'^\s*OpEntryPoint (\w+) %\S+ "([^"]+)"(.*)$', text, re.M)
+    entries = re.findall(r'^\s*OpEntryPoint (\w+) (%\S+) "([^"]+)"(.*)$', text, re.M)
     if (
         len(entries) != 1
         or entries[0][0] != "Vertex"
         or re.search(r"^\s*OpExecutionMode", text, re.M)
     ):
         raise InterfaceChanged("Expected one vertex entry with no execution modes")
-    _, symbol, slots = entries[0]
+    _, entry_id, symbol, slots = entries[0]
     decorations, members, definitions = _annotations(text)
     interface = set(slots.split())
     block_members = 0
+    extra = EXTRA.get(name)
     attributes = []
     interface_types = set()
     # -preserve-params keeps the signed BaseVertex declaration even when an
@@ -223,7 +293,23 @@ def entry(
             and tag == ["BuiltIn", "Position"]
             and _vec4(type_id, definitions)
         ):
+            if extra:
+                _require_write(text, definitions, entry_id, key, None, "Position")
             attributes.append("Position")
+        elif storage == "Output" and extra and tag == ["BuiltIn", extra]:
+            if extra == "PointSize":
+                if definitions[type_id] != ("OpTypeFloat", ["32"]):
+                    raise InterfaceChanged("Expected a scalar float point size")
+            elif not _distance_array(type_id, definitions):
+                raise InterfaceChanged(f"Expected one float for {extra}")
+            elif language == "wgsl" and decorations.get(type_id) == [
+                "ArrayStride",
+                "4",
+            ]:
+                # Naga records a tightly packed element stride for this output array.
+                del decorations[type_id]
+            _require_write(text, definitions, entry_id, key, None, extra)
+            attributes.append(extra)
         elif (
             storage == "Output"
             and not tag
@@ -232,15 +318,24 @@ def entry(
             op, fields = definitions[type_id]
             if op != "OpTypeStruct" or not _per_vertex(fields, definitions):
                 raise InterfaceChanged("Expected a complete gl_PerVertex output block")
+            interface_types.update(fields)
             for index, built_in in enumerate(_PER_VERTEX[: len(fields)]):
                 if members.pop((type_id, str(index)), []) != ["BuiltIn", built_in]:
                     raise InterfaceChanged("Unexpected gl_PerVertex member")
             attributes.append("Position")
             block_members = len(fields)
+            if extra and extra in _PER_VERTEX[:block_members]:
+                _require_write(text, definitions, entry_id, key, 0, "Position")
+                _require_write(
+                    text, definitions, entry_id, key, _PER_VERTEX.index(extra), extra
+                )
+                attributes.append(extra)
         else:
             raise InterfaceChanged("Unexpected vertex attribute or output")
 
     expected_attributes = ["location 0 (vec4)", "Position"]
+    if extra:
+        expected_attributes.append(extra)
     parameters = name in PARAMETERS
     if parameters:
         expected_attributes.append(PARAMETERS[name])
@@ -255,12 +350,26 @@ def entry(
             parameters = True
     # Rust and Naga retain Offset annotations on their private structures.
     # They must not decorate a block used for the vertex interface.
-    extra = any(
+    if language == "rust" and extra in ("ClipDistance", "CullDistance"):
+        # rust-gpu may keep a separate local [f32; 1] when unpacking a
+        # returned structure. This layout never applies to stage IO.
+        for key, tag in list(decorations.items()):
+            if (
+                key not in interface_types
+                and tag == ["ArrayStride", "4"]
+                and _distance_array(key, definitions)
+            ):
+                del decorations[key]
+    unknown_layout = any(
         tag[0] != "Offset"
         or language not in ("rust", "wgsl")
         or struct in interface_types
         for (struct, _), tag in members.items()
     )
-    if decorations or extra or sorted(attributes) != sorted(expected_attributes):
+    if (
+        decorations
+        or unknown_layout
+        or sorted(attributes) != sorted(expected_attributes)
+    ):
         raise InterfaceChanged(f"Expected vertex attributes {expected_attributes}")
     return symbol, block_members, parameters

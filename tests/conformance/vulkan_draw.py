@@ -85,12 +85,23 @@ void main() {{
 # The geometry stage replaces each input point by a triangle covering
 # the scissor. Its flat output preserves the original clip coordinates,
 # without a perspective divide or any dependence on the point's location.
-def capture_geometry(*, block_members):
+def capture_geometry(*, block_members, extra=""):
     """Match the built-in interface of the validated vertex module."""
+    field = {
+        "": "",
+        "point-size": "gl_PointSize",
+        "clip-distance": "gl_ClipDistance[0]",
+        "cull-distance": "gl_CullDistance[0]",
+    }[extra]
+    # With separate position and scalar outputs, declare just the two
+    # corresponding inputs. A clip or cull distance is an array of length one.
+    member = f" float {field.replace('[0]', '[1]')};" if field else ""
+    output = "layout(location = 1) flat out float measured;" if field else ""
+    measure = f"measured = gl_in[0].{field};" if field else ""
     # A block must match even its unused members (VUID 08746). GLSL 330
     # predates CullDistance, while GLSL 450 includes it by default.
     declaration = {
-        0: "in gl_PerVertex { vec4 gl_Position; } gl_in[];",
+        0: f"in gl_PerVertex {{ vec4 gl_Position;{member} }} gl_in[];",
         3: (
             "in gl_PerVertex { vec4 gl_Position; float gl_PointSize; float gl_ClipDistance[1]; } gl_in[];"
         ),
@@ -102,14 +113,26 @@ layout(triangle_strip, max_vertices = 3) out;
 {declaration}
 out gl_PerVertex {{ vec4 gl_Position; }};
 layout(location = 0) flat out vec4 captured;
+{output}
 void main() {{
     for (int i = 0; i < 3; ++i) {{
         captured = gl_in[0].gl_Position;
+        {measure}
         gl_Position = vec4(i == 1 ? 3.0 : -1.0, i == 2 ? 3.0 : -1.0, 0.0, 1.0);
         EmitVertex();
     }}
     EndPrimitive();
 }}
+"""
+
+
+CAPTURE_EXTRA_FRAGMENT = """#version 450
+layout(location = 0) flat in vec4 captured;
+layout(location = 1) flat in float measured;
+layout(location = 0) out vec4 color;
+void main() {
+    color = gl_FragCoord.y < 2.0 ? captured : vec4(measured, -3.0, -5.0, -7.0);
+}
 """
 
 

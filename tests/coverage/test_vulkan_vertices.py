@@ -37,6 +37,8 @@ def _row(language="glsl", name="vertex"):
         for lang in sorted(vulkan_fragments.LANGUAGES)
         if not (name in vulkan_vertices.PARAMETERS and lang == "wgsl")
         and not (name == "draw-index" and lang == "hlsl")
+        and not (name == "point-size" and lang in ("wgsl", "hlsl"))
+        and not (name == "cull-distance" and lang == "wgsl")
     ],
 )
 def test_only_the_declared_vertex_interface_is_eligible(name, language):
@@ -48,7 +50,7 @@ def test_only_the_declared_vertex_interface_is_eligible(name, language):
         dict(stage="fragment"),
         dict(target="vulkan"),
         dict(language="metal"),
-        dict(name="clip-distance"),
+        dict(name="invariant-position"),
     ):
         assert not execution.executable(
             replace(row, feature=replace(row.feature, **change))
@@ -457,3 +459,196 @@ def test_directx_semantics_depend_on_the_source_layout(
         tmp_path / "bad", language, text, "vertex", 0, "", source
     )
     assert module is None and reason["outcome"] == "interface-changed"
+
+
+@pytest.mark.parametrize(
+    ("language", "name"),
+    [("hlsl", "point-size"), ("wgsl", "point-size"), ("wgsl", "cull-distance")],
+)
+def test_vertex_output_requires_an_existing_language_probe(language, name):
+    row = _row("glsl", name)
+    assert not execution.executable(
+        replace(row, feature=replace(row.feature, language=language))
+    )
+    assert not execution.executable(replace(row, direction=PAIR, into=language))
+
+
+@pytest.mark.parametrize(
+    "name,member,tail",
+    [("point-size", 1, ""), ("clip-distance", 2, " %30"), ("cull-distance", 3, " %30")],
+)
+def test_per_vertex_declarations_need_actual_output_stores(name, member, tail):
+    module = _BLOCK + f"""%30 = OpConstant %9 0
+%12 = OpConstant %9 {member}
+%35 = OpConstant %9 {3 if member == 2 else 2}
+%13 = OpConstant %4 2
+%14 = OpTypePointer Output %4
+%31 = OpTypePointer Output %5
+%32 = OpConstantNull %5
+%1 = OpFunction %15 None %16
+%17 = OpLabel
+%33 = OpAccessChain %31 %3 %30
+OpStore %33 %32
+%18 = OpAccessChain %14 %3 %12{tail}
+OpStore %18 %13
+OpReturn
+OpFunctionEnd
+"""
+    assert vulkan_vertices.entry(module, name, "glsl") == ("draw", 4, False)
+    with pytest.raises(InterfaceChanged):
+        vulkan_vertices.entry(module + "OpDecorate %11 ArrayStride 4\n", name, "rust")
+    for changed in (
+        module.replace("OpStore %18 %13", ""),
+        module.replace("OpStore %33 %32", ""),
+        module.replace("OpReturn", "%34 = OpUndef %5\nOpStore %33 %34\nOpReturn"),
+        module.replace(f"%3 %12{tail}", "%3 %35 %30"),
+        module.replace("OpConstant %4 2", "OpUndef %4"),
+    ):
+        with pytest.raises(InterfaceChanged):
+            vulkan_vertices.entry(changed, name, "glsl")
+    with pytest.raises(InterfaceChanged):
+        vulkan_vertices.entry(_BLOCK, name, "glsl")
+    with pytest.raises(vulkan_vertices.IndirectOutput):
+        vulkan_vertices.entry(module.replace("%3 %30", "%3 %30 %30"), name, "glsl")
+    with pytest.raises(vulkan_vertices.IndirectOutput):
+        vulkan_vertices.entry(
+            module.replace("OpStore %18 %13", "OpStore %3 %13"), name, "glsl"
+        )
+    with pytest.raises(vulkan_vertices.IndirectOutput):
+        vulkan_vertices.entry(
+            module.replace("OpLabel", "OpLabel\nOpBranchConditional %90 %91 %92"),
+            name,
+            "glsl",
+        )
+
+
+def _clip_vertex():
+    return (
+        _PLAIN.replace('"draw" %2 %3', '"draw" %2 %3 %8')
+        + """OpDecorate %8 BuiltIn ClipDistance
+OpDecorate %9 ArrayStride 4
+%10 = OpTypeInt 32 0
+%11 = OpConstant %10 1
+%9 = OpTypeArray %4 %11
+%12 = OpTypePointer Output %9
+%8 = OpVariable %12 Output
+%13 = OpConstantNull %9
+%17 = OpConstantNull %5
+%1 = OpFunction %14 None %15
+%16 = OpLabel
+OpStore %3 %17
+OpStore %8 %13
+OpReturn
+OpFunctionEnd
+"""
+    )
+
+
+def test_naga_clip_distance_requires_a_single_tightly_packed_float():
+    module = _clip_vertex()
+    assert vulkan_vertices.entry(module, "clip-distance", "wgsl") == ("draw", 0, False)
+    for changed in (
+        module.replace("OpStore %3 %17", ""),
+        module.replace("ArrayStride 4", "ArrayStride 8"),
+        module.replace("OpConstant %10 1", "OpConstant %10 2"),
+        module.replace("OpTypeArray %4", "OpTypeArray %10"),
+        module.replace("ClipDistance", "CullDistance"),
+    ):
+        with pytest.raises(InterfaceChanged):
+            vulkan_vertices.entry(changed, "clip-distance", "wgsl")
+
+
+def test_rust_distance_array_layout_is_only_allowed_on_a_local_copy():
+    module = _clip_vertex().replace(
+        "OpDecorate %9 ArrayStride 4",
+        "OpDecorate %18 ArrayStride 4\n%18 = OpTypeArray %4 %11",
+    )
+    assert vulkan_vertices.entry(module, "clip-distance", "rust") == ("draw", 0, False)
+    for changed in (
+        module.replace("ArrayStride 4", "ArrayStride 8"),
+        module.replace("OpTypeArray %4 %11", "OpTypeArray %10 %11", 1),
+        module.replace("OpDecorate %18", "OpDecorate %9"),
+    ):
+        with pytest.raises(InterfaceChanged):
+            vulkan_vertices.entry(changed, "clip-distance", "rust")
+    with pytest.raises(InterfaceChanged):
+        vulkan_vertices.entry(module, "clip-distance", "glsl")
+
+
+def test_dxc_distance_offset_requires_both_literal_zeros():
+    module = (
+        _clip_vertex()
+        .replace("OpDecorate %9 ArrayStride 4", "")
+        .replace(
+            "OpStore %8 %13",
+            """%18 = OpTypePointer Output %4
+%19 = OpConstant %10 0
+%20 = OpIAdd %10 %19 %19
+%21 = OpAccessChain %18 %8 %20
+%22 = OpConstant %4 2
+OpStore %21 %22""",
+        )
+    )
+    assert vulkan_vertices.entry(module, "clip-distance", "hlsl") == ("draw", 0, False)
+    for changed in (
+        module.replace("%19 %19", "%11 %19"),
+        module.replace("%19 %19", "%19 %11"),
+        module.replace("OpConstant %10 0", "OpSpecConstant %10 0"),
+    ):
+        with pytest.raises(vulkan_vertices.IndirectOutput):
+            vulkan_vertices.entry(changed, "clip-distance", "hlsl")
+
+
+@pytest.mark.skipif(
+    os.environ.get("CROSSTL_CONFORMANCE_NATIVE") != "1", reason="requires Vulkan"
+)
+@pytest.mark.parametrize(
+    "name,field",
+    [
+        ("point-size", "gl_PointSize"),
+        ("clip-distance", "gl_ClipDistance[0]"),
+        ("cull-distance", "gl_CullDistance[0]"),
+    ],
+)
+def test_vertex_output_scalar_and_position_are_independently_observable(name, field):
+    runtime = runtimes.RUNTIMES["vulkan-lavapipe"]
+    device = runtimes.provision(runtime)
+    if not device.available:
+        pytest.skip(device.reason)
+    if not lowering.can_lower("glsl") or not validators.available("spirv"):
+        pytest.skip("the pinned GLSL and SPIR-V compilers are required")
+    row = runner.run_output(construct_feature("glsl", name), "glsl")
+    assert row.outcome == "supported" and row.sources
+    native, translated = row.sources
+
+    def change(text, attribute, value):
+        assignment = next(
+            line for line in text.splitlines() if f"{attribute} =" in line
+        )
+        return text.replace(assignment, f"    {attribute} = {value};" if value else "")
+
+    bad = change(translated, field, "1.0")
+    controls = [
+        (native, bad),
+        (native, change(translated, "gl_Position", "position * 3.0")),
+        (native, change(translated, field, None)),
+        (native, change(translated, "gl_Position", None)),
+        (change(native, field, "1.0"), bad),
+        (change(native, field, None), translated),
+    ]
+    checked, devices = execution.run(
+        [row, *(replace(row, sources=item) for item in controls)], runtime.id, workers=1
+    )
+    assert devices == [runtime.id]
+    good, scalar, position, omitted, missing_position, both, untrusted = checked
+    assert good.outcome == "supported" and good.runtime == runtime.id
+    assert (
+        scalar.outcome == "wrong"
+        and "4 output words differ. The first, word 32" in scalar.detail
+    )
+    assert position.outcome == "wrong" and "The first, word 16" in position.detail
+    for missing in (omitted, missing_position):
+        assert missing.outcome == "wrong"
+        assert execution.failure(missing.detail) == execution.REBOUND
+    assert not both.runtime and "native probe diverged" in both.unrun
+    assert not untrusted.runtime and "interface-changed" in untrusted.unrun

@@ -167,6 +167,8 @@ def test_a_pair_cannot_reuse_a_verdict_for_a_different_profile(monkeypatch, tmp_
     [
         ("vertex", rustgpu.VERTEX_CORE, []),
         ("vertex", rustgpu.VERTEX_INDEX, ["-Ctarget-feature=+DrawParameters"]),
+        ("vertex", rustgpu.VERTEX_CLIP, ["-Ctarget-feature=+ClipDistance"]),
+        ("vertex", rustgpu.VERTEX_CULL, ["-Ctarget-feature=+CullDistance"]),
         ("fragment", rustgpu.FRAGMENT_CORE, []),
         ("fragment", rustgpu.FRAGMENT_PRIMITIVE, ["-Ctarget-feature=+Geometry"]),
         ("fragment", rustgpu.FRAGMENT_SAMPLE, ["-Ctarget-feature=+SampleRateShading"]),
