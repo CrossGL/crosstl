@@ -219,7 +219,7 @@ def convert_double_words(program, conversions, source_backend):
     }
     names = {}
     definitions = []
-    for store, conversion in conversions.values():
+    for site, conversion in conversions.values():
         if conversion not in names:
             widen, scalar = conversion
             operation = ("from_" if widen else "to_") + scalar
@@ -232,5 +232,9 @@ def convert_double_words(program, conversions, source_backend):
                 template = _from_integer(scalar) if widen else _to_integer(scalar)
             source = template.replace("NAME", name)
             definitions.append(deepcopy(parsed_function(source)))
-        store.value = call(names[conversion], [store.value])
+        if isinstance(site, A.FunctionCallNode):
+            # Replace the constructor itself, keeping its argument exactly once.
+            site.function = site.name = A.IdentifierNode(names[conversion])
+        else:
+            site.value = call(names[conversion], [site.value])
     program.functions = definitions + list(program.functions or [])
