@@ -5,10 +5,10 @@
       "generated": {
         "column": 1,
         "endColumn": 1,
-        "endLine": 331,
-        "endOffset": 8841,
+        "endLine": 327,
+        "endOffset": 8718,
         "file": "crosstl-out/vulkan/lighting.fs.spvasm",
-        "length": 8841,
+        "length": 8718,
         "line": 1,
         "offset": 0
       },

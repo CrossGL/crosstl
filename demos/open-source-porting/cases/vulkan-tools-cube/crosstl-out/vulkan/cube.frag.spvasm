@@ -1,7 +1,7 @@
 ; SPIR-V
 ; Version: 1.0
 ; Generator: CrossGL Vulkan SPIR-V Generator
-; Bound: 108
+; Bound: 107
 OpCapability Shader
 %1 = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450
@@ -142,15 +142,14 @@ OpStore %91 %95
 %96 = OpLoad %5 %91
 %97 = OpLoad %15 %17
 %99 = OpAccessChain %73 %72 %98
-%100 = OpAccessChain %73 %72 %98
-%101 = OpLoad %8 %100
-%102 = OpVectorShuffle %6 %101 %101 0 1
-%103 = OpImageSampleImplicitLod %8 %97 %102
-%104 = OpCompositeConstruct %8 %96 %96 %96 %96
-%105 = OpFMul %8 %104 %103
-%106 = OpFunctionCall %8 %49 %105
-OpStore %74 %106
-%107 = OpLoad %8 %74
-OpStore %63 %107
+%100 = OpLoad %8 %99
+%101 = OpVectorShuffle %6 %100 %100 0 1
+%102 = OpImageSampleImplicitLod %8 %97 %101
+%103 = OpCompositeConstruct %8 %96 %96 %96 %96
+%104 = OpFMul %8 %103 %102
+%105 = OpFunctionCall %8 %49 %104
+OpStore %74 %105
+%106 = OpLoad %8 %74
+OpStore %63 %106
 OpReturn
 OpFunctionEnd

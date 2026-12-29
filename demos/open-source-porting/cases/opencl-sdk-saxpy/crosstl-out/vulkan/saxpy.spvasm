@@ -5,7 +5,7 @@
 OpCapability Shader
 %1 = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450
-OpEntryPoint GLCompute %20 "saxpy" %25
+OpEntryPoint GLCompute %20 "saxpy" %27
 OpExecutionMode %20 LocalSize 1 1 1
 OpName %9 "saxpy_Args"
 OpMemberName %9 0 "a"
@@ -16,8 +16,8 @@ OpName %15 "x"
 OpName %16 "yBuffer"
 OpMemberName %16 0 "y"
 OpName %18 "y"
-OpName %25 "gl_GlobalInvocationID"
-OpName %27 "gid"
+OpName %23 "gid"
+OpName %27 "gl_GlobalInvocationID"
 OpDecorate %9 Block
 OpMemberDecorate %9 0 Offset 0
 OpDecorate %11 DescriptorSet 0
@@ -31,7 +31,7 @@ OpDecorate %16 BufferBlock
 OpMemberDecorate %16 0 Offset 0
 OpDecorate %18 DescriptorSet 0
 OpDecorate %18 Binding 1
-OpDecorate %25 BuiltIn GlobalInvocationId
+OpDecorate %27 BuiltIn GlobalInvocationId
 %2 = OpTypeVoid
 %3 = OpTypeBool
 %4 = OpTypeInt 32 1
@@ -47,33 +47,33 @@ OpDecorate %25 BuiltIn GlobalInvocationId
 %16 = OpTypeStruct %12
 %17 = OpTypePointer Uniform %16
 %19 = OpTypeFunction %2
-%22 = OpTypeInt 32 0
-%23 = OpTypeVector %22 3
-%24 = OpTypePointer Input %23
-%26 = OpTypePointer Function %4
+%22 = OpTypePointer Function %4
+%24 = OpTypeInt 32 0
+%25 = OpTypeVector %24 3
+%26 = OpTypePointer Input %25
 %31 = OpConstant %4 0
 %32 = OpTypePointer Uniform %5
 %11 = OpVariable %10 Uniform
 %15 = OpVariable %14 Uniform
 %18 = OpVariable %17 Uniform
-%25 = OpVariable %24 Input
+%27 = OpVariable %26 Input
 %20 = OpFunction %2 None %19
 %21 = OpLabel
-%27 = OpVariable %26 Function
-%28 = OpLoad %23 %25
-%29 = OpCompositeExtract %22 %28 0
+%23 = OpVariable %22 Function
+%28 = OpLoad %25 %27
+%29 = OpCompositeExtract %24 %28 0
 %30 = OpBitcast %4 %29
-OpStore %27 %30
+OpStore %23 %30
 %33 = OpAccessChain %32 %11 %31
 %34 = OpLoad %5 %33
-%35 = OpLoad %4 %27
+%35 = OpLoad %4 %23
 %36 = OpAccessChain %32 %15 %31 %35
 %37 = OpLoad %5 %36
-%38 = OpLoad %4 %27
+%38 = OpLoad %4 %23
 %39 = OpAccessChain %32 %18 %31 %38
 %40 = OpLoad %5 %39
 %41 = OpExtInst %5 %1 Fma %34 %37 %40
-%42 = OpLoad %4 %27
+%42 = OpLoad %4 %23
 %43 = OpAccessChain %32 %18 %31 %42
 OpStore %43 %41
 OpReturn
