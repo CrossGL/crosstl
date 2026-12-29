@@ -354,7 +354,8 @@ class Dialect:
         raise NotImplementedError
 
     def fragment(self, buffers: list[Buffer], body: list[str], **parts) -> str:
-        """A fragment shader that runs ``body`` with ``i`` set to 0 and writes a constant colour.
+        """A fragment shader that runs ``body`` with ``i`` set to 0 and writes a constant colour by default.
+        Direct GLSL ES draws pass ``fragment_color`` to the GLSL and CrossGL dialects to check a varying result.
 
         Fragment-only features, such as derivatives, are probed here; the buffers are the same as :meth:`kernel`'s.
         ``parts`` may add ``inputs``, the shader inputs as ``(type spelling, name)``, for a function that takes one.

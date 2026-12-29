@@ -18,6 +18,7 @@ from tools.coverage import (
     execution,
     gles_atomics,
     gles_counters,
+    gles_fragments,
     gles_image_functions,
     gles_images,
     gles_samplers,
@@ -486,6 +487,12 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
     """A linked ES reference failed one of the host's resource-specific checks."""
     name = probe.name
     layout = "its native probe has an invalid layout: "
+    if name in gles_fragments.PROBES:
+        return (
+            probe.category == gles_fragments.PROBES[name]
+            and message == gles_fragments.NATIVE_MISMATCH
+            and not detail
+        )
     if name in gles_atomics.OPERATIONS:
         return (
             probe.category == "function"

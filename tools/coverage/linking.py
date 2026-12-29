@@ -11,7 +11,7 @@ native probe and CrossTL's translation of every supported probe of :data:`CONTEX
   GLSL 4.60 shader to. Compute probes run in :mod:`.execution` instead, so only the graphics stages link here.
 - GLSL ES and WebGL in an OpenGL ES 3.2 context, every stage: a WebGL 2 shader is GLSL ES 3.00, which OpenGL ES 3.2
   compiles, and a WebGL probe is a vertex or fragment shader (:func:`.validators.suffix`). The compute pass calls
-  :func:`readbacks` for eligible GLSL ES compute probes before the remaining probes link.
+  :func:`readbacks` for eligible GLSL ES compute and fragment probes before the remaining probes link.
 
 Each probe holds one stage, and links on its own as a separable program (OpenGL 4.6 and OpenGL ES 3.2, section 7.4,
 "Program Pipeline Objects"), so no other stage has to be written for it. The ray tracing, mesh and task stages, and
@@ -468,13 +468,20 @@ def _serve(request: Path, answers: Path) -> int:
                 and identity == gles_compute.RUNTIME
                 and native["status"] == translated["status"] == "linked"
             ):
-                verdict["readback"] = gles_compute.compare(
-                    job["sources"],
-                    job["inputs"],
-                    job["feature"],
-                    output=job["output"],
-                    driver=context,
-                )
+                if job["stage"] == "fragment":
+                    from . import gles_fragments
+
+                    verdict["readback"] = gles_fragments.compare(
+                        job["sources"], job["feature"], context
+                    )
+                else:
+                    verdict["readback"] = gles_compute.compare(
+                        job["sources"],
+                        job["inputs"],
+                        job["feature"],
+                        output=job["output"],
+                        driver=context,
+                    )
             if job.get("lowered"):
                 verdict["lowered"] = True
             if extension:

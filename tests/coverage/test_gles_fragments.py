@@ -1,0 +1,201 @@
+"""Real OpenGL ES fragment comparisons include the viewport, its guards and both windings."""
+
+from dataclasses import replace
+
+import pytest
+
+from tests.coverage.test_gles_compute import _probe as _compute
+from tests.coverage.test_gles_images import _run
+from tools.coverage import execution, gles_compute, gles_fragments, probes, runner
+from tools.coverage.model import Feature, Param, Result, Signature, Type
+
+
+def _row(name, direction="input"):
+    feature = Feature("gles", gles_fragments.PROBES[name], name, None, stage="fragment")
+    if name in gles_fragments.DERIVATIVES:
+        vector = Type("float", (3,))
+        feature = replace(
+            feature, crossgl=name, signature=Signature(vector, (Param(vector),))
+        )
+    native = runner._row_probe(feature, "gles")
+    if direction == "input":
+        cgl = runner.translate(
+            native.source, native.suffix, "cgl", runner.INPUT_BACKENDS["gles"]
+        )
+    else:
+        cgl = runner._row_probe(feature, "crossgl").source
+    generated = runner.translate(cgl, ".cgl", "gles", "cgl")
+    return Result(feature, direction, "supported", sources=(native.source, generated))
+
+
+@pytest.mark.parametrize("name", sorted(gles_fragments.PROBES))
+def test_only_known_gles_fragment_rows_have_a_host_oracle(name):
+    row = _row(name)
+    assert execution.executable(row)
+    assert not execution.executable(replace(row, into="glsl"))
+    for fields in (
+        dict(stage="vertex"),
+        dict(category="resource"),
+        dict(target="vulkan"),
+        dict(name="other-fragment"),
+    ):
+        assert not execution.executable(
+            replace(row, feature=replace(row.feature, **fields))
+        )
+    native = row.sources[0]
+    for before, after in (
+        (
+            ("location = 0) in", "location = 2) in")
+            if name != "flat-interpolation"
+            else ("flat in", "in")
+        ),
+        ("void main", "uniform int extra;\nvoid main"),
+        ("out vec4 color", "out vec3 color"),
+        ("void main", "layout(location = 7) in vec4 extra;\nvoid main"),
+    ):
+        bad = native.replace(before, after)
+        assert native != bad and not execution.executable(
+            replace(row, sources=(bad, bad))
+        )
+
+
+def test_compute_and_glsl_es_draws_keep_their_results_on_one_link_worker():
+    cases = [_compute()]
+    for name in sorted(gles_fragments.PROBES):
+        cases.extend([_row(name, "input"), _compute(), _row(name, "output")])
+    cases.append(_compute())
+    results = _run(cases)
+    assert len(results) == len(cases)
+    for case, result in zip(cases, results):
+        assert result.feature == case.feature and result.direction == case.direction
+        assert (
+            result.outcome == "supported"
+            and result.runtime == result.linked == gles_compute.RUNTIME
+        ), result
+
+
+def test_fragment_compares_coordinates_discards_flat_values_and_each_attachment():
+    cases = []
+    for name, before, after in (
+        ("fragment", "uv, 0.0, 1.0", "uv, 0.0, 0.0"),
+        ("discard", "uv.x < 0.5", "uv.x < 0.25"),
+        ("front-facing", "gl_FrontFacing", "true"),
+        ("flat-interpolation", "vec4(uv,", "vec4(uv.yx,"),
+        ("fragment-coordinate", "gl_FragCoord.z", "0.0"),
+        ("fragment-coordinate", "gl_FragCoord.xy", "gl_FragCoord.yx"),
+        (
+            "multiple-render-targets",
+            "extra = vec4(uv.y, uv.x",
+            "extra = vec4(uv.x, uv.y",
+        ),
+    ):
+        row = _row(name)
+        native, translated = row.sources
+        bad_target = translated.replace(before, after)
+        bad_reference = native.replace(before, after)
+        assert native != bad_reference and translated != bad_target
+        cases.extend(
+            [
+                replace(row, sources=(native, bad_target)),
+                replace(row, sources=(bad_reference, translated)),
+            ]
+        )
+    results = _run(cases)
+    assert len(results) == len(cases)
+    for wrong, failed in zip(results[::2], results[1::2]):
+        assert wrong.outcome == "wrong" and execution.DIVERGED in wrong.detail, wrong
+        if wrong.feature.name == "multiple-render-targets":
+            assert "attachment 1" in wrong.detail
+        if wrong.feature.name == "front-facing":
+            assert "Draw 1" in wrong.detail
+        assert (
+            failed.linked
+            and not failed.runtime
+            and gles_fragments.NATIVE_MISMATCH in failed.unrun
+        ), failed
+
+
+def test_discard_and_border_stay_at_the_sentinel():
+    np = pytest.importorskip("numpy")
+    for name in gles_fragments.PROBES:
+        pixels = gles_fragments._expected(name)
+        clear = np.array(gles_fragments._CLEAR)
+        assert np.all(pixels[:, :, [0, -1], :] == clear)
+        assert np.all(pixels[:, :, :, [0, -1]] == clear)
+        if name == "discard":
+            assert np.all(pixels[:, :, 1:-1, 1:3] == clear)
+            assert not np.any(pixels[:, :, 1:-1, 3:5] == clear)
+
+
+def test_missing_host_wrong_reference_and_border_corruption_are_distinct(monkeypatch):
+    pytest.importorskip("numpy")
+    name = "multiple-render-targets"
+    row = _row(name, "output")
+    assert "unrun" in gles_fragments.compare(row.sources, name, None)
+    expected = gles_fragments._expected(name)
+    damaged = expected.copy()
+    damaged[1, 1, -1, -1, 3] = 0.0
+    samples = iter([damaged, expected, damaged])
+    monkeypatch.setattr(gles_fragments, "_read", lambda *_: next(samples))
+    assert gles_fragments.compare(row.sources, name, object()) == {
+        "unrun": gles_fragments.NATIVE_MISMATCH
+    }
+    wrong = gles_fragments.compare(row.sources, name, object())
+    assert "Draw 1, attachment 1, pixel (5, 5), channel 3" in wrong["wrong"]
+
+
+@pytest.mark.parametrize("name", sorted(gles_fragments.DERIVATIVES))
+def test_only_direct_vec3_derivatives_use_pixel_gradients(name):
+    row = _row(name)
+    feature = row.feature
+    for language in ("crossgl", "gles"):
+        original = probes.build(feature, language)
+        direct = runner._row_probe(feature, language)
+        assert direct.suffix == original.suffix and direct.entry == original.entry
+        assert f"vec3 r = {name}(a0);" in direct.source
+        assert "outp[i] = r;" in original.source and "outp[" not in direct.source
+        assert "uv.x" in direct.source and "uv.y" in direct.source
+    scalar = Type("float")
+    for fields in (
+        dict(signature=None),
+        dict(signature=Signature(scalar, (Param(scalar),))),
+        dict(language="glsl"),
+        dict(crossgl=""),
+        dict(spelling="other"),
+        dict(extension="GL_EXT_other"),
+        dict(category="graphics"),
+    ):
+        changed = replace(feature, **fields)
+        assert not gles_fragments.derivative(changed)
+        assert not execution.executable(replace(row, feature=changed))
+    baseline = probes.build(feature, "gles").source
+    assert not execution.executable(replace(row, sources=(baseline, baseline)))
+
+
+def test_gradients_require_the_right_axis_and_each_signed_lane():
+    rows = []
+    for name, other in (("dFdx", "dFdy"), ("dFdy", "dFdx"), ("fwidth", "dFdx")):
+        for direction in ("input", "output"):
+            row = _row(name, direction)
+            native, generated = row.sources
+            call = f"{name}(a0)"
+            assert call in native and call in generated
+            rows.extend(
+                [
+                    replace(
+                        row, sources=(native, generated.replace(call, f"{other}(a0)"))
+                    ),
+                    replace(
+                        row, sources=(native, generated.replace(call, f"{call}.zxy"))
+                    ),
+                    replace(
+                        row, sources=(native.replace(call, "vec3(0.0)"), generated)
+                    ),
+                ]
+            )
+    results = _run(rows)
+    assert len(results) == len(rows)
+    for swapped, shuffled, invalid in zip(results[::3], results[1::3], results[2::3]):
+        for wrong in (swapped, shuffled):
+            assert wrong.outcome == "wrong" and execution.DIVERGED in wrong.detail
+        assert not invalid.runtime and gles_fragments.NATIVE_MISMATCH in invalid.unrun
