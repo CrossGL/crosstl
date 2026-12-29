@@ -210,13 +210,7 @@ GLSL = {
         "void main() {\n    if (uv.x < 0.5) {\n        discard;\n    }\n    color = vec4(uv, 0.0, 1.0);\n}\n"
     ),
     # A triangle patch of three control points, tessellated once.
-    "tessellation-control": Template(
-        program="#version 460\nlayout(vertices = 3) out;\nlayout(location = 0) in vec4 position[];\n"
-        "layout(location = 0) out vec4 outPosition[];\nvoid main() {\n"
-        "    outPosition[gl_InvocationID] = position[gl_InvocationID] * 2.0;\n"
-        "    gl_TessLevelOuter[0] = 1.0;\n    gl_TessLevelOuter[1] = 1.0;\n    gl_TessLevelOuter[2] = 1.0;\n"
-        "    gl_TessLevelInner[0] = 1.0;\n}\n"
-    ),
+    "tessellation-control": tessellation.GLSL_CONTROL,
     "tessellation-evaluation": Template(
         program="#version 460\nlayout(triangles, equal_spacing, ccw) in;\nlayout(location = 0) in vec4 position[];\n"
         "void main() {\n    gl_Position = position[0] * gl_TessCoord.x + position[1] * gl_TessCoord.y"
