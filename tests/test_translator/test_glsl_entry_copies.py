@@ -83,3 +83,102 @@ def test_scoped_stage_pruning_and_rewrites_do_not_change_the_source():
     source, other = program.stages.values()
     assert [item.name for item in source.local_variables] == ["used", "dropped"]
     assert other.entry_point.name == "second"
+
+
+def test_qualified_entry_walks_each_declaration_once(monkeypatch):
+    program = parse("""shader Split {
+        int scale = 2;
+        int factor = scale;
+        int unused;
+        int twice(int x) { return x * factor; }
+        @compute void first() { int unused = twice(1); }
+        @compute void second() {}
+    }""")
+    generator = GLSLCodeGen()
+    visited = []
+    reached = []
+    nodes = generator.entry_ast_nodes
+    names = generator.entry_reachable_function_names
+
+    def track_nodes(node):
+        visited.append(node)
+        return nodes(node)
+
+    def track_names(ast, entry):
+        reached.append(entry)
+        return names(ast, entry)
+
+    monkeypatch.setattr(generator, "entry_ast_nodes", track_nodes)
+    monkeypatch.setattr(generator, "entry_reachable_function_names", track_names)
+    scoped = generator.entry_scoped_ast(program, "first")
+    assert [f.name for f in scoped.functions] == ["twice", "first"]
+    assert [v.name for v in scoped.global_variables] == ["scale", "factor"]
+    assert [entry.name for entry in reached] == ["first"]
+    for node in [*program.functions[:2], *program.global_variables[:2]]:
+        assert sum(root is node for root in visited) == 1
+
+
+def test_structure_search_stops_once_every_structure_is_reached(monkeypatch):
+    from crosstl.translator.codegen import entry_selection
+
+    program = parse("""shader Split {
+        struct Point { int x; }
+        struct Sample { Point point; }
+        Sample data;
+        @compute void first() { data.point.x = 1; }
+    }""")
+    structures = entry_selection.MentionedStructures(program.structs)
+    reached = structures.add(program.global_variables)
+    assert [node.name for node in reached] == ["Sample", "Point"]
+
+    def unexpected(_root):
+        pytest.fail("all candidate structures already reached")
+
+    monkeypatch.setattr(entry_selection, "_words", unexpected)
+    assert structures.add(program.functions) == []
+    assert entry_selection.MentionedStructures([]).add(program) == []
+
+
+def test_type_references_ignore_local_value_shadowing():
+    program = parse("""shader Split {
+        typedef int Base;
+        typedef Base Count;
+        int localName;
+        @compute void first() {
+            Count copy = 0;
+            int Count = 1;
+            int localName = Count + copy;
+        }
+    }""")
+    scoped = GLSLCodeGen().entry_scoped_ast(program, "first")
+    assert [node.name for node in scoped.global_variables] == ["Base", "Count"]
+
+
+def test_each_stage_keeps_its_own_arrays_and_nested_structure_dependencies():
+    program = parse("""shader Split {
+        struct Point { uint x; }
+        struct Sample { Point point; }
+        struct Other { uint y; }
+        buffer Sample* samples;
+        buffer Other* others;
+        uint sampleX() { return samples[0].point.x; }
+        compute {
+            buffer uint* firstOut;
+            @stage_entry void first() { firstOut[0] = sampleX(); }
+        }
+        compute {
+            buffer uint* secondOut;
+            @stage_entry void second() { secondOut[0] = others[0].y; }
+        }
+    }""")
+    generator = GLSLCodeGen()
+    for name, source, types in [
+        ("first", "samples", ["Point", "Sample"]),
+        ("second", "others", ["Other"]),
+        ("first", "samples", ["Point", "Sample"]),
+    ]:
+        scoped = generator.entry_scoped_ast(program, name)
+        assert [node.name for node in scoped.structs] == types
+        assert [node.name for node in scoped.global_variables] == [source]
+        (stage,) = scoped.stages.values()
+        assert [node.name for node in stage.local_variables] == [name + "Out"]

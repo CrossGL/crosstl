@@ -87,6 +87,8 @@ class MentionedStructures:
 
     def add(self, root):
         """The structures that ``root`` names, directly or through their members, and nothing before it did."""
+        if len(self._mentioned) == len(self._named):
+            return []
         found = []
         pending = _words(root)
         while pending:
