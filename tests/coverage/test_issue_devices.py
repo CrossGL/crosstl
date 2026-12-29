@@ -41,14 +41,20 @@ def _open(row):
     return state, bug
 
 
-def test_a_withheld_barrier_shader_needs_a_real_device_comparison_to_recover():
+@pytest.mark.parametrize(
+    "language,name,compiler",
+    [
+        ("wgsl", "workgroupBarrier", "naga"),
+        ("slang", "GroupMemoryBarrierWithGroupSync", "slangc"),
+    ],
+)
+def test_a_withheld_barrier_shader_needs_a_real_device_comparison_to_recover(
+    language, name, compiler
+):
     def source(feature):
-        return _row(feature) | {"language": "wgsl"}
+        return _row(feature) | {"language": language}
 
-    name = "workgroupBarrier"
-    detail = (
-        f"on {DEVICE} as SPIR-V from naga, the translation {execution.LOST_BARRIER}"
-    )
+    detail = f"on {DEVICE} as SPIR-V from {compiler}, the translation {execution.LOST_BARRIER}"
     failed = source(feature_entry(name, "wrong", detail=detail))
     assert failed["executed"] == 0
     state, bug = _open(failed)

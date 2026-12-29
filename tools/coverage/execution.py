@@ -126,7 +126,7 @@ from . import (
     vulkan_fragments,
     webgl,
     webgl_pairs,
-    wgsl_barrier,
+    workgroup_barrier,
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
@@ -1818,23 +1818,23 @@ def _execute(
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
         word_reference = dst_reference or half_reference
-        if lanes.wgsl_group_barrier(result.feature):
+        if lanes.checked_group_barrier(result.feature):
             if not via_spirv or runtime != "vulkan-lavapipe" or result.reference:
                 skipped[index] = (
                     "the shared word exchange needs its direct Vulkan reference"
                 )
                 continue
-            word_reference = wgsl_barrier.reference(
-                names, data, THREADS, WORDS, _UNWRITTEN
+            word_reference = workgroup_barrier.reference(
+                result.feature.name, names, data, THREADS, WORDS, _UNWRITTEN
             )
             native, translated = (
-                wgsl_barrier.synchronized(text, _spirv_buffers(text)[0], THREADS)
+                workgroup_barrier.synchronized(text, _spirv_buffers(text)[0], THREADS)
                 for text in texts
             )
             if word_reference is None or not native:
                 skipped[index] = (
                     "its native probe did not run (harness-error)\n"
-                    "Cannot verify the WGSL workgroup write, barrier and read."
+                    f"Cannot verify the {result.feature.name} workgroup write, barrier and read."
                 )
                 continue
             if translated is None:
@@ -2065,7 +2065,7 @@ def _judge(
     lost_barrier = (
         rebound == LOST_BARRIER
         and via_spirv
-        and lanes.wgsl_group_barrier(result.feature)
+        and lanes.checked_group_barrier(result.feature)
     )
     withheld = rebound and (
         lost_barrier

@@ -1,11 +1,18 @@
-"""The WGSL workgroup barrier must publish a different invocation's word."""
+"""WGSL and Slang workgroup barriers must publish a different invocation's word."""
 
 from dataclasses import replace
 
 import numpy as np
 import pytest
 
-from tools.coverage import execution, lanes, lowering, probes, semantic, wgsl_barrier
+from tools.coverage import (
+    execution,
+    lanes,
+    lowering,
+    probes,
+    semantic,
+    workgroup_barrier,
+)
 from tools.coverage.model import VOID, Feature, Param, Result, Signature, Type
 
 BARRIER = Feature(
@@ -16,16 +23,23 @@ BARRIER = Feature(
     group="barriers",
     crossgl="barrier",
 )
-HOST = "vulkan-lavapipe"
-
-
-@pytest.mark.parametrize(
-    "language,call", [("wgsl", "workgroupBarrier"), ("crossgl", "barrier")]
+SLANG = replace(
+    BARRIER, language="slang", name="GroupMemoryBarrierWithGroupSync", group="hlsl"
 )
-def test_workgroup_publish_and_baseline_have_the_same_bindings(language, call):
-    assert lanes.cooperative(BARRIER) and not lanes.divergent(BARRIER)
-    probe = probes.build(BARRIER, language)
-    base = probes.build(BARRIER, language, baseline=True)
+HOST = "vulkan-lavapipe"
+both_barriers = pytest.mark.parametrize(
+    "barrier", [BARRIER, SLANG], ids=["wgsl", "slang"]
+)
+
+
+@both_barriers
+@pytest.mark.parametrize("native", [True, False])
+def test_workgroup_publish_and_baseline_have_the_same_bindings(barrier, native):
+    language = barrier.language if native else "crossgl"
+    call = barrier.name if native else barrier.crossgl
+    assert lanes.cooperative(barrier) and not lanes.divergent(barrier)
+    probe = probes.build(barrier, language)
+    base = probes.build(barrier, language, baseline=True)
     assert probe.reads == base.reads == ("uint", f"-> {Type('uint')!r}")
     for source in (probe.source, base.source):
         assert execution.input_buffers(source) == ("uin",)
@@ -40,6 +54,11 @@ def test_workgroup_publish_and_baseline_have_the_same_bindings(language, call):
 def test_other_fences_and_signatures_do_not_exchange_workgroup_words():
     for other in (
         replace(BARRIER, name="storageBarrier"),
+        replace(BARRIER, language="slang"),
+        replace(SLANG, language="wgsl"),
+        replace(SLANG, language="hlsl"),
+        replace(SLANG, name="GroupMemoryBarrier"),
+        replace(SLANG, name="DeviceMemoryBarrierWithGroupSync"),
         replace(BARRIER, name="textureBarrier"),
         replace(BARRIER, language="glsl"),
         replace(BARRIER, category="method"),
@@ -51,22 +70,28 @@ def test_other_fences_and_signatures_do_not_exchange_workgroup_words():
         replace(BARRIER, extension="other"),
         replace(BARRIER, target="other"),
     ):
-        assert not lanes.wgsl_group_barrier(other)
+        assert not lanes.checked_group_barrier(other)
 
 
-@pytest.mark.skipif(
-    not lowering.can_lower("wgsl"), reason="naga or spirv-dis unavailable"
-)
-def test_exchange_keeps_the_workgroup_barrier_semantic_id():
-    assert semantic.lower(BARRIER) == ("OpControlBarrier(2,2,264)", "")
+def _require_compiler(barrier):
+    if not lowering.can_lower(barrier.language):
+        pytest.skip(f"{barrier.language} compiler or spirv-dis unavailable")
 
 
-def test_every_lane_and_padding_word_are_checked(tmp_path):
+@both_barriers
+def test_exchange_keeps_the_workgroup_barrier_semantic_id(barrier):
+    _require_compiler(barrier)
+    assert semantic.lower(barrier) == ("OpControlBarrier(2,2,264)", "")
+
+
+@both_barriers
+def test_every_lane_and_padding_word_are_checked(tmp_path, barrier):
     data = (execution.inputs("uin"),)
     n = execution.THREADS
-    ref = wgsl_barrier.reference(
-        ("uin",), data, n, execution.WORDS, execution._UNWRITTEN
+    ref = workgroup_barrier.reference(
+        barrier.name, ("uin",), data, n, execution.WORDS, execution._UNWRITTEN
     )
+    assert ref[1] == barrier.name
     path = tmp_path / "probe.spvasm"
     path.write_text(_EXCHANGE, encoding="utf-8")
     case = execution._case(
@@ -98,8 +123,8 @@ def test_every_lane_and_padding_word_are_checked(tmp_path):
         (("uin",), (data[0] + 16,)),
     ):
         assert (
-            wgsl_barrier.reference(
-                names, buffers, n, execution.WORDS, execution._UNWRITTEN
+            workgroup_barrier.reference(
+                barrier.name, names, buffers, n, execution.WORDS, execution._UNWRITTEN
             )
             is None
         )
@@ -128,7 +153,7 @@ OpControlBarrier %group %group %order
 
 def test_only_a_barrier_between_the_writer_and_reader_proves_the_exchange():
     def ordered(assembly):
-        return wgsl_barrier.synchronized(
+        return workgroup_barrier.synchronized(
             assembly, execution._spirv_buffers(assembly)[0], 64
         )
 
@@ -153,9 +178,10 @@ def test_only_a_barrier_between_the_writer_and_reader_proves_the_exchange():
         assert ordered(changed) is None
 
 
-def test_withheld_translation_requires_a_confirmed_native_result():
-    source = probes.build(BARRIER, "wgsl").source
-    result = Result(BARRIER, "input", "supported", sources=(source, source))
+@both_barriers
+def test_withheld_translation_requires_a_confirmed_native_result(barrier):
+    source = probes.build(barrier, barrier.language).source
+    result = Result(barrier, "input", "supported", sources=(source, source))
     native = dict(
         outcome="preserved",
         case="00000-native",
@@ -197,17 +223,18 @@ def test_withheld_translation_requires_a_confirmed_native_result():
     assert "not dispatched" in checked.detail
 
 
-@pytest.mark.skipif(
-    not lowering.can_lower("wgsl"), reason="naga or spirv-dis unavailable"
-)
-def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(monkeypatch):
+@both_barriers
+def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(
+    monkeypatch, barrier
+):
     from tests.conformance import runner, runtimes
 
+    _require_compiler(barrier)
     if not runtimes.provision(runtimes.RUNTIMES[HOST]).available:
         pytest.skip("requires lavapipe")
-    source = probes.build(BARRIER, "wgsl").source
+    source = probes.build(barrier, barrier.language).source
     stale = source.replace("i == 32u", "i == 31u")
-    absent = source.replace("workgroupBarrier();", "")
+    absent = source.replace(f"{barrier.name}();", "")
     stock = runner.run_suite
 
     def guarded(cases, *args, **kwargs):
@@ -217,7 +244,7 @@ def test_lavapipe_exchanges_the_published_word_and_withholds_a_racy_read(monkeyp
     monkeypatch.setattr(runner, "run_suite", guarded)
     monkeypatch.setattr(execution, "_kept", lambda _: None)
     cases = [
-        Result(BARRIER, "input", "supported", sources=pair)
+        Result(barrier, "input", "supported", sources=pair)
         for pair in (
             (source, source),
             (source, stale),

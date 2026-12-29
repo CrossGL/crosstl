@@ -243,7 +243,8 @@ read overlapping windows of 3, 4 or 16 floats starting at the invocation index. 
 and infinities exercise every component of those windows. The expected result of `is_nan`
 requires at least one NaN, while `is_finite` requires every component to be finite.
 
-The WGSL `workgroupBarrier` probe runs one workgroup of 64 invocations on lavapipe. Invocation 32
+The WGSL `workgroupBarrier` and Slang `GroupMemoryBarrierWithGroupSync` probes each run one
+workgroup of 64 invocations on lavapipe. Invocation 32
 publishes a tagged input word in workgroup memory and every invocation combines it with its own word.
 The host checks each native result and all unused output words. The SPIR-V check follows the writer
 to the shared read so barriers added for initialization cannot stand in for the one under test.

@@ -864,7 +864,7 @@ def build(
         "flat" if feature.name in _FLAT else "smooth"
     )
     if (
-        lanes.glsl_collective(feature) or lanes.wgsl_group_barrier(feature)
+        lanes.glsl_collective(feature) or lanes.checked_group_barrier(feature)
     ) and dialect.language in {
         feature.language,
         "crossgl",

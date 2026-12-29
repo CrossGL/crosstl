@@ -1,9 +1,9 @@
-"""Check the live workgroup word in the WGSL workgroupBarrier probe."""
+"""Check the workgroup word exchanged by WGSL and Slang barrier probes."""
 
 from __future__ import annotations
 
 
-def reference(names, data, threads, words, unwritten):
+def reference(operation, names, data, threads, words, unwritten):
     """Lane threads // 2 writes its tagged input. All other output words stay guarded."""
     import numpy as np
 
@@ -18,7 +18,7 @@ def reference(names, data, threads, words, unwritten):
     tagged = values + 16 * np.arange(threads, dtype=np.uint32)
     expected = np.full(threads * words, unwritten, np.uint32)
     expected[:threads] = tagged ^ (tagged[threads // 2] ^ 1)
-    return expected, "workgroupBarrier", threads, "the published workgroup word"
+    return expected, operation, threads, "the published workgroup word"
 
 
 def synchronized(assembly: str, defined: dict, threads: int) -> bool | None:
