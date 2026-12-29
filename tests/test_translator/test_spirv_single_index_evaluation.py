@@ -187,3 +187,24 @@ def test_swizzle_and_subscript_read_back_the_assigned_element(tmp_path):
         tmp_path, source, "vulkan", [("f", [-1.0] * 7)], 1, suffix=".cgl"
     )
     assert list(values) == [12.0, 40.0, 2.0, 21.0, 30.0, 9.0, -1.0]
+
+
+def test_vector_buffer_reads_evaluate_the_index_call_and_increment_once(tmp_path):
+    source = SHADER.replace(
+        "buffer float* outp;", "buffer float* outp; buffer vec4* rows;"
+    ).replace(
+        "BODY",
+        """
+        vec2 first = rows[next()].yx;
+        float second = rows[k++].y;
+        outp[0] = first.x; outp[1] = first.y;
+        outp[2] = second; outp[3] = float(k);
+        """,
+    )
+    # Four distinct rows keep even a repeated read in bounds.
+    rows = [1.0, 6.0, 3.0, 4.0, 5.0, 9.0, 7.0, 8.0] + [10.0] * 4 + [11.0] * 4
+    result, unchanged = kernel_values(
+        tmp_path, source, "vulkan", [("f", [-1.0] * 5), ("f", rows)], 1, suffix=".cgl"
+    )
+    assert list(result) == [6.0, 1.0, 9.0, 2.0, -1.0]
+    assert list(unchanged) == rows
