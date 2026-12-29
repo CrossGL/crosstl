@@ -67,9 +67,11 @@ def test_complete_storage_record_requires_the_original_layout(source, target):
             assert shader != native
             assert not layout(shader, name, native=True)
 
-        data, expected = records.samples(name)
+        data, expected = records.samples(name, from_es=source == "gles")
         words = expected.tolist()
         width = records.LAYOUTS[name].words
+        if source == "gles" and name == "struct-buffer-metal-vector":
+            width = 8
         assert len(words) == 64 * width
         assert all(len(a) == 64 for a in data)
 
@@ -99,6 +101,58 @@ def test_storage_word_extremes():
         assert bits == ((value % (2**32) * 3 - 5) % (2**32)) // 2
     _, words = records.samples("read-only-buffer")
     assert words[:4].tolist() == [0, 0x80000000, 0x00800000, 0xFF7FFFFF]
+
+
+def test_float3_addresses_are_selected_by_the_source_language():
+    import numpy as np
+
+    words = np.arange(64 * 8, dtype=np.uint32)
+    projected = records.triples.defined(words)
+    assert projected[:8].tolist() == [0, 1, 2, 4, 8, 9, 10, 12]
+    assert projected[-1] == 508
+    for name in records.triples.NAMES:
+        for es in (True, False):
+            width = 4 if es and name == "struct-buffer-packing" else 8
+            _, initial = gles_from_opencl._inputs(("fin",), name, from_es=es)
+            assert len(initial) == width * 64 + 8
+            _, expected = records.samples(name, from_es=es)
+            if es and width == 8:
+                pad = expected.reshape(64, 8)[:, (3, 5, 6, 7)]
+                assert np.all(pad == execution._UNWRITTEN)
+            else:
+                assert len(expected) == 64 * 4
+
+
+def _triple_controls(row):
+    source, program = row.sources
+
+    def changed(text):
+        assert text != program
+        return replace(row, sources=(source, text))
+
+    def store(statement):
+        return changed(program.rstrip()[:-1] + statement + "\n}\n")
+
+    guard = execution._BROKEN["memory-corruption"]
+    if row.into == "gles":
+        # The raw buffer has eight words per source struct. Only four are
+        # defined. The scalar at offset four follows the padded vector.
+        for word, offset in enumerate((0, 1, 2, 4)):
+            yield store(f"outp[((uint(i) * 8u) + {offset}u)] = 77u;"), f"Word {word}:"
+        yield changed(program.replace("uint(i)", "uint(i + 1u)")), guard
+        yield changed(program.replace(" * 8u", " * 4u")), "unverified"
+        yield changed(program.replace(" + 4u)", " + 8u)")), "unverified"
+    else:
+        fields = [".a.x", ".a.y", ".a.z", ".b"]
+        if row.feature.name == "struct-buffer-metal-vector":
+            fields = fields[:3] + [".pad0", ".b", ".pad1", ".pad2", ".pad3"]
+        for word, field in enumerate(fields):
+            yield store(f"b1[i]{field} = 77.0f;"), f"Word {word}:"
+        yield changed(program.replace("b1[i]", "b1[i + 1u]")), guard
+        yield (
+            changed(program.replace("cgl_packed_float3 a;", "float3 a;")),
+            "unverified",
+        )
 
 
 def _controls(row):
@@ -147,10 +201,13 @@ def _controls(row):
 @pytest.mark.skipif(
     not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PoCL and llvmpipe"
 )
-def test_both_devices_check_all_storage_fields_guards_and_bindings():
+@pytest.mark.parametrize("triples", (True, False))
+def test_both_devices_check_all_storage_fields_guards_and_bindings(triples):
     rows = []
     for source, target in ROUTES:
         for feature, partner in _features(source, target):
+            if (feature.name in records.triples.NAMES) != triples:
+                continue
             probe = probes.build(feature, source)
             assert validators.validate(
                 source, probe.source, "compute", probe.entry
@@ -158,7 +215,7 @@ def test_both_devices_check_all_storage_fields_guards_and_bindings():
             row = pairs.run_pair(feature, source, target, partner)
             assert execution.executable(row) and row.sources[0] == probe.source, row
             rows.append((row, ""))
-            rows.extend(_controls(row))
+            rows.extend(_triple_controls(row) if triples else _controls(row))
 
     devices = gles_from_opencl.DEVICES
     results, used = execution.run([row for row, _ in rows], ",".join(devices))

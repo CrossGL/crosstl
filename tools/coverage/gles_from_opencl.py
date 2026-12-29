@@ -166,13 +166,16 @@ def _count(name):
     return 2 * THREADS if name in gles_opencl_atomics.OPERATIONS else THREADS
 
 
-def _inputs(names, name, *, wide=False):
+def _inputs(names, name, *, wide=False, from_es=False):
     import numpy as np
 
     from . import execution
 
+    count = _count(name)
+    if name in records.triples.NAMES:
+        count = execution.THREADS * records.triples.width(name, from_es)
     initial = np.full(
-        _count(name) + opencl_compute._GUARD_WORDS,
+        count + opencl_compute._GUARD_WORDS,
         execution._UNWRITTEN,
         dtype=np.uint32,
     )
@@ -258,6 +261,8 @@ def reference(queue, source, name, *, wide=False, template=None):
         return {"unrun": str(error)}
     if result is None:
         return {"corrupted": True}
+    if name in records.triples.NAMES:
+        result = records.triples.defined(result)
     return {"words": result.tolist(), "version": queue.device.version}
 
 
@@ -373,7 +378,9 @@ def _read_es(job, version, check=None):
     except ImportError as error:
         return {"unrun": str(error)}
     buffers, initial = (
-        check.samples(name)[:2] if check else _inputs(names, name, wide=wide)
+        check.samples(name)[:2]
+        if check
+        else _inputs(names, name, wide=wide, from_es=job.get("native", False))
     )
     try:
         reads, _ = gles_compute._readbacks(
@@ -397,6 +404,8 @@ def _read_es(job, version, check=None):
     words = words[:count]
     if check:
         words = check.components(name, words)
+    elif name in records.triples.NAMES and not job.get("native"):
+        words = records.triples.defined(words)
     return {"version": version, "words": words.tolist()}
 
 

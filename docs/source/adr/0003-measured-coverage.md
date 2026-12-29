@@ -636,10 +636,21 @@ do not measure visibility across workgroups.
 The OpenCL C and ES storage-buffer pairs use the same 64 input records in
 both programs. A separate host calculation checks the native result before
 comparison. Both layouts must agree on every field, including the four vector
-lanes and the integer after a three-element array. The selected records have
-no padding. The host checks every word, all input buffers and eight trailing
+lanes and the integer after a three-element array. These scalar and four-component vector records
+have no padding. The host checks every word, all input buffers and eight trailing
 guards. Signed arithmetic stays in range and unsigned arithmetic wraps before
 the logical shift. Unknown strides, indices or element types stay unmeasured.
+
+For records containing a three-component vector followed by a scalar, the
+source language determines both buffers. OpenCL float3 occupies sixteen
+bytes and the scalar starts at byte sixteen. The comparison reads words
+0, 1, 2 and 4 of each eight-word record after checking the entire allocation
+and its trailing guards. Unnamed OpenCL padding has no defined value. The ES
+std430 probe packs the scalar at byte twelve in a four-word record. A second
+ES probe names the padding fields explicitly. Its eight-word records must
+preserve every named field, including the initial values of unwritten ones.
+Unverified strides, offsets outside a record and mismatched helpers prevent
+dispatch.
 
 The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host

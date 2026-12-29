@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
+from . import gles_opencl_triples as triples
+
 
 class Layout(NamedTuple):
     group: str
@@ -13,9 +15,13 @@ class Layout(NamedTuple):
     words: int
 
 
-# All fields in these std430 and OpenCL records are four-byte scalars.
-# A float4 occupies four such words. There are no padding words to skip.
+# The word count describes the defined words of the OpenCL source.
+# A three-component vector requires separate storage and comparison sizes.
 LAYOUTS = {
+    **{
+        name: Layout("OpTypeStruct Decoration.Offset", ("fin",), output, 4)
+        for name, output in triples.NAMES.items()
+    },
     "integer-buffer": Layout("OpIMul", ("iin",), "int", 1),
     "unsigned-buffer": Layout("OpShiftRightLogical", ("iin",), "uint", 1),
     "read-only-buffer": Layout("Decoration.NonWritable", ("fin",), "float", 1),
@@ -37,13 +43,15 @@ GROUPS = {
 }
 
 
-def samples(name):
+def samples(name, *, from_es=False):
     """Expected final records, including writes based on an earlier field."""
     import numpy as np
 
     lane = np.arange(64, dtype=np.int32)
     n = lane - 31
     x = (((lane * 29) % 127 - 63) * 0.125).astype(np.float32)
+    if name in triples.NAMES:
+        return [x], triples.expected(x, name, from_es)
     if name == "integer-buffer":
         # Keep 3*n - 7, its product by five and the final sum in int32.
         n[:2] = (-134217725, 134217730)
@@ -85,6 +93,9 @@ _FIELDS = {
 
 
 def _declarations(output, *, cl=False, native=False):
+    if output in triples.NAMES.values():
+        yield from triples.declarations(output, cl=cl, native=native)
+        return
     types = (
         ("Pair", "Frame")
         if output == "Frame"
@@ -126,7 +137,7 @@ def _bounded(body, inputs, out, output):
     body = re.sub(rf"\b{out}\[{re.escape(offset)}\]", "r", body)
     # Reject other addresses, pointer declarations, extra indices, changes
     # to k or i and calls outside the constructors and bit casts below.
-    if re.search(r"[^\w. ;(),=+*>-]|\b(?:Pair|float4?|int|uint)\s*\*", body):
+    if re.search(r"[^\w. ;(),=+*>-]|\b(?:Pair|float[34]?|int|uint)\s*\*", body):
         return False
     allowed = {
         "r",
@@ -148,6 +159,20 @@ def _bounded(body, inputs, out, output):
         "vec4",
         "float4",
     }
+    if output in triples.NAMES.values():
+        allowed.update(
+            {
+                "vec3",
+                "float3",
+                "cgl_pack_float3",
+                "floatBitsToUint",
+                "uintBitsToFloat",
+                "pad0",
+                "pad1",
+                "pad2",
+                "pad3",
+            }
+        )
     return set(re.findall(r"\b[A-Za-z_]\w*", body)) <= allowed
 
 
@@ -197,17 +222,25 @@ def es(source, name, *, native):
     head, found, body = source.partition(
         "void main() {\n    uint i = gl_GlobalInvocationID.x;"
     )
-    if not found or not _bounded(
-        body.strip().removesuffix("}"), inputs, "outp", output
+    raw = not native and name in triples.NAMES
+    if raw:
+        body = triples.bounded_outputs(body)
+    if (
+        not found
+        or body is None
+        or not _bounded(body.strip().removesuffix("}"), inputs, "outp", output)
     ):
         return None
     blocks = _BLOCK.findall(head)
     head = _BLOCK.sub("", head).replace("// Compute Shader\n", "")
     precision = ("precision highp float;", "precision highp int;")
-    declarations = tuple(_declarations(output))
+    declarations = tuple(_declarations(output, native=native))
     declarations = (
         (*declarations, *precision) if native else (*precision, *declarations)
     )
+    if raw:
+        declarations = (*declarations, triples.store_helper())
+        output = "uint"
     version = "#version 320 es" if native else "#version 310 es"
     size = "layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;"
     if " ".join(head.split()) != " ".join((version, *declarations, size)):

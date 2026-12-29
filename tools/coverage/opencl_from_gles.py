@@ -166,7 +166,9 @@ def dispatch(queue, job, name, started):
                 "unrun": f"cannot verify the unsigned atomic layout: {str(error)[:350]}"
             }
     inputs = (
-        check.samples(name)[:2] if check else shared._inputs(names, name, wide=wide)
+        check.samples(name)[:2]
+        if check
+        else shared._inputs(names, name, wide=wide, from_es=True)
     )
     started()
     version = queue.device.version
@@ -203,7 +205,7 @@ def _unverified(row, native, *, wide=False):
     check = profile(row.feature.name)
     expected = check.samples(row.feature.name)[2] if check else None
     if row.feature.name in records.GROUPS:
-        expected = records.samples(row.feature.name)[1]
+        expected = records.samples(row.feature.name, from_es=True)[1]
     if row.feature.name in gles_opencl_atomics.CELLS:
         expected = gles_opencl_atomics.cell_samples(row.feature.name)[1]
     if row.feature.name in exchanges.GROUPS:
@@ -215,7 +217,9 @@ def _unverified(row, native, *, wide=False):
         or native.get("wrong")
         or not native.get("version")
         or not shared._complete(
-            native, row.feature.name, count=len(expected) if check else None
+            native,
+            row.feature.name,
+            count=len(expected) if expected is not None else None,
         )
     ):
         message = native.get("unrun") or native.get("log") or "no native ES readback"
