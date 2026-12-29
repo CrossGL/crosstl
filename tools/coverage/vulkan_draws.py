@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import lowering, rustgpu, validators, vulkan_vertices
 from .model import DIRECTIONS, PAIR, Feature, Result
@@ -28,7 +29,11 @@ _SAMPLE_CLEAR = (-51, -52, -53, -54)
 # Vulkan standard sample locations for VK_SAMPLE_COUNT_4_BIT, in sample index order.
 _SAMPLE_LOCATIONS = ((0.375, 0.125), (0.875, 0.375), (0.125, 0.625), (0.625, 0.875))
 _INT32 = (("OpTypeInt", ["32", "0"]), ("OpTypeInt", ["32", "1"]))
-_ROUTES = {"layer": "Layer", "viewport-index": "ViewportIndex"}
+_ROUTES = {
+    "layer": "Layer",
+    "viewport-index": "ViewportIndex",
+    "view-index": "ViewIndex",
+}
 _INTEGER_INPUTS = {"PrimitiveId", "SampleId", *_ROUTES.values()}
 _DEPTH = ("fragment-depth", "conservative-depth")
 PROBES = {
@@ -37,6 +42,7 @@ PROBES = {
     "discard": "control-flow",
     "front-facing": "graphics",
     "primitive-id": "graphics",
+    "stencil-export": "graphics",
     "point-coordinate": "graphics",
     **dict.fromkeys(_DEPTH, "graphics"),
     **dict.fromkeys(_ROUTES, "graphics"),
@@ -58,7 +64,9 @@ def _supported(language: str, target: str, name: str) -> bool:
         return False
     if name in ("point-coordinate", "point-size") and language in ("hlsl", "wgsl"):
         return False
-    if language == "wgsl" and (name == "conservative-depth" or name in _ROUTES):
+    if language == "wgsl" and (
+        name in ("conservative-depth", "stencil-export") or name in _ROUTES
+    ):
         return False
     if language == "rust":
         return name in rustgpu.DRAW_PROFILES and target == rustgpu.DRAW_PROFILES[name]
@@ -97,19 +105,30 @@ def accepts(result: Result) -> bool:
     )
 
 
+def _wgsl_mask(language: str, name: str) -> bool:
+    return language == "wgsl" and name in ("sample-mask-input", "sample-mask")
+
+
+def compilers(language: str, name: str) -> tuple[str, ...]:
+    """The compilers that produce one side of a Vulkan draw."""
+    if _wgsl_mask(language, name):
+        return ("naga", "dxc")
+    return (validators.TOOLS[language],)
+
+
 def tools(results: list[Result]) -> set[str]:
     """All stages of a draw can involve compilers outside the target row."""
-    compilers = set()
+    required = set()
     for row in results:
         if accepts(row) and any(
             device.startswith("vulkan-")
             for device in (row.runtime, *row.runtime_failures)
         ):
-            compilers.update(("glslangValidator", "spirv-as", "spirv-dis", "spirv-val"))
-            compilers.add(validators.TOOLS[row.feature.language])
+            required.update(("glslangValidator", "spirv-as", "spirv-dis", "spirv-val"))
+            required.update(compilers(row.feature.language, row.feature.name))
             if row.into:
-                compilers.add(validators.TOOLS[row.into])
-    return compilers
+                required.update(compilers(row.into, row.feature.name))
+    return required
 
 
 def _primitive(x: int, y: int) -> int:
@@ -149,7 +168,7 @@ def _sample_pixels(name: str):
 
 
 def expected(name: str):
-    """RGBA32F words in attachment, row, column and channel order, then any depth plane."""
+    """RGBA32F words in attachment, row, column and channel order, then any depth or stencil plane."""
     import numpy as np
 
     if name in vulkan_vertices.PROBES:
@@ -159,14 +178,23 @@ def expected(name: str):
             np.asarray(list(_sample_pixels(name)), dtype="<f4").reshape(-1).view("<u4")
         )
     values = []
-    for attachment in range(2 if name in ("multiple-render-targets", "layer") else 1):
+    planes = {"multiple-render-targets": 2, "layer": 2, "view-index": 3}
+    for attachment in range(planes.get(name, 1)):
         for y in range(4):
             for x in range(4):
                 u, v = (x + 0.5) / 4, (y + 0.5) / 4
                 if name == "flat-interpolation":
                     # The first vertex supplies the flat UV, even on the back face.
                     u, v = ((0, 0), (0, 1), (0.5, 0), (1, 0))[_primitive(x, y)]
-                if name == "discard" and x < 2:
+                if name == "view-index":
+                    # One draw is broadcast to three layers. The scissor
+                    # leaves the last row of every view untouched.
+                    values.extend(
+                        (-11, -12, -13, -14) if y == 3 else (u, v, attachment, 1)
+                    )
+                elif name == "stencil-export" and y in (0, 3):
+                    values.extend((-11, -12, -13, -14))
+                elif name == "discard" and x < 2:
                     values.extend((-11, -12, -13, -14))
                 elif name in _ROUTES:
                     # Both quads write into one image for separate viewports.
@@ -190,7 +218,13 @@ def expected(name: str):
     if name in _DEPTH:
         # The fragment writes uv.x * 0.5 + 0.25, regardless of raster depth.
         values.extend([0.3125, 0.4375, 0.5625, 0.6875] * 4)
-    return np.asarray(values, dtype="<f4").view("<u4")
+    words = np.asarray(values, dtype="<f4").view("<u4")
+    if name == "stencil-export":
+        # Truncate (x + 0.5) / 4 * 255 for both covered rows. The other
+        # two retain the S8 clear value, distinct from the pipeline fallback.
+        stencil = [0xA5] * 4 + [31, 95, 159, 223] * 2 + [0xA5] * 4
+        return np.concatenate((words, np.asarray(stencil, dtype="<u4")))
+    return words
 
 
 def _uv_location(source: str, language: str) -> int:
@@ -216,13 +250,19 @@ def _sample_mask(opcode, args, definitions):
     )
 
 
+class _MissingStencilMode(ValueError):
+    """A compiler emitted a stencil output but omitted its replacement mode."""
+
+
 def entry(text: str, name: str, uv_location: int = 0) -> str:
     """Reject added descriptors and changed stage interfaces before creating a pipeline."""
     from tests.conformance.interface import InterfaceChanged
 
-    entries = re.findall(r'^\s*OpEntryPoint (\w+) %\S+ "([^"]+)"(.*)$', text, re.M)
+    entries = re.findall(r'^\s*OpEntryPoint (\w+) (%\S+) "([^"]+)"(.*)$', text, re.M)
     modes = re.findall(r"^\s*OpExecutionMode(?:Id)? %\S+ (\S+)", text, re.M)
     required_modes = ["OriginUpperLeft"]
+    if name == "stencil-export" and "StencilRefReplacingEXT" in modes:
+        required_modes.append("StencilRefReplacingEXT")
     if name in _DEPTH:
         required_modes.append("DepthReplacing")
     if name == "conservative-depth":
@@ -233,7 +273,7 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
         or sorted(modes) != sorted(required_modes)
     ):
         raise InterfaceChanged(f"Expected one fragment entry with {required_modes}")
-    _, symbol, slots = entries[0]
+    _, entry_id, symbol, slots = entries[0]
 
     # Naga preserves offsets on local structures and DXC can mark the
     # FrontFacing built-in flat. Neither changes the interpolated UV input.
@@ -283,7 +323,10 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
             width = 1
         elif opcode == "OpTypeBool":
             width = 0
-        elif integer_input and (opcode, args) in _INT32:
+        elif (integer_input or location[key] == ("BuiltIn", "FragStencilRefEXT")) and (
+            opcode,
+            args,
+        ) in _INT32:
             width = 1
         elif (
             location[key] == ("BuiltIn", "FragDepth")
@@ -326,6 +369,8 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
         wanted.append(("Input", "BuiltIn", "FrontFacing", 0))
     if name in _DEPTH:
         wanted.append(("Output", "BuiltIn", "FragDepth", 1))
+    if name == "stencil-export":
+        wanted.append(("Output", "BuiltIn", "FragStencilRefEXT", 1))
     if name == "point-coordinate":
         wanted.append(("Input", "BuiltIn", "PointCoord", 2))
     if name == "primitive-id":
@@ -336,6 +381,21 @@ def entry(text: str, name: str, uv_location: int = 0) -> str:
         wanted.append(("Output", "Location", "1", 4))
     if sorted(attributes) != sorted(wanted):
         raise InterfaceChanged(f"Expected {wanted}, found {attributes}")
+    if name == "stencil-export":
+        key = next(
+            key
+            for key, tag in location.items()
+            if tag == ("BuiltIn", "FragStencilRefEXT")
+        )
+        vulkan_vertices.require_write(
+            text, definitions, entry_id, key, None, "FragStencilRefEXT"
+        )
+        # Vulkan requires the execution mode for writes to FragStencilRefEXT.
+        # Check it explicitly even if spirv-val accepts the module.
+        if "StencilRefReplacingEXT" not in modes:
+            raise _MissingStencilMode(
+                "FragStencilRefEXT requires the StencilRefReplacingEXT execution mode"
+            )
     return symbol
 
 
@@ -382,6 +442,48 @@ def _fixture(source: Path, shader: str):
     return binary, ""
 
 
+def _lower_wgsl_mask(source: str, location: int):
+    """Naga 30 emits scalar SPIR-V SampleMask, forbidden by VUID-SampleMask-SampleMask-04359.
+
+    Its HLSL writer emits SV_Coverage. Feed that output unchanged to DXC, which
+    produces the required one-word array on both input and output.
+    """
+    from tests.conformance.interface import InterfaceChanged
+
+    naga = validators.command("naga")
+    if not naga or not lowering.can_lower("hlsl"):
+        return "", "WGSL sample masks require naga, dxc and spirv-dis"
+    with TemporaryDirectory(prefix="crosstl-mask-") as folder:
+        Path(folder, "probe.wgsl").write_text(source, encoding="utf-8")
+        compiled = validators.run(
+            [*naga, "--shader-model", "60", "probe.wgsl", "probe.hlsl"], folder
+        )
+        output = Path(folder, "probe.hlsl")
+        if not compiled.accepted or not output.is_file():
+            return (
+                "",
+                f"naga could not lower the WGSL sample mask to HLSL: {compiled.log}",
+            )
+        code = output.read_text(encoding="utf-8")
+
+    # DXC assigns location zero to a lone varying regardless of its semantic
+    # index. Check the actual entry input that naga wrote before that renumbering.
+    entries = re.findall(r"^\w+\s+(\w+)\(\s*(FragmentInput_\w+)\s+\w+\s*\)", code, re.M)
+    if len(entries) != 1:
+        return "", "expected one naga fragment entry with a stage input"
+    symbol, inputs = entries[0]
+    fields = re.search(rf"^struct {inputs}\s*\{{([^{{}}]*)\}};", code, re.M)
+    if not fields:
+        return "", "could not identify naga fragment input fields"
+    if re.findall(r"\bfloat2\s+\w+\s*:\s*(\w+)", fields[1]) != [f"LOC{location}"]:
+        raise InterfaceChanged(
+            f"Expected one WGSL vec2<f32> input at location {location}"
+        )
+    return lowering.lower(
+        "hlsl", code, symbol, stage="fragment", debug=False, keep_bindings=True
+    )
+
+
 def _lower(language: str, source: str, profile: str, stage="fragment"):
     if language == "spirv":
         return source, ""
@@ -426,6 +528,13 @@ def _supported_module(
     # fixture requires the corresponding Vulkan 1.2 feature in both cases.
     if name == "layer":
         required.add("ShaderLayer" if "ShaderLayer" in capabilities else "Geometry")
+    if name == "view-index":
+        required.add("MultiView")
+    if name == "stencil-export":
+        required.add("StencilExportEXT")
+        if "SPV_EXT_shader_stencil_export" not in extensions:
+            return False
+        extensions.remove("SPV_EXT_shader_stencil_export")
     if name == "viewport-index":
         required.add(
             "ShaderViewportIndex"
@@ -441,17 +550,19 @@ def _supported_module(
         return capabilities == required and extensions == {
             "SPV_KHR_vulkan_memory_model"
         }
-    if parameters and language == "spirv":
-        # glslang's vertex modules use the core SPIR-V 1.3 instructions.
-        # Older translations also declare the extension. Both require the
-        # capability above and the device's shaderDrawParameters feature.
+    if language == "spirv" and (parameters or name == "view-index"):
+        # glslang uses core SPIR-V 1.3. Older translations also declare
+        # the extension. Both require the exact capability and device feature.
         if not extensions:
             return capabilities == required and bool(
                 re.search(r"^; Version: 1\.[3-6]$", assembly, re.M)
             )
-        return capabilities == required and extensions == {
-            "SPV_KHR_shader_draw_parameters"
-        }
+        extension = (
+            "SPV_KHR_multiview"
+            if name == "view-index"
+            else "SPV_KHR_shader_draw_parameters"
+        )
+        return capabilities == required and extensions == {extension}
     return capabilities == required and not extensions
 
 
@@ -512,7 +623,14 @@ def _module(
                 "outcome": "interface-changed",
                 "message": "Expected one TEXCOORD0 input",
             }
-    text, reason = _lower(language, source, profile, stage)
+    if _wgsl_mask(language, name):
+        try:
+            text, reason = _lower_wgsl_mask(source, uv_location)
+        except InterfaceChanged as error:
+            return None, {"outcome": "interface-changed", "message": str(error)}
+        uv_location = 0
+    else:
+        text, reason = _lower(language, source, profile, stage)
     if not text:
         return None, {"outcome": "unavailable", "message": reason}
     folder.mkdir()
@@ -550,6 +668,15 @@ def _module(
         else:
             symbol = entry(assembly, name, uv_location)
     except InterfaceChanged as error:
+        return None, {"outcome": "interface-changed", "message": str(error)}
+    except _MissingStencilMode as error:
+        # DXC and slangc can omit this on legal SV_StencilRef outputs.
+        # Preserve the compiler failure and never submit such a binary.
+        if language in ("hlsl", "slang"):
+            return None, {
+                "outcome": "invalid",
+                "message": f"{validators.TOOLS[language]}: {error}",
+            }
         return None, {"outcome": "interface-changed", "message": str(error)}
     except vulkan_vertices.IndirectOutput as error:
         return None, {"outcome": "unavailable", "message": str(error)}
@@ -602,9 +729,15 @@ def _readback(job, record, key, outputs, name, runtime):
     path = job.parent / "pixels.bin"
     data = path.read_bytes() if path.is_file() else b""
     inputs = expected(name)
-    if len(data) != inputs.nbytes:
+    stencil = name == "stencil-export"
+    if len(data) != (256 + 16 if stencil else inputs.nbytes):
         return dict(outcome="harness-error", message="incomplete fragment readback")
-    words = np.frombuffer(data, "<u4")
+    if stencil:
+        # Widen each S8 byte to a comparison word, preserving pixel order.
+        color = np.frombuffer(data, "<u4", count=64)
+        words = np.concatenate((color, np.frombuffer(data, "u1", offset=256)))
+    else:
+        words = np.frombuffer(data, "<u4")
     differs = not np.array_equal(words, inputs)
     if (
         name == "centroid-interpolation"
@@ -619,14 +752,17 @@ def _readback(job, record, key, outputs, name, runtime):
     outputs[key] = words
     if key.endswith("-native") and differs:
         i = int(np.flatnonzero(words != inputs)[0])
-        if name in _DEPTH and i >= 64:
+        if (name in _DEPTH or stencil) and i >= 64:
             pixel = i - 64
-            label = f"depth pixel ({pixel%4}, {pixel//4})"
+            aspect = "stencil" if stencil else "depth"
+            label = f"{aspect} pixel ({pixel%4}, {pixel//4})"
         else:
             target, pixel = divmod(i // 4, 16)
             plane = "sample" if name in _SAMPLES else "color"
             if name == "layer":
                 plane = "layer"
+            if name == "view-index":
+                plane = "view"
             label = f"{plane} {target} pixel ({pixel%4}, {pixel//4}) component {i%4}"
         reason = f"{label}: expected {inputs[i]:#010x}, observed {words[i]:#010x}"
         return dict(
@@ -650,7 +786,8 @@ def _variant(name):
         "centroid-interpolation",
         "conservative-depth",
         "point-coordinate",
-        *_ROUTES,
+        "layer",
+        "viewport-index",
     ):
         return name
     return "fixed"
@@ -707,7 +844,10 @@ def run(items, selection, root: Path):
             label = f"{i:05d}-{side}"
             location = 0 if capture else _uv_location(source, language)
             profile = row.rust_profile if language == "rust" else ""
-            helper, reason = fixture(location, _variant(name))
+            # Naga preserves the original WGSL location in the HLSL semantic.
+            # DXC binds that single input at zero after the check in _lower_wgsl_mask.
+            fixture_location = 0 if _wgsl_mask(language, name) else location
+            helper, reason = fixture(fixture_location, _variant(name))
             options = {}
             if helper and name in _SAMPLES:
                 options["sample_reader"], reason = fixture(0, "reader")
@@ -751,7 +891,7 @@ def run(items, selection, root: Path):
                 route = vulkan_vertices.route(name)
             else:
                 vertex, fragment = helper, module.binary
-                route = name if name in _ROUTES else ""
+                route = name if name in _ROUTES or name == "stencil-export" else ""
             job = vulkan_draw.stage(
                 root / label,
                 runtime,
