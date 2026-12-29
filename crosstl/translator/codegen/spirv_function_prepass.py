@@ -644,11 +644,26 @@ class SpirvFunctionPrepassMixin:
         metadata = getattr(self, "_metadata_functions", None)
         if metadata is not None and root is metadata[0]:
             return metadata[1].copy()
-        return [
+        # Storage buffer readers start from a list of functions. Walking
+        # that list can give a different order from walking the program
+        # when functions share nodes. Share its own order only while the
+        # list still holds exactly the original functions.
+        original_list = (
+            metadata is not None
+            and type(root) is list
+            and len(root) == len(metadata[1])
+            and all(a is b for a, b in zip(root, metadata[1]))
+        )
+        if original_list and self._metadata_list_functions is not None:
+            return self._metadata_list_functions.copy()
+        functions = [
             value
             for value in self.walk_ast_nodes(root)
             if hasattr(value, "body") and hasattr(value, "parameters")
         ]
+        if original_list:
+            self._metadata_list_functions = functions.copy()
+        return functions
 
     def concrete_function_prepass_list(self, root):
         """Return concrete functions, replacing generic definitions with emissions."""
