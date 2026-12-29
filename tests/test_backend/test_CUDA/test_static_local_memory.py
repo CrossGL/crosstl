@@ -1,5 +1,7 @@
 """``static`` device variables declared inside CUDA and HIP functions."""
 
+import re
+
 import pytest
 
 import crosstl
@@ -130,3 +132,76 @@ def test_the_host_can_fill_a_device_array_of_the_program(translate):
     code = translate(HOST_FILLED_TABLE, "metal")
     assert "device float" in code and "lut [[buffer(" in code.replace("(&lut)", "lut")
     assert "constant float lut" not in code
+
+
+def in_a_kernel(body):
+    return f'extern "C" __global__ void k(int* out) {{ {body} }}'
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "static int hits = 3; out[0] = hits++;",
+        "static int hits = 3; --hits; out[0] = hits;",
+        "static int hits = 3; hits += out[1]; out[0] = hits;",
+        "static int hits; out[0] = hits;",
+        "static int hits = 3; atomicAdd(&hits, 1);",
+        "static int hits = 3; int& all = hits; all = 4;",
+        "static int hits = 3; int* all = &hits; *all = 4;",
+        "static int hits[2] = {3, 4}; hits[out[1]] = 5;",
+        "static int hits[2] = {3, 4}; *(hits + 1) = 5;",
+        "static int hits[2] = {3, 4}; int* all = hits; all[0] = 5;",
+        "static int hits[2] = {3, 4}; int* all; all = hits + 1; all[0] = 5;",
+        "static int hits = 3; auto add = [&](int by) { hits += by; }; add(2);",
+        "if (out[1]) { static int hits = 3; hits++; }",
+    ],
+)
+def test_a_static_variable_without_a_memory_space_is_a_device_variable(translate, body):
+    """A static variable of device code is in ``__device__`` memory when it names no memory space."""
+    code = translate(in_a_kernel(body))
+    assert code == translate(
+        in_a_kernel(body.replace("static int", "static __device__ int"))
+    )
+    assert re.search(r"var<(device|storage, read_write)> (k_)?hits: ", code)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "static int step = 3; out[0] = step + out[1];",
+        "static int step[2] = {3, 4}; out[0] = step[out[1]];",
+        "static const int step = 3; out[0] = step;",
+        "static const int step[2] = {3, 4}; out[0] = step[out[1]];",
+        "static constexpr int step = 3; out[0] = max(step, out[1]);",
+    ],
+)
+def test_a_static_variable_that_is_only_read_stays_in_its_function(translate, body):
+    code = translate(in_a_kernel(body))
+    assert not re.search(r"var<.*> step", code)
+    assert re.search(r"(var|let) step: ", code)
+    assert "step" in translate(in_a_kernel(body), "metal")
+
+
+def test_functions_with_equal_names_for_their_static_variables_keep_them_apart(
+    translate,
+):
+    code = translate("""
+__device__ int first() { static int hits = 0; return ++hits; }
+__device__ int second() { static int hits = 5; return ++hits; }
+extern "C" __global__ void k(int* out) { out[0] = first() + second(); }
+""")
+    assert "var<device> first_hits: i32 = 0;" in code
+    assert "var<device> second_hits: i32 = 5;" in code
+
+
+def test_a_static_variable_of_a_host_function_is_no_device_variable(translate):
+    code = translate("""
+extern "C" __global__ void k(int* out) { out[0] = 1; }
+int runs() { static int count = 0; return ++count; }
+""")
+    assert not re.search(r"var<.*> count", code)
+
+
+def test_metal_refuses_a_counter_it_has_no_memory_for(translate):
+    with pytest.raises(Exception, match="one object shared by every invocation"):
+        translate(in_a_kernel("static int hits = 3; out[0] = hits++;"), "metal")
