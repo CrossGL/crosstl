@@ -122,16 +122,19 @@ class CudaStructMethodMixin:
             self.move_to_token(start)
             return False
         self.eat("IDENTIFIER")
+        source_name = self.constructor_name(owner)
         try:
             params = self.parse_parameters()
             self.skip_post_function_qualifiers()
-            initializers = self.parse_member_initializers()
+            initializers = self.parse_in_function(
+                source_name, self.parse_member_initializers
+            )
         except CudaSyntaxError:
             self.move_to_token(start)
             return False
         body = None
         if self.current_token[0] == "LBRACE":
-            body = self.parse_block()
+            body = self.parse_in_function(source_name, self.parse_block)
         elif self.current_token[0] == "ASSIGN":
             defaulted = self.tokens[self.current_index + 1][1] == "default"
             self.skip_function_declaration_assignment_suffix()
@@ -168,7 +171,7 @@ class CudaStructMethodMixin:
                 self.eat("RPAREN")
                 is_const = self.current_token[0] == "CONST"
                 self.skip_post_function_qualifiers()
-                body = self.parse_block()
+                body = self.parse_in_function(f"operator {target}", self.parse_block)
             except CudaSyntaxError:
                 self.move_to_token(start)
                 return False

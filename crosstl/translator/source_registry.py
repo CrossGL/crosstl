@@ -118,8 +118,9 @@ class SourceSpec:
             lexer_kwargs["defines"] = dict(defines)
         lexer = lexer_cls(code, **lexer_kwargs)
         tokens = _extract_tokens(lexer)
+        source_names = {} if hasattr(parser_cls, "source_type_names") else None
         if self.name not in {"cgl", "wgsl"}:
-            tokens = rename_keyword_types(tokens)
+            tokens = rename_keyword_types(tokens, source_names=source_names)
             tokens = rename_thread_builtin_variables(tokens, self.name)
         parser_kwargs = {}
         if _accepts_keyword(parser_cls, "source"):
@@ -140,6 +141,8 @@ class SourceSpec:
                 if _accepts_keyword(parser_cls, name):
                     parser_kwargs[name] = value
         parser = parser_cls(tokens, **parser_kwargs)
+        if source_names:
+            parser.source_type_names.update(source_names)
         return parser.parse()
 
     def frontend_source_options(

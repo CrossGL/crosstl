@@ -255,18 +255,34 @@ def place_nested_records(tokens, value, renamed_token, lexed, chosen=lambda text
 
 
 def place_records(
-    tokens, value, renamed_token, lexed, chosen=lambda text: True, *, plain=False
+    tokens,
+    value,
+    renamed_token,
+    lexed,
+    chosen=lambda text: True,
+    *,
+    plain=False,
+    source_names=None,
 ):
-    """``tokens`` with member functions defined in their class, and with no structure inside another one."""
+    """Move member functions into their class and bring nested structures to file scope.
+
+    Store the original class names in source_names so constructors can still refer to them.
+    """
+
+    def renamed_type(token, text):
+        if source_names is not None:
+            source_names[text] = value(token)
+        return renamed_token(token, text)
+
     tokens = spell_typeof(tokens, value, renamed_token)
     tokens = call_statement_expressions(tokens, value, lexed)
     tokens = split_record_declarations(tokens, value, lexed, plain=plain)
     tokens = order_memory_spaces(order_integer_words(tokens, value), value)
     tokens = spell_complex_types(tokens, value, lexed)
-    tokens = rename_crossgl_types(tokens, value, renamed_token)
+    tokens = rename_crossgl_types(tokens, value, renamed_type)
     tokens = name_array_parameters(tokens, value, lexed)
     placed = place_member_definitions(tokens, value, renamed_token)
-    moved = place_nested_records(placed, value, renamed_token, lexed, chosen)
+    moved = place_nested_records(placed, value, renamed_type, lexed, chosen)
     if moved is not placed:
         # The member functions of a structure that was inside another one: ``float Tree::Node::key() const { ... }``.
         moved = place_member_definitions(moved, value, renamed_token)
