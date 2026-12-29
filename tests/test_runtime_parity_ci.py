@@ -388,6 +388,9 @@ def test_scheduled_linux_coverage_runs_resource_controls_after_upload():
         "tests/test_translator/test_private_view_writes.py",
         "tests/test_translator/test_union_buffer_lane_writes.py::test_concurrent_subword_updates_keep_every_lane_and_guard",
         "tests/test_translator/test_union_shared_byte_writes.py",
+        "tests/test_translator/test_barrier_exits.py::test_the_invocations_that_stay_compute_what_they_did",
+        "tests/test_translator/test_barrier_exits.py::test_pointers_formed_after_an_early_return_follow_their_index",
+        "tests/test_translator/test_barrier_exits.py::test_partial_columns_keep_the_entire_group_at_the_barrier",
     ]
     assert samplers["run"].split() == [
         *required,
