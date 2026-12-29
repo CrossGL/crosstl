@@ -48,6 +48,22 @@ def test_the_host_writes_constant_memory(tmp_path, target, uint):
     _validates(target, code)
 
 
+@pytest.mark.parametrize("target", ["cuda", "hip", "opencl", "mojo"])
+def test_a_name_in_a_constant_is_not_the_name_of_a_local(tmp_path, target):
+    """``scale`` reads the ``fast`` and the ``tile`` of the host, also where a function has its own."""
+    code = _translate(
+        tmp_path,
+        METAL.replace(
+            "kernel void",
+            "float own(float tile) { int fast = 9; return scale + tile + float(fast); }\nkernel void",
+        ).replace("+ hidden(1.0f)", "+ hidden(1.0f) + own(2.0f)"),
+        target,
+    )
+    body = code[code.rindex("own(", 0, code.index("tile_1")) :]
+    assert "tile_1" in body and "fast_1" in body and "(tile * " in body
+    _validates(target, code)
+
+
 def test_mojo_takes_the_constants_as_kernel_arguments(tmp_path):
     code = _translate(tmp_path, METAL, "mojo")
     assert (

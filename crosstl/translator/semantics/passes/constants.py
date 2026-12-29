@@ -1,4 +1,7 @@
-"""Compile-time values: calls, bindings and extents become numbers, and colliding names are renamed."""
+"""Compile-time values: calls, bindings and extents become numbers, and colliding names are renamed.
+
+Type aliases are resolved here too, so the passes after :func:`~..type_aliases.resolve_type_aliases` never read one.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ from ..constant_operations import lower_constant_operations
 from ..device_private_globals import lower_device_private_globals
 from ..fixed_width_math import lower_fixed_width_math
 from ..function_name_collisions import rename_colliding_functions
+from ..host_constant_types import lower_host_constant_types
 from ..host_constants import lower_host_constants, lower_uniform_initializers
 from ..integer_dot_products import lower_integer_dot_products
 from ..integer_math import lower_integer_math
@@ -29,6 +33,7 @@ from ..stage_private_variables import (
     hoist_stage_private_variables,
 )
 from ..static_locals import hoist_static_locals
+from ..type_aliases import resolve_type_aliases
 from ..vulkan_slots import bind_vulkan_slots
 
 __all__ = ["run"]
@@ -43,6 +48,7 @@ def run(program, report, entry_point=None) -> None:
     fold_constant_calls(program, report.target)
     fold_binding_constants(program, report.target)
     bind_vulkan_slots(program, report.target)
+    lower_host_constant_types(program, report.target)
     lower_host_constants(program, report.target)
     lower_uniform_initializers(program, report.target)
     fold_constant_extents(program, report.target)
@@ -51,6 +57,8 @@ def run(program, report, entry_point=None) -> None:
     fold_stage_layout_counts(program, report.target)
     resolve_intrinsic_named_functions(program)
     rename_colliding_functions(program)
+    # The definitions of library functions depend on the types of their operands.
+    resolve_type_aliases(program, report.target)
     if report.may_use(SQUARED_LENGTHS):
         write_squared_lengths(program, report.target)
     lower_integer_dot_products(program, report.target)

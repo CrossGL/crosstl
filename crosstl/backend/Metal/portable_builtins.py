@@ -96,6 +96,8 @@ def renamed_metal_function(converter: Any, name: Any) -> str | None:
 
 def _median_helper(converter: Any, expr: Any) -> str:
     types = {converter.expression_mapped_type(argument) for argument in expr.args}
+    # A reference reads as the value it names.
+    types = {type_name and type_name.rstrip("& ") for type_name in types}
     if len(types) != 1 or None in types:
         return converter.refuse_import(
             f"Metal {expr.name} needs one argument type for its CrossGL helper; the import resolved "

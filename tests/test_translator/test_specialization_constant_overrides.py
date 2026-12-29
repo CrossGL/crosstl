@@ -197,8 +197,8 @@ def test_wgsl_sizes_a_workgroup_array_by_an_override(tmp_path):
     "prelude, body, kind",
     [
         (
-            "const vec2 v @constant_id(0) = vec2(1.0, 2.0);",
-            "outp[i] = v.x;",
+            "const vec2 v[1] @constant_id(0) = {vec2(1.0, 2.0)};",
+            "outp[i] = v[0].x;",
             "type",
         ),
         (
@@ -213,8 +213,8 @@ def test_wgsl_sizes_a_workgroup_array_by_an_override(tmp_path):
             "case-selector",
         ),
         (
-            "const float fs @constant_id(0) = 1.5;\n    const vec2 v = vec2(fs, 1.0);\n"
-            "    const float x = v.x;",
+            "const float fs @constant_id(0) = 1.5;\n    const float w[2] = {fs, 1.0};\n"
+            "    const float x = w[0];",
             "outp[i] = x;",
             "dependent-initializer",
         ),
@@ -230,6 +230,29 @@ def test_wgsl_refuses_what_an_override_cannot_express(tmp_path, prelude, body, k
         _translate(tmp_path, _source(prelude, body), "wgsl")
     assert error.value.kind == kind
     assert error.value.target == "WGSL"
+
+
+def test_wgsl_computes_what_follows_a_dependent_vector(tmp_path):
+    prelude = (
+        "const float fs @constant_id(0) = 1.5;\n    const vec2 v = vec2(fs, 1.0);\n"
+        "    const float x = v.x + v.y;"
+    )
+    code = _translate(tmp_path, _source(prelude, "outp[i] = x;"), "wgsl")
+    assert "outp[i] = f32((fs + 1.0));" in code
+    _naga(tmp_path, code)
+
+
+@pytest.mark.parametrize("backend", ["wgsl", "slang"])
+def test_a_vector_is_specialized_lane_by_lane(tmp_path, backend):
+    prelude = "const vec2 v @constant_id(3) = vec2(1.0, 2.0);"
+    code = _translate(tmp_path, _source(prelude, "outp[i] = v.y;"), backend)
+    ids = r"@id\((\d)\)" if backend == "wgsl" else r"\[\[?vk::constant_id\((\d)\)"
+    assert re.findall(ids, code) == ["3", "4"]
+    assert "outp[i] = v_y;" in code
+    if backend == "wgsl":
+        _naga(tmp_path, code)
+    else:
+        _slang_spirv(tmp_path, code)
 
 
 def test_wgsl_does_not_freeze_a_nested_workgroup_array_size(tmp_path):
@@ -297,8 +320,8 @@ def test_slang_evaluates_a_dependent_constant_slangc_cannot_fold(tmp_path):
     "prelude, body, kind",
     [
         (
-            "const vec2 v @constant_id(0) = vec2(1.0, 2.0);",
-            "outp[i] = v.x;",
+            "const vec2 v[1] @constant_id(0) = {vec2(1.0, 2.0)};",
+            "outp[i] = v[0].x;",
             "type",
         ),
         (

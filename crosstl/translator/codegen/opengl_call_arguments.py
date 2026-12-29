@@ -73,6 +73,15 @@ from .opengl_values import (
 )
 
 
+def _subscripted_type(type_name):
+    """``mat2`` for a reference ``mat2&``, whose columns a subscript selects; a reference to anything else stays."""
+    type_name = type_name.rstrip()
+    value = type_name[:-1].strip()
+    if type_name.endswith("&") and component_access_type(value, GLSL_FAMILY):
+        return value
+    return type_name
+
+
 class OpenGLCallArgumentMixin:
     """Call argument members of ``GLSLCodeGen``."""
 
@@ -153,8 +162,9 @@ class OpenGLCallArgumentMixin:
             if outer_array is not None:
                 _extent, element_type = outer_array
                 return element_type
-            if type_name.rstrip().endswith(("*", "&")):
-                return type_name.rstrip()[:-1].strip()
+            type_name = _subscripted_type(type_name)
+            if type_name.endswith(("*", "&")):
+                return type_name[:-1].strip()
             if self.is_structured_buffer_type(type_name):
                 element_type = self.structured_buffer_source_element_type(type_name)
                 if element_type is not None:

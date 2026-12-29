@@ -40,8 +40,10 @@ comparisons enters the result.
 
 ``half`` operands compute in binary32 and convert back, which is exact for ``fdim``, ``ilogb`` and ``copysign``
 (binary32 has more than twice the precision of binary16 plus two bits) and rounds ``sinpi`` and ``cospi`` once more.
+``nextafter`` of ``half`` has a helper of its own, whose steps are those of binary16 written in binary32: ``2^13``
+units of the last place, and ``2^-24`` below ``2^-14``.
 ``double`` operands have helpers for all but ``sinpi`` and ``cospi``, on the two words of the number. A call the helpers
-cannot take (``nextafter`` of ``half``, ``sinpi`` of ``double``, an operand whose type cannot be inferred or is not floating-point) is refused with
+cannot take (``sinpi`` of ``double``, an operand whose type cannot be inferred or is not floating-point) is refused with
 :class:`PortableMathError`, as is a program that defines a function with a helper's reserved name. A call of a
 function the program defines itself under one of these names is left alone.
 """
@@ -271,6 +273,26 @@ _DEFINITIONS = {
     return asfloat(next < 0 ? (uint(-next) | 0x80000000u) : uint(next));
 }"""
     ),
+    "nextafter_half": (
+        """half {p}nextafter_half(half x, half y) {
+    float from = float(x);
+    float to = float(y);
+    uint size = asuint(from) & 0x7fffffffu;
+    if (size > 0x7f800000u) { return x; }
+    if ((asuint(to) & 0x7fffffffu) > 0x7f800000u || from == to) { return y; }
+    uint sign = (size == 0u ? asuint(to) : asuint(from)) & 0x80000000u;
+    bool grows = size == 0u || ((sign == 0u) == (to > from));
+    uint next = grows ? size + 0x2000u : size - 0x2000u;
+    if (size < 0x38800000u || (size == 0x38800000u && !grows)) {
+        next = asuint(asfloat(size) + (grows ? 5.9604644775390625e-08 : -5.9604644775390625e-08));
+    } else if (size == 0x7f800000u) {
+        next = 0x477fe000u;
+    } else if (next == 0x47800000u) {
+        next = 0x7f800000u;
+    }
+    return half(asfloat(next | sign));
+}"""
+    ),
     "ilogb": (
         f"""int {{p}}ilogb(float x) {{
     uint magnitude = asuint(x) & 0x7fffffffu;
@@ -459,6 +481,8 @@ def _keys(name, kind_bits, lanes):
     """The definitions a call of ``name`` on ``lanes`` components of ``kind_bits`` needs, in dependency order."""
     if kind_bits == _F64:
         keys = [f"{name}_double"]
+    elif kind_bits == _F16 and name == "nextafter":
+        keys = ["nextafter_half"]
     else:
         keys = list(_dependencies(name))
         if kind_bits == _F16:
@@ -634,7 +658,11 @@ class _Calls(ScopedWalker):
             raise self.error(f"{name} on {common.lanes} components has no helper")
         if (
             scalar not in (_F16, _F32, _F64)
-            or (scalar == _F16 and name not in _WIDENED)
+            or (
+                scalar == _F16
+                and name not in _WIDENED
+                and f"{name}_half" not in _DEFINITIONS
+            )
             or (scalar == _F64 and f"{name}_double" not in _DEFINITIONS)
         ):
             if name in self.native:
