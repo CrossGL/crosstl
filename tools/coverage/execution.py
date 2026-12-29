@@ -126,6 +126,7 @@ from . import (
     vulkan_fragments,
     webgl,
     webgl_pairs,
+    wgsl_barrier,
 )
 from .model import PAIR, Feature, Param, Result, Signature, Type
 from .rust_vector_options import is_checked_vector, seed_checked_inputs
@@ -268,6 +269,7 @@ _RUST_GPU_CHECKED = {
 DIVERGED = "computes different results from the native probe"
 REBOUND = "binds other resources than the native probe"
 LOST_INVARIANCE = "drops the native position invariance guarantee"
+LOST_BARRIER = "drops workgroup synchronization before the shared read"
 # How the detail of a matrix cell's failed run says that :func:`stands_in` chose its native probe.
 STAND_IN = "The native probe is the target's own probe of the construct"
 REJECTED = "is rejected by the runtime"
@@ -300,7 +302,7 @@ def failure(detail: str) -> str:
         return (
             REJECTED if reason.startswith("invalid WebGPU translation:") else DIVERGED
         )
-    said = (DIVERGED, REBOUND, LOST_INVARIANCE, *_BROKEN.values())
+    said = (DIVERGED, REBOUND, LOST_INVARIANCE, LOST_BARRIER, *_BROKEN.values())
     return next((text for text in said if f"the translation {text}" in first), "")
 
 
@@ -1816,6 +1818,32 @@ def _execute(
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
         word_reference = dst_reference or half_reference
+        if lanes.wgsl_group_barrier(result.feature):
+            if not via_spirv or runtime != "vulkan-lavapipe" or result.reference:
+                skipped[index] = (
+                    "the shared word exchange needs its direct Vulkan reference"
+                )
+                continue
+            word_reference = wgsl_barrier.reference(
+                names, data, THREADS, WORDS, _UNWRITTEN
+            )
+            native, translated = (
+                wgsl_barrier.synchronized(text, _spirv_buffers(text)[0], THREADS)
+                for text in texts
+            )
+            if word_reference is None or not native:
+                skipped[index] = (
+                    "its native probe did not run (harness-error)\n"
+                    "Cannot verify the WGSL workgroup write, barrier and read."
+                )
+                continue
+            if translated is None:
+                skipped[index] = "cannot verify synchronization in the translated shared word exchange"
+                continue
+            if not translated:
+                # Do not dispatch a read that races another invocation's write.
+                # The native shader still has to pass an independent readback.
+                rebound[index] = LOST_BARRIER
         if word_reference is not None:
             within, floating = None, False
         elif _cell(result):
@@ -1954,7 +1982,7 @@ def _execute(
                     ]
                 cases.append(alternate)
                 environments[second] = environments[identity]
-        if checked_layout or isinstance(receiver, SlangWordProbe):
+        if index in rebound or checked_layout or isinstance(receiver, SlangWordProbe):
             # The Slang address table and pointer origin are checked in
             # each harness job before dispatch. Other layouts were checked above.
             continue
@@ -2034,11 +2062,17 @@ def _judge(
     webgpu_words=None,
 ) -> Result:
     """``result`` with the verdict of its run, or with the reason the run gave none in ``unrun``."""
-    rejected_layout = rebound and (
-        gles_vulkan.accepts(result)
+    lost_barrier = (
+        rebound == LOST_BARRIER
+        and via_spirv
+        and lanes.wgsl_group_barrier(result.feature)
+    )
+    withheld = rebound and (
+        lost_barrier
+        or gles_vulkan.accepts(result)
         or (via_spirv and rust_runtime_arrays.accepts(result))
     )
-    if not native or (not translated and not rejected_layout):
+    if not native or (not translated and not withheld):
         role = "its translation" if native else "its native probe"
         return replace(result, unrun=f"the harness recorded no run of {role}")
     if webgpu_words is None and native["outcome"] != "preserved":
@@ -2065,6 +2099,29 @@ def _judge(
     where = f"on {runtime}" + (
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""
     )
+    if lost_barrier:
+        if (
+            translated is not None
+            or runtime != "vulkan-lavapipe"
+            or native.get("case") != f"{index:05d}-native"
+            or (native.get("execution") or {}).get("status") != "executed"
+            or native["execution"].get("runtime") != runtime
+            or not all(
+                native.get(k) is True
+                for k in ("numericalMatch", "inputUnchanged", "outputGuardIntact")
+            )
+        ):
+            return replace(
+                result, unrun="the shared word exchange lacks verified native results"
+            )
+        detail = (
+            f"{where}, the translation {LOST_BARRIER}\n"
+            "The native exchange matched every lane. The translated SPIR-V lacks a "
+            "workgroup memory barrier between the write and read, so it was not dispatched."
+        )
+        # Only the native shader ran. Keep the diagnostic and replay host
+        # without counting this as an executed pair.
+        return replace(result, outcome="wrong", detail=detail)
     if translated and translated["outcome"] == "interface-changed":
         rebound = translated.get("message") or rebound
     stand_in = ""

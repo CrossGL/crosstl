@@ -41,6 +41,30 @@ def _open(row):
     return state, bug
 
 
+def test_a_withheld_barrier_shader_needs_a_real_device_comparison_to_recover():
+    def source(feature):
+        return _row(feature) | {"language": "wgsl"}
+
+    name = "workgroupBarrier"
+    detail = (
+        f"on {DEVICE} as SPIR-V from naga, the translation {execution.LOST_BARRIER}"
+    )
+    failed = source(feature_entry(name, "wrong", detail=detail))
+    assert failed["executed"] == 0
+    state, bug = _open(failed)
+    assert "withheld to avoid a data race" in bug.body
+    assert "--runtimes vulkan-lavapipe" in bug.body
+    passed = feature_entry(name, "supported")
+    for row in (failed, source(passed), source(passed | {"runtime": OTHER})):
+        assert not any(
+            a.number == bug.number or a.kind == "create"
+            for a in issues.plan(coverage_report(row), state)
+        )
+    fixed = source(passed | {"runtime": DEVICE})
+    closed = issues.plan(coverage_report(fixed), state)
+    assert any(a.number == bug.number and a.kind == "close" for a in closed)
+
+
 @pytest.mark.parametrize(
     "evidence",
     [
