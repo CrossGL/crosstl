@@ -187,6 +187,102 @@ HIDDEN = {
         5,
     ),
 }
+HIDDEN.update(
+    {
+        "enumerator of another enumeration": (
+            MODE
+            + "enum class Other { Mode = 3 };\n"
+            + "__device__ int f(int Mode) { enum Mode m = On; return (int)m + Mode; }\n"
+            + KERNEL % "o[0] = (int)Other::Mode + f(2);",
+            10,
+        ),
+        "static member": (
+            MODE
+            + "struct S { static constexpr int Mode = 4; };\n"
+            + KERNEL
+            % "int Mode = 2; enum Mode m = On; o[0] = S::Mode * 10 + Mode + m;",
+            47,
+        ),
+        "direct initialization": (
+            MODE + KERNEL % "int Mode(11); enum Mode m = On; o[0] = (int)m + Mode;",
+            16,
+        ),
+        "second direct initialization": (
+            MODE
+            + KERNEL
+            % "int a(1), Mode(11); enum Mode m = On; o[0] = (int)m + Mode + a;",
+            17,
+        ),
+        "braces": (
+            MODE + KERNEL % "int Mode{11}; enum Mode m = On; o[0] = (int)m + Mode;",
+            16,
+        ),
+        "pointer": (
+            MODE
+            + KERNEL
+            % "int a = 3; int* Mode = &a; enum Mode m = On; o[0] = (int)m + *Mode;",
+            8,
+        ),
+        "function": (
+            MODE
+            + "__device__ int Mode(int x) { return x + 1; }\n"
+            + KERNEL % "enum Mode m = On; o[0] = m + Mode(2);",
+            8,
+        ),
+        "conversions": (
+            MODE + KERNEL % "int a = 2; enum Mode m = On; o[0] = a * Mode(5) + m;",
+            15,
+        ),
+        "conversions in a list": (
+            MODE
+            + KERNEL
+            % "int m[2] = {Mode(1), Mode(5)}; { int Mode = 1; enum Mode q = On; o[0] = q + Mode + m[1]; }",
+            11,
+        ),
+        "member declared last": (
+            MODE
+            + "struct D { __device__ int s() { enum Mode q = On; return Mode + q; } int Mode; };\n"
+            + KERNEL % "D d; d.Mode = 2; o[0] = d.s();",
+            7,
+        ),
+        "member function outside its structure": (
+            MODE
+            + "struct D { int Mode; __device__ int s(); };\n"
+            + "__device__ int D::s() { enum Mode q = On; return Mode + q; }\n"
+            + KERNEL % "D d; d.Mode = 2; Mode m = On; o[0] = d.s() * 10 + m;",
+            75,
+        ),
+        "member of a base": (
+            MODE
+            + "struct B { int Mode; };\n"
+            + "struct D : B { __device__ int s() { enum Mode q = On; return Mode + q; } };\n"
+            + KERNEL % "D d; d.Mode = 2; o[0] = d.s();",
+            7,
+        ),
+        "template parameter": (
+            MODE
+            + "template <int Mode> __device__ int f() { enum Mode m = On; return m + Mode; }\n"
+            + KERNEL % "Mode m = On; o[0] = f<3>() * 10 + m;",
+            85,
+        ),
+        "loop over both branches": (
+            MODE
+            + KERNEL
+            % "for (int Mode = 1; Mode < 3; Mode++) if (Mode == 1) { o[0] = Mode; } else { enum Mode m = On; o[0] += m + Mode; } Mode n = On; o[0] += n;",
+            13,
+        ),
+        "enumeration in a namespace": (
+            "namespace n { enum Mode { Off, On = 5 }; }\n"
+            + KERNEL % "int Mode = 2; enum n::Mode m = n::On; o[0] = m + Mode;",
+            7,
+        ),
+        "enumeration in a structure": (
+            "struct S { enum Mode { Off, On = 5 }; };\n"
+            + KERNEL % "int Mode = 2; S::Mode q = S::On; o[0] = q + Mode;",
+            7,
+        ),
+    }
+)
 CALLER = "\nfloat* o; void compute_main() { int v[1] = {0}; k(v); o[0] = v[0]; }\n"
 
 
@@ -199,4 +295,6 @@ def test_a_name_that_a_variable_has_too(tmp_path, translate, target, source, exp
 
 @pytest.mark.parametrize("source, expected", HIDDEN.values(), ids=list(HIDDEN))
 def test_metal_reads_the_enumeration_too(translate, source, expected):
-    assert re.search(r"constant int \w+_(On|R) = \d;", translate(source, "metal"))
+    code = translate(source, "metal")
+    # An enumeration of a structure is read as its value.
+    assert re.search(r"(_(On|R)|int q) = \d;", code)
