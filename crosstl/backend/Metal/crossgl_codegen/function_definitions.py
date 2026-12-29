@@ -8,7 +8,19 @@ from ....translator.resource_identity import source_resource_attribute
 class MetalFunctionDefinitionMixin:
     """Members of ``MetalToCrossGLConverter``: the part of ``generate_function`` inside its scope guard."""
 
-    def render_function_definition(
+    def render_function_definition(self, func, *arguments):
+        """:meth:`render_plain_function_definition`, for a function that takes a mesh object too."""
+        output = self.metal_mesh_helper_output(func)
+        if output is None:
+            return self.render_plain_function_definition(func, *arguments)
+        previous = self.current_metal_mesh_output
+        self.current_metal_mesh_output = output
+        try:
+            return self.render_plain_function_definition(func, *arguments)
+        finally:
+            self.current_metal_mesh_output = previous
+
+    def render_plain_function_definition(
         self,
         func,
         indent,
@@ -112,14 +124,12 @@ class MetalFunctionDefinitionMixin:
             return code + f"{return_type} {function_name}({params}){suffix};\n\n"
         body = (
             value_param_decls
-            + self.metal_mesh_body_prologue(func, indent + 1)
             + self.metal_object_body_prologue(func, indent + 1)
             + self.generate_function_body(
                 function_body,
                 indent=indent + 1 + self.metal_object_body_indent(func),
             )
             + self.metal_object_body_epilogue(func, indent + 1)
-            + self.metal_mesh_body_epilogue(func, indent + 1)
         )
         for index, parameter in enumerate(func.params):
             if (

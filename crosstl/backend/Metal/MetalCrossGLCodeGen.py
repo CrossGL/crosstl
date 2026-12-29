@@ -807,6 +807,8 @@ class MetalToCrossGLConverter(
         elif isinstance(expr, VariableNode):
             if expr.vtype:
                 return self.format_decl(expr, include_semantic=False)
+            elif self.is_metal_mesh_object(expr):
+                return self.metal_mesh_argument(expr)
             else:
                 sparse_reference = refuse_sparse_color_reference(self, expr)
                 if sparse_reference is not None:

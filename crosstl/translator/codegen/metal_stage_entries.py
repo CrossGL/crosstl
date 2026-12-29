@@ -1325,7 +1325,9 @@ class MetalStageEntryMixin:
         statements = getattr(body, "statements", body if isinstance(body, list) else [])
         self.validate_metal_mesh_output_statement_sequence(
             statements,
-            self.metal_mesh_output_flow_state(),
+            self.metal_mesh_output_flow_state(
+                counts_seen=getattr(func, "sets_mesh_outputs_in_any_order", False)
+            ),
         )
 
     def metal_mesh_output_flow_state(

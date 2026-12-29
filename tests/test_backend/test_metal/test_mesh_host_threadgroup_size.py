@@ -2,8 +2,8 @@
 
 Metal's ``[[mesh]]`` and ``[[object]]`` functions declare no threadgroup size: the host passes
 ``threadsPerObjectThreadgroup`` and ``threadsPerMeshThreadgroup`` when it draws. The importer marks such a stage
-``@ host_workgroup_size``, and a stage whose result depends on the size (the importer stages 8-bit mesh indices and
-the object payload in threadgroup memory behind a barrier) keeps the mark. Metal output then asked for a static
+``@ host_workgroup_size``, and a stage whose result depends on the size (a mesh that shares values between its threads,
+or the object payload, which the importer stages in threadgroup memory behind a barrier) keeps the mark. Metal output then asked for a static
 size to write ``max_total_threads_per_threadgroup`` and refused the round trip. It now writes no limit, as the
 source does, and still writes the one a ``threadgroup_size`` source option or a CrossGL size gives.
 """
@@ -24,10 +24,14 @@ MESH = textwrap.dedent("""\
         float4 position [[position]];
     };
 
-    [[mesh]] void probe(mesh<Vertex, void, 2, 1, topology::line> output) {
+    [[mesh]] void probe(mesh<Vertex, void, 2, 1, topology::line> output,
+                        uint index [[thread_index_in_threadgroup]]) {
+        threadgroup float places[2];
+        places[index % 2] = float(index % 2);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
         output.set_primitive_count(1);
-        output.set_vertex(0, Vertex{float4(0.0, 0.0, 0.0, 1.0)});
-        output.set_vertex(1, Vertex{float4(1.0, 0.0, 0.0, 1.0)});
+        output.set_vertex(0, Vertex{float4(places[0], 0.0, 0.0, 1.0)});
+        output.set_vertex(1, Vertex{float4(places[1], 0.0, 0.0, 1.0)});
         output.set_index(0, 0);
         output.set_index(1, 1);
     }

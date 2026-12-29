@@ -153,6 +153,7 @@ class MetalProgramRenderingMixin:
         self.local_aggregate_reserved_names = set()
         self.struct_member_name_maps = {}
         functions = getattr(ast, "functions", []) or []
+        self.collect_metal_mesh_callees(functions)
         self.prepare_texture_usage(ast)
         self.prepare_global_integral_constants(ast)
         self.prepare_out_of_line_call_operator_bindings(functions)

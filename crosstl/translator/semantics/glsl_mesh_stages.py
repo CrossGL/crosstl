@@ -58,7 +58,12 @@ from __future__ import annotations
 import copy
 
 from .. import ast as A
+from ..codegen.host_workgroup_size_ids import (
+    HOST_WORKGROUP_SIZE_CONSTANT_NAMES,
+    HOST_WORKGROUP_SIZE_MACROS,
+)
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..host_workgroup_size import HOST_WORKGROUP_SIZE_KEY
 from .mesh_output_helpers import inline_mesh_output_helpers
 from .rewrite import set_child
 from .stage_varyings import (
@@ -254,11 +259,15 @@ def _pass_compute_builtins(program, stage, target):
                 )
             ]
         replacements[builtin] = existing
-    sizes = workgroup_sizes(stage, target)
+    sizes = None
+    if _WORKGROUP_SIZE in used:
+        sizes = workgroup_sizes(stage, target) or _host_sizes(target)
     for parent, field, key, node in list(slots(body)):
         if not isinstance(node, A.IdentifierNode) or node.name not in used:
             continue
         if node.name == _WORKGROUP_SIZE:
+            if not sizes:
+                continue
             set_child(
                 parent,
                 field,
@@ -273,9 +282,30 @@ def _pass_compute_builtins(program, stage, target):
 
 
 def workgroup_sizes(stage, target):
-    """The workgroup size of a mesh or task stage as three expressions."""
+    """The workgroup size of a mesh or task stage as three expressions, or ``None`` when the host chooses it."""
     declared = _attribute_arguments(stage.entry_point, "numthreads")
-    return declared or _layout_sizes(stage, target)
+    if declared:
+        return declared
+    config = getattr(stage, "execution_config", None) or {}
+    if HOST_WORKGROUP_SIZE_KEY in config:
+        return None
+    if config.get("numthreads"):
+        return [_size_expression(size) for size in config["numthreads"]]
+    return _layout_sizes(stage, target)
+
+
+def _size_expression(size):
+    text = str(size)
+    return int_literal(int(text)) if text.isdigit() else A.IdentifierNode(text)
+
+
+def _host_sizes(target):
+    """What ``target`` reads the host's workgroup size from, or ``None`` when its generator does that."""
+    if target in _HLSL_TARGETS:
+        return [A.IdentifierNode(name) for name in HOST_WORKGROUP_SIZE_MACROS]
+    if target == "slang":
+        return [A.IdentifierNode(name) for name in HOST_WORKGROUP_SIZE_CONSTANT_NAMES]
+    return None
 
 
 def _layout_sizes(stage, target):

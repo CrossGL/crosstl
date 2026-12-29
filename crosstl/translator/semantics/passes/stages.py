@@ -52,6 +52,7 @@ from ..inout_stage_parameters import (
 from ..interface_block_instances import declare_interface_block_instances
 from ..linked_varyings import locate_tessellation_varyings
 from ..mesh_output_counts import set_counts_in_every_invocation
+from ..mesh_output_order import order_mesh_outputs
 from ..mesh_primitive_inputs import mark_primitive_inputs
 from ..metal_dispatch_inputs import lower_metal_dispatch_inputs
 from ..metal_lane_functions import lower_metal_lane_functions
@@ -199,6 +200,7 @@ def run(program, report, entry_point=None) -> None:
     drop_builtin_declarations(program, report.target)
     lower_geometry_streams(program, report.target)
     raise_glsl_geometry_streams(program, report.target)
+    order_mesh_outputs(program, report.target, report.source)
     raise_glsl_mesh_stages(program, report.target)
     set_counts_in_every_invocation(program, report.target)
     join_mesh_output_counts(program, report.target)
