@@ -587,6 +587,7 @@ class _Operators:
             for index, member in enumerate(members):
                 if elements[index] is None:
                     item = copy.deepcopy(getattr(member, "value", None))
+                    item = self.array_default(record.name, member, item) or item
                     if item is None and self.constructors(str(member.vtype)) is None:
                         # A member that a brace list leaves out is made from ``{}``, which sets all that it holds.
                         item = self.zero(str(member.vtype))
@@ -767,13 +768,56 @@ class _Operators:
             if name in given:
                 first.extend(self.initialized(place, vtype, list(given[name])))
             elif value is not None:
-                first.append(AssignmentNode(place, copy.deepcopy(value)))
+                value = copy.deepcopy(value)
+                array = self.array_default(record, member, value)
+                if array is not None:
+                    first.extend(self.assigned(place, array))
+                else:
+                    first.append(AssignmentNode(place, value))
             elif self.is_set(vtype):
                 first.extend(self.assigned(place, self.initial_value(vtype, None)))
         function.body = [*first, *_statements(function.body)]
         function.struct_constructor = True
         function.return_type = record
         return True
+
+    def array_default(self, record, member, value):
+        """A scalar array member's default, with omitted elements value-initialized."""
+        vtype = str(member.vtype)
+        if not isinstance(value, InitializerListNode) or "[" not in vtype:
+            return None
+        match = re.fullmatch(r"([^\[\]]+)\[([^\[\]]+)\]", vtype.strip())
+        if match is None:
+            return None
+        element = self.types.resolved(match[1])
+        if not element or element.split()[-1] not in _SCALARS:
+            return None
+        # Only declarations visible in the record's own scope can name its extent.
+        size = fold_integer_constant(match[2].strip(), self.constants.new_scope())
+        # Preserve the compact list for larger arrays, and leave unresolved
+        # template extents for specialization. Never expand them here.
+        if size is None or size[0] > _MAX_ARRAY:
+            return None
+        if size[0] <= 0 or len(value.elements) > size[0]:
+            self.refuse(
+                f"initializes an array member of type '{vtype}' with an invalid extent or element count"
+            )
+            return None
+        zero = self.zero(element)
+        for index, item in enumerate(value.elements):
+            while isinstance(item, InitializerListNode) and len(item.elements) <= 1:
+                item = item.elements[0] if item.elements else zero
+            if isinstance(item, (DesignatedInitializerNode, InitializerListNode)):
+                self.refuse(
+                    f"initializes an array member of type '{vtype}' with a non-scalar element"
+                )
+                return None
+            value.elements[index] = item
+        value.elements.extend([zero] * (size[0] - len(value.elements)))
+        # A caller may also shadow the extent when it constructs an aggregate.
+        member.vtype = f"{match[1].rstrip()}[{size[0]}]"
+        self.types.fields[record][str(member.name)] = member.vtype
+        return value
 
     def assigned(self, place, value):
         """The assignments that give ``place`` the ``value`` of an object that nothing initializes."""
