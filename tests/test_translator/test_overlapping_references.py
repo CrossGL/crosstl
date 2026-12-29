@@ -235,6 +235,26 @@ kernel void run(device const float* in [[buffer(0)]], device float* out [[buffer
 """
 SPACES_VALUES = [10, 5, 6, 4, 4, 4, 4, 4, 0, 4, 1, 1]
 
+# Bytes, which HLSL output refused.
+BYTES = (
+    _HEADER
+    + """
+void change(thread char& first, const thread char& other) { first += 1; first += other; }
+void order(thread uchar& a, thread uchar& b) { if (b < a) { uchar t = a; a = b; b = t; } }
+"""
+    + _KERNEL
+    + """
+  char values[2] = { char(1), char(-2) };
+  change(values[i], values[0]);
+  out[0] = values[0]; out[1] = values[1];
+  uchar keys[4] = { uchar(200), uchar(3), uchar(2), uchar(1) };
+  for (int j = 0; j < 3; j++) { order(keys[j], keys[i + 2]); }
+  out[2] = keys[0]; out[3] = keys[1]; out[4] = keys[2]; out[5] = keys[3];
+}
+"""
+)
+BYTES_VALUES = [4, -2, 2, 3, 200, 1]
+
 CASES = {
     "members": (MEMBERS, MEMBERS_VALUES),
     "methods": (METHODS, METHODS_VALUES),
@@ -242,6 +262,7 @@ CASES = {
     "pointers": (POINTERS, POINTERS_VALUES),
     "nested": (NESTED, NESTED_VALUES),
     "spaces": (SPACES, SPACES_VALUES),
+    "bytes": (BYTES, BYTES_VALUES),
 }
 
 
