@@ -162,6 +162,10 @@ unchanged with its default array length in 64 one-invocation workgroups. The res
 and guard. Its runtime is `vulkan-lavapipe-to-webgpu-vulkan` on lavapipe. The original Vulkan validation failure
 stays in `unrun` and a comparison on Dawn cannot clear that failure.
 
+For Rust's `workgroup_memory_barrier_with_group_sync` translated to WGSL, use one workgroup of 64 invocations
+on both devices. The Rust shader tags each word with the writer's lane. Require the Vulkan reference to read
+the exact unsigned word from the lane half a workgroup away before comparing the WGSL output and guards.
+
 A mixed comparison records both devices as one runtime, for example `webgpu-vulkan-to-vulkan-lavapipe`.
 Replay it with that runtime name or `--runtimes webgpu-vulkan,vulkan-lavapipe`. Selecting only
 `--runtimes vulkan-lavapipe` preserves the SPIR-V path and its validation diagnostics.

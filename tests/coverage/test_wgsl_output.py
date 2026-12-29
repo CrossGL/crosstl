@@ -1,6 +1,7 @@
-"""Compare translated WGSL with the actual Vulkan specialization-array probe."""
+"""Compare translated WGSL with the original Vulkan workgroup-array probe."""
 
 import hashlib
+import json
 from dataclasses import replace
 from subprocess import CompletedProcess
 
@@ -8,7 +9,7 @@ import numpy as np
 import pytest
 
 from tools.coverage import execution, issues, lowering, pairs, report, tint, validators
-from tools.coverage.model import PAIR, Result
+from tools.coverage.model import PAIR, VOID, Feature, Result, Signature
 
 from .construct_grammar import construct_feature
 
@@ -20,6 +21,13 @@ _FEATURE = construct_feature("glsl", "specialization-array-size")
 _SOURCE = "@compute @workgroup_size(1, 1, 1) fn main() {}"
 _PAIR = Result(_FEATURE, PAIR, "supported", sources=("fin", _SOURCE), into="wgsl")
 _COUNT = execution.THREADS * execution.WORDS
+_BARRIER = Feature(
+    "rust",
+    "function",
+    "workgroup_memory_barrier_with_group_sync",
+    Signature(VOID, ()),
+    crossgl="barrier",
+)
 
 
 def _words():
@@ -49,9 +57,10 @@ def evidence(monkeypatch):
     outputs = {"00000-native": _words()}
 
     def run(language, items, selection, root, workers, via_spirv):
-        assert language == "glsl" and via_spirv
+        assert language in ("glsl", "rust") and via_spirv
         assert selection in ("available", _VULKAN)
-        record = (native, target, outputs, False, "", True, None, 0.0, True)
+        within, floating = (None, False) if language == "rust" else (0.0, True)
+        record = (native, target, outputs, False, "", True, None, within, floating)
         return {0: record}, _VULKAN, {}
 
     monkeypatch.setattr(execution, "_kept", lambda _: None)
@@ -256,3 +265,75 @@ def test_specialization_matches_the_wgsl_result_and_detects_a_changed_sum(
     assert "64 output words differ" in bad.detail
     if _WEBGPU in used:
         assert good.runtime.endswith("-to-" + _WEBGPU) and "10684" in good.unrun
+
+
+@pytest.mark.parametrize(
+    "case", ["correct", "self", "bad-reference", "stale", "group", "other-barrier"]
+)
+def test_rust_barrier_requires_the_exact_peer_words_in_one_workgroup(
+    monkeypatch, evidence, case
+):
+    native, target, outputs = evidence
+    raw = execution.inputs("uin")
+    words = raw.tolist()
+    if case == "stale":
+        raw[
+            -1
+        ] ^= (
+            1  # The 64 peer words still agree. Only the full input identifies this run.
+        )
+    native["inputSHA256"] = target["inputSHA256"] = hashlib.sha256(
+        raw.tobytes()
+    ).hexdigest()
+    own = [(words[i] + i * 16) ^ 1 for i in range(64)]
+    peers = own[32:] + own[:32]
+    outputs["00000-native"][:64] = own if case == "bad-reference" else peers
+    source = _SOURCE.replace("1, 1, 1", "64, 1, 1") if case != "group" else _SOURCE
+    feature = _BARRIER
+    if case == "other-barrier":
+        feature = replace(feature, name="all_memory_barrier_with_group_sync")
+    pair = replace(_PAIR, feature=feature, sources=("uin", source))
+
+    def readback(request):
+        assert case in {"correct", "self"}
+        assert request == (None, source, words, {}, _COUNT, None, True)
+        result = (own if case == "self" else peers) + [execution._UNWRITTEN] * (
+            _COUNT - 64
+        )
+        return CompletedProcess([], 0, json.dumps(result + words)), ""
+
+    monkeypatch.setattr(tint, "_run", readback)
+    (result,), used = execution.run([pair], _MIXED)
+    if case in {"correct", "self"}:
+        assert result.runtime == _MIXED and _WEBGPU in used
+        assert (result.outcome == "wrong") == (case == "self")
+        assert "rust-gpu" in result.detail
+    else:
+        assert used == [_VULKAN] and not result.runtime
+    assert _VUID in result.unrun
+
+
+def test_rust_barrier_rejects_a_wgsl_read_of_the_writers_own_word(monkeypatch):
+    if (
+        not validators.available("wgsl")
+        or not lowering.can_lower("wgsl")
+        or not lowering.can_lower("rust")
+    ):
+        pytest.skip("requires rust-gpu, naga and Tint")
+    monkeypatch.setattr(execution, "_kept", lambda _: None)
+    other = Feature(
+        "wgsl", "function", "workgroupBarrier", Signature(VOID, ()), crossgl="barrier"
+    )
+    pair = pairs.run_pair(_BARRIER, "rust", "wgsl", other)
+    assert pair.outcome == "supported", pair.detail
+    native, translated = pair.sources
+    changed = translated.replace("i + 32)", "i + 0)")
+    assert changed != translated
+    (good, bad), used = execution.run(
+        [pair, replace(pair, sources=(native, changed))], workers=1
+    )
+    if not used or "no Vulkan adapter" in good.unrun:
+        pytest.skip("no Vulkan runtime")
+    assert good.outcome == "supported" and good.runtime, good.unrun
+    assert bad.runtime == good.runtime and bad.outcome == "wrong"
+    assert "64 output words differ" in bad.detail
