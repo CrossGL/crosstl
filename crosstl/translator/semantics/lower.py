@@ -13,7 +13,11 @@ import functools
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .assignment_order import VALUE_WRITES_TARGET, source_assignment_order
-from .compound_values import CompoundValueHoister
+from .compound_values import (
+    CompoundValueHoister,
+    identifier_names,
+    subscript_path,
+)
 from .conversions import UNRESOLVED, native_conversion
 from .helpers import HelperSet
 from .hub_types import call_name
@@ -35,6 +39,7 @@ from .rule_table import (
     target_entry,
 )
 from .step_values import StepValueHelpers
+from .value_effects import ValueEffects
 
 
 class RuleInexpressibleError(TranslationDiagnostic):
@@ -78,6 +83,7 @@ class Lowerer:
         self.helpers = HelperSet(program, target, RuleInexpressibleError)
         self.step_values = StepValueHelpers(program, target, RuleInexpressibleError)
         self.compound_values = CompoundValueHoister(program)
+        self.effects = ValueEffects(program)
         # Compound assignments that are statements of their own, and the declarations hoisted before them.
         self.statement_compounds = set()
         self.hoisted = {}
@@ -106,7 +112,7 @@ class Lowerer:
             isinstance(node, A.ExpressionStatementNode)
             and id(expression) in self.hoisted
         ):
-            return A.BlockNode([self.hoisted.pop(id(expression)), node])
+            return A.BlockNode([*self.hoisted.pop(id(expression)), node])
         if isinstance(node, A.FunctionCallNode) and call_name(node) in INTRINSIC_FAMILY:
             return self.lower_call(node)
         statement = node.annotations.get("cgl_rule_statement")
@@ -206,32 +212,70 @@ class Lowerer:
             return self.lower_compound(node, statement, parent, field)
         return self.lower_step(node, statement, parent, field)
 
+    def index_locals(self, node, target, in_block):
+        """Declarations of locals for the indices of ``target``, which reads them instead, when its side effects
+        must not be repeated. ``None`` when ``node``, which writes it, has no place for them or the side effects are
+        elsewhere. The CUDA and HIP generators evaluate a target once themselves.
+
+        DXC evaluates the subscripts of ``m[a][b]`` from the last to the first, except those of a vector or a matrix,
+        so for HLSL there are none either when one subscript can change another. CUDA and HIP evaluate them from the
+        first to the last, so this comes before the generators."""
+        if self.effects.repeatable(target):
+            return []
+        subscripts = subscript_path(target)
+        if (
+            self.report.source == "directx"
+            and subscripts is not None
+            and self.are_ordered(subscripts)
+        ):
+            return None
+        if self.target in _ORDERING_TARGETS:
+            return []
+        if subscripts is None or not (in_block or id(node) in self.statement_compounds):
+            return None
+        return self.compound_values.declare_indices(subscripts)
+
+    def are_ordered(self, subscripts):
+        """Whether the order in which the indices of ``subscripts`` are evaluated can matter."""
+        indices = [access.index_expr for access in subscripts]
+        changing = [index for index in indices if not self.effects.repeatable(index)]
+        return len(changing) > 1 or any(
+            self.effects.can_change(index, identifier_names(other))
+            for index in changing
+            for other in indices
+            if other is not index
+        )
+
     def lower_compound(self, node, statement, parent, field):
-        if not is_pure(node.target):
+        in_block = field in _STATEMENT_FIELDS and isinstance(
+            parent, (A.StatementNode, A.CaseNode)
+        )
+        indices = self.index_locals(node, node.target, in_block)
+        if indices is None:
             raise RuleInexpressibleError(
                 f"the compound assignment {node.operator} to an lvalue with side effects cannot be rewritten "
                 f"with the {INTRINSIC_FAMILY[statement.intrinsic]} polyfill for {self.target}",
                 target=self.target,
             )
+        target_first = source_assignment_order(self.report.source).target_first
         target_conversion, value_conversion = statement.conversions
         target_read = clone(node.target)
         # glslang and DXC read the target of a compound assignment after its value; a backend that orders
         # the evaluation of the rewritten operands keeps that read last.
         target_read.annotations[COMPOUND_TARGET_READ] = True
         operand = _convert(node.value, value_conversion)
-        in_block = field in _STATEMENT_FIELDS and isinstance(
-            parent, (A.StatementNode, A.CaseNode)
-        )
         declaration = None
         value_type = value_conversion or statement.value_type
         if (
             (in_block or id(node) in self.statement_compounds)
             and value_type is not None
-            and self.compound_values.may_write(node.value, node.target, self.function)
+            and (
+                self.compound_values.may_write(node.value, node.target, self.function)
+                # The side effects of the indices come after the value.
+                or (indices and not target_first)
+            )
         ):
-            if self.target in _ORDERING_TARGETS and (
-                source_assignment_order(self.report.source).target_first
-            ):
+            if self.target in _ORDERING_TARGETS and target_first:
                 node.annotations[VALUE_WRITES_TARGET] = True
             else:
                 # The value can write the target, which the rewritten assignment reads after it (see
@@ -249,11 +293,15 @@ class Lowerer:
         node.operator = "="
         node.value = value
         node.right = value
-        if declaration is None:
+        declarations = [] if declaration is None else [declaration]
+        declarations = (
+            [*indices, *declarations] if target_first else [*declarations, *indices]
+        )
+        if not declarations:
             return node
         if in_block:
-            return A.BlockNode([declaration, node])
-        self.hoisted[id(node)] = declaration
+            return A.BlockNode([*declarations, node])
+        self.hoisted[id(node)] = declarations
         return node
 
     def lower_step(self, node, statement, parent, field):
@@ -263,14 +311,17 @@ class Lowerer:
         in_block = field in _STATEMENT_FIELDS and isinstance(
             parent, (A.StatementNode, A.CaseNode)
         )
-        if not is_pure(node.operand):
+        # A step used as a value passes its operand to a helper, which evaluates it once.
+        is_value = not (in_statement or in_block)
+        indices = [] if is_value else self.index_locals(node, node.operand, in_block)
+        if indices is None or (is_value and not is_pure(node.operand)):
             raise RuleInexpressibleError(
                 f"the signed {node.op} of an lvalue with side effects cannot be rewritten with wrapping "
                 f"arithmetic for {self.target}",
                 target=self.target,
             )
-        if not (in_statement or in_block):
-            # Used as a value: a helper call updates the operand in place and yields the operator's value.
+        if is_value:
+            # A helper call updates the operand in place and yields the operator's value.
             return self.step_values.call(
                 statement.intrinsic, node, statement.result_type
             )
@@ -282,7 +333,12 @@ class Lowerer:
         )
         assignment = A.AssignmentNode(node.operand, value, "=")
         assignment.source_location = node.source_location
-        return assignment if in_statement else A.ExpressionStatementNode(assignment)
+        if in_statement:
+            if indices:
+                self.hoisted[id(node)] = indices
+            return assignment
+        assignment = A.ExpressionStatementNode(assignment)
+        return A.BlockNode([*indices, assignment]) if indices else assignment
 
 
 def _native(node, operator, arguments):

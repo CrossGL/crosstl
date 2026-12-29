@@ -8,17 +8,21 @@ combines the new value of ``t``. The targets evaluate the left operand of ``f`` 
 
 Such a value is evaluated first, into a local of its converted ``int`` type, and the assignment reads the local:
 ``{ int cgl_compound_value_0 = v; t = f(t, cgl_compound_value_0); }``.
+
+The rewrite also names ``t`` twice, so an index of ``t`` with side effects is evaluated into a local as well, before
+or after the value as in the source: ``{ int cgl_compound_index_0 = next(i); t[cgl_compound_index_0] = ...; }``.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
 from .hub_types import call_name, is_pure_callee, iter_functions
-from .rewrite import child_slots, get_child
+from .rewrite import child_slots, get_child, set_child
 
-__all__ = ["CompoundValueHoister", "root_name"]
+__all__ = ["CompoundValueHoister", "identifier_names", "root_name", "subscript_path"]
 
 _PREFIX = "cgl_compound_value"
+_INDEX_PREFIX = "cgl_compound_index"
 
 
 def root_name(expr):
@@ -49,6 +53,32 @@ def _nodes(node):
         stack.extend(
             get_child(current, field, key) for field, key in child_slots(current)
         )
+
+
+def identifier_names(node):
+    """The names that the expression ``node`` reads or calls."""
+    return {
+        current.name
+        for current in _nodes(node)
+        if isinstance(current, A.IdentifierNode)
+    }
+
+
+def subscript_path(target):
+    """The array accesses that select ``target`` in a variable, from the first subscript to the last, or ``None``
+    when it is not an element or a member of a variable."""
+    accesses = []
+    while not isinstance(target, A.IdentifierNode):
+        if isinstance(target, A.ArrayAccessNode):
+            accesses.append(target)
+            target = target.array_expr
+        elif isinstance(target, A.MemberAccessNode):
+            target = target.object_expr
+        elif isinstance(target, A.SwizzleNode):
+            target = target.vector_expr
+        else:
+            return None
+    return accesses[::-1]
 
 
 def _names(node, root):
@@ -92,6 +122,10 @@ class CompoundValueHoister:
             }
         return self._functions
 
+    def is_defined(self, name):
+        """Whether the program itself defines a function ``name``, which may be the name of a built-in one."""
+        return name in self.functions() and not name.startswith(("__cgl_", "cgl_rule_"))
+
     def plain_locals(self, function):
         if function is None:
             return set()
@@ -116,7 +150,7 @@ class CompoundValueHoister:
             if not isinstance(node, A.FunctionCallNode):
                 continue
             name = call_name(node)
-            if name and is_pure_callee(name):
+            if name and is_pure_callee(name) and not self.is_defined(name):
                 continue
             if not local and (not name or name in self.functions()):
                 return True
@@ -124,7 +158,7 @@ class CompoundValueHoister:
                 return True
         return False
 
-    def fresh_name(self):
+    def fresh_name(self, prefix=_PREFIX):
         if self._declared is None:
             self._declared = {
                 current.name
@@ -132,20 +166,31 @@ class CompoundValueHoister:
                 if isinstance(getattr(current, "name", None), str)
             }
         index = 0
-        while f"{_PREFIX}_{index}" in self._declared:
+        while f"{prefix}_{index}" in self._declared:
             index += 1
-        name = f"{_PREFIX}_{index}"
+        name = f"{prefix}_{index}"
         self._declared.add(name)
         return name
 
-    def declare(self, value, lanes):
+    def declare(self, value, lanes, prefix=_PREFIX):
         """A declaration of a fresh ``int``/``ivecN`` local initialized from ``value``; returns ``(node, name)``."""
         from ..lexer import Lexer
         from ..parser import Parser
 
         spelling = "int" if lanes == 1 else f"ivec{lanes}"
         type_node = Parser(Lexer(f"{spelling} x;").tokens).parse_type()
-        name = self.fresh_name()
+        name = self.fresh_name(prefix)
         declaration = A.VariableNode(name=name, var_type=type_node, initial_value=value)
         declaration.source_location = getattr(value, "source_location", None)
         return declaration, name
+
+    def declare_indices(self, subscripts):
+        """Declarations of a local for each index of ``subscripts``, in order, which then read the locals."""
+        declarations = []
+        for access in subscripts:
+            if isinstance(access.index_expr, A.LiteralNode):
+                continue
+            declaration, name = self.declare(access.index_expr, 1, _INDEX_PREFIX)
+            declarations.append(declaration)
+            set_child(access, "index_expr", None, A.IdentifierNode(name))
+        return declarations

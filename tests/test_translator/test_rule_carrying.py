@@ -169,12 +169,13 @@ def test_increment_used_as_a_value_calls_a_step_helper(tmp_path):
     assert "x++" in glsl(tmp_path, body, "opengl")
 
 
-def test_compound_assignment_to_impure_lvalue_is_refused(tmp_path):
+def test_compound_assignment_evaluates_an_impure_index_once(tmp_path):
     source = GLSL_KERNEL.format(body="    o[next(x)] += 1;").replace(
         "void main()", "int next(int v) { return v; }\nvoid main()"
     )
-    with pytest.raises(RuleInexpressibleError):
-        translate(tmp_path, source, "metal")
+    metal = translate(tmp_path, source, "metal")
+    assert "int cgl_compound_index_0 = next(x);" in metal
+    assert metal.count("next(x)") == 1
 
 
 def test_vector_and_negation_wrap(tmp_path):
