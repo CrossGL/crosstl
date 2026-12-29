@@ -102,6 +102,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import (
+    bit_queries,
     executed,
     float_predicates,
     gles_compute,
@@ -1018,6 +1019,7 @@ def _case(
     capture,
     group: int,
     *,
+    bit_query=None,
     slots=None,
     omitted_input=False,
     receiver: BufferProbe | None = None,
@@ -1034,6 +1036,8 @@ def _case(
 
     def check(_, output):
         capture[identity] = np.array(output)
+        if bit_query is not None:
+            return bit_queries.check_native(bit_query, capture[identity])
         if receiver and identity.endswith("-native"):
             return receiver.check_native(output)
         if half_square is not None:
@@ -1201,6 +1205,9 @@ def _execute(
             if receiver
             else tuple(probe_inputs(result.feature, name) for name in names)
         )
+        bit_query = bit_queries.prepare(
+            result, runtime, names, data, THREADS, WORDS, _UNWRITTEN
+        )
         classification = float_predicates.prepare(result, runtime, names, data, THREADS)
         write = None
         if runs_as in ("spirv", "glsl") and (
@@ -1340,6 +1347,7 @@ def _execute(
                 constants,
                 outputs,
                 group,
+                bit_query=bit_query if role == "native" else None,
                 slots=slots if role == "translated" else native_slots,
                 omitted_input=role == omitted,
                 receiver=receiver,
