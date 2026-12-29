@@ -94,6 +94,7 @@ from demos.integrations.mlx.portable_host import (
     sort_dispatch,
     sort_evidence,
     sort_layout,
+    upstream_subtest_details,
     upstream_subtest_shards,
     upstream_test_seeds,
     wide_column_dispatch,
@@ -1272,6 +1273,8 @@ def _test_record(name, result, subtests, count, seed, *, mx=None):
     failures = result.errors or result.failures
     if failures:
         record["diagnostic"] = _diagnostic(failures[0][1], mx)
+        if cases := upstream_subtest_details.capture(failures, mx):
+            record["failedSubtests"] = cases
     return record
 
 
@@ -1316,6 +1319,7 @@ def validate_upstream(record, *, native, inventory=UPSTREAM_TESTS):
                 f"(test seed {item.get('seed')}, {counts}, dispatchCount={count!r}, "
                 f"expected skips={skips} and {required} dispatches)"
                 + (f" {detail}" if detail else "")
+                + upstream_subtest_details.summary(item)
                 + _additional_failures(tests[index + 1 :])
             )
         upstream_subtest_shards.validate(
