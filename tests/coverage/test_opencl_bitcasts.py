@@ -1,6 +1,7 @@
 """The PoCL comparator preserves every bit of the chosen scalar as_type overloads."""
 
 import os
+import re
 from dataclasses import replace
 
 import numpy as np
@@ -11,6 +12,8 @@ from tools.coverage.features import opencl
 from tools.coverage.model import Param, Result, Signature, Type
 
 HEADER = """
+#define as_char(x) __builtin_astype((x), char)
+#define as_uchar(x) __builtin_astype((x), uchar)
 #define as_float(x) __builtin_astype((x), float)
 #define as_int(x) __builtin_astype((x), int)
 #define as_uint(x) __builtin_astype((x), uint)
@@ -61,6 +64,64 @@ def test_only_equal_width_scalar_layouts_are_eligible():
     )
     assert not opencl_compute.scalar_check("as_int", "integer")
     assert not opencl_compute.scalar_check("as_half", "as-type")
+
+
+@pytest.mark.parametrize("name", ["as_char", "as_uchar"])
+def test_the_same_eight_bits_have_different_signed_and_unsigned_storage_words(name):
+    row = _row(name)
+    assert execution.executable(row)
+    feature = row.feature
+    other = replace(feature.signature, params=(Param(Type("int")),))
+    assert not execution.executable(
+        replace(row, feature=replace(feature, signature=other))
+    )
+    (data,), expected = opencl_bitcasts.prepare(
+        name, execution.THREADS + execution.SPAN
+    )
+    assert data.dtype == (np.uint32 if name == "as_char" else np.int32)
+    assert expected.dtype == np.uint32
+    assert execution._UNWRITTEN not in expected
+    low = {int(x) & 255 for x in data[: execution.THREADS]}
+    assert set(range(16)) <= low
+    assert all(bit in low and (255 ^ bit) in low for bit in (1 << i for i in range(8)))
+    for x, actual in zip(data, expected):
+        byte = int(x) & 255
+        if name == "as_char" and byte >= 128:
+            byte -= 256
+        assert int(actual) == byte & 0xFFFFFFFF
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"), reason="requires PyOpenCL and PoCL"
+)
+def test_bypassing_the_byte_cast_breaks_either_direction_on_pocl():
+    def bypass(source):
+        altered, count = re.subn(r"outp\[i\] = .*;", "outp[i] = a0;", source)
+        assert count == 1 and altered != source
+        return altered
+
+    cases = []
+    for name in ("as_char", "as_uchar"):
+        for build in (runner.run_input, runner.run_output):
+            row = build(FEATURES[name], "opencl")
+            assert row.outcome == "supported" and execution.executable(row)
+            native, translated = row.sources
+            bad = bypass(translated)
+            cases.extend(
+                [
+                    row,
+                    replace(row, sources=(native, bad)),
+                    replace(row, sources=(bypass(native), bad)),
+                ]
+            )
+    rows, used = execution.run(cases, opencl_compute.RUNTIME, workers=1)
+    assert len(rows) == len(cases) and used == [opencl_compute.RUNTIME]
+    for good, wrong, missing in zip(rows[::3], rows[1::3], rows[2::3]):
+        assert good.runtime == wrong.runtime == opencl_compute.RUNTIME
+        assert good.outcome == "supported" and wrong.outcome == "wrong"
+        assert "0x00000080" in wrong.detail and "0xffffff80" in wrong.detail
+        assert missing.outcome == "supported" and not missing.runtime
+        assert opencl_bitcasts.MISMATCH in missing.unrun
 
 
 @pytest.mark.skipif(

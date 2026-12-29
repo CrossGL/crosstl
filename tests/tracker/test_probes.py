@@ -387,6 +387,13 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "Native word 1 is 0x00000000, expected 0x00800000.",
         ),
         (
+            "as_char",
+            "as-type",
+            "as_short",
+            "native as_type result differs from the original word\n"
+            "Native word 23 is 0x00000080, expected 0xffffff80.",
+        ),
+        (
             "convert_char_sat_rte",
             "explicit-conversions",
             "convert_long_sat_rte",

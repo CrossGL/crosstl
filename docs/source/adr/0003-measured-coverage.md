@@ -381,6 +381,8 @@ The two selection probes compare exact words using finite operands.
 For the scalar 32-bit `as_float`, `as_int` and `as_uint` casts, the original word is the
 expected result. The host verifies both signed zeros, the smallest and largest normal
 magnitudes and neighboring values around one before comparing the translation.
+For `as_char` and `as_uchar`, every individual bit and its complement appear in the
+input bytes. The host checks the full output word after sign or zero extension.
 
 To measure both directions with the pinned packages below, run
 `CROSSTL_COVERAGE_CLANG=clang-18 python -m tools.coverage run --backend opencl --execute --runtimes opencl-pocl --strict --output opencl.json`.
