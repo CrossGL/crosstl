@@ -700,7 +700,9 @@ class HLSLPreprocessor:
         """The include path entry that ``file_path``, a header the caller names directly, belongs to: the one that
         is its directory, or else the first one above it. A shader has none, wherever it is.
         """
-        if not file_path or not file_path.lower().endswith(HEADER_EXTENSIONS):
+        if not file_path or not os.fspath(file_path).lower().endswith(
+            HEADER_EXTENSIONS
+        ):
             return None
         directory = self._canonical_path(os.path.dirname(file_path))
         roots = [self._canonical_path(base) for base in self.include_paths]
