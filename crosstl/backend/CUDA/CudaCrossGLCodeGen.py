@@ -1,5 +1,7 @@
 """CUDA to CrossGL Code Generator"""
 
+from math import prod
+
 from ...translator.semantics.warp import (
     ORDERED_WORKGROUP_BARRIER,
     OTHER_WARP_INTRINSICS,
@@ -395,9 +397,15 @@ class CudaToCrossGLConverter(
             lower_minifloats(
                 ast_node, TypeReader(ast_node).type_of, self.parsed_functions
             )
-        define_library_functions(
+        uses_matrix = define_library_functions(
             ast_node, TypeReader(ast_node).type_of, self.parsed_functions
         )
+        if (
+            uses_matrix
+            and self.threadgroup_size is not None
+            and prod(self.threadgroup_size) % 32
+        ):
+            self.refuse_import("CUDA matrix assembly requires complete 32-thread warps")
         self.host_functions = host_functions(ast_node)
         share_switch_declarations(ast_node)
         matrices = self.collect_generated_matrix_helper_types(ast_node)

@@ -40,12 +40,13 @@ def _definition(name, bfloat):
     )
 
 
-def define_library_functions(program, type_of, parse) -> None:
+def define_library_functions(program, type_of, parse) -> bool:
     """Add the definitions of the library functions that ``program`` calls, in place.
 
     ``type_of(expression, function)`` gives the source type of an operand in ``function``, or ``None``, and ``parse(source)`` the functions of a
-    source text.
+    source text. Return whether any of the generated functions implements a matrix instruction.
     """
+    uses_matrix = False
     items = [
         item for field in _PROGRAM_LISTS for item in getattr(program, field, None) or []
     ]
@@ -59,6 +60,7 @@ def define_library_functions(program, type_of, parse) -> None:
                 continue
             matrix = matrix_instruction_definition(name)
             if matrix:
+                uses_matrix = True
                 types = tuple(type_of(item, caller) for item in node.args)
                 key = name, types
                 if key not in made:
@@ -88,7 +90,7 @@ def define_library_functions(program, type_of, parse) -> None:
         pending = parse("".join(sources)) if sources else []
         added = [*pending, *added]
     if not added:
-        return
+        return False
     functions = getattr(program, "functions", None)
     if not isinstance(functions, list):
         functions = program.statements
@@ -97,3 +99,4 @@ def define_library_functions(program, type_of, parse) -> None:
         len(functions),
     )
     functions[first:first] = added
+    return uses_matrix
