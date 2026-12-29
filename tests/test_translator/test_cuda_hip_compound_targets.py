@@ -26,6 +26,10 @@ KERNELS = {
     "pointer_before": ("*++t -= v;" + VECTORS + POINTER, [1, 2, -2, -2, 2]),
     "offset": ("*(a + i++) *= v;" + VECTORS + INDEX, [5, 12, 3, 4, 2]),
     "index": ("a[i++] += v;" + VECTORS + INDEX, [6, 8, 3, 4, 2]),
+    "pointer_and_index": (
+        "*t++ += v; a[i++] *= 2.0f;" + VECTORS + INDEX,
+        [12, 16, 3, 4, 2],
+    ),
     "scalar": ("a[i++] *= 2.0f;" + VECTORS + INDEX, [2, 4, 3, 4, 2]),
     "call": ("a[next(&i)] /= a[1];" + VECTORS + INDEX, [1, 2, 3, 2, 2]),
     "value": (
