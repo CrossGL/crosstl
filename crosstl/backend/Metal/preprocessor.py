@@ -73,6 +73,7 @@ from .defaulted_template_arguments import (
 from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
+from .discarded_branches import with_chosen_constexpr_branches
 from .elided_static_members import (
     name_elided_static_members,
     record_elided_static_member,
@@ -270,7 +271,9 @@ from .unused_specialization_members import prune_unreferenced_specialization_mem
 from .value_argument_callers import value_argument_caller_names
 from .value_receiver_calls import ValueMemberNames, functions_called_on_values
 from .variable_templates import (
+    ValueVariableTemplates,
     fold_boolean_variable_templates,
+    fold_integral_variable_templates,
     materialize_value_variable_templates,
 )
 
@@ -409,6 +412,9 @@ class MetalPreprocessor(
         )
         self._known_member_function_return_types: Dict[str, str] = {}
         self._instantiated_aliases: Optional[InstantiatedAliasTypes] = None
+        self._value_variable_templates: Optional[ValueVariableTemplates] = None
+        # The structures of the unit whose member functions are being lowered.
+        self._member_structs: Dict[str, _MetalStructDefinition] = {}
         self._named_constant_types: Optional[NamedConstantTypes] = None
         self._expanded_pack_names: frozenset[str] = frozenset()
         self._namespaced_specializations: Dict[Tuple[str, str], List[Dict]] = {}
@@ -529,10 +535,20 @@ class MetalPreprocessor(
         # each instantiation as it is materialized.
         self._instantiated_aliases = InstantiatedAliasTypes(self, code)
         code = self._instantiated_aliases.expand(code)
+        self._value_variable_templates = ValueVariableTemplates.of(self, code)
+        code = self.with_variable_template_values(code)
         self._named_constant_types = NamedConstantTypes(self, code)
         self._enumerator_values = enumerator_values(self, code)
         self._enumerator_types = enumerator_types(code)
         return code
+
+    def with_variable_template_values(self, code: str) -> str:
+        """``code``, concrete or an instantiated template, with the integral variable templates it names as values."""
+        if self._value_variable_templates is None:
+            return code
+        return fold_integral_variable_templates(
+            self, self._value_variable_templates, code
+        )
 
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
         self._source_analysis_cache.clear()
@@ -546,6 +562,7 @@ class MetalPreprocessor(
         self._materialized_struct_primary_templates.clear()
         self._known_member_function_return_types.clear()
         self._instantiated_aliases = None
+        self._value_variable_templates = None
         self._named_constant_types = None
         self._expanded_pack_names = frozenset()
         self._namespaced_specializations = {}
@@ -1892,6 +1909,7 @@ class MetalPreprocessor(
         type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]] = None,
         type_alias_fallback_position: Optional[int] = None,
         implicit_receiver_contract: Optional[_MetalReceiverContract] = None,
+        enclosing_return_type: Optional[str] = None,
     ) -> Optional[Tuple[int, str]]:
         # Most identifiers cannot start a call. Keep comments before subscripts,
         # which the nested receiver scan accepts along with whitespace.
@@ -1938,6 +1956,7 @@ class MetalPreprocessor(
             type_aliases,
             type_alias_fallback_position,
             implicit_receiver_contract,
+            enclosing_return_type,
         )
         if nested_member_rewrite is not None:
             return nested_member_rewrite
@@ -2325,33 +2344,23 @@ class MetalPreprocessor(
                 )
             owner_struct = structs_by_name.get(struct_type)
             reference_methods = (
-                self._concrete_reference_methods(owner_struct, member, code, arg_open)
+                self._concrete_reference_methods(
+                    owner_struct,
+                    member,
+                    code,
+                    arg_open,
+                    receiver_contract,
+                )
                 if owner_struct is not None
                 else []
             )
             if reference_methods and explicit_template_arguments is None:
-                receiver_is_const = (
-                    None
-                    if receiver_contract is not None
-                    and "constant" in receiver_contract.address_spaces
-                    else (
-                        receiver_contract.is_readonly
-                        if receiver_contract is not None
-                        else self._simple_receiver_constness(
-                            code,
-                            struct_type,
-                            ident,
-                            ident_start,
-                            type_aliases=struct_type_aliases,
-                        )
-                    )
-                )
                 method = self._select_direct_reference_method(
                     code,
                     owner_struct,
                     reference_methods,
                     arg_open,
-                    receiver_is_const=receiver_is_const,
+                    receiver_contract,
                 )
                 return self._build_direct_reference_accessor_rewrite(
                     code,
@@ -2360,6 +2369,7 @@ class MetalPreprocessor(
                     receiver=receiver,
                     arg_open=arg_open,
                     call_start=ident_start,
+                    enclosing_return_type=enclosing_return_type,
                 )
             template_overloads = template_methods_by_struct.get(struct_type, {}).get(
                 member
@@ -2430,22 +2440,7 @@ class MetalPreprocessor(
                     structs_by_name[struct_type],
                     template_overloads,
                     receiver=receiver,
-                    receiver_is_const=(
-                        None
-                        if receiver_contract is not None
-                        and "constant" in receiver_contract.address_spaces
-                        else (
-                            receiver_contract.is_readonly
-                            if receiver_contract is not None
-                            else self._simple_receiver_constness(
-                                code,
-                                struct_type,
-                                ident,
-                                ident_start,
-                                type_aliases=struct_type_aliases,
-                            )
-                        )
-                    ),
+                    receiver_is_const=self._receiver_constness(receiver_contract),
                     arg_open=arg_open,
                     buffer_element_types=buffer_element_types,
                     local_variable_types=local_variable_types,
@@ -2974,6 +2969,8 @@ class MetalPreprocessor(
         )
         materialized = fold_integral_constant_function_arithmetic(self, materialized)
         materialized = integral_constants_as_numbers(self, materialized)
+        materialized = self.with_variable_template_values(materialized)
+        materialized = with_chosen_constexpr_branches(self, materialized)
         if self._instantiated_aliases is not None:
             materialized = self._instantiated_aliases.expand(materialized)
         materialized = self._rename_function_definition(

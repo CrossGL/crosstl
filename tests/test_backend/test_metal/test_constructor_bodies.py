@@ -1,4 +1,4 @@
-"""Constructors that initialize their members with braces."""
+"""Constructors that initialize their members with braces or through another constructor."""
 
 import textwrap
 
@@ -7,6 +7,7 @@ import pytest
 import crosstl
 from crosstl.backend.Metal.constructor_bodies import constructor_body_start
 from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 
 SOURCE = textwrap.dedent("""\
     #include <metal_stdlib>
@@ -50,3 +51,37 @@ def test_body_start(text, body):
     start = constructor_body_start(MetalPreprocessor(), text, 0, text.index("{"))
 
     assert text[start:] == body
+
+
+DELEGATING = """
+#include <metal_stdlib>
+using namespace metal;
+struct Range {
+    float lo;
+    float hi;
+    float step;
+    Range(float a, float b, float s) : lo(a), hi(b), step(s) {}
+    Range(float a, float b) : Range(a, b, 0.5f) { hi += 1.0f; }
+    Range(float a) : Range(a, a * 2.0f) {}
+    Range() : Range(1.0f) {}
+};
+kernel void main0(device const float* in [[buffer(0)]], device float* out [[buffer(1)]],
+                  uint i [[thread_position_in_grid]]) {
+    Range a(in[0], in[1], 2.0f);
+    Range b(in[0], in[1]);
+    Range c(in[0]);
+    Range d;
+    out[0] = a.lo + a.hi + a.step;
+    out[1] = b.hi + b.step;
+    out[2] = c.hi;
+    out[3] = d.lo + d.hi * 10.0f;
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_constructor_that_calls_another_one(tmp_path, target):
+    buffers = [("f", [5, 6]), ("f", [0] * 4)]
+    values = kernel_values(tmp_path, DELEGATING, target, buffers, 1)
+
+    assert values[1] == [13, 7.5, 11, 31]

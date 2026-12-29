@@ -291,6 +291,7 @@ class MetalStructMemberLoweringMixin:
         field_structs_by_name: Dict[str, _MetalStructDefinition] = {
             struct.name: struct for struct in structs
         }
+        self._member_structs = field_structs_by_name
         # Concrete methods keyed by struct name for direct call-site rewriting.
         methods_by_struct: Dict[str, Dict[str, _MetalStructMethod]] = {}
         # Template methods keyed by struct name then method name to the LIST of

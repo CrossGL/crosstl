@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..aggregate_equality import lower_aggregate_equality
+from ..assigned_places import write_after_assignments
 from ..atomic_fences import lower_atomic_fences
 from ..atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
 from ..atomic_operand_types import convert_atomic_operands
@@ -102,6 +103,7 @@ def run(program, report, entry_point=None) -> None:
     if lower_enum_values(program, report.target, source=report.source):
         # An enumeration that is a number now has a number's zero.
         zero_empty_scalar_initializers(program, report.target)
+    write_after_assignments(program, report.target)
     if lower_local_references(program, report.target):
         write_to_chosen_places(program, report.target)
     write_out_union_byte_updates(program, report.target)

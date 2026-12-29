@@ -5,6 +5,7 @@ from typing import (
     Dict,
     List,
     Optional,
+    Sequence,
     Set,
     Tuple,
 )
@@ -505,6 +506,9 @@ class MetalStructSpecializationMixin:
         for name, arguments, key, span in references:
             definition = definitions.get(key)
             if definition is None or not definition[2]:
+                spelled = self._with_folded_specialization_values(code, span, key[1])
+                if spelled is not None:
+                    replacements.append((span[0], span[1], spelled))
                 continue
             if key not in renamed:
                 specialization_key = self._template_specialization_key(name, arguments)
@@ -528,7 +532,7 @@ class MetalStructSpecializationMixin:
                     )
                 )
             replacements.append((span[0], span[1], renamed[key][0]))
-        if not renamed:
+        if not replacements:
             return None
         for concrete, specialization_key in renamed.values():
             materialized_names[specialization_key] = concrete
@@ -543,6 +547,29 @@ class MetalStructSpecializationMixin:
                     primary.namespace
                 )
         return self._apply_text_replacements(code, replacements)
+
+    def _with_folded_specialization_values(
+        self, code: str, span: Tuple[int, int], arguments: Sequence[str]
+    ) -> Optional[str]:
+        """The template-id at ``span`` with ``Fact<1 - 1>`` as ``Fact<0>``, or ``None`` when it is spelled so.
+
+        A specialization that keeps its template header is found by its spelling.
+        """
+        text = code[span[0] : span[1]]
+        opening = text.find("<")
+        written = [
+            argument.strip()
+            for argument in self._split_top_level_commas(text[opening + 1 : -1])
+        ]
+        if len(written) != len(arguments):
+            return None
+        folded = [
+            value if re.fullmatch(r"-?\d+|true|false", value) else argument
+            for argument, value in zip(written, arguments)
+        ]
+        if folded == written:
+            return None
+        return f"{text[:opening]}<{', '.join(folded)}>"
 
     def _find_explicit_struct_specialization_keys(
         self,

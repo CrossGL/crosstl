@@ -9,6 +9,7 @@ from typing import (
     Tuple,
 )
 
+from ..auto_placeholders import deduce_receiver_types
 from ..explicit_operator_calls import index_dereferenced_functors
 from .support import (
     IDENTIFIER_RE,
@@ -343,6 +344,9 @@ class MetalLocalVariableMixin:
             field_structs_by_name,
             type_aliases=self._source_type_alias_bindings,
             local_integral_constants=local_integral_constants,
+        )
+        deduce_receiver_types(
+            self, code, structs_by_name.values(), local_variable_types
         )
 
         def scan(start: int, limit: int) -> List[Tuple[int, int, str]]:

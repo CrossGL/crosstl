@@ -15,8 +15,10 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    Union,
 )
 
+from ..chained_accessors import call_on_accessor_result
 from ..conditional_types import select_conditional_type
 from ..forwarding_reference_accessors import (
     forwarded_storage_expression,
@@ -26,6 +28,13 @@ from ..function_parameter_lists import parameter_list_start
 from ..library_arrays import names_subscripted_storage
 from ..method_arity import named_parameter_arguments
 from ..receiver_visibility import parameter_scope_end
+from ..reference_accessor_values import (
+    Choice,
+    is_repeatable,
+    pointed_element,
+    returned_choice,
+    storage_steps,
+)
 from ..reference_alias_arguments import call_argument_designates
 from ..text_scanners import call_name_start, declares_function
 from .support import (
@@ -232,6 +241,7 @@ class MetalReferenceAliasMixin:
                     method_name,
                     working,
                     arg_open,
+                    receiver_contract,
                 )
                 if not reference_methods:
                     continue
@@ -240,7 +250,7 @@ class MetalReferenceAliasMixin:
                     current_struct,
                     reference_methods,
                     arg_open,
-                    receiver_is_const=receiver_contract.is_readonly,
+                    receiver_contract,
                 )
                 declarations = ""
                 if captures_storage:
@@ -264,6 +274,11 @@ class MetalReferenceAliasMixin:
                         arg_open=arg_open,
                     )
 
+                if "?" in storage or (
+                    not captures_storage and not is_repeatable(storage)
+                ):
+                    # A local reference binds the object once, with its choice and its effects.
+                    continue
                 scope_start, scope_end = self._innermost_lexical_scope(
                     scopes,
                     binding.start(),
@@ -679,12 +694,16 @@ class MetalReferenceAliasMixin:
                 code, struct, method, arg_open, arg_close
             )
 
-        return self._direct_reference_accessor_rewrite(
+        end, place = self._direct_reference_accessor_rewrite(
             code,
             struct,
             method,
             receiver=receiver,
             arg_open=arg_open,
+        )
+        return call_on_accessor_result(self, code, call_start, end, method, place) or (
+            end,
+            place,
         )
 
     def _direct_reference_accessor_rewrite(
@@ -711,50 +730,23 @@ class MetalReferenceAliasMixin:
                 code, struct, method, arg_open, arg_close
             )
 
-        match = re.fullmatch(
-            r"self\s*\.\s*(?P<member>[A-Za-z_]\w*)"
-            r"(?P<indices>(?:\s*\[[^\[\]]+\])*)",
-            expression,
-        )
-        if match is None:
-            self._reject_reference_returning_method_call(
-                code, struct, method, arg_open, arg_close
-            )
-
-        member = next(
-            (
-                item
-                for item in struct.data_members
-                if item.name == match.group("member")
-            ),
-            None,
-        )
-        member_qualifiers = (
-            set(IDENTIFIER_RE.findall(member.type_text))
-            if member is not None
-            else set()
-        )
-        indices = re.findall(r"\[\s*([^\[\]]+)\s*\]", match.group("indices"))
-        if (
-            member is None
-            or "*" in member.type_text
-            or "&" in member.type_text
-            or "static" in member_qualifiers
-            or not names_subscripted_storage(
-                self, member.type_text, member.array_suffix, len(indices)
-            )
-            or any(
-                not self._direct_reference_expression_is_safe(index)
-                for index in indices
-            )
+        chosen = isinstance(expression, Choice)
+        if not all(
+            self._names_reference_storage(struct, leaf)
+            for leaf in (expression.leaves() if chosen else (expression,))
         ):
             self._reject_reference_returning_method_call(
                 code, struct, method, arg_open, arg_close
             )
+        if chosen:
+            expression = str(expression)
 
+        arguments = self._rewritten_call_arguments(code, arg_open, arg_close)
+        if arguments is None:
+            arguments = code[arg_open + 1 : arg_close]
         raw_arguments = [
             argument.strip()
-            for argument in self._split_top_level_commas(code[arg_open + 1 : arg_close])
+            for argument in self._split_top_level_commas(arguments)
             if argument.strip()
         ]
         if argument_values is not None:
@@ -777,9 +769,10 @@ class MetalReferenceAliasMixin:
 
         replacements = {"self": receiver}
         for name, argument in zip(method.parameter_names, raw_arguments):
-            if self._bare_identifier_use_count(
-                expression, name
-            ) != 1 or not self._direct_reference_expression_is_safe(argument):
+            # An argument with an effect is evaluated once where the object names it once.
+            if not is_repeatable(argument) and (
+                chosen or self._bare_identifier_use_count(expression, name) != 1
+            ):
                 self._reject_reference_returning_method_call(
                     code, struct, method, arg_open, arg_close
                 )
@@ -787,27 +780,56 @@ class MetalReferenceAliasMixin:
 
         return arg_close + 1, self._replace_identifiers(expression, replacements)
 
+    def _names_reference_storage(
+        self, struct: _MetalStructDefinition, expression: str
+    ) -> bool:
+        """Whether ``expression`` names an object in a data member of ``struct`` by indices without effects."""
+        found = storage_steps(expression, self._find_matching_delimiter)
+        if found is None:
+            return False
+        name, steps = found
+        member = next((item for item in struct.data_members if item.name == name), None)
+        if (
+            member is None
+            or member.type_text.count("*") > (not member.array_suffix)
+            or "&" in member.type_text
+            or "static" in IDENTIFIER_RE.findall(member.type_text)
+            or not all(step is None or is_repeatable(step) for step in steps)
+        ):
+            return False
+        element, extents = member.type_text, member.array_suffix
+        if "*" in element:
+            if not steps or steps[0] is None:
+                return False
+            # ``p[i]`` is an element of what the pointer points to.
+            element, extents = element.replace("*", " "), "[1]"
+        return None in steps or names_subscripted_storage(
+            self, element, extents, len(steps)
+        )
+
     def _direct_reference_return_expression(
         self,
         struct: _MetalStructDefinition,
         method: _MetalStructMethod,
         depth: int = 0,
-    ) -> Optional[str]:
+    ) -> Union[None, str, Choice]:
         # An instantiated `if constexpr (true) { return at(j, i); } else ...` executes one return.
         body = selected_constexpr_body(self, self._rewrite_method_body(struct, method))
-        match = re.fullmatch(
-            r"\s*return\s+(?P<expression>.+?)\s*;\s*",
-            body,
-            re.DOTALL,
-        )
-        if match is None:
-            return None
-        expression = self._strip_enclosing_parens(match.group("expression").strip())
-        # `return at(j, i);` forwards another accessor's storage (forwarding_reference_accessors.py).
-        forwarded = forwarded_storage_expression(
-            self, struct, method, expression, depth
-        )
-        return expression if forwarded is None else forwarded
+
+        def stored(expression: str) -> str:
+            expression = pointed_element(
+                self._strip_enclosing_parens(expression.strip())
+            )
+            # `return at(j, i);` forwards another accessor's storage (forwarding_reference_accessors.py).
+            forwarded = forwarded_storage_expression(
+                self, struct, method, expression, depth
+            )
+            return expression if forwarded is None else forwarded
+
+        returned = returned_choice(body, self._find_matching_delimiter)
+        if isinstance(returned, Choice):
+            return returned.apply(stored)
+        return None if returned is None else stored(returned)
 
     @staticmethod
     def _direct_reference_expression_is_safe(expression: str) -> bool:
@@ -834,8 +856,7 @@ class MetalReferenceAliasMixin:
     ) -> bool:
         boundary = max(code.rfind(token, 0, call_start) for token in (";", "{", "}"))
         prefix = code[boundary + 1 : call_start]
-        if re.search(r"&\s*[A-Za-z_]\w*\s*=\s*$", prefix):
-            return True
+        # A local reference takes the object (``semantics/local_references.py``).
         if re.search(r"\breturn\s*$", prefix) is None:
             return False
         if enclosing_return_type is None:

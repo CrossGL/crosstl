@@ -276,7 +276,7 @@ class MetalStructuredBufferMixin:
             else None
         )
         if converted is not None:
-            return f"buffer_store({buffer}, {index}, {converted})"
+            return self.structured_buffer_write(access, buffer, index, converted)
         rendered_value = render_aggregate_scalar_conversion(
             self, self.expression_metal_type(access), value, operator, is_main
         ) or self.generate_expression(value, is_main)
@@ -337,4 +337,9 @@ class MetalStructuredBufferMixin:
                 )
             # Keep the lvalue intact so target lowering evaluates its index once.
             return f"{buffer}[{index}] {operator} {rendered_value}"
-        return f"buffer_store({buffer}, {index}, {rendered_value})"
+        return self.structured_buffer_write(access, buffer, index, rendered_value)
+
+    def structured_buffer_write(self, access, buffer, index, value):
+        if id(access) in self.assigned_value_elements:
+            return f"({buffer}[{index}] = {value})"
+        return f"buffer_store({buffer}, {index}, {value})"

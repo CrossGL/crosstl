@@ -45,7 +45,8 @@ from .support import (
 
 _TEMPLATE_HEAD_RE = re.compile(r"\btemplate\s*<")
 _BOOLEAN_VARIABLE_RE = re.compile(
-    r"\s*(?:static\s+)?constexpr\s+(?:constant\s+)?bool\s+(?P<name>[A-Za-z_]\w*)"
+    r"\s*(?=(?:static\s+|inline\s+)*const(?:expr|ant)?\b)"
+    r"(?:(?:static|inline|constexpr|constant|const)\s+)+bool\s+(?P<name>[A-Za-z_]\w*)"
 )
 _FREE_OPERATOR_NAME_RE = re.compile(
     rf"\boperator\s*(?P<operator>{OPERATOR_TOKEN})\s*\("

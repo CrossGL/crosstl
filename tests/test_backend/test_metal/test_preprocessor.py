@@ -5652,7 +5652,7 @@ def test_preprocessor_inlines_implicit_reference_accessor_in_helper_argument():
     assert "Tile__frag_at" not in output
 
 
-def test_preprocessor_rejects_unsafe_implicit_reference_accessor_argument():
+def test_preprocessor_evaluates_an_implicit_reference_accessor_argument_once():
     code = """
     struct Fragment {
         float lanes[2];
@@ -5679,17 +5679,9 @@ def test_preprocessor_rejects_unsafe_implicit_reference_accessor_argument():
     }
     """
 
-    with pytest.raises(MetalStructMethodError) as excinfo:
-        MetalPreprocessor().preprocess(code)
+    output = MetalPreprocessor().preprocess(code)
 
-    error = excinfo.value
-    assert error.project_diagnostic_code == "project.translate.metal-struct-method"
-    assert error.missing_capabilities == ("struct.reference-return",)
-    assert error.struct_name == "Tile"
-    assert error.method_name == "frag_at"
-    assert error.requested_signature == "Tile::frag_at(i++, j)"
-    assert error.reason == "reference-return-identity-unsupported"
-    assert "preserving the returned lvalue identity" in str(error)
+    assert "FragmentOps__store(self.val_frags[(i++) * 2 + (j)], output);" in output
 
 
 def test_preprocessor_inlines_implicit_reference_accessor_before_template_deduction():
@@ -5734,7 +5726,7 @@ def test_preprocessor_inlines_implicit_reference_accessor_before_template_deduct
     )
 
 
-def test_preprocessor_rejects_side_effecting_reference_accessor_before_deduction():
+def test_preprocessor_evaluates_a_reference_accessor_argument_once_before_deduction():
     code = """
     struct FragmentOps {
         template <typename SrcPtrType>
@@ -5754,15 +5746,9 @@ def test_preprocessor_rejects_side_effecting_reference_accessor_before_deduction
     };
     """
 
-    with pytest.raises(MetalStructMethodError) as excinfo:
-        MetalPreprocessor().preprocess(code)
+    output = MetalPreprocessor().preprocess(code)
 
-    error = excinfo.value
-    assert error.missing_capabilities == ("struct.reference-return",)
-    assert error.struct_name == "Tile"
-    assert error.method_name == "frag_at"
-    assert error.requested_signature == "Tile::frag_at(i++, j)"
-    assert error.reason == "reference-return-identity-unsupported"
+    assert "(self.val_frags[(i++) * 2 + (j)], &(src[0]));" in output
 
 
 def test_preprocessor_rematerializes_parenthesized_integral_constant_parameters():
@@ -6031,13 +6017,6 @@ def test_preprocessor_substitutes_sequential_nested_const_reference_aliases():
     [
         pytest.param(
             _nested_const_reference_alias_source(
-                tile_member="TileCarrier carrier;",
-                accessor_receiver="carrier.tile->",
-            ),
-            id="pointer-traversal",
-        ),
-        pytest.param(
-            _nested_const_reference_alias_source(
                 accessor_declarations="""
                 const thread float2& frag_at(short i, short j) const {
                     return val_frags[i * 2 + j];
@@ -6048,6 +6027,30 @@ def test_preprocessor_substitutes_sequential_nested_const_reference_aliases():
                 """,
             ),
             id="ambiguous-overload",
+        ),
+    ],
+)
+def test_preprocessor_nested_const_reference_alias_fails_closed(code):
+    with pytest.raises(MetalStructMethodError) as excinfo:
+        MetalPreprocessor().preprocess(code)
+
+    error = excinfo.value
+    assert error.project_diagnostic_code == "project.translate.metal-struct-method"
+    assert error.missing_capabilities == ("struct.reference-return",)
+    assert error.method_name == "frag_at"
+    assert error.reason == "reference-return-identity-unsupported"
+    assert "preserving the returned lvalue identity" in str(error)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(
+            _nested_const_reference_alias_source(
+                tile_member="TileCarrier carrier;",
+                accessor_receiver="carrier.tile->",
+            ),
+            id="pointer-traversal",
         ),
         pytest.param(
             _nested_const_reference_alias_source(
@@ -6121,16 +6124,12 @@ def test_preprocessor_substitutes_sequential_nested_const_reference_aliases():
         ),
     ],
 )
-def test_preprocessor_nested_const_reference_alias_fails_closed(code):
-    with pytest.raises(MetalStructMethodError) as excinfo:
-        MetalPreprocessor().preprocess(code)
+def test_preprocessor_nested_const_reference_alias_names_its_object(code):
+    # test_reference_method_values.py runs these.
+    output = MetalPreprocessor().preprocess(code)
 
-    error = excinfo.value
-    assert error.project_diagnostic_code == "project.translate.metal-struct-method"
-    assert error.missing_capabilities == ("struct.reference-return",)
-    assert error.method_name == "frag_at"
-    assert error.reason == "reference-return-identity-unsupported"
-    assert "preserving the returned lvalue identity" in str(error)
+    assert "val_frags[(i" in output or "val_frags[crosstl_reference_" in output
+    assert re.search(r"(?:\.|->)\s*frag_at\s*\(", output) is None
 
 
 def test_preprocessor_leaves_unknown_struct_member_calls_unchanged():
@@ -6148,37 +6147,6 @@ def test_preprocessor_leaves_unknown_struct_member_calls_unchanged():
 @pytest.mark.parametrize(
     ("code", "struct_name", "method_name", "signature", "return_type"),
     [
-        pytest.param(
-            """
-            struct Leaf {
-                int value;
-                thread int& element() { return value; }
-            };
-            struct Holder { Leaf leaf; };
-            void assign(thread Holder& holder) {
-                thread int& escaped = holder.leaf.element();
-            }
-            """,
-            "Leaf",
-            "element",
-            "Leaf::element()",
-            "thread int&",
-            id="nested-reference-escape",
-        ),
-        pytest.param(
-            """
-            struct State {
-                int value;
-                thread int& element() { return value; }
-            };
-            void assign(thread State* state) { state->element() = 1; }
-            """,
-            "State",
-            "element",
-            "State::element()",
-            "thread int&",
-            id="pointer-receiver",
-        ),
         pytest.param(
             """
             struct State {
@@ -6259,56 +6227,6 @@ def test_preprocessor_leaves_unknown_struct_member_calls_unchanged():
         ),
         pytest.param(
             """
-            struct View {
-                device int* values;
-                View(device int* values_) : values(values_) {}
-                device int& element(uint index) { return values[index]; }
-            };
-            kernel void assign(device int* values [[buffer(0)]]) {
-                View view(values);
-                view.element(0) = 1;
-            }
-            """,
-            "View",
-            "element",
-            "View::element(0)",
-            "device int&",
-            id="promoted-receiver",
-        ),
-        pytest.param(
-            """
-            struct State {
-                int values[2];
-                thread int& element(int index) { return values[index]; }
-            };
-            void assign(thread State& state, int index) {
-                state.element(index++) = 1;
-            }
-            """,
-            "State",
-            "element",
-            "State::element(index++)",
-            "thread int&",
-            id="side-effectful-argument",
-        ),
-        pytest.param(
-            """
-            struct State {
-                int values[2];
-                thread int& element(int index) { return values[index]; }
-            };
-            void bind(thread State& state) {
-                thread int& alias = state.element(0);
-            }
-            """,
-            "State",
-            "element",
-            "State::element(0)",
-            "thread int&",
-            id="reference-binding",
-        ),
-        pytest.param(
-            """
             struct State {
                 int value;
                 thread int& element() { return value; }
@@ -6321,20 +6239,6 @@ def test_preprocessor_leaves_unknown_struct_member_calls_unchanged():
             "State::element()",
             "const thread int&",
             id="const-receiver",
-        ),
-        pytest.param(
-            """
-            struct State {
-                int value;
-                const thread int& element() { return value; }
-            };
-            int inspect(thread State& state) { return state.element(); }
-            """,
-            "State",
-            "element",
-            "State::element()",
-            "const thread int&",
-            id="const-reference-return",
         ),
         pytest.param(
             """
@@ -6404,6 +6308,89 @@ def test_preprocessor_called_reference_returning_paths_fail_closed(
     assert error.suggested_action
     assert "preserving the returned lvalue identity" in str(error)
     assert error.source_location["length"] > 0
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(
+            """
+            struct Leaf {
+                int value;
+                thread int& element() { return value; }
+            };
+            struct Holder { Leaf leaf; };
+            void assign(thread Holder& holder) {
+                thread int& escaped = holder.leaf.element();
+            }
+            """,
+            id="nested-reference-escape",
+        ),
+        pytest.param(
+            """
+            struct State {
+                int value;
+                thread int& element() { return value; }
+            };
+            void assign(thread State* state) { state->element() = 1; }
+            """,
+            id="pointer-receiver",
+        ),
+        pytest.param(
+            """
+            struct View {
+                device int* values;
+                View(device int* values_) : values(values_) {}
+                device int& element(uint index) { return values[index]; }
+            };
+            kernel void assign(device int* values [[buffer(0)]]) {
+                View view(values);
+                view.element(0) = 1;
+            }
+            """,
+            id="promoted-receiver",
+        ),
+        pytest.param(
+            """
+            struct State {
+                int values[2];
+                thread int& element(int index) { return values[index]; }
+            };
+            void assign(thread State& state, int index) {
+                state.element(index++) = 1;
+            }
+            """,
+            id="side-effectful-argument",
+        ),
+        pytest.param(
+            """
+            struct State {
+                int values[2];
+                thread int& element(int index) { return values[index]; }
+            };
+            void bind(thread State& state) {
+                thread int& alias = state.element(0);
+            }
+            """,
+            id="reference-binding",
+        ),
+        pytest.param(
+            """
+            struct State {
+                int value;
+                const thread int& element() { return value; }
+            };
+            int inspect(thread State& state) { return state.element(); }
+            """,
+            id="const-reference-return",
+        ),
+    ],
+)
+def test_preprocessor_called_reference_returning_paths_name_the_object(code):
+    # test_reference_method_values.py runs these.
+    output = MetalPreprocessor().preprocess(code)
+
+    assert re.search(r"(?:\.|->)\s*element\s*\(", output) is None
 
 
 @pytest.mark.parametrize(

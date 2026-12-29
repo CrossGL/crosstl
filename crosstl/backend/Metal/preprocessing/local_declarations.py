@@ -33,6 +33,7 @@ from ..local_decltypes import (
     substitute_local_decltypes_in,
 )
 from ..member_declarator_lists import split_bit_fields, split_member_declarator_list
+from ..method_arity import is_unnamed_parameter
 from ..name_patterns import any_name
 from ..reopened_namespaces import ReopenedNamespaceIndex
 from ..signed_type_spellings import fold_integer_type_spellings
@@ -167,6 +168,8 @@ class MetalLocalDeclarationMixin:
                 names = parameter_names[parameters] = []
                 for parameter in self._split_top_level_commas(parameters):
                     declaration = self._strip_metal_attributes(parameter)
+                    if is_unnamed_parameter(declaration):
+                        continue
                     name = self._declared_data_member_name(declaration)
                     if name and name != "void":
                         names.append(name)

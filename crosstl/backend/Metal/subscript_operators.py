@@ -6,7 +6,9 @@ the copy. The operator itself stays in the structure: a subscript that no object
 """
 
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Iterable, List, Optional, Sequence, Set, Tuple
+
+from .array_element_receivers import array_rank_at
 
 __all__ = [
     "SUBSCRIPT_METHOD",
@@ -18,13 +20,20 @@ __all__ = [
 SUBSCRIPT_METHOD = "crosstl_subscript"
 _OPERATOR_RE = re.compile(r"\boperator\s*\[\s*\]")
 _EXPLICIT_CALL_RE = re.compile(r"(?<=[.>])\s*operator\s*\[\s*\]\s*(?=\()")
-_SUBSCRIPT_RE = re.compile(
-    r"(?<![\w.>:])(?P<path>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*|\(\s*\*\s*this\s*\))\s*(?P<open>\[)(?!\[)"
+_ROOT_RE = re.compile(
+    r"(?<![\w.>:])(?:(?P<object>[A-Za-z_]\w*)|\(\s*\*\s*(?P<pointer>[A-Za-z_]\w*)\s*\))"
+    r"(?=\s*(?:\[(?!\[)|\.|->))"
 )
+_WHOLE_RE = re.compile(
+    r"(?P<object>[A-Za-z_]\w*)|\(\s*\*\s*(?P<pointer>[A-Za-z_]\w*)\s*\)"
+)
+_MEMBER_RE = re.compile(r"\s*(?P<access>\.|->)\s*(?P<name>[A-Za-z_]\w*)")
+_CALL_RE = re.compile(r"\s*\(")
+_OPEN_RE = re.compile(r"\s*\[(?!\[)")
 # Subscripts of values whose structure the text does not name.
 VALUE_SUBSCRIPT_RE = re.compile(r"\)\s*\[(?!\[)|\bauto\b")
 _VALUE_QUALIFIERS_RE = re.compile(
-    r"\b(?:const|constexpr|thread|threadgroup|device|constant)\b|&"
+    r"\b(?:const|constexpr|inline|static|thread|threadgroup|device|constant)\b|&"
 )
 
 Edit = Tuple[int, int, str]
@@ -54,25 +63,11 @@ def name_subscript_operators(
         for edit in owners[struct.name]
     ]
     edits: List[Edit] = []
-    for match in _SUBSCRIPT_RE.finditer(code):
-        if preprocessor._containing_span(match.start(), skipped) is not None:
-            continue
-        path = re.sub(r"\s+", "", match.group("path"))
-        if path == "(*this)":
-            owner = _enclosing_struct(match.start(), structs)
-            call = f"this->{SUBSCRIPT_METHOD}("
-        else:
-            owner = _path_struct(
-                preprocessor, code, path, match.start(), by_name, type_aliases
-            )
-            call = f"{path}.{SUBSCRIPT_METHOD}("
-        if owner not in owners:
-            continue
-        end = preprocessor._find_matching_delimiter(code, match.start("open"), "[", "]")
-        if end is None:
-            continue
-        edits.append((match.start(), match.end(), call))
-        edits.append((end, end + 1, ")"))
+    places = _Places(preprocessor, code, by_name, type_aliases, owners)
+    for match in _ROOT_RE.finditer(code):
+        if preprocessor._containing_span(match.start(), skipped) is None:
+            edits.extend(places.subscripts(match))
+    edits.extend(places.deduced)
     for match in _EXPLICIT_CALL_RE.finditer(code):
         if preprocessor._containing_span(match.start(), skipped) is None:
             edits.append((*match.span(), SUBSCRIPT_METHOD))
@@ -122,35 +117,143 @@ def _named_copies(
     return copies
 
 
-def _enclosing_struct(position: int, structs: Sequence[Any]) -> Optional[str]:
+class _Places:
+    """The structures of places such as ``tile.rows[i]``, by the declarations of their names."""
+
+    def __init__(self, preprocessor, code, by_name, type_aliases, owners):
+        self.preprocessor = preprocessor
+        self.code = code
+        self.by_name = by_name
+        self.type_aliases = type_aliases
+        self.owners = owners
+        # ``Row`` for the ``auto`` of ``auto& row = matrix[1];``, where a subscript of ``row`` needs its structure.
+        self.deduced: Set[Edit] = set()
+
+    def subscripts(self, match) -> List[Edit]:
+        """The edits that call the operators of the place that starts at ``match``, a match of ``_ROOT_RE``."""
+        return self._walk(match)[1]
+
+    def _declared(self, name, position, depth):
+        """``(structure, levels)`` of ``name``, with the subscripts, or the ``*``, that give the structure."""
+        if name == "this":
+            around = _enclosing_struct(position, self.by_name.values())
+            return (around, 1) if around is not None else None
+        declaration, owner = self.preprocessor._receiver_struct_type_at(
+            self.code, name, position, set(self.by_name), self.type_aliases
+        )
+        if declaration is None:
+            return self._member_of_enclosing(name, position)
+        end = declaration.declaration_end
+        if owner is None:
+            if declaration.declared_type != "auto" or depth > 8:
+                return None
+            place = self._initialized(end, depth)
+            if place is not None and place[1] == 0 and place[0] in self.owners:
+                start = declaration.type_position
+                self.deduced.add((start, start + len("auto"), place[0]))
+            return place
+        return owner, declaration.raw_type_text.count("*") + array_rank_at(
+            self.code, end
+        )
+
+    def _member_of_enclosing(self, name, position):
+        """The type of the data member ``name`` of the structure whose method names it without ``this``."""
+        around = _enclosing_struct(position, self.by_name.values())
+        return self._member(around, name) if around is not None else None
+
+    def _initialized(self, end, depth):
+        """What ``auto& row = tile.rows[i];`` names, or the object that ``auto row = tile.rows[i];`` copies."""
+        start = re.compile(r"\s*=\s*").match(self.code, end)
+        match = start and _WHOLE_RE.match(self.code, start.end())
+        if not match:
+            return None
+        place, _edits, stop = self._walk(match, depth + 1)
+        return place if re.match(r"\s*;", self.code[stop:]) else None
+
+    def _member(self, owner, name):
+        member_type = self.by_name[owner].data_member_types.get(name, "")
+        levels = member_type.count("*") + member_type.count("[")
+        named = _VALUE_QUALIFIERS_RE.sub(
+            "", re.sub(r"\*|\[.*", " ", member_type)
+        ).strip()
+        return (named, levels) if named in self.by_name else None
+
+    def _referenced(self, owner, name):
+        """The structure that the methods ``name`` of ``owner`` return a reference to."""
+        returned = {
+            method.return_type.strip().endswith("&")
+            and _VALUE_QUALIFIERS_RE.sub("", method.return_type).strip()
+            for method in self.by_name[owner].methods
+            if method.name == name
+        }
+        named = returned.pop() if len(returned) == 1 else ""
+        return (named, 0) if named in self.by_name else None
+
+    def _returned(self, owner):
+        """The structure that the operators of ``owner`` return."""
+        returned = {
+            _VALUE_QUALIFIERS_RE.sub(
+                "", definition.partition(SUBSCRIPT_METHOD)[0]
+            ).strip()
+            for _start, _end, definition in self.owners[owner]
+        }
+        named = returned.pop() if len(returned) == 1 else ""
+        return (named, 0) if named in self.by_name else None
+
+    def _walk(self, match, depth=0):
+        """``(place, edits, end)`` of the steps after a name: members, elements and operators."""
+        code, start, position = self.code, match.start(), match.end()
+        name = match.group("object") or match.group("pointer")
+        place = self._declared(name, start, depth)
+        if match.group("pointer") and place is not None:
+            place = (place[0], place[1] - 1) if place[1] else None
+        edits: List[Edit] = []
+        while place is not None:
+            owner, levels = place
+            member = _MEMBER_RE.match(code, position)
+            if member is not None:
+                if levels != (member["access"] == "->"):
+                    return None, edits, position
+                position = member.end()
+                call = _CALL_RE.match(code, position)
+                if call is None:
+                    place = self._member(owner, member["name"])
+                    continue
+                close = self.preprocessor._find_matching_delimiter(
+                    code, call.end() - 1, "(", ")"
+                )
+                if close is None:
+                    return None, edits, position
+                place, position = self._referenced(owner, member["name"]), close + 1
+                continue
+            opening = _OPEN_RE.match(code, position)
+            if opening is None:
+                break
+            end = self.preprocessor._find_matching_delimiter(
+                code, opening.end() - 1, "[", "]"
+            )
+            if end is None:
+                return None, edits, position
+            if levels:
+                place = (owner, levels - 1)
+            elif owner in self.owners:
+                call = f".{SUBSCRIPT_METHOD}("
+                if match.group("pointer") and position == match.end():
+                    edits.append((start, opening.end(), f"{name}->{call[1:]}"))
+                else:
+                    edits.append((position, opening.end(), call))
+                edits.append((end, end + 1, ")"))
+                place = self._returned(owner)
+            else:
+                return None, edits, position
+            position = end + 1
+        return place, edits, position
+
+
+def _enclosing_struct(position: int, structs: Iterable[Any]) -> Optional[str]:
     around = [
         struct
         for struct in structs
         if struct.body_span[0] <= position < struct.body_span[1]
     ]
     return max(around, key=lambda struct: struct.body_span[0]).name if around else None
-
-
-def _path_struct(
-    preprocessor: Any,
-    code: str,
-    path: str,
-    position: int,
-    by_name: Dict[str, Any],
-    type_aliases: Any,
-) -> Optional[str]:
-    """The structure that ``path``, such as ``range`` or ``state.range``, is an object of."""
-    receiver, *members = path.split(".")
-    declaration, owner = preprocessor._receiver_struct_type_at(
-        code, receiver, position, set(by_name), type_aliases
-    )
-    if owner is None or "*" in declaration.raw_type_text:
-        return None
-    if re.match(r"\s*\[", code[declaration.declaration_end :]) is not None:
-        return None
-    for member in members:
-        member_type = by_name[owner].data_member_types.get(member, "")
-        owner = _VALUE_QUALIFIERS_RE.sub("", member_type).strip()
-        if owner not in by_name:
-            return None
-    return owner

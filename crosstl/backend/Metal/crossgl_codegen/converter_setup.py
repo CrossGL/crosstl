@@ -300,6 +300,8 @@ class MetalConverterSetupMixin:
         self.global_sampler_names = set()
         self.suppress_structured_buffer_index_lowering = False
         self.structured_buffer_lvalue_roots = set()
+        # The elements that an assignment inside an expression writes, by the id of their access.
+        self.assigned_value_elements = set()
         self.struct_member_types = {}
         self.struct_member_name_maps = {}
         self.anonymous_member_paths = {}

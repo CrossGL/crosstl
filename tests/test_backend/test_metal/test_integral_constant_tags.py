@@ -104,7 +104,7 @@ def test_qualified_tag_is_rewritten_beside_a_user_integral_constant():
         ("const auto", "const metal::bool_constant<true>"),
         ("static constexpr auto", "const metal::bool_constant<true>"),
         ("auto const", "const metal::bool_constant<true>"),
-        ("constexpr auto&", "auto"),
+        ("constexpr auto&", "metal::bool_constant<true>"),
     ],
 )
 def test_const_and_constexpr_auto_locals_take_the_initializer_type(spelling, expected):

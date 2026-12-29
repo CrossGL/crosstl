@@ -816,7 +816,7 @@ class MetalToCrossGLConverter(
                     return constant
                 return self.render_identifier(expr.name)
         elif isinstance(expr, AssignmentNode):
-            return self.generate_assignment(expr, is_main)
+            return self.generate_assignment_value(expr, is_main)
         elif isinstance(expr, BinaryOpNode):
             return self.generate_binary_expression(expr, is_main)
         elif isinstance(expr, FunctionCallNode):

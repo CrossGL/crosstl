@@ -434,7 +434,11 @@ class MetalStatementMixin:
         ):
             return None
         call = None
-        if self.metal_repeatable_lvalue(node.left):
+        storage = node.left
+        while isinstance(storage, AssignmentNode):
+            # `(a += b) += c` changes `a` twice: `a = helper(a = helper(a, b), c)`.
+            storage = storage.left
+        if self.metal_repeatable_lvalue(storage):
             call = self.generate_metal_free_operator_call(
                 operator,
                 (node.left, node.right),
@@ -449,7 +453,7 @@ class MetalStatementMixin:
                 getattr(node, "source_location", None),
             )
             return None
-        return f"{self.generate_expression(node.left, is_main)} = {call}"
+        return f"{self.generate_expression(storage, is_main)} = {call}"
 
     def structured_buffer_lvalue_root(self, expr):
         """The structured-buffer element a member, swizzle or index chain writes through, if any."""
@@ -509,6 +513,17 @@ class MetalStatementMixin:
             node.left, lambda: self.generate_assignment_statement(node, is_main)
         )
 
+    def generate_assignment_value(self, node, is_main):
+        """An assignment inside an expression, whose value is the element that it writes."""
+        if not isinstance(node.left, ArrayAccessNode):
+            return self.generate_assignment(node, is_main)
+        # `x = out[i] = v;`: `buffer_store` is a statement and has no value.
+        self.assigned_value_elements.add(id(node.left))
+        try:
+            return self.generate_assignment(node, is_main)
+        finally:
+            self.assigned_value_elements.discard(id(node.left))
+
     def generate_assignment_statement(self, node, is_main):
         node = promoted_bit_field_update(self, node) or node
         contracted_assignment = self.generate_metal_contracted_assignment(node, is_main)
@@ -552,6 +567,9 @@ class MetalStatementMixin:
             if component_info is not None
             else self.generate_expression(node.left, is_main)
         )
+        if lhs is not None and isinstance(node.left, AssignmentNode):
+            # `(a += b) *= c` changes `a` twice; without the parentheses it would change `b`.
+            lhs = f"({lhs})"
         pushed_context = bool(
             self.is_supported_constexpr_local_declaration(node)
             and self.push_materialized_constexpr_expression_context(
@@ -1040,6 +1058,13 @@ class MetalStatementMixin:
             # `T{}` keeps its type where nothing else gives it, as in `max(T{}, x)`.
             return f"{mapped_type}({_SCALAR_ZEROS[mapped_type]})"
         return "{" + ", ".join(elements) + "}"
+
+    def names_metal_structure(self, type_name):
+        """Whether ``type_name`` is a structure of the unit, one without members included."""
+        return (
+            self.normalized_metal_type(self.resolve_type_alias(type_name))
+            in self.struct_member_types
+        )
 
     def generate_designated_initializer(
         self,
