@@ -18,7 +18,7 @@ from ..ast import (
 from .spirv_atomic_load_store import SPIRV_ATOMIC_LOAD_STORE_FUNCTIONS
 from .spirv_constant_folding import spirv_folded_texel_offset
 from .spirv_hit_objects import is_hit_object_type_name
-from .spirv_literal_context import is_literal_operand
+from .spirv_literal_context import is_literal_argument
 from .spirv_ray_locations import ray_location_variable
 from .spirv_values import (
     SpirvId,
@@ -427,7 +427,7 @@ class SpirvRayTracingMixin:
         # A literal argument takes its parameter's type when it is known, never the enclosing expression's: in
         # uint(max(0, v)) the 0 stays int, so the maximum stays signed. Other arguments keep the context.
         previous_expected_type = self.current_expression_expected_type
-        if is_literal_operand(arg):
+        if is_literal_argument(arg):
             self.current_expression_expected_type = (
                 self.type_name_string(expected_type)
                 if expected_type is not None

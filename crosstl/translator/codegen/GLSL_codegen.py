@@ -11031,7 +11031,9 @@ class GLSLCodeGen(
                 return self.unsupported_multisample_texture_query_lod_call(texture_type)
             if self.is_storage_image_type(texture_type):
                 return self.unsupported_texture_query_lod_call(texture_type)
-            coord = self.texture_query_lod_coordinate(texture_type, coord)
+            coord = self.texture_query_lod_coordinate(
+                texture_type, coord, func_name, args
+            )
             return f"textureQueryLod({texture_name}, {coord})"
 
         if is_texel_fetch_offset_operation(func_name) and len(args) >= 4:

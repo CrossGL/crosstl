@@ -104,7 +104,7 @@ def test_half_results_of_builtins_are_rounded(tmp_path):
 def test_each_half_operation_is_rounded_once(tmp_path, backend):
     body = main_body(translate(tmp_path, MATRICES, "metal", backend))
     assert "n = cgl_half_matrix2x2((n * m));" in body
-    assert "vec2 v = crossgl_round_half2((m * m[1]));" in body
+    assert "vec2 v = crossgl_round_half2(vec2((m * m[1])));" in body
     assert "mat2(cgl_half_matrix2x2((n - transpose(m))))" in body
 
 

@@ -276,11 +276,18 @@ class _Shape:
             shape = f"{self.count}" if self.count == self.lanes else ""
             shape = shape or f"{self.count}x{self.lanes}"
             return f"{'f16mat' if self.bits == 16 else 'mat'}{shape}"
-        if self.element.form != "array" and self.words <= _MAX_ARRAY_WORDS:
-            return f"{self.element.type_text()}[{self.count}]"
+        if self.words <= _MAX_ARRAY_WORDS:
+            return self.array_text()
         raise StructuredLayoutUnsupportedError(
             "an array value of a structured-buffer element cannot be read or written whole"
         )
+
+    def array_text(self) -> str:
+        """An array type, whose first dimension is the outermost: ``float[2][3]`` holds two ``float[3]``."""
+        sizes, element = f"[{self.count}]", self.element
+        while element.form == "array":
+            sizes, element = f"{sizes}[{element.count}]", element.element
+        return f"{element.type_text()}{sizes}"
 
     def key(self) -> str:
         if self.form in ("scalar", "vector", "matrix"):
@@ -1587,15 +1594,11 @@ def _value_text(buffer, shape, offset, base="base"):
         ]
         return f"{shape.type_text()}({', '.join(columns)})"
     element = shape.element
-    if element.form == "array":
-        raise StructuredLayoutUnsupportedError(
-            "a structured-buffer member that is an array of arrays cannot be read whole"
-        )
     elements = [
         _value_text(buffer, element, offset + index * element.words, base)
         for index in range(shape.count)
     ]
-    return f"{element.type_text()}[{shape.count}]({', '.join(elements)})"
+    return f"{shape.array_text()}({', '.join(elements)})"
 
 
 def _unions(shape):

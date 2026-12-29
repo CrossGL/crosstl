@@ -80,6 +80,7 @@ from .image_access_contracts import (
     numeric_scalar_type_kind,
     operation_argument_type_error,
     operation_dimension_argument_error,
+    query_lod_coordinate_fits,
     requires_integer_coordinate,
     resolve_image_atomic_component_kind,
     storage_image_store_vector_constructor,
@@ -92,6 +93,7 @@ from .image_access_contracts import (
     texture_image_resource_operation_names,
     texture_multisample_sample_type_error,
     texture_query_lod_coordinate_dimension_error,
+    texture_query_lod_coordinate_swizzle,
     texture_query_lod_coordinate_type_error,
     validate_texture_operation_arity,
 )
@@ -960,7 +962,13 @@ class DirectXImageArgumentMixin:
                     self.type_name_string(coord_type),
                 )
             )
-        if coord_dimension == expected_dimension:
+        if query_lod_coordinate_fits(
+            coord_dimension,
+            expected_dimension,
+            texture_query_lod_coordinate_swizzle(
+                "DirectX", self.sampled_texture_shape_type(texture_type)
+            ),
+        ):
             return
         raise DirectXRefusal(
             texture_query_lod_coordinate_dimension_error(
@@ -1259,14 +1267,27 @@ class DirectXImageArgumentMixin:
         if image_format:
             component_kind = image_format_component_kind(image_format)
         else:
-            image_type = self.texture_argument_resource_type(image_arg)
-            component_kind = self.hlsl_storage_image_component_kind(image_type)
+            component_kind = self.texel_component_kind(image_arg)
         return texel_vector_type(
             component_kind, {"float": "float", "int": "int", "uint": "uint"}
         )
 
+    def texel_component_kind(self, resource):
+        """``float``, ``int`` or ``uint``, which a read of the texture or texel buffer ``resource`` gives."""
+        texel_buffer = self.hlsl_texel_buffers.resource_type(resource)
+        if texel_buffer is not None:
+            return self.hlsl_storage_image_component_kind(texel_buffer[1])
+        return self.hlsl_storage_image_component_kind(
+            self.texture_argument_resource_type(resource)
+        )
+
     def sampled_texel_type(self, arguments):
         """The four components that a sample, a gather or a fetch returns from its texture."""
+        if not arguments:
+            return "vec4"
+        kind = self.texel_component_kind(arguments[0])
+        if kind != "float":
+            return "ivec4" if kind == "int" else "uvec4"
         texture = self.texture_argument_resource_type(arguments[0])
         if texture is None:
             texture = self.type_name_string(self.expression_result_type(arguments[0]))

@@ -1,0 +1,1 @@
+WGSL and Rust output write integer constants that leave their type as their value also at module scope, through named constants and in shifts, such as `const uint MASK = ~0u << 4;`. The compilers refused them as an overflow.
