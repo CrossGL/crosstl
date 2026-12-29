@@ -13,6 +13,7 @@ from .glsl_builtin_extensions import require_builtin_extensions
 from .glsl_device_memory import declare_device_memory
 from .glsl_es_extensions import require_es_extensions
 from .glsl_fragment_depth_layout import require_conservative_depth_extension
+from .glsl_post_depth_coverage import require_post_depth_coverage_extension
 from .glsl_shadow_lod import require_shadow_lod_extension
 
 __all__ = ["finish_glsl_program_requirements"]
@@ -26,6 +27,7 @@ def finish_glsl_program_requirements(codegen, code: str) -> str:
         # what is left.
         code = omit_implicit_es_builtin_blocks(code)
     code = require_conservative_depth_extension(code, es)
+    code = require_post_depth_coverage_extension(code, es)
     code = require_es_extensions(
         code,
         getattr(codegen, "GLSL_ES_VENDOR_EXTENSIONS", False),

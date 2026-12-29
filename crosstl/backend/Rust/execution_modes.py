@@ -19,6 +19,7 @@ _DEPTH_MODES = ("depth_greater", "depth_less", "depth_unchanged")
 _STAGE_MODES = {
     "fragment": {
         "early_fragment_tests": "layout(early_fragment_tests) in;",
+        "post_depth_coverage": "layout(post_depth_coverage) in;",
         "depth_replacing": None,
         "stencil_ref_replacing_ext": None,
         **dict.fromkeys(_DEPTH_MODES),

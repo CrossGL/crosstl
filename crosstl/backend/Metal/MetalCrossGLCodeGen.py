@@ -1200,6 +1200,9 @@ float {scalar}(float base, float exponent) {{
             if not isinstance(attr, AttributeNode):
                 continue
             name = attr.name
+            if name == "post_depth_coverage":
+                # A layout of the stage: see generate_fragment_execution_layouts.
+                continue
             args = (
                 [self.format_metadata_argument(a) for a in attr.args]
                 if attr.args

@@ -1026,6 +1026,11 @@ class SlangToCrossGLConverter(
                 ):
                     # [earlydepthstencil] is CrossGL's early_fragment_tests stage layout.
                     code += "        layout(early_fragment_tests) in;\n"
+                if any(
+                    str(attribute.get("name", "")).lower() == "postdepthcoverage"
+                    for attribute in getattr(func, "attributes", None) or []
+                ):
+                    code += "        layout(post_depth_coverage) in;\n"
                 code += self.generate_function(func)
                 code += "    }\n\n"
 

@@ -101,6 +101,7 @@ CAPABILITIES = (
     "CullDistance",
     "DrawParameters",
     "SampleRateShading",
+    "SampleMaskPostDepthCoverage",
     "MultiViewport",
     "MultiView",
     "FragmentBarycentricKHR",
@@ -141,6 +142,7 @@ EXTENSIONS = (
     "SPV_KHR_shader_clock",
     "SPV_KHR_fragment_shader_barycentric",
     "SPV_EXT_shader_stencil_export",
+    "SPV_KHR_post_depth_coverage",
     # debug_printf! writes NonSemantic.DebugPrintf instructions.
     "SPV_KHR_non_semantic_info",
 )
