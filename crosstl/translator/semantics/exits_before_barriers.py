@@ -34,6 +34,7 @@ from contextlib import contextmanager
 from .. import ast as A
 from .binding_constants import SPECIALIZATION_INDEX_ATTRIBUTES
 from .builtin_input_reads import stage_entries
+from .enum_values import enumerator_names
 from .hub_types import call_name, is_pure_callee, iter_functions
 from .rewrite import child_values, clone
 from .static_locals import zero_value
@@ -227,16 +228,20 @@ class _Program:
     """What the passes over the functions share: the uniform globals, the pure functions and the barriers inside."""
 
     def __init__(self, program, target):
-        self.barriers = _BARRIERS | (
-            _WGSL_BARRIERS if target == "wgsl" else frozenset()
-        )
+        self.barriers = _BARRIERS
+        if target == "wgsl":
+            self.barriers |= _WGSL_BARRIERS
+        elif target == "metal":
+            # Metal lowers a workgroup fence to a threadgroup barrier. The
+            # fence and the execution barrier must leave a branch together.
+            self.barriers |= _FENCES
         self.functions = {}
         self.steps = _constant_values(program)
         for function in iter_functions(program):
             self.functions.setdefault(function.name, []).append(function)
         self.uniform = {
             constant.name for constant in getattr(program, "constants", None) or []
-        }
+        } | enumerator_names(program)
         for scope in (program, *_stages(program)):
             for variable in (
                 getattr(scope, "global_variables", None)
@@ -1077,18 +1082,25 @@ def keep_barriers_in_step(program, target) -> int:
     kernels = [entry for entry in stage_entries(program) if entry[0] == "compute"]
     if not kernels:
         return 0
-    facts = _Program(program, target)
+    return _rewrite_exits(program, target, kernels, _Program(program, target))
+
+
+def _rewrite_exits(program, target, kernels, facts, functions=None):
+    """Rewrite exits using a barrier scan of the current program."""
     if facts.initial_sync.isdisjoint(facts.returning):
         return 0
-    functions = workgroup_parameters(facts, kernels)
+    if functions is None:
+        functions = workgroup_parameters(facts, kernels)
     changed = 0
+    # Each function occurs once. An exit rewrite replaces its own body
+    # with a copy, leaving the bodies still to visit as the scan saw them.
     for function, uniform in functions.values():
         if (
             not isinstance(function, A.FunctionNode)
             or function.body is None
             or not _is_void(function)
-            or not _returns(function.body)
-            or not facts.synchronizes(function.body)
+            or id(function) not in facts.returning
+            or id(function) not in facts.initial_sync
             or (target in SOFTWARE_SUBGROUPS and _uses_subgroups(facts, function))
         ):
             continue

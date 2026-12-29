@@ -26,7 +26,7 @@ from crosstl.project import (
     translate_project,
 )
 from crosstl.translator.dispatch_region_identity import translation_implementation_hash
-from demos.integrations.mlx.portable_host import compiled_layout
+from demos.integrations.mlx.portable_host import compiled_inputs, compiled_layout
 from demos.integrations.mlx.portable_host.elementwise_packages import (
     PROFILES,
     operation_profiles,
@@ -113,6 +113,7 @@ class CompiledPackageCache:
             "workgroupSize": [1, 1, 1],
             "implementationHash": translation_implementation_hash(),
             "recipeHash": _sha256(here.read_bytes()),
+            "packingHash": _sha256(here.with_name("compiled_inputs.py").read_bytes()),
             "layoutHash": _sha256(here.with_name("compiled_layout.py").read_bytes()),
             "headerHashes": {
                 header: _sha256((self.root / header).read_bytes()) for header in HEADERS
@@ -178,8 +179,12 @@ class CompiledPackageCache:
         record = json.loads((directory / "index.json").read_text(encoding="utf-8"))
         if record.get("identity") != identity:
             raise ValueError("Compiled cache identity does not match the source")
-        if _sha256((directory / SOURCE_FILE).read_bytes()) != identity["sourceHash"]:
+        data = (directory / SOURCE_FILE).read_bytes()
+        if _sha256(data) != identity["sourceHash"]:
             raise ValueError("Cached compiled source changed after translation")
+        translated = compiled_inputs.translation_source(
+            self.target, identity["entry"], data.decode("utf-8")
+        )
         loader = build_runtime_loader_manifest(
             directory / "package/runtime-package.json"
         )
@@ -194,7 +199,7 @@ class CompiledPackageCache:
             or descriptor["stage"] != "compute"
             or descriptor["source"]["hash"] != {
                 "algorithm": "sha256",
-                "value": identity["sourceHash"],
+                "value": _sha256(translated.encode("utf-8")),
             }
             or loader["loadUnits"][0]["entryPoint"]["source"] != identity["entry"]
         ):
@@ -207,7 +212,10 @@ class CompiledPackageCache:
             prefix=".compiled-translate-", dir=self.root
         ) as temporary:
             work = Path(temporary)
-            (work / SOURCE_FILE).write_bytes(data)
+            translated = compiled_inputs.translation_source(
+                self.target, entry, data.decode("utf-8")
+            )
+            (work / SOURCE_FILE).write_bytes(translated.encode("utf-8"))
             report = translate_project(
                 project_config(self.root, work.name, self.target, entry, options),
                 format_output=False,

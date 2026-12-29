@@ -194,3 +194,66 @@ def test_image_format_is_supplied_by_the_host():
                     np.testing.assert_array_equal(
                         result, [fmt[field], -2], err_msg=code
                     )
+
+
+@pytest.mark.skipif(
+    not os.getenv("CROSSTL_COVERAGE_CHECK_OPENCL"),
+    reason="requires PyOpenCL and PoCL with image support",
+)
+@pytest.mark.parametrize(
+    "name, order, channel",
+    [
+        ("storage-image", "RGBA", "FLOAT"),
+        ("unorm-storage-image", "RGBA", "UNORM_INT8"),
+        ("integer-storage-image", "R", "UNSIGNED_INT32"),
+    ],
+)
+def test_storage_probe_writes_just_the_requested_texel(name, order, channel):
+    import numpy as np
+
+    from tools.coverage import opencl_compute, storage_writes
+
+    from .construct_grammar import construct_feature
+
+    cl = pytest.importorskip("pyopencl")
+    queue = opencl_compute._device()
+    if queue is None or not queue.device.image_support:
+        pytest.skip("no PoCL CPU device with image support")
+    feature = construct_feature("opencl", name)
+    native = probes.build(feature, "opencl")
+    crossgl = runner.translate(
+        native.source, native.suffix, "cgl", "opencl", **runner.probe_options(feature)
+    )
+    template = probes.build(feature, "crossgl")
+    value, (_, _, _, texel) = storage_writes.expected(feature)
+    fmt = cl.ImageFormat(
+        getattr(cl.channel_order, order), getattr(cl.channel_type, channel)
+    )
+    flags = cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR
+    context = queue.context
+    with queue:
+        for code in (
+            native.source,
+            runner.translate(crossgl, ".cgl", "opencl", "cgl"),
+            runner.translate(template.source, template.suffix, "opencl", "cgl"),
+        ):
+            (kernel,) = (
+                cl.Program(context, code).build(options=["-cl-std=CL3.0"]).all_kernels()
+            )
+            inputs = np.array([value, 17.5], np.float32)
+            result = np.full(2, 0xFF004342, np.uint32)
+            pixels = np.full(16 * len(texel), 0x35, np.uint8)
+            expected = texel + pixels[len(texel) :].tobytes()
+            source = cl.Buffer(context, flags, hostbuf=inputs)
+            output = cl.Buffer(context, flags, hostbuf=result)
+            image = cl.create_image(context, flags, fmt, shape=(4, 4), hostbuf=pixels)
+            kernel(queue, (1,), (1,), source, output, image)
+            read_back = np.empty_like(inputs)
+            cl.enqueue_copy(queue, read_back, source).wait()
+            cl.enqueue_copy(queue, result, output).wait()
+            cl.enqueue_copy(
+                queue, pixels, image, origin=(0, 0, 0), region=(4, 4, 1)
+            ).wait()
+            assert pixels.tobytes() == expected, code
+            assert result.tolist() == [0, 0xFF004342], code
+            assert read_back.tobytes() == inputs.tobytes(), code

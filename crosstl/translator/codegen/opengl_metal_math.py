@@ -7,6 +7,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import OpenGLRefusal
+from .cooperative_matrix_scratch import compact_kind
 from .opengl_values import (
     OpenGLCopySignError,
     OpenGLSignBitError,
@@ -990,6 +991,9 @@ class OpenGLMetalMathMixin:
             code += f"float {self.glsl_half_helper_names[1]}(float value);\n"
         for value_type in value_types:
             scratch = self.glsl_software_subgroup_scratch_name(value_type)
+            if value_type == "float" and compact_kind(self, glsl=True):
+                # The earlier matrix helper already declares this scratch array.
+                continue
             storage_type = "float" if value_type == "half" else value_type
             code += f"shared {storage_type} {scratch}[{invocation_count}];\n"
         code += "\n"

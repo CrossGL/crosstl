@@ -204,14 +204,16 @@ class Parser(
             return self.tokens[peek_pos]
         return ("EOF", None)
 
-    def finalize_shader(self, shader):
+    def finalize_shader(self, shader, *, defer_workgroup_sizes=False):
         bind_anonymous_buffer_block_members(shader, self.anonymous_buffer_blocks)
         self.settle_shorthand_constructors()
         shader.static_assertions = list(self.static_assertions)
-        return resolve_host_workgroup_sizes(
-            hold_argument_marks(validate_shader_cbuffers(shader)),
-            self.layout_argument_to_string,
-        )
+        shader = hold_argument_marks(validate_shader_cbuffers(shader))
+        # Resolving a host size consumes the marker. A named block can call
+        # helpers outside it, so resolve only after the unit has been assembled.
+        if defer_workgroup_sizes:
+            return shader
+        return resolve_host_workgroup_sizes(shader, self.layout_argument_to_string)
 
     def append_parsed_nodes(self, collection, parsed):
         """Append one parsed node or extend a list of parsed nodes."""
@@ -237,7 +239,7 @@ class Parser(
         while self.current_token[0] != "EOF":
             previous_pos = self.pos
 
-            parsed_element = self.parse_global()
+            parsed_element = self.parse_global(defer_workgroup_sizes=True)
             parsed_elements = (
                 parsed_element if isinstance(parsed_element, list) else [parsed_element]
             )
@@ -782,7 +784,7 @@ class Parser(
             self.peek()[0] == "IDENTIFIER" and self.peek(2)[0] == "LBRACE"
         )
 
-    def parse_global(self):
+    def parse_global(self, *, defer_workgroup_sizes=False):
         """Parse one top-level declaration; input that starts none raises ``SyntaxError``."""
         if self.current_token[0] == "EOF":
             return None
@@ -800,7 +802,9 @@ class Parser(
             return self.parse_import()
 
         if self.current_token[0] == "SHADER":
-            return self.parse_shader_declaration()
+            return self.parse_shader_declaration(
+                defer_workgroup_sizes=defer_workgroup_sizes
+            )
 
         if self.is_generic_declaration():
             return self.parse_generic_declaration()

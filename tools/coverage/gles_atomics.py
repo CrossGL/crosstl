@@ -1,4 +1,4 @@
-"""Unsigned GLSL ES atomic probes with one output word per invocation."""
+"""GLSL ES atomic probes with one storage word or shared cell per invocation."""
 
 from __future__ import annotations
 
@@ -14,6 +14,54 @@ OPERATIONS = {
     "atomicMax",
     "atomicCompSwap",
 }
+
+SHARED = {
+    "atomic-add": ["atomicAdd"],
+    "atomic-exchange": ["atomicExchange"],
+    "atomic-compare-exchange": ["atomicCompSwap"],
+    "atomic-min-max": ["atomicMax", "atomicMin"],
+}
+_CELL = re.compile(r"\b(atomic\w+)\(cell,")
+_ARRAY = re.compile(
+    r"layout\(std430, binding = [01]\) buffer \w+ \{\s*(\w+ \w+)\[\];\s*\}(?: b[01])?;"
+)
+
+
+def single_lane(source, *, shared):
+    """A counter or shared cell is safe only in these single-lane templates."""
+    arrays = ["int iin", "float outp"] if shared else ["float fin", "uint outp"]
+    return (
+        "layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;" in source
+        and not re.search(r"#\s*define", source)
+        and _ARRAY.findall(source) == arrays
+    )
+
+
+def shared_remaining(source, name, *, native):
+    """Allow only operations on the known cell. Leave any barriers visible."""
+    calls = _CELL.findall(source)
+    if native and (calls != SHARED[name] or source.count("shared int cell;") != 1):
+        return None
+    if any(call not in OPERATIONS for call in calls):
+        return None
+    return _CELL.sub("", source.replace("shared int cell;", "", 1))
+
+
+def shared_expected(name, values):
+    """The probe encodes its returned words and the final cell as an exact float."""
+    import numpy as np
+
+    if name == "atomic-add":
+        return values * 100 + (values + 5)
+    if name == "atomic-exchange":
+        return values * 100 + 20
+    if name == "atomic-compare-exchange":
+        old = values & 3
+        return old * 100 + np.where(old == 3, 20, old)
+    old = values - 8
+    first = np.maximum(old, -3)
+    return old * 100 + first * 10 + np.minimum(first, 2)
+
 
 # Only the templates with one unsigned storage array in each block. Each
 # invocation owns its output. The input importer qualifies the same members.

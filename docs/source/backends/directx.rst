@@ -135,6 +135,75 @@ to preserve the relative Direct3D IDs. For shaders that also read an explicit
 base, use ``-fspv-target-env=vulkan1.3`` on compatible devices. DXC 1.9 can
 emit duplicate base inputs for these shaders with the Vulkan 1.1 target.
 
+Vulkan combined image samplers in HLSL
+----------------------------------------
+
+The ``hlsl-vulkan`` profile keeps a GLSL combined image sampler at its original
+descriptor set and binding. Bind one ``VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER``
+descriptor or descriptor array there. The generated HLSL reads its image and
+sampler through two declarations with the same ``vk::binding`` attribute.
+This also applies when the shader passes the array or one element to a helper.
+
+A descriptor array occupies one Vulkan binding, even when its length is
+determined at runtime. The translated shader uses the same index for the
+image and its sampler, including nonuniform indices. Evaluate an index with
+side effects in a local variable before sampling. CrossTL diagnoses such
+indices when duplicating them would evaluate them twice.
+
+Point sprites in HLSL for Vulkan
+---------------------------------
+
+Select ``hlsl-vulkan`` when DXC will compile the generated HLSL to SPIR-V.
+This profile reads the rasterizer's two-component point coordinate in a
+fragment shader and writes a point size from a vertex output structure.
+A GLSL fragment shader that uses ``gl_PointCoord`` can be translated directly.
+
+.. code-block:: python
+
+   from pathlib import Path
+   import crosstl
+
+   code = crosstl.translate("sprite.frag", backend="hlsl-vulkan")
+   Path("sprite.hlsl").write_text(code, encoding="utf-8")
+
+.. code-block:: console
+
+   $ dxc -spirv -fspv-target-env=vulkan1.1 -T ps_6_6 -E PSMain sprite.hlsl -Fo sprite.spv
+   $ spirv-val --target-env vulkan1.1 sprite.spv
+
+In CrossGL, put ``@gl_PointCoord`` on a ``vec2`` fragment input or a member of
+its input structure. Put ``@gl_PointSize`` on one ``float`` member of the vertex
+output structure. SPIR-V input can also supply these built-ins as stage
+variables. Leave both without a location. The generated shader reads the
+rasterizer's point coordinate through a static input with SPIR-V built-in
+number 16. This keeps the other inputs at their declared Vulkan locations,
+including inputs listed out of order.
+
+Compute shaders read the dispatch dimensions directly through Vulkan's
+``NumWorkgroups`` built-in. They need no extra dispatch-count constant buffer.
+
+Project reports record ``hlsl-vulkan`` in ``provenance.targetProfile``. The
+generated source requires DXC's ``-spirv`` option. The DirectX loader reports
+a ``compile-vulkan-hlsl`` action and leaves the artifact unavailable for DXIL
+execution. Standard DirectX targets continue to reject point coordinates.
+
+Vulkan device addresses in HLSL
+---------------------------------
+
+Use the same ``hlsl-vulkan`` profile for GLSL buffer references and SPIR-V
+physical storage buffer pointers. Enable Vulkan buffer device addresses and
+64-bit integer support on the device. Supply the original 64-bit addresses
+in the shader's address table or push constants. The host must keep the
+referenced buffers alive, in bounds and aligned as declared by the source.
+
+The generated HLSL uses DXC's ``vk::RawBufferLoad`` and ``vk::RawBufferStore``
+with a byte address and the alignment guaranteed at that offset. Compile
+with ``-spirv -fspv-target-env=vulkan1.2``. Aggregate accesses follow the
+declared member offsets and array and matrix strides. The profile rejects
+atomics through a buffer reference, coherent or volatile accesses and
+8-bit or 16-bit elements. Standard DirectX output continues to reject
+Vulkan buffer references.
+
 Domain Shaders without Their Hull Shader
 ----------------------------------------
 

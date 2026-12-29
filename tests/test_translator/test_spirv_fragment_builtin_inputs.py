@@ -90,8 +90,32 @@ pub fn main(uv: Vec2, #[spirv(sample_mask, flat)] mask: [u32; 1], color: &mut Ve
         "OpLoad %_arr_int_" in line and line.split()[-1] == mask
         for line in code.splitlines()
     )
+    assert _decorations(code, mask[1:]) == ["BuiltIn SampleMask", "Flat"]
     assert "OpBitcast %uint " in code
     assert "OpCompositeConstruct %_arr_uint_" in code
+    _spirv_val(tmp_path, code)
+
+
+def test_only_the_fragment_sample_mask_input_is_flat(tmp_path):
+    source = """#version 450
+layout(location = 0) out vec4 color;
+void main() {
+    color = vec4(float(gl_SampleMaskIn[0] & 1));
+    gl_SampleMask[0] = gl_SampleMaskIn[0] & 5;
+}
+"""
+    code = _translate(tmp_path, source, "masks.frag")
+    masks = {
+        line.split()[1] for line in code.splitlines() if "BuiltIn SampleMask" in line
+    }
+    variables = {
+        line.split()[-1]: line.split()[0]
+        for line in code.splitlines()
+        if "OpVariable" in line and line.split()[0] in masks
+    }
+    assert len(masks) == 2 and set(variables) == {"Input", "Output"}
+    assert _decorations(code, variables["Input"][1:]) == ["BuiltIn SampleMask", "Flat"]
+    assert _decorations(code, variables["Output"][1:]) == ["BuiltIn SampleMask"]
     _spirv_val(tmp_path, code)
 
 

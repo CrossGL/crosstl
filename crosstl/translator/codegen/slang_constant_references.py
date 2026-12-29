@@ -57,8 +57,11 @@ def slang_constant_arguments(codegen, node):
     name = getattr(node, "function", None)
     name = getattr(name, "name", name)
     arguments = getattr(node, "arguments", None) or []
-    if name in codegen.user_function_names or re.fullmatch(
-        _VALUE_TYPE, str(codegen.convert_type(str(name)))
+    converted = str(codegen.convert_type(str(name)))
+    if (
+        name in codegen.user_function_names
+        or re.fullmatch(_VALUE_TYPE, converted)
+        or any(converted == slang_constant_value_type(codegen, a) for a in arguments)
     ):
         return node  # A conversion or a parameter reads the buffer.
     read = [_read(codegen, argument) for argument in arguments]

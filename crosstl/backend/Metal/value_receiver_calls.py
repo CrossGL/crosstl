@@ -15,6 +15,7 @@ from .MetalAst import MethodCallNode
 from .subscript_operators import SUBSCRIPT_METHOD, VALUE_SUBSCRIPT_RE
 
 __all__ = [
+    "ValueMemberNames",
     "deduces_receiver_type",
     "functions_called_on_values",
     "subscript_operator_node",
@@ -32,18 +33,41 @@ def deduces_receiver_type(declaration: Any) -> bool:
     )
 
 
-def functions_called_on_values(source: str, names: Iterable[str]) -> list[str]:
+class ValueMemberNames:
+    """Index one pass's lowered function names by the member a receiver can call."""
+
+    def __init__(self, names: Iterable[str]):
+        self._names = names
+        self._by_member: dict[str, list[tuple[int, str]]] | None = None
+
+    def matching(self, members: set[str]) -> list[str]:
+        if self._by_member is None:
+            self._by_member = {}
+            for index, name in enumerate(self._names):
+                _, separator, suffix = name.partition("__")
+                if separator:
+                    self._by_member.setdefault(suffix.lstrip("_"), []).append(
+                        (index, name)
+                    )
+        # Reachability visits functions in the order of the supplied names.
+        matches = sorted(
+            entry for member in members for entry in self._by_member.get(member, ())
+        )
+        return [name for _, name in matches]
+
+
+def functions_called_on_values(
+    source: str, names: Iterable[str] | ValueMemberNames
+) -> list[str]:
     """The lowered member functions among ``names`` that a call on some value in ``source`` can mean."""
     members = set(_MEMBER_CALL_RE.findall(source))
     if VALUE_SUBSCRIPT_RE.search(source):
         members.add(SUBSCRIPT_METHOD)
     if not members:
         return []
-    return [
-        name
-        for name in names
-        if "__" in name and name.partition("__")[2].lstrip("_") in members
-    ]
+    if not isinstance(names, ValueMemberNames):
+        names = ValueMemberNames(names)
+    return names.matching(members)
 
 
 def subscript_operator_node(codegen: Any, expression: Any) -> Any:

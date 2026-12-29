@@ -25,7 +25,6 @@ class HLSL(Dialect):
     # ``{lanes}`` is the workgroup size (:meth:`.Dialect.kernel`).
     entry_attributes: tuple[str, ...] = ("[numthreads({lanes}, 1, 1)]",)
     fragment_attributes: tuple[str, ...] = ()
-    # The validators compile with 16-bit types enabled, so ``half`` is a 16-bit float (HLSL shader model 6.2).
     wide_integers = True
     narrow_scalars = True
     packed_bytes = True
@@ -41,6 +40,10 @@ class HLSL(Dialect):
     }
 
     def scalar(self, scalar: str) -> str:
+        # The WARP harness enables 16-bit types only for explicit native types.
+        # Plain half widens to float under DXC's default flags. Slang keeps half.
+        if scalar == "half" and self.language == "hlsl":
+            return "float16_t"
         return self._SCALARS.get(scalar, scalar)
 
     def vector(self, scalar: str, size: int) -> str:

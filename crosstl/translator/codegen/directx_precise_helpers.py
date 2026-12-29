@@ -105,6 +105,13 @@ class DirectXPreciseHelperMixin:
         r"(float16_t|float|half|min16float)([234]?)"
     )
 
+    def reset_hlsl_precise_helpers(self):
+        self.required_hlsl_precise_hyperbolic_helpers = set()
+        self.hlsl_precise_hyperbolic_helper_names = {}
+        self.required_hlsl_precise_difference_helpers = set()
+        self.hlsl_precise_difference_helper_names = {}
+        self.hlsl_precise_product_helper_names = {}
+
     def hlsl_precise_helper_reserved_names(self):
         used_names = set(getattr(self, "function_return_types", {}))
         used_names.update(getattr(self, "global_variable_types", {}))
@@ -114,6 +121,7 @@ class DirectXPreciseHelperMixin:
         used_names.update(self.hlsl_inverse_hyperbolic_helper_names.values())
         used_names.update(self.hlsl_precise_hyperbolic_helper_names.values())
         used_names.update(self.hlsl_precise_difference_helper_names.values())
+        used_names.update(self.hlsl_precise_product_helper_names.values())
         return used_names
 
     def hlsl_precise_hyperbolic_helper_name(self, operation, value_type):

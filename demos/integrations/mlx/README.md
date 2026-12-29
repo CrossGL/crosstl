@@ -513,30 +513,38 @@ python -m pytest -q -n auto demos/integrations/mlx/tests/kernels/test_current_st
 
 ### Full-Entry Attention Execution
 
-`tests/kernels/test_current_attention.py` translates 38 of the 52 entries of
+`tests/kernels/test_current_attention.py` translates 50 of the 52 entries of
 `steel_attention.metal` at commit
 `9c3d35571ac450a8ecf5c17b4d0e3fac52c08bc8`, unchanged: every `wm4_wn1` entry
 with head dimensions 64, 72, 80, 96 and 128 or the asymmetric query and value
 head dimensions (96, 64), for float32, float16 and bfloat16 and for float and
-boolean (`maskbool_`) masks, and the float32 `wm4_wn2` entries of head
-dimension 256
-(`steel_attention_float32_bq32_bk16_bd256_bv256_wm4_wn2_maskfloat32` and its
-`maskbool_` counterpart). Each entry takes the key block the host selects, 32
-below head dimension 128 and 16 from it. In the `wm4_wn2` entries, two
+boolean (`maskbool_`) masks. The gate also covers both masks for float16 and
+bfloat16 at head dimension 192 and all three types at 256. At 256 the gate
+uses the host's 16-key block for float32 and both 16-key and 32-key blocks
+for float16 and bfloat16. In the `wm4_wn2` entries, two
 simdgroups per query row each multiply half of the head dimension and add
 their partial scores through the K/V tile reinterpreted as float32. Each entry
-is dispatched through the native Metal, DirectX or OpenGL loader. All 38
+is dispatched through the native Metal, DirectX or OpenGL loader. All 50
 freeze the six function constants to the aligned, masked configuration. Four
 more configurations freeze other sets the host selects: unaligned
 sequences with attention sinks (float32 float mask at 64, float16 boolean mask
 at 128), an unaligned causal mask with the logsumexp (float32 at 80) and an
 aligned causal mask with sinks and the logsumexp (bfloat16 at 64). The host
-returns the logsumexp only without an array mask. Not yet covered (the gate's
-`NOT_COVERED` lists them): the six entries of head
-dimension 192, whose 16-bit tiles the OpenGL and bfloat16 DirectX outputs
-widen past the 32 KiB workgroup limit (#2307), and the eight float16 and
-bfloat16 `wn2` entries, which add their partial scores through a float32 view
-of the 16-bit K/V tile; DirectX and OpenGL refuse that view (#4823).
+returns the logsumexp only without an array mask.
+
+At head dimension 192, DirectX uses 16-bit tile elements and OpenGL packs
+two per word with atomic accesses. The tiles occupy 21.5 KiB before software
+subgroup and matrix scratch space. The gate excludes the two float32 entries
+at this dimension because their tiles alone exceed 32 KiB.
+
+At head dimension 256, the four narrow variants with 16-key blocks store
+the query in shared memory. Their tiles use 29,184 bytes. The software
+matrix helper packs each pair of narrow right operands into one word and
+reuses the float shuffle scratch for the left operand. Each operation ends
+with a workgroup barrier before the next reuses that memory. The combined
+allocation is 32,256 bytes. The six remaining variants at this dimension
+keep the query in registers.
+
 `AttnParams` and
 `AttnMaskParams` are filled as
 `scaled_dot_product_attention.cpp` fills them, and the grid is the upstream
@@ -556,8 +564,7 @@ the second layout, so both the partial query block and the partial key block
 are exercised. A causal row keeps the keys up to its own position plus
 `qL_off`, and a sink adds one logit per query head without a value.
 
-With `WN == 1` the kernel widens its tiles to float32, and the float32 `wn2`
-entries need no widening. Both accumulate in float32, so each case must match a
+Both workgroup shapes accumulate in float32. Each case must match a
 float64 evaluation of `softmax(scale * Q K^T + mask) V` to within
 `1e-5 * (1 + |reference|)`. A float16 or bfloat16 output must also be a value
 that its final store can round that interval to. A saved logsumexp is float32
@@ -575,9 +582,8 @@ gate does. DirectX and OpenGL accept the causal bound because their software
 subgroup proofs follow the block limit's writes outside loops, including the
 locals declared in the causal branch. DirectX and OpenGL lower the `wn2`
 score exchange's `reinterpret_cast<threadgroup float*>` of the float32 K/V
-tile as the tile itself, because the cast keeps the element type. This does
-not cover head dimension 192, the float16 and bfloat16 `wn2` entries or the
-upstream suite.
+tile as the tile itself, because the cast keeps the element type. The gate
+runs independently of the upstream suite.
 
 ### Resource-Index Controls
 
@@ -4691,8 +4697,8 @@ launches `MTL::Size(thread_group_size, 1, 1)` with up to
 `maxTotalThreadsPerThreadgroup` threads, and any multiple of 32 keeps each
 group inside one SIMD-group. The project rules therefore give the entry
 `[numthreads(64, 1, 1)]` and `[WaveSize(32)]`, which requires Shader Model 6.6.
-The generated HLSL is 6,239 bytes with SHA-256
-`b20a8d475b5054089763be475610bd0c4b186131bd03e995b9ed5185cc32da0b`.
+The generated HLSL is 6,152 bytes with SHA-256
+`2ca10d4c3639a104ce1c23bdd85809c38d1b2f74307fb41e335466ead7620682`.
 This path verifies the completed template-member and owner-dependent `constexpr`
 work tracked by CrossGL/crosstl#1476 and CrossGL/crosstl#1672. After unreachable
 materializations are pruned, this selected float specialization contains no live
@@ -4746,8 +4752,8 @@ The pinned `gather_qmv` host dispatch in `mlx/backend/metal/quantized.cpp` sets
 `bk = 32` and `MTL::Size group_dims(bk, 2, 1)`. The project rule therefore
 emits `[numthreads(32, 2, 1)]`. The kernel's simdgroup indices require a
 32-lane subgroup, so the generated HLSL also emits `[WaveSize(32)]` and requires
-Shader Model 6.6. The resulting artifact is 18,355 bytes with SHA-256
-`0c49438127581efadd22a83acd9ac6afc7fdbb4231d4a1986ecbe96f0b90dc5f`.
+Shader Model 6.6. The resulting artifact is 18,268 bytes with SHA-256
+`5a04496204cc367a5ffd328056af86a0c39c4de0b4498dca8921cda163b479cb`.
 Windows CI compiles it with DXC profile `cs_6_6` and `-WX`. This is selected-entry
 evidence for the fixed-array alias work tracked by
 [#1497](https://github.com/CrossGL/crosstl/issues/1497) and the read-only storage

@@ -20,12 +20,12 @@ from ..compound_conversions import write_compound_conversions
 from ..converted_reference_arguments import convert_reference_arguments
 from ..double_literals import round_suffixed_double_literals, type_double_literals
 from ..double_narrowing import narrow_double_arithmetic
-from ..exits_before_barriers import keep_barriers_in_step
 from ..glsl_es_stage_arrays import flatten_stage_arrays
 from ..half import legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
 from ..lower import Lowerer
+from ..metal_double_copies import copy_double_words
 from ..mixed_operands import widen_mixed_operands
 from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
@@ -58,8 +58,9 @@ def run(program, report, entry_point=None) -> None:
     convert_reference_arguments(program, report.target)
     if report.may_use(WARP_INTRINSICS):
         legalize_cuda_warp_intrinsics(program, report.target, entry_point)
-        share_barriers_in_branches(program, report.target, everywhere=True)
-        keep_barriers_in_step(program, report.target)
+        share_barriers_in_branches(
+            program, report.target, everywhere=True, align_exits=True
+        )
         check_warp_barriers(program, report.target, entry_point)
         if report.target == "rust":
             # The emulation's arrays are workgroup memory, which rust-gpu takes as arguments of the entry point.
@@ -117,3 +118,9 @@ def run(program, report, entry_point=None) -> None:
         limit_unrolling(program, report.source, report.target)
     # The functions that passes add have parameters and locals too.
     rename_resource_shadows(program, report.target)
+    if (
+        report.target == "metal"
+        and report.source in {"cuda", "hip"}
+        and report.may_use_part("double", "f64")
+    ):
+        copy_double_words(program)

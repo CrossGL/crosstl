@@ -17,7 +17,7 @@ from .. import ast as A
 from .builtin_values import glsl_builtin_name
 from .compute_entry_values import _unique
 from .hub_types import call_name, type_from_node
-from .nested_stage_interfaces import _stage
+from .nested_stage_interfaces import _stage_lookup
 from .rewrite import clone
 from .written_stage_inputs import _declared_names, _entries, _global_names, _walk
 
@@ -34,8 +34,9 @@ def widen_fragment_positions(program, target) -> None:
     if str(target or "").lower() in _KEEPING or not isinstance(program, A.ShaderNode):
         return
     used, widened = None, {}
+    stage_of = _stage_lookup(program)
     for function, functions, structs in _entries(program):
-        if _stage(program, function) != "fragment" or not isinstance(
+        if stage_of(function) != "fragment" or not isinstance(
             function.body, A.BlockNode
         ):
             continue

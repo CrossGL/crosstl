@@ -529,6 +529,12 @@ class OpenGLExpressionFormMixin:
             )
         return pointer_member
 
+    def glsl_structure_arm(self, arm, arm_type):
+        """An arm of a conditional; one that names a uniform block is a structure of the block's members."""
+        structure = str(self.type_name_string(arm_type) or "").rstrip("& ")
+        value = self.glsl_interface_block_value_expression(arm, structure)
+        return self.generate_expression(arm) if value is None else value
+
     def generate_glsl_ternary_expression(
         self,
         expr,
@@ -552,8 +558,8 @@ class OpenGLExpressionFormMixin:
             # Two double constants: a plain conditional selects one exactly.
             return f"({condition} ? {binary64_arms[0]} : {binary64_arms[1]})"
         if operand_types is None:
-            true_expr = self.generate_expression(expr.true_expr)
-            false_expr = self.generate_expression(expr.false_expr)
+            true_expr = self.glsl_structure_arm(expr.true_expr, true_type)
+            false_expr = self.glsl_structure_arm(expr.false_expr, false_type)
         else:
             true_expr = self.generate_expression_with_expected(
                 expr.true_expr, operand_types[0]

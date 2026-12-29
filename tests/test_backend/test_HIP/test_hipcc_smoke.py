@@ -1,4 +1,7 @@
-"""Optional hipcc-backed smoke tests for native HIP frontend samples."""
+"""HIP frontend smoke tests with optional compilation of native samples.
+
+Parser-only examples keep source forms the pinned HIP headers cannot compile.
+"""
 
 import shutil
 import subprocess
@@ -6,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import crosstl
 from crosstl.backend.HIP.HipCrossGLCodeGen import HipToCrossGLConverter
 from crosstl.backend.HIP.HipLexer import HipLexer
 from crosstl.backend.HIP.HipParser import HipParser
@@ -155,6 +159,96 @@ def test_native_hip_vector_constructor_smoke_parses_and_compiles_if_available(
     compile_hip_if_hipcc_available(hip_code, tmp_path)
 
 
+def test_hip_parser_surface_read_as_expression():
+    """The AMD header takes a destination pointer, but the reader supports both forms."""
+    crossgl = convert_native_hip_to_crossgl("""
+    __global__ void read_pixel(hipSurfaceObject_t surf, float4* out) {
+        int2 pixel = make_int2(threadIdx.x, 0);
+        float4 loaded = surf2Dread<float4>(
+            surf, pixel.x * sizeof(float4), pixel.y
+        );
+        out[threadIdx.x] = loaded;
+    }
+    """)
+    assert (
+        "var loaded: vec4<f32> = imageLoad(surf, vec2<i32>(pixel.x, pixel.y));"
+        in crossgl
+    )
+    assert "out[gl_LocalInvocationID.x] = loaded;" in crossgl
+
+
+def test_hip_parser_descriptor_zero_initializers():
+    """Preserve explicit zero initializers even on C++ enum-backed descriptors."""
+    crossgl = convert_native_hip_to_crossgl("""
+    void initialize() {
+        hipResourceDesc resource_desc = {0};
+        hipResourceDesc linear_resource_desc = {0};
+        hipResourceDesc pitch_resource_desc = {0};
+        hipTextureDesc texture_desc = {0};
+        hipResourceViewDesc view_desc = {0};
+    }
+    """)
+    for fragment in (
+        "var resource_desc: hipResourceDesc = {0};",
+        "var linear_resource_desc: hipResourceDesc = {0};",
+        "var pitch_resource_desc: hipResourceDesc = {0};",
+        "var texture_desc: hipTextureDesc = {0};",
+        "var view_desc: hipResourceViewDesc = {0};",
+    ):
+        assert fragment in crossgl
+
+
+def test_hip_parser_driver_texture_aliases_with_runtime_descriptors():
+    """Accept driver calls written against the runtime descriptor names."""
+    crossgl = convert_native_hip_to_crossgl("""
+    void texture_object_descriptor_queries(
+        hipResourceDesc* resource_desc,
+        hipTextureDesc* texture_desc,
+        hipResourceViewDesc* view_desc
+    ) {
+        hipTextureObject_t alias_tex = 0;
+        hipResourceDesc alias_resource_out;
+        hipTextureDesc alias_texture_out;
+        hipResourceViewDesc alias_view_out;
+        hipTexObjectCreate(&alias_tex, resource_desc, texture_desc, view_desc);
+        hipTexObjectGetResourceDesc(&alias_resource_out, alias_tex);
+        hipTexObjectGetTextureDesc(&alias_texture_out, alias_tex);
+        hipTexObjectGetResourceViewDesc(&alias_view_out, alias_tex);
+        hipTexObjectDestroy(alias_tex);
+    }
+    """)
+    for fragment in (
+        "void texture_object_descriptor_queries("
+        "ptr<hipResourceDesc> resource_desc, "
+        "ptr<hipTextureDesc> texture_desc, "
+        "ptr<hipResourceViewDesc> view_desc)",
+        "var alias_resource_out: hipResourceDesc;",
+        "var alias_texture_out: hipTextureDesc;",
+        "var alias_view_out: hipResourceViewDesc;",
+        "// HIP texture object create: alias_tex, resource: resource_desc, "
+        "texture desc: texture_desc, resource view: view_desc",
+        "// HIP texture object get resource desc: output: alias_resource_out, texture: alias_tex",
+        "// HIP texture object get texture desc: output: alias_texture_out, texture: alias_tex",
+        "// HIP texture object get resource view desc: output: alias_view_out, texture: alias_tex",
+    ):
+        assert fragment in crossgl
+
+
+def test_hip_parser_memory_pool_access_as_unsigned_flags():
+    """Read the integer output spelling as well as the native hipMemAccessFlags."""
+    crossgl = convert_native_hip_to_crossgl("""
+    void query(hipMemPool_t pool, hipMemLocation location) {
+        unsigned int pool_flags = 0;
+        hipMemPoolGetAccess(&pool_flags, pool, &location);
+    }
+    """)
+    assert "var pool_flags: u32 = 0;" in crossgl
+    assert (
+        "// HIP memory pool get access: output: pool_flags, "
+        "pool: pool, location: (&location)"
+    ) in crossgl
+
+
 def test_native_hip_texture_surface_smoke_parses_and_compiles_if_available(
     tmp_path,
 ):
@@ -166,7 +260,9 @@ def test_native_hip_texture_surface_smoke_parses_and_compiles_if_available(
         float2 uv = make_float2(0.25f, 0.75f);
         int2 pixel = make_int2(threadIdx.x, 0);
         float4 sampled = tex2D<float4>(tex, uv.x, uv.y);
-        float4 loaded = surf2Dread<float4>(
+        float4 loaded;
+        surf2Dread<float4>(
+            &loaded,
             surf,
             pixel.x * sizeof(float4),
             pixel.y
@@ -188,10 +284,8 @@ def test_native_hip_texture_surface_smoke_parses_and_compiles_if_available(
     assert "var uv: vec2<f32> = vec2<f32>(0.25f, 0.75f);" in crossgl
     assert "var pixel: vec2<i32> = vec2<i32>(gl_LocalInvocationID.x, 0);" in crossgl
     assert "var sampled: vec4<f32> = texture(tex, vec2<f32>(uv.x, uv.y));" in crossgl
-    assert (
-        "var loaded: vec4<f32> = imageLoad(surf, vec2<i32>(pixel.x, pixel.y));"
-        in crossgl
-    )
+    assert "var loaded: vec4<f32>;" in crossgl
+    assert "loaded = imageLoad(surf, vec2<i32>(pixel.x, pixel.y));" in crossgl
     assert "imageStore(surf, vec2<i32>(pixel.x, pixel.y), sampled);" in crossgl
     assert "out[gl_LocalInvocationID.x] = loaded;" in crossgl
 
@@ -542,11 +636,55 @@ def test_native_hip_texture_layer_cube_modes_parse_and_compile_if_available(
     compile_hip_if_hipcc_available(hip_code, tmp_path)
 
 
-def test_native_hip_surface_layer_cube_modes_parse_and_compile_if_available(
-    tmp_path,
-):
-    """Smoke native HIP layered and cubemap surface intrinsics."""
+def test_native_hip_surface_layer_cube_modes_parse_and_compile_if_available(tmp_path):
+    """Read from a layered cubemap and write the same face to a single cube."""
     hip_code = """
+    #include <hip/hip_runtime.h>
+
+    __global__ void copy_face(hipSurfaceObject_t layers, hipSurfaceObject_t cube) {
+        int x = threadIdx.x;
+        int y = 1;
+        int face = 2;
+        int layer = 3;
+        float4 color;
+        surfCubemapLayeredread<float4>(
+            &color, layers, x * sizeof(float4), y, face, layer
+        );
+        surfCubemapwrite(color, cube, x * sizeof(float4), y, face);
+    }
+    """
+    crossgl = convert_native_hip_to_crossgl(hip_code)
+    assert "imageCubeArray layers" in crossgl
+    assert "imageCube cube" in crossgl
+    assert "color = imageLoad(layers, vec4<i32>(x, y, face, layer));" in crossgl
+    assert "imageStore(cube, vec3<i32>(x, y, face), color);" in crossgl
+    compile_hip_if_hipcc_available(hip_code, tmp_path)
+
+
+def test_hip_layered_cube_round_trip_compiles_with_hipcc(
+    surface_layer_cube_source, tmp_path
+):
+    # The HIP 5.7 header's surfCubemapLayeredwrite cannot instantiate the
+    # float4 pointer form. CrossGL lowers it to a typed store on this target.
+    path = tmp_path / "surface.cgl"
+    path.write_text(
+        convert_native_hip_to_crossgl(surface_layer_cube_source), encoding="utf-8"
+    )
+    generated = crosstl.translate(str(path), backend="hip", format_output=False)
+    assert (
+        "cgl_cube_array_load<float4>(cubeLayers, make_int4(x, y, face, layer))"
+        in generated
+    )
+    assert (
+        "cgl_cube_array_store<float4>(cubeLayers, make_int4(x, y, face, layer), probeLoaded);"
+        in generated
+    )
+    compile_hip_if_hipcc_available(generated, tmp_path)
+
+
+@pytest.fixture
+def surface_layer_cube_source():
+    return """
     #include <hip/hip_runtime.h>
 
     __global__ void surface_layer_cube_modes(
@@ -612,7 +750,10 @@ def test_native_hip_surface_layer_cube_modes_parse_and_compile_if_available(
     }
     """
 
-    crossgl = convert_native_hip_to_crossgl(hip_code)
+
+def test_hip_parser_surface_layer_cube_modes(surface_layer_cube_source):
+    """Preserve the address-of spelling of the layered cube write."""
+    crossgl = convert_native_hip_to_crossgl(surface_layer_cube_source)
 
     expected_fragments = (
         "// Kernel: surface_layer_cube_modes",
@@ -656,8 +797,6 @@ def test_native_hip_surface_layer_cube_modes_parse_and_compile_if_available(
         "surfCubemapLayeredwrite",
     ):
         assert raw_intrinsic not in crossgl
-
-    compile_hip_if_hipcc_available(hip_code, tmp_path)
 
 
 def test_native_hip_texture_surface_lifecycle_parses_and_compiles_if_available(
@@ -709,8 +848,8 @@ def test_native_hip_array_backed_texture_descriptor_setup_parses_and_compiles_if
 
     void array_backed_texture_descriptor_setup(hipArray_t array) {
         hipTextureObject_t tex = 0;
-        hipResourceDesc resource_desc = {0};
-        hipTextureDesc texture_desc = {0};
+        hipResourceDesc resource_desc = {};
+        hipTextureDesc texture_desc = {};
 
         resource_desc.resType = hipResourceTypeArray;
         resource_desc.res.array.array = array;
@@ -730,8 +869,8 @@ def test_native_hip_array_backed_texture_descriptor_setup_parses_and_compiles_if
         "// Function: array_backed_texture_descriptor_setup",
         "void array_backed_texture_descriptor_setup(ptr<void> array)",
         "var tex: sampler = 0;",
-        "var resource_desc: hipResourceDesc = {0};",
-        "var texture_desc: hipTextureDesc = {0};",
+        "var resource_desc: hipResourceDesc = {};",
+        "var texture_desc: hipTextureDesc = {};",
         "resource_desc.resType = hipResourceTypeArray;",
         "resource_desc.res.array.array = array;",
         "texture_desc.addressMode[0] = hipAddressModeClamp;",
@@ -772,9 +911,9 @@ def test_native_hip_linear_pitch2d_resource_desc_edges_parse_and_compile_if_avai
     ) {
         hipTextureObject_t linear_tex = 0;
         hipTextureObject_t pitch_tex = 0;
-        hipResourceDesc linear_resource_desc = {0};
-        hipResourceDesc pitch_resource_desc = {0};
-        hipTextureDesc texture_desc = {0};
+        hipResourceDesc linear_resource_desc = {};
+        hipResourceDesc pitch_resource_desc = {};
+        hipTextureDesc texture_desc = {};
         hipResourceDesc queried_linear_desc;
         hipResourceDesc queried_pitch_desc;
 
@@ -812,9 +951,9 @@ def test_native_hip_linear_pitch2d_resource_desc_edges_parse_and_compile_if_avai
         "u64 width_elems, u64 height, u64 pitch_bytes)",
         "var linear_tex: sampler = 0;",
         "var pitch_tex: sampler = 0;",
-        "var linear_resource_desc: hipResourceDesc = {0};",
-        "var pitch_resource_desc: hipResourceDesc = {0};",
-        "var texture_desc: hipTextureDesc = {0};",
+        "var linear_resource_desc: hipResourceDesc = {};",
+        "var pitch_resource_desc: hipResourceDesc = {};",
+        "var texture_desc: hipTextureDesc = {};",
         "var queried_linear_desc: hipResourceDesc;",
         "var queried_pitch_desc: hipResourceDesc;",
         "linear_resource_desc.resType = hipResourceTypeLinear;",
@@ -869,19 +1008,22 @@ def test_native_hip_texture_object_descriptor_queries_parse_and_compile_if_avail
     void texture_object_descriptor_queries(
         hipResourceDesc* resource_desc,
         hipTextureDesc* texture_desc,
-        hipResourceViewDesc* view_desc
+        hipResourceViewDesc* view_desc,
+        HIP_RESOURCE_DESC* alias_resource_desc,
+        HIP_TEXTURE_DESC* alias_texture_desc,
+        HIP_RESOURCE_VIEW_DESC* alias_view_desc
     ) {
         hipTextureObject_t tex = 0;
         hipTextureObject_t alias_tex = 0;
         hipResourceDesc resource_out;
         hipTextureDesc texture_out;
         hipResourceViewDesc view_out;
-        hipResourceDesc alias_resource_out;
-        hipTextureDesc alias_texture_out;
-        hipResourceViewDesc alias_view_out;
+        HIP_RESOURCE_DESC alias_resource_out;
+        HIP_TEXTURE_DESC alias_texture_out;
+        HIP_RESOURCE_VIEW_DESC alias_view_out;
 
         hipCreateTextureObject(&tex, resource_desc, texture_desc, view_desc);
-        hipTexObjectCreate(&alias_tex, resource_desc, texture_desc, view_desc);
+        hipTexObjectCreate(&alias_tex, alias_resource_desc, alias_texture_desc, alias_view_desc);
         hipGetTextureObjectResourceDesc(&resource_out, tex);
         hipGetTextureObjectTextureDesc(&texture_out, tex);
         hipGetTextureObjectResourceViewDesc(&view_out, tex);
@@ -900,19 +1042,22 @@ def test_native_hip_texture_object_descriptor_queries_parse_and_compile_if_avail
         "void texture_object_descriptor_queries("
         "ptr<hipResourceDesc> resource_desc, "
         "ptr<hipTextureDesc> texture_desc, "
-        "ptr<hipResourceViewDesc> view_desc)",
+        "ptr<hipResourceViewDesc> view_desc, "
+        "ptr<HIP_RESOURCE_DESC> alias_resource_desc, "
+        "ptr<HIP_TEXTURE_DESC> alias_texture_desc, "
+        "ptr<HIP_RESOURCE_VIEW_DESC> alias_view_desc)",
         "var tex: sampler = 0;",
         "var alias_tex: sampler = 0;",
         "var resource_out: hipResourceDesc;",
         "var texture_out: hipTextureDesc;",
         "var view_out: hipResourceViewDesc;",
-        "var alias_resource_out: hipResourceDesc;",
-        "var alias_texture_out: hipTextureDesc;",
-        "var alias_view_out: hipResourceViewDesc;",
+        "var alias_resource_out: HIP_RESOURCE_DESC;",
+        "var alias_texture_out: HIP_TEXTURE_DESC;",
+        "var alias_view_out: HIP_RESOURCE_VIEW_DESC;",
         "// HIP texture object create: tex, resource: resource_desc, "
         "texture desc: texture_desc, resource view: view_desc",
-        "// HIP texture object create: alias_tex, resource: resource_desc, "
-        "texture desc: texture_desc, resource view: view_desc",
+        "// HIP texture object create: alias_tex, resource: alias_resource_desc, "
+        "texture desc: alias_texture_desc, resource view: alias_view_desc",
         "// HIP texture object get resource desc: output: resource_out, "
         "texture: tex",
         "// HIP texture object get texture desc: output: texture_out, " "texture: tex",
@@ -959,9 +1104,9 @@ def test_native_hip_resource_view_descriptor_edges_parse_and_compile_if_availabl
         hipMipmappedArray_t mipmapped_array
     ) {
         hipTextureObject_t tex = 0;
-        hipResourceDesc resource_desc = {0};
-        hipTextureDesc texture_desc = {0};
-        hipResourceViewDesc view_desc = {0};
+        hipResourceDesc resource_desc = {};
+        hipTextureDesc texture_desc = {};
+        hipResourceViewDesc view_desc = {};
         hipResourceViewDesc queried_view_desc;
 
         resource_desc.resType = hipResourceTypeMipmappedArray;
@@ -991,9 +1136,9 @@ def test_native_hip_resource_view_descriptor_edges_parse_and_compile_if_availabl
         "// Function: texture_resource_view_descriptor_edges",
         "void texture_resource_view_descriptor_edges(hipMipmappedArray_t mipmapped_array)",
         "var tex: sampler = 0;",
-        "var resource_desc: hipResourceDesc = {0};",
-        "var texture_desc: hipTextureDesc = {0};",
-        "var view_desc: hipResourceViewDesc = {0};",
+        "var resource_desc: hipResourceDesc = {};",
+        "var texture_desc: hipTextureDesc = {};",
+        "var view_desc: hipResourceViewDesc = {};",
         "var queried_view_desc: hipResourceViewDesc;",
         "resource_desc.resType = hipResourceTypeMipmappedArray;",
         "resource_desc.res.mipmap.mipmap = mipmapped_array;",
@@ -1163,7 +1308,7 @@ def test_native_hip_memory_pool_virtual_memory_parses_and_compiles_if_available(
         void* virtual_address = NULL;
         size_t threshold = bytes;
         size_t granularity = 0;
-        unsigned int pool_flags = 0;
+        hipMemAccessFlags pool_flags = hipMemAccessFlagsProtNone;
         unsigned long long access_flags = 0;
 
         hipMemPoolCreate(&pool, &pool_props);
@@ -1228,7 +1373,7 @@ def test_native_hip_memory_pool_virtual_memory_parses_and_compiles_if_available(
     assert "var virtual_address: ptr<void> = nullptr;" in crossgl
     assert "var threshold: u64 = bytes;" in crossgl
     assert "var granularity: u64 = 0;" in crossgl
-    assert "var pool_flags: u32 = 0;" in crossgl
+    assert "var pool_flags: hipMemAccessFlags = hipMemAccessFlagsProtNone;" in crossgl
     assert "var access_flags: u64 = 0;" in crossgl
     assert (
         "// HIP memory pool create: output: pool, properties: (&pool_props)" in crossgl
@@ -1320,7 +1465,53 @@ def test_native_hip_memory_pool_virtual_memory_parses_and_compiles_if_available(
 
 
 def test_native_hip_external_interop_parses_and_compiles_if_available(tmp_path):
-    """Smoke native HIP external memory and semaphore lifecycle APIs."""
+    """Map an external buffer and signal an imported semaphore."""
+    hip_code = """
+    #include <hip/hip_runtime.h>
+
+    void signal_buffer(hipStream_t stream, int memory_fd, int semaphore_fd) {
+        hipExternalMemory_t memory;
+        hipExternalMemoryHandleDesc memory_desc = {};
+        hipExternalMemoryBufferDesc buffer_desc = {};
+        hipExternalSemaphore_t semaphore;
+        hipExternalSemaphoreHandleDesc semaphore_desc = {};
+        hipExternalSemaphoreSignalParams signal = {};
+        void* mapped = NULL;
+
+        memory_desc.type = hipExternalMemoryHandleTypeOpaqueFd;
+        memory_desc.handle.fd = memory_fd;
+        memory_desc.size = 4096;
+        buffer_desc.size = 1024;
+        semaphore_desc.type = hipExternalSemaphoreHandleTypeOpaqueFd;
+        semaphore_desc.handle.fd = semaphore_fd;
+        hipImportExternalMemory(&memory, &memory_desc);
+        hipExternalMemoryGetMappedBuffer(&mapped, memory, &buffer_desc);
+        hipImportExternalSemaphore(&semaphore, &semaphore_desc);
+        hipMemsetAsync(mapped, 0, buffer_desc.size, stream);
+        hipSignalExternalSemaphoresAsync(&semaphore, &signal, 1, stream);
+        hipStreamSynchronize(stream);
+        hipDestroyExternalSemaphore(semaphore);
+        hipFree(mapped);
+        hipDestroyExternalMemory(memory);
+    }
+    """
+    crossgl = convert_native_hip_to_crossgl(hip_code)
+    assert "memory_desc.handle.fd = memory_fd;" in crossgl
+    assert "semaphore_desc.handle.fd = semaphore_fd;" in crossgl
+    assert (
+        "// HIP external memory mapped buffer: output: mapped, "
+        "memory: memory, descriptor: (&buffer_desc)"
+    ) in crossgl
+    assert (
+        "// HIP signal external semaphores: semaphores: (&semaphore), "
+        "params: (&signal), count: 1, stream: stream"
+    ) in crossgl
+    assert "// HIP memory free: mapped" in crossgl
+    compile_hip_if_hipcc_available(hip_code, tmp_path)
+
+
+def test_hip_parser_external_interop():
+    """Recognize flattened external handles and mipmapped-array mappings."""
     hip_code = """
     #include <hip/hip_runtime.h>
 
@@ -1455,8 +1646,6 @@ def test_native_hip_external_interop_parses_and_compiles_if_available(tmp_path):
     assert "// HIP destroy external semaphore: external_semaphore" in crossgl
     assert "// HIP free mipmapped array: mipmapped_array" in crossgl
     assert "// HIP destroy external memory: external_memory" in crossgl
-
-    compile_hip_if_hipcc_available(hip_code, tmp_path)
 
 
 def test_native_hip_opengl_graphics_interop_parses_and_compiles_if_available(
@@ -2727,10 +2916,54 @@ def test_native_hip_ipc_handle_lifecycle_parses_and_compiles_if_available(
     compile_hip_if_hipcc_available(hip_code, tmp_path)
 
 
-def test_native_hip_module_occupancy_launch_parses_and_compiles_if_available(
-    tmp_path,
-):
-    """Smoke native HIP module, function, occupancy, and cooperative launch APIs."""
+def test_native_hip_module_occupancy_launch_parses_and_compiles_if_available(tmp_path):
+    """Use the driver attribute enum and a module function handle."""
+    hip_code = """
+    #include <hip/hip_runtime.h>
+
+    __global__ void occupancy_kernel(float* out) {
+        out[threadIdx.x] = 0.0f;
+    }
+
+    void launch(hipModule_t module, hipStream_t stream, float* out) {
+        hipFunction_t function;
+        int max_threads;
+        int min_grid;
+        int block_size;
+        void* args[] = { &out };
+        hipModuleGetFunction(&function, module, "occupancy_kernel");
+        hipFuncGetAttribute(
+            &max_threads, HIP_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, function
+        );
+        hipOccupancyMaxPotentialBlockSize(
+            &min_grid, &block_size, occupancy_kernel, 0, max_threads
+        );
+        hipModuleLaunchKernel(
+            function, 1, 1, 1, block_size, 1, 1, 0, stream, args, NULL
+        );
+    }
+    """
+    crossgl = convert_native_hip_to_crossgl(hip_code)
+    assert "out[gl_LocalInvocationID.x] = 0.0f;" in crossgl
+    assert (
+        "// HIP function get attribute: output: max_threads, "
+        "attribute: HIP_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, function: function"
+    ) in crossgl
+    assert (
+        "// HIP occupancy max potential block size: grid output: min_grid, "
+        "block output: block_size, kernel: occupancy_kernel, "
+        "dynamic shared memory: 0, block size limit: max_threads"
+    ) in crossgl
+    assert (
+        "// HIP module launch kernel: function: function, grid: (1, 1, 1), "
+        "block: (block_size, 1, 1), shared memory: 0, stream: stream, "
+        "params: args, extra: nullptr"
+    ) in crossgl
+    compile_hip_if_hipcc_available(hip_code, tmp_path)
+
+
+def test_hip_parser_module_occupancy_launch():
+    """Translate module function count and symbol lookups alongside launches."""
     hip_code = """
     #include <hip/hip_runtime.h>
 
@@ -2877,13 +3110,63 @@ def test_native_hip_module_occupancy_launch_parses_and_compiles_if_available(
     ) in crossgl
     assert "// HIP module unload: module" in crossgl
 
-    compile_hip_if_hipcc_available(hip_code, tmp_path)
-
 
 def test_native_hip_pitched_array_memory_copy_parses_and_compiles_if_available(
     tmp_path,
 ):
-    """Smoke native HIP pitched allocation, arrays, and structured copy APIs."""
+    """Copy pitched rows to an array, then populate one slice of a volume."""
+    hip_code = """
+    #include <hip/hip_runtime.h>
+
+    void copy_rows(float* host, hipStream_t stream, size_t width) {
+        void* rows;
+        size_t pitch;
+        size_t bytes = width * sizeof(float);
+        hipArray_t plane;
+        hipArray_t volume;
+        hipChannelFormatDesc desc = hipCreateChannelDesc<float>();
+        hipExtent extent = make_hipExtent(width, 4, 2);
+        hipMemcpy3DParms copy = {};
+
+        hipMallocPitch(&rows, &pitch, bytes, 4);
+        hipMallocArray(&plane, &desc, width, 4, hipArrayDefault);
+        hipMalloc3DArray(&volume, &desc, extent, hipArrayDefault);
+        hipMemcpy2DAsync(
+            rows, pitch, host, bytes, bytes, 4, hipMemcpyHostToDevice, stream
+        );
+        hipMemcpy2DToArrayAsync(
+            plane, 0, 0, rows, pitch, bytes, 4, hipMemcpyDeviceToDevice, stream
+        );
+        copy.srcArray = plane;
+        copy.dstArray = volume;
+        copy.kind = hipMemcpyDeviceToDevice;
+        copy.extent = make_hipExtent(width, 4, 1);
+        hipMemcpy3DAsync(&copy, stream);
+        hipStreamSynchronize(stream);
+        hipFreeArray(volume);
+        hipFreeArray(plane);
+        hipFree(rows);
+    }
+    """
+    crossgl = convert_native_hip_to_crossgl(hip_code)
+    assert (
+        "// HIP pitched memory allocate: rows, pitch: pitch, width: bytes, height: 4"
+        in crossgl
+    )
+    assert (
+        "// HIP 2D memory copy to array: source: rows, source pitch: pitch, "
+        "destination array: plane, w offset: 0, h offset: 0, width: bytes, "
+        "height: 4, kind: hipMemcpyDeviceToDevice, stream: stream"
+    ) in crossgl
+    assert "copy.srcArray = plane;" in crossgl
+    assert "copy.dstArray = volume;" in crossgl
+    assert "copy.extent = make_hipExtent(width, 4, 1);" in crossgl
+    assert "// HIP 3D memory copy: params: copy, stream: stream" in crossgl
+    compile_hip_if_hipcc_available(hip_code, tmp_path)
+
+
+def test_hip_parser_pitched_array_memory_copy():
+    """Translate driver and asynchronous array copies absent from HIP 5.7."""
     hip_code = """
     #include <hip/hip_runtime.h>
 
@@ -3171,8 +3454,6 @@ def test_native_hip_pitched_array_memory_copy_parses_and_compiles_if_available(
     for raw_call in raw_calls:
         assert f"{raw_call}(" not in crossgl
 
-    compile_hip_if_hipcc_available(hip_code, tmp_path)
-
 
 def test_native_hip_mipmapped_array_lifecycle_parses_and_compiles_if_available(
     tmp_path,
@@ -3245,10 +3526,46 @@ def test_native_hip_mipmapped_array_lifecycle_parses_and_compiles_if_available(
     compile_hip_if_hipcc_available(hip_code, tmp_path)
 
 
-def test_native_hip_driver_memory_memset_parses_and_compiles_if_available(
-    tmp_path,
-):
-    """Smoke native HIP driver memory, pointer metadata, and memset APIs."""
+def test_native_hip_driver_memory_memset_parses_and_compiles_if_available(tmp_path):
+    """Keep driver element counts distinct from runtime pitches and byte widths."""
+    hip_code = """
+    #include <hip/hip_runtime.h>
+
+    void fill_rows(hipStream_t stream, size_t count) {
+        hipDeviceptr_t rows;
+        size_t pitch;
+        size_t bytes = count * sizeof(unsigned int);
+        int kind;
+        hipMemAllocPitch(&rows, &pitch, bytes, 4, 4);
+        hipPointerGetAttribute(&kind, HIP_POINTER_ATTRIBUTE_MEMORY_TYPE, rows);
+        hipMemset2DAsync(rows, pitch, 0, bytes, 4, stream);
+        hipMemsetD32Async(rows, 1, count, stream);
+        hipStreamSynchronize(stream);
+        hipFree(rows);
+    }
+    """
+    crossgl = convert_native_hip_to_crossgl(hip_code)
+    assert (
+        "// HIP driver pitched memory allocate: output: rows, pitch output: pitch, "
+        "width: bytes, height: 4, element bytes: 4"
+    ) in crossgl
+    assert (
+        "// HIP pointer attribute: output: kind, "
+        "attribute: HIP_POINTER_ATTRIBUTE_MEMORY_TYPE, pointer: rows"
+    ) in crossgl
+    assert (
+        "// HIP 2D memory set: rows, pitch: pitch, value: 0, "
+        "width: bytes, height: 4, stream: stream"
+    ) in crossgl
+    assert (
+        "// HIP driver memory set 32-bit: pointer: rows, value: 1, "
+        "count: count, stream: stream"
+    ) in crossgl
+    compile_hip_if_hipcc_available(hip_code, tmp_path)
+
+
+def test_hip_parser_driver_memory_memset():
+    """Preserve driver memory aliases and typed 2D memset spellings."""
     hip_code = """
     #include <hip/hip_runtime.h>
 
@@ -3425,8 +3742,6 @@ def test_native_hip_driver_memory_memset_parses_and_compiles_if_available(
     )
     for raw_call in raw_calls:
         assert f"{raw_call}(" not in crossgl
-
-    compile_hip_if_hipcc_available(hip_code, tmp_path)
 
 
 def test_native_hip_stream_callback_launch_config_parses_and_compiles_if_available(
@@ -3672,10 +3987,57 @@ def test_native_hip_stream_priority_capture_info_parses_and_compiles_if_availabl
     compile_hip_if_hipcc_available(hip_code, tmp_path)
 
 
-def test_native_hip_capture_to_graph_generic_node_parses_and_compiles_if_available(
+def test_native_hip_capture_and_update_memset_node_parses_and_compiles_if_available(
     tmp_path,
 ):
-    """Smoke native HIP capture-to-graph and generic graph-node APIs."""
+    """Apply distinct graph and executable updates to a captured graph."""
+    hip_code = """
+    #include <hip/hip_runtime.h>
+
+    void capture_and_update(hipStream_t stream, void* dst) {
+        hipGraph_t graph;
+        hipGraphExec_t exec;
+        hipGraphNode_t node;
+        hipMemsetParams params = {};
+        params.dst = dst;
+        params.value = 7;
+        params.elementSize = 4;
+        params.width = 32;
+        params.height = 1;
+        hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal);
+        hipStreamEndCapture(stream, &graph);
+        hipGraphAddMemsetNode(&node, graph, NULL, 0, &params);
+        params.value = 11;
+        hipGraphMemsetNodeSetParams(node, &params);
+        hipGraphInstantiateWithFlags(&exec, graph, 0);
+        hipGraphUpload(exec, stream);
+        params.value = 13;
+        hipGraphExecMemsetNodeSetParams(exec, node, &params);
+        hipGraphLaunch(exec, stream);
+        hipStreamSynchronize(stream);
+        hipGraphExecDestroy(exec);
+        hipGraphDestroy(graph);
+    }
+    """
+    crossgl = convert_native_hip_to_crossgl(hip_code)
+    assert "// HIP stream end capture: stream: stream, graph output: graph" in crossgl
+    assert (
+        "// HIP graph add memset node: output: node, graph: graph, "
+        "dependencies: nullptr, count: 0, params: (&params)"
+    ) in crossgl
+    assert (
+        "// HIP graph memset node set params: node: node, params: (&params)" in crossgl
+    )
+    assert (
+        "// HIP graph exec set memset node params: exec: exec, "
+        "node: node, params: (&params)"
+    ) in crossgl
+    assert "// HIP graph launch: exec: exec, stream: stream" in crossgl
+    compile_hip_if_hipcc_available(hip_code, tmp_path)
+
+
+def test_hip_parser_capture_to_graph_generic_node():
+    """Translate capture-to-graph and generic graph-node APIs newer than HIP 5.7."""
     hip_code = """
     #include <hip/hip_runtime.h>
 
@@ -3765,5 +4127,3 @@ def test_native_hip_capture_to_graph_generic_node_parses_and_compiles_if_availab
     )
     for raw_call in raw_calls:
         assert f"{raw_call}(" not in crossgl
-
-    compile_hip_if_hipcc_available(hip_code, tmp_path)

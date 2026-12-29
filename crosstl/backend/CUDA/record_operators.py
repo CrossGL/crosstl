@@ -63,7 +63,7 @@ from .record_types import (
 )
 from .static_members import is_static_member
 
-__all__ = ["lower_record_operators"]
+__all__ = ["lower_record_operators", "sequence_effects"]
 
 _BINARY = {
     "==": "equal",
@@ -973,17 +973,7 @@ class _Operators:
         return self.sequence([made], copy.deepcopy(operands[0]))
 
     def sequence(self, effects, value):
-        """``value`` after the calls ``effects``, as C's comma operator writes it."""
-        more, (value,) = _effects([value])
-        nodes = [*effects, *more, value]
-        if self.language == "CUDA":
-            result = FunctionCallNode("cuda_comma_expression", nodes)
-        else:
-            result = nodes[0]
-            for node in nodes[1:]:
-                result = BinaryOpNode(result, ",", node)
-        result.record_effects = (nodes[:-1], value)
-        return result
+        return sequence_effects(self.language, effects, value)
 
     def call(self, node, unread):
         """A call of a constructor, of an object with ``operator()`` or of a function that returns a reference."""
@@ -1235,6 +1225,20 @@ def _returns_operand(function, owner):
     first = "*this" if owner else parameter_name((function.params or [None])[0])
     returns = [node for node in walk(function.body) if isinstance(node, ReturnNode)]
     return bool(returns) and all(_names(node.value, first) for node in returns)
+
+
+def sequence_effects(language, effects, value):
+    """``value`` after the expressions ``effects``, as C's comma operator writes it."""
+    more, (value,) = _effects([value])
+    nodes = [*effects, *more, value]
+    if language == "CUDA":
+        result = FunctionCallNode("cuda_comma_expression", nodes)
+    else:
+        result = nodes[0]
+        for node in nodes[1:]:
+            result = BinaryOpNode(result, ",", node)
+    result.record_effects = (nodes[:-1], value)
+    return result
 
 
 def _effects(operands):

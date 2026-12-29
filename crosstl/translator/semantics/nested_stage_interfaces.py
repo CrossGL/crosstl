@@ -96,17 +96,24 @@ def flatten_nested_stage_interfaces(program, target) -> None:
         return
     interfaces = _Interfaces(program, target)
     for function, _functions, structs in _entries(program):
-        if _stage(program, function) in _STAGES and function.body is not None:
+        if interfaces.stage_of(function) in _STAGES and function.body is not None:
             interfaces.flatten(function, structs)
     interfaces.release_members()
 
 
-def _stage(program, function):
-    stages = getattr(program, "stages", None) or {}
-    for stage in stages.values() if isinstance(stages, dict) else stages:
-        if getattr(stage, "entry_point", None) is function:
-            return normalize_stage_name(getattr(stage, "stage", None))
-    return _function_stage(function)
+def _stage_lookup(program):
+    """Index the first explicit stage of each entry for the duration of this pass."""
+    by_entry = {}
+    for stage in stages(program):
+        by_entry.setdefault(id(getattr(stage, "entry_point", None)), stage)
+
+    def stage_of(function):
+        stage = by_entry.get(id(function))
+        if stage is None:
+            return _function_stage(function)
+        return normalize_stage_name(getattr(stage, "stage", None))
+
+    return stage_of
 
 
 def _names(node):
@@ -126,10 +133,11 @@ class _Interfaces:
             {}
         )  # Structure name -> (flat structure name, [(flat member name, path, array elements)])
         self.visited = {}
+        self.stage_of = _stage_lookup(program)
         self.vertex_inputs = {
             getattr(parameter.param_type, "name", None)
             for function, _functions, structs in _entries(program)
-            if _stage(program, function) == "vertex"
+            if self.stage_of(function) == "vertex"
             for parameter in function.parameters or []
             if not _names(parameter) & _OUTPUT_QUALIFIERS
             and getattr(parameter.param_type, "name", None) in structs
@@ -311,6 +319,8 @@ class _Interfaces:
 
     def release_members(self):
         """Remove the semantics of the structures that were flattened, where no entry point takes them any more."""
+        if not self.visited:
+            return
         entries = [
             getattr(stage, "entry_point", None) for stage in stages(self.program)
         ]
@@ -358,7 +368,7 @@ class _Interfaces:
         returned = self.nested(function.return_type, structs) or self.shared(
             function.return_type, structs
         )
-        vertex = _stage(self.program, function) == "vertex"
+        vertex = self.stage_of(function) == "vertex"
         parameters = [
             (parameter, struct)
             for parameter in function.parameters or []

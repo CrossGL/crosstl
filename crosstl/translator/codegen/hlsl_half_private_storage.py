@@ -151,6 +151,25 @@ def _bits_type_name(width):
     return "uint16" if width == 1 else f"u16vec{width}"
 
 
+def _threadgroup_binding(vtype, attributes):
+    """A helper's threadgroup index only labels the caller's workgroup pointer."""
+    if (
+        not isinstance(vtype, PointerType)
+        or vtype.address_space != "threadgroup"
+        or len(attributes) != 1
+    ):
+        return False
+    binding = attributes[0]
+    args = getattr(binding, "arguments", None) or ()
+    return (
+        getattr(binding, "name", None) == "threadgroup"
+        and len(args) == 1
+        and isinstance(args[0], LiteralNode)
+        and type(args[0].value) is int
+        and args[0].value >= 0
+    )
+
+
 def _call_name(node):
     function = getattr(node, "function", None)
     if isinstance(function, IdentifierNode):
@@ -193,7 +212,6 @@ class _Pass:
         self.functions = {}
         self.entries = set()
         self.names = set()
-        self.decoded = {}
         self.lowered_roots = None
         self.scope = None
         self.temp_index = 0
@@ -221,7 +239,10 @@ class _Pass:
 
     def slot_for(self, node, *, parameter, workgroup_only=False):
         vtype = node.param_type if parameter else getattr(node, "var_type", None)
-        if vtype is None or getattr(node, "attributes", None):
+        attributes = getattr(node, "attributes", None)
+        if vtype is None or (
+            attributes and not (parameter and _threadgroup_binding(vtype, attributes))
+        ):
             return None
         qualifiers = set(getattr(node, "qualifiers", None) or [])
         if isinstance(vtype, PointerType):
@@ -349,13 +370,34 @@ class _Pass:
                 counts[variable.name] = counts.get(variable.name, 0) + 1
                 self.add_slot(self.slot_for(variable, parameter=False))
             for name, count in counts.items():
-                # One name declared twice in a body is resolved by position, which this pass does not track.
-                if count > 1 or name in global_slots:
-                    for node in [*(function.parameters or []), *found]:
-                        if node.name == name and id(node) in self.slots:
-                            self.poison(self.slots[id(node)])
-                    if name in global_slots:
-                        self.poison(global_slots[name])
+                if count == 1 and name not in global_slots:
+                    continue
+                slots = [
+                    self.slots[id(node)]
+                    for node in [*(function.parameters or []), *found]
+                    if node.name == name and id(node) in self.slots
+                ]
+                # Separate workgroup arrays of equal rank can share a storage
+                # decision without resolving the name by position. Joining them
+                # keeps every declaration typed on mixed widths or unsafe uses.
+                if (
+                    name not in outer
+                    and name not in global_slots
+                    and len(slots) == count
+                    and all(
+                        slot.kind == "array"
+                        and isinstance(slot.node, VariableNode)
+                        and set(slot.node.qualifiers or ()) & _WORKGROUP_QUALIFIERS
+                        and slot.depth == slots[0].depth
+                        for slot in slots
+                    )
+                ):
+                    self.union(slots)
+                    continue
+                for slot in slots:
+                    self.poison(slot)
+                if name in global_slots:
+                    self.poison(global_slots[name])
             self.bodies.append((function, _Scope(local, outer)))
         for node in _walk_all(self.program):
             name = getattr(node, "name", None)
@@ -740,11 +782,16 @@ class _Rewrite(_Pass):
 
     def __init__(self, analysis):
         self.__dict__.update(analysis.__dict__)
+        # Encoding a raw copy removes a temporary decode from the tree.
+        # Keep the calls themselves as keys so a subsequent expression
+        # cannot inherit the width of a discarded call by reusing its id.
+        self.decoded = {}
 
     def run(self):
         for function, scope in self.bodies:
             self.scope = scope
             function.body = self.rewrite(function.body, "value")
+            self.decoded.clear()
         for slot in self.slots.values():
             if self.lowered(slot):
                 self.retype(slot)
@@ -782,12 +829,12 @@ class _Rewrite(_Pass):
             [node],
             source_location=getattr(node, "source_location", None),
         )
-        self.decoded[id(call)] = width
+        self.decoded[call] = width
         return call
 
     def value_width(self, node):
-        if id(node) in self.decoded:
-            return self.decoded[id(node)]
+        if node in self.decoded:
+            return self.decoded[node]
         if isinstance(node, FunctionCallNode):
             name = _call_name(node)
             if name and name not in self.functions:
@@ -803,7 +850,7 @@ class _Rewrite(_Pass):
         return self.declared_width(node)
 
     def encode(self, node, width):
-        if id(node) in self.decoded:
+        if node in self.decoded:
             return node.arguments[0]
         if self.value_width(node) != width:
             node = FunctionCallNode(IdentifierNode(_value_type_name(width)), [node])
@@ -928,7 +975,7 @@ class _Rewrite(_Pass):
     def rewrite_TernaryOpNode(self, node, ctx):
         self.rewrite_children(node)
         arms = (node.true_expr, node.false_expr)
-        if ctx != "value" or not any(id(arm) in self.decoded for arm in arms):
+        if ctx != "value" or not any(arm in self.decoded for arm in arms):
             return node
         widths = {self.value_width(arm) for arm in arms}
         if len(widths) != 1 or None in widths:

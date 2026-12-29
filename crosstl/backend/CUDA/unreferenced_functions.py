@@ -16,18 +16,22 @@ renders the program.
 Only a program that defines a kernel is pruned; one without a kernel is a library, and every function stays.
 A function with external linkage (a plain ``__device__`` or ``__host__`` function) always stays, because another
 unit can call it, and so does an operator or conversion function, which a use need not name. Uses are counted by
-name, so every overload of a name that something names stays, and a name counts wherever it appears: in a call,
-an address, a template argument or a member of a declaration. A function that launches a kernel runs on the host
+name, so every overload stays unless all uses are direct calls on records with one exact reference overload.
+Taking an address, passing a name as a template argument or reading an unknown argument keeps the full set. A function that launches a kernel runs on the host
 (:mod:`.host_functions`), so of what it names only the launched kernels and their template arguments count.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Iterable
 
-from ..common_ast import FunctionNode
+from ..common_ast import FunctionCallNode, FunctionNode
+from .CudaAst import CudaAsmNode
 from .host_functions import host_functions, launched_names
+from .record_reference_calls import exact_record_overload
+from .template_instances import TypeReader
 
 __all__ = ["drop_unreferenced_functions"]
 
@@ -74,15 +78,15 @@ def _is_plain_name(name) -> bool:
     )
 
 
-def _names_in(node, skip_name_of=None) -> set[str]:
+def _names_in(node, skip_name_of=None, selected=None) -> set[str]:
     """Every identifier a string under ``node`` spells; ``skip_name_of`` keeps that function's own name out."""
-    names: set[str] = set()
+    texts: set[str] = set()
     seen: set[int] = set()
     pending: list[object] = [node]
     while pending:
         current = pending.pop()
         if isinstance(current, str):
-            names.update(_IDENTIFIER.findall(current))
+            texts.add(str.__str__(current))
             continue
         if current is None or isinstance(current, (int, float, bool)):
             continue
@@ -96,10 +100,29 @@ def _names_in(node, skip_name_of=None) -> set[str]:
             pending.extend(current)
         elif hasattr(current, "__dict__"):
             for key, value in vars(current).items():
-                if current is skip_name_of and key == "name":
+                if key == "name" and (
+                    current is skip_name_of
+                    or (
+                        selected is not None
+                        and isinstance(current, FunctionCallNode)
+                        and selected(current, node)
+                    )
+                ):
                     continue
-                pending.append(value)
-    return names
+                if (
+                    key == "template"
+                    and isinstance(current, CudaAsmNode)
+                    and isinstance(value, str)
+                ):
+                    # A PTX opcode such as mma.sync is not a call to a helper
+                    # named mma. Keep all operand names, including call targets.
+                    value = re.sub(r'^"\s*[A-Za-z_]\w*(?=\.[A-Za-z_])', "", value)
+                if type(value) is str:
+                    texts.add(value)
+                elif value is not None:
+                    pending.append(value)
+    # Repeated operand and type spellings only need tokenizing once.
+    return set(_IDENTIFIER.findall("\n".join(texts)))
 
 
 def _program_items(program) -> Iterable[object]:
@@ -123,12 +146,34 @@ def drop_unreferenced_functions(program) -> None:
         return
     candidate_ids = {id(candidate) for candidate in candidates}
     host = host_functions(program)
+    counts = Counter(item.name for item in candidates)
+    overloaded = {name for name, count in counts.items() if count > 1}
+    exact = set()
+    types = None
+
+    def selected(call, caller):
+        nonlocal types
+        if (
+            not isinstance(caller, FunctionNode)
+            or not isinstance(call.name, str)
+            or call.name not in overloaded
+        ):
+            return False
+        if types is None:
+            types = TypeReader(program)
+        target = exact_record_overload(call, caller, types)
+        if target is None:
+            return False
+        exact.add(id(target))
+        return True
+
+    resolve = selected if overloaded else None
     live_names: set[str] = launched_names(host.values())
     for attribute, value in vars(program).items():
         if attribute in _PROGRAM_LISTS and isinstance(value, list):
             for item in value:
                 if id(item) not in candidate_ids and id(item) not in host:
-                    live_names |= _names_in(item)
+                    live_names |= _names_in(item, selected=resolve)
         else:
             live_names |= _names_in(value)
     live: set[int] = set()
@@ -136,10 +181,12 @@ def drop_unreferenced_functions(program) -> None:
     while changed:
         changed = False
         for candidate in candidates:
-            if id(candidate) in live or candidate.name not in live_names:
+            if id(candidate) in live or (
+                candidate.name not in live_names and id(candidate) not in exact
+            ):
                 continue
             live.add(id(candidate))
-            live_names |= _names_in(candidate, skip_name_of=candidate)
+            live_names |= _names_in(candidate, skip_name_of=candidate, selected=resolve)
             changed = True
     dropped = candidate_ids - live
     if not dropped:

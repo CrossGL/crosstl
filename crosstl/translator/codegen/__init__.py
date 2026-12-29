@@ -71,7 +71,12 @@ _builtin(
     "HLSLCodeGen",
     aliases=("hlsl", "dx"),
     target_aliases=("dx11", "dx12", "d3d11", "d3d12"),
-    target_profiles=("directx-11", "directx-12", "directx-12-draw-bases"),
+    target_profiles=(
+        "directx-11",
+        "directx-12",
+        "directx-12-draw-bases",
+        "hlsl-vulkan",
+    ),
     file_extensions=(".hlsl",),
     format_backend="directx",
 )
