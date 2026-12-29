@@ -272,7 +272,10 @@ def _compare(queue, name, group, sources, started):
 
     native, translated = sources
     paired = opencl_results.checked(name, group)
-    count = execution.THREADS * (2 if paired else 1)
+    prior = group in opencl_atomics.OPERATIONS and opencl_atomics.has_result(
+        _KERNEL.fullmatch(native)
+    )
+    count = execution.THREADS * (2 if paired or prior else 1)
     initial = np.full(count + _GUARD_WORDS, execution._UNWRITTEN, np.uint32)
     expected = None
     scalar = scalar_check(name, group)
@@ -293,8 +296,10 @@ def _compare(queue, name, group, sources, started):
             }
         kind = "int"
         inputs, expected = opencl_atomics.prepare(
-            opencl_atomics.OPERATIONS[group][name], initial[:-_GUARD_WORDS]
+            opencl_atomics.OPERATIONS[group][name], initial[: execution.THREADS]
         )
+        if prior:
+            expected = np.concatenate((expected, initial[: execution.THREADS]))
     elif grouped:
         if group != "work-item":
             local_size = execution.THREADS
@@ -362,9 +367,15 @@ def _compare(queue, name, group, sources, started):
         if not np.array_equal(reference, expected) or np.array_equal(
             reference, initial[:-_GUARD_WORDS]
         ):
-            return {
-                "unrun": "native atomic update did not produce the expected changes"
-            }
+            reason = "native atomic update did not produce the expected changes"
+            if prior and reference.shape == expected.shape:
+                i = int(np.argmax(reference != expected))
+                role = "returned" if i >= execution.THREADS else "updated"
+                reason += (
+                    f"\nThe {role} word for work-item {i % execution.THREADS} is "
+                    f"{int(reference[i]):#010x}, expected {int(expected[i]):#010x}."
+                )
+            return {"unrun": reason}
     elif name == "short-circuit-logic":
         if not execution.short_circuit_writes(kind, reference):
             return {

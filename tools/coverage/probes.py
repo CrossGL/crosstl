@@ -18,6 +18,7 @@ from . import (
     extended_arithmetic,
     glam_arrays,
     lanes,
+    opencl_atomics,
     opencl_results,
     optix,
     ray_addresses,
@@ -476,6 +477,7 @@ class _Builder:
         signature: Signature,
         baseline: bool = False,
         *,
+        atomic_result: bool = False,
         address_query: bool = False,
         webgl_draw: bool = False,
         array_shape: tuple[int, ...] = (),
@@ -616,6 +618,9 @@ class _Builder:
             # including both lanes of the vector add.
             output, previous = self._stored(signature.params[-1].type, arguments[-1])
             stores = [dialect.statement(call), *previous]
+        elif atomic_result:
+            stores = opencl_atomics.stores(call, baseline, execution.THREADS)
+            return self.lines + stores, output
         elif output is not None or result.opaque:
             # Atomic calls and slice stores update the output buffer directly. Drop any return value.
             dropped = output is not None and result != VOID
@@ -893,6 +898,11 @@ def build(
         signature,
         baseline,
         webgl_draw=bool(fragment_color and feature.language == "webgl"),
+        atomic_result=(
+            not uniforms
+            and language in ("opencl", "crossgl")
+            and opencl_atomics.returns_word(feature)
+        ),
         array_shape=(
             glam_arrays.dimensions(signature.result, execution.WORDS)
             if feature.language == "rust" and dialect.language in {"rust", "crossgl"}

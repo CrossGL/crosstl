@@ -1,7 +1,8 @@
 """One deterministic signed atomic update per OpenCL work-item.
 
-Read the final value of the caller's slot. A load alone cannot demonstrate a
-write, a weak exchange may fail spuriously, and flags have a different ABI.
+Read the final value of the caller's slot and the word returned by legacy
+updates in separate ranges. A load alone cannot demonstrate a write,
+a weak exchange may fail spuriously, and flags have a different ABI.
 Helper functions and operations on shared slots need a separate launch check.
 """
 
@@ -10,7 +11,7 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 
-from .model import Type
+from .model import Param, Signature, Type
 
 _FETCH = ("add", "sub", "and", "or", "xor", "min", "max")
 _LEGACY = {
@@ -35,18 +36,75 @@ _C11.update(
 )
 OPERATIONS = {"atomic": _LEGACY, "c11-atomic": _C11}
 
+
+def returns_word(feature):
+    """Only the native signed overload with its exact CrossGL counterpart."""
+    if (
+        feature.language != "opencl"
+        or feature.category != "function"
+        or feature.stage != "compute"
+        or feature.spelling
+        or feature.extension
+        or feature.target
+    ):
+        return False
+    operation = _LEGACY.get(feature.name)
+    if not operation or feature.group != "atomic" or feature.counterpart:
+        return False
+    word = Type("int")
+    args = () if operation in ("inc", "dec") else (Param(word),)
+    spelling = {
+        "inc": "atomicAdd({0}, 1)",
+        "dec": "atomicSub({0}, 1)",
+        "xchg": "atomicExchange",
+    }.get(operation, "atomic" + operation.title())
+    return feature.crossgl == spelling and feature.signature == Signature(
+        word, (Param(word, "inout"), *args)
+    )
+
+
+def stores(call, baseline, threads):
+    """Preserve the update at i and keep the second index in the baseline."""
+    value = "0" if baseline else call
+    return [f"int original = {value};", f"outp[i + {threads}u] = original;"]
+
+
 # Accept only the scalar loads and direct slot update emitted by these probes.
 # A dropped update in the translation remains observable against the preload.
 _BODY = re.compile(
     r"(?:    int a[12] = iin\[(?:i \+ [01]u|\(i \+ [01]u\))\];\n){0,2}"
-    r"(?:    (atom(?:ic)?_[a-z_]+)\((?:\(volatile __global atomic_int\*\))?&outp\[i\]"
+    r"(?:    (?P<result>int original = )?(?P<op>atom(?:ic)?_[a-z_]+)"
+    r"\((?:\(volatile __global atomic_int\*\))?&outp\[i\]"
     r"(?:, (?:&?a[12]|\(-(?:a1|1)\)|[01]|memory_order_relaxed|memory_scope_device))*\);\n)?"
 )
 
 
+def has_result(kernel):
+    """Read the approved kernel's output layout again in the device worker."""
+    return kernel is not None and _BODY.match(kernel[3])["result"] is not None
+
+
+def _operation(body, returned, *, native):
+    from .execution import THREADS
+
+    update = _BODY.match(body)
+    tail = body[update.end() :]
+    if returned and update["result"]:
+        index = rf"(?:i \+ {THREADS}u|\(i \+ {THREADS}u\))"
+        if tail and not re.fullmatch(
+            rf"    outp\[{index}\] = (?:original|[01]);\n", tail
+        ):
+            return None
+        if native and not tail:
+            return None
+    elif tail or update["result"] or (native and returned):
+        return None
+    return update
+
+
 @lru_cache(maxsize=1)
 def check_layout(context):
-    """Verify the driver's atomic ABI once before allocating one int per work-item."""
+    """Verify the driver's atomic ABI before allocating the signed slots."""
     import pyopencl as cl
 
     cl.Program(
@@ -83,13 +141,16 @@ def accepts(feature, native, translated):
     )
     if native[2] != output or translated[2] not in (output, signed):
         return False
-    before = _BODY.fullmatch(native[3])
-    after = _BODY.fullmatch(translated[3])
+    returned = returns_word(feature)
+    if feature.signature and feature.name in _LEGACY and not returned:
+        return False
+    before = _operation(native[3], returned, native=True)
+    after = _operation(translated[3], returned, native=False)
     return (
         before is not None
-        and before[1] == feature.name
+        and before["op"] == feature.name
         and after is not None
-        and (after[1] is None or after[1] in _LEGACY or after[1] in _C11)
+        and (after["op"] is None or after["op"] in _LEGACY or after["op"] in _C11)
     )
 
 
