@@ -1,0 +1,2 @@
+- Metal calls that pass a variable and a part of it by reference, such as `grow(s, s.a)` or the method call `rng.next(rng.state)`, keep every write in HLSL, GLSL, SPIR-V, WGSL, Slang, Rust and Mojo output. One of the writes was lost, and WGSL output was refused. This also holds for `const` references, for a pointer and a reference to one variable, and for two elements of an array whose indices may be equal.
+- WGSL output accepts a local variable with the name of an `inout` parameter.

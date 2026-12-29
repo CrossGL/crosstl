@@ -61,21 +61,21 @@ def _writable(parameter):
     )
 
 
-def _key(value):
+def structural_key(value):
     """Compare structure without locations, annotations or metadata backlinks."""
     if isinstance(value, ASTNode):
         return (
             type(value),
             tuple(
-                (name, _key(child))
+                (name, structural_key(child))
                 for name, child in vars(value).items()
                 if name not in AST_CHILD_FIELD_EXCLUSIONS
             ),
         )
     if isinstance(value, (list, tuple)):
-        return tuple(_key(child) for child in value)
+        return tuple(structural_key(child) for child in value)
     if isinstance(value, dict):
-        return tuple((name, _key(child)) for name, child in value.items())
+        return tuple((name, structural_key(child)) for name, child in value.items())
     return value
 
 
@@ -137,7 +137,7 @@ def _constant_offset_index(index, integer_value):
             if base is not None:
                 return base[0], base[1] + left
     if _pure(index):
-        return _key(index), 0
+        return structural_key(index), 0
     return None
 
 
@@ -157,11 +157,16 @@ def references_provably_disjoint(first, second, integer_value):
         and isinstance(second, ArrayAccessNode)
         and _pure(first)
         and _pure(second)
-        and _key(first.array_expr) == _key(second.array_expr)
+        and structural_key(first.array_expr) == structural_key(second.array_expr)
     ):
         return False
-    first_index = _constant_offset_index(first.index_expr, integer_value)
-    second_index = _constant_offset_index(second.index_expr, integer_value)
+    return indices_provably_differ(first.index_expr, second.index_expr, integer_value)
+
+
+def indices_provably_differ(first, second, integer_value):
+    """Whether two pure indices, read together, differ by a nonzero constant below ``2**31``."""
+    first_index = _constant_offset_index(first, integer_value)
+    second_index = _constant_offset_index(second, integer_value)
     return (
         first_index is not None
         and second_index is not None
@@ -284,7 +289,7 @@ class _Lowering:
         groups = {}
         for index, (parameter, argument) in enumerate(zip(parameters, node.arguments)):
             if _reference(parameter) and _location(argument):
-                groups.setdefault(_key(argument), []).append(index)
+                groups.setdefault(structural_key(argument), []).append(index)
         aliases = [
             indices
             for indices in groups.values()
@@ -306,7 +311,9 @@ class _Lowering:
                 )
                 for parameter in (parameters[i] for i in indices)
             ]
-            if any(_key(value) != _key(types[0]) for value in types[1:]):
+            if any(
+                structural_key(value) != structural_key(types[0]) for value in types[1:]
+            ):
                 raise ReferenceAliasError("reference-view-types-differ", node)
             representative = next(i for i in indices if _writable(parameters[i]))
             for index in indices:
