@@ -47,26 +47,20 @@ _LONG = value("i", 64)
 class OpenCLMemoryMixin:
     """Lowers pointers and the variables that a kernel shares with the functions it calls."""
 
-    # The read-only places of the address being written, or None outside of one.
-    read_only_places = None
-
     # Pointers -----------------------------------------------------------------------------------------------------
     def address_of(self, node):
         """The pointer ``&node`` and its type."""
         self.refuse_block_address(node)
-        outer, self.read_only_places = self.read_only_places, []
-        try:
-            text, t, space = self.lvalue(node)
-            const = bool(self.read_only_places)
-        finally:
-            self.read_only_places = outer
+        qualifiers = {}
+        text, t, space = self.lvalue(node, qualifiers)
+        pointer = CLType("pointer", element=t, space=space, **qualifiers)
         if t.kind in ("pointer", "array"):
             refuse(f"pointer: the address of a {t.kind} has no OpenCL C lowering")
         if self._is_vector_lane(node):
             refuse("pointer: the address of a vector component")
         if text.startswith("(*") and text.endswith(")"):
-            return text[2:-1], CLType("pointer", element=t, space=space, const=const)
-        return f"(&{text})", CLType("pointer", element=t, space=space, const=const)
+            return text[2:-1], pointer
+        return f"(&{text})", pointer
 
     def refuse_block_address(self, node):
         """Refuse a pointer into a constant block, which is a private copy that pads the elements of its arrays."""
@@ -80,18 +74,20 @@ class OpenCLMemoryMixin:
         if symbol is not None and symbol.kind == "uniform":
             refuse(f"{BLOCK_ADDRESS} '{node.name}'")
 
-    def reach_read_only(self, reason):
-        """Refuse a place in read-only memory, except where only its address is taken."""
-        if self.read_only_places is None:
+    @staticmethod
+    def reach_pointer(pointer, qualifiers, reason):
+        """Record qualifiers of the addressed object, never of an index expression."""
+        if qualifiers is not None:
+            qualifiers.update(const=pointer.const, volatile=pointer.volatile)
+        elif pointer.const:
             refuse(f"assignment: {reason}")
-        self.read_only_places.append(reason)
 
     def dereference(self, node):
-        """The text, type and address space of ``*node``."""
+        """The text and type of ``*node`` and the pointer through which it is accessed."""
         text, t = self.pointer_value(node)
         if t is None or t.kind == "null":
             refuse("pointer: a dereference of a value that is not a pointer")
-        return f"(*{text})", t.element, t.space
+        return f"(*{text})", t.element, t
 
     def _expr_PointerReinterpretNode(self, node):
         """``(T*)p``, a pointer into the memory of ``p``, where both elements are numbers or vectors of two or four.
@@ -114,7 +110,12 @@ class OpenCLMemoryMixin:
                 reason="target-lowering-unavailable",
                 source_location=getattr(node, "source_location", None),
             )
-        view = replace(target, space=source.space, const=source.const or target.const)
+        view = replace(
+            target,
+            space=source.space,
+            const=source.const or target.const,
+            volatile=source.volatile or target.volatile,
+        )
         return f"(({declaration(view, '').strip()})({text}))", view
 
     def pointer_value(self, node):
@@ -126,8 +127,9 @@ class OpenCLMemoryMixin:
             if isinstance(node, TernaryOpNode):
                 return self.either_pointer(self.truth(node.condition), node)
             self.refuse_block_address(node)
-            space = self.lvalue(node)[2]
-            return text, CLType("pointer", element=t.element, space=space)
+            qualifiers = {}
+            space = self.lvalue(node, qualifiers)[2]
+            return text, CLType("pointer", element=t.element, space=space, **qualifiers)
         return text, None
 
     def array_as_pointer(self, node, text, t):
@@ -160,7 +162,11 @@ class OpenCLMemoryMixin:
             refuse(
                 "operator: ?: of pointers to different memory, which OpenCL C has no type for"
             )
-        t = replace(kinds[0], const=any(t.const for t in kinds))
+        t = replace(
+            kinds[0],
+            const=any(t.const for t in kinds),
+            volatile=any(t.volatile for t in kinds),
+        )
         return f"({condition} ? {first} : {second})", t
 
     def pointer_as(self, node, target, what="a value", reads=False):
@@ -178,6 +184,8 @@ class OpenCLMemoryMixin:
             refuse(
                 f"pointer: {what} does not point to {declaration(target, '').strip()} memory"
             )
+        if source.volatile and not target.volatile:
+            refuse(f"pointer: {what} would discard volatile memory access")
         if source.const and not target.const:
             # CrossGL's ``ptr<T>`` does not say that the function only reads through it.
             return f"({declaration(target, '').strip()}){text}"
@@ -199,6 +207,8 @@ class OpenCLMemoryMixin:
         if source is not None:
             # A read-only initializer makes the pointer read-only, which CrossGL's ``ptr<T>`` does not say.
             const = const or source.const
+            if source.volatile:
+                t = replace(t, volatile=True)
         if spaces:
             t = replace(t, space=spaces.pop())
         elif t.space == "" and source is not None and source.kind == "pointer":
