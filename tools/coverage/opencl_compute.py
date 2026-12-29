@@ -23,6 +23,7 @@ from . import (
     opencl_conversions,
     opencl_float_vectors,
     opencl_groups,
+    opencl_int_to_float,
     opencl_integers,
     opencl_packed_dot,
     opencl_relations,
@@ -61,6 +62,7 @@ _GUARD_WORDS = 8
 _SCALAR_CHECKS = (
     opencl_bitcasts,
     opencl_conversions,
+    opencl_int_to_float,
     opencl_integers,
     opencl_packed_dot,
     opencl_relations,
