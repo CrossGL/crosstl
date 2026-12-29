@@ -918,6 +918,13 @@ class OpenGLStructuredBufferMixin:
             resource_count = self.resource_array_count(
                 node_type.size if node_type.size else array_size
             )
+            inner_type = node_type.element_type
+            while (
+                hasattr(inner_type, "element_type")
+                and str(type(inner_type)).find("ArrayType") != -1
+            ):
+                resource_count *= self.resource_array_count(inner_type.size)
+                inner_type = inner_type.element_type
             return vtype, array_size, array_suffix, resource_count
 
         if hasattr(node_type, "name") or hasattr(node_type, "element_type"):
