@@ -2,6 +2,7 @@
 
 import re
 from copy import deepcopy
+from typing import NamedTuple
 
 from ..ast import (
     ArrayAccessNode,
@@ -117,6 +118,12 @@ from .stage_utils import (
 )
 from .subgroup_control_flow import has_subgroup_early_exits
 from .written_type_names import refuse_written_foreign_types
+
+
+class _RayUsage(NamedTuple):
+    query: bool
+    acceleration_structure: bool
+    position_fetch: bool
 
 
 class OpenGLProgramStructureMixin:
@@ -678,66 +685,79 @@ class OpenGLProgramStructureMixin:
             if not value_type.startswith(("bool", "bvec"))
         )
 
-    def uses_ray_extension_type(self, ast, target_stage=None):
-        return (
-            self.uses_ray_query(ast, target_stage)
-            or self.uses_acceleration_structure(ast, target_stage)
-            or self.uses_ray_tracing_position_fetch(ast, target_stage)
-        )
-
-    def uses_ray_query(self, ast, target_stage=None):
+    def glsl_ray_usage(self, ast, target_stage=None):
+        """Read ray types and position fetches together, within each selected root."""
+        query = acceleration = position_fetch = False
+        globals_by_id = {
+            id(node) for node in getattr(ast, "global_variables", ()) or ()
+        }
+        global_queries = set()
+        fetched_names = set()
         for root in self.ray_query_search_roots(ast, target_stage):
+            queries = set()
+            fetched = set()
             for node in self.walk_ast(root):
-                if any(
-                    self.is_ray_query_type(type_node)
-                    for type_node in self.ray_extension_type_nodes(node)
-                ):
-                    return True
-        return False
-
-    def uses_ray_tracing_position_fetch(self, ast, target_stage=None):
-        global_query_receivers = self.ray_query_declared_receiver_names(
-            getattr(ast, "global_variables", []) or []
-        )
-        for root in self.ray_query_search_roots(ast, target_stage):
-            query_receivers = (
-                global_query_receivers | self.ray_query_declared_receiver_names(root)
-            )
-            for node in self.walk_ast(root):
-                if isinstance(node, RayQueryOpNode) and (
-                    node.operation in self.RAY_QUERY_POSITION_FETCH_METHODS
-                ):
-                    if self.ray_query_receiver_name(node.query_expr) in query_receivers:
-                        return True
-                if isinstance(node, FunctionCallNode):
-                    func_expr = getattr(node, "function", getattr(node, "name", None))
-                    if (
-                        isinstance(func_expr, MemberAccessNode)
-                        and func_expr.member in self.RAY_QUERY_POSITION_FETCH_METHODS
+                name = getattr(node, "name", None)
+                for type_node in self.ray_extension_type_nodes(node):
+                    if type_node is None:
+                        continue
+                    if self.is_ray_query_type(type_node):
+                        query = True
+                        if isinstance(name, str):
+                            queries.add(name)
+                    if not acceleration and self.is_acceleration_structure_type(
+                        type_node
                     ):
-                        if (
-                            self.ray_query_receiver_name(func_expr.object)
-                            in query_receivers
-                        ):
-                            return True
+                        acceleration = True
+
+                if position_fetch:
+                    continue
+                receiver = None
+                if name == "gl_HitTriangleVertexPositionsEXT":
+                    position_fetch = True
+                elif isinstance(node, RayQueryOpNode):
+                    if node.operation in self.RAY_QUERY_POSITION_FETCH_METHODS:
+                        receiver = node.query_expr
+                elif isinstance(node, FunctionCallNode):
                     if (
                         self.function_call_name(node)
                         == "rayQueryGetIntersectionTriangleVertexPositionsEXT"
                     ):
-                        return True
-                if getattr(node, "name", None) == "gl_HitTriangleVertexPositionsEXT":
-                    return True
-        return False
+                        position_fetch = True
+                    else:
+                        callee = getattr(node, "function", name)
+                        if (
+                            isinstance(callee, MemberAccessNode)
+                            and callee.member in self.RAY_QUERY_POSITION_FETCH_METHODS
+                        ):
+                            receiver = callee.object
+                if receiver is not None:
+                    fetched.add(self.ray_query_receiver_name(receiver))
+
+            # A method call can precede its receiver's declaration in the walk.
+            # Only globals can supply the receiver in a different search root.
+            if id(root) in globals_by_id:
+                global_queries.update(queries)
+            if not queries.isdisjoint(fetched):
+                position_fetch = True
+            fetched_names.update(fetched)
+        return _RayUsage(
+            query,
+            acceleration,
+            position_fetch or not global_queries.isdisjoint(fetched_names),
+        )
+
+    def uses_ray_extension_type(self, ast, target_stage=None):
+        return any(self.glsl_ray_usage(ast, target_stage))
+
+    def uses_ray_query(self, ast, target_stage=None):
+        return self.glsl_ray_usage(ast, target_stage).query
+
+    def uses_ray_tracing_position_fetch(self, ast, target_stage=None):
+        return self.glsl_ray_usage(ast, target_stage).position_fetch
 
     def uses_acceleration_structure(self, ast, target_stage=None):
-        for root in self.ray_query_search_roots(ast, target_stage):
-            for node in self.walk_ast(root):
-                if any(
-                    self.is_acceleration_structure_type(type_node)
-                    for type_node in self.ray_extension_type_nodes(node)
-                ):
-                    return True
-        return False
+        return self.glsl_ray_usage(ast, target_stage).acceleration_structure
 
     def ray_extension_type_nodes(self, node):
         return (
