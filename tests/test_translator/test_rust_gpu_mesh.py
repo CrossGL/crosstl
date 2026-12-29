@@ -484,3 +484,19 @@ def test_mesh_whole_array_call_does_not_leave_a_stale_element():
                 extra="uint next(inout uint n[3]) { n[0] += 1u; return n[0]; }",
             )
         )
+
+
+def test_nested_array_shadow_is_not_the_mesh_line_output(tmp_path):
+    code = _line_output(
+        "uint idx_1 = 1u; idx[0] = uvec2(0u, 1u); "
+        "if (li == 0u) { vec2 idx[1]; idx[0] = vec2(1.0, 0.0); "
+        "verts[0].position = vec4(idx[0].x); } "
+        "idx[1] = uvec2(idx_1, 0u);"
+    )
+    assert "let mut idx_2: [Vec2; 1]" in code
+    assert "idx_2[0] = Vec2::new(1.0, 0.0);" in code
+    assert "Vec4::new(idx_2[0].x" in code
+    assert code.count("OpStore {dst} %pair") == 2
+    assert "dst = in(reg) &mut idx[0]" in code
+    assert "dst = in(reg) &mut idx[1]" in code
+    _assert_mesh_crate_compiles(code, tmp_path)

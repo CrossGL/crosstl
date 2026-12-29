@@ -59,6 +59,7 @@ from ..ast import (
     PrimitiveType,
     VariableNode,
 )
+from ..semantics.declaration_scopes import ScopedRenamer
 from ..semantics.rewrite import child_slots, clone, get_child, is_pure, set_child
 from ..semantics.stage_varyings import (
     explicit_location,
@@ -511,6 +512,15 @@ def lower_rust_mesh_stages(generator, ast) -> None:
                 _plan_builtin_input(generator, plan, func, parameter)
             attribute = "task_ext"
         else:
+            # Output records are keyed by name. Distinguish nested declarations
+            # before rewriting member accesses or forwarding a stored value.
+            local_names = function_local_names(func)
+            parameters = {parameter.name for parameter in func.parameters or ()}
+            used.update(local_names, parameters)
+            if local_names & parameters:
+                ScopedRenamer(used, lambda node: node.name in parameters).visit(
+                    func.body, {}
+                )
             plan = _plan_mesh_entry(generator, func, used, outside)
             attribute = "mesh_ext"
             _write_whole_vertices(generator, func, plan, used)
@@ -526,7 +536,6 @@ def lower_rust_mesh_stages(generator, ast) -> None:
                 if record["kind"] == STAGE_OUTPUT_KIND
                 and record["attribute"] != _PAYLOAD_ATTRIBUTE
             }
-            used.update(function_local_names(func))
             preserve_mesh_output_values(
                 generator,
                 ast,
