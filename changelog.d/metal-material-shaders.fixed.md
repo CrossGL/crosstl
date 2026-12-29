@@ -3,4 +3,5 @@
 - Metal's `determinant`, `transpose`, `dfdx`, `dfdy` and `fwidth` have result types, so their results can be arguments of overloaded functions.
 - A local variable named like a function that the output calls, such as `ddx`, `frac` or `countbits`, gets another name in HLSL, Slang and WGSL output.
 - Slang output no longer fails with a `RecursionError` for a built-in function given a `constant float3x3&` argument.
+- A sampler that a Slang function only compares with is a `SamplerComparisonState` in its callers too.
 - SPIR-V output tells overloads with reference parameters apart by the types of all arguments, and accepts derivatives in functions that no entry point calls.

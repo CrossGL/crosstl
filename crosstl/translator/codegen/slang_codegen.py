@@ -216,6 +216,7 @@ from .slang_workgroup_atomics import SlangWorkgroupAtomics, workgroup_variable_n
 from .slang_workgroup_size import SlangWorkgroupSizeConstants
 from .spirv_union_storage import lower_union_storage
 from .storage_parameter_texels import StorageParameterTexels
+from .wgsl_comparison_samplers import declare_comparison_samplers
 
 _BOOLEAN_RESULT_OPERATORS = frozenset({"==", "!=", "<", "<=", ">", ">=", "&&", "||"})
 
@@ -538,6 +539,7 @@ class SlangCodeGen(
         # Slang textures are separate objects, as in HLSL: a separate CrossGL texture declares the same Texture2D.
         self.separate_texture_functions = functions_returning_separate_textures(ast)
         ast = canonicalize_separate_textures(ast, plain_for_reads=True)
+        declare_comparison_samplers(ast)
         ast = lower_slang_storage_instances(ast)
         lower_slang_glsl_ray_interfaces(ast, self)
         write_slang_hit_objects(ast)

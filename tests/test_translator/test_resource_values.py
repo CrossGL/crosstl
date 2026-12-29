@@ -102,7 +102,9 @@ def _accepted(target, code):
 
 
 @pytest.mark.parametrize("target", _LANGUAGES)
-@pytest.mark.parametrize("source", [MATERIAL, RETURNED], ids=["material", "returned"])
+@pytest.mark.parametrize(
+    "source", [MATERIAL, RETURNED, SCENE], ids=["material", "returned", "scene"]
+)
 def test_structures_of_textures_and_samplers(tmp_path, source, target):
     _accepted(target, _translated(tmp_path, source, target))
 
