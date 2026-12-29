@@ -53,7 +53,7 @@ instantiate_kernel("second", launch, float, 2)
         defines={},
         include_paths=[str(tmp_path)],
         source_options={"max_template_materialization_work": 32},
-        entry_point="first",
+        entry_points=("first",),
         fail_closed=True,
     )
 
@@ -133,7 +133,7 @@ def test_materialization_reuse_does_not_hide_preprocessing_errors(
 @pytest.mark.parametrize(
     "change",
     [
-        {"entry_point": "second"},
+        {"entry_points": ("second",)},
         {"target": "opengl"},
         {"variant": "another"},
         {"defines": {"UNUSED": "2"}},
@@ -242,7 +242,7 @@ def _key(**changes):
         unit=unit,
         target="opengl",
         variant=None,
-        entry_point="first",
+        entry_points=("first",),
         source="source",
         expanded_discovery_source="discovery",
         discovery_preprocessor=preprocessor,
@@ -282,7 +282,7 @@ def _key(**changes):
                 macros={"A": Macro(name="A", replacement="2")}
             )
         },
-        {"entry_point": None},
+        {"entry_points": ()},
         {"variant": "variant"},
         {"target": "vulkan"},
     ],
