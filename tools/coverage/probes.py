@@ -38,7 +38,7 @@ from .model import (
     tuple_element,
     tuple_of,
 )
-from .objects import Receiver, Uniforms, local_object
+from .objects import Receiver, Uniform, Uniforms, local_object
 from .rust_rotations import EXPRESSIONS as ROTATIONS
 from .rust_rotations import kernel as rotation_kernel
 from .rustgpu import SLICE_COPY
@@ -848,6 +848,17 @@ def build(
         feature.language in _TOWARD_ZERO,
         struct_result=feature.group == "glsl-std-450" and feature.name in STRUCT_FORMS,
     )
+    if feature.language == language == "gles":
+        from . import gles_image_functions
+
+        # ES requires a memory qualifier for RGBA32F. Match the direct
+        # CrossGL image so a load or a store can exercise all four channels.
+        if gles_image_functions.accepts(feature):
+            access = gles_image_functions.access(feature.name)
+            builder.uniforms.table = {
+                **builder.uniforms.table,
+                "image2D": Uniform(f"{access} image2D", "rgba32f"),
+            }
     if (
         feature.language == "rust"
         and feature.stage == "compute"

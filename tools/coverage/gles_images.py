@@ -8,7 +8,13 @@ from contextlib import ExitStack
 from functools import partial
 from typing import NamedTuple
 
-from . import gles_atomics, gles_layered, gles_units, storage_writes
+from . import (
+    gles_atomics,
+    gles_image_functions,
+    gles_layered,
+    gles_units,
+    storage_writes,
+)
 
 OPERATIONS = {
     "image" + key[0].upper() + key[1:]: key for key in gles_atomics.OPERATIONS
@@ -21,13 +27,16 @@ STORAGE = LAYERED | {
     "read-write-image",
     "array-of-images",
 }
-PROBES = set(OPERATIONS) | STORAGE
+FUNCTIONS = set(gles_image_functions.SIGNATURES)
+PROBES = set(OPERATIONS) | STORAGE | FUNCTIONS
 _IMAGE = re.compile(
     r"layout\((r32ui|rgba32f|rgba8|r32f), (?:binding = \d+|CROSSGL_BINDING\(0, [23], \d+\))\) "
-    r"(?:writeonly )?uniform (?:highp |writeonly )?(u?image2D|image3D|image2DArray|imageBuffer) (?:u0|img)(?:\[\d+\])?;"
+    r"(?:(?:read|write)only )?uniform (?:highp )?(?:(?:read|write)only )?(u?image2D|image3D|image2DArray|imageBuffer) (?:u0|img)(?:\[\d+\])?;"
 )
-_CALL = re.compile(r"\b(image(?:Atomic\w+|Load|Store))\((?:u0|img)(?:\[[01]\])?,")
-_ARRAY = re.compile(r"\b(u?int|float) (\w+)\[\];")
+_CALL = re.compile(
+    r"\b(image(?:Atomic\w+|Load|Size|Store))\((?:u0|img)(?:\[[01]\])?(?=[,)])"
+)
+_ARRAY = re.compile(r"\b(u?int|float|ivec2|vec4) (\w+)\[\];")
 _GL_UINT_IMAGE_2D = 0x9063
 _GL_IMAGE_2D = 0x904D
 _GL_TEXTURE_2D = 0x0DE1
@@ -59,6 +68,8 @@ _FORMATS = {
 
 
 def input_names(feature):
+    if feature in FUNCTIONS:
+        return tuple(name for _, name in gles_image_functions.BUFFERS[feature][:-1])
     return ("iin", "uin") if feature in OPERATIONS else ("fin",)
 
 
@@ -70,7 +81,14 @@ def remaining(source, feature, *, native):
     """Check for the exact storage interface and leave unrelated resources visible."""
     calls = _CALL.findall(source)
     write = storage_writes.by_name(feature)
-    if feature in OPERATIONS:
+    if feature in FUNCTIONS:
+        if _ARRAY.findall(source) != gles_image_functions.BUFFERS[feature]:
+            return None
+        if native and calls != [feature]:
+            return None
+        if any(call not in FUNCTIONS for call in calls):
+            return None
+    elif feature in OPERATIONS:
         if _ARRAY.findall(source) != [
             ("int", "iin"),
             ("uint", "uin"),
@@ -89,7 +107,9 @@ def remaining(source, feature, *, native):
             return None
         if any(name not in ("imageStore", "imageLoad") for name in calls):
             return None
-    if write:
+    if feature in FUNCTIONS:
+        dimension, fmt = "2D", "rgba32f"
+    elif write:
         dimension, fmt, _, _ = write[1]
     else:
         dimension, fmt = "2D", "r32ui" if feature in OPERATIONS else "r32f"
@@ -97,6 +117,11 @@ def remaining(source, feature, *, native):
     if native:
         match = _IMAGE.search(source)
         if not match or match.groups() != (fmt, spelling):
+            return None
+        if feature in FUNCTIONS and (
+            "binding = 8)" not in match[0]
+            or gles_image_functions.access(feature) not in match[0]
+        ):
             return None
         if feature in LAYERED and (
             "writeonly" not in match[0] or "binding = 4)" not in match[0]
@@ -216,26 +241,43 @@ def _storage(feature):
 
 def difference(context, driver, source, feature, *, output=False):
     """Require all output words and images to match the independent host calculation."""
+    if feature in FUNCTIONS:
+        for alternate in (False, True):
+            case = gles_image_functions.data(feature, alternate)
+            if detail := _check(context, driver, source, feature, output, case):
+                return detail
+        return ""
+    case = _atomic(feature) if feature in OPERATIONS else _storage(feature)
+    return _check(context, driver, source, feature, output, case)
+
+
+def _check(context, driver, source, feature, output, case):
     import numpy as np
 
     from . import execution, gles_compute
 
-    atomic = feature in OPERATIONS
-    dimension, fmt, images, expected, inputs, words = (
-        _atomic(feature) if atomic else _storage(feature)
+    dimension, fmt, images, expected, inputs, words = case
+    count = len(images)
+    initial = np.full(
+        words.size + execution.WORDS, execution._UNWRITTEN, dtype=np.uint32
     )
-    n, count = len(words), len(images)
-    initial = np.full(n + execution.WORDS, execution._UNWRITTEN, dtype=np.uint32)
     layout = _FORMATS[fmt]
-    slot = 0 if output else (8 if atomic else 4)
-    name = "u0" if atomic else "img"
+    slot = 0 if output else (4 if feature in STORAGE else 8)
+    name = "img" if feature in STORAGE else "u0"
     uniform = gles_layered.TYPES[dimension][1] if feature in LAYERED else layout.uniform
     spelling = _type(fmt, dimension)
     with ExitStack() as stack:
         shader = context.compute_shader(source)
         stack.callback(shader.release)
-        if _IMAGE.findall(source) != [(fmt, spelling)] or not gles_units.bound(
-            driver, shader, slot, name, count, uniform
+        declarations = list(_IMAGE.finditer(source))
+        if (
+            len(declarations) != 1
+            or declarations[0].groups() != (fmt, spelling)
+            or (
+                feature in FUNCTIONS
+                and gles_image_functions.access(feature) not in declarations[0][0]
+            )
+            or not gles_units.bound(driver, shader, slot, name, count, uniform)
         ):
             raise gles_compute._UniformMismatch(
                 f"expected {count} {fmt} image(s) at unit {slot}"
@@ -253,16 +295,18 @@ def difference(context, driver, source, feature, *, output=False):
                 raise RuntimeError(f"{fmt} upload did not round trip")
             readers.append(read)
         result, touched = gles_compute._dispatch(
-            context, shader, inputs, initial.tobytes(), None, groups=n
+            context, shader, inputs, initial.tobytes(), None, groups=len(words)
         )
         observed = [read() for read in readers]
-    if touched or result[4 * n :] != initial[n:].tobytes():
+    if touched or result[words.nbytes :] != initial[words.size :].tobytes():
         return execution._BROKEN["memory-corruption"]
-    if result[: 4 * n] != words.tobytes():
+    if result[: words.nbytes] != words.tobytes():
         message = (
             "The returned words differ from the previous image contents."
-            if atomic
-            else "Expected a zero output word."
+            if feature in OPERATIONS
+            else gles_image_functions.MISMATCH.get(
+                feature, "Expected a zero output word."
+            )
         )
         return f"{execution.DIVERGED}\n{message}"
     if feature in LAYERED:
