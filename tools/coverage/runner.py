@@ -20,6 +20,8 @@ from . import (
     linking,
     metal_reflection,
     opencl_atomics,
+    opencl_fp64,
+    opencl_wide,
     optix,
     placeholders,
     probes,
@@ -352,6 +354,8 @@ def _native_verdict(
 
 def _row_probe(feature: Feature, language: str) -> probes.Probe:
     """Build a direct input or output probe. Pairs and IR comparisons keep the original templates."""
+    if language in ("opencl", "crossgl") and opencl_wide.supports(feature):
+        return probes.build(feature, language, keep_high_word=True)
     if feature.language == "gles" and language in ("gles", "crossgl"):
         from . import gles_fragments, gles_shared
 
@@ -367,6 +371,10 @@ def _row_probe(feature: Feature, language: str) -> probes.Probe:
         if gles_shared.accepts(feature):
             source = gles_shared.source(feature.name, dialect)
             return probes.Probe(language, source, dialect.entry, dialect.suffix)
+    if language in ("opencl", "crossgl") and opencl_fp64.supports(feature):
+        dialect = probes.DIALECTS[language]
+        source, reads = opencl_fp64.kernel(feature, dialect)
+        return probes.Probe(language, source, dialect.entry, dialect.suffix, reads)
     if feature.language == "webgl" and language in ("webgl", "crossgl-es"):
         from . import webgl
 

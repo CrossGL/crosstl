@@ -428,15 +428,30 @@ The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU de
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global
 invocation ID. For signed integer atomic probes, the output is preloaded and each work-item updates
-its own slot. Increment and decrement need no additional input buffer. The host verifies the device's
+its own slot. Legacy signed updates and C11 signed fetches, exchanges and loads store the
+returned word in a separate slot. The host checks it against the original preload, independently
+of the operation's final value. Loads must leave the entire first range unchanged. A C11 probe
+uses the same ordering for the second store as the original operation.
+Loads, increments and decrements need no additional input buffer. The host verifies the device's
 atomic word size and alignment and checks native results against signed integer arithmetic before
 comparing the translation. These checks cover the resulting values. Contention and memory ordering
-require separate tests. Weak exchanges, loads without a visible result and operations on flags remain
+require separate tests. The legacy signed compare-and-swap probes cover matching and nonmatching
+operands. Their generated helper uses a strong device-scope comparison with a private expected
+word. The host checks the helper and its single call before running the entire translated source.
+Weak exchanges, loads without a visible result and operations on flags remain
 compile-only. The host checks all output words, eight guard words and every input word after the launch.
 Integer results must match bit for bit, including words that look like floating-point NaNs.
 A failed native launch or an incomplete reference leaves the probe unmeasured at runtime. After a successful
 reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
 cells do not use PoCL.
+
+The OpenCL C rows store the low and high words of each scalar `long` or `ulong`
+conversion from `float` in a `uint2`. The host computes both words from the same
+binary32 inputs. Inputs include halfway cases and values beyond 32 bits. Only
+saturating conversions receive out-of-range values, infinities and NaN. For
+`upsample(int, uint)`, the low word must match the unsigned argument and the
+high word must retain every bit of the signed argument. A failed native check
+leaves the runtime comparison unmeasured.
 
 The scalar OpenCL C calls to `fract`, `frexp`, `lgamma_r`, `modf`, `remquo` and `sincos` store both the return value
 and the value written through the private pointer in a `float2`. The host checks both lanes against
@@ -486,6 +501,13 @@ The OpenCL C vector probes check each output lane against independently computed
 array. The `shuffle` and `shuffle2` rows check both selectors, including masks with high bits set.
 Small integer-valued operands keep all three components of `cross` exact and its fourth lane must
 be zero. The vector memory checks exclude the half-precision overloads.
+
+The direct OpenCL C rows use full-width buffers for seven binary64 bit casts and the
+five `convert_double` spellings. On a little-endian 64-bit PoCL device with `cl_khr_fp64`,
+the host checks both words of each native result before comparing the translation.
+The bit casts preserve the original bits, including the sign of zero. Widening a finite
+binary32 value is exact in every rounding mode, so these checks cannot distinguish
+equivalent rounding suffixes. The pair and IR probes keep their original layouts.
 
 The eight packed byte dot products use adjacent 32-bit words. The host unpacks each byte
 with the signedness of its operand and applies saturation after adding the accumulator.

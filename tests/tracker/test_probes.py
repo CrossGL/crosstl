@@ -371,7 +371,13 @@ def test_missing_hosts_and_legacy_conditional_skips_leave_no_readback_issue(
 
 @pytest.mark.parametrize(
     "name,group",
-    [("atom_add", "atomic"), ("atomic_compare_exchange_strong", "c11-atomic")],
+    [
+        ("atom_add", "atomic"),
+        ("atom_cmpxchg", "atomic"),
+        ("atomic_cmpxchg", "atomic"),
+        ("atomic_load", "c11-atomic"),
+        ("atomic_compare_exchange_strong", "c11-atomic"),
+    ],
 )
 def test_pocl_reports_only_checked_native_atomic_updates(name, group):
     device = "opencl-pocl"
@@ -436,6 +442,19 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "native conversion differs from the expected integer words",
         ),
         (
+            "convert_long_sat_rte",
+            "explicit-conversions",
+            "convert_int_sat_rte",
+            "native 64-bit OpenCL result differs from the expected words\n"
+            "Native word 1 is 0x00000100, expected 0x00000000.",
+        ),
+        (
+            "upsample",
+            "integer",
+            "mul_hi",
+            "native 64-bit OpenCL result differs from the expected words",
+        ),
+        (
             "mul_hi",
             "integer",
             "upsample",
@@ -495,6 +514,19 @@ def test_pocl_reports_only_checked_native_atomic_updates(name, group):
             "geometric",
             "dot",
             "native vector result differs from the expected words",
+        ),
+        (
+            "as_double",
+            "as-type",
+            "as_half",
+            "native binary64 result differs from the expected words\n"
+            "Native word 1 is 0x00000001, expected 0x00000000.",
+        ),
+        (
+            "convert_double_rte",
+            "explicit-conversions",
+            "convert_float_rte",
+            "native binary64 result differs from the expected words",
         ),
     ],
 )

@@ -1,4 +1,4 @@
-"""The PoCL atomic probe owns one signed 32-bit slot per work-item."""
+"""Each PoCL work-item owns its signed atomic slot and any separate readback."""
 
 import os
 from types import SimpleNamespace
@@ -93,8 +93,12 @@ def test_every_atomic_operation_has_an_observable_distinct_output():
     for operation in operations:
         initial = np.zeros(execution.THREADS, np.uint32)
         inputs, expected = opencl_atomics.prepare(operation, initial)
-        assert bool(inputs) == (operation not in ("inc", "dec"))
-        assert not np.array_equal(initial, expected)
+        assert bool(inputs) == (operation not in ("inc", "dec", "load"))
+        if operation == "load":
+            assert np.array_equal(initial, expected)
+            assert not np.shares_memory(initial, expected)
+        else:
+            assert not np.array_equal(initial, expected)
         assert expected.dtype == np.uint32
         if operation == "cmpxchg":
             assert np.any(initial == expected)
