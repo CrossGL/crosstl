@@ -1337,6 +1337,12 @@ class OpenGLImageOperationMixin:
         rendered = [self.generate_expression(arg) for arg in args]
         if len(args) >= 2:
             rendered[1] = self.glsl_signed_coordinate_expression(args[1], rendered[1])
+            if self.is_multisample_storage_image_type(
+                self.texture_resource_type(args[0])
+            ):
+                rendered[2] = self.glsl_signed_coordinate_expression(
+                    args[2], rendered[2]
+                )
         return "{}({})".format(func_name, ", ".join(rendered))
 
     def is_integer_image_type(self, texture_type):

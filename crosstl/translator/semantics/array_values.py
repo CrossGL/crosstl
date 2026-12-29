@@ -92,7 +92,7 @@ def hoist_array_constructors(program, target) -> int:
         _DECLARATION_ONLY_TARGETS | _CPP_TARGETS
     ):
         return 0
-    hoister = _Hoister(program, target)
+    hoister = StatementHoister(program, target)
     for constant in getattr(program, "constants", None) or []:
         if isinstance(constant, A.ConstantNode):
             hoister.initializer(constant, "value", "constant")
@@ -216,7 +216,7 @@ def type_from_spelling(spelling):
     return Parser(Lexer(f"{spelling} x;").tokens).parse_type()
 
 
-class _Slot:
+class Slot:
     """How a statement evaluates one of its expressions: ``repeated`` per loop iteration, or ``conditional``."""
 
     def __init__(self, repeated=False, conditional=False):
@@ -224,7 +224,7 @@ class _Slot:
         self.conditional = conditional
 
 
-class _Hoister:
+class StatementHoister:
     def __init__(self, program, target):
         self.target = target
         self.count = 0
@@ -303,13 +303,11 @@ class _Hoister:
 
     def statement(self, node):
         hoisted, effects = [], [False]
-        once = _Slot()
+        once = Slot()
         if isinstance(node, A.BlockNode):
             self.block(node.statements)
         elif isinstance(node, A.VariableNode):
-            value = getattr(node, "initial_value", None)
-            if array_constructor_dimensions(value) is not None:
-                node.initial_value = A.ArrayLiteralNode(list(value.arguments or []))
+            self._declare(node)
             self.expression(node, "initial_value", hoisted, once, effects)
         elif isinstance(node, A.ExpressionStatementNode):
             self.expression(node, "expression", hoisted, once, effects)
@@ -320,7 +318,7 @@ class _Hoister:
             conditions = getattr(node, "else_if_conditions", None) or []
             for index in range(len(conditions)):
                 self.expression(
-                    conditions, index, hoisted, _Slot(conditional=True), effects
+                    conditions, index, hoisted, Slot(conditional=True), effects
                 )
             self.body(node, "then_branch")
             for body in getattr(node, "else_if_bodies", None) or []:
@@ -332,10 +330,10 @@ class _Hoister:
             if isinstance(init, A.ASTNode):
                 hoisted.extend(self.statement(init))
             for field in ("condition", "update"):
-                self.expression(node, field, hoisted, _Slot(repeated=True), effects)
+                self.expression(node, field, hoisted, Slot(repeated=True), effects)
             self.body(node, "body")
         elif isinstance(node, (A.WhileNode, A.DoWhileNode)):
-            self.expression(node, "condition", hoisted, _Slot(repeated=True), effects)
+            self.expression(node, "condition", hoisted, Slot(repeated=True), effects)
             self.body(node, "body")
         elif isinstance(node, A.SwitchNode):
             self.expression(node, "expression", hoisted, once, effects)
@@ -352,6 +350,12 @@ class _Hoister:
             self._walk(node, hoisted, once, effects)
         return hoisted
 
+    def _declare(self, variable):
+        """Make the array constructor that starts ``variable`` its initializer list."""
+        value = getattr(variable, "initial_value", None)
+        if array_constructor_dimensions(value) is not None:
+            variable.initial_value = A.ArrayLiteralNode(list(value.arguments or []))
+
     def initializer(self, node, field, kind):
         """Rewrite the array constructors in a shader-scope constant's or variable's initializer: members of its
         aggregate become lists, and an indexed constructor becomes the element it selects.
@@ -365,7 +369,7 @@ class _Hoister:
         hoisted = []
         self._shader_scope = True
         try:
-            self._walk(value, hoisted, _Slot(), [False])
+            self._walk(value, hoisted, Slot(), [False])
         finally:
             self._shader_scope = False
         if hoisted:
@@ -410,8 +414,8 @@ class _Hoister:
         for field, key in list(child_slots(node)):
             child = get_child(node, field, key)
             child_slot = slot
-            if _is_conditional_operand(node, field):
-                child_slot = _Slot(slot.repeated, True)
+            if is_conditional_operand(node, field):
+                child_slot = Slot(slot.repeated, True)
             # Effects of the constructor's own elements happen when the hoisted local is built, in order.
             before = effects[0]
             self._walk(child, hoisted, child_slot, effects)
@@ -426,7 +430,7 @@ class _Hoister:
                 continue
             name = self._hoist(child, shape, hoisted, child_slot, before)
             set_child(node, field, key, A.IdentifierNode(name))
-        if _has_own_effects(node):
+        if has_own_effects(node):
             effects[0] = True
 
     def _is_aggregate(self, node):
@@ -547,7 +551,7 @@ def _type_spelling(node):
     return getattr(constructed, "name", None)
 
 
-def _is_conditional_operand(node, field):
+def is_conditional_operand(node, field):
     if isinstance(node, A.TernaryOpNode):
         return field in ("true_expr", "false_expr")
     if isinstance(node, A.BinaryOpNode) and node.op in ("&&", "||"):
@@ -555,7 +559,7 @@ def _is_conditional_operand(node, field):
     return False
 
 
-def _has_own_effects(node):
+def has_own_effects(node):
     if isinstance(node, A.AssignmentNode):
         return True
     if isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"):

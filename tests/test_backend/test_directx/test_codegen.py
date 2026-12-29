@@ -5743,14 +5743,14 @@ def test_codegen_multisample_storage_image_status_loads_roundtrip_to_srv_reads(
 
     # The SRV a multisample storage image is read through takes an offset before Status.
     assert "Texture2DMS<float4> msImage : register(t0);" in hlsl
-    assert "Texture2DMSArray<uint4> counters : register(t1);" in hlsl
+    assert "Texture2DMSArray<uint> counters : register(t1);" in hlsl
     assert (
         "msImage.Load(pixel, sampleIndex, int2(0, 0), crosstl_residency_status_0)"
         in hlsl
     )
     assert (
-        "counters.Load(pixelLayer, sampleIndex, int2(0, 0), crosstl_residency_status_1)"
-        in hlsl
+        "uint4(counters.Load(pixelLayer, sampleIndex, int2(0, 0), "
+        "crosstl_residency_status_1), 0u, 0u, 1u)" in hlsl
     )
     assert "RWTexture2DMS" not in hlsl
     assert_hlsl_pixel_shader_compiles_if_available(hlsl, tmp_path)

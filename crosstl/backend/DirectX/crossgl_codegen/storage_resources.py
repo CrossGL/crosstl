@@ -65,9 +65,31 @@ class StorageResourceMixin:
             expr = expr.array
         return depth
 
+    def settle_sample_access(self, expr):
+        """Make ``image.sample[index][p]`` of a writable multisample texture ``image[p]`` with its sample beside it.
+
+        ``image[p]`` itself is sample 0.
+        """
+        if (
+            isinstance(expr.array, ArrayAccessNode)
+            and isinstance(expr.array.array, MemberAccessNode)
+            and str(expr.array.array.member) == "sample"
+            and self.is_storage_multisample_texture_type(
+                self.expression_raw_type(expr.array.array.object)
+            )
+        ):
+            expr.selected_sample = expr.array.index
+            expr.array = expr.array.array.object
+
+    def is_storage_multisample_texture_type(self, type_name):
+        return self.is_multisample_texture_type(type_name) and self.is_rw_texture_type(
+            type_name
+        )
+
     def is_storage_image_texel_access(self, expr):
         if not isinstance(expr, ArrayAccessNode):
             return False
+        self.settle_sample_access(expr)
         if not self.is_rw_texture_type(self.expression_raw_type(expr)):
             return False
         # One index after the resource-array indices selects the texel; a
@@ -88,6 +110,16 @@ class StorageResourceMixin:
     def generate_storage_image_access_parts(self, expr, is_main=False):
         image = self.generate_without_storage_index_lowering(expr.array, is_main)
         coord = self.generate_expression(expr.index, is_main)
+        if self.is_storage_multisample_texture_type(
+            self.expression_raw_type(expr.array)
+        ):
+            sample = getattr(expr, "selected_sample", None)
+            selected = (
+                "0"
+                if sample is None
+                else self.integer_texel_operand(sample, is_main=is_main)
+            )
+            coord = f"{coord}, {selected}"
         return image, coord
 
     def generate_storage_image_load(self, expr, is_main=False, narrow=True):

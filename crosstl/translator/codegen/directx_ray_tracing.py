@@ -1,5 +1,7 @@
 """Ray tracing and ray queries in the HLSL generator: system values and semantics, call arguments and types, mesh interpolation roles, exact scalars, returns and metadata attributes."""
 
+import re
+
 from ..ast import (
     BlockNode,
     DoWhileNode,
@@ -1391,14 +1393,22 @@ class DirectXRayTracingMixin:
         self.validate_hlsl_tess_factor_member_semantic_type(
             struct_name, member_name, member_type, semantic, mapped_semantic
         )
+        actual_type = self.map_type(member_type)
+        actual_base_type, array_suffix = split_array_type_suffix(actual_type)
+        if re.match(r"(?:double|u?int64_t)(?:[1-4](?:x[1-4])?)?$", actual_base_type):
+            raise DirectXRefusal(
+                f"DirectX struct '{struct_name}' member '{member_name}' has the type "
+                f"{actual_type}, and HLSL passes no 64-bit values into or out of a stage"
+            )
         expected_type = self.hlsl_output_builtin_semantic_type(mapped_semantic)
         if expected_type is None:
             return
 
-        actual_type = self.map_type(member_type)
-        actual_base_type, array_suffix = split_array_type_suffix(actual_type)
         if self.hlsl_flexible_render_target_semantic(semantic, mapped_semantic):
-            if array_suffix or not self.hlsl_render_target_type(actual_base_type):
+            # An array writes consecutive render targets.
+            if array_suffix.count("[") > 1 or not self.hlsl_render_target_type(
+                actual_base_type
+            ):
                 raise DirectXRefusal(
                     f"DirectX struct '{struct_name}' semantic '{semantic}' maps to "
                     f"'{mapped_semantic}' and requires member '{member_name}' to "

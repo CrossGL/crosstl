@@ -1384,9 +1384,19 @@ class DirectXResourceGlobalMixin:
         )
         return texture_type.startswith(("RWTexture2DMS<", "RWTexture2DMSArray<"))
 
+    def is_hlsl_read_multisample_image_type(self, texture_type):
+        """Whether ``texture_type`` is a multisample image that this output declares as a texture.
+
+        Writable ones, ``RWTexture2DMS``, need Shader Model 6.7, so a program that only reads them does without.
+        """
+        return (
+            not self.hlsl_writes_multisample_images
+            and self.is_multisample_storage_image_resource_type(texture_type)
+        )
+
     def directx_multisample_storage_image_srv_type(self, texture_type):
-        """Return a legal HLSL SRV type for unsupported multisample images."""
-        if texture_type is None:
+        """The texture type that stands for a multisample image that is only read."""
+        if texture_type is None or self.hlsl_writes_multisample_images:
             return None
         texture_text = str(texture_type)
         if "[" in texture_text and "]" in texture_text:

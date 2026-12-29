@@ -71,7 +71,6 @@ from .image_access_contracts import (
     unsupported_cube_texel_fetch_expression,
     unsupported_image_atomic_expression,
     unsupported_multisample_image_atomic_expression,
-    unsupported_multisample_image_store_expression,
     unsupported_multisample_texture_call_vector_expression,
     unsupported_multisample_texture_compare_scalar_expression,
     unsupported_multisample_texture_gather_compare_vector_expression,
@@ -1498,8 +1497,10 @@ class DirectXTextureOperationMixin:
             elif helper_name == "textureSamples":
                 helper = self.generate_texture_samples_helper(texture_type)
 
-            if helper and helper not in seen_helpers:
-                seen_helpers.add(helper)
+            # ``RWTexture2D<unorm float4>`` and ``RWTexture2D<float4>`` are one type to an overload.
+            overload = re.sub(r"<[us]norm ", "<", helper)
+            if helper and overload not in seen_helpers:
+                seen_helpers.add(overload)
                 helpers.append(helper)
 
         return "".join(helpers)
@@ -1547,9 +1548,4 @@ class DirectXTextureOperationMixin:
             operation,
             self.resource_base_type(image_type),
             self.image_atomic_zero_value(image_type),
-        )
-
-    def unsupported_multisample_image_store_call(self, image_type):
-        return unsupported_multisample_image_store_expression(
-            "DirectX", self.resource_base_type(image_type)
         )

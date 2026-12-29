@@ -7394,10 +7394,10 @@ def test_hlsl_diagnostic_scalar_vector_zero_scanner_flags_single_arg_fallbacks()
     ]
 
 
-def test_hlsl_unsupported_buffer_block_vector_members_are_refused():
+def test_hlsl_buffer_block_vector_members_with_bytes():
     shader = """
-    shader DiagnosticVectorFallbacks {
-        struct UnsupportedDiagnosticBlock {
+    shader VectorMembers {
+        struct VectorBlock {
             float flag;
             vec2 uv;
             i8vec2 precise;
@@ -7410,9 +7410,9 @@ def test_hlsl_unsupported_buffer_block_vector_members_are_refused():
             bvec2 predicates;
         };
 
-        UnsupportedDiagnosticBlock block @glsl_buffer_block(std430) @binding(77);
+        VectorBlock block @glsl_buffer_block(std430) @binding(77);
 
-        vec3 readNormal(UnsupportedDiagnosticBlock localBlock @glsl_buffer_block(std430)) {
+        vec3 readNormal(VectorBlock localBlock @glsl_buffer_block(std430)) {
             return localBlock.normal;
         }
 
@@ -7438,14 +7438,12 @@ def test_hlsl_unsupported_buffer_block_vector_members_are_refused():
     }
     """
 
-    # ByteAddressBuffer has no 8-bit access: the block is refused instead of every
-    # use being replaced by a zero vector.
-    with pytest.raises(
-        BufferBlockUnsupportedError,
-        match=r"GLSL buffer block declaration: UnsupportedDiagnosticBlock",
-    ) as error:
-        generate_code(parse_code(tokenize_code(shader)))
-    assert error.value.code == "project.translate.directx-buffer-block-unsupported"
+    # ByteAddressBuffer has no 8-bit access: the bytes are taken from their word.
+    generated_code = generate_code(parse_code(tokenize_code(shader)))
+
+    assert "crossgl_bytes_load_int2(block, 16)" in generated_code
+    assert "block.Load2(8)" in generated_code
+    assert not hlsl_scalar_vector_zero_diagnostics(generated_code)
 
 
 def test_hlsl_narrow_integer_aliases_map_to_valid_hlsl_integer_types():
@@ -18125,7 +18123,7 @@ def test_hlsl_struct_output_builtin_array_member_types_are_validated():
     code = """
     shader BadStructOutputArrayBuiltin {
         struct BadOutput {
-            vec4 colors[2] @ gl_FragColor;
+            float depths[2] @ gl_FragDepth;
         };
 
         fragment {
@@ -18136,8 +18134,31 @@ def test_hlsl_struct_output_builtin_array_member_types_are_validated():
     }
     """
 
-    with pytest.raises(ValueError, match="SV_TARGET.*float4"):
+    with pytest.raises(ValueError, match="SV_DEPTH.*float"):
         HLSLCodeGen().generate(crosstl.translator.parse(code))
+
+
+def test_hlsl_struct_output_array_members_write_consecutive_render_targets():
+    code = """
+    shader StructOutputArray {
+        struct Output {
+            vec4 colors[2] @ gl_FragColor;
+        };
+
+        fragment {
+            Output main() {
+                Output result;
+                result.colors[0] = vec4(0.0);
+                result.colors[1] = vec4(1.0);
+                return result;
+            }
+        }
+    }
+    """
+
+    generated = HLSLCodeGen().generate(crosstl.translator.parse(code))
+
+    assert "float4 colors[2]: SV_TARGET" in generated
 
 
 @pytest.mark.parametrize(
@@ -30043,14 +30064,18 @@ def test_double_data_type():
         }
     }
     """
-    try:
-        tokens = tokenize_code(code)
-        ast = parse_code(tokens)
-        generated_code = generate_code(ast)
-        print(generated_code)
-        assert "double" in generated_code
-    except SyntaxError:
-        pytest.fail("Double data type not supported.")
+    # DXC: "double(type for TEXCOORD) cannot be used as shader inputs or outputs".
+    with pytest.raises(ValueError, match="no 64-bit values into or out of a stage"):
+        generate_code(parse_code(tokenize_code(code)))
+
+    inside = code.replace("double texCoord", "float texCoord").replace(
+        "double color", "float color"
+    )
+    inside = inside.replace(
+        "input.texCoord * 2.0", "float(double(input.texCoord) * 2.0)"
+    )
+    generated_code = generate_code(parse_code(tokenize_code(inside)))
+    assert "double(input.texCoord)" in generated_code
 
 
 # Test the codegen for the shift operators("<<", ">>")
@@ -45998,7 +46023,7 @@ def test_directx_image_1d_and_1d_array_storage_operations():
     )
 
 
-def test_directx_multisample_storage_images_emit_srv_reads_and_diagnostics():
+def test_directx_multisample_storage_images_read_and_write_their_samples():
     shader = """
     shader DirectXMultisampleStorageImages {
         image2DMS colorImage @rgba16f;
@@ -46024,27 +46049,26 @@ def test_directx_multisample_storage_images_emit_srv_reads_and_diagnostics():
     ast = crosstl.translator.parse(shader)
     generated_code, refusal = hlsl_partial_output(HLSLCodeGen().generate, ast)
 
-    assert "Texture2DMS<float4> colorImage : register(t0);" in generated_code
-    assert "Texture2DMS<uint> counters : register(t1);" in generated_code
+    assert "RWTexture2DMS<float4> colorImage : register(u0);" in generated_code
+    assert "RWTexture2DMS<uint> counters : register(u1);" in generated_code
     assert (
-        "float4 touch(Texture2DMS<float4> image, Texture2DMS<uint> "
-        "counterImage, int2 pixel, int sampleIndex, float4 value, uint count)"
-        in generated_code
+        "float4 touch(RWTexture2DMS<float4> image, "
+        "RWTexture2DMS<uint> counterImage, int2 pixel, "
+        "int sampleIndex, float4 value, uint count)" in generated_code
     )
     assert "float4 oldColor = image.Load(pixel, sampleIndex);" in generated_code
     assert "uint oldCount = counterImage.Load(pixel, sampleIndex);" in generated_code
-    assert refusal.startswith("DirectX cannot lower 3 constructs: ")
-    assert "multisample image store: imageStore on RWTexture2DMS<float4>" in refusal
-    assert "multisample image store: imageStore on RWTexture2DMS<uint>" in refusal
+    assert "image.sample[sampleIndex][pixel] = (oldColor + value);" in generated_code
+    assert (
+        "counterImage.sample[sampleIndex][pixel] = (oldCount + count);"
+        in generated_code
+    )
+    assert refusal.startswith("DirectX cannot lower 1 construct: ")
     assert "multisample image atomic: imageAtomicAdd on RWTexture2DMS<uint>" in refusal
-    assert "RWTexture2DMS<float4> colorImage" not in generated_code
-    assert "RWTexture2DMS<uint> counters" not in generated_code
-    assert "RWTexture2DMS<float4> image" not in generated_code
-    assert "RWTexture2DMS<uint> counterImage" not in generated_code
     assert "InterlockedAdd" not in generated_code
 
 
-def test_directx_multisample_storage_image_arrays_emit_srv_reads_and_diagnostics():
+def test_directx_multisample_storage_image_arrays_read_and_write_their_samples():
     shader = """
     shader DirectXMultisampleStorageImageArrays {
         image2DMSArray layered @rgba16f;
@@ -46077,30 +46101,29 @@ def test_directx_multisample_storage_image_arrays_emit_srv_reads_and_diagnostics
     ast = crosstl.translator.parse(shader)
     generated_code, refusal = hlsl_partial_output(HLSLCodeGen().generate, ast)
 
-    assert "Texture2DMSArray<float4> layered : register(t0);" in generated_code
-    assert "Texture2DMSArray<uint> counters : register(t1);" in generated_code
+    assert "RWTexture2DMSArray<float4> layered : register(u0);" in generated_code
+    assert "RWTexture2DMSArray<uint> counters : register(u1);" in generated_code
     assert (
-        "float4 touchLayer(Texture2DMSArray<float4> image, "
-        "Texture2DMSArray<uint> counterImage, int3 pixelLayer, "
+        "float4 touchLayer(RWTexture2DMSArray<float4> image, "
+        "RWTexture2DMSArray<uint> counterImage, int3 pixelLayer, "
         "int sampleIndex, float4 value, uint count)" in generated_code
     )
     assert "float4 oldColor = image.Load(pixelLayer, sampleIndex);" in generated_code
     assert (
         "uint oldCount = counterImage.Load(pixelLayer, sampleIndex);" in generated_code
     )
-    assert refusal.startswith("DirectX cannot lower 3 constructs: ")
     assert (
-        "multisample image store: imageStore on RWTexture2DMSArray<float4>" in refusal
+        "image.sample[sampleIndex][pixelLayer] = (oldColor + value);" in generated_code
     )
-    assert "multisample image store: imageStore on RWTexture2DMSArray<uint>" in refusal
+    assert (
+        "counterImage.sample[sampleIndex][pixelLayer] = (oldCount + count);"
+        in generated_code
+    )
+    assert refusal.startswith("DirectX cannot lower 1 construct: ")
     assert (
         "multisample image atomic: imageAtomicAdd on RWTexture2DMSArray<uint>"
         in refusal
     )
-    assert "RWTexture2DMSArray<float4> layered" not in generated_code
-    assert "RWTexture2DMSArray<uint> counters" not in generated_code
-    assert "RWTexture2DMSArray<float4> image" not in generated_code
-    assert "RWTexture2DMSArray<uint> counterImage" not in generated_code
     assert "InterlockedAdd" not in generated_code
 
 

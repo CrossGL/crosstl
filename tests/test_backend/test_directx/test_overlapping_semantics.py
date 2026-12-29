@@ -89,7 +89,8 @@ def test_semantics_without_an_overlap_stay(tmp_path):
 
 def test_metal_zeroes_every_element_of_an_array_member(tmp_path):
     metal = translate(tmp_path, program("vertex", COUNTED), "metal")
-    assert "V{float4(0), float3(0), 0, 0, float3(0)}" in metal
+    zero = "float3(0.0)"
+    assert f"V{{float4(0.0), {', '.join([zero] * 4)}}}" in metal
 
 
 @pytest.mark.parametrize("backend", list(CHECKS))

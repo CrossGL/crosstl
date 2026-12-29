@@ -63,6 +63,10 @@ _FOUR_OFFSET_GATHERS = frozenset(
 _CUBE_SHAPES = frozenset({"TextureCube", "TextureCubeArray"})
 _MULTISAMPLE_SHAPES = frozenset({"Texture2DMS", "Texture2DMSArray"})
 _NEUTRAL_CLAMP = "0.0f"
+# An image of fewer than four components is read as ``uint4(image[p], 0u, 0u, 1u)``.
+_FOUR_COMPONENTS = re.compile(
+    r"(?:min16|min10|min12)?(?:u?int|float|half)(?:16_t|32_t)?4"
+)
 _INDEXED_LOAD = re.compile(r"^(?P<image>[A-Za-z_][A-Za-z0-9_.]*)\[(?P<index>.+)\]$")
 
 
@@ -75,6 +79,14 @@ def _read_call_parts(base_text, read_name):
         indexed = _INDEXED_LOAD.match(base_text.strip())
         if indexed is not None and split_call_text(f"f({indexed.group('index')})"):
             return f"{indexed.group('image')}.Load", [indexed.group("index")]
+    return None
+
+
+def _filled_read(base_text):
+    """``(constructor, read, fill)`` of a read whose missing components are filled in, else ``None``."""
+    constructor, arguments = split_call_text(base_text) or ("", ())
+    if len(arguments) > 1 and _FOUR_COMPONENTS.fullmatch(constructor):
+        return constructor, arguments[0], list(arguments[1:])
     return None
 
 
@@ -144,7 +156,8 @@ def hlsl_texture_residency_call(codegen, args, call_node=None):
             "no status local was declared for the read (the query is outside a function body)",
             call_node,
         )
-    parts = _read_call_parts(base_text, _call_name(read))
+    filled = _filled_read(base_text)
+    parts = _read_call_parts(filled[1] if filled else base_text, _call_name(read))
     callee = parts[0] if parts else ""
     receiver, _, method = callee.rpartition(".")
     if not receiver or method not in _STATUS_FORMS:
@@ -167,6 +180,8 @@ def hlsl_texture_residency_call(codegen, args, call_node=None):
         )
     texel_text = codegen.generate_expression(texel)
     read_text = join_call_text(callee, arguments)
+    if filled:
+        read_text = join_call_text(filled[0], [read_text, *filled[2]])
     # The comma sits in the condition of ?:, where DXC does not mistake it for a constructor list (-Wcomma-in-init).
     return f"(({texel_text} = {read_text}, true) ? int({status}) : 0)"
 

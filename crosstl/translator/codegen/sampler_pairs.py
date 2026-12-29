@@ -61,6 +61,10 @@ from ..ast import (
     UnaryOpNode,
 )
 from ..semantics.rewrite import call
+from .depth_texture_copies import (
+    copy_function_of_mixed_textures,
+    has_mixed_textures,
+)
 from .image_access_contracts import (
     TEXTURE_COMPARE_INTRINSIC_NAMES,
     TEXTURE_GATHER_COMPARE_INTRINSIC_NAMES,
@@ -1168,6 +1172,14 @@ def lower_combined_sampler_pairs(ast, target):
     return lowered, lowering.records
 
 
+def _surveyed(ast, target):
+    survey = _Lowering(ast, target)
+    survey.collect()
+    survey.scan()
+    survey.propagate()
+    return survey
+
+
 def canonicalize_separate_textures(
     ast, target=None, depth_for_compares=False, plain_for_reads=False
 ):
@@ -1180,8 +1192,8 @@ def canonicalize_separate_textures(
 
     ``depth_for_compares`` (MSL, whose ``sample_compare`` exists only on ``depth2d`` and friends) also declares a
     colour texture that any operation depth-compares as the depth texture, with its helper parameters; plain reads
-    of it widen the scalar depth back to ``(d, 0, 0, 1)``. A helper parameter that receives both a depth and a colour
-    texture would need one copy per type and is refused under ``target``.
+    of it widen the scalar depth back to ``(d, 0, 0, 1)``. A function whose parameter receives both depth and colour
+    textures gets a copy for the depth textures.
 
     ``plain_for_reads`` (Slang, whose ``Texture2D`` has the comparisons too) declares a depth texture that is also
     sampled, gathered or fetched without a comparison as the colour texture, whose reads return four components.
@@ -1189,17 +1201,16 @@ def canonicalize_separate_textures(
     """
     if not isinstance(ast, ASTNode) or not hasattr(ast, "global_variables"):
         return ast
-    survey = _Lowering(ast, target)
-    survey.collect()
-    survey.scan()
-    survey.propagate()
+    survey = _surveyed(ast, target)
+    if depth_for_compares and has_mixed_textures(survey):
+        ast = deepcopy(ast)
+        while copy_function_of_mixed_textures(_surveyed(ast, target)):
+            pass
+        survey = _surveyed(ast, target)
     retypes = survey.texture_retypes(depth_for_compares, plain_for_reads)
     if not retypes and not _has_separate_types(ast):
         return ast
-    lowering = _Lowering(deepcopy(ast), target)
-    lowering.collect()
-    lowering.scan()
-    lowering.propagate()
+    lowering = _surveyed(deepcopy(ast), target)
     retypes = lowering.texture_retypes(depth_for_compares, plain_for_reads)
     for resource, base in retypes.items():
         _set_type(resource.node, _with_base_type(_type_of(resource.node), base))

@@ -117,16 +117,12 @@ void main() {
 
 @pytest.mark.parametrize("target", OTHERS)
 def test_the_null_initializer_of_glsl(tmp_path, target):
-    """WGSL starts every workgroup with zeros."""
-    if target not in ("opengl", "wgsl"):
-        with pytest.raises(WorkgroupInitializerError):
-            translate(tmp_path, GLSL, target, ".comp")
-        return
+    """WGSL starts every workgroup with zeros; in the other targets the first invocation writes them."""
     code = translate(tmp_path, GLSL, target, ".comp")
     assert len(re.findall(r"shared .* = \{\};", code)) == 3 * (target == "opengl")
-    if target == "wgsl":
-        (values,) = kernel_values(tmp_path, GLSL, target, [("I", [9] * 4)], 1, ".comp")
-        assert values == [9, 8, 7, 6]
-    elif validators.available("glsl"):
+    if target == "opengl" and validators.available("glsl"):
         verdict = validators.validate("glsl", code, "compute")
         assert verdict.accepted, verdict.log[:500]
+    elif target in VALUE_TARGETS:
+        (values,) = kernel_values(tmp_path, GLSL, target, [("I", [9] * 4)], 1, ".comp")
+        assert values == [9, 8, 7, 6]

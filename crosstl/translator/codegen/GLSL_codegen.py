@@ -10957,7 +10957,7 @@ class GLSLCodeGen(
             coord = self.glsl_signed_coordinate_expression(args[1])
             texture_type = self.texture_resource_type(args[0])
             if len(args) >= 3 and self.is_multisample_storage_image_type(texture_type):
-                sample = self.generate_expression(args[2])
+                sample = self.glsl_signed_coordinate_expression(args[2])
                 load_expr = f"imageLoad({image_name}, {coord}, {sample})"
             else:
                 load_expr = f"imageLoad({image_name}, {coord})"
@@ -10970,7 +10970,7 @@ class GLSLCodeGen(
             coord = self.glsl_signed_coordinate_expression(args[1])
             texture_type = self.texture_resource_type(args[0])
             if len(args) >= 4 and self.is_multisample_storage_image_type(texture_type):
-                sample = self.generate_expression(args[2])
+                sample = self.glsl_signed_coordinate_expression(args[2])
                 value_arg = args[3]
             else:
                 sample = None

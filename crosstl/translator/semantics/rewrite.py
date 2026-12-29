@@ -358,6 +358,11 @@ def is_pure(expr, pure_functions=frozenset()) -> bool:
         )
     if isinstance(expr, A.UnaryOpNode):
         return expr.op not in ("++", "--") and is_pure(expr.operand, pure_functions)
+    if isinstance(expr, A.TernaryOpNode):
+        return all(
+            is_pure(operand, pure_functions)
+            for operand in (expr.condition, expr.true_expr, expr.false_expr)
+        )
     if isinstance(expr, (A.CastNode, A.PointerReinterpretNode)):
         return is_pure(expr.expression, pure_functions)
     if isinstance(expr, A.FunctionCallNode):
