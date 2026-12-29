@@ -243,10 +243,28 @@ read overlapping windows of 3, 4 or 16 floats starting at the invocation index. 
 and infinities exercise every component of those windows. The expected result of `is_nan`
 requires at least one NaN, while `is_finite` requires every component to be finite.
 
-The WGSL `workgroupBarrier` probe runs one workgroup of 64 invocations on lavapipe. Invocation 32
-publishes a tagged input word in workgroup memory and every invocation combines it with its own word.
+The WGSL `workgroupBarrier`, HLSL and Slang `GroupMemoryBarrierWithGroupSync` and SPIR-V
+`OpControlBarrier` probes each run one workgroup of 64 invocations on lavapipe.
+SPIR-V uses the assembly glslang produces for GLSL's `barrier()` probe. Keeping the
+opcode with weaker memory semantics or using a memory fence alone cannot prove the
+exchange. Invocation 32 publishes a tagged input word in workgroup memory and every
+invocation combines it with its own word. WGSL `storageBarrier` and HLSL and Slang
+`DeviceMemoryBarrierWithGroupSync` publish through output word 64.
+The host also checks this word, and the checker
+verifies that both pointers refer to it and that the barrier orders storage buffer memory.
+Slang and rust-gpu can put separate device fences on both sides of a workgroup
+rendezvous. The checker requires matching fences for that form.
+In HLSL and Slang, `AllMemoryBarrierWithGroupSync` publishes two distinct words in one invocation,
+one in workgroup memory and one in the output buffer. Each lane returns both in
+separate halves of its result. The checker verifies that both writes precede the
+wait and both reads follow it. A workgroup barrier between storage fences also
+satisfies this check. None of these exchanges tests image ordering.
 The host checks each native result and all unused output words. The SPIR-V check follows the writer
 to the shared read so barriers added for initialization cannot stand in for the one under test.
+Direct HLSL checks on WARP inspect DXC's listing of each signed DXIL module before dispatch.
+Both storage views must be four-byte UAVs at the expected bindings. The writer must
+rejoin all lanes before they read its words, with group synchronization and the
+memory ordering required by the exchange. WARP and Vulkan retain separate evidence.
 If the translation omits the required synchronization, the checker withholds dispatch to avoid a race.
 A verified native exchange can establish the defect, but the pair earns no execution count.
 An unrecognized memory layout or control flow leaves the comparison unmeasured.
