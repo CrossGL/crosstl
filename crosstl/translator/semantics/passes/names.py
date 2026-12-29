@@ -6,6 +6,7 @@ free function, and that each type, function and identifier a body names exists.
 
 from __future__ import annotations
 
+from ...codegen.spirv_inline_requirements import INLINE_REQUIREMENT_ATTRIBUTES
 from ...workgroup_operations import WORKGROUP_COLLECTIVES
 from .. import declared_types
 from ..array_pointer_parameters import point_array_parameters
@@ -41,6 +42,11 @@ from ..local_structs import hoist_local_structs
 from ..math_constants import lower_double_math_constants
 from ..matrix_array_lists import assign_matrix_lists
 from ..metal_half_unpacks import METAL_HALF_UNPACKS, lower_metal_half_unpacks
+from ..module_requirements import (
+    EXECUTION_MODES,
+    drop_module_requirements,
+    refuse_execution_modes,
+)
 from ..narrow_float_atomics import add_narrow_floats_in_words
 from ..one_dimensional_textures import widen_one_dimensional_arrays
 from ..overloaded_functions import rename_enum_overloads, rename_overloaded_functions
@@ -115,6 +121,10 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     drop_host_functions(program, report.target)
     lower_exported_opencl_math(program, report)
+    if report.may_use(INLINE_REQUIREMENT_ATTRIBUTES):
+        drop_module_requirements(program, report.target)
+    if report.may_use(EXECUTION_MODES):
+        refuse_execution_modes(program, report.target)
     if report.may_use(("char",)):
         write_character_literals(program, report.target)
     if report.may_use(("string",)):
