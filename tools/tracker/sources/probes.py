@@ -19,6 +19,7 @@ from tools.coverage import (
     gles_counters,
     gles_images,
     gles_samplers,
+    gles_shared,
     ir,
     linking,
     pairs,
@@ -445,6 +446,14 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
             and message
             == "native shared atomic results differ from the expected values"
         )
+    if name in gles_shared.PROBES:
+        check = "native shared probe failed the host check: "
+        return probe.category == "compute" and (
+            (message == check + execution._BROKEN["memory-corruption"] and not detail)
+            or (
+                message == check + execution.DIVERGED and detail == gles_shared.MISMATCH
+            )
+        )
     if name in gles_counters.PROBES:
         check = "native counter probe failed the host check: "
         return probe.category == "function" and (
@@ -532,6 +541,12 @@ def _readback_failure(
             return True
         partial = "its native probe leaves output lanes unwritten"
     elif host == ("opencl", "opencl-pocl"):
+        from tools.coverage import opencl_conversions
+
+        if message == opencl_conversions.MISMATCH:
+            return probe.category == "function" and opencl_conversions.checked(
+                probe.name, probe.group
+            )
         if message == "native atomic update did not produce the expected changes":
             from tools.coverage import opencl_atomics
 

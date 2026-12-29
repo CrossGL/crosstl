@@ -39,6 +39,7 @@ __all__ = [
     "PRECISE_EVALUATION_REFUSALS",
     "PreciseEvaluationMixin",
     "PreciseEvaluationUnsupportedError",
+    "declaration_is_precise",
     "function_evaluates_precisely",
     "precisely_evaluated_functions",
     "refuse_precise_evaluation",
@@ -84,7 +85,8 @@ def _modifier_names(node):
     return names
 
 
-def _marked_precise(node) -> bool:
+def declaration_is_precise(node) -> bool:
+    """Return whether a declaration has the precise attribute or qualifier."""
     return "precise" in _modifier_names(node)
 
 
@@ -120,7 +122,7 @@ def function_evaluates_precisely(function) -> bool:
     """Whether ``function``, a parameter, or a declaration in its body is marked ``precise``."""
     if function is None:
         return False
-    if _marked_precise(function):
+    if declaration_is_precise(function):
         return True
     roots = (
         getattr(function, "parameters", None) or getattr(function, "params", None),
@@ -130,7 +132,7 @@ def function_evaluates_precisely(function) -> bool:
         if root is None:
             continue
         for value in _contained_nodes(root):
-            if _marked_precise(value):
+            if declaration_is_precise(value):
                 return True
     return False
 

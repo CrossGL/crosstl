@@ -268,11 +268,31 @@ def test_storage_readback_requires_the_right_descriptor_and_format():
         [dict(record, count=2)],
         [dict(record, type=vulkan_resources.SAMPLED)],
         [dict(record, dimension="1D")],
-        [dict(record, format="rgba32f")],
-        [dict(record, format="r32ui")],
+        [dict(record, count=2, format="rgba32f")],
+        [dict(record, format=None)],
+        [dict(record, format="Unknown")],
+        [dict(record, dimension="1D", format="rgba32f")],
+        [dict(record, type=vulkan_resources.SAMPLED, format="rgba32f")],
     ):
-        with pytest.raises(InterfaceChanged, match="Expected one"):
+        with pytest.raises(InterfaceChanged, match="Expected one") as error:
             vulkan_resources.after_store(records, "2D", "rgba8", 0, bytes([83]) * 4)
+        assert not isinstance(error.value, vulkan_resources.StorageFormatChanged)
+
+
+@pytest.mark.parametrize("fmt", ["Rgba32f", "R32ui", "Unknown"])
+def test_only_an_explicit_image_format_conflicts_with_the_view(fmt):
+    element = "%uint" if fmt == "R32ui" else "%float"
+    text = _module(
+        _bound("t", 2),
+        f"%img = OpTypeImage {element} 2D 0 0 0 2 {fmt}\n"
+        "%p = OpTypePointer UniformConstant %img\n%t = OpVariable %p UniformConstant\n",
+    )
+    records = vulkan_resources.declarations(text)
+    with pytest.raises(InterfaceChanged, match="Expected one") as error:
+        vulkan_resources.after_store(records, "2D", "rgba8", 0, bytes([83]) * 4)
+    assert isinstance(error.value, vulkan_resources.StorageFormatChanged) == (
+        fmt != "Unknown"
+    )
 
 
 def test_multisampled_images_are_cleared_and_have_one_level(tmp_path):

@@ -174,6 +174,12 @@ failures keep the original example until the report changes. A passing
 job that skipped the affected step cannot resolve the issue. If only one
 run identified a failing step, that step must still pass on a later run.
 
+When the next scheduled run is still running, an identical job and step
+that already failed again can move an eligible report ahead of tied
+reports from the same workflow. This requires unique job and step names
+on first attempts from the same repository and branch. An unfinished run
+cannot create a new finding, change a diagnosis or close an issue.
+
 The daily tracker reads the published coverage branch and the newest
 completed scheduled or manual run on `main` with usable artifacts for each
 of Corpus and Fuzz. A run that failed its checks can still supply results.

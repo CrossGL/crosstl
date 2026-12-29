@@ -1,6 +1,6 @@
 """How each language's reference compiler lowers a probe to SPIR-V, which :mod:`.semantic`, :mod:`.decorations`,
 :mod:`.execution` and :mod:`.spirv_input` compare and run, and the parts of that SPIR-V a host must not see: the
-capabilities rust-gpu declares and the counter buffers DXC declares that the module never uses.
+capabilities and extensions rust-gpu declares and the counter buffers DXC declares that the module never uses.
 """
 
 from __future__ import annotations
@@ -219,14 +219,57 @@ def with_scalar_layout(assembly: str) -> str:
 _CAPABILITY = re.compile(r"^[ \t]*OpCapability (\w+)[ \t]*\n", re.M)
 
 
+# Although lavapipe can create a pipeline after capability trimming,
+# vkCreateShaderModule also requires the device to enable each declared
+# extension (VUID-VkShaderModuleCreateInfo-pCode-08742). Only consider
+# rust-gpu features with a known capability requirement. Never infer that
+# debug instructions or the Vulkan memory model are unused.
+_EXTENSION = re.compile(r'^[ \t]*OpExtension "(\w+)"[ \t]*\n', re.M)
+_EXTENSION_CAPABILITIES = {
+    "SPV_EXT_shader_atomic_float_add": {"AtomicFloat32AddEXT", "AtomicFloat64AddEXT"},
+    "SPV_EXT_shader_atomic_float_min_max": {
+        "AtomicFloat16MinMaxEXT",
+        "AtomicFloat32MinMaxEXT",
+        "AtomicFloat64MinMaxEXT",
+    },
+    "SPV_EXT_shader_stencil_export": {"StencilExportEXT"},
+    "SPV_KHR_fragment_shader_barycentric": {"FragmentBarycentricKHR"},
+    "SPV_KHR_ray_query": {"RayQueryKHR", "RayTraversalPrimitiveCullingKHR"},
+    "SPV_KHR_ray_tracing": {"RayTracingKHR", "RayTraversalPrimitiveCullingKHR"},
+    "SPV_KHR_ray_tracing_position_fetch": {
+        "RayQueryPositionFetchKHR",
+        "RayTracingPositionFetchKHR",
+    },
+    "SPV_KHR_shader_clock": {"ShaderClockKHR"},
+}
+
+
+def _retire_extensions(candidate: str, removed: set[str]) -> str:
+    """Drop a declaration only with its last capability in the same validation batch."""
+    # Both kinds of declaration precede the memory model. Avoid scanning
+    # or rewriting any instructions and source strings after it.
+    header, model, body = candidate.partition("OpMemoryModel")
+    remaining = set(_CAPABILITY.findall(header))
+    unused = {
+        name
+        for name, required in _EXTENSION_CAPABILITIES.items()
+        if removed & required and not remaining & required
+    }
+    if not unused:
+        return candidate
+    header = _EXTENSION.sub(lambda m: "" if m[1] in unused else m[0], header)
+    return header + model + body
+
+
 def without_unused_capabilities(assembly: str) -> str:
-    """``assembly`` without each capability that spirv-val accepts it without.
+    """``assembly`` without unused capabilities and their optional Rust extensions.
 
     rust-gpu compiles every probe with all of ``rustgpu.CAPABILITIES`` enabled and removes only the ones it knows how
     to prove unused. A Vulkan module may only declare capabilities the device enables (Vulkan 1.4,
     VUID-VkShaderModuleCreateInfo-pCode-08740), and lavapipe will not create a pipeline from one that declares more.
     spirv-val requires every capability an instruction, type, decoration or built-in of the module needs, so what it
-    accepts is what the module uses. Leave invalid inputs intact for the final validation diagnostic.
+    accepts is what the module uses. Validate dropping a corresponding extension in the same batch.
+    Leave invalid inputs intact for the final validation diagnostic.
     """
     target = validators.spirv_environment([assembly])
     assemble, validate = validators.command("spirv-as"), validators.command("spirv-val")
@@ -246,6 +289,9 @@ def without_unused_capabilities(assembly: str) -> str:
             candidate = assembly
             for found in batch:
                 candidate = candidate[: found.start()] + candidate[found.end() :]
+            # Extension declarations follow all capabilities, so retiring
+            # them cannot move a capability still to be checked.
+            candidate = _retire_extensions(candidate, {found[1] for found in batch})
             if valid(candidate):
                 assembly = candidate
             elif len(batch) > 1:

@@ -1,5 +1,7 @@
 """Phases of ``MetalToCrossGLConverter.render_program``: per-program state, declaration preparation, the shader header, types, globals, functions and the final support-code substitution."""
 
+from itertools import count
+
 from ..color_attachments import (
     enumerator_index_values,
     framebuffer_fetch_struct_names,
@@ -179,6 +181,9 @@ class MetalProgramRenderingMixin:
             "__operator_" in name and not name.endswith("__operator_call")
             for name in self.user_function_overloads_by_name
         )
+        for enum in getattr(ast, "enums", []) or []:
+            if isinstance(enum, EnumNode):
+                self.register_metal_enum_arithmetic_contract(enum)
         self.prepare_value_template_materializations(ast, effective_functions)
         self.prepare_alias_template_resolution(ast, typedefs)
         self.prepare_metal_source_overload_transport(ast)
@@ -263,6 +268,10 @@ class MetalProgramRenderingMixin:
         # Static constants resolve eagerly; constructor calls in their
         # initializers need the constructor contracts.
         self.prepare_metal_constructor_contracts(structs)
+        hoist_local_enums(ast, self.refuse_import)
+        enums = getattr(ast, "enums", []) or []
+        # A static constant may have the value of an enumerator.
+        self.name_program_enums(enums)
         self.collect_struct_static_constants(structs)
         self.wide_vector_reserved_names.update(
             self.map_struct_name(struct_node.name)
@@ -277,8 +286,6 @@ class MetalProgramRenderingMixin:
         )
         self.local_aggregate_reserved_names.update(self.struct_name_map.values())
         self.local_aggregate_reserved_names.update(self.wide_vector_reserved_names)
-        hoist_local_enums(ast, self.refuse_import)
-        enums = getattr(ast, "enums", []) or []
         for enum in enums:
             if isinstance(enum, EnumNode):
                 self.register_metal_enum_arithmetic_contract(enum)
@@ -309,6 +316,23 @@ class MetalProgramRenderingMixin:
             code += "\n"
         return structs, enums, code
 
+    def name_program_enums(self, enums):
+        """``[(enum, its name in CrossGL)]``, after recording how the enumerators are spelled."""
+        names = {enum.name for enum in enums if isinstance(enum, EnumNode)}
+        candidates = (f"MetalAnonymousEnum{index}" for index in count())
+        unused = (name for name in candidates if name not in names)
+        named = [
+            (enum, enum.name or next(unused))
+            for enum in enums
+            if isinstance(enum, EnumNode)
+        ]
+        # Unscoped enumerators are names of the enclosing scope; CrossGL spells them E::A.
+        self.unscoped_enumerator_owners = unscoped_enumerator_owners(named)
+        self.enumerator_names = {
+            (name, member) for enum, name in named for member, _value in enum.members
+        }
+        return named
+
     def render_program_enums_and_structs(
         self,
         code,
@@ -318,31 +342,7 @@ class MetalProgramRenderingMixin:
         """Emit the enums and the struct declarations."""
         if enums:
             code += "    // Enums\n"
-            used_enum_names = {
-                enum.name for enum in enums if isinstance(enum, EnumNode) and enum.name
-            }
-            anonymous_enum_index = 0
-            emitted_enums = []
-            for enum in enums:
-                if isinstance(enum, EnumNode):
-                    enum_name = enum.name
-                    if not enum_name:
-                        while True:
-                            candidate = f"MetalAnonymousEnum{anonymous_enum_index}"
-                            anonymous_enum_index += 1
-                            if candidate not in used_enum_names:
-                                enum_name = candidate
-                                used_enum_names.add(candidate)
-                                break
-                    emitted_enums.append((enum, enum_name))
-            # Unscoped enumerators are names of the enclosing scope; CrossGL spells them E::A.
-            self.unscoped_enumerator_owners = unscoped_enumerator_owners(emitted_enums)
-            self.enumerator_names = {
-                (enum_name, member)
-                for enum, enum_name in emitted_enums
-                for member, _value in enum.members
-            }
-            for enum, enum_name in emitted_enums:
+            for enum, enum_name in self.name_program_enums(enums):
                 code += f"    enum {enum_name}{self.enum_storage_suffix(enum)} {{\n"
                 # An enumerator is in scope from its own definition on, also in a scoped enum's later
                 # initializers (C++17 [basic.scope.pdecl]/3): ``enum class W { P = 2, Q = P + 3 }``.
