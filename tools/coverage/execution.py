@@ -133,6 +133,9 @@ from .storage_writes import image_update
 # it can dispatch, then yields indexed verdicts from run(items, scratch, workers).
 _DIRECT = {"gles": gles_compute, "opencl": opencl_compute, "webgl": webgl}
 
+# Runtime comparisons and driver links can both launch native compiler processes.
+DEFAULT_WORKERS = 4
+
 # The languages the harness runs, with the suffix it reads each one's sources from (tests/conformance/cases.py).
 SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spvasm"}
 # The languages that run as the SPIR-V their reference compiler lowers them to, HLSL only where the selected runtimes
@@ -2514,7 +2517,9 @@ def _judge_wgsl_pair(result, records, index, floating) -> tuple[Result, bool]:
     )
 
 
-def run(results: list[Result], runtimes: str = "available", workers: int = 4):
+def run(
+    results: list[Result], runtimes: str = "available", workers: int = DEFAULT_WORKERS
+):
     """Execute every :func:`executable` result where a runtime is available; return the results and the runtimes.
 
     ``runtimes`` is the harness's selection: ``available``, or a comma-separated list of runtime ids. A translation
