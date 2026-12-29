@@ -6,3 +6,6 @@
 - Slang: the member behind a structure of 64-bit and 32-bit numbers (`struct Part { double a; float b; };`) is read at its byte, for Metal and HLSL input. Slang starts it in the padding of the structure.
 - Metal input: arrays of arrays of packed vectors (`packed_float3 p[2][2]`), structures with packed vectors inside other structures, and structures with `half` matrices or 64-bit integers that a target places elsewhere are translated. They were refused.
 - Metal input: `constant half3& v`, `constant ushort3& v` and other vectors of three 8- or 16-bit numbers are read at Metal's bytes in Vulkan and WGSL output, and in OpenGL with `narrow_buffer_layout="source"`. A block with such values that these targets cannot read as the host wrote them is refused.
+- Metal input: `constant bool2& v`, `bool3` and `bool4` have one byte for each flag. The second and later ones were read at the wrong bytes.
+- WGSL: a Metal `constant` structure with an array of one small vector or structure, such as `float2 a[1]`, is read from registers. The output was invalid, since a uniform's elements must be 16 bytes apart.
+- WGSL: a structure behind a `float3` in a Metal `constant` structure, as in `struct S { float3 v; Part part; }`, is read at Metal's byte 16. The output was invalid, since WGSL placed it at byte 12.

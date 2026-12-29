@@ -178,6 +178,86 @@ struct S { packed_float2 a; Lobe lobe; float b; Lobe lobes[2]; };"""
 
 @pytest.mark.parametrize("target", TARGETS)
 @pytest.mark.parametrize(
+    "vector, flags",
+    [("bool2", (0, 1)), ("bool3", (1, 0, 1)), ("bool4", (0, 1, 1, 0))],
+)
+def test_a_constant_vector_of_flags(tmp_path, target, vector, flags):
+    """The host fills one byte for each flag, and the bytes behind them can hold anything."""
+    lanes = [f"s.{lane}" for lane, _flag in zip("xyzw", flags)]
+    data = bytes(flags).ljust(16, b"\xff")
+    parameter = f"constant {vector}& s"
+    assert _read(
+        tmp_path,
+        target,
+        "",
+        parameter,
+        [*lanes, "s[i + 1]"],
+        data,
+        **_source_layout(target),
+    ) == [*flags, flags[1]]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize(
+    "structures, member, element",
+    [
+        ("struct Part { float a; };", "Part list[1]", "list[0].a"),
+        ("struct Part { float b[1]; float a; };", "Part list[1]", "list[i].a"),
+        ("struct Part { float a; };", "Part list[1][1]", "list[0][i].a"),
+        ("", "float2 list[1]", "list[i].y"),
+        ("", "float2x2 list[1]", "list[i][1].y"),
+        ("", "float list[1]", "list[i]"),
+    ],
+)
+def test_an_array_of_one_element_in_a_constant_structure(
+    tmp_path, target, structures, member, element
+):
+    """Metal keeps the elements less than 16 bytes apart, which WGSL allows in no uniform."""
+    at = {"float list[1]": 0, "float2x2 list[1]": 3}.get(member, 1)
+    at = 0 if structures == "struct Part { float a; };" else at
+    values = [float(value) for value in range(1, 9)]
+    assert _read(
+        tmp_path,
+        target,
+        f"{structures} struct S {{ {member}; float4 last; }};",
+        "constant S& s",
+        [f"s.{element}", "s.last.z"],
+        struct.pack("<8f", *values),
+    ) == [values[at], 7.0]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize(
+    "members, data",
+    [
+        ("float3 v; Part part;", (1, 2, 3, 0, 4)),
+        ("float4 a; float3 v; Part part;", (9, 9, 9, 9, 1, 2, 3, 0, 4)),
+        ("float3 v; Part part; float4 b;", (1, 2, 3, 0, 4, 0, 0, 0, 9)),
+        ("uint2 a; uint2 b; float3 v; Part part;", (9, 9, 9, 9, 1, 2, 3, 0, 4)),
+        ("float3 v; Part part; Part next[1];", (1, 2, 3, 0, 4, 5)),
+    ],
+)
+@pytest.mark.parametrize("part", ["float n;", "Kind n;"])
+def test_a_structure_behind_three_lanes_of_a_constant_structure(
+    tmp_path, target, members, data, part
+):
+    """A ``float3`` takes 16 bytes in Metal, and WGSL places the next member at its byte 12."""
+    words = [
+        struct.pack("<i" if part == "Kind n;" and at == 4 + data.index(1) else "<f", n)
+        for at, n in enumerate(data)
+    ]
+    assert _read(
+        tmp_path,
+        target,
+        f"enum Kind {{ LOW, HIGH = 4 }}; struct Part {{ {part} }}; struct S {{ {members} }};",
+        "constant S& s",
+        ["s.v.x", "s.v[i + 2]", "float(s.part.n)"],
+        b"".join(words) + bytes(-4 * len(words) % 16),
+    ) == [1.0, 3.0, 4.0]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize(
     "parameter, value", [("constant S& s", "s"), ("constant S* s", "s[0]")]
 )
 def test_aligned_structures_in_structures(tmp_path, target, parameter, value):
