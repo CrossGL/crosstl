@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..aggregate_calls import store_aggregate_calls
 from ..aggregate_equality import lower_aggregate_equality
+from ..assigned_places import write_after_assignments
 from ..assignment_order import mark_assignment_order
 from ..assignments_in_order import settle_assignment_order
 from ..atomic_fences import lower_atomic_fences
@@ -111,6 +112,7 @@ def run(program, report, entry_point=None) -> None:
     if lower_enum_values(program, report.target, source=report.source):
         # An enumeration that is a number now has a number's zero.
         zero_empty_scalar_initializers(program, report.target)
+    write_after_assignments(program, report.target)
     if lower_local_references(program, report.target):
         write_to_chosen_places(program, report.target)
     share_overlapping_references(program, report.target)
