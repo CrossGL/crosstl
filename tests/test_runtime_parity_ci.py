@@ -207,7 +207,7 @@ def test_metal_compares_and_copies_binary64_on_a_device():
         row["adapter"] == "metal" for row in parity["strategy"]["matrix"]["include"]
     )
     setup = _step(parity, "Install the Metal Python bindings")
-    check = _step(parity, "Run binary64 copies and comparisons on Metal")
+    check = _step(parity, "Run binary64 copies, comparisons and conversions on Metal")
     assert parity["steps"].index(setup) < parity["steps"].index(check)
     for step in (setup, check):
         assert step["if"] == "matrix.adapter == 'metal'"
@@ -218,6 +218,7 @@ def test_metal_compares_and_copies_binary64_on_a_device():
     assert {arg for arg in command if arg.startswith("tests/")} == {
         "tests/test_translator/test_metal_double_copies.py::test_metal_moves_nan_payloads_subnormals_and_signed_zero",
         "tests/test_translator/test_metal_double_comparisons.py::test_metal_comparisons",
+        "tests/test_translator/test_metal_double_conversions.py::test_metal_conversions",
     }
 
 

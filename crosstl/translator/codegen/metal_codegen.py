@@ -49,6 +49,7 @@ from ..ray_query_vocabulary import RAY_QUERY_CONSTANTS
 from ..refusals import MetalRefusal
 from ..resource_identity import resource_identity_marker
 from ..semantics.hub_types import iter_functions
+from ..semantics.metal_double_copies import copy_double_words
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..structure_conversions import (
     StructureConversionKind,
@@ -1418,6 +1419,8 @@ class MetalCodeGen(
             self.collect_metal_constant_conversion_operators(self.all_functions(ast))
         )
         restore_static_initializer_helpers(self, ast, scoped_ast)
+        if getattr(ast, "metal_retry_double_words", False):
+            copy_double_words(scoped_ast)
         return scoped_ast
 
     def render_program(self, ast, target_stage=None):
