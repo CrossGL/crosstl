@@ -91,6 +91,7 @@ from crosstl.backend.Metal.member_lowering_layers import (
 )
 from crosstl.backend.Metal.mpp_matmul2d import lower_matmul2d_operations
 from crosstl.backend.Metal.name_patterns import any_name
+from crosstl.backend.Metal.numeric_limits_constants import fold_numeric_limits_constants
 from crosstl.backend.Metal.orphaned_explicit_specializations import (
     prune_orphaned_explicit_specializations,
 )
@@ -24006,7 +24007,8 @@ def _project_template_materialization_for_artifact(
                 late_template_replacements,
             )
         materialized = preprocessor._evaluate_static_assertions(materialized)
-    # Every concrete body exists now; read value variable templates at their uses.
+    # Every concrete body exists now; read value variable templates and ``numeric_limits`` at their uses.
+    materialized = fold_numeric_limits_constants(preprocessor, materialized)
     materialized = materialize_value_variable_templates(preprocessor, materialized)
     # Member lowering writes every member of a materialized struct specialization; one that no entry reaches
     # can name a helper specialization nothing materialized (`get_twiddle<float>` in a dead `write_strided`).
