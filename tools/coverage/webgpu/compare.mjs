@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [native, translated, input, sizes, outputCount, layout] = JSON.parse(readFileSync(0, 'utf8'));
+const [native, translated, input, sizes, outputCount, layout, singleGroup] = JSON.parse(readFileSync(0, 'utf8'));
 // Bind exactly the input and output lengths that the Vulkan harness sees.
 const translationOnly = native === null;
 const readbackOnly = translationOnly || translated === null;
@@ -58,7 +58,8 @@ async function execute(code, constants = {}) {
   const pass = encoder.beginComputePass();
   pass.setPipeline(pipeline);
   pass.setBindGroup(0, group);
-  pass.dispatchWorkgroups(election ? 1 : lanes);
+  // Rust's synchronized exchange and WGSL election each run all 64 lanes together.
+  pass.dispatchWorkgroups(election || singleGroup ? 1 : lanes);
   pass.end();
   encoder.copyBufferToBuffer(output, 0, readback, 0, size);
   if (inputSize) encoder.copyBufferToBuffer(source, 0, readback, size, inputSize);

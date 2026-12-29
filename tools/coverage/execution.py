@@ -1802,7 +1802,7 @@ def _pass(
 # naga 30 writes ArrayStride on these Workgroup arrays, which spirv-val rejects under
 # VUID-StandaloneSpirv-None-10684. Both WGSL programs still have to pass naga and Tint.
 # These six constructs have a WGSL reference with one input and one invocation per workgroup.
-# For specialization-array-size a native Vulkan reference can also check a WGSL translation.
+# Selected native Vulkan references can also check a WGSL translation.
 _WGSL_SHARED_ARRAYS = frozenset(
     {
         "barrier-in-loop",
@@ -1919,26 +1919,33 @@ def _mixed_wgsl(result: Result) -> bool:
 
 
 def _wgsl_array_output(result: Result) -> bool:
-    """Pairs whose translated specialization array has one invocation per workgroup."""
+    """Pairs with a known input buffer and workgroup size on both runtimes."""
     feature = result.feature
-    if not (
-        result.direction == PAIR
-        and result.into == "wgsl"
-        and not result.reference
-        and feature.language in {"glsl", "gles", "slang", "spirv"}
+    if result.direction != PAIR or result.into != "wgsl" or result.reference:
+        return False
+    if (
+        feature.language in {"glsl", "gles", "slang", "spirv"}
         and feature.category == "compute"
         and feature.name == "specialization-array-size"
         and input_buffers(result.sources[0]) == ("fin",)
     ):
+        size = 1
+    elif (
+        feature.name == "workgroup_memory_barrier_with_group_sync"
+        and lanes.rust_group_barrier(feature)
+        and input_buffers(result.sources[0]) == ("uin",)
+    ):
+        size = THREADS
+    else:
         return False
-    # Dispatch only literal unit groups. A shader with another layout, host overrides
-    # or nested block comments keeps the ordinary Vulkan check.
+    # Dispatch only literal matching groups. A shader with another layout,
+    # host overrides or nested block comments keeps the ordinary Vulkan check.
     source = re.sub(r"//[^\r\n]*", "", result.sources[1])
     sizes = re.findall(r"@\s*workgroup_size\s*\(([^)]*)\)", source)
     return bool(
         "/*" not in result.sources[1]
         and len(sizes) == 1
-        and re.fullmatch(r"\s*1[ui]?(?:\s*,\s*1[ui]?){0,2}\s*", sizes[0])
+        and re.fullmatch(rf"\s*{size}[ui]?(?:\s*,\s*1[ui]?){{0,2}}\s*", sizes[0])
     )
 
 
@@ -2051,7 +2058,23 @@ def _judge_wgsl_output(result, records, index, floating) -> tuple[Result, bool]:
     if not (native.get("inputSHA256") == translated.get("inputSHA256") == digest):
         return checked, False
     bits = words.tolist()
-    values, reason = tint.translation(result.sources[1], bits, count)
+    if lanes.rust_group_barrier(result.feature):
+        # rust_sync.kernel gives each writer a distinct tag and reads the peer
+        # half a workgroup away. A faulty reference cannot judge the translation.
+        tagged = words[:THREADS] + np.arange(THREADS, dtype=np.uint32) * 16
+        peer = np.roll(tagged ^ 1, THREADS // 2)
+        if (
+            floating
+            or exact is not None
+            or within is not None
+            or not np.array_equal(reference[:THREADS], peer)
+        ):
+            return checked, False
+        values, reason = tint.translation(
+            result.sources[1], bits, count, single_group=True
+        )
+    else:
+        values, reason = tint.translation(result.sources[1], bits, count)
     if values is None:
         missing = " (no Vulkan adapter)" if reason == "no Vulkan adapter" else ""
         return (

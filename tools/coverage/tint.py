@@ -90,10 +90,13 @@ def readback(source: str, words: list[int], count: int) -> tuple[list[int] | Non
 
 
 def translation(
-    source: str, words: list[int], count: int
+    source: str, words: list[int], count: int, *, single_group: bool = False
 ) -> tuple[list[int] | None, str]:
     """Read all the WGSL translation's output words, then the input buffer after dispatch."""
-    return _readback((None, source, words, {}, count), count + len(words))
+    request = (None, source, words, {}, count)
+    if single_group:
+        request += (None, True)
+    return _readback(request, count + len(words))
 
 
 def election(source: str, count: int) -> tuple[list[int] | None, str]:
