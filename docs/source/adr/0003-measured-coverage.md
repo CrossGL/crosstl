@@ -325,7 +325,7 @@ and version alongside the glslang diagnostic. In the translation matrix, the dri
 own ES probe alongside the shader translated from the recorded source language. Without such a driver
 these probes stay untested.
 
-The OpenCL C rows run scalar-buffer compute probes on a PoCL CPU device with PyOpenCL. Each pair uses the
+The OpenCL C rows run compute probes with known storage layouts on a PoCL CPU device with PyOpenCL. Each pair uses the
 same device and input words. Each launch gets fresh buffers. Most use 64 work-groups of one work-item. The host
 accepts a known layout with up to three global input buffers and one output buffer, indexed by the global
 invocation ID. For signed integer atomic probes, the output is preloaded and each work-item updates
@@ -338,6 +338,13 @@ Integer results must match bit for bit, including words that look like floating-
 A failed native launch or an incomplete reference leaves the probe unmeasured at runtime. After a successful
 reference, a rejected translation, a changed input or guard, or different results count as wrong. Matrix
 cells do not use PoCL.
+
+The scalar OpenCL C calls to `fract`, `lgamma_r`, `remquo` and `sincos` store both the return value
+and the value written through the private pointer in a `float2`. The host checks both lanes against
+the same binary32 inputs. These include both signs of the quotient and of the gamma function.
+Only the native sine, cosine and log gamma checks use an absolute tolerance. The comparison
+between kernels remains bitwise for these finite outputs. A helper outside the recognized
+layouts leaves the probe compile-only.
 
 The OpenCL work-item query probes use a one-dimensional grid with zero offsets and one work-item per
 group. The host checks linear IDs and the default values of queries for the inactive dimension.
