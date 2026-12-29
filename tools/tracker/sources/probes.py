@@ -114,6 +114,7 @@ class _Probe:
     check: str = ""
     group: str = ""
     reference_compiler: str = ""
+    validation_target: str = ""
 
     def uniform_failure(self) -> bool:
         """This reference uses uniform arrays instead of the input row's storage buffers."""
@@ -358,6 +359,9 @@ def _report(
         lines = probe.reason.splitlines()
         detail = (matrix and first.runtime) or _reference_check(probe.reason)
         cause = " ".join(lines[:2]) if detail else lines[0]
+        if probe.runtime and probe.validation_target:
+            compiler = validators.SLANG_SOURCE_TARGETS[probe.validation_target]
+            cause += f" (slangc output checked as {probe.validation_target.upper()} by {compiler})"
         groups[cause].append(probe.description())
     listed = []
     for reason, names in sorted(
@@ -854,6 +858,7 @@ def rows(
         for feature in row.get("features", ()):
             name = feature["name"]
             detail = _stable(feature.get("detail") or "")
+            target = feature.get("validation_target")
             probe = _Probe(
                 language,
                 direction,
@@ -861,6 +866,15 @@ def rows(
                 feature["category"],
                 detail,
                 group=feature.get("group", ""),
+                validation_target=(
+                    target
+                    if language == "slang"
+                    and feature.get("validator", row.get("validator")) == "slangc"
+                    and feature["outcome"] == "supported"
+                    and isinstance(target, str)
+                    and target in validators.SLANG_SOURCE_TARGETS
+                    else ""
+                ),
             )
             if timed_out(row, feature):
                 groups[make_key("probe", language, "validator")].append(

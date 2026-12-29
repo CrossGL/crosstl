@@ -156,6 +156,17 @@ def _verdict(result: Result) -> dict:
             else {}
         ),
         **({"rust_profile": result.rust_profile} if result.rust_profile else {}),
+        # Slang's alternate source targets pass a second compiler. Keep the
+        # static profile distinct from any runtime attempted on the row.
+        **(
+            {"validation_target": result.feature.target}
+            if not result.into
+            and language == "slang"
+            and result.validator == "slangc"
+            and result.outcome == "supported"
+            and result.feature.target in validators.SLANG_SOURCE_TARGETS
+            else {}
+        ),
         **(
             {"reference_compiler": slang_dst.COMPILERS}
             if slang_dst.accepts(result)
