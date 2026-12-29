@@ -145,6 +145,9 @@ for _target in ("opengl", "vulkan"):
 # The WGSL generator writes these itself, the sign bit as a test of one bit.
 MISSING["wgsl"] -= _names("signbit fmin3 fmax3")
 
+for _target in ("opencl", "rust"):
+    MISSING[_target] |= {"frexp.f"}
+
 # Targets with a way to compute a function in the order it is written, which the error bounds of
 # :mod:`.special_functions` rest on. WGSL and Mojo have none.
 PRECISE_TARGETS = frozenset(
@@ -446,6 +449,14 @@ _COMPONENTS = {
 for _name, _operator in zip(_RELATIONS.split(), ("<", "<=", ">", ">=", "==", "!=")):
     _COMPONENTS[_name] = ("fiub", "B", "T x, T y", f"return x {_operator} y;")
 _COMPONENTS["not"] = ("b", "B", "T x", "return !x;")
+# HLSL writes the exponent to a variable of the operand's type.
+_COMPONENTS["frexp.f"] = (
+    *_COMPONENTS["frexp"][:2],
+    "T x, out T exponent",
+    _COMPONENTS["frexp"][3]
+    .replace("exponent = 0;", "exponent = 0.0;")
+    .replace("int(field) - shift", "T(int(field) - shift)"),
+)
 # The bits of a binary64 value as one 64-bit integer, over its two 32-bit words.
 _COMPONENTS["doubleBitsToLong"] = (
     "f64",
@@ -916,6 +927,8 @@ class _Calls(ScopedWalker):
             return
         if name == "mix":
             name = "mix.b" if types[-1].kind == "b" else name
+        if name == "frexp" and types[-1].kind == "f":
+            name = "frexp.f"
         if name == "select" and types[-1].kind != "b":
             return
         double = f"{name}.d"

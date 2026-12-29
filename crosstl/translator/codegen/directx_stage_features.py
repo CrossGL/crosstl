@@ -275,7 +275,7 @@ class DirectXStageFeatureMixin:
         return calls
 
     def validate_hlsl_derivative_stage_calls(self, func, shader_type):
-        if shader_type in {None, "fragment"}:
+        if shader_type in {None, "fragment"} or id(func) in self.hlsl_quad_entry_ids:
             return
 
         calls = self.hlsl_derivative_calls(func)

@@ -25,6 +25,11 @@ _HLSL_EXACT_WAVE_SIZE_RE = re.compile(
     r"\[\s*WaveSize\s*\(\s*[^,\]]+\s*\)\s*\]",
     re.IGNORECASE,
 )
+# Compute, mesh and amplification shaders have derivatives from Shader Model 6.6.
+_HLSL_DERIVATIVE_RE = re.compile(
+    r"\b(?:dd[xy](?:_fine|_coarse)?|fwidth)\s*\("
+    r"|\.(?:Sample(?:Bias|Cmp|CmpBias)?|CalculateLevelOfDetail(?:Unclamped)?)\s*\("
+)
 # Base vertex and instance are vertex input semantics from Shader Model 6.8.
 _HLSL_DRAW_BASE_RE = re.compile(
     r"(?<!:):\s*SV_Start(?:Vertex|Instance)Location0?\b", re.IGNORECASE
@@ -82,6 +87,7 @@ _DXC_PROFILE_RE = re.compile(r"^(?P<stage>[a-z]+)_(?P<major>\d+)_(?P<minor>\d+)$
 _DXC_NATIVE_16_BIT_MINIMUM_PROFILE = (6, 2)
 _DXC_EXACT_WAVE_SIZE_MINIMUM_PROFILE = (6, 6)
 _DXC_DRAW_BASE_MINIMUM_PROFILE = (6, 8)
+_DXC_COMPUTE_DERIVATIVES_MINIMUM_PROFILE = (6, 6)
 _DXC_NATIVE_16_BIT_ARGUMENTS = ("-enable-16bit-types",)
 _DIRECTX_TARGET_PROFILES = ("directx-11", "directx-12")
 _DIRECTX_12_TARGET_PROFILES = ("directx-12",)
@@ -243,6 +249,15 @@ def minimum_shader_model(source: str, stage: str = "lib") -> tuple[int, int] | N
     # shaders and libraries can consume the draw parameters.
     if stage in {"vs", "lib"} and _HLSL_DRAW_BASE_RE.search(code):
         minimum_profile = max(minimum_profile or (0, 0), _DXC_DRAW_BASE_MINIMUM_PROFILE)
+    # The derivatives in a file with a pixel shader may all be that shader's.
+    if (
+        stage in {"cs", "ms", "as"}
+        and _HLSL_DERIVATIVE_RE.search(code)
+        and "SV_Target" not in code
+    ):
+        minimum_profile = max(
+            minimum_profile or (0, 0), _DXC_COMPUTE_DERIVATIVES_MINIMUM_PROFILE
+        )
     return minimum_profile
 
 

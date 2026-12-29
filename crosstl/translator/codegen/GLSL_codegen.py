@@ -11048,23 +11048,13 @@ class GLSLCodeGen(
                 return self.unsupported_dynamic_texel_fetch_offset_call(
                     func_name, texture_type
                 )
-            return None
+            return self.signed_texel_fetch_expression(func_name, args)
 
         if is_texel_fetch_basic_operation(func_name) and len(args) >= 3:
             texture_type = self.texture_resource_type(args[0])
             if self.is_cube_texture_resource_type(texture_type):
                 return self.unsupported_cube_texel_fetch_call(func_name, texture_type)
-            if any(
-                self.glsl_expression_is_unsigned(argument) for argument in args[1:3]
-            ):
-                rendered = [self.generate_expression(args[0])]
-                rendered.extend(
-                    self.glsl_signed_coordinate_expression(argument)
-                    for argument in args[1:3]
-                )
-                rendered.extend(self.generate_expression(arg) for arg in args[3:])
-                return f"{func_name}({', '.join(rendered)})"
-            return None
+            return self.signed_texel_fetch_expression(func_name, args)
 
         if is_projected_texture_operation(func_name) and args:
             texture_type = self.resource_base_type(self.texture_resource_type(args[0]))
