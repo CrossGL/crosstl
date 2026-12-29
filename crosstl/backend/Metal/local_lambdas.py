@@ -252,21 +252,6 @@ def _free_identifiers(masked: str):
         yield match.group(), match.start()
 
 
-def _is_changed(masked: str, name: str) -> bool:
-    """Whether ``masked`` may change ``name``: an assignment, ``&name``, a method call or a call argument.
-
-    So may the same of a conditional that can choose ``name``, and a reference to it.
-    """
-    path = rf"(?<![\w.]){re.escape(name)}\b(?:\s*(?:\.\s*\w+|\[[^\[\]]*\]))*"
-    return bool(
-        re.search(rf"{path}\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--|\()", masked)
-        or re.search(rf"(?:\+\+|--|(?<![\w\])&\s])\s*&)\s*{path}", masked)
-        or re.search(rf"[(,]\s*{path}\s*(?=[,)])", masked)
-        or re.search(rf"[?:]\s*{path}\s*(?=[:,)])", _chosen_objects(masked))
-        or re.search(rf"&\s*\w+\s*(?:=[^;]*?|\(|\{{)\s*{path}\s*[;:)}}]", masked)
-    )
-
-
 def _chosen_objects(masked: str) -> str:
     """The conditionals in parentheses that ``masked`` writes to, takes the address of or calls something with."""
     found = []
@@ -283,6 +268,21 @@ def _chosen_objects(masked: str) -> str:
             ):
                 found.append(text)
     return " ".join(found)
+
+
+def _is_changed(masked: str, name: str) -> bool:
+    """Whether ``masked`` may change ``name``: an assignment, ``&name``, a method call or a call argument.
+
+    So may the same of a conditional that can choose ``name``, and a reference to it.
+    """
+    path = rf"(?<![\w.]){re.escape(name)}\b(?:\s*(?:\.\s*\w+|\[[^\[\]]*\]))*"
+    return bool(
+        re.search(rf"{path}\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--|\()", masked)
+        or re.search(rf"(?:\+\+|--|(?<![\w\])&\s])\s*&)\s*{path}", masked)
+        or re.search(rf"[(,]\s*{path}\s*(?=[,)])", masked)
+        or re.search(rf"[?:]\s*{path}\s*(?=[:,)])", _chosen_objects(masked))
+        or re.search(rf"&\s*\w+\s*(?:=[^;]*?|\(|\{{)\s*{path}\s*[;:)}}]", masked)
+    )
 
 
 class _FunctionRewrite:
