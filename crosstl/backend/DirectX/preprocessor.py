@@ -28,6 +28,10 @@ from .macro_expansion import (
 )
 
 PRESERVED_SYSTEM_INCLUDE_SENTINEL = "__CROSSGL_HLSL_PRESERVED_INCLUDE__ "
+# A literal that is not closed runs to the end of the text.
+LITERAL_RE = re.compile(
+    r""""[^"\\]*(?:\\.?[^"\\]*)*"?|'[^'\\]*(?:\\.?[^'\\]*)*'?""", re.DOTALL
+)
 HEADER_EXTENSIONS = (".h", ".hh", ".hpp", ".hxx", ".cuh", ".hlsli", ".fxh", ".slangh")
 # ``\w`` on a str pattern is exactly ``str.isalnum()`` or ``_``.
 IDENTIFIER_CONTINUATION_RE = re.compile(r"\w*")
@@ -783,16 +787,8 @@ class HLSLPreprocessor:
         return identifier, len(identifier)
 
     def _read_string(self, text: str, start: int) -> Tuple[str, int]:
-        quote = text[start]
-        i = start + 1
-        while i < len(text):
-            if text[i] == "\\":
-                i += 2
-                continue
-            if text[i] == quote:
-                return text[start : i + 1], i - start + 1
-            i += 1
-        return text[start:], len(text) - start
+        literal = LITERAL_RE.match(text, start).group()
+        return literal, len(literal)
 
     def _stringize(self, value: str) -> str:
         collapsed = re.sub(r"\s+", " ", value.strip())
