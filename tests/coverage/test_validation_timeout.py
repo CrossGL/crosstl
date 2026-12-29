@@ -21,7 +21,7 @@ def test_timeout_hides_only_the_path(monkeypatch, tmp_path):
         assert options["timeout"] == validators.TIMEOUT
         raise subprocess.TimeoutExpired(arguments, options["timeout"])
 
-    monkeypatch.setattr(subprocess, "run", timeout)
+    monkeypatch.setattr(validators, "_run_compiler", timeout)
     verdict = validators.run(
         [str(tmp_path / "private" / "nvcc"), "input.cu"], str(tmp_path)
     )

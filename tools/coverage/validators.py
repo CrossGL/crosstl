@@ -12,8 +12,10 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -260,6 +262,34 @@ def available(language: str, target: str = "") -> bool:
     return not missing(language, target)
 
 
+def _run_compiler(
+    arguments: list[str], *, cwd: str, env: dict[str, str] | None, timeout: int
+) -> subprocess.CompletedProcess[str]:
+    """Limit the whole compiler invocation, including the programs a driver launches."""
+    if os.name != "posix":
+        return subprocess.run(
+            arguments, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout
+        )
+    with subprocess.Popen(
+        arguments,
+        cwd=cwd,
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as driver:
+        try:
+            stdout, stderr = driver.communicate(timeout=timeout)
+        finally:
+            # A driver such as hipcc may leave children holding files or pipes. Signal
+            # only its private process group, before the context reaps the leader.
+            if driver.returncode is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(driver.pid, signal.SIGKILL)
+        return subprocess.CompletedProcess(arguments, driver.returncode, stdout, stderr)
+
+
 def run(
     arguments: list[str],
     cwd: str,
@@ -270,10 +300,8 @@ def run(
     the log leaves out standard output, where slangc lists the SPIR-V it failed to validate ahead of the error.
     """
     try:
-        result = subprocess.run(
+        result = _run_compiler(
             arguments,
-            capture_output=True,
-            text=True,
             timeout=TIMEOUT,
             cwd=cwd,
             env={**os.environ, **environment} if environment else None,
