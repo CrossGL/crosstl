@@ -257,7 +257,7 @@ def test_vertex_struct_array_member_is_refused():
     ],
 )
 def test_unsigned_primitive_built_ins_are_signed_records(semantic, builtin, tmp_path):
-    # Vulkan requires a signed 32-bit Layer, ViewportIndex and PrimitiveId; the uint member converts on each access.
+    # Vulkan requires a signed 32-bit Layer, ViewportIndex and PrimitiveId; the uint member converts on each store.
     structs = _VERTEX + f"\nstruct Primitive {{\n    uint value @ {semantic};\n}}"
     code = _rust(
         _mesh(
@@ -271,5 +271,92 @@ def test_unsigned_primitive_built_ins_are_signed_records(semantic, builtin, tmp_
         )
     )
     assert f"#[spirv({builtin}, per_primitive_ext)] prims_value: &mut [i32; 1]" in code
-    assert "prims_value[0] = (((prims_value[0] as u32) + 1) as i32);" in code
+    assert "let prims_value_local: u32 = 1;" in code
+    assert "prims_value[0] = (prims_value_local as i32);" in code
+    assert "prims_value[0] = ((prims_value_local + 1) as i32);" in code
+    assert code.count("prims_value[0]") == 2
     _assert_mesh_crate_compiles(code, tmp_path)
+
+
+def _point_output(body):
+    return _rust(
+        _mesh(
+            "@ vertices out Vertex verts[3], @ indices out uint idx[3], uint li @ SV_GroupIndex",
+            "SetMeshOutputCounts(3, 3); verts[0].position = vec4(0.0);" + body,
+            topology="point",
+        )
+    )
+
+
+def test_mesh_reuses_only_the_reaching_store_and_evaluates_it_once(tmp_path):
+    code = _point_output(
+        "uint idx_local = 0u; uint j = li; idx[0] = j++; idx[1] = 1u; "
+        "idx[0] += idx[0]; idx[2] = idx[0] + idx_local;"
+    )
+    assert code.count("idx[0]") == 2
+    assert code.count("idx[1]") == code.count("idx[2]") == 1
+    assert "idx_local_2" in code
+    assert code.count("j += 1;") == 1
+    _assert_mesh_crate_compiles(code, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "idx[1] = idx[0];",
+        "idx[0] = 1u; idx[1] = idx[2];",
+        "idx[0] = 1u; idx[li] = 0u; idx[2] = idx[0];",
+        "if (li == 0u) { idx[0] = 1u; } idx[1] = idx[0];",
+        "idx[0] = 1u; idx[1] = idx[li];",
+    ],
+)
+def test_unproven_mesh_reads_are_refused(body):
+    with pytest.raises(RustLoweringRefused, match="write-only in Vulkan"):
+        _point_output(body)
+
+
+@pytest.mark.parametrize("mode", ["inout", "out"])
+def test_mesh_call_writes_the_updated_local_back_to_the_output(mode, tmp_path):
+    update = "n += 1u;" if mode == "inout" else "n = 2u;"
+    code = _rust(
+        _mesh(
+            "@ vertices out Vertex verts[3], @ indices out uint idx[3]",
+            "SetMeshOutputCounts(3, 3); verts[0].position = vec4(0.0); "
+            "idx[0] = 1u; idx[1] = next(idx[0]); idx[2] = idx[0];",
+            topology="point",
+            extra=f"uint next({mode} uint n) {{ {update} return n; }}",
+        )
+    )
+    assert code.count("idx[0] = idx_local;") == 2
+    assert code.index("next(&mut idx_local)") < code.rindex("idx[0] = idx_local;")
+    assert "idx[2] = idx_local;" in code
+    _assert_mesh_crate_compiles(code, tmp_path)
+
+
+def test_mesh_store_overrides_helper_write_to_same_slot(tmp_path):
+    code = _rust(
+        _mesh(
+            "@ vertices out Vertex verts[3], @ indices out uint idx[3]",
+            "SetMeshOutputCounts(3, 3); verts[0].position = vec4(0.0); "
+            "idx[0] = 0u; idx[0] = next(idx[0]); idx[1] = idx[0];",
+            topology="point",
+            extra="uint next(inout uint n) { n += 1u; return n + 1u; }",
+        )
+    )
+    assert code.count("idx[0]") == 2
+    assert code.count("next(&mut idx_local)") == 1
+    assert "idx[1] = idx_local_2;" in code
+    _assert_mesh_crate_compiles(code, tmp_path)
+
+
+def test_mesh_whole_array_call_does_not_leave_a_stale_element():
+    with pytest.raises(RustLoweringRefused, match="whole-array"):
+        _rust(
+            _mesh(
+                "@ vertices out Vertex verts[3], @ indices out uint idx[3]",
+                "SetMeshOutputCounts(3, 3); verts[0].position = vec4(0.0); "
+                "idx[0] = 0u; idx[1] = next(idx); idx[2] = idx[0];",
+                topology="point",
+                extra="uint next(inout uint n[3]) { n[0] += 1u; return n[0]; }",
+            )
+        )
