@@ -121,7 +121,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e . numpy==2.5.4 moderngl==5.13.0 glcontext==3.1.0 \
-            pytest==9.2.0 pyopencl==2026.1.5 pocl-binary-distribution==7.2
+            pytest==9.2.0 pyopencl==2026.1.5 pocl-binary-distribution==7.2 "PyYAML>=6,<7"
 
       - name: Install pinned Linux DXC
         uses: ./.github/actions/install-linux-dxc
@@ -694,7 +694,7 @@ jobs:
       - name: Install CrossTL
         run: |
           python -m pip install --upgrade pip
-          pip install -e . numpy==2.5.4 pyobjc-framework-Metal==12.2.2
+          pip install -e . numpy==2.5.4 pyobjc-framework-Metal==12.2.2 "PyYAML>=6,<7"
 
       - name: Restore upstream feature sources
         uses: ./.github/actions/coverage-sources
