@@ -1,9 +1,10 @@
 """Integer scalars combined with a matrix, converted to the matrix's component type.
 
-HLSL, MSL and desktop GLSL convert an integer scalar that a matrix is added to, subtracted from, multiplied or divided
-by: ``m * 2``, ``m += i``, ``1 - m``. GLSL ES, WGSL and Rust convert nothing. :func:`convert_matrix_scalar_operands`
-writes the conversion out for them: ``m * 2.0``, ``m += float(i)``. GLSL and GLSL ES output share a target name here,
-so desktop GLSL output has the conversion too.
+HLSL and desktop GLSL convert an integer scalar that a matrix is added to, subtracted from, multiplied or divided by:
+``m * 2``, ``m += i``, ``1 - m``. GLSL ES, WGSL and Rust convert nothing. :func:`convert_matrix_scalar_operands` writes
+the conversion out for them: ``m * 2.0``, ``m += float(i)``. GLSL and GLSL ES output share a target name here, so
+desktop GLSL output has the conversion too. Metal converts no operand of a matrix, not even a ``half``:
+:mod:`.matrix_element_types` handles it.
 """
 
 from __future__ import annotations
