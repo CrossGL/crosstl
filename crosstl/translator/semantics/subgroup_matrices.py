@@ -948,9 +948,11 @@ def lower_subgroup_matrices(program, target) -> None:
     native = target == "metal" or is_native(program)
     if native:
         _store_results(program)
-    if (
-        (not native or _needs_lowering(program, target))
-        and not reads_lanes(program)
-        and matrices_can_be_written(program, target)
-    ):
+    if (native and not _needs_lowering(program, target)) or reads_lanes(program):
+        return
+    if matrices_can_be_written(program, target):
         Matrices(program, target).run()
+    elif not is_native(program):
+        from .warp_matrices import lower_warp_matrices
+
+        lower_warp_matrices(program, target)

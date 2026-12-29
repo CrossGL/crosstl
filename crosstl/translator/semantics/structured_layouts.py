@@ -109,7 +109,7 @@ __all__ = [
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 # D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES
 DIRECT3D_ELEMENT_LIMIT = 2048
-# Slang declares HLSL's structured buffers and keeps their element layout.
+# Slang declares HLSL's structured buffers and keeps their element layout, see :func:`keeps_layout`.
 _HLSL_RULE_TARGETS = HLSL_TARGETS | {"slang"}
 CUDA_TARGETS = frozenset({"cuda", "hip"})
 OPENCL_TARGETS = frozenset({"opencl"})
@@ -136,6 +136,7 @@ _RULE_NAMES = {
     "opencl": "OpenCL C",
     "mojo": "Mojo",
     "rust": "rust-gpu",
+    "slang": "Slang's scalar layout",
 }
 # The OpenGL generator stores the struct elements of global buffers as scalarized struct copies itself
 # (glsl_hlsl_structured); buffer parameters are lowered here.
@@ -252,6 +253,7 @@ class _Shape:
             kind=self.kind,
             lanes=self.lanes,
             source=self.source,
+            bits=self.bits,
             spacing=self.spacing,
         )
 
@@ -271,11 +273,9 @@ class _Shape:
         if self.form in ("struct", "union"):
             return self.name
         if self.form == "matrix":
-            return (
-                f"mat{self.count}"
-                if self.count == self.lanes
-                else f"mat{self.count}x{self.lanes}"
-            )
+            shape = f"{self.count}" if self.count == self.lanes else ""
+            shape = shape or f"{self.count}x{self.lanes}"
+            return f"{'f16mat' if self.bits == 16 else 'mat'}{shape}"
         if self.element.form != "array" and self.words <= _MAX_ARRAY_WORDS:
             return f"{self.element.type_text()}[{self.count}]"
         raise StructuredLayoutUnsupportedError(
@@ -348,8 +348,14 @@ def _opaque_layout(opaque, rules):
 @lru_cache(maxsize=None)
 def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
     """``(size, alignment, leaves)`` of ``shape`` under ``rules`` (``hlsl``, ``std430``, ``metal``,
-    ``cuda``, ``mojo`` or ``rust``); leaves are ``(offset, size)`` pairs of its scalars.
+    ``cuda``, ``mojo``, ``rust`` or ``slang``); leaves are ``(offset, size)`` pairs of its scalars.
+
+    ``slang`` is Slang's ``ScalarDataLayout`` in SPIR-V. It is HLSL's, except that the member behind a structure or an
+    array of structures starts in the padding at its end: ``y`` of ``struct { struct { uint64_t a; float b; } x;
+    float y; }`` is at byte 12.
     """
+    if rules == "slang" and shape.form not in ("array", "struct"):
+        rules = "hlsl"
     if shape.form == "union":
         # HLSL, GLSL and SPIR-V output stores a union as a vector of its words, whose size is its alignment in the
         # source; a C++ target keeps the union.
@@ -369,13 +375,14 @@ def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
         packed = shape.packed and rules == "metal"
         return _opaque_layout(shape.opaque, "hlsl" if packed else rules)
     if shape.form == "matrix" and shape.spacing == 1:
-        return _opaque_layout(("f", 32, shape.lanes, shape.count), rules)
+        return _opaque_layout(("f", shape.bits, shape.lanes, shape.count), rules)
     if shape.form in ("array", "matrix"):
         element = shape.element or shape.column
         size, alignment, leaves = _layout(element, rules)
         stride = _round(_round(size, alignment), element.spacing)
+        end = stride - size if rules == "slang" else 0
         return (
-            stride * shape.count,
+            stride * shape.count - end,
             max(alignment, shape.spacing),
             tuple(
                 (index * stride + offset, width)
@@ -395,7 +402,9 @@ def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
     if rules == "metal":
         alignment = max(alignment, shape.alignment)
     alignment = max(alignment, shape.spacing)
-    return _round(offset, alignment), alignment, tuple(leaves)
+    if rules != "slang":
+        offset = _round(offset, alignment)
+    return offset, alignment, tuple(leaves)
 
 
 def metal_alignment(struct, context) -> int:
@@ -482,6 +491,19 @@ def _same_layout(shape: _Shape, target_rules: str) -> bool:
         _round(source_size, source_alignment) == _round(target_size, target_alignment)
         and source_leaves == target_leaves
     )
+
+
+def keeps_layout(shape: _Shape, target) -> bool:
+    """Whether the storage buffers of ``target`` hold elements of ``shape`` in the layout of its source.
+
+    A structured buffer of Slang has HLSL's layout in Direct3D. In SPIR-V it has std430's or, by declaration, Slang's
+    scalar layout (:func:`_mark_scalar_elements`).
+    """
+    if target == "slang" and not (
+        _same_layout(shape, "std430") or _same_layout(shape, "slang")
+    ):
+        return False
+    return _same_layout(shape, layout_rules_of(target))
 
 
 class _Shapes:
@@ -1735,6 +1757,20 @@ def exceeds_direct3d_element(stride) -> bool:
     return stride > DIRECT3D_ELEMENT_LIMIT
 
 
+def layout_rules_of(target) -> str:
+    """The rules by which ``target`` lays out the elements of its storage buffers."""
+    for targets, rules in (
+        (CUDA_TARGETS, "cuda"),
+        (OPENCL_TARGETS, "opencl"),
+        (MOJO_TARGETS, "mojo"),
+        (RUST_TARGETS, "rust"),
+        (_HLSL_RULE_TARGETS, "hlsl"),
+    ):
+        if target in targets:
+            return rules
+    return "std430"
+
+
 def _word_reason(source, target_rules, oversized):
     if oversized:
         return f"takes more than the {DIRECT3D_ELEMENT_LIMIT} bytes of a Direct3D structured buffer element"
@@ -1752,34 +1788,30 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
     if found is None:
         return None
     slot, var_type, element_type, source = found
-    if target in CUDA_TARGETS:
-        target_rules = "cuda"
-    elif target in OPENCL_TARGETS:
-        target_rules = "opencl"
-    elif target in MOJO_TARGETS:
-        target_rules = "mojo"
-    elif target in RUST_TARGETS:
-        target_rules = "rust"
-    else:
-        target_rules = "hlsl" if target in _HLSL_RULE_TARGETS else "std430"
+    target_rules = layout_rules_of(target)
     if target == "slang":
         _mark_scalar_elements(declaration, element_type, shapes[source])
     kind = "buffer parameter" if inline else "structured buffer"
     context = f"{kind} {declaration.name}"
-    if source == target_rules and target not in HLSL_TARGETS:
+    if source == target_rules and target not in _HLSL_RULE_TARGETS:
         return None
-    shape = shapes[source].of(element_type, context)
+    try:
+        shape = shapes[source].of(element_type, context)
+    except StructuredLayoutUnsupportedError:
+        if source == target_rules and target not in HLSL_TARGETS:
+            return None
+        raise
     oversized = target in HLSL_TARGETS and exceeds_direct3d_element(shape.stride)
-    if source == target_rules and not oversized:
-        return None
     if target_rules == "rust":
         keeps = _rust_slice_reads(shape) or not shape.lowerable
     else:
-        keeps = _same_layout(shape, target_rules) and not (
+        keeps = keeps_layout(shape, target) and not (
             target_rules == "std430" and _holds_bool(shape)
         )
     if keeps and not oversized:
         return None
+    if target == "slang" and _same_layout(shape, target_rules):
+        target_rules = "slang"
     queue = (
         var_type.name
         if isinstance(var_type, A.NamedType) and var_type.name in _QUEUES

@@ -7,6 +7,9 @@ with such a function was refused. :func:`inline_pointer_functions` replaces each
 an expression of its parameters by that expression, where the pointer it makes is used in place. Scalar arguments are
 converted to the parameter's type, as the call would.
 
+No target but Metal has a function that returns a texture, a sampler or an image either. :func:`inline_resource_functions`
+replaces its calls alike.
+
 A call stays when the function is overloaded, generic or does anything besides returning, or when an argument has an
 effect that would happen more or less than once. A function that no call names any more is dropped.
 
@@ -20,10 +23,16 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_functions, type_from_node
+from .opaque_structs import _is_opaque
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 from .scoped_walk import program_stages
 
-__all__ = ["TARGETS", "WrittenCallError", "inline_pointer_functions"]
+__all__ = [
+    "TARGETS",
+    "WrittenCallError",
+    "inline_pointer_functions",
+    "inline_resource_functions",
+]
 
 TARGETS = frozenset(
     {
@@ -64,6 +73,20 @@ def inline_pointer_functions(program, target) -> int:
     accessors = _accessors(program, target in TARGETS)
     replaced = _inline_all(program, accessors) if accessors else 0
     _refuse_written_calls(program, target)
+    return replaced
+
+
+def inline_resource_functions(program) -> int:
+    """Replace the calls of functions that only return a texture, a sampler or an image; returns how many."""
+    accessors = {}
+    names = [function.name for function in iter_functions(program)]
+    for function in iter_functions(program):
+        if _is_opaque(function.return_type) and names.count(function.name) == 1:
+            value = _returned(function)
+            if value is not None:
+                accessors[function.name] = (function, value)
+    replaced = _inline_all(program, accessors) if accessors else 0
+    _drop_uncalled(program, accessors)
     return replaced
 
 

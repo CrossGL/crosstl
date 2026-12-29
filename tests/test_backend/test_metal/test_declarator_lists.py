@@ -128,3 +128,63 @@ def test_struct_alias_declarator_lists_lower_every_receiver(tmp_path, target):
         assert re.search(rf"\b\w+_load\w*\(\s*{receiver}\s*,", generated), receiver
         assert re.search(rf"\b\w+_sum\w*\(\s*{receiver}\s*\)", generated), receiver
     _compile(generated, target, tmp_path)
+
+
+def test_cached_list_bindings_keep_declarator_offsets_and_pointer_types():
+    preprocessor = MetalPreprocessor()
+    statement = "Tile<float, 1, 2> src, *ptr = &src, dst[2], out"
+    for prefix in ("", "uint other;\n  ", "#pragma clang loop unroll(full)\n"):
+        source = prefix + statement + ";"
+        members = {
+            name: (position, field.type_text, field.array_suffix)
+            for position, name, field in preprocessor._local_data_member_declarations(
+                source, 0, len(source)
+            )
+            if name != "other"
+        }
+        assert members == {
+            "src": (source.index("Tile"), "Tile<float, 1, 2>", ""),
+            "ptr": (source.index("*ptr"), "Tile<float, 1, 2> *", ""),
+            "dst": (source.index("dst"), "Tile<float, 1, 2>", "[2]"),
+            "out": (source.index("out"), "Tile<float, 1, 2>", ""),
+        }
+
+
+DECLTYPE_KERNEL = """#include <metal_stdlib>
+using namespace metal;
+namespace impl {
+template <typename T, int M, int N> struct Tile {
+    using elem_type = T;
+    T data[M*N];
+};
+}
+template <typename T> uint select_kind(uint base) {
+    if constexpr (metal::is_same_v<T, float>) { return base + 7u; }
+    else { return base + 10u; }
+}
+kernel void k(device uint* data [[buffer(0)]], uint tid [[thread_position_in_grid]]) {
+    impl::Tile<float, 1, 2> first, second;
+    data[tid] = select_kind<typename decltype(first)::elem_type>(data[tid])
+        + select_kind<typename decltype(second)::elem_type>(data[tid]);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "metal", "vulkan"])
+def test_decltype_of_each_local_in_a_list_matches_separate_declarations(
+    tmp_path, target
+):
+    from crosstl._crosstl import translate
+    from tests.test_translator.test_metal_builtin_ownership import _compile
+
+    path = tmp_path / "decltypes.metal"
+    path.write_text(DECLTYPE_KERNEL, encoding="utf-8")
+    generated = translate(str(path), backend=target)
+    separate = DECLTYPE_KERNEL.replace(
+        "first, second;", "first; impl::Tile<float, 1, 2> second;"
+    )
+    path.write_text(separate, encoding="utf-8")
+    assert generated == translate(str(path), backend=target)
+    if target != "vulkan":
+        assert "7u" in generated and "10u" not in generated
+        _compile(generated, target, tmp_path)

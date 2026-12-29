@@ -31,6 +31,7 @@ from .hub_types import call_name, element_type_node
 from .memory_pointers import WORD_VIEWS
 from .pointer_places import is_pointer_type
 from .rewrite import call, child_slots, clone, get_child, set_child
+from .type_aliases import resolve_program_alias_types
 from .union_word_views import _TARGETS as _WORD_TARGETS
 from .union_word_views import (
     _attribute,
@@ -40,6 +41,7 @@ from .union_word_views import (
     _side_effect_free,
     _type_name,
     _Unions,
+    _value_shape,
 )
 
 __all__ = ["TARGETS", "read_union_lanes"]
@@ -47,6 +49,13 @@ __all__ = ["TARGETS", "read_union_lanes"]
 TARGETS = frozenset({"mojo", "rust", "slang", "spirv", "vulkan", "wgsl"})
 _LANES = frozenset({"float16", "int16", "uint16", "int8", "uint8", "bool"})
 _WORDS = "crossgl_words"
+_SHARED_SPACES = frozenset(
+    {"device", "global", "storage", "groupshared", "shared", "threadgroup", "workgroup"}
+)
+
+
+def _names(declaration):
+    return {str(name) for name in getattr(declaration, "qualifiers", None) or []}
 
 
 def _uint(value):
@@ -90,10 +99,41 @@ def _lane_views(struct):
     return views
 
 
+def _byte_vectors(struct, aliases):
+    """``{member name: element}`` of the ``u8vec4`` and ``i8vec4`` views of a union that is one word."""
+    if (_layout(struct, "union_layout", 4) or [0])[0] != 4:
+        return {}
+    shapes = {
+        member.name: _value_shape(member.member_type, aliases)
+        for member in struct.members or []
+    }
+    return {
+        name: {"i": "int8", "u": "uint8"}[shape[0]]
+        for name, shape in shapes.items()
+        if shape is not None and shape[1:] == (8, 4)
+    }
+
+
+def _component(place):
+    """``(vector, index)`` of a place that is one component of a vector, or ``None``."""
+    if isinstance(place, A.ArrayAccessNode):
+        return place.array_expr, place.index_expr
+    if isinstance(place, A.MemberAccessNode):
+        vector, name = place.object_expr, place.member
+    elif isinstance(place, A.SwizzleNode):
+        vector, name = place.vector_expr, place.components
+    else:
+        return None
+    letters = "xyzwrgbastpq"
+    if len(name) != 1 or name not in letters:
+        return None
+    return vector, _uint(letters.index(name) % 4)
+
+
 class _Uses(_Rewriter):
     """The lanes a program reads and writes, and the unions with a use that words cannot carry."""
 
-    def __init__(self, program, unions, target, views):
+    def __init__(self, program, unions, target, views, vectors):
         self.buffers = set()
         super().__init__(program, unions, target)
         self.views = views
@@ -103,15 +143,17 @@ class _Uses(_Rewriter):
         self.statements = set()
         self.copies = {}
         self.buffer_writes = set()
+        self.vectors = vectors
+        self.byte_writes = []
 
     def declared_type(self, declaration):
-        """Track buffer declarations, leaving explicit buffer layouts to the structured-layout pass."""
+        """Track shared declarations, leaving explicit buffer layouts to the structured-layout pass."""
         declared = super().declared_type(declaration)
         if _attribute(declaration, "buffer_layout") is None and (
             is_buffer_type(declared)
             or (isinstance(declared, A.ArrayType) and declared.size is None)
-            or getattr(declared, "address_space", None)
-            in {"device", "global", "storage"}
+            or getattr(declared, "address_space", None) in _SHARED_SPACES
+            or not _SHARED_SPACES.isdisjoint(_names(declaration))
         ):
             self.buffers.add((declaration.name, id(declared)))
         return declared
@@ -155,7 +197,7 @@ class _Uses(_Rewriter):
         if isinstance(node, A.VariableNode):
             if is_pointer_type(node.var_type) and self._in_buffer(node.initial_value):
                 self.buffers.add((node.name, id(node.var_type)))
-            self.scope.declare(node.name, node.var_type)
+            self.scope.declare(node.name, self.declared_type(node))
         if scoped:
             self.scope.pop()
 
@@ -203,7 +245,23 @@ class _Uses(_Rewriter):
             declared = element_type_node(declared)
         self._visit_constructor(_type_name(declared), None)
 
+    def _visit_byte_write(self, assignment):
+        """Keep a write of one component of a shared ``u8vec4``."""
+        vector, index = _component(assignment.target) or (None, None)
+        if not isinstance(vector, A.MemberAccessNode) or not self.vectors:
+            return
+        record = vector.object_expr
+        element = self.vectors.get(self._struct_of(record), {}).get(vector.member)
+        if (
+            element is not None
+            and assignment.operator == "="
+            and self._in_buffer(record)
+            and _side_effect_free(assignment.target)
+        ):
+            self.byte_writes.append((assignment, record, index, element))
+
     def _visit_write(self, assignment):
+        self._visit_byte_write(assignment)
         target = assignment.target
         if not isinstance(target, A.ArrayAccessNode):
             return
@@ -269,13 +327,11 @@ def _bits_of(value, element):
     return call("uint", [value])
 
 
-def _write_view(assignment, element):
+def _write_view(assignment, record, index, element):
     """Write lane i as ((element *)&record)[i]. Every accepted lane array starts at byte zero."""
-    access = assignment.target
-    record = access.array_expr.object_expr
     pointer = A.PointerType(A.PrimitiveType(element))
     base = A.PointerReinterpretNode(A.UnaryOpNode("&", record), pointer)
-    assignment.target = A.ArrayAccessNode(base, access.index_expr)
+    assignment.target = A.ArrayAccessNode(base, index)
 
 
 def _write(assignment, element, bits, words):
@@ -349,11 +405,18 @@ def read_union_lanes(program, target, *, after_pointers=False) -> int:
         if members
         and (lower_lanes or not after_pointers or ("float16", 16) in members.values())
     }
-    if not views:
+    aliases = resolve_program_alias_types(program)
+    vectors = (
+        {} if after_pointers else {s.name: _byte_vectors(s, aliases) for s in unions}
+    )
+    if not views and not any(vectors.values()):
         return 0
-    known = _Unions(program, plans=lower_lanes)
-    uses = _Uses(program, known, target, views)
+    known = _Unions(program, plans=lower_lanes and bool(views))
+    uses = _Uses(program, known, target, views, vectors)
     uses.run_program()
+    for assignment, record, index, element in uses.byte_writes:
+        _write_view(assignment, record, index, element)
+        program.annotations[WORD_VIEWS] = True
     copies = {
         key: owners
         for key, owners in uses.copies.items()
@@ -361,7 +424,7 @@ def read_union_lanes(program, target, *, after_pointers=False) -> int:
     }
     buffers = set() if after_pointers else uses.buffer_writes
     if not lower_lanes and not copies and not buffers:
-        return 0
+        return len(uses.byte_writes)
     needed = (
         views
         if lower_lanes
@@ -372,7 +435,7 @@ def read_union_lanes(program, target, *, after_pointers=False) -> int:
         for name in views
         if name in needed and name not in uses.kept
     }
-    changed = 0
+    changed = len(uses.byte_writes)
     # A lane read inside the index or value of another use comes later in the walk, so inner uses change first.
     for parent, field, key, access, (union, element, bits) in reversed(uses.reads):
         if lower_lanes and union in words and id(parent) not in copies:
@@ -387,7 +450,9 @@ def read_union_lanes(program, target, *, after_pointers=False) -> int:
         elif union in uses.kept or (not lower_lanes and id(assignment) not in buffers):
             continue
         if id(assignment) in buffers:
-            _write_view(assignment, element)
+            access = assignment.target
+            record = access.array_expr.object_expr
+            _write_view(assignment, record, access.index_expr, element)
             if not lower_lanes:
                 # HLSL and GLSL need these generated pointers lowered on the first pass.
                 program.annotations[WORD_VIEWS] = True

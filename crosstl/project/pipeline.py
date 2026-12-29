@@ -18791,6 +18791,42 @@ def _with_typed_constants(
     ]
 
 
+def _plain_metal_helper_bindings(
+    preprocessor: Any, source: str, owner_spans: list[tuple[int, int]]
+) -> tuple[dict[str, list[Any]], dict[str, list[Any]]]:
+    aliases = preprocessor._collect_local_type_alias_bindings(source, owner_spans)
+    bindings = preprocessor._collect_local_integral_constant_bindings(
+        source, owner_spans, aliases
+    )
+    # Capture names in an alias at its declaration. Looking them up at a
+    # subsequent call can silently substitute a different, shadowing local.
+    if "decltype" in source and any(
+        alias.target and "decltype" in alias.target
+        for group in aliases.values()
+        for alias in group
+    ):
+        aliases = preprocessor._collect_local_type_alias_bindings(
+            source, owner_spans, local_bindings=bindings
+        )
+    return aliases, bindings
+
+
+def _resolve_metal_local_decltypes(
+    preprocessor: Any,
+    arguments: Sequence[str],
+    bindings: Mapping[str, Sequence[Any]],
+    aliases: Mapping[str, Sequence[Any]],
+    position: int,
+) -> Sequence[str]:
+    """Resolve explicit local decltypes while the caller's scope is available."""
+    if not arguments:
+        return arguments
+    return [
+        preprocessor._substitute_declared_types_at(arg, aliases, bindings, position)
+        for arg in arguments
+    ]
+
+
 def _infer_plain_template_helper_matches(
     preprocessor: Any,
     candidate_templates: Sequence[Any],
@@ -19184,15 +19220,9 @@ def _materialize_plain_template_helper_calls(
         # file-scope values used by a local concrete type while retaining normal
         # scope and shadowing rules at each call site.
         local_constant_owner_spans = [(0, len(working))]
-        local_constant_type_aliases = preprocessor._collect_local_type_alias_bindings(
-            working,
-            local_constant_owner_spans,
-        )
-        local_integral_constants = (
-            preprocessor._collect_local_integral_constant_bindings(
-                working,
-                local_constant_owner_spans,
-                local_constant_type_aliases,
+        local_constant_type_aliases, local_integral_constants = (
+            _plain_metal_helper_bindings(
+                preprocessor, working, local_constant_owner_spans
             )
         )
         concrete_function_names = {function.name for function in functions}
@@ -19341,17 +19371,9 @@ def _materialize_plain_template_helper_calls(
                 materialized_constant_owner_spans = [
                     function.body_span for function in materialized_functions
                 ]
-                materialized_constant_type_aliases = (
-                    preprocessor._collect_local_type_alias_bindings(
-                        materialized,
-                        materialized_constant_owner_spans,
-                    )
-                )
-                materialized_integral_constants = (
-                    preprocessor._collect_local_integral_constant_bindings(
-                        materialized,
-                        materialized_constant_owner_spans,
-                        materialized_constant_type_aliases,
+                materialized_constant_type_aliases, materialized_integral_constants = (
+                    _plain_metal_helper_bindings(
+                        preprocessor, materialized, materialized_constant_owner_spans
                     )
                 )
                 materialized_return_types: Mapping[str, str] = {
@@ -19424,7 +19446,13 @@ def _materialize_plain_template_helper_calls(
                             child_arguments,
                             call_type_environment,
                             materialized_return_types,
-                            child_template_arguments,
+                            _resolve_metal_local_decltypes(
+                                preprocessor,
+                                child_template_arguments,
+                                materialized_integral_constants,
+                                materialized_constant_type_aliases,
+                                child_span[0],
+                            ),
                             template_structs_by_name,
                             preprocessor._local_integral_constants_at(
                                 materialized_integral_constants,
@@ -19518,7 +19546,13 @@ def _materialize_plain_template_helper_calls(
                     call_arguments,
                     call_type_environment,
                     return_types,
-                    template_arguments,
+                    _resolve_metal_local_decltypes(
+                        preprocessor,
+                        template_arguments,
+                        local_integral_constants,
+                        local_constant_type_aliases,
+                        span[0],
+                    ),
                     template_structs_by_name,
                     preprocessor._local_integral_constants_at(
                         local_integral_constants,
@@ -28142,7 +28176,7 @@ def _crossgl_ast_for_project_target(
     )
     if word_views:
         request_word_views(ast)
-    request_narrow_buffer_layout(ast, narrow_buffer_layout, target)
+    request_narrow_buffer_layout(ast, narrow_buffer_layout, target, reported=True)
     keep_native_matrices(ast, profile or target)
     request_draw_bases(ast, profile)
     request_vulkan_hlsl(ast, profile or target)

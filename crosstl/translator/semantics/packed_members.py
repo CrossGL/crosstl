@@ -18,19 +18,22 @@ A helper's reference parameter names a value its caller holds and is not checked
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from .. import ast as A
-from ..codegen.buffer_member_layout import member_is_packed, member_is_row_major
+from ..codegen.buffer_member_layout import member_is_packed
 from ..codegen.glsl_block_layout import (
     METAL_LAYOUT,
     SCALAR_BLOCK_LAYOUT,
-    crossgl_struct_layout_type,
     declared_buffer_layout,
 )
-from ..codegen.glsl_hlsl_cbuffer import layout_scalar_offsets
-from ..codegen.hlsl_buffer_layout import HLSL_STRUCTURED_LAYOUT, HlslLayoutError
+from ..codegen.hlsl_buffer_layout import HLSL_STRUCTURED_LAYOUT
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .constant_reference_layouts import TARGETS
 from .hub_types import iter_functions, iter_structs
+from .narrow_storage import _ByteShapes
+from .padded_layouts import PLACED_MEMBERS
+from .structured_layouts import StructuredLayoutUnsupportedError, _layout
 
 __all__ = ["PackedMemberLayoutError", "refuse_unplaced_packed_members"]
 
@@ -54,28 +57,17 @@ class _Structs:
             name = getattr(struct, "name", None)
             if isinstance(name, str) and not getattr(struct, "is_cbuffer", False):
                 self.structs.setdefault(name, struct)
+        # Metal's ``bool`` takes one byte.
+        self.shapes = _ByteShapes(program, "metal", 8)
         self.cache = {}
-
-    def members(self, name, packed=True):
-        struct = self.structs.get(name)
-        if struct is None:
-            return None
-        return [
-            (
-                member.name,
-                member.member_type,
-                member_is_row_major(member),
-                None,
-                None,
-                packed and member_is_packed(member),
-            )
-            for member in getattr(struct, "members", None) or []
-            if isinstance(member, A.StructMemberNode)
-        ]
 
     def holds_packed(self, name, stack=()):
         struct = self.structs.get(name)
-        if struct is None or name in stack:
+        if (
+            struct is None
+            or name in stack
+            or struct.annotations.get(PLACED_MEMBERS, False)
+        ):
             return False
         for member in getattr(struct, "members", None) or []:
             if not isinstance(member, A.StructMemberNode):
@@ -95,21 +87,27 @@ class _Structs:
 
     def _offsets_differ(self, name):
         try:
-            packed = crossgl_struct_layout_type(
-                name, self.members(name), lambda inner: self.members(inner), (name,)
-            )
-            plain = crossgl_struct_layout_type(
-                name,
-                self.members(name, packed=False),
-                lambda inner: self.members(inner, packed=False),
-                (name,),
-            )
-            return layout_scalar_offsets(packed, METAL_LAYOUT) != layout_scalar_offsets(
-                plain, METAL_LAYOUT
-            )
-        except HlslLayoutError:
+            shape = self.shapes.of(A.NamedType(name), f"structure {name}")
+        except StructuredLayoutUnsupportedError:
             # A layout the planner cannot compute is not known to keep the packed members in place.
             return True
+        return (
+            _layout(shape, "metal")[2]
+            != _layout(_with_whole_vectors(shape), "metal")[2]
+        )
+
+
+def _with_whole_vectors(shape):
+    """``shape`` with every packed vector replaced by the vector."""
+    return replace(
+        shape,
+        packed=False,
+        element=None if shape.element is None else _with_whole_vectors(shape.element),
+        members=tuple(
+            (name, _with_whole_vectors(member), word)
+            for name, member, word in shape.members
+        ),
+    )
 
 
 def _struct_name(type_node):

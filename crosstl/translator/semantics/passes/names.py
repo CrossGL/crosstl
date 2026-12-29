@@ -59,6 +59,7 @@ from ..resource_shadows import (
     rename_reference_shadows,
     rename_resource_shadows,
 )
+from ..resource_variables import name_resource_variables
 from ..shared_atomic_types import (
     ATOMIC_TYPE_WORDS,
     write_atomic_types_as_scalars,
@@ -77,6 +78,7 @@ from ..subgroup_matrices import (
 )
 from ..subroutines import lower_subroutines
 from ..switch_scopes import declare_switch_locals_first
+from ..table_arguments import pass_tables_by_value
 from ..template_assertions import resolve_template_assertions
 from ..text_literals import write_character_literals, write_text_arguments
 from ..tuple_fields import refuse_tuple_fields
@@ -144,6 +146,7 @@ def run(program, report, entry_point=None) -> None:
     if report.may_use_part("coopvec"):
         lower_cooperative_vectors(program, report.target)
     lower_struct_methods(program, report.target)
+    name_resource_variables(program, report.target)
     write_to_chosen_places(program, report.target)
     evaluate_writes_before_references(program, report.target)
     lower_descriptor_heaps(
@@ -220,6 +223,7 @@ def run(program, report, entry_point=None) -> None:
         report.target,
         uses_types=report.may_use_part("half", "f16", "float16", "double", "f64"),
     )
+    pass_tables_by_value(program, report.target)
     resolve_unsized_parameters(program, report.target)
     rename_enum_overloads(program, report.target)
     rename_overloaded_functions(program, report.target)

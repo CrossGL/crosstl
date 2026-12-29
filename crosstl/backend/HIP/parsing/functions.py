@@ -1,12 +1,13 @@
 """Function definitions in the HIP parser: qualifiers, launch bounds, qualified constructors, trailing return types, requires clauses and constructor initializer lists."""
 
+from ...CUDA.function_literals import FunctionLiteralMixin
 from ..HipAst import (
     FunctionNode,
     KernelNode,
 )
 
 
-class HipFunctionMixin:
+class HipFunctionMixin(FunctionLiteralMixin):
     """Function members of ``HipParser``."""
 
     def parse_function_with_qualifier(self):
@@ -69,7 +70,7 @@ class HipFunctionMixin:
 
         body = None
         if self.match("LBRACE"):
-            body = self.parse_block()
+            body = self.parse_in_function(name, self.parse_block)
         elif self.match("SEMICOLON"):
             self.advance()
 
@@ -149,7 +150,7 @@ class HipFunctionMixin:
 
         body = None
         if self.match("LBRACE"):
-            body = self.parse_block()
+            body = self.parse_in_function(name, self.parse_block)
         elif self.match("SEMICOLON"):
             self.advance()
 
@@ -201,7 +202,8 @@ class HipFunctionMixin:
 
         body = None
         if self.match("LBRACE"):
-            body = self.parse_block()
+            source_name = self.constructor_name(name.rsplit("::", 1)[-1])
+            body = self.parse_in_function(source_name, self.parse_block)
         elif self.match("SEMICOLON"):
             self.advance()
 

@@ -469,7 +469,7 @@ class MetalPreprocessor(
         )
         self._static_integral_value_cache: Dict[str, Tuple[bool, Optional[int]]] = {}
         self._local_data_member_memo: Dict[
-            str, Optional[Tuple[str, _MetalDataMember]]
+            str, Tuple[Tuple[int, str, _MetalDataMember], ...]
         ] = {}
         # The materialization scan alternates between multiple span lists at
         # nearly every source position. Cache their sorted lookup indexes, but

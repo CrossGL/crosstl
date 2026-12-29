@@ -115,6 +115,7 @@ class InstanceWriter(AddressWriter, ViewWriter):
         )
         changes = changes or self.lowering.viewed or info.reinterprets
         changes = changes or self.lowering.float_words
+        changes = changes or any(map(self.reads_low_bits, info.nodes))
         if not changes and instance.name == info.function.name:
             return info.function
         written = copy.copy(info.function)
@@ -146,7 +147,7 @@ class InstanceWriter(AddressWriter, ViewWriter):
             layout = list(value_type.layout)
             declared.append(A.ParameterNode(name, buffer, attributes=layout))
         elif binding.kind not in ("global", NULL) and binding.root in ("", name):
-            qualifiers = [] if binding.constant else ["inout"]
+            qualifiers = [] if binding.constant or binding.fixed else ["inout"]
             if binding.kind == "shared" and self.instance.places[name].viewed:
                 value_type = self._memory(self.instance.places[name])
             declared.append(A.ParameterNode(name, value_type, qualifiers=qualifiers))

@@ -1016,7 +1016,6 @@ def test_chunk_loop_may_start_from_a_constant_local(tmp_path, target):
         "step-overflow",
         "lane-step-bound",
         "written-step",
-        "volatile-counter",
     ],
 )
 def test_divergent_or_unproven_loops_are_rejected(tmp_path, target, variant):
@@ -1047,7 +1046,6 @@ def test_divergent_or_unproven_loops_are_rejected(tmp_path, target, variant):
                 "simdgroup_multiply_accumulate(C, B, A, C);\n    step += int(lane % 2);\n  }",
             )
         ],
-        "volatile-counter": [("int t = 0;", "volatile int t = 0;")],
     }
     source = METAL_KERNEL
     for old, new in rewrites[variant]:
@@ -1061,6 +1059,22 @@ def test_divergent_or_unproven_loops_are_rejected(tmp_path, target, variant):
         # GLSL has no private references, so the alias fails even earlier.
         rejections.add("project.translate.opengl-private-pointer-unsupported")
     assert codes & rejections, codes
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_volatile_counter_of_one_invocation_is_as_uniform_as_any_other(
+    tmp_path, target
+):
+    # No other invocation can write a local, so its loop is proven like the one without ``volatile``.
+    texts = []
+    for name, counter in (("plain", "int t = 0;"), ("volatile", "volatile int t = 0;")):
+        source = METAL_KERNEL.replace("int t = 0;", counter)
+        report = _translate(tmp_path / name, target, source=source).to_json()
+        assert report["summary"]["translatedCount"] == 1, report
+        (artifact,) = report["artifacts"]
+        texts.append((tmp_path / name / artifact["path"]).read_text())
+    assert texts[0] == texts[1]
+    assert "volatile" not in texts[1]
 
 
 # --- Native execution ---------------------------------------------------------

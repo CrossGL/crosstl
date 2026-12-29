@@ -12,14 +12,12 @@ from __future__ import annotations
 
 import re
 import shutil
+import struct
 import subprocess
 
 import pytest
 
 import crosstl
-from crosstl.translator.semantics.structured_layouts import (
-    StructuredLayoutUnsupportedError,
-)
 from tests.kernel_value_helpers import kernel_values
 from tests.spirv_friendly_names import friendly_spirv
 
@@ -157,16 +155,19 @@ def test_spirv_lays_out_matrix_buffers_and_lowers_the_others(tmp_path):
     _run(["spirv-val", "--target-env", "vulkan1.1", str(binary)])
 
 
-@pytest.mark.parametrize(
-    ("source", "reason"),
-    (
-        # Three 8-byte columns of 16-bit values, against HLSL's 18 bytes: a matrix with gaps between its columns.
-        (_kernel("half3x3"), "holds a half or double matrix"),
-    ),
-)
-def test_hlsl_refuses_natural_layouts_it_cannot_reproduce(tmp_path, source, reason):
-    with pytest.raises(StructuredLayoutUnsupportedError, match=re.escape(reason)):
-        _translate(tmp_path, "directx", source)
+def test_hlsl_reads_natural_layouts_it_cannot_declare_from_words(tmp_path):
+    # Three 8-byte columns of 16-bit values, against HLSL's 18 bytes: a matrix with gaps between its columns.
+    source = _kernel("half3x3")
+    assert "RWStructuredBuffer<uint> b" in _translate(tmp_path, "directx", source)
+    words = [
+        struct.unpack("<2I", struct.pack("<4e", *range(k, k + 4))) for k in range(9)
+    ]
+    words = [word for pair in words for word in pair]
+    (written,) = kernel_values(tmp_path, source, "directx", [("I", words)], 1)
+    before, after = struct.pack("<18I", *words), struct.pack("<18I", *written)
+    for column in range(3):
+        assert after[24 + 8 * column :][:6] == before[8 * column :][:6]
+    assert after[:24] == before[:24] and after[48:] == before[48:]
 
 
 @pytest.mark.parametrize("target", ("vulkan", "directx", "opengl", "wgsl", "rust"))

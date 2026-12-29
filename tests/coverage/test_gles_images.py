@@ -4,7 +4,14 @@ from dataclasses import replace
 
 import pytest
 
-from tools.coverage import execution, gles_compute, gles_images, probes, runner
+from tools.coverage import (
+    execution,
+    gles_compute,
+    gles_image_functions,
+    gles_images,
+    probes,
+    runner,
+)
 from tools.coverage.model import Feature, Param, Result, Signature, Type
 
 
@@ -25,6 +32,15 @@ def _row(name="imageAtomicAdd"):
         if name in gles_images.OPERATIONS
         else Feature("gles", "resource", name, None)
     )
+    if name in gles_images.FUNCTIONS:
+        feature = Feature(
+            "gles",
+            "function",
+            name,
+            gles_image_functions.SIGNATURES[name],
+            group="image-functions",
+            crossgl=name,
+        )
     native = probes.build(feature, "gles").source
     return Result(feature, "input", "supported", sources=(native, native))
 
@@ -224,3 +240,95 @@ def test_storage_checks_all_layers_texels_channels_and_untouched_words():
             assert result.outcome == "wrong" and marker in result.detail, result
         invalid = results[i + 6]
         assert not invalid.runtime and "native image probe" in invalid.unrun
+
+
+@pytest.mark.parametrize("name", sorted(gles_images.FUNCTIONS))
+def test_rgba_image_functions_require_the_exact_compute_signature_and_layout(name):
+    row = _row(name)
+    native = row.sources[0]
+    access = "writeonly" if name == "imageStore" else "readonly"
+    assert execution.executable(row)
+    assert f"layout(rgba32f, binding = 8) uniform highp {access} image2D u0;" in native
+    assert (
+        "layout(rgba32f) uniform image2D u0;" in probes.build(
+            row.feature, "crossgl"
+        ).source
+    )
+    for fields in (
+        dict(category="resource"),
+        dict(stage="vertex"),
+        dict(target="vulkan"),
+        dict(signature=_atomic("imageAtomicAdd").signature),
+        dict(counterpart=row.feature.signature),
+    ):
+        assert not execution.executable(
+            replace(row, feature=replace(row.feature, **fields))
+        )
+    for before, after in (
+        ("rgba32f", "r32f"),
+        (access + " ", ""),
+        ("image2D", "image3D"),
+        ("binding = 8", "binding = 4"),
+        ("local_size_x = 1", "local_size_x = 2"),
+        ("outp[]", "extra[]"),
+        (name + "(u0", "wrong(u0"),
+        ("void main", "uniform float extra;\nvoid main"),
+    ):
+        bad = native.replace(before, after)
+        assert native != bad and not execution.executable(
+            replace(row, sources=(bad, bad))
+        )
+
+
+def test_rgba_images_check_all_channels_both_extents_and_array_strides():
+    cases = []
+    for name, before, after in (
+        ("imageLoad", "outp[i] = r;", "outp[i] = r.wzyx;"),
+        ("imageLoad", "imageLoad(u0, a1)", "imageLoad(u0, a1.yx)"),
+        ("imageLoad", "outp[i] = r;", "outp[i] = r; if (i == 63u) outp[i].w = 1.0;"),
+        ("imageSize", "outp[i] = r;", "outp[i] = r.yx;"),
+        ("imageSize", "outp[i] = r;", "outp[i] = ivec2(r.x, 69);"),
+        ("imageStore", "imageStore(u0, a1, a2);", "imageStore(u0, a1, a2.wxyz);"),
+        ("imageStore", "imageStore(u0, a1, a2);", "imageStore(u0, a1.yx, a2);"),
+        (
+            "imageStore",
+            "outp[i] = 0u;",
+            "if (i==0u) imageStore(u0, ivec2(0), a2); outp[i] = 0u;",
+        ),
+    ):
+        row = _row(name)
+        native = row.sources[0]
+        fault = native.replace(before, after)
+        assert native != fault
+        cases.append(replace(row, sources=(native, fault)))
+        cases.append(replace(row, sources=(fault, fault)))
+    results = _run(cases)
+    assert len(results) == len(cases)
+    for wrong, failed in zip(results[::2], results[1::2]):
+        assert wrong.outcome == "wrong" and execution.DIVERGED in wrong.detail, wrong
+        assert not failed.runtime and failed.outcome == "supported", failed
+        if failed.sources[0].count("imageStore(") == 2:
+            # Extra writes are a translated fault, outside the native contract.
+            assert not execution.executable(failed)
+        else:
+            assert "native image probe failed the host check" in failed.unrun, failed
+
+
+def test_rgba_images_check_vector_output_guards_and_uniform_unit():
+    cases = []
+    for name in sorted(gles_images.FUNCTIONS):
+        row = _row(name)
+        native = row.sources[0]
+        moved = native.replace("binding = 8", "binding = 1")
+        extra = native.replace(
+            "outp[i] = r;", "outp[i] = r; if (i==63u) outp[64]=r;"
+        ).replace("outp[i] = 0u;", "outp[i] = 0u; if (i==63u) outp[64]=1u;")
+        assert native != moved and native != extra
+        cases += [replace(row, sources=(native, x)) for x in (moved, extra)]
+    results = _run(cases)
+    assert len(results) == len(cases)
+    for rebound, guard in zip(results[::2], results[1::2]):
+        assert (
+            rebound.outcome == "wrong" and execution.REBOUND in rebound.detail
+        ), rebound
+        assert guard.outcome == "wrong" and "outside" in guard.detail, guard

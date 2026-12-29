@@ -26,6 +26,7 @@ layouts its GLSL importer writes.
 from __future__ import annotations
 
 from dataclasses import replace
+from textwrap import indent
 
 from .base import ABSENT, Template
 
@@ -146,15 +147,23 @@ def _glsl_evaluation(
     )
 
 
+def _glsl_patch(body: str = "") -> str:
+    # Per-vertex outputs have one element per invocation. Patch outputs
+    # and tessellation levels are shared, even when every value is equal.
+    writes = indent(body + _GLSL_LEVELS, "    ")
+    return f"    if (gl_InvocationID == 0) {{\n{writes}    }}\n"
+
+
 def _glsl_control(declarations: str, scale: str, body: str = "") -> Template:
     return Template(
         program="#version 460\nlayout(vertices = 3) out;\nlayout(location = 0) in vec4 position[];\n"
         f"layout(location = 0) out vec4 outPosition[];\n{declarations}void main() {{\n"
         f"    outPosition[gl_InvocationID] = position[gl_InvocationID] * {scale};\n"
-        f"{body}{_GLSL_LEVELS}}}\n"
+        f"{_glsl_patch(body)}}}\n"
     )
 
 
+GLSL_CONTROL = _glsl_control("", "2.0")
 GLSL = {
     **{
         name: _glsl_evaluation(domain, layout, expression, patch)
@@ -396,7 +405,8 @@ def _rust_control(modes: str, params: str = "", scale: str = "2.0") -> Template:
         params + _RUST_CONTROL,
         '    unsafe { asm!("OpDecorate {level} Patch", level = in(reg) outer); }\n'
         '    unsafe { asm!("OpDecorate {level} Patch", level = in(reg) inner); }\n'
-        f"    out_position[id as usize] = position[id as usize] * {scale};\n{_RUST_LEVELS}",
+        f"    out_position[id as usize] = position[id as usize] * {scale};\n"
+        "    if id == 0 {\n" + indent(_RUST_LEVELS, "    ") + "    }\n",
     )
 
 
@@ -501,7 +511,7 @@ CROSSGL = {
         "    out vec4 outPosition[3] @location(0);\n    tessellation_control {\n"
         "        layout(vertices = 3) out;\n        void main() {\n"
         "            outPosition[gl_InvocationID] = inPosition[gl_InvocationID] * float(gl_PatchVerticesIn);\n"
-        + _GLSL_LEVELS.replace("    ", "            ")
+        + indent(_glsl_patch(), "        ")
         + "        }\n    }\n}\n"
     ),
 }

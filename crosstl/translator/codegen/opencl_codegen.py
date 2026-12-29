@@ -26,6 +26,7 @@ from .. import ast as A
 from ..argument_block_layouts import has_argument_marks
 from ..semantics.atomic_volatile_memory import is_only_indexed
 from ..semantics.builtin_values import glsl_builtin_name
+from ..semantics.constant_table_arguments import constant_array_parameters
 from ..semantics.device_variables import is_device_variable
 from ..semantics.double_literals import type_double_literals
 from ..semantics.helpers import HELPER_MARK, helper_resource_names, is_helper
@@ -178,6 +179,7 @@ class OpenCLCodeGen(
         type_double_literals(ast)
         lower_buffer_lengths(ast)
         ast = _with_pointer_spaces(ast)
+        self.constant_array_parameters = constant_array_parameters(ast)
         stages, entries = self._entries(ast)
         if len(stages) <= 1:
             return self._assemble(
@@ -1100,9 +1102,15 @@ class OpenCLCodeGen(
         return_type, parameters = self.signatures[name]
         texts = []
         for source, cl, t, mode in parameters:
-            if mode == "copy":
-                texts.append(declaration(t, f"{cl}_value"))
-            elif mode != "in" and t.kind != "array":
+            if t.kind == "array":
+                # A value parameter still decays to a pointer in C. A helper
+                # that writes the array changes its private copy, not this input.
+                argument = f"{cl}_value" if mode == "copy" else cl
+                prefix = (
+                    "const " if (name, source) in self.constant_array_parameters else ""
+                )
+                texts.append(prefix + declaration(t, argument))
+            elif mode != "in":
                 space = self.reference_spaces.get((name, source), "")
                 texts.append(f"{space} {spell(t)}* {cl}".lstrip())
             else:

@@ -197,8 +197,19 @@ def test_a_mixed_file_keeps_the_ordinary_form(tmp_path, monkeypatch, other):
     assert seen == [False]
 
 
-def test_an_invalid_kernel_keeps_its_typed_pointer_diagnostic(tmp_path):
+def test_a_local_that_hides_a_buffer_points_at_its_own_memory(tmp_path):
     path = _mixed_file(tmp_path, _ALIASED)
+    code = crosstl.translate(
+        path, backend="glsl", entry_point="second", format_output=False
+    )
+    assert "outp[0u] = outp[0u];" in code
+
+
+def test_an_invalid_kernel_keeps_its_typed_pointer_diagnostic(tmp_path):
+    # The distance between two buffers.
+    path = _mixed_file(
+        tmp_path, "outp[0] = int(reinterpret_cast<const int*>(src) - outp);"
+    )
     with pytest.raises(PointerReinterpretationError):
         crosstl.translate(
             path, backend="glsl", entry_point="second", format_output=False

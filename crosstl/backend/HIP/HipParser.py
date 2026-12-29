@@ -464,6 +464,7 @@ class HipParser(
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
             tokens, kind=lambda token: token.type, value=lambda token: token.value
         )
+        self.source_type_names = {}
         tokens = place_records(
             tokens,
             lambda token: token.value,
@@ -471,6 +472,7 @@ class HipParser(
             lambda text: HipLexer(text).tokenize(),
             # The importer reads an inner structure without member functions itself.
             chosen=lambda body: ("{" in body and "(" in body) or ":" in body,
+            source_names=self.source_type_names,
         )
         tokens = mark_comparisons(
             tokens,
