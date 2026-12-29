@@ -50,6 +50,10 @@ CASES = {
         "thread float& r = a[j]; j++; r = 9; dst[0] = a[1]; dst[1] = a[2];",
         [9, 3],
     ),
+    "index changes through a reference": (
+        "thread float& r = a[j]; thread uint& n = j; thread uint& m = n; m += 1; r = 9; dst[0] = a[1]; dst[1] = a[2];",
+        [9, 3],
+    ),
     "index with an effect": (
         "thread float& r = a[j++]; r = 9; r += 1; dst[0] = a[1]; dst[1] = float(j);",
         [10, 2],
