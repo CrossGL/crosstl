@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Dict, Optional, Sequence, Union
 
-from .dialects import CPP, DIALECTS, GLSL, Dialect, HeaderMacros
+from .dialects import CGL, CPP, DIALECTS, GLSL, Dialect, HeaderMacros
 from .dialects import dialect as resolve_dialect
 from .engine import (
     FileSystem,
@@ -25,6 +25,7 @@ from .macros import Macro
 from .predefined import ConfigurationError, hlsl_dialect, msl_dialect
 
 __all__ = [
+    "CGL",
     "CPP",
     "DIALECTS",
     "GLSL",

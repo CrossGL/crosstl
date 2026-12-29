@@ -115,6 +115,11 @@ GLSL = Dialect(
     redefinition_is_error=True,
 )
 
+# CrossGL's own sources: GLSL's rules with ``#include``, without its reserved names.
+CGL = replace(
+    GLSL, name="cgl", include=True, include_extensions=frozenset(), reserved_prefixes=()
+)
+
 DIALECTS = ("c++", "glsl", "msl", "hlsl")
 
 

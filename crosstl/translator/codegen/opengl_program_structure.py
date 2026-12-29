@@ -5,6 +5,7 @@ from copy import deepcopy
 
 from ..ast import (
     ArrayAccessNode,
+    ArrayLiteralNode,
     ArrayNode,
     AssignmentNode,
     BinaryOpNode,
@@ -1162,7 +1163,12 @@ class OpenGLProgramStructureMixin:
         mapped_type = self.map_type(type_value)
         base_type, array_suffix = split_array_type_suffix(str(mapped_type or ""))
         if array_suffix:
-            return None
+            extent, element_types = self.glsl_fixed_array_aggregate_contract(
+                ArrayLiteralNode([]), mapped_type
+            )
+            elements = ", ".join(map(self.glsl_enum_default_value, element_types))
+            constructor = self.glsl_fixed_array_constructor_type(mapped_type, extent)
+            return f"{constructor}({elements})"
         if self.is_glsl_reference_type(base_type):
             return f"{base_type}(uint64_t(0))"
 

@@ -24,6 +24,7 @@ __all__ = ["ConcreteLowering"]
 
 _MAX_COPIES = 256
 _SKIPPED = frozenset({"parent", "source_location", "annotations"})
+_MATRIX_NAMES = {"double": "dmat", "f64": "dmat", "float": "mat", "f32": "mat"}
 _VECTOR_NAMES = {"float": "vec", "int": "ivec", "uint": "uvec", "bool": "bvec"}
 
 
@@ -117,6 +118,10 @@ class ConcreteLowering(Lowering):
 
     def value(self, expr, expected=None):
         result = super().value(expr, expected)
+        if isinstance(result, A.FunctionCallNode):
+            declared = self.constructed_structure(result, expected)
+            if declared is not None:
+                return A.ConstructorNode(declared, result.arguments)
         if isinstance(result, A.FunctionCallNode) and result is expr:
             name = str(getattr(result.function, "name", ""))
             base, given = _arguments(name)
@@ -132,6 +137,26 @@ class ConcreteLowering(Lowering):
                 else:
                     result.function = result.name = A.IdentifierNode(concrete)
         return result
+
+    def constructed_structure(self, call, expected):
+        """The type that ``Box<vec2>(...)`` or ``Box(...)`` constructs, ``None`` when it is not a generic structure.
+
+        A call without type arguments takes them from where the value goes, or from the values of the members.
+        """
+        base, given = _arguments(str(getattr(call.function, "name", "")))
+        struct = self.structs.get(base)
+        names = [item.name for item in getattr(struct, "generic_params", None) or []]
+        if not names:
+            return None
+        if not given and getattr(expected, "name", None) == base:
+            given = getattr(expected, "generic_args", None) or []
+        bound = dict(zip(names, given))
+        for member, argument in zip(struct.members or [], call.arguments):
+            bind_type(member.member_type, self.type_of(argument), names, bound)
+        types = [self.value_argument(bound.get(name)) for name in names]
+        if any(item is None for item in types):
+            return None
+        return A.NamedType(base, types)
 
     def type_of(self, expr):
         """The type of ``expr``, also of an element of a ``ptr<T>``."""
@@ -239,6 +264,14 @@ class ConcreteLowering(Lowering):
 
     def zero(self, declared):
         """Zero in the form every target takes: ``0.0``, ``vec2(0.0)``, ``[0, 0]``, ``P(0, 0.0)``."""
+        if isinstance(declared, A.MatrixType):
+            prefix = _MATRIX_NAMES.get(spelling(declared.element_type))
+            if prefix is not None:
+                shape = f"{declared.cols}x{declared.rows}"
+                return A.FunctionCallNode(
+                    A.IdentifierNode(f"{prefix}{shape}"),
+                    [self.zero(declared.element_type)],
+                )
         if isinstance(declared, (A.VectorType, A.MatrixType)):
             return A.ConstructorNode(declared, [self.zero(declared.element_type)])
         if isinstance(declared, A.ArrayType):

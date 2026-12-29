@@ -2,7 +2,7 @@
 
 ``trait Numeric { fn add(self, other: Self) -> Self; ... fn zero() -> Self; fn one() -> Self; }`` bounds a type
 parameter that stands for a number or a vector, so its methods are the operators of the language. This pass writes
-them as such, ``a * b`` and ``T(0)``, on the targets in :data:`TARGETS`; the generators of the others know the names.
+them as such, ``a * b`` and ``T(0)``, on the targets in :data:`TARGETS`.
 """
 
 from __future__ import annotations
@@ -15,7 +15,11 @@ from .slang_dynamic_objects import remember_slang_traits
 __all__ = ["TARGETS", "lower_numeric_traits"]
 
 TARGETS = frozenset(
-    {"opencl", "wgsl", "slang", "vulkan", "spirv", "cuda", "hip", "mojo", "rust"}
+    {
+        *("directx", "gles", "metal", "opengl"),
+        *("slang", "spirv", "vulkan", "wgsl"),
+        *("cuda", "hip", "mojo", "opencl", "rust"),
+    }
 )
 _OPERATORS = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
 _CONSTANTS = {"zero": 0, "one": 1}

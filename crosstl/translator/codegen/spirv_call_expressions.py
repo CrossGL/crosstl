@@ -18,6 +18,21 @@ from .spirv_values import (
 class SpirvCallExpressionMixin(SpirvCallLoweringMixin):
     """Function-call member of ``VulkanSPIRVCodeGen.process_expression``."""
 
+    def inlined_specialization(self, name):
+        """The instance ``name`` of a generic function when it writes to its arguments, so that calls are inlined.
+
+        A call that spells its type arguments, ``push<int>(stack, 5)``, names no function of the program: it was
+        lowered as a call by value, which lost everything the function wrote to an ``inout`` or ``out`` parameter.
+        """
+        for function in self.generic_function_specializations.values():
+            if (
+                function.name == name
+                and getattr(function, "body", None) is not None
+                and self.function_requires_pointer_preserving_inlining(function)
+            ):
+                return function
+        return None
+
     def spirv_function_call_expression(
         self,
         expr,
@@ -70,6 +85,11 @@ class SpirvCallExpressionMixin(SpirvCallLoweringMixin):
                 expr.args,
             )
             callee_name = specialized_callee_name
+            specialized = self.inlined_specialization(callee_name)
+            if specialized is not None:
+                return self.inline_storage_buffer_function_call(
+                    specialized, call_args, call_node=expr
+                )
         else:
             call_args = list(expr.args)
 

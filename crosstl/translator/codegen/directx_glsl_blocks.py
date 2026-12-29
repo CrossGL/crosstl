@@ -46,6 +46,7 @@ from .hlsl_byteaddress_typed_access import (
     is_stored_value_path,
 )
 from .hlsl_float_atomics import FLOAT_ATOMICS
+from .hlsl_glsl_block_registers import HLSL_SCALAR_TYPES
 from .hlsl_image_formats import (
     declared_texel_type,
     normalized_texel_type,
@@ -1514,7 +1515,8 @@ class DirectXGlslBlockMixin:
         return "0"
 
     def default_value_expression_for_type(self, field_type):
-        mapped_type = self.map_type(field_type)
-        if self.hlsl_struct_constructor_fields(mapped_type) is not None:
+        """``(T)0`` for a type of several values: ``float2(0)`` and ``Inner(0)`` are no constructors of HLSL."""
+        mapped_type = str(self.map_type(field_type) or "")
+        if mapped_type and mapped_type not in HLSL_SCALAR_TYPES.values():
             return f"({mapped_type})0"
         return None

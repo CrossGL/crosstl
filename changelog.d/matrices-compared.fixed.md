@@ -1,0 +1,1 @@
+Comparing two matrices works in every target. `m == n` gives one `bool`, as in GLSL; inside `all`, `any` and `select`, and where a matrix of `bool` is declared, all relational operators compare each element, as in HLSL.

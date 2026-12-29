@@ -35,6 +35,7 @@ from .hub_types import (
     arithmetic_result,
     element_type_node,
     iter_functions,
+    iter_structs,
     type_from_node,
 )
 from .match_values import guard_changes_variable
@@ -57,6 +58,14 @@ GENERIC_TARGETS = frozenset({"wgsl"})
 CONCRETE_TARGETS = frozenset({"opencl"})
 # The targets whose generator does not find every structure that a generic function or a buffer names.
 CONCRETE_STRUCTURE_TARGETS = frozenset({"cuda", "hip", "rust"})
+# The targets without generic structures in the output, whose generator does not make the concrete ones either.
+CONCRETE_ALWAYS_TARGETS = frozenset({"slang"})
+# The targets whose generator names an instance after ``vec2`` in a generic function and after ``float2`` outside it,
+# or does not find the instances that only the result of a generic function names. They write their own enumerations
+# and matches, except where one carries an array.
+CONCRETE_SIGNATURE_TARGETS = frozenset(
+    {"directx", "gles", "metal", "opengl", "spirv", "vulkan", "wgsl"}
+)
 # The targets without pointers into buffers: :mod:`.memory_pointers` needs the types their functions point at.
 CONCRETE_POINTER_TARGETS = frozenset({"slang", "spirv", "vulkan", "wgsl"})
 # The targets that take no array size computed from the value parameters of a generic function.
@@ -167,6 +176,45 @@ def _has_generic_pointer(function):
         _pointee(parameter.param_type) is not None
         for parameter in function.parameters or []
     )
+
+
+def _names_open_structure(program):
+    """Whether a generic function names a generic structure of its own type parameters, as in ``inout Stack<T> s``."""
+    structs = {
+        item.name
+        for item in iter_structs(program)
+        if getattr(item, "generic_params", None)
+    }
+    if not structs:
+        return False
+    for function in iter_functions(program):
+        names = {item.name for item in getattr(function, "generic_params", None) or []}
+        if names and any(
+            isinstance(node, A.NamedType)
+            and node.name in structs
+            and any(
+                getattr(item, "name", None) in names
+                for argument in node.generic_args or []
+                for item in _nodes(argument)
+            )
+            for node in _nodes(function)
+        ):
+            return True
+    return False
+
+
+def _has_array_data(program):
+    """Whether a variant of an enumeration carries an array, which no function of C or HLSL takes by value."""
+    enums = filter(None, map(_data_enum, iter_structs(program)))
+    return any(
+        isinstance(declared, A.ArrayType)
+        for enum in enums
+        for _name, _member, declared in enum.fields
+    )
+
+
+def _has_generic_structures(program):
+    return any(getattr(item, "generic_params", None) for item in iter_structs(program))
 
 
 def spelling(node):
@@ -1043,7 +1091,13 @@ def _choice(condition, chosen, others):
 
 def lower_match_statements(program, target) -> None:
     """Write ``match`` as ``if``/``else`` and enumerations with data as structures, for :data:`TARGETS`."""
-    if target not in TARGETS:
+    structures = (
+        target in CONCRETE_ALWAYS_TARGETS and _has_generic_structures(program)
+    ) or (
+        target in CONCRETE_SIGNATURE_TARGETS
+        and (_names_open_structure(program) or _has_array_data(program))
+    )
+    if target not in TARGETS and not structures:
         return
     _declare_builtin_option(program, target)
     enums, plain = {}, {}
@@ -1069,6 +1123,7 @@ def lower_match_statements(program, target) -> None:
     )
     generic = (
         words
+        or structures
         or (target in NUMBER_EXTENT_TARGETS and _sizes_generic_arrays(program, target))
         or (target == "rust" and any(map(_mixes_operands, iter_functions(program))))
         or target in CONCRETE_STRUCTURE_TARGETS
@@ -1099,7 +1154,7 @@ def lower_match_statements(program, target) -> None:
     ):
         return
     lowering = Lowering
-    if pointers or words or target not in GENERIC_TARGETS:
+    if pointers or words or structures or target not in GENERIC_TARGETS:
         from .concrete_generics import ConcreteLowering as lowering
     lowering(program, target, declared, enums, plain).run_program()
     program.constants = [

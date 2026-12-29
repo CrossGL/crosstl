@@ -11,12 +11,14 @@ from ..flat_arrays import flatten_walked_arrays
 from ..integer_matrices import lower_integer_matrices
 from ..intersection_results import lower_intersection_results
 from ..match_values import lower_match_values
+from ..matrix_constructors import build_matrices_by_column
+from ..matrix_relations import lower_matrix_relations
 from ..memory_dereferences import (
     dereference_vector_pointers,
     index_memory_dereferences,
 )
 from ..program_constants import gather_program_constants
-from ..program_words import STATIC_ASSERTIONS
+from ..program_words import MATRIX_TYPE_WORDS, STATIC_ASSERTIONS
 from ..returned_pointers import inline_pointer_functions
 from ..row_major_constant_members import store_row_major_constant_members_transposed
 from ..row_major_members import store_row_major_members_transposed
@@ -46,6 +48,9 @@ def run(program, report, entry_point=None) -> None:
     legalize_texel_offsets(program, report.target)
     fold_sizeof_values(program, report.target)
     resolve_type_aliases(program, report.target)
+    if report.may_use_part(*MATRIX_TYPE_WORDS):
+        lower_matrix_relations(program, report.target, report.source)
+        build_matrices_by_column(program, report.target)
     lower_integer_matrices(program, report.target)
     inline_pointer_functions(program, report.target)
     flatten_walked_arrays(program, report.target)
