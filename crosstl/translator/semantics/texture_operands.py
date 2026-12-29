@@ -45,6 +45,7 @@ __all__ = [
     "COMPARE_BIAS_FORMS",
     "GATHER_COMPARE_COMPONENT",
     "GATHER_COMPARE_FORMS",
+    "HLSL_TEXTURE_OPERAND_TARGETS",
     "SAMPLE_POSITION",
     "SAMPLE_POSITION_OPERATION",
     "TEXTURE_OPERAND_FEATURES",
@@ -89,15 +90,17 @@ _SEPARATE_SAMPLER_TYPES = frozenset(
 )
 _GATHER_COMPONENTS = {1: "Green", 2: "Blue", 3: "Alpha"}
 _UNCHANGED_TARGETS = frozenset({"", "cgl", "crossgl"})
-_HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
+HLSL_TEXTURE_OPERAND_TARGETS = ("directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12")
+_HLSL_TARGETS = frozenset(HLSL_TEXTURE_OPERAND_TARGETS)
 _GLSL_TARGETS = frozenset({"opengl", "glsl", "webgl", "gles", "essl"})
 _SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 
-# Target names whose generators lower each feature. CrossGL output keeps the operations as written, and the HLSL
-# generator writes textureSamplePosition as GetSamplePosition.
+# First-use validation precedes generator loading. Both HLSL and Mojo lower biased comparisons
+# and channel-selecting gathers, even before either emitter's texture helpers have been loaded.
+_COMPARE_TARGETS = _UNCHANGED_TARGETS | _HLSL_TARGETS | {"mojo"}
 _TARGETS: dict[str, set[str]] = {
-    COMPARE_BIAS: set(_UNCHANGED_TARGETS) | set(_SPIRV_TARGETS) | {"slang"},
-    GATHER_COMPARE_COMPONENT: set(_UNCHANGED_TARGETS),
+    COMPARE_BIAS: set(_COMPARE_TARGETS) | set(_SPIRV_TARGETS) | {"slang"},
+    GATHER_COMPARE_COMPONENT: set(_COMPARE_TARGETS),
     SAMPLE_POSITION: set(_UNCHANGED_TARGETS) | set(_HLSL_TARGETS),
 }
 

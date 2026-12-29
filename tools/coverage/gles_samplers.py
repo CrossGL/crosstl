@@ -1,9 +1,11 @@
-"""Mipmapped RGBA32F input for deterministic OpenGL ES sampler2D probes."""
+"""Deterministic RGBA32F input for OpenGL ES sampler probes."""
 
 from __future__ import annotations
 
 import re
 from contextlib import ExitStack
+
+from . import gles_shapes, gles_units
 
 FUNCTIONS = {
     "texelFetch",
@@ -23,7 +25,7 @@ FUNCTIONS = {
 }
 _HELPERS = {"texture-in-helper", "texture-argument"}
 _ARRAYS = {"array-of-textures", "array-of-textures-loop-index"}
-PROBES = FUNCTIONS | _HELPERS | _ARRAYS | {"sampled-texture"}
+PROBES = FUNCTIONS | _HELPERS | _ARRAYS | {"sampled-texture"} | set(gles_shapes.TYPES)
 _GL_SAMPLER_2D = 0x8B5E
 _SIZE = (32, 16)
 _SHIFT = (65536, 262144)
@@ -32,6 +34,10 @@ _UNIFORM = re.compile(r"\buniform (?:highp )?sampler2D (?:u0|tex)(?:\[\d+\])?;")
 
 def remaining(source: str, feature: str) -> str:
     """Leave all unrelated samplers, barriers and uniforms visible to the eligibility check."""
+    if feature in gles_shapes.TYPES:
+        kind, _ = gles_shapes.TYPES[feature]
+        source = source.replace(f"precision highp {kind};", "")
+        return source.replace(f"uniform {kind} tex;", "", 1)
     source = source.replace("precision highp sampler2D;", "")
     if feature == "texture-argument":
         source = source.replace("lookup(sampler2D ", "lookup(")
@@ -48,6 +54,8 @@ def inputs(feature: str, names):
     expected = "iin" if integer else "fin"
     if tuple(names) != (expected,):
         raise ValueError("unexpected sampler input buffer")
+    if feature in gles_shapes.TYPES:
+        return gles_shapes.inputs(feature, execution.THREADS + execution.SPAN)
     if integer:
         # Each input element can serve as a coordinate and a mip index. Even
         # level two is 8 by 4, so all three values are valid in every role.
@@ -57,22 +65,21 @@ def inputs(feature: str, names):
     return np.resize(values / 128, execution.THREADS + execution.SPAN)
 
 
-def units(shader, feature: str, output: bool):
+def units(driver, shader, feature: str, output: bool):
     """Require the linked sampler's type, name and units, including both array elements."""
-    import moderngl
-
     name = "u0" if feature in FUNCTIONS else "tex"
     # The native probe and the round trip declare explicit texture units.
     # The independent CrossGL output probe allocates its first texture at zero.
     start = 0 if output else (8 if feature in FUNCTIONS else 3)
     expected = [start, start + 1] if feature in _ARRAYS else [start]
-    if [key for key in shader if isinstance(shader[key], moderngl.Uniform)] != [name]:
+    kind = (
+        gles_shapes.TYPES[feature][1]
+        if feature in gles_shapes.TYPES
+        else _GL_SAMPLER_2D
+    )
+    if not gles_units.bound(driver, shader, start, name, len(expected), kind):
         return None
-    sampler = shader[name]
-    if sampler.gl_type != _GL_SAMPLER_2D or sampler.array_length != len(expected):
-        return None
-    bound = list(sampler.value) if len(expected) > 1 else [sampler.value]
-    return expected if bound == expected else None
+    return expected
 
 
 def _bind(context, stack, slot, index, shifted):
@@ -95,13 +102,23 @@ def _bind(context, stack, slot, index, shifted):
     texture.use(slot)
 
 
-def readbacks(context, feature, slots, dispatch):
+def readbacks(context, driver, feature, slots, dispatch):
     """Use two texture payloads except when only the mip dimensions are queried."""
     results = []
     for shifted in ((False,) if feature == "textureSize" else (False, True)):
         with ExitStack() as stack:
             for index, slot in enumerate(slots):
-                _bind(context, stack, slot, index, shifted)
+                if feature in gles_shapes.TYPES:
+                    gles_shapes.bind(
+                        context,
+                        driver,
+                        stack,
+                        feature,
+                        slot,
+                        _SHIFT[index] if shifted else 0,
+                    )
+                else:
+                    _bind(context, stack, slot, index, shifted)
             results.append(dispatch())
     return results
 
@@ -118,6 +135,10 @@ def valid_reference(feature, raw, references, count):
     first, second = (
         np.frombuffer(raw, dtype=np.float32, count=count) for raw, _ in references
     )
+    if feature in gles_shapes.TYPES:
+        values = np.frombuffer(raw, dtype=np.float32, count=count)
+        if not np.array_equal(first, gles_shapes.expected(feature, values)):
+            return False
     delta = sum(_SHIFT) if feature in _ARRAYS else _SHIFT[0]
     if feature in _HELPERS:
         delta *= 2

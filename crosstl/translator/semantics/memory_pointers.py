@@ -52,6 +52,7 @@ from .byte_pointer_arguments import passes_byte_buffers
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .constant_branches import drop_constant_branches
 from .declaration_scopes import separate_pointer_names
+from .descriptor_array_views import untraced_view
 from .float_atomics import floats_need_words
 from .host_threadgroup_memory import EXTENT_MACROS, declare_macro_sized_memory
 from .hub_types import call_name, element_type_node, iter_structs, type_from_node
@@ -114,13 +115,14 @@ from .rewrite import child_slots, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
-from .workgroup_pointer_outputs import pass_workgroup_arrays
+from .workgroup_pointer_outputs import pass_workgroup_arrays, record_shared_arrays
 
 __all__ = [
     "TARGETS",
     "WORD_VIEWS",
     "has_struct_pointers",
     "index_struct_pointers",
+    "indexed_struct_program",
     "lower_memory_pointers",
 ]
 
@@ -1704,15 +1706,15 @@ def _moved_buffers(program, function, helpers=None):
     return [(buffer, storage.element) for buffer, storage in found if storage]
 
 
-def _index_buffer_calls(node, name):
+def _index_buffer_calls(node, names):
     """Write ``buffer_load(name, i)`` and ``buffer_store(name, i, v)`` below ``node`` as subscripts."""
     for field, key in list(child_slots(node)):
         child = get_child(node, field, key)
-        _index_buffer_calls(child, name)
+        _index_buffer_calls(child, names)
         if not (
             isinstance(child, A.FunctionCallNode)
             and call_name(child) in ("buffer_load", "buffer_store")
-            and getattr(child.arguments[0], "name", None) == name
+            and getattr(child.arguments[0], "name", None) in names
         ):
             continue
         element = A.ArrayAccessNode(*child.arguments[:2])
@@ -1726,9 +1728,13 @@ def _index_pointer_parameters(program):
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
-        for parameter in function.parameters or []:
-            if isinstance(parameter.param_type, A.PointerType):
-                _index_buffer_calls(function.body, parameter.name)
+        names = {
+            parameter.name
+            for parameter in function.parameters or []
+            if isinstance(parameter.param_type, A.PointerType)
+        }
+        if names:
+            _index_buffer_calls(function.body, names)
 
 
 _HOLDERS = {
@@ -1764,32 +1770,35 @@ def _point_moved_buffers(program):
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
-        for buffer, element in _moved_buffers(program, function, helpers):
-            pointer = A.PointerType(element, address_space="device")
-            _index_buffer_calls(
-                function.body, _move_local(program, function, buffer.name, pointer)
-            )
+        moved = [
+            (buffer.name, A.PointerType(element, address_space="device"))
+            for buffer, element in _moved_buffers(program, function, helpers)
+        ]
+        if not moved:
+            continue
+        # When entries share a spelling, keep the original sequence of
+        # rewrites. Only distinct names can be substituted simultaneously.
+        distinct = len({name for name, _ in moved}) == len(moved)
+        batches = (moved,) if distinct else ((item,) for item in moved)
+        for batch in batches:
+            names = _move_locals(program, function, batch)
+            _index_buffer_calls(function.body, names)
 
 
-def _move_local(program, function, parameter, pointer):
-    """Let a local of type ``pointer`` move in place of the parameter named ``parameter``; returns its name."""
+def _move_locals(program, function, parameters):
+    """Rename the moved parameters in one walk, leaving the new initializers untouched."""
     taken = _global_names(program) | {
         getattr(node, "name", None) for node in function_body_nodes(function)
     }
-    name = _unique(f"{parameter}_moved", taken)
-    _rename_identifiers(function.body, {parameter: name})
-    local = A.VariableNode(name, pointer, A.IdentifierNode(parameter))
-    function.body.statements = [local, *function.body.statements]
-    return name
-
-
-def _refuse_views(program, target):
-    """Refuse the reinterpreted pointers left in ``program``, which SPIR-V output reads as the buffer's own elements."""
-    for function in program_function_nodes(program):
-        if isinstance(getattr(function, "body", None), A.BlockNode):
-            for node in function_body_nodes(function):
-                if _is_view(node):
-                    _refuse_view(node, _LANGUAGES.get(target, "GLSL"), target)
+    renames, declarations = {}, []
+    for parameter, pointer in parameters:
+        name = _unique(f"{parameter}_moved", taken)
+        renames[parameter] = name
+        declarations.append(A.VariableNode(name, pointer, A.IdentifierNode(parameter)))
+    _rename_identifiers(function.body, renames)
+    # The first parameter used to be prepended first, so it ends up last.
+    function.body.statements = [*reversed(declarations), *function.body.statements]
+    return set(renames.values())
 
 
 def _refuse_reference(parameter, target):
@@ -1982,7 +1991,7 @@ class _Attempts:
             if not isinstance(parameter.param_type, A.PointerType):
                 return False
             pointer = copy.deepcopy(parameter.param_type)
-            _move_local(self.work, function, needed.name, pointer)
+            _move_locals(self.work, function, [(needed.name, pointer)])
             self._forget(function)
             return True
         if needed.info.entry:
@@ -2007,8 +2016,9 @@ def lowered_program(work, target, source, blocks=frozenset()):
         work
     )  # A pointer names its buffer, so ``src`` of two kernels has to be two names.
     separate_pointer_names(work)
-    if source == "cuda" and target in {"vulkan", "spirv", "opengl", "glsl"}:
-        pass_workgroup_arrays(work)
+    shared_arrays = None
+    if source == "cuda" and target in {"vulkan", "spirv", "opengl", "glsl", "directx"}:
+        shared_arrays = pass_workgroup_arrays(work)
     aim_references(work)
     _point_references(work)
     _index_pointer_parameters(work)
@@ -2029,6 +2039,8 @@ def lowered_program(work, target, source, blocks=frozenset()):
                 _declare_words(lowering)
                 declare_shared_memory_first(work, target)
                 drop_unused_unions(work)
+                if shared_arrays and target == "directx":
+                    record_shared_arrays(work, shared_arrays, lowering.groups)
                 return work
             except _Needs as needed:
                 needs = needed.needs
@@ -2068,11 +2080,16 @@ def has_struct_pointers(program, placed=True) -> bool:
     return False
 
 
+def indexed_struct_program(program, target, source=""):
+    """A private copy with pointers written as indices, or ``None`` if there is no such rewrite."""
+    if not isinstance(program, A.ShaderNode) or not _mentions_pointers(program, True):
+        return None
+    return lowered_program(copy.deepcopy(program), target, source)
+
+
 def index_struct_pointers(program, target, source="") -> bool:
     """Write the pointers of ``program`` as indices for a target that keeps the others; whether it was possible."""
-    if not isinstance(program, A.ShaderNode) or not _mentions_pointers(program, True):
-        return False
-    lowered = lowered_program(copy.deepcopy(program), target, source)
+    lowered = indexed_struct_program(program, target, source)
     if lowered is None:
         return False
     vars(program).update(vars(lowered))
@@ -2171,6 +2188,8 @@ def lower_memory_pointers(program, target, source="") -> None:
     elif lost is not None:
         _refuse_reference(lost, target)
     elif views_only and target not in _OWN_REFUSALS:
-        _refuse_views(program, target)
+        view = untraced_view(program, target)
+        if view is not None:
+            _refuse_view(view, _LANGUAGES.get(target, "GLSL"), target)
     elif target == "slang":
         _refuse_pointer_arrays(program, target)

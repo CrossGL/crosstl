@@ -151,6 +151,25 @@ def _bits_type_name(width):
     return "uint16" if width == 1 else f"u16vec{width}"
 
 
+def _threadgroup_binding(vtype, attributes):
+    """A helper's threadgroup index only labels the caller's workgroup pointer."""
+    if (
+        not isinstance(vtype, PointerType)
+        or vtype.address_space != "threadgroup"
+        or len(attributes) != 1
+    ):
+        return False
+    binding = attributes[0]
+    args = getattr(binding, "arguments", None) or ()
+    return (
+        getattr(binding, "name", None) == "threadgroup"
+        and len(args) == 1
+        and isinstance(args[0], LiteralNode)
+        and type(args[0].value) is int
+        and args[0].value >= 0
+    )
+
+
 def _call_name(node):
     function = getattr(node, "function", None)
     if isinstance(function, IdentifierNode):
@@ -221,7 +240,10 @@ class _Pass:
 
     def slot_for(self, node, *, parameter, workgroup_only=False):
         vtype = node.param_type if parameter else getattr(node, "var_type", None)
-        if vtype is None or getattr(node, "attributes", None):
+        attributes = getattr(node, "attributes", None)
+        if vtype is None or (
+            attributes and not (parameter and _threadgroup_binding(vtype, attributes))
+        ):
             return None
         qualifiers = set(getattr(node, "qualifiers", None) or [])
         if isinstance(vtype, PointerType):
@@ -349,13 +371,34 @@ class _Pass:
                 counts[variable.name] = counts.get(variable.name, 0) + 1
                 self.add_slot(self.slot_for(variable, parameter=False))
             for name, count in counts.items():
-                # One name declared twice in a body is resolved by position, which this pass does not track.
-                if count > 1 or name in global_slots:
-                    for node in [*(function.parameters or []), *found]:
-                        if node.name == name and id(node) in self.slots:
-                            self.poison(self.slots[id(node)])
-                    if name in global_slots:
-                        self.poison(global_slots[name])
+                if count == 1 and name not in global_slots:
+                    continue
+                slots = [
+                    self.slots[id(node)]
+                    for node in [*(function.parameters or []), *found]
+                    if node.name == name and id(node) in self.slots
+                ]
+                # Separate workgroup arrays of equal rank can share a storage
+                # decision without resolving the name by position. Joining them
+                # keeps every declaration typed on mixed widths or unsafe uses.
+                if (
+                    name not in outer
+                    and name not in global_slots
+                    and len(slots) == count
+                    and all(
+                        slot.kind == "array"
+                        and isinstance(slot.node, VariableNode)
+                        and set(slot.node.qualifiers or ()) & _WORKGROUP_QUALIFIERS
+                        and slot.depth == slots[0].depth
+                        for slot in slots
+                    )
+                ):
+                    self.union(slots)
+                    continue
+                for slot in slots:
+                    self.poison(slot)
+                if name in global_slots:
+                    self.poison(global_slots[name])
             self.bodies.append((function, _Scope(local, outer)))
         for node in _walk_all(self.program):
             name = getattr(node, "name", None)

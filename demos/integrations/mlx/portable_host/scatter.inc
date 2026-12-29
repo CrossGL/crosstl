@@ -53,11 +53,8 @@ int scatter_work(int index_rank, uint64_t rows, uint64_t output_size) {
 
 // The kernel's offset_neg_idx(indices[elem_to_loc(row)], extent).
 int64_t scatter_index(const array& index, uint64_t row, int64_t extent) {
-  int64_t location = 0;
-  for (size_t axis = index.ndim(); axis-- > 0;) {
-    location += int64_t(row % index.shape(axis)) * index.strides()[axis];
-    row /= index.shape(axis);
-  }
+  // Inputs fit the gather storage bound, including the contiguous fast path.
+  const auto location = elem_to_loc(static_cast<int>(row), index);
   switch (index.dtype()) {
     case int32: {
       const int64_t value = index.data<int32_t>()[location];

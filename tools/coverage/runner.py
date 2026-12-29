@@ -27,6 +27,7 @@ from . import (
     spirv_input,
     tint,
     validators,
+    wgsl_queries,
 )
 from .features.spirv import is_core
 from .model import PAIR, Feature, Result, kept_folder
@@ -99,16 +100,21 @@ SOURCE_OPTIONS = {"directx": {"enable_16bit_types": True}}
 def probe_options(feature: Feature) -> dict:
     """Input bindings known to the host, independent of the target and its probe.
 
-    Metal's ordinary float and normalized image probes are identical shader
-    sources. A typed Direct3D UAV likewise leaves the pixel format to its view.
+    In Metal and OpenCL C the float and normalized probes have identical source.
+    A typed Direct3D UAV likewise leaves the pixel format to its view.
     """
+    if feature.category != "resource":
+        return {}
     if (
-        feature.language in ("hlsl", "metal")
+        feature.language in ("hlsl", "metal", "opencl")
         and feature.name == "integer-storage-image"
     ):
         return {"storage_image_formats": {"img": "r32ui"}}
     # HLSL's normalized probe already carries [[vk::image_format("rgba8")]].
-    if feature.language == "metal" and feature.name == "unorm-storage-image":
+    if (
+        feature.language in ("metal", "opencl")
+        and feature.name == "unorm-storage-image"
+    ):
         return {"storage_image_formats": {"img": "rgba8"}}
     return {}
 
@@ -248,22 +254,23 @@ def _validated(
     return validators.Verdict(False, validators.first_error(verdict.log, language))
 
 
-def parse_crossgl(source: str) -> None:
-    """Parse a CrossGL probe, raising :class:`Refused` or :class:`Broken` like :func:`translate`."""
-    from crosstl.translator.source_registry import (
-        SOURCE_REGISTRY,
-        register_default_sources,
-    )
+def _checked_translation(probe: probes.Probe, backend: str) -> str:
+    """Check a CrossGL probe in the target's namespace before crediting a translation.
 
-    register_default_sources()
+    A call such as OpenCL's get_fence is valid only on the route that
+    declares it. Check the SPIR-V route independently, including its baseline.
+    """
+    from crosstl import check
+
     try:
-        SOURCE_REGISTRY.get("cgl").parse(source)
+        check(probe.source, backend=backend)
     except Exception as error:  # noqa: BLE001 - every failure is classified
         code = getattr(error, "project_diagnostic_code", None)
-        detail = f"CrossGL does not parse the probe: {_first_line(error, '')}"
+        detail = f"CrossGL probe check failed: {_first_line(error, '')}"
         if isinstance(code, str) and code:
             raise Refused(f"{code}: {detail}") from error
         raise Broken(detail) from error
+    return translate(probe.source, probe.suffix, backend, "cgl")
 
 
 def _native_verdict(
@@ -282,8 +289,7 @@ def _native_verdict(
         language == "wgsl"
         and feature.name == "subgroupElect"
         and not verdict.accepted
-        and verdict.log
-        == "error: no definition in scope for identifier: `subgroupElect`"
+        and verdict.log == tint.NAGA_ELECTION_ERROR
         and tint.command()
     ):
         with tempfile.TemporaryDirectory(prefix="crosstl-tint-") as scratch:
@@ -305,12 +311,25 @@ def _native_verdict(
 
 def _row_probe(feature: Feature, language: str) -> probes.Probe:
     """Build a direct input or output probe. Pairs and IR comparisons keep the original templates."""
+    if feature.language == "gles" and language in ("gles", "crossgl"):
+        from . import gles_shared
+
+        if gles_shared.accepts(feature):
+            dialect = probes.DIALECTS[language]
+            source = gles_shared.source(feature.name, dialect)
+            return probes.Probe(language, source, dialect.entry, dialect.suffix)
     if feature.language == "webgl" and language in ("webgl", "crossgl-es"):
         from . import webgl
 
         if color := webgl.projection(feature):
             return probes.build(feature, language, fragment_color=color)
     return probes.build(feature, language)
+
+
+def _output_reference(feature: Feature, language: str) -> probes.Probe:
+    if language == "wgsl" and (query := wgsl_queries.reference(feature)):
+        return query
+    return _row_probe(feature, language)
 
 
 def _native_rejection(feature: Feature, language: str) -> tuple[Feature, str]:
@@ -321,7 +340,7 @@ def _native_rejection(feature: Feature, language: str) -> tuple[Feature, str]:
     ):
         return feature, ""
     try:
-        native = _row_probe(feature, language)
+        native = _output_reference(feature, language)
     except probes.ProbeError:
         return feature, ""
     _keep(feature, "output", language, "native" + native.suffix, native.source)
@@ -331,6 +350,8 @@ def _native_rejection(feature: Feature, language: str) -> tuple[Feature, str]:
 
 def _runs(feature: Feature, language: str) -> bool:
     """Whether :mod:`.execution` can run ``feature``'s probes in ``language``, or :mod:`.linking` link them."""
+    if feature.language == language and execution.vulkan_fragments.supports(feature):
+        return True
     return (feature.stage == "compute" and execution.runs(language)) or linking.links(
         feature, language
     )
@@ -384,10 +405,7 @@ def run_output(feature: Feature, language: str) -> Result:
     # The semantic id stays the one :func:`.semantic.lower` found for the usual target.
     feature = probed
     try:
-        parse_crossgl(probe.source)
-        translated = translate(
-            probe.source, probe.suffix, OUTPUT_BACKENDS[language], "cgl"
-        )
+        translated = _checked_translation(probe, OUTPUT_BACKENDS[language])
     except Refused as error:
         return result("refused", str(error))
     except Broken as error:
@@ -420,7 +438,7 @@ def run_output(feature: Feature, language: str) -> Result:
         ) or spirv_input.ignores_nan(feature, translated)
         if missing:
             return result("wrong", missing)
-    # A graphics probe never runs; its Metal must keep the native probe's interface (tools/coverage/metal_reflection.py).
+    # The Metal host checks graphics interfaces through reflection (tools/coverage/metal_reflection.py).
     moved = (
         metal_reflection.output_difference(feature, translated)
         if language == "metal"
@@ -433,7 +451,7 @@ def run_output(feature: Feature, language: str) -> Result:
             native = (
                 spirv_input.build(feature)
                 if language == "spirv"
-                else _row_probe(feature, language)
+                else _output_reference(feature, language)
             )
         except probes.ProbeError:
             return result("supported")
@@ -471,8 +489,8 @@ def expressed(feature: Feature, language: str, semantic: str) -> str:
     try:
         probe = probes.build(feature, "crossgl")
         baseline = probes.build(feature, "crossgl", baseline=True)
-        translated = translate(probe.source, probe.suffix, "vulkan", "cgl")
-        reference = translate(baseline.source, baseline.suffix, "vulkan", "cgl")
+        translated = _checked_translation(probe, OUTPUT_BACKENDS["spirv"])
+        reference = _checked_translation(baseline, OUTPUT_BACKENDS["spirv"])
     except (probes.ProbeError, Refused, Broken):
         return ""
     _keep(feature, "output", language, "translated-spirv.spvasm", translated)
@@ -492,7 +510,7 @@ def _encodes_otherwise(feature: Feature) -> bool:
         return False
     try:
         probe = probes.build(feature, "crossgl")
-        direct = translate(probe.source, probe.suffix, OUTPUT_BACKENDS["spirv"], "cgl")
+        direct = _checked_translation(probe, OUTPUT_BACKENDS["spirv"])
     except (probes.ProbeError, Refused, Broken):
         return False
     return bool(spirv_input.dropped(feature, direct))
@@ -563,7 +581,7 @@ def run_input(feature: Feature, language: str) -> Result:
     lost = decorations.lost(feature, language, translated, imported=language)
     if lost:
         return result("wrong", f"after the round trip: {lost}")
-    # A graphics probe never runs, so a Metal round trip that moves a binding, a vertex attribute or a stage value
+    # A Metal graphics round trip that moves a binding, a vertex attribute or a stage value
     # still validates; its entry points must keep the interface of the probe's (tools/coverage/metal_reflection.py).
     moved = (
         metal_reflection.round_trip_difference(probe.source, translated)

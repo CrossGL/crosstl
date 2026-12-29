@@ -35,6 +35,10 @@ _SLOW = {"timeout": "timeout"}
 # Seconds after which translating one program is a problem of its own.
 SLOW_SECONDS = 10
 _WEBGL = "essl"
+_HLSL_OVERLAP = re.compile(
+    r"Conflicting HLSL resource binding for '([^']+)': register ([btsu]) ([0-9]{1,10}) "
+    r"overlaps '([^']+)' register \2 ([0-9]{1,10})-([0-9]{1,10})"
+)
 _WRONG = {
     "degraded": "loses a construct",
     "invalid": "is rejected by the target's checker",
@@ -94,7 +98,32 @@ def _said(record: dict) -> str:
 def _cause(record: dict) -> tuple[str, ...]:
     if record["target"] == _WEBGL:
         return (_WEBGL, record.get("diagnosticCode") or record["outcome"])
-    return (record["outcome"], text.pattern(text.message(_said(record))))
+    message = _said(record)
+    if (
+        record["target"] == "glsl"
+        and record["language"] == "hlsl"
+        and record["outcome"] == "refused"
+        and record.get("diagnosticCode") == "project.translate.hlsl-register-overlap"
+        and (conflict := _HLSL_OVERLAP.fullmatch(message))
+    ):
+        from tests.conformance.corpus import checks
+
+        # On these Vulkan stages GLSL reports the array range, while SPIR-V
+        # reports the overlapping register. Preserve the SPIR-V issue key even
+        # if this run measured only GLSL. Unqualified HLSL registers use space 0.
+        name, bank, slot, array, start, end = conflict.groups()
+        stages = record.get("stages")
+        if (
+            isinstance(stages, list)
+            and stages
+            and all(
+                isinstance(stage, str) and stage in checks.VULKAN_ONLY_STAGES
+                for stage in stages
+            )
+            and int(start) <= int(slot) <= int(end)
+        ):
+            message = f"HLSL resources '{array}' and '{name}' both claim register {bank}{slot} in space0"
+    return (record["outcome"], text.pattern(text.message(message)))
 
 
 def _diagnostic(record: dict) -> str:

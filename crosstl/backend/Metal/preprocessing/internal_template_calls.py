@@ -239,6 +239,12 @@ class MetalInternalTemplateCallMixin:
             method,
             instantiated_body,
         )
+        self._record_method_pointer_casts(
+            instantiated_body,
+            method.parameter_names,
+            local_integral_constants,
+            positioned_buffer_types,
+        )
 
         def rewrite_range(start: int, stop: int) -> str:
             result: List[str] = []
@@ -335,6 +341,37 @@ class MetalInternalTemplateCallMixin:
             return rewrite_range(0, len(instantiated_body))
         finally:
             self._call_argument_rewriters.pop()
+
+    def _record_method_pointer_casts(self, body, parameters, bindings, buffers):
+        """Type a plain auto local initialized by one address-space-qualified pointer cast.
+
+        A tile method can take a scalar view of a vector parameter and pass
+        the address of one lane to another template. Keep the declaration
+        position, and decline shadowed names or locals of a nested scope.
+        """
+        if "auto" not in body:
+            return
+        for name, declarations in bindings.items():
+            if len(declarations) != 1 or name in parameters or name in buffers:
+                continue
+            declaration = declarations[0]
+            start = declaration.declaration_position
+            if declaration.scope_start != 0 or not body.startswith("auto", start):
+                continue
+            end = body.find(";", start)
+            if end < 0:
+                continue
+            left, right = self._split_top_level_assignment(body[start:end])
+            if not right or not re.fullmatch(
+                r"auto\s+" + re.escape(name), left.strip()
+            ):
+                continue
+            pointer = self._c_style_pointer_cast_type(right)
+            if pointer is None:
+                continue
+            subscriptable = self._pointer_or_array_parameter_type(f"{pointer} {name}")
+            if subscriptable is not None:
+                buffers[name] = [(end, subscriptable)]
 
     def _method_body_local_pointer_types(
         self, body: str

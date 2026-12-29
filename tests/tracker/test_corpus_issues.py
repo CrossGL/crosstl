@@ -28,6 +28,59 @@ def changes(scans, issues, kind):
     return {a.key for a in engine.plan(scans, issues)[0] if a.kind == kind}
 
 
+def test_vulkan_glsl_reuses_the_same_hlsl_register_overlap_issue_as_spirv():
+    fields = {
+        "language": "hlsl",
+        "stages": ["ray_closest_hit"],
+        "diagnosticCode": "project.translate.hlsl-register-overlap",
+    }
+    unit = "closesthit.rchit.hlsl"
+    spirv = cell(
+        unit,
+        "spirv",
+        message="HLSL resources 'textures' and 'vertices' both claim register t8 in space0",
+        **fields,
+    )
+    glsl = cell(
+        unit,
+        "glsl",
+        message="Conflicting HLSL resource binding for 'vertices': register t 8 overlaps 'textures' register t 7-32",
+        **fields,
+    )
+
+    def causes(*rows):
+        return [f for f in findings(list(rows))[0].findings if not f.structural]
+
+    (original,) = causes(spirv)
+    for rows in ([glsl], [glsl, spirv], [spirv, glsl]):
+        (issue,) = causes(*rows)
+        assert issue.key == original.key
+        assert items_of(issue.body) == {row["cell"] for row in rows}
+        assert glsl["message"] in issue.body
+    assert "--targets glsl,spirv" in issue.body
+    issues = issued(findings([spirv, glsl]))
+    clean = [
+        dict(r, outcome="usable", message="", diagnosticCode=None)
+        for r in (spirv, glsl)
+    ]
+    for row in clean:
+        assert original.key not in changes(findings([row]), issues, "close")
+    assert original.key in changes(findings(clean), issues, "close")
+    for other in (
+        dict(spirv, message=spirv["message"].replace("space0", "space1")),
+        dict(spirv, message=spirv["message"].replace("t8", "t9")),
+    ):
+        assert len(causes(glsl, other)) == 2
+    for other in (
+        dict(glsl, stages=["fragment"]),
+        dict(glsl, stages=["mesh", "fragment"]),
+        dict(glsl, diagnosticCode="project.translate.other"),
+        dict(glsl, message=glsl["message"].replace("t 7-32", "s 7-32")),
+        dict(glsl, message=glsl["message"].replace("7-32", "9-32")),
+    ):
+        assert len(causes(spirv, other)) == 2
+
+
 @pytest.mark.parametrize(
     "outcome", ["validator-timeout", "unvalidated", "harness-error"]
 )

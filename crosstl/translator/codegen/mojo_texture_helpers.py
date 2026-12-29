@@ -9,11 +9,6 @@ import re
 
 from ..refusals import MojoRefusal
 from ..semantics.sampler_states import SamplerState, decode_sampler_state
-from ..semantics.texture_operands import (
-    COMPARE_BIAS,
-    GATHER_COMPARE_COMPONENT,
-    register_texture_operand_target,
-)
 from ..validation import IMAGE_FORMAT_METADATA_NAMES
 from .mojo_tables import MOJO_IMAGE_ATOMIC_BUILTINS
 from .mojo_texture_runtime import image_format_code, mojo_runtime_source
@@ -61,8 +56,6 @@ _COMPARE_FUNCTIONS = {
 _BORDER_COLORS = {"opaque_black": "0, 0, 0, 1", "opaque_white": "1, 1, 1, 1"}
 # A sampler without mip filtering reads level 0 and still tells minification from magnification.
 _BASE_LEVEL_LOD = 0.25
-for _feature in (COMPARE_BIAS, GATHER_COMPARE_COMPONENT):
-    register_texture_operand_target(_feature, "mojo")
 _VECTOR_TYPE = re.compile(r"SIMD\[(DType\.\w+), (\d+)\]")
 
 

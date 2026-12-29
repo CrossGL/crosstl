@@ -16,8 +16,10 @@ from dataclasses import dataclass, replace
 from tools.coverage import (
     execution,
     gles_atomics,
+    gles_counters,
     gles_images,
     gles_samplers,
+    gles_shared,
     ir,
     linking,
     pairs,
@@ -411,6 +413,24 @@ def _executing(row: dict) -> bool:
     )
 
 
+def _gles_counter_mismatch(name: str, detail: str) -> bool:
+    """Require a complete readback for one of the three host-supplied counter values."""
+    match = re.fullmatch(
+        r"From ([0-9]{1,10}) the returned word and counter are "
+        r"\(([0-9]{1,10}), ([0-9]{1,10})\), expected \(([0-9]{1,10}), ([0-9]{1,10})\)\.",
+        detail,
+    )
+    if not match:
+        return False
+    old, returned, final, expected_return, expected_final = map(int, match.groups())
+    return (
+        old in gles_counters.INITIAL_VALUES
+        and max(returned, final) <= 0xFFFFFFFF
+        and (expected_return, expected_final) == gles_counters.expected(name, old)
+        and (returned, final) != (expected_return, expected_final)
+    )
+
+
 def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
     """A linked ES reference failed one of the host's resource-specific checks."""
     name = probe.name
@@ -419,6 +439,30 @@ def _gles_reference_failure(probe: _Probe, message: str, detail: str) -> bool:
         return (
             probe.category == "function"
             and message == "native atomic update differs from the expected words"
+        )
+    if name in gles_atomics.SHARED:
+        return (
+            probe.category == "compute"
+            and message
+            == "native shared atomic results differ from the expected values"
+        )
+    if name in gles_shared.PROBES:
+        check = "native shared probe failed the host check: "
+        return probe.category == "compute" and (
+            (message == check + execution._BROKEN["memory-corruption"] and not detail)
+            or (
+                message == check + execution.DIVERGED and detail == gles_shared.MISMATCH
+            )
+        )
+    if name in gles_counters.PROBES:
+        check = "native counter probe failed the host check: "
+        return probe.category == "function" and (
+            message == layout + "expected one atomic counter at binding and offset zero"
+            or message == check + execution._BROKEN["memory-corruption"]
+            or (
+                message == check + execution.DIVERGED
+                and _gles_counter_mismatch(name, detail)
+            )
         )
     if name.startswith("uniform-"):
         return probe.category == "resource" and (
@@ -497,6 +541,12 @@ def _readback_failure(
             return True
         partial = "its native probe leaves output lanes unwritten"
     elif host == ("opencl", "opencl-pocl"):
+        from tools.coverage import opencl_conversions
+
+        if message == opencl_conversions.MISMATCH:
+            return probe.category == "function" and opencl_conversions.checked(
+                probe.name, probe.group
+            )
         if message == "native atomic update did not produce the expected changes":
             from tools.coverage import opencl_atomics
 

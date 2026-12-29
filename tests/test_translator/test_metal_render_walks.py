@@ -161,6 +161,46 @@ def test_body_selections_treat_a_missing_body_as_empty():
     walks = MetalRenderWalks()
     with walks.replaying():
         assert walks.body_nodes_of_type(object(), cgl.VariableNode) == ()
+
+
+def test_structural_walks_keep_aliases_distinct_from_value_walks(monkeypatch):
+    walks = MetalRenderWalks()
+    shared = cgl.IdentifierNode("value")
+    root = _call("f", shared, shared)
+    visited = []
+    original = cgl.ASTNode.walk
+
+    def counting(node):
+        visited.append(node)
+        return original(node)
+
+    monkeypatch.setattr(cgl.ASTNode, "walk", counting)
+    with walks.replaying():
+        assert list(walks.structural_nodes(root)).count(shared) == 1
+        assert list(walks.walk(root)).count(shared) > 1
+        with walks.suspended():
+            list(walks.structural_nodes(root))
+        with walks.replaying():
+            list(walks.structural_nodes(root))
+        assert list(walks.structural_nodes(root)) == list(original(root))
+    assert visited == [root, root, root]
+    root.arguments.clear()
+    with walks.replaying():
+        assert shared not in walks.structural_nodes(root)
+
+
+def test_custom_structural_walks_stay_lazy():
+    class Custom(cgl.IdentifierNode):
+        def walk(self):
+            yield self
+            raise RuntimeError("past the first match")
+
+    walks = MetalRenderWalks()
+    root = Custom("id")
+    with walks.replaying():
+        assert next(walks.structural_nodes(root)) is root
+        with pytest.raises(RuntimeError, match="past the first match"):
+            list(walks.structural_nodes(root))
         assert walks.body_nodes_with_class(object(), names_identifier_class) == ()
 
 
@@ -206,6 +246,29 @@ class _FreshWalkMetalCodeGen(MetalCodeGen):
 
 def _parse():
     return Parser(Lexer(SOURCE).get_tokens()).parse()
+
+
+def test_program_collectors_share_a_single_structural_walk(monkeypatch):
+    source = SOURCE.replace(
+        "float damp(", "@source_license(fdlibm) float damp("
+    ).replace("uint index =", 'printf("started"); uint index =')
+    expected = _FreshWalkMetalCodeGen().generate(
+        Parser(Lexer(source).get_tokens()).parse()
+    )
+    generator = MetalCodeGen()
+    walked = []
+    original = cgl.ASTNode.walk
+
+    def counting(root):
+        if generator.metal_render_walks.active and isinstance(root, cgl.ShaderNode):
+            walked.append(root)
+        return original(root)
+
+    monkeypatch.setattr(cgl.ASTNode, "walk", counting)
+    code = generator.generate(Parser(Lexer(source).get_tokens()).parse())
+    assert code == expected
+    assert "metal_logging" in code and code.count("Copyright") == 1
+    assert len(walked) == 1
 
 
 def test_replayed_render_matches_a_fresh_walk_render_and_walks_each_body_once(

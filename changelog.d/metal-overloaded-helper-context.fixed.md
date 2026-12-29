@@ -1,0 +1,1 @@
+Metal forwards the SIMD lane index, lane count and other implicit arguments to each declared arity of an overloaded helper. A call can no longer select the wrong overload by passing a user argument as the lane index.

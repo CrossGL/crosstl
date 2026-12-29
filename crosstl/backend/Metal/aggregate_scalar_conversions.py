@@ -14,12 +14,14 @@ the aggregate.
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 from ...translator.structure_conversions import (
     registered_structure_conversion_for_identity,
 )
 from .free_operator_names import operator_label
 from .MetalAst import BinaryOpNode, UnaryOpNode
+from .name_patterns import any_name
 
 # Struct-member lowering marks the receiver of an operator that it wrote out of a conversion template, and of one that
 # only a condition or a cast calls.
@@ -480,15 +482,26 @@ def mark_conversion_operators(functions):
         function.is_explicit_conversion = EXPLICIT_CONVERSION in names
 
 
-def drop_unused_conversions(code, written):
-    """``code`` without the functions of ``written``, output name to text, that nothing else in it names."""
-    while True:
-        unused = [
+def _unused_conversions(code, written):
+    # Whole identifiers cannot overlap. A qualified spelling can also
+    # contain another name, so count those independently as before.
+    if len(written) == 1 or not all(re.fullmatch(r"\w+", name) for name in written):
+        return [
             name
             for name in written
             if len(re.findall(rf"\b{re.escape(name)}\b", code)) == 1
         ]
+    pattern = rf"\b(?:{any_name(written)})\b"
+    uses = Counter(match[0] for match in re.finditer(pattern, code))
+    return [name for name in written if uses[name] == 1]
+
+
+def drop_unused_conversions(code, written):
+    """``code`` without the functions of ``written``, output name to text, that nothing else in it names."""
+    while written:
+        unused = _unused_conversions(code, written)
         if not unused:
-            return code
+            break
         for name in unused:
             code = code.replace(written.pop(name), "", 1)
+    return code

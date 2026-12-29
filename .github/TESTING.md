@@ -97,10 +97,14 @@ by name in the resulting module. These checks need the vendor compilers
 but no GPU. They do not measure device execution.
 
 Scheduled and manual Complete Test Suite runs also use the pinned `nvcc`
-to compile native CUDA samples and round trips. The Native frontend job
-requires every selected test to run and saves failing pytest diagnostics
-in the `frontend-smoke-nvcc` artifact. A failure leaves the independent
-coverage publication running.
+and `hipcc` to compile native samples, round trips and generated kernels.
+The output checks include union layout, globals, native vector names and
+layered cube surfaces. The Native frontend jobs require every selected
+test to run and save failing pytest diagnostics
+in `frontend-smoke-nvcc` or `frontend-smoke-hipcc`. The HIP job sets
+`HCC_AMDGPU_TARGET=gfx1100` for a host without an AMD device. The tracker
+reports repeated failures separately for each compiler. Coverage can still
+publish independently.
 
 Linux coverage uses Tint and Dawn on Vulkan to check WGSL subgroup
 election and workgroup arrays. It also checks that an inverted vote, a
@@ -169,6 +173,12 @@ the artifact name before downloading a large suite of results. Repeated
 failures keep the original example until the report changes. A passing
 job that skipped the affected step cannot resolve the issue. If only one
 run identified a failing step, that step must still pass on a later run.
+
+When the next scheduled run is still running, an identical job and step
+that already failed again can move an eligible report ahead of tied
+reports from the same workflow. This requires unique job and step names
+on first attempts from the same repository and branch. An unfinished run
+cannot create a new finding, change a diagnosis or close an issue.
 
 The daily tracker reads the published coverage branch and the newest
 completed scheduled or manual run on `main` with usable artifacts for each

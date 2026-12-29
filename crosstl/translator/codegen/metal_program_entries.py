@@ -317,7 +317,11 @@ class MetalProgramEntryMixin:
         if root is None:
             return ()
         walk = getattr(root, "walk", None)
-        return walk() if callable(walk) else self.iter_ast_nodes(root)
+        return (
+            self.metal_render_walks.structural_nodes(root)
+            if callable(walk)
+            else self.iter_ast_nodes(root)
+        )
 
     def entry_identifier_references(self, root):
         return {
@@ -452,20 +456,16 @@ class MetalProgramEntryMixin:
     def collect_metal_atomic_fence_calls(self, ast):
         if "atomicThreadFence" in self.user_function_names:
             return []
-        walk = getattr(ast, "walk", None)
-        nodes = walk() if callable(walk) else self.iter_ast_nodes(ast)
         return [
             node
-            for node in nodes
+            for node in self.entry_ast_nodes(ast)
             if isinstance(node, FunctionCallNode)
             and self.function_call_name(node) == "atomicThreadFence"
         ]
 
     def collect_metal_resource_memory_contracts(self, ast):
-        walk = getattr(ast, "walk", None)
-        nodes = walk() if callable(walk) else self.iter_ast_nodes(ast)
         contracts = []
-        for node in nodes:
+        for node in self.entry_ast_nodes(ast):
             raw_type = getattr(node, "param_type", getattr(node, "var_type", None))
             if not self.metal_resource_memory_contract_is_emittable(node, raw_type):
                 continue
@@ -531,7 +531,7 @@ class MetalProgramEntryMixin:
             return False
         return any(
             isinstance(node, (CooperativeMatrixType, CooperativeMatrixOpNode))
-            for node in walk()
+            for node in self.metal_render_walks.structural_nodes(ast)
         )
 
     def generate_preprocessor_directive(self, directive):

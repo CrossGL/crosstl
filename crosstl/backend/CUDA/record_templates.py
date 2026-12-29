@@ -24,7 +24,7 @@ from .array_extents import fold_integer_constant
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import unused_identifier_name
 from .member_templates import member_templates
-from .record_types import base_names
+from .record_types import base_names, walk
 
 __all__ = ["RecordTemplates", "is_record_template", "strip_declarator"]
 
@@ -89,17 +89,49 @@ def _member_templates(struct):
     return [function for _functions, function in member_templates(struct)]
 
 
-def rewrite_text(node, change):
+def rewrite_text(node, change, *, record_names=None):
     """Apply ``change`` to every type, name and expression that ``node`` keeps as text, except in member templates."""
     seen = set()
+    aliases = {}
+
+    def qualify(match):
+        owner = aliases.get(match["owner"])
+        return f"{owner}::{match['name']}" if owner else match[0]
+
+    def record_target(item):
+        # A non-record declaration also shadows a record of the same name.
+        # Remember that shadow through any subsequent chain of aliases.
+        if item.array_sizes or getattr(item, "declarator_type_suffix", ""):
+            return None
+        name = item.alias_type
+        if name in aliases:
+            return aliases[name]
+        return name if name in record_names else None
+
+    def rewrite_block(items):
+        nonlocal aliases
+        # The alias starts after its declaration, and ends with this block.
+        outer = aliases
+        for index, item in enumerate(items):
+            items[index] = changed(item)
+            if isinstance(item, TypeAliasNode):
+                if aliases is outer:
+                    aliases = outer.copy()
+                aliases[item.name] = record_target(item)
+        aliases = outer
 
     def changed(value):
         if isinstance(value, str):
+            if aliases and "::" in value and not value.startswith('"'):
+                value = _MEMBER_TYPE.sub(qualify, value)
             return change(value)
         if value is None:
             return None
         if isinstance(value, list):
-            value[:] = [changed(item) for item in value]
+            if not record_names:
+                value[:] = [changed(item) for item in value]
+            else:
+                rewrite_block(value)
         elif isinstance(value, tuple):
             return tuple(changed(item) for item in value)
         elif isinstance(value, dict):
@@ -148,7 +180,11 @@ def _words(node):
             if item is not node and template_parameters(item):
                 continue
             for field, value in vars(item).items():
-                if field not in _FIXED_FIELDS:
+                if field in _FIXED_FIELDS or value is None:
+                    continue
+                if isinstance(value, str):
+                    texts.add(value)
+                else:
                     pending.append(value)
     return set(re.findall(r"[A-Za-z_]\w*", "\n".join(texts)))
 
@@ -162,6 +198,9 @@ class RecordTemplates:
 
     def __init__(self, program, owner):
         self.owner = owner
+        # A fixed argument in a function declaration sees the program's
+        # constants. A caller can hide them when it declares its own tiles.
+        self.declaration_constants = owner.constants.new_scope()
         self.lists = [
             value
             for value in (getattr(program, name, None) for name in _LISTS)
@@ -242,8 +281,16 @@ class RecordTemplates:
     # Names -------------------------------------------------------------------------------------------------------
     def rewrite(self, node):
         """Name the structure in every use of a class template in ``node``."""
+        names = self.owner.types.members if isinstance(node, FunctionNode) else None
         if self.active:
-            rewrite_text(node, self.resolve)
+            rewrite_text(node, self.resolve, record_names=names)
+        elif (
+            names
+            and self.owner.types.has_static_members
+            and any(isinstance(item, TypeAliasNode) for item in walk(node.body))
+        ):
+            # Plain structures can also have static constants and functions.
+            rewrite_text(node.body, str, record_names=names)
 
     def resolve(self, text):
         """``text`` with the structures and types in place of the templates and members that name them."""
@@ -428,7 +475,12 @@ class RecordTemplates:
                 ):
                     return None
             else:
-                folded = fold_integer_constant(pattern, self.owner.constants)
+                constants = (
+                    self.declaration_constants
+                    if isinstance(item, FunctionNode)
+                    else self.owner.constants
+                )
+                folded = fold_integer_constant(pattern, constants)
                 text = self.resolve(pattern) if folded is None else str(folded[0])
                 if self.owner.canonical(text) != self.owner.canonical(
                     value.rstrip("uU") if folded is not None else value
@@ -436,7 +488,7 @@ class RecordTemplates:
                     return None
         return bound
 
-    def deduce(self, declared, given):
+    def deduce(self, function, declared, given):
         """The parameters in ``const Vec<T, N>&`` for an argument of type ``Vec_float_3``.
 
         ``None`` when ``declared`` names no class template, ``False`` when the argument is not made from it.
@@ -453,20 +505,30 @@ class RecordTemplates:
         origin = self.origins.get(text)
         if origin is None or origin[0] != name or own != levels:
             return False
-        return [
-            (item, value)
-            for item, value in zip(patterns, origin[1])
-            if re.fullmatch(r"[A-Za-z_]\w*", item)
-        ]
+        # A fixed argument is a constraint, not a parameter to deduce.
+        # Tile<16, T> and Tile<32, T> cannot both accept Tile<16, int>.
+        if len(patterns) < len(origin[1]):
+            parameters = template_parameters(self.templates[name])
+            for parameter in parameters[len(patterns) :]:
+                if parameter.default is None:
+                    return False
+                substitutions = {
+                    part.name: text for part, text in zip(parameters, patterns)
+                }
+                patterns.append(
+                    self.owner.replace_words(parameter.default, substitutions)
+                )
+        matched = self.match(function, patterns, origin[1])
+        return False if matched is None else list(matched.items())
 
     # The program -------------------------------------------------------------------------------------------------
-    def drop_templates(self):
+    def drop_templates(self, dependencies):
         """Take out the templates, except one that no parameter changes or that something generic still names."""
         named, alone = set(), True
         for items in (*self.lists, *self.functions):
             for item in items:
                 if not self.is_template(item):
-                    named |= _words(item)
+                    named |= dependencies(item)
                     alone = alone and not isinstance(item, (StructNode, FunctionNode))
         if alone:
             # A header of templates alone: nothing here says which ones a program makes.
@@ -494,7 +556,7 @@ class RecordTemplates:
             isinstance(item, TypeAliasNode) and bool(template_parameters(item))
         )
 
-    def drop_unused_names(self, waiting, words):
+    def drop_unused_names(self, waiting, words, dependencies):
         """Drop the aliases that nothing uses, and the structures that only they name.
 
         C++ makes no structure for ``using D = Complex<double>;`` alone, and a target may have no ``double``.
@@ -505,9 +567,9 @@ class RecordTemplates:
                 if isinstance(item, TypeAliasNode):
                     aliases[str(item.name)] = _words(str(item.alias_type).split())
                 elif not is_record_template(item):
-                    pending.append(_words(item))
+                    pending.append(dependencies(item))
         for functions in self.functions:
-            pending += [_words(item) for item in functions]
+            pending += [dependencies(item) for item in functions]
         while pending:
             for name in pending.pop() - used:
                 used.add(name)
@@ -527,10 +589,20 @@ class RecordTemplates:
         """Put each structure before its first use and take the class templates out of the program."""
         if self.pattern is None:
             return
-        self.drop_templates()
+        # Placement only prunes and orders fully rewritten declarations.
+        # Keep each one and its dependencies for this operation alone.
+        uses = {}
+
+        def dependencies(item):
+            key = id(item)
+            if key not in uses:
+                uses[key] = item, _words(item)
+            return uses[key][1]
+
+        self.drop_templates(dependencies)
         waiting = {str(item.name): item for item in self.instances}
-        words = {name: _words(item) for name, item in waiting.items()}
-        self.drop_unused_names(waiting, words)
+        words = {name: dependencies(item) for name, item in waiting.items()}
+        self.drop_unused_names(waiting, words, dependencies)
         for items in self.lists:
             if not any(isinstance(item, (StructNode, FunctionNode)) for item in items):
                 continue
@@ -543,7 +615,7 @@ class RecordTemplates:
                 result.append(item)
 
             for item in items:
-                emit(item, _words(item) if waiting else set())
+                emit(item, dependencies(item) if waiting else set())
             for name in list(waiting):
                 if name in waiting:
                     emit(waiting.pop(name), words[name])

@@ -48,8 +48,9 @@ lines:
 
 Every other form keeps the combined declaration in both compilations, as before: a depth comparison, a gather, a
 fetch, a size query, a texture or sampler passed to a helper, a sampler array, a name that another declaration
-reuses. So does WebGL and GLSL ES output, and a version without ``layout(binding)``, for which a Vulkan compilation
-cannot give a descriptor its binding. After rendering, :meth:`VulkanResourceForms.unwrapped` names each texture that
+reuses. WebGL and versions without ``layout(binding)`` also keep one form. GLSL ES 3.10 and 3.20 can use
+separate descriptors for Vulkan as long as the textures and samplers have precision qualifiers. ES runtime
+arrays keep their combined form. After rendering, :meth:`VulkanResourceForms.unwrapped` names each texture that
 the program still reads outside its declarations and ``CROSSGL_SAMPLED`` operands, and each runtime array that it
 names without an index, and the generator renders the program again without those forms.
 """
@@ -149,6 +150,7 @@ class VulkanResourceForms:
         self.samplers = samplers or {}
         self.arrays = arrays or set()
         self.active = False
+        self.separate_es = False
         self.macro_used = False
         self.emitted_textures = {}
         self.emitted_primaries = {}
@@ -300,20 +302,51 @@ class VulkanResourceForms:
     # Emission ---------------------------------------------------------------------------------------------------
 
     def activate(self, codegen, version_line):
-        """Whether this rendering writes the Vulkan forms: desktop GLSL with ``layout(binding)``."""
+        """Whether this rendering can bind descriptors and select an API at compile time."""
         self.active = bool(
             (self.textures or self.arrays)
             and getattr(
                 codegen, "current_glsl_resource_binding_layouts_supported", False
             )
-            and not codegen.glsl_version_is_es(version_line)
         )
+        self.separate_es = False
+        if self.active and codegen.glsl_version_is_es(version_line):
+            self.active = self.separate_es = bool(
+                self.textures
+                and not self.arrays
+                and (codegen.glsl_version_number(version_line) or 0) >= 310
+            )
         self.macro_used = False
         self.emitted_textures = {}
         self.emitted_primaries = {}
         self.emitted_arrays = {}
         self.fragments = []
         return self.active
+
+    def es_precisions(self, lines):
+        """Keep precision for separate descriptor types in the Vulkan branch.
+
+        GLSL ES for Vulkan requires precision qualifiers on separate samplers
+        and textures. Ordinary ES rejects even a precision statement naming
+        either type. Preserve explicit defaults and fill in any missing ones.
+        """
+        if not self.separate_es:
+            return lines
+        missing = {"sampler", *(entry["type"] for entry in self.textures.values())}
+        guarded = []
+        for line in lines:
+            precision = re.fullmatch(r"precision\s+\w+\s+(\w+)\s*;", line)
+            if precision and (
+                precision[1] == "sampler" or precision[1] in _SAMPLED_TYPES
+            ):
+                missing.discard(precision[1])
+                line = f"{_GUARD}{line}\n#endif"
+            guarded.append(line)
+        if missing:
+            guarded.append("#ifdef VULKAN")
+            guarded.extend(f"precision highp {kind};" for kind in sorted(missing))
+            guarded.append("#endif")
+        return guarded
 
     def declaration(
         self, source_name, glsl_name, qualifiers, declaration, mapped_type, suffix

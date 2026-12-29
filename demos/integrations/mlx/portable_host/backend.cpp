@@ -2,12 +2,14 @@
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "mlx/allocator.h"
@@ -2296,6 +2298,67 @@ void GatherAxis::eval_gpu(const std::vector<array>& inputs, array& out) {
 
 // Scatter::eval_gpu lives in crosstl_scatter.inc.
 
+namespace {
+
+int64_t scatter_index(const array& index, uint64_t row, int64_t extent);
+
+// Atomic replacements to the same output may finish in either order. Split
+// only when the stored words differ, retaining the CPU kernel's row order.
+// Every (leading position, trailing column) has independent destinations.
+// Reuse the same scratch space for each column, bounded by one launch axis.
+std::vector<uint64_t> axis_replacement_ends(
+    const array& idx,
+    const array& upd,
+    const AxisLaunchTile& tile,
+    int axis,
+    int32_t extent,
+    uint64_t after) {
+  if (tile.rows == 1 || upd.strides()[axis] == 0) {
+    return {tile.rows};
+  }
+  auto word = [&](uint64_t element) {
+    uint32_t value;
+    const auto offset = elem_to_loc(static_cast<int>(element), upd);
+    std::memcpy(&value, upd.data<uint8_t>() + offset * sizeof(value), sizeof(value));
+    return value;
+  };
+  // For each row, record how far right its batch must start to exclude
+  // any earlier conflicting write. Equal repeats, including NaNs with
+  // identical payloads, may stay together. Distinguish the two zero signs.
+  std::vector<uint64_t> earliest(tile.rows);
+  std::unordered_map<int64_t, uint64_t> last;
+  for (uint64_t pre = tile.first_pre; pre < tile.first_pre + tile.pre_count; ++pre) {
+    const uint64_t start = (pre * idx.shape(axis) + tile.first_row) * after;
+    for (uint64_t column = 0; column < after; ++column) {
+      last.clear();
+      for (uint64_t row = 0; row < tile.rows; ++row) {
+        const uint64_t element = start + column + row * after;
+        const int64_t destination = scatter_index(idx, element, extent);
+        auto [it, fresh] = last.try_emplace(destination, row);
+        if (!fresh) {
+          auto& previous = it->second;
+          if (word(element) != word(start + column + previous * after)) {
+            earliest[row] = std::max(earliest[row], previous + 1);
+          }
+          previous = row;
+        }
+      }
+    }
+  }
+  std::vector<uint64_t> ends;
+  uint64_t first = 0;
+  for (uint64_t row = 1; row < tile.rows; ++row) {
+    if (earliest[row] > first) {
+      ends.push_back(row);
+      first = row;
+    }
+  }
+  ends.push_back(tile.rows);
+  return ends;
+}
+
+} // namespace
+
 void ScatterAxis::eval_gpu(const std::vector<array>& inputs, array& out) {
   require_runtime();
   constexpr uint64_t max_storage_elements = (uint64_t(1) << 28) - 33;
@@ -2336,10 +2399,9 @@ void ScatterAxis::eval_gpu(const std::vector<array>& inputs, array& out) {
   auto idx = gather_input(inputs[1]);
   const auto update_span = gather_span(upd, max_storage_elements);
   const auto index_span = gather_span(idx, max_storage_elements);
-  const std::string entry = std::string("scatter_axis") + storage_type(out.dtype()) +
-      storage_type(index_dtype) + (reduce_type_ == None ? "_none_int" : "_sum_int") +
-      (upd.flags().row_contiguous ? "c" : "nc") + (idx.flags().row_contiguous ? "c" : "nc");
-  require_entry(entry);
+  const std::string prefix = std::string("scatter_axis") + storage_type(out.dtype()) +
+      storage_type(index_dtype) + (reduce_type_ == None ? "_none_int" : "_sum_int");
+  const std::string entry = prefix + (upd.flags().row_contiguous ? "c" : "nc") + (idx.flags().row_contiguous ? "c" : "nc");
   std::vector<int32_t> shape, pre_shape;
   std::vector<int64_t> update_strides, index_strides;
   for (size_t i = 0; i < out.ndim(); ++i) {
@@ -2377,7 +2439,7 @@ void ScatterAxis::eval_gpu(const std::vector<array>& inputs, array& out) {
       {"upd_ax_stride", "uint64", &update_step, 1, 0},
       {"idx_ax_stride", "uint64", &index_step, 1, 0},
   };
-  for (const auto& tile : axis_launch_tiles(pre_shape, idx.shape(axis_))) {
+  auto submit = [&](const AxisLaunchTile& tile, const std::string& kernel) {
     std::copy(tile.pre_shape.begin(), tile.pre_shape.end(), shape.begin());
     // Each view starts at the tile's first element and spans only the tile.
     uint64_t update_offset = tile.first_row * update_step;
@@ -2408,10 +2470,25 @@ void ScatterAxis::eval_gpu(const std::vector<array>& inputs, array& out) {
          static_cast<uint32_t>(tile.pre_count)}, {1, 1, 1}};
     char error[2048] = {};
     const int status = dispatch_callback.load()(
-        entry.c_str(), buffers, 11, outputs, &launch, error, sizeof(error));
+        kernel.c_str(), buffers, 11, outputs, &launch, error, sizeof(error));
     error[sizeof(error) - 1] = '\0';
     if (status != 0) {
       throw std::runtime_error(std::string("CrossTL native axis scatter failed: ") + error);
+    }
+  };
+  for (auto tile : axis_launch_tiles(pre_shape, idx.shape(axis_))) {
+    const auto ends = reduce_type_ == None
+        ? axis_replacement_ends(idx, upd, tile, axis_, axis_size, after)
+        : std::vector<uint64_t>{tile.rows};
+    // A shortened launch's y extent no longer strides the leading
+    // positions correctly. In that case use MLX's explicit strides.
+    const auto kernel = ends.size() > 1 && tile.pre_count > 1 ? prefix + "ncnc" : entry;
+    require_entry(kernel);
+    const uint64_t start = tile.first_row;
+    for (uint64_t end : ends) {
+      tile.rows = start + end - tile.first_row;
+      submit(tile, kernel);
+      tile.first_row = start + end;
     }
   }
 }

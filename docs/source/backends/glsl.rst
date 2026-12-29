@@ -52,6 +52,12 @@ such as a compute stage or a geometry shader.
 
     gles = crosstl.translate("saxpy.cgl", backend="gles")
 
+For GLSL ES 3.10 and 3.20, a standalone texture sampled through a separate
+sampler can use both APIs. A Vulkan compilation with glslang ``-V`` keeps the
+texture and sampler descriptors separate. OpenGL ES uses a combined sampler
+uniform for each texture and sampler pair. A texture used in a size query or
+passed to a helper keeps the combined form.
+
 The coverage report has GLSL ES rows for this target. Their feature list is the
 GLSL ES 3.20 text of the same specification source the GLSL row reads, and
 glslang checks each translation as GLSL ES. The output row translates each

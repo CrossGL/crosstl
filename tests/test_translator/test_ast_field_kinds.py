@@ -105,6 +105,32 @@ def test_child_nodes_yield_each_child_object_once_in_field_order():
     ]
 
 
+def test_child_nodes_release_transient_extension_field_names():
+    class FieldName(str):
+        pass
+
+    root = A.ASTNode()
+    field = FieldName("extension_payload")
+    field_ref = weakref.ref(field)
+    child = _leaf("x")
+    setattr(root, field, child)
+    assert list(root.child_nodes()) == [child]
+    del field, root
+    gc.collect()
+    assert field_ref() is None
+
+
+def test_child_nodes_skip_metadata_before_testing_field_values():
+    class Annotations(dict):
+        def __bool__(self):
+            raise AssertionError("metadata is outside the structural walk")
+
+    root = A.ASTNode()
+    root.annotations = Annotations(hidden=_leaf("metadata"))
+    root.item = _leaf("x")
+    assert list(root.child_nodes()) == [root.item]
+
+
 def test_walk_visits_the_nodes_child_nodes_yields():
     node = _node_with_every_field_kind()
     walked = list(node.walk())
@@ -150,6 +176,28 @@ def test_direct_children_snapshot_preserves_slot_order_and_aliases():
     assert values[1].name == "l0"
     assert get_child(node, *slots[1]) is node.items[0]
     assert child_values(node)[1] is node.items[0]
+
+
+def test_rewrite_walks_release_old_extension_layouts():
+    class Name(str):
+        pass
+
+    def visit(index):
+        node = A.ASTNode()
+        field = Name(f"extension_{index}")
+        node.__dict__[field] = _leaf("item")
+        node.alias = node.__dict__[field]
+        assert child_slot_list(node) == [(field, None)]
+        assert list(child_slots(node)) == [(field, None)]
+        assert child_values(node) == [node.alias]
+        return weakref.ref(field)
+
+    first = visit(0)
+    for index in range(1, 1025):
+        visit(index)
+    gc.collect()
+    assert first() is None
+    visit(0)
 
 
 def test_single_child_snapshot_tracks_field_kind_changes():

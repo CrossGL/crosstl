@@ -237,41 +237,35 @@ def _function_stage(function):
 
 def stage_entries(program):
     """``(kind, entry, helpers, stage)`` for each stage block and each function-form stage entry of ``program``."""
-    functions = list(getattr(program, "functions", None) or [])
-    function_entries = [
-        function for function in functions if _function_stage(function) is not None
-    ]
-    module_helpers = [
-        function
-        for function in functions
-        if not any(function is entry for entry in function_entries)
-    ]
-    entries = [
-        (
-            _stage_kind(stage),
-            getattr(stage, "entry_point", None),
-            module_helpers + list(getattr(stage, "local_functions", None) or []),
-            stage,
+    function_entries = []
+    module_helpers = []
+    for function in getattr(program, "functions", None) or []:
+        kind = _function_stage(function)
+        if kind is not None:
+            function_entries.append((kind, function))
+        elif getattr(function, "body", None) is not None:
+            module_helpers.append(function)
+
+    # Most stages see exactly the same module definitions. Filter declarations
+    # once, retaining a separate ordered list for each entry.
+    module_ids = {id(helper) for helper in module_helpers}
+    entries = []
+    for stage in _stages(program):
+        entry = getattr(stage, "entry_point", None)
+        helpers = (
+            [helper for helper in module_helpers if helper is not entry]
+            if id(entry) in module_ids
+            else module_helpers.copy()
         )
-        for stage in _stages(program)
-    ]
-    entries += [
-        (_function_stage(entry), entry, module_helpers, None)
-        for entry in function_entries
-    ]
-    return [
-        (
-            kind,
-            entry,
-            [
-                function
-                for function in helpers
-                if function is not entry and getattr(function, "body", None) is not None
-            ],
-            stage,
+        helpers.extend(
+            helper
+            for helper in getattr(stage, "local_functions", None) or []
+            if helper is not entry and getattr(helper, "body", None) is not None
         )
-        for kind, entry, helpers, stage in entries
-    ]
+        entries.append((_stage_kind(stage), entry, helpers, stage))
+    for kind, entry in function_entries:
+        entries.append((kind, entry, module_helpers.copy(), None))
+    return entries
 
 
 def _type_node(name):
@@ -573,6 +567,30 @@ def _declares_lane_input(entry):
     )
 
 
+def _metal_kernel_inputs_are_local(entries, index):
+    """Metal binds a kernel's own compute inputs. Check shared helpers once per library."""
+    if len(entries) < 2:
+        return False
+    inputs = set(_stage_inputs("metal", "compute"))
+    entry_names = set()
+    for kind, entry, _helpers, stage in entries:
+        if (
+            kind != "compute"
+            or not isinstance(getattr(entry, "body", None), A.BlockNode)
+            or _declared_inputs(stage, inputs)
+        ):
+            return False
+        entry_names.add(entry.name)
+
+    # Overloads of an entry share its reads. Leave those, and any stage
+    # with a helper that names a compute input, to the ordinary threading pass.
+    helpers = {id(helper): helper for _, _, visible, _ in entries for helper in visible}
+    return all(
+        helper.name not in entry_names and not index.reads(helper, inputs)
+        for helper in helpers.values()
+    )
+
+
 def pass_builtin_inputs(
     program, target, entry_point=None, *, may_use_warps=True
 ) -> int:
@@ -595,6 +613,8 @@ def pass_builtin_inputs(
     threaded = {}
     changed = 0
     entries = stage_entries(program)
+    if target == "metal" and _metal_kernel_inputs_are_local(entries, index):
+        return 0
     if target in _SPIRV_TARGETS:
         # One BuiltIn WorkgroupSize would override all of the module's LocalSize modes.
         # An entry of a mixed-size module can instead pass its own size to shared code.

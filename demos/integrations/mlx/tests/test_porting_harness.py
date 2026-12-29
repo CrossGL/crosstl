@@ -9880,7 +9880,7 @@ def test_selected_quantized_frontiers_record_current_target_boundaries():
     assert "`MTL::Size group_dims(bk, 2, 1)`" in normalized_readme
     assert "`[numthreads(32, 2, 1)]`" in normalized_readme
     assert "`[WaveSize(32)]`" in normalized_readme
-    assert "18,355 bytes" in normalized_readme
+    assert "18,268 bytes" in normalized_readme
     assert "materializes the overloaded `elem_to_loc` helper" in normalized_readme
     assert "independent shape and stride resource offsets" in normalized_readme
     assert "passes its logical offset as `inout int64_t`" in normalized_readme
@@ -9914,8 +9914,8 @@ def test_selected_quantized_frontiers_record_current_target_boundaries():
     assert directx["compiler_target_profiles"] == ["directx-12"]
     assert directx["required_capabilities"] == []
     assert directx["generated_hlsl"] == {
-        "sha256": "b20a8d475b5054089763be475610bd0c4b186131bd03e995b9ed5185cc32da0b",
-        "size_bytes": 6239,
+        "sha256": "2ca10d4c3639a104ce1c23bdd85809c38d1b2f74307fb41e335466ead7620682",
+        "size_bytes": 6152,
     }
     assert directx["materialization"] == {
         "reachable_specialization_count": 5,
@@ -10118,8 +10118,8 @@ def test_selected_quantized_frontiers_record_current_target_boundaries():
         },
     }
     assert adjacent["generated_hlsl"] == {
-        "sha256": "0c49438127581efadd22a83acd9ac6afc7fdbb4231d4a1986ecbe96f0b90dc5f",
-        "size_bytes": 18355,
+        "sha256": "5a04496204cc367a5ffd328056af86a0c39c4de0b4498dca8921cda163b479cb",
+        "size_bytes": 18268,
     }
     assert adjacent["compiler_validation"] == {
         "compiler": "dxc",

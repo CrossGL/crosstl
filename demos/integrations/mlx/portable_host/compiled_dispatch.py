@@ -12,7 +12,7 @@ import ctypes
 import hashlib
 
 from crosstl.project import build_native_loader_dispatch_request
-from demos.integrations.mlx.portable_host import compiled_layout
+from demos.integrations.mlx.portable_host import compiled_inputs, compiled_layout
 from demos.integrations.mlx.portable_host.element_storage import (
     CTYPES,
     GUARD_COUNT,
@@ -100,10 +100,14 @@ def dispatch(host, entry, buffers, count, threads, launch):
         name: guard_words(parameters[name], supplied[name].count) for name in outputs
     }
     tail = {name: guard_words(parameters[name]) for name in outputs}
+    physical = compiled_inputs.uploads(target, listed, values)
+    packed = compiled_inputs.OFFSETS in physical
+    if packed:
+        parameters[compiled_inputs.OFFSETS] = "uint32"
     uploads = {
         **{
             name: packet(parameters[name], target, words)
-            for name, words in values.items()
+            for name, words in physical.items()
         },
         **{
             name: packet(parameters[name], target, initial[name] + tail[name])
@@ -165,7 +169,9 @@ def dispatch(host, entry, buffers, count, threads, launch):
         },
     }
     # Validate every result and persist evidence before changing MLX outputs.
-    write_trace(host, event)
+    # The audit reconstructs the shared buffers from the original operands.
+    # Leave the wide tape intact until the upstream audit compacts its record.
+    write_trace(host, event, prepared=packed)
     for name, payload in payloads.items():
         ctypes.memmove(supplied[name].data, payload, len(payload))
     host.dispatch_count += 1
