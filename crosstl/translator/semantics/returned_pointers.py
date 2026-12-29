@@ -107,7 +107,7 @@ def inline_resource_functions(program) -> int:
     accessors = {}
     for function in candidates:
         if names[function.name] == 1:
-            value = _returned(function)
+            value = _returned(function, chooses=True)
             if value is not None:
                 accessors[function.name] = (function, value)
     return _inline_all(program, accessors, drop_unused=True) if accessors else 0
