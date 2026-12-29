@@ -439,6 +439,9 @@ these probes stay untested.
 `opencl-pocl-to-opengles-llvmpipe` compares eligible OpenCL C to GLSL ES compute translations.
 The original kernel runs on PoCL with fresh scalar buffers. The host checks its 64 results against
 independent definitions of the operators, control flow and types, including lanes left unwritten.
+Scalar function readbacks also check the individual bits of `as_type` transfers, including NaN
+payloads, ties and sign bits for rounding, both outcomes of `step`, and scalar `distance`
+on exact binary fractions. Adjacent inputs are accepted only in read-only initializers.
 Only then does llvmpipe link and run the unmodified ES translation with the same inputs in a
 separate ES context. The input buffers and eight trailing guard words must remain intact.
 Every output bit counts, including the sign of zero. A result can therefore disagree with the

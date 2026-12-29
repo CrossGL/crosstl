@@ -1,0 +1,144 @@
+"""Word-exact scalar function probes for OpenCL C and its ES translation."""
+
+from __future__ import annotations
+
+import re
+
+from . import opencl_bitcasts
+from .model import Param, Signature, Type
+
+_CASTS = {
+    "as_float": "intBitsToFloat",
+    "as_int": "floatBitsToInt",
+    "as_uint": "floatBitsToUint",
+}
+_ROUND = {"ceil", "floor", "rint", "trunc"}
+_BINARY = {"step", "distance"}
+FUNCTIONS = _CASTS.keys() | _ROUND | _BINARY
+
+
+def layout(name):
+    source = "iin" if name == "as_float" else "fin"
+    result = {"as_int": "int", "as_uint": "uint"}.get(name, "float")
+    return (source,), result
+
+
+def _compute(f):
+    return (
+        f.category == "function"
+        and f.stage == "compute"
+        and not (f.extension or f.target or f.spelling or f.counterpart)
+    )
+
+
+def accepts(f):
+    if not (_compute(f) and f.name in FUNCTIONS):
+        return False
+    if f.name in _CASTS:
+        return (
+            f.crossgl == _CASTS[f.name]
+            and opencl_bitcasts.checked(f.name, f.group)
+            and opencl_bitcasts.accepts(f, layout(f.name))
+        )
+    arity = 2 if f.name in _BINARY else 1
+    group = {"step": "common", "distance": "geometric"}.get(f.name, "math")
+    return (
+        f.group == group
+        and f.crossgl == ("roundEven" if f.name == "rint" else f.name)
+        and f.signature == Signature(Type("float"), (Param(Type("float")),) * arity)
+    )
+
+
+def matches(f, partner):
+    if not (accepts(f) and _compute(partner) and partner.crossgl == partner.name):
+        return False
+    # The matrix groups all bit transfers under OpBitcast. Its ES row
+    # checks a vector overload, while the translated scalar is compiled and
+    # bound with the original OpenCL argument and result types.
+    if f.name in _CASTS:
+        if partner.name not in _CASTS.values():
+            return False
+    elif partner.name != f.crossgl:
+        return False
+    group = "geometric-functions" if f.name == "distance" else "common-functions"
+    source = "int" if partner.name == "intBitsToFloat" else "float"
+    result = {"floatBitsToInt": "int", "floatBitsToUint": "uint"}.get(
+        partner.name, "float"
+    )
+    arity = 2 if f.name in _BINARY else 1
+    signature = Signature(
+        Type(result, () if f.name == "distance" else (3,)),
+        (Param(Type(source, (3,))),) * arity,
+    )
+    return partner.group == group and partner.signature == signature
+
+
+# Adjacent inputs alias another invocation's reads. Admit only the
+# read-only declaration initializers with literal offsets in the templates.
+_READ = re.compile(
+    r"^    (?:int|float) a[01] = (?:fin|iin)\[(?:i \+ [01]u|\(i \+ [01]u\))\];$",
+    re.MULTILINE,
+)
+
+
+def bounded(body):
+    rest = re.sub(r"\boutp\[i\]\s*=(?!=)", "", _READ.sub("", body))
+    return not re.search(r"\b(?:fin|iin|outp|i)\b|#", rest)
+
+
+def samples(name):
+    """Both devices get the same bytes. Check the native results against the host first."""
+    import numpy as np
+
+    from . import execution
+
+    n = execution.THREADS
+    count = n + execution.SPAN
+    if name in _CASTS:
+        inputs, _ = opencl_bitcasts.prepare(name, count)
+        words = inputs[0].view(np.uint32)
+        # Keep signed zero and finite boundaries. Add subnormals, infinities,
+        # signaling and quiet NaNs of both signs without a float conversion.
+        bits = np.array(
+            [
+                1,
+                0x007FFFFF,
+                0x7F800000,
+                0x7F800001,
+                0x7FA12345,
+                0x7FC00000,
+                0x7FC0DEAD,
+                0x7FFFFFFF,
+            ],
+            np.uint32,
+        )
+        words[16:32] = np.concatenate((bits, bits | np.uint32(0x80000000)))
+        return inputs, words[:n].copy()
+    # A nonrepeating run of eighths, with both signs of zero, exact ties
+    # and equal neighbors for step and distance.
+    values = ((np.arange(count, dtype=np.float32) * 37) % 127 - 63) / 8
+    prefix = np.array([0, 0.5, 1.5, 2.5, 0.25, 0.75, 3.125, 1], np.float32)
+    values[:16:2], values[1:16:2] = prefix, -prefix
+    values[16:20] = [1, 1, -1, -1]
+    if name == "distance":
+        # The source computes scalar distance. Differences of these small
+        # binary fractions and their squares are exactly representable.
+        expected = np.abs(values[:-1] - values[1:])
+    elif name == "step":
+        expected = (values[1:] >= values[:-1]).astype(np.float32)
+    else:
+        anchors = np.array([0.5, 1.0, 2.0, 2**23, 2**24], np.float32)
+        above = np.nextafter(anchors, np.float32(np.inf))
+        below = np.nextafter(anchors, np.float32(-np.inf))
+        values[32:62] = np.concatenate(
+            (below, anchors, above, -below, -anchors, -above)
+        )
+        values[62:64] = [np.inf, -np.inf]
+        rounding = {
+            "rint": np.rint,
+            "floor": np.floor,
+            "ceil": np.ceil,
+            "trunc": np.trunc,
+        }
+        expected = rounding[name](values)
+    return [values], expected[:n].view(np.uint32)

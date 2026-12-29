@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from . import gles_compute, opencl_compute, webgl
+from . import gles_compute, gles_opencl_functions, opencl_compute, webgl
 from .model import PAIR
 
 DEVICES = (opencl_compute.RUNTIME, gles_compute.RUNTIME)
@@ -46,9 +46,12 @@ def _construct(feature):
 
 
 def matches(feature, partner):
+    if not supports(feature.language, partner.language):
+        return False
+    if feature.category == "function":
+        return gles_opencl_functions.matches(feature, partner)
     return (
-        supports(feature.language, partner.language)
-        and feature.name == partner.name
+        feature.name == partner.name
         and feature.category == partner.category
         and _construct(feature)
         and _construct(partner)
@@ -59,13 +62,17 @@ def accepts(row):
     if not (
         row.direction == PAIR
         and supports(row.feature.language, row.into)
-        and _construct(row.feature)
+        and (_construct(row.feature) or gles_opencl_functions.accepts(row.feature))
         and not (row.reference or row.partner_target)
         and len(row.sources) == 2
     ):
         return False
     native = row.sources[0]
     layout = opencl_compute._interface(native)
+    if row.feature.category == "function":
+        return layout == gles_opencl_functions.layout(
+            row.feature.name
+        ) and gles_opencl_functions.bounded(opencl_compute._KERNEL.fullmatch(native)[3])
     return bool(
         layout
         and layout[1] == "float"
@@ -87,7 +94,9 @@ def _inputs(names, name):
 
     from . import execution
 
-    if name == "short-circuit-logic":
+    if name in gles_opencl_functions.FUNCTIONS:
+        buffers, _ = gles_opencl_functions.samples(name)
+    elif name == "short-circuit-logic":
         buffers = [execution.direct_inputs(name, n) for n in names]
     else:
         k = np.resize(np.arange(16, dtype=np.int32), execution.THREADS + execution.SPAN)
@@ -106,6 +115,9 @@ def _expected(feature, values):
 
     from . import execution
 
+    if feature.category == "function":
+        _, expected = gles_opencl_functions.samples(feature.name)
+        return np.array_equal(expected, values)
     if feature.name == "short-circuit-logic":
         return execution.short_circuit_writes("float", values)
     # The first component is the unprojected scalar output. Use the same
@@ -140,7 +152,8 @@ def dispatch(driver, identity, job):
     linked = driver.link(linking.SHADER_TYPES["compute"], source)
     if linked["status"] != "linked":
         return {"version": version, "wrong": execution.REJECTED, "log": linked["log"]}
-    types = {"iin": "int", "fin": "float", "outp": "float"}
+    output = job["output"]
+    types = {"iin": "int", "fin": "float", "outp": output}
     declarations = re.findall(
         r"layout\(std430, binding = (\d+)\) buffer \w+ \{ (\w+) (\w+)\[\]; \};",
         source,
@@ -158,12 +171,17 @@ def dispatch(driver, identity, job):
         return {"unrun": "unverified ES storage layout or workgroup"}
     if sorted(declarations) != [(str(i), types[n], n) for i, n in enumerate(params)]:
         return {"version": version, "wrong": execution.REBOUND}
+    bounded = (
+        gles_opencl_functions.bounded
+        if job["feature"] in gles_opencl_functions.FUNCTIONS
+        else _per_invocation
+    )
     before, index, body = source.partition("uint i = gl_GlobalInvocationID.x;")
     if (
         not index
         or not before.startswith("#version 310 es\n")
         or "#" in before[1:]
-        or not _per_invocation(body)
+        or not bounded(body)
         or re.search(r"\b(?:fin|iin|outp)\b(?!\[\];)", before)
     ):
         return {"unrun": "unverified ES storage indexing"}
@@ -261,14 +279,16 @@ def run(items, root):
             elif not _expected(row.feature, record["words"]):
                 yield i, replace(
                     row,
-                    unrun=f"on {RUNTIME}, its native probe diverged from the expected output\nPoCL returned different words for the scalar construct.",
+                    unrun=f"on {RUNTIME}, its native probe diverged from the expected output\nPoCL returned different words for the scalar probe.",
                 )
             else:
+                names, output = opencl_compute._interface(row.sources[0])
                 shaders.append(
                     {
                         "id": i,
                         "opencl_pair": row.sources[1],
-                        "inputs": opencl_compute._interface(row.sources[0])[0],
+                        "inputs": names,
+                        "output": output,
                         "feature": row.feature.name,
                     }
                 )
