@@ -577,6 +577,8 @@ COMPILE_ARGUMENTS = {
         OPENCL_TARGET,
         "-Xclang",
         "-finclude-default-header",
+        # An error since Clang 20, and wrong memory where an older one only warns.
+        "-Werror=incompatible-pointer-types",
         "-fsyntax-only",
         "{source}",
     ),

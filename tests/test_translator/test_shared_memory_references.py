@@ -71,6 +71,22 @@ kernel void go(device const float* src [[buffer(0)]], device float* dst [[buffer
     dst[tid] += 10 * mem[tid ^ 1]; }
 }
 """
+MOVED = """
+void advance(device float* thread& p, float v) { *p = v; p += 1; }
+struct Slot {
+  threadgroup float* mem;
+  Slot(threadgroup float* m) { this->mem = m; }
+  void put(uint i) { mem[i] = i; }
+};
+kernel void go(device float* dst [[buffer(0)]], uint tid [[thread_index_in_threadgroup]]) {
+  threadgroup float mem[8];
+  Slot slot(mem);
+  slot.put(tid);
+  device float* w = dst + 4;
+  advance(w, 1.0f);
+  advance(w, 2.0f);
+}
+"""
 SOURCES = {
     "read": (READ, [i % 8 + 1 + 3600 + (i % 8 + 1) / 8 for i in range(1, 9)]),
     "blocks": (BLOCKS, [36.0] * 8),
@@ -109,6 +125,14 @@ def test_helpers_use_the_shared_memory(tmp_path, target, name):
 def test_opencl_passes_the_array_as_a_local_pointer(tmp_path, name):
     code = _translate(tmp_path, SOURCES[name][0], "opencl")
     assert re.search(r"__local float\* \w*mem", code)
+    if validators.available("opencl"):
+        assert validators.validate("opencl", code).accepted
+
+
+def test_opencl_passes_the_address_of_a_pointer_that_a_helper_moves(tmp_path):
+    code = _translate(tmp_path, MOVED, "opencl")
+    assert "advance(&w, 1.0f);" in code and "advance(&w, 2.0f);" in code
+    assert re.search(r"put\(&\w*slot_mem, tid\)", code)
     if validators.available("opencl"):
         assert validators.validate("opencl", code).accepted
 
