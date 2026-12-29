@@ -1025,50 +1025,9 @@ class CudaCodeGen(
             if operator == "="
             else self.visit(node.value)
         )
-        compound_binary_ops = {
-            "+=": "+",
-            "-=": "-",
-            "*=": "*",
-            "/=": "/",
-            "%=": "%",
-        }
-        if operator in compound_binary_ops:
-            lowered_value = self.lower_vector_binary_operation(
-                node.target,
-                target,
-                node.value,
-                value,
-                compound_binary_ops[operator],
-            )
-            if lowered_value is not None:
-                return f"{target} = {lowered_value}"
-            if operator == "%=":
-                modulo = self.lower_scalar_modulo_operation(
-                    node.target,
-                    target,
-                    node.value,
-                    value,
-                )
-                if modulo is not None:
-                    return f"{target} = {modulo}"
-        compound_bitwise_ops = {
-            "&=": "&",
-            "|=": "|",
-            "^=": "^",
-            "<<=": "<<",
-            ">>=": ">>",
-        }
-        if operator in compound_bitwise_ops:
-            lowered_value = self.lower_vector_bitwise_operation(
-                node.target,
-                target,
-                node.value,
-                value,
-                compound_bitwise_ops[operator],
-            )
-            if lowered_value is not None:
-                return f"{target} = {lowered_value}"
-        return f"{target} {operator} {value}"
+        return self.format_vector_compound_assignment(
+            node.target, target, node.value, value, operator
+        )
 
     def visit_ConstructorNode(self, node):
         """Lower braced AST constructors to CUDA aggregate/value constructors."""

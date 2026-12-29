@@ -10,6 +10,7 @@ from ..ast import (
     IdentifierNode,
     LiteralNode,
     MemberAccessNode,
+    PrimitiveType,
     TernaryOpNode,
     UnaryOpNode,
     VariableNode,
@@ -1133,6 +1134,51 @@ class VectorArithmeticMixin:
             lanes=lanes,
         )
         return f"{helper_name}({target})"
+
+    def format_vector_compound_assignment(
+        self, target_node, target, value_node, value, operator
+    ):
+        """Keep the lvalue stable when CUDA or HIP needs an explicit read and write."""
+        if operator in {"+=", "-=", "*=", "/=", "%="}:
+            lower = self.lower_vector_binary_operation
+        elif operator in {"&=", "|=", "^=", "<<=", ">>="}:
+            lower = self.lower_vector_bitwise_operation
+        else:
+            return f"{target} {operator} {value}"
+
+        # Select a helper for the stored element. For this lookup *p is
+        # equivalent to p[0], even when p is a post-increment expression.
+        # Preserve the original spelling when binding the destination.
+        if isinstance(target_node, UnaryOpNode) and target_node.op == "*":
+            target_node = ArrayAccessNode(
+                target_node.operand, LiteralNode(0, PrimitiveType("int"))
+            )
+
+        # Native scalar operators already evaluate the destination once.
+        # A vector helper needs both a source operand and a destination.
+        save = _may_have_side_effects(target_node)
+        operand = target
+        if save:
+            operand = "cgl_destination"
+            while operand in target or operand in value:
+                operand += "_"
+        lowered = lower(target_node, operand, value_node, value, operator[:-1])
+        if lowered is not None:
+            if save:
+                # Keep evaluation in the original branch and return the stored
+                # value even when the assignment is part of a larger expression.
+                return (
+                    f"[&]() {{ auto& {operand} = {target}; "
+                    f"return {operand} = {lowered}; }}()"
+                )
+            return f"{target} = {lowered}"
+        if operator == "%=":
+            modulo = self.lower_scalar_modulo_operation(
+                target_node, target, value_node, value
+            )
+            if modulo is not None:
+                return f"{target} = {modulo}"
+        return f"{target} {operator} {value}"
 
     def lower_vector_binary_operation(
         self,

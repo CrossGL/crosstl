@@ -682,50 +682,9 @@ class HipCodeGen(
             if operator == "="
             else self.visit(node.right)
         )
-        compound_binary_ops = {
-            "+=": "+",
-            "-=": "-",
-            "*=": "*",
-            "/=": "/",
-            "%=": "%",
-        }
-        if operator in compound_binary_ops:
-            lowered_right = self.lower_vector_binary_operation(
-                node.left,
-                left,
-                node.right,
-                right,
-                compound_binary_ops[operator],
-            )
-            if lowered_right is not None:
-                return f"{left} = {lowered_right}"
-            if operator == "%=":
-                modulo = self.lower_scalar_modulo_operation(
-                    node.left,
-                    left,
-                    node.right,
-                    right,
-                )
-                if modulo is not None:
-                    return f"{left} = {modulo}"
-        compound_bitwise_ops = {
-            "&=": "&",
-            "|=": "|",
-            "^=": "^",
-            "<<=": "<<",
-            ">>=": ">>",
-        }
-        if operator in compound_bitwise_ops:
-            lowered_right = self.lower_vector_bitwise_operation(
-                node.left,
-                left,
-                node.right,
-                right,
-                compound_bitwise_ops[operator],
-            )
-            if lowered_right is not None:
-                return f"{left} = {lowered_right}"
-        return f"{left} {operator} {right}"
+        return self.format_vector_compound_assignment(
+            node.left, left, node.right, right, operator
+        )
 
     def hip_half_constructor_expression(self, constructor_type, raw_args, args):
         """Lower CrossGL FP16 constructors to HIP's documented half intrinsics."""
