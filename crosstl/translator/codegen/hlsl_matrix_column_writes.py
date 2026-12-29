@@ -49,6 +49,7 @@ __all__ = [
     "hlsl_column_increment",
     "hlsl_column_write",
     "hlsl_swizzle_increment",
+    "hlsl_native_compound_assignment",
     "slang_column_increment",
 ]
 
@@ -299,8 +300,47 @@ def _constant_column_increment(generator, expr, operand, operator, discarded):
     return _step(generator, expr, target, scalar, count, operator, discarded)
 
 
-def hlsl_swizzle_increment(generator, expr, operand, target, operator):
-    """``v.xz += 1`` for ``v.xz++``, where ``target`` is ``v.xz`` as HLSL, else ``None``.
+def _swizzle_update_target(generator, expr, target):
+    """Keep the same vector for the load and store in DXC's SPIR-V path."""
+    swizzle = _swizzle_of(target)
+    if (
+        swizzle is None
+        or len(swizzle[1]) < 2
+        or not generator.hlsl_expression_has_observable_side_effects(target)
+        or not generator.is_vector_value_type(
+            generator.expression_result_type(swizzle[0])
+        )
+    ):
+        return [], target
+    return generator.hlsl_stabilize_inout_lvalue(
+        expr,
+        target,
+        generator.expression_result_type(target),
+        operation="swizzle update",
+        reason="swizzle-unstable-lvalue",
+    )
+
+
+def hlsl_native_compound_assignment(
+    generator, expr, target, value, operator, rhs, *, promoted=None
+):
+    """Render an HLSL compound operator, including the promoted integer case."""
+    prefix, stable = _swizzle_update_target(generator, expr, target)
+    lhs = generator.generate_expression(stable)
+    if not prefix:
+        return f"{lhs} {operator} {rhs}"
+    # The right operand can itself read or write the index. Evaluate it before
+    # selecting the destination, but inside any conditional or loop update.
+    mapped = promoted or generator.map_type(
+        generator.expression_result_type(value)
+        or generator.expression_result_type(target)
+    )
+    temp = _temporary(generator, mapped, "__crossgl_swizzle_value")
+    return f"({temp} = {rhs}, {', '.join(prefix)}, {lhs} {operator} {temp})"
+
+
+def hlsl_swizzle_increment(generator, expr, operand, operator):
+    """``v.xz += 1`` for ``v.xz++``, or ``None`` for other operands.
 
     DXC writes invalid SPIR-V for ``++`` on more than one component of a vector.
     """
@@ -314,8 +354,10 @@ def hlsl_swizzle_increment(generator, expr, operand, target, operator):
     if scalar not in {"float", "double", "int", "uint"}:
         return None
     discarded = expr is getattr(generator, "hlsl_statement_expression", None)
-    count = len(swizzle[1])
-    return _step(generator, expr, target, scalar, count, operator, discarded)
+    prefix, stable = _swizzle_update_target(generator, expr, operand)
+    target = generator.generate_expression(stable)
+    step = _step(generator, expr, target, scalar, len(swizzle[1]), operator, discarded)
+    return f"({', '.join([*prefix, step])})" if prefix else step
 
 
 def _step(generator, expr, target, scalar, count, operator, discarded):
