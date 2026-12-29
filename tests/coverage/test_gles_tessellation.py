@@ -36,10 +36,13 @@ def test_only_known_evaluation_inputs_are_drawn(name):
         dict(category="function"),
         dict(target="vulkan"),
         dict(extension="unknown"),
+        dict(language="crossgl"),
     ):
-        assert not execution.executable(
-            replace(row, feature=replace(row.feature, **changes))
-        )
+        invalid = replace(row, feature=replace(row.feature, **changes))
+        assert not gles_feedback.accepts(invalid)
+        # Desktop rows can have a separate Vulkan reader.
+        if invalid.feature.language != "glsl":
+            assert not execution.executable(invalid)
     native, target = row.sources
     for before, after in (
         ("location = 0", "location = 2"),
