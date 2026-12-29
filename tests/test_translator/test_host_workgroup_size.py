@@ -229,3 +229,37 @@ def test_sized_spirv_validates(tmp_path):
     ):
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
+
+
+SHARED_HELPERS = HEADER + """
+float total(float value) { return simd_sum(value); }
+float half_of(float count) { return count * 0.5; }
+float both(float value) { return half_of(value) + total(value); }
+kernel void first(device float* data [[buffer(0)]], uint gid [[thread_position_in_grid]],
+                  uint count [[threads_per_threadgroup]]) {
+    data[gid] = half_of(data[gid]);
+}
+kernel void second(device float* data [[buffer(0)]], uint gid [[thread_position_in_grid]]) {
+    data[gid] = half_of(both(data[gid]));
+}
+kernel void third(device float* data [[buffer(0)]], uint gid [[thread_position_in_grid]]) {
+    data[gid] = both(data[gid]);
+}
+"""
+
+
+def test_kernels_that_share_functions_are_told_apart(tmp_path):
+    """``count`` in ``half_of`` is its own parameter, not the kernel's, and ``both`` needs the size in every kernel."""
+    source = tmp_path / "kernels.metal"
+    source.write_text(SHARED_HELPERS)
+    text = crosstl.translate(str(source), backend="cgl", format_output=False)
+    program = Parser(Lexer(text).tokens).parse()
+    reasons = {
+        stage.entry_point.name: (
+            (stage.execution_config.get(HOST_WORKGROUP_SIZE_KEY) or {}).get("reason")
+        )
+        for stage in program.stages.values()
+    }
+    assert reasons.pop("first") is None
+    assert len(reasons) == 2 and len(set(reasons.values())) == 1
+    assert None not in reasons.values()

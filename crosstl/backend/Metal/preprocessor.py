@@ -53,6 +53,7 @@ from .constrained_call_carriers import constrained_call_carriers
 from .constrained_call_references import (
     allow_written_specializations,
     constrained_call_references,
+    spans_without_calls,
 )
 from .constrained_template_retention import (
     DeferredConstrainedCall as _DeferredConstrainedCall,
@@ -927,8 +928,11 @@ class MetalPreprocessor(
 
         structs = self._find_concrete_struct_definitions(code)
         template_structs = self._find_template_structs(code)
+        untyped_spans = spans_without_calls(
+            calls, all_body_spans, template_spans, structs
+        )
         context = self._reachability_type_context(
-            code, template_spans, structs, template_structs
+            code, untyped_spans, structs, template_structs
         )
         # Bodies are only ever appended, and every context view is resolved at a
         # call position. A context of a shorter prefix therefore answers queries
@@ -1042,7 +1046,7 @@ class MetalPreprocessor(
 
             if call.argument_open >= len(context_code):
                 context = self._reachability_type_context(
-                    code, template_spans, structs, template_structs
+                    code, untyped_spans, structs, template_structs
                 )
                 context_code = code
             buffer_view, local_view = self._lazy_variable_type_views_at(

@@ -15,7 +15,7 @@ from typing import NamedTuple
 from .. import ast as A
 from ..codegen.generic_pointer_deduction import STRUCTURED_BUFFER_TYPE_NAMES
 from ..codegen.generic_pointer_spaces import function_body_nodes, is_null_pointer
-from .hub_types import iter_structs, type_from_node
+from .hub_types import call_name, iter_structs, type_from_node
 
 __all__ = [
     "INDEX",
@@ -42,6 +42,7 @@ __all__ = [
     "pointer_array",
     "root_name",
     "storage_buffer",
+    "changes_atomically",
     "writes_to",
 ]
 
@@ -425,6 +426,24 @@ def writes_to(function, names):
         for node in function_body_nodes(function)
         if isinstance(node, A.AssignmentNode)
         or (isinstance(node, A.UnaryOpNode) and node.operator in _INCREMENTS)
+    )
+
+
+def changes_atomically(function, names):
+    """Whether ``function`` hands one of the variables ``names``, or a part of it, to an atomic function."""
+    return any(
+        str(call_name(node) or "").startswith("atomic")
+        and any(
+            root_name(
+                argument.operand
+                if isinstance(argument, A.UnaryOpNode) and argument.operator == "&"
+                else argument
+            )
+            in names
+            for argument in node.arguments or []
+        )
+        for node in function_body_nodes(function)
+        if isinstance(node, A.FunctionCallNode)
     )
 
 

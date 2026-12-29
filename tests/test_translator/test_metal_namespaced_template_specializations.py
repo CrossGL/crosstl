@@ -23,6 +23,7 @@ from crosstl.backend.Metal.namespaced_specializations import (
 )
 from crosstl.backend.Metal.preprocessor import MetalPreprocessor
 from crosstl.project.namespace_alias_scopes import (
+    AliasScopes,
     alias_visible_at,
     alias_visible_in_scope,
     reopened_namespace_scopes,
@@ -256,3 +257,47 @@ def test_reopened_namespace_blocks_extend_alias_visibility():
     assert alias_visible_in_scope(alias, source.index("t y"), second_close + 1)
     assert not alias_visible_in_scope(alias, source.index("t z"), third_close + 1)
     assert reopened_namespace_scopes((0, len(source)), 0, namespace_spans) == ()
+
+
+def test_aliases_of_the_blocks_around_a_position():
+    source = "a{ b{T} c{ d{T} } } a{ e{T} }"
+    chain, blocks = [], []
+    for index, character in enumerate(source):
+        if character == "{":
+            chain.append(index)
+        elif character == "}":
+            blocks.append((chain.pop(), index + 1))
+    first, second = (span for span in sorted(blocks) if source[span[0] - 1] == "a")
+    inner = next(span for span in blocks if source[span[0] - 1] == "c")
+    scopes = AliasScopes(blocks)
+
+    def add(name, type_name, end, block, reopened=()):
+        scopes.add(
+            {
+                "name": name,
+                "type": type_name,
+                "end": end,
+                "scope_end": block[1],
+                "reopened_scopes": reopened,
+            },
+            block,
+        )
+
+    add("T", "float", first[0] + 1, first, (second,))
+    add("U", "int", first[0] + 1, first)
+    add("T", "half", inner[0] + 1, inner)
+    uses = [index for index, character in enumerate(source) if character == "T"]
+    assert [scopes.types(use) for use in uses] == [
+        {"T": "float", "U": "int"},
+        {"T": "half", "U": "int"},
+        {"T": "float"},
+    ]
+    assert [[alias["type"] for alias in scopes.named("T", use)] for use in uses] == [
+        ["float"],
+        ["float", "half"],
+        ["float"],
+    ]
+    assert scopes.block(uses[1]) == (source.index("d{") + 1, uses[1] + 2)
+    assert scopes.block(0) is None and scopes.types(0) == {}
+    assert scopes.named("T", first[0] + 1) == [scopes.aliases[0]]
+    assert scopes.named("V", uses[0]) == []

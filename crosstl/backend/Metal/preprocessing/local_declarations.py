@@ -253,7 +253,9 @@ class MetalLocalDeclarationMixin:
                         visible_name: integral_types[id(binding)]
                         for visible_name, binding in (
                             self._local_integral_constant_bindings_at(
-                                bindings, declaration_position
+                                bindings,
+                                declaration_position,
+                                names=set(IDENTIFIER_RE.findall(member.default)),
                             ).items()
                         )
                         if id(binding) in integral_types
@@ -277,13 +279,6 @@ class MetalLocalDeclarationMixin:
             if file_scope_only and not is_constexpr_integral:
                 continue
             if is_constexpr_integral:
-                visible_constants = self._local_integral_constants_at(
-                    bindings, declaration_position
-                )
-                # The declared name is already in scope in its own initializer;
-                # leaving it unresolved prevents an outer binding from making a
-                # self-reference look like a valid constant expression.
-                visible_constants.pop(name, None)
                 initializer = member.default
                 if static_member_constants is not None:
                     # A local tile alias names its concrete owner here. Only
@@ -306,9 +301,16 @@ class MetalLocalDeclarationMixin:
                             )
                         ),
                     )
+                # The declared name is already in scope in its own initializer;
+                # leaving it unresolved prevents an outer binding from making a
+                # self-reference look like a valid constant expression.
                 initializer = self._substitute_template_argument_static_constants(
                     initializer,
-                    visible_constants,
+                    self._local_integral_constants_at(
+                        bindings,
+                        declaration_position,
+                        names=set(IDENTIFIER_RE.findall(initializer)) - {name},
+                    ),
                 )
                 if type_aliases is not None:
                     initializer = self._replace_concrete_sizeof_expressions(
@@ -350,7 +352,8 @@ class MetalLocalDeclarationMixin:
                     ),
                     type_alias=bool(type_tokens)
                     and type_tokens[0] in {"using", "typedef"},
-                    function=re.search(rf"\b{re.escape(name)}\s*\(", member.type_text)
+                    function=name in member.type_text
+                    and re.search(rf"\b{re.escape(name)}\s*\(", member.type_text)
                     is not None,
                 ),
             )

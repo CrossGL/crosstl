@@ -76,6 +76,7 @@ from .memory_places import (
     View,
     _NeedsGlobal,
     _OneOfSeveral,
+    changes_atomically,
     is_null_pointer,
     is_zero_literal,
     literal_int,
@@ -108,6 +109,7 @@ from .pointer_addresses import (
     address_conversion,
     byte_terms,
     integer_conversion,
+    leave_addresses,
     refuse_addresses,
 )
 from .reference_targets import aim_references
@@ -115,6 +117,7 @@ from .rewrite import child_slot_list, get_child, is_pure, set_child
 from .shared_pointer_offsets import declare_shared_memory_first
 from .structured_layouts import _substitute, declared_layout
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
+from .unreached_views import drop_unreached_views
 from .workgroup_pointer_outputs import pass_workgroup_arrays, record_shared_arrays
 
 __all__ = [
@@ -134,10 +137,11 @@ _NATIVE_POINTERS = frozenset({"wgsl"})
 # when the program asks for it or has one that the generator would read at other bytes (:func:`_misread`).
 _GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl", "webgl"})
 _ON_REQUEST = frozenset({"directx"}) | _GLSL_TARGETS
+_SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 # Their generators keep a pointer into a local array as an index beside the name of the array.
-_ONE_OBJECT_NAMES = frozenset({"directx", "vulkan", "spirv"})
+_ONE_OBJECT_NAMES = _SPIRV_TARGETS | {"directx"}
 _OWN_REFUSALS = frozenset({"mojo", "opencl"})
-_VIEWS_ONLY = frozenset({"vulkan", "spirv"}) | _OWN_REFUSALS | _ON_REQUEST
+_VIEWS_ONLY = _SPIRV_TARGETS | _OWN_REFUSALS | _ON_REQUEST
 _VIEW_TARGETS = frozenset({"rust", "slang", "wgsl"}) | _VIEWS_ONLY
 _LANGUAGES = {"directx": "HLSL", "vulkan": "SPIR-V", "spirv": "SPIR-V"}
 # The program annotation that asks for it. The pass sets it to ``False`` on a program that could have asked.
@@ -1268,12 +1272,13 @@ def _mentions_pointers(program, structured_parameters):
     return False
 
 
-def _copies_shared_references(program, target):
-    """Whether ``target`` would copy the buffer or workgroup memory that a helper takes by reference.
+def _copies_shared_references(program, target, atomically=False):
+    """Whether ``target`` would copy the buffer or workgroup memory that a helper takes by reference and changes.
 
     HLSL and GLSL copy an ``inout`` argument in and out, which also writes back the parts of the object that the
-    helper leaves alone, over what other invocations wrote to them in the meantime. The GLSL generator names the memory
-    where the helper only reads it. HLSL's copies it back all the same, and a barrier in the helper does not reach it.
+    helper leaves alone, over what other invocations wrote to them in the meantime, and an atomic function takes no
+    copy. The GLSL generator names the memory where the helper only reads it. HLSL's copies it back all the same, and
+    a barrier in the helper does not reach it. With ``atomically``, only what an atomic function changes counts.
     """
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
@@ -1283,12 +1288,21 @@ def _copies_shared_references(program, target):
             for parameter in function.parameters or []
             if memory_parameter_kind(parameter, False) == "reference"
         }
-        if references and writes_to(function, references):
+        if references and (
+            changes_atomically(function, references)
+            or not atomically
+            and writes_to(function, references)
+        ):
             return True
-        if target == "directx" and any(
-            parameter.name in references
-            and {str(q).lower() for q in parameter.qualifiers or []} & _WORKGROUP_SPACES
-            for parameter in function.parameters
+        if (
+            not atomically
+            and target == "directx"
+            and any(
+                parameter.name in references
+                and {str(q).lower() for q in parameter.qualifiers or []}
+                & _WORKGROUP_SPACES
+                for parameter in function.parameters
+            )
         ):
             return True
     return False
@@ -2134,6 +2148,7 @@ def lower_memory_pointers(program, target, source="") -> None:
     views_only = target in _VIEWS_ONLY
     if target not in TARGETS | _VIEWS_ONLY or not isinstance(program, A.ShaderNode):
         return
+    drop_unreached_views(program)
     misread = None
     lost = _lost_reference(program, target) if views_only else None
     opened = _opened_unions(program)
@@ -2159,6 +2174,8 @@ def lower_memory_pointers(program, target, source="") -> None:
                     for node in program.walk()
                 )
                 or _passes_null_pointers(program)
+                or target in _SPIRV_TARGETS
+                and _copies_shared_references(program, target, atomically=True)
                 or (pointers and not views_only)
                 or floats_need_words(program, target, source)
             )
@@ -2177,13 +2194,28 @@ def lower_memory_pointers(program, target, source="") -> None:
         and program.annotations.get("narrow_buffer_layout") != "source"
     ):
         misread = _misread(program, target, source)
-        if misread is lost is None and not _copies_shared_references(program, target):
+        if (
+            misread is lost is None
+            and not _copies_shared_references(program, target)
+            # The generators write an address as a conversion of the buffer.
+            and address_conversion(program, target, source) is None
+        ):
             program.annotations[WORD_VIEWS] = False
             return
     for work in _forms(program, target):
         lowered = lowered_program(work, target, source)
         if lowered is not None:
             break
+    if (
+        lowered is misread is lost is None
+        and not asked
+        and target in _ON_REQUEST
+        and leave_addresses(program, target, source)
+    ):
+        # The generator refuses them. The form with word views, which also keeps the pointers of structures in variables
+        # of their own, may be able to write them.
+        program.annotations[WORD_VIEWS] = False
+        return
     refuse_addresses(program if lowered is None else lowered, target, source)
     if lowered is not None:
         vars(program).update(vars(lowered))
