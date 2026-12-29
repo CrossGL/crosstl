@@ -22422,7 +22422,9 @@ def test_for_statement_preserves_declaration_initializers():
 
     generated_code = GLSLCodeGen().generate(crosstl.translator.parse(shader))
 
-    assert "const float weights[2];" in generated_code
+    # GLSL has no const variable without a value (GLSL 4.60 section 4.3.3).
+    assert "    float weights[2];" in generated_code
+    assert "const float weights" not in generated_code
     assert "for (int i = 0; (i < 2); (i++))" in generated_code
     assert "for (i = 0; (i < 4); (i++))" in generated_code
     # ``fixed`` is reserved for future use in GLSL and is escaped.

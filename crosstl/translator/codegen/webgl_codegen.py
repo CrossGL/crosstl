@@ -347,7 +347,7 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         if condition in ("true", "false"):
             return yes if condition == "true" else no
         mapped = self.map_type(kind)
-        if self.glsl_es_constant_expression(expr):
+        if self.glsl_constant_expression(expr):
             # Both constructor arguments are constant expressions. Indexing
             # a constant array also keeps an enclosing const initializer legal.
             return f"({mapped}[2]({no}, {yes})[int({condition})])"
@@ -368,16 +368,6 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         return (
             f"(({condition} ? (({name} = {yes}), true) : "
             f"(({name} = {no}), false)), {name})"
-        )
-
-    def local_variable_qualifier(self, node):
-        qualifier = super().local_variable_qualifier(node)
-        name = getattr(node, "name", None)
-        if qualifier.startswith("const ") and self.glsl_es_local_const_allowed(node):
-            return qualifier
-        self.glsl_es_constant_locals.discard(name)
-        return (
-            qualifier[len("const ") :] if qualifier.startswith("const ") else qualifier
         )
 
     def validate_webgl_function_call_support(self, func_name):

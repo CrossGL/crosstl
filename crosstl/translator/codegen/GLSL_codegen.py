@@ -118,6 +118,7 @@ from .generic_struct_utils import (
 from .glsl_atomic_counters import counter_placements
 from .glsl_call_helpers import emit_glsl_call_helpers
 from .glsl_compute_derivative_groups import compute_derivative_group_layouts
+from .glsl_constant_locals import GLSLConstantLocalsMixin
 from .glsl_descriptor_sets import GLSLDescriptorSetBindingsMixin
 from .glsl_device_memory import glsl_device_memory_type
 from .glsl_entry_resource_names import glsl_entry_resource_parameter_names
@@ -393,6 +394,7 @@ class GLSLCodeGen(
     OpenGLResourceBindingMixin,
     OpenGLInterfaceBlockMixin,
     GLSLNarrowVectorMixin,
+    GLSLConstantLocalsMixin,
     GLSLDescriptorSetBindingsMixin,
     LoweringRefusalMixin,
     GLSLEmulatedMatrices,
@@ -8435,6 +8437,7 @@ class GLSLCodeGen(
         )
         self.local_variable_types = {}
         self.local_variable_source_types = {}
+        self.glsl_constant_locals = frozenset()
         self.current_glsl_precise_return_type = None
         self.current_glsl_ieee_operator_arithmetic = (
             self.glsl_is_metal_free_arithmetic_operator(func)
