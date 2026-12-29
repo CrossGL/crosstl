@@ -2640,6 +2640,16 @@
       "outcome": "preserved",
       "sourceSHA256": "e68fe408d0f2e7f28d2fd5b8b4eef6d65fd9604d4ab060b8d91901be05529a02"
     },
+    "x_portable_pi|cgl|metal|relaxed|translated|vulkan1.1|metal-apple": {
+      "inputSHA256": "75686a010f10d7c51283719ab61049471d013bce3a3d11333df921fecd486f4b",
+      "outcome": "preserved",
+      "sourceSHA256": "e8270a5192537de4a735174e28bdd79ec9b554cc14726a7f4a07b0b6b334fe86"
+    },
+    "x_portable_pi|cgl|metal|strict|translated|vulkan1.1|metal-apple": {
+      "inputSHA256": "75686a010f10d7c51283719ab61049471d013bce3a3d11333df921fecd486f4b",
+      "outcome": "preserved",
+      "sourceSHA256": "e8270a5192537de4a735174e28bdd79ec9b554cc14726a7f4a07b0b6b334fe86"
+    },
     "x_warp_shuffle|cgl|metal|relaxed|translated|vulkan1.1|metal-apple": {
       "inputSHA256": "ce668bd65bb30178c4714f2be359dbf8b18947765f4210b383fd4dcfd857eb28",
       "outcome": "preserved",
