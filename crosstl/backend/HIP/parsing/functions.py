@@ -76,7 +76,10 @@ class HipFunctionMixin:
         function = FunctionNode(return_type, name, params, body, qualifiers, attributes)
 
         if any(item in self.KERNEL_FUNCTION_SPECIFIER_VALUES for item in qualifiers):
-            return KernelNode(return_type, name, params, body, attributes)
+            kernel = KernelNode(return_type, name, params, body, attributes)
+            if "static" in qualifiers:
+                kernel.qualifiers.insert(0, "static")
+            return kernel
 
         function.struct_method_is_const = is_const
         return function
