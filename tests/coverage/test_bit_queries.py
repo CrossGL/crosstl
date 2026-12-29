@@ -111,6 +111,63 @@ def test_es_uses_the_vulkan_reference_only_for_pairs():
     assert _prepare(pair, data) is not None
 
 
+def test_es_rows_require_the_signed_vector_probe():
+    result = _result("gles", "findMSB")
+    feature = result.feature
+    src = probes.build(feature, "gles").source
+    result = replace(result, sources=(src, src))
+    assert execution.executable(result)
+    for other in (
+        replace(result, reference="gles"),
+        replace(result, feature=replace(feature, signature=None)),
+        replace(result, feature=replace(feature, group="other")),
+        replace(result, feature=replace(feature, counterpart=feature.signature)),
+        replace(result, feature=replace(feature, target="vulkan")),
+        replace(result, sources=(src.replace("int iin", "uint iin"), src)),
+        replace(result, sources=(src.replace("ivec3 outp", "ivec2 outp"), src)),
+    ):
+        assert not execution.executable(other)
+    data = execution.inputs("iin")
+    words = bit_queries.es_words(
+        feature.name, data, execution.THREADS, execution._UNWRITTEN
+    )
+    pair = replace(result, into="glsl", direction="pair")
+    source = execution.inputs("iin")
+    expected = _prepare(pair, source)
+    np.testing.assert_array_equal(source, data)
+    np.testing.assert_array_equal(words, expected[: execution.THREADS * 4])
+
+
+def test_es_host_checks_each_signed_query_before_comparing(monkeypatch):
+    pytest.importorskip("moderngl")
+    from tests.coverage.test_linking import _context
+    from tools.coverage import gles_compute
+
+    if not _context("opengles"):
+        pytest.skip("EGL cannot make an OpenGL ES context here")
+    monkeypatch.setattr(execution, "_kept", lambda _: None)
+    cases = []
+    for name in ("bitCount", "bitfieldReverse", "findLSB", "findMSB"):
+        result = _result("gles", name)
+        src = probes.build(result.feature, "gles").source
+        masked = src.replace("iin[i + 0u]", "(iin[i + 0u] & 15)")
+        assert masked != src
+        cases.extend(
+            replace(result, sources=pair)
+            for pair in ((src, src), (src, masked), (masked, masked))
+        )
+    device = gles_compute.RUNTIME
+    rows, used = execution.run(cases, device, workers=1)
+    assert used == [device]
+    assert len(rows) == 12 and all(row.linked == device for row in rows)
+    for original, wrong, invalid in zip(rows[::3], rows[1::3], rows[2::3]):
+        assert original.outcome == "supported" and original.runtime == device
+        assert wrong.outcome == "wrong" and wrong.runtime == device
+        assert "Output word" in wrong.detail
+        assert invalid.outcome == "supported" and not invalid.runtime
+        assert "native bit query wrote" in invalid.unrun
+
+
 def test_native_words_and_their_padding_require_a_complete_readback():
     words = _prepare(
         _result("glsl", "bitCount"), execution.inputs("iin"), "opengl-llvmpipe"

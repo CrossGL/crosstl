@@ -87,8 +87,9 @@ checker from reusing a cached compiler verdict. When the Slang worker checks an 
 report also records the SHA-256 digest of the SDK headers used for that check.
 
 On lavapipe, the signed integer vector probes for bit counts, searches and reversal in GLSL, HLSL,
-Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns. Native GLSL
-rows use the same inputs on OpenGL llvmpipe. The host checks the result of each lane, including the
+Slang, WGSL and GLSL ES pairs include every single-bit word, zero, negative values and mixed patterns.
+Native GLSL and GLSL ES rows use the same inputs on their respective OpenGL and OpenGL ES contexts
+on llvmpipe. The host checks the result of each lane, including the
 signed high-bit search and the distinct zero cases for a trailing-zero count and a bit position.
 Only a verified native result can establish a translation mismatch.
 

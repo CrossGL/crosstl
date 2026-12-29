@@ -16,6 +16,7 @@ _GLSL = {
     "findLSB": "lsb",
     "bitfieldReverse": "reverse",
 }
+GLES = frozenset(_GLSL)
 _PROBES = {
     "hlsl": ("intrinsics", 2, _HLSL),
     "slang": ("hlsl", 2, _HLSL),
@@ -69,9 +70,7 @@ def _word(operation, x):
     return 32 if operation == "ctz" else _MASK
 
 
-def prepare(result, runtime, names, data, threads, words, unwritten):
-    """Prepare inputs and exact readback for the original signed vector probes."""
-    feature = result.feature
+def _query(feature):
     profile = _PROBES.get(feature.language)
     if not profile:
         return None
@@ -83,6 +82,21 @@ def prepare(result, runtime, names, data, threads, words, unwritten):
         or feature.category != "function"
         or feature.stage != "compute"
         or feature.spelling
+    ):
+        return None
+    unsigned = feature.language in ("hlsl", "slang") and operation != "reverse"
+    output = Type("uint" if unsigned else "int", (width,))
+    if feature.signature != Signature(output, (Param(Type("int", (width,))),)):
+        return None
+    return operation, width
+
+
+def prepare(result, runtime, names, data, threads, words, unwritten):
+    """Prepare inputs and exact readback for the original signed vector probes."""
+    feature = result.feature
+    query = _query(feature)
+    if (
+        query is None
         or result.reference
         or (feature.language == "gles" and not result.into)
         or names != ("iin",)
@@ -92,11 +106,27 @@ def prepare(result, runtime, names, data, threads, words, unwritten):
         )
     ):
         return None
-    unsigned = feature.language in ("hlsl", "slang") and operation != "reverse"
-    output = Type("uint" if unsigned else "int", (width,))
-    if feature.signature != Signature(output, (Param(Type("int", (width,))),)):
-        return None
+    return _seed(*query, data, threads, words, unwritten)
 
+
+def es_row(result):
+    """The ES worker runs only the native three-lane probes."""
+    return (
+        result.feature.language == "gles"
+        and not result.feature.counterpart
+        and not result.feature.target
+        and not result.into
+        and not result.reference
+        and _query(result.feature) is not None
+    )
+
+
+def es_words(name, inputs, threads, unwritten):
+    """ES returns an ivec3 array with a four-word stride and a separate tail guard."""
+    return _seed(_GLSL[name], 3, (inputs,), threads, 4, unwritten)
+
+
+def _seed(operation, width, data, threads, words, unwritten):
     import numpy as np
 
     if len(data) != 1 or data[0].dtype != np.int32 or data[0].ndim != 1:
