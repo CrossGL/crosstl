@@ -26,6 +26,7 @@ _METHODS = {
     "transpose": (Param(_MAT4),),
     "abs": (Param(_MAT4),),
 }
+CHECKED = frozenset(f"Mat4::{method}" for method in _METHODS)
 
 
 def operation(result):
