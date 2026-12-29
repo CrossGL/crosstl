@@ -43,6 +43,7 @@ from .declared_types import (
     _uninstantiated_templates,
     entry_dropped_function_ids,
 )
+from .host_constant_queries import DEFINED_QUERY, asks_about_a_host_constant
 from .mojo_sync import MOJO_SYNC_FUNCTIONS
 from .opencl_intrinsics import OPENCL_FUNCTIONS
 from .slang_traversal import TRAVERSAL_QUERIES
@@ -266,6 +267,8 @@ def undeclared_function_calls(program, target=None, entry_point=None):
         if target == "slang" and name in TRAVERSAL_QUERIES:
             continue
         if target == "opencl" and name in OPENCL_FUNCTIONS:
+            continue
+        if name == DEFINED_QUERY and asks_about_a_host_constant(program, node):
             continue
         if name.startswith(RESERVED_NAME_PREFIX):
             continue

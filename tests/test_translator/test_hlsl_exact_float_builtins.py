@@ -177,7 +177,7 @@ def test_half_helpers_compute_through_float(tmp_path):
         ),
     )
     assert "return (half)crosstl_fmod_float((float)x, (float)y);" in code
-    assert "return (half)crosstl_frexp_float((float)x, exponent);" in code
+    assert "cgl_rule_builtin_out_frexp_h_f16(x, e)" in code
     assert code.index("float crosstl_fmod_float(") < code.index(
         "half crosstl_fmod_half("
     )

@@ -477,8 +477,14 @@ class WGSLMathCallMixin:
         if shape is not None:
             return shape[1] if shape[0] == "bool" else None
         if isinstance(expr, BinaryOpNode):
-            if expr.operator in {"&&", "||"}:
-                return 1
+            if expr.operator in {"&&", "||", "&", "|", "^"}:
+                widths = [
+                    self.boolean_expression_width(operand)
+                    for operand in (expr.left, expr.right)
+                ]
+                if expr.operator in {"&&", "||"}:
+                    return max(width or 1 for width in widths)
+                return None if None in widths else max(widths)
             if expr.operator in self.BOOLEAN_COMPARISON_OPERATORS:
                 operand_types = [
                     self.expression_type(operand) for operand in (expr.left, expr.right)
@@ -493,7 +499,11 @@ class WGSLMathCallMixin:
                 )
             return None
         if isinstance(expr, UnaryOpNode) and expr.operator == "!":
-            return 1
+            return (
+                self.boolean_expression_width(expr.operand)
+                or self.vector_component_count(self.expression_type(expr.operand))
+                or 1
+            )
         if (
             isinstance(expr, FunctionCallNode)
             and isinstance(expr.function, IdentifierNode)

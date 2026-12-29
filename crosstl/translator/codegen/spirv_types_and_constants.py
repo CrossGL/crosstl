@@ -1450,6 +1450,8 @@ class SpirvTypeConstantMixin:
         if spec_id is not None:
             scalar_value = self.coerce_scalar_constant_value(value, type_id)
             if scalar_value is None:
+                scalar_value = self.evaluate_literal_scalar_constant(value, type_id)
+            if scalar_value is None:
                 self.refuse_lowering(
                     f"SPIR-V specialization constant {name} requires "
                     "a scalar literal default"

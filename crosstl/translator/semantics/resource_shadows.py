@@ -25,6 +25,7 @@ __all__ = [
     "rename_image_parameters",
     "rename_reference_shadows",
     "rename_resource_shadows",
+    "rename_shadows",
     "rename_workgroup_shadows",
 ]
 
@@ -104,6 +105,12 @@ def rename_resource_shadows(program, target) -> None:
     if not names:
         return
     _rename(program, names, lambda node: _is_resource(node.var_type))
+
+
+def rename_shadows(program, names) -> None:
+    """Rename the locals of ``program``, and the plain parameters of its functions, that are called one of ``names``."""
+    if names:
+        _rename(program, names, lambda node: False)
 
 
 def rename_workgroup_shadows(program, target) -> None:

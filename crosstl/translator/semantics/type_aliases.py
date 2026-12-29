@@ -8,8 +8,9 @@ arguments, the element type of a vector such as ``vec2<real>``), turns a constru
 (``real(x)``, ``(real)x``, ``vec2<real>(x)``) into one through the aliased type, and drops the alias declarations. An
 alias of an alias resolves to the type at the end of the chain.
 
-The MSL, HLSL and GLSL generators declare a program-scope alias themselves, so for those targets the program's
-aliases are kept, but for those of arrays and those that spell a built-in type, and only those of stages and blocks are resolved; every other generator then reads no alias at all.
+The MSL generator declares a program-scope alias itself, so Metal output keeps the program's aliases, but for those of
+arrays and those that spell a built-in type, and only those of stages and blocks are resolved. Every other generator,
+and every pass that looks at the type of an operand, then reads no alias at all.
 A block alias is visible from its declaration to the end of its block, and a variable, parameter or structure of the
 same name hides it, as in C. Two forms cannot be resolved faithfully and are refused with
 :class:`TypeAliasUnsupportedError`: an alias carrying a qualifier or attribute (``typedef const float cf;``), whose
@@ -35,23 +36,8 @@ __all__ = [
     "type_constructor_name",
 ]
 
-# Targets whose generators declare program-scope aliases themselves.
-NATIVE_PROGRAM_ALIAS_TARGETS = frozenset(
-    {
-        "metal",
-        "directx",
-        "hlsl",
-        "dx11",
-        "dx12",
-        "d3d11",
-        "d3d12",
-        "opengl",
-        "glsl",
-        "webgl",
-        "gles",
-        "essl",
-    }
-)
+# The targets whose generators declare program-scope aliases themselves.
+NATIVE_PROGRAM_ALIAS_TARGETS = frozenset({"metal"})
 # CrossGL output keeps the program as written.
 _CARRYING = frozenset({"cgl", "crossgl", ""})
 _SKIPPED_FIELDS = frozenset({"parent", "annotations", "source_location"})
@@ -70,8 +56,6 @@ _TYPE_NAME_FIELDS = frozenset(
         "vtype",
     }
 )
-# Calls whose first argument names a type.
-_TYPE_OPERAND_CALLS = frozenset({"sizeof", "alignof", "metal_sizeof"})
 _RESOURCE = re.compile(
     r"(?:[iu]?(?:sampler|texture|image|texelbuffer)\w*|(?:RW)?Texture\w+|RasterizerOrderedTexture\w+)"
 )
@@ -468,8 +452,11 @@ class _Resolver:
                 for field in ("function", "name"):
                     if getattr(node, field, None) == name:
                         setattr(node, field, spelled)
-        if name in _TYPE_OPERAND_CALLS and node.arguments:
-            operand = node.arguments[0]
+        # A type operand, ``sizeof(real)`` or ``sizeof(real[4])``, or a template argument before the others,
+        # ``pick(real, x)``.
+        for operand in node.arguments or []:
+            while isinstance(operand, A.ArrayAccessNode):
+                operand = operand.array_expr
             if isinstance(operand, A.IdentifierNode) and operand.name in env:
                 spelled = self.constructor(operand.name, env)
                 operand.name = spelled
@@ -572,8 +559,7 @@ def resolve_program_alias_types(program) -> dict:
 def resolve_type_aliases(program, target, keep=True) -> int:
     """Write the aliased type for every use of a type alias and drop the aliases; returns how many were dropped.
 
-    For the MSL, HLSL and GLSL targets the program-scope aliases stay for their generators to declare, unless ``keep``
-    is false.
+    For Metal output the program-scope aliases stay for the generator to declare, unless ``keep`` is false.
     """
     if not isinstance(program, A.ShaderNode):
         return 0

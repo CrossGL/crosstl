@@ -47,7 +47,12 @@ from ..refusals import RegistryRefusal
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
 from .helpers import HELPER_MARK, is_helper
 from .hub_types import BOOL, call_name, iter_functions
-from .lane_reads import parse_helper_function, type_spelling, wave_operand_type
+from .lane_reads import (
+    folded_type_spelling,
+    parse_helper_function,
+    type_spelling,
+    wave_operand_type,
+)
 from .partitioned_waves import _COMBINE, _COMBINE_BOOL, _IDENTITIES
 from .scoped_walk import ScopedWalker, program_stages
 
@@ -304,7 +309,7 @@ class _Collectives(ScopedWalker):
                 f"{operation} takes {wanted} operand{'s' if wanted > 1 else ''}, not {len(arguments)}"
             )
         value = wave_operand_type(self.scope, arguments[0])
-        spelling = type_spelling(value) if value is not None else None
+        spelling = folded_type_spelling(value) if value is not None else None
         if spelling is None:
             raise self.error(
                 f"{operation}: the operand type cannot be inferred or has no workgroup helper"

@@ -2,7 +2,7 @@
 
 Metal gives a function constant a default through a second constant,
 ``constant T x = is_function_constant_defined(raw) ? raw : D;`` (Metal Shading Language Specification, section 5.8.1).
-CrossGL has no ``is_function_constant_defined``, so the importer refused the pair as a call to an undeclared function.
+CrossGL's own ``is_function_constant_defined`` is for the other uses of the question.
 It now writes the pair as CrossGL's ``const T x @constant_id(N) = D;``, which GLSL writes as
 ``layout(constant_id = N)`` and Metal output writes back as the same pair.
 """
@@ -13,7 +13,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.semantics.declared_functions import UndeclaredFunctionError
 
 KERNEL = """#include <metal_stdlib>
 using namespace metal;
@@ -116,7 +115,7 @@ def test_metal_round_trip_keeps_the_function_constant(tmp_path):
 @pytest.mark.parametrize(
     "declarations, body",
     [
-        # The raw constant is read on its own, where CrossGL has no value for an unset constant.
+        # The raw constant is also read on its own.
         (SCALE, "fin[i] * float(scale + scale_value)"),
         # The default's type differs from the function constant's.
         (
@@ -126,9 +125,16 @@ def test_metal_round_trip_keeps_the_function_constant(tmp_path):
         ),
     ],
 )
-def test_other_queries_stay_refused(tmp_path, declarations, body):
-    with pytest.raises(UndeclaredFunctionError, match="is_function_constant_defined"):
-        crosstl.translate(_source(tmp_path, declarations, body), backend="metal")
+def test_other_queries_are_kept(tmp_path, declarations, body):
+    path = _source(tmp_path, declarations, body)
+
+    metal = crosstl.translate(path, backend="metal", format_output=False)
+    slang = crosstl.translate(path, backend="slang", format_output=False)
+
+    assert "constant int scale_value [[function_constant(0)]];" in metal
+    assert "is_function_constant_defined(scale_value) ? scale_value : 3" in metal
+    assert "[vk::constant_id(0)] const int scale_value = 3" in slang
+    _compile_metal(tmp_path, metal)
 
 
 @pytest.mark.parametrize("index", ["0x41", "(BASE << 1) | 1", "BASE + 33"])

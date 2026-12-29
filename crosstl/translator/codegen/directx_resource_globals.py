@@ -22,7 +22,6 @@ from .enum_utils import (
     generic_type_parts,
     sanitize_type_name,
 )
-from .hlsl_constant_matrices import hlsl_constant_matrix_member_type
 from .hlsl_entry_arguments import rename_references
 from .hlsl_texel_buffers import texel_buffer_base_type
 from .image_access_contracts import (
@@ -47,6 +46,7 @@ from .image_access_contracts import (
     is_texture_query_lod_operation,
     is_texture_sample_offset_operation,
 )
+from .specialization_constants import module_constant_names
 from .stage_utils import (
     collect_stage_entry_records,
     collect_stage_local_variables,
@@ -673,6 +673,10 @@ class DirectXResourceGlobalMixin:
                 ),
             )
             used_names.add(name)
+        # A constant of the program, whose name no buffer or texture can have beside it.
+        for name in module_constant_names(root):
+            declarations_by_name.setdefault(name, None)
+            used_names.add(name)
 
         entries = collect_stage_entry_records(
             root, target_stage, self.stage_entry_types()
@@ -687,11 +691,10 @@ class DirectXResourceGlobalMixin:
                         declaration_signature(proxy),
                         self.hlsl_bfloat16_storage_resource_source_type(proxy),
                     )
-                    existing_signature = declarations_by_name.get(emitted_name)
                     if (
                         emitted_name
-                        and existing_signature is not None
-                        and existing_signature != signature
+                        and declarations_by_name.get(emitted_name, signature)
+                        != signature
                     ):
                         emitted_name = self.hlsl_scoped_entry_resource_name(
                             func,
@@ -811,9 +814,8 @@ class DirectXResourceGlobalMixin:
             element_type
         ):
             return mapped_type
-        return hlsl_constant_matrix_member_type(
-            self, element_type, getattr(parameter, "name", None) or "constant"
-        )
+        # A matrix without a declared layout has its columns 16 bytes apart, as std140 and HLSL's registers place them.
+        return mapped_type if self.hlsl_matrix_dimensions(element_type) else None
 
     def hlsl_constant_reference_element_type(self, vtype):
         if isinstance(vtype, ReferenceType):

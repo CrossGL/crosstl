@@ -11,6 +11,7 @@ from crosstl.translator.codegen.directx_values import (
 )
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
+from crosstl.translator.semantics.wide_integers import WideIntegerUnsupportedError
 from tests.test_translator.test_memory_views import TARGETS, _results, _translate
 
 HEADER = "#include <metal_stdlib>\nusing namespace metal;\n"
@@ -51,11 +52,12 @@ kernel void run(device uint* out [[buffer(0)]], uint i [[thread_position_in_grid
     out[i] = ((constant uchar*)grid)[i];
 }
 """
-    # HLSL output has no 64-bit specialization constants.
+    # HLSL output has no 64-bit specialization constants, and WGSL no 64-bit integers.
     refusals = (
         PointerReinterpretationError,
         SpirvLoweringRefused,
         DirectXSpecializationConstantError,
+        WideIntegerUnsupportedError,
     )
     with pytest.raises(refusals):
         _translate(tmp_path, source, target)

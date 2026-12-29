@@ -101,12 +101,15 @@ def cast_kernel(size):
             made = parts[0] if lanes == 1 else f"{source}({', '.join(parts)})"
             body.append(f"{{ {source} x = {made};")
             for result, name, form, count in types_of(size):
-                if result == source:
-                    continue
                 body.append(f"  {{ {result} y = as_type<{result}>(x);")
                 body.extend(stores(name, lane) for lane in lanes_of("y", count))
                 body.append("  }")
-                for value in struct.unpack(f"<{count}{form}", data):
+                values = struct.unpack(f"<{count}{form}", data)
+                if count == 1:
+                    # A cast that is an operand has no variable whose type gives it a sign.
+                    body.append(stores(name, f"as_type<{result}>(x)"))
+                    values *= 2
+                for value in values:
                     expected += lane_words(name, value)
             body.append("}")
     lines = "\n".join(body)

@@ -2,7 +2,7 @@
 
 Scalars and vectors passed this way already became constant buffers, but matrices did not: a vertex function's
 ``constant float4x4 &transform`` became a per-vertex input (``float4x4 transform : TEXCOORD0``), and a kernel's became
-an entry parameter without a semantic. See :mod:`crosstl.translator.codegen.hlsl_constant_matrices`.
+an entry parameter without a semantic. ``test_single_constants.py`` reads the ones whose columns MSL packs closer.
 """
 
 import re
@@ -12,9 +12,7 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.hlsl_constant_matrices import (
-    DirectXConstantMatrixLayoutError,
-)
+from tests.kernel_value_helpers import kernel_values
 
 VERTEX = """
 #include <metal_stdlib>
@@ -99,33 +97,21 @@ def test_kernel_matrix_constant_becomes_a_constant_buffer(tmp_path):
     _compile(tmp_path, hlsl, "cs_6_0", "CSMain")
 
 
-@pytest.mark.parametrize(
-    ("declaration", "reason"),
-    [
-        ("mat2x2", "2-row float columns 8 bytes apart"),
-        ("mat3x2", "2-row float columns 8 bytes apart"),
-        ("f16mat3x3", "float16_t"),
-    ],
-)
-def test_matrices_with_narrower_columns_need_a_layout(tmp_path, declaration, reason):
-    source = f"""shader main {{
-    compute {{
-        @stage_entry
-        void apply(constant {declaration}& m @buffer(0), RWStructuredBuffer<float> values @buffer(1),
-                   uint tid @gl_GlobalInvocationID) {{
-            buffer_store(values, tid, float(m[0][0]));
-        }}
-    }}
-}}
-"""
-    path = tmp_path / "shader.cgl"
-    path.write_text(source, encoding="utf-8")
-    with pytest.raises(DirectXConstantMatrixLayoutError) as raised:
-        crosstl.translate(str(path), backend="directx")
-    assert (
-        raised.value.project_diagnostic_code
-        == "project.translate.directx-constant-matrix-layout-unsupported"
-    )
-    assert reason in str(raised.value)
-    path.write_text(source.replace("constant ", "@buffer_layout(metal) constant "))
-    assert "m._m00_m10" in crosstl.translate(str(path), backend="directx")
+@pytest.mark.parametrize("target", ["directx", "vulkan", "opengl", "slang"])
+def test_crossgl_matrix_constants_have_their_columns_16_bytes_apart(tmp_path, target):
+    """A CrossGL constant without a declared layout follows std140, as HLSL's registers do."""
+    source = """
+    shader Kernel {
+        compute {
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            void main(constant mat2& m @buffer(0), RWStructuredBuffer<float> o @buffer(1)) {
+                o[0] = m[0][1] + o[1];
+                o[1] = m[1][0];
+            }
+        }
+    }
+    """
+    columns = [1.0, 2.0, 0.0, 0.0, 3.0, 4.0, 0.0, 0.0]
+    buffers = [("f", columns), ("f", [0.0, 5.0])]
+    result = kernel_values(tmp_path, source, target, buffers, 1, suffix=".cgl")
+    assert list(result[1]) == [7.0, 3.0]

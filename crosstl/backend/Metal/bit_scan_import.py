@@ -9,8 +9,8 @@ component, the import scans the component's unsigned bit pattern ``u``:
 * ``clz(x) = T((W - 1) - findMSB(u))``, which is ``W`` for zero;
 * ``ctz(x) = T(min(U(findLSB(u)), W))``, where ``findLSB`` of zero converts to the all-ones unsigned value.
 
-8- and 16-bit components are widened to 32 bits and masked to their own width. 64-bit components, which
-``findMSB`` does not take, and arguments whose integer type is unknown are refused rather than guessed.
+8- and 16-bit components are widened to 32 bits and masked to their own width. Arguments whose integer type is
+unknown are refused rather than guessed.
 """
 
 import re
@@ -18,10 +18,11 @@ import re
 SCANS = frozenset({"clz", "ctz"})
 
 _UNSIGNED_VECTOR = {1: "uint", 2: "uvec2", 3: "uvec3", 4: "uvec4"}
+_WIDE_VECTOR = {1: "uint64", 2: "u64vec2", 3: "u64vec3", 4: "u64vec4"}
 
 
 class MetalBitScanError(ValueError):
-    """An MSL ``clz``/``ctz`` call whose argument has no 32-bit-or-narrower integer component type."""
+    """An MSL ``clz``/``ctz`` call whose argument has no known integer component type."""
 
     project_diagnostic_code = "project.translate.metal-bit-scan-unsupported"
     missing_capabilities = ("metal.bit-scan",)
@@ -31,7 +32,7 @@ class MetalBitScanError(ValueError):
         self.argument_type = argument_type
         self.reason = (
             f"MSL {function}() of a {argument_type or 'value of unknown type'} has no CrossGL bit-scan lowering: "
-            "findMSB and findLSB take 32-bit integers, so only integer components of 8, 16 or 32 bits are imported"
+            "findMSB and findLSB take integers, and the argument's type is not a known integer type"
         )
         super().__init__(self.reason)
 
@@ -59,7 +60,7 @@ def lower_scan(function, argument, metal_type, mapped_type, vector_parts, scalar
     if (
         info is None
         or info[0] != "integer"
-        or info[2] not in (8, 16, 32)
+        or info[2] not in (8, 16, 32, 64)
         or width not in _UNSIGNED_VECTOR
         or not mapped_type
         or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(mapped_type))
@@ -67,11 +68,12 @@ def lower_scan(function, argument, metal_type, mapped_type, vector_parts, scalar
         raise MetalBitScanError(function, metal_type)
     _family, signed, bits = info
     unsigned = _UNSIGNED_VECTOR[width]
-    pattern = (
-        argument
-        if (bits == 32 and not signed and width == 1)
-        else f"{unsigned}({argument})"
-    )
+    if bits == 64:
+        pattern = f"{_WIDE_VECTOR[width]}({argument})" if signed else argument
+    elif bits == 32 and not signed and width == 1:
+        pattern = argument
+    else:
+        pattern = f"{unsigned}({argument})"
     if bits < 32:
         mask = (
             f"{unsigned}({hex((1 << bits) - 1)}u)"
