@@ -139,6 +139,10 @@ zeros and finite normal values into both positions. Check all 128 widened words,
 and every unused word against the host before comparing the translation bit for bit. Normalized integer
 unpacks still need a separate rounding check and remain outside this comparison.
 
+The HLSL half square, half2 reinterpretations and `dot2add` require a 16-bit float type in
+the native Vulkan module. If both modules widen to float32, matching outputs cannot verify
+the binary16 operation. Only the native reference needs that representation.
+
 HLSL's `asfloat16`, `asint16` and `asuint16` probes truncate their two inputs to a 2⁻⁸ grid before
 converting them to binary16. Every point in their input range is exactly representable. Check the
 native SPIR-V for the two-lane conversion and, for integer results, the bitcast and signed or unsigned
