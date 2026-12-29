@@ -91,6 +91,8 @@ from crosstl.backend.Metal.function_specialization import (
     function_body_start,
     unique_specialization_identifier,
 )
+from crosstl.backend.Metal.identifier_index import identifier_index
+from crosstl.backend.Metal.identifier_scan import LITERAL_TEXT, SKIPPED_TEXT
 from crosstl.backend.Metal.integral_constant_tags import (
     concretize_integral_constant_tags,
 )
@@ -16217,38 +16219,12 @@ def _template_replacement_scan_sites(
         if included_spans is None
         else _SpanLookup(included_spans)._spans
     )
+    index = identifier_index(source)
     for span_start, span_end in scan_spans:
-        i = span_start
         scan_end = min(span_end, len(source))
-        while i < scan_end:
-            if source[i] in "\"'":
-                _literal, consumed = preprocessor._read_string(source, i)
-                i += consumed
-                continue
-            if source.startswith("//", i):
-                end = source.find("\n", i, scan_end)
-                if end == -1:
-                    break
-                i = end + 1
-                continue
-            if source.startswith("/*", i):
-                end = source.find("*/", i + 2, scan_end)
-                if end == -1:
-                    break
-                i = end + 2
-                continue
-            excluded_span = excluded.containing(i)
-            if excluded_span is not None:
-                i = min(excluded_span[1], scan_end)
-                continue
-            if source[i].isalpha() or source[i] == "_":
-                ident, consumed = preprocessor._read_identifier(source, i)
-                replacement = replacements_by_name.get(ident)
-                if replacement is not None:
-                    yield ident, replacement, i, consumed, scan_end
-                i += consumed
-                continue
-            i += 1
+        for i, ident in index.places(replacements_by_name, span_start, scan_end):
+            if excluded.containing(i) is None:
+                yield ident, replacements_by_name[ident], i, len(ident), scan_end
 
 
 METAL_TEMPLATE_TYPE_QUALIFIERS = frozenset(
@@ -17118,6 +17094,16 @@ _METAL_FINGERPRINT_MULTI_CHARACTER_TOKENS = tuple(
 )
 
 
+_METAL_FINGERPRINT_TOKEN = re.compile(
+    r"\s+|//[^\n]*|/\*(?:.*?\*/|.*)|(?P<token>"
+    + LITERAL_TEXT
+    + r"|[^\W\d]\w*|\.?\d(?:[eEpP][+-]|[\w.'])*|"
+    + "|".join(map(re.escape, _METAL_FINGERPRINT_MULTI_CHARACTER_TOKENS))
+    + r"|.)",
+    re.DOTALL,
+)
+
+
 def _canonical_metal_function_fingerprint_text(source: str) -> bytes:
     """Encode Metal preprocessing tokens without comments or formatting.
 
@@ -17127,65 +17113,12 @@ def _canonical_metal_function_fingerprint_text(source: str) -> bytes:
     after insignificant whitespace and comments are removed.
     """
 
-    tokens: list[str] = []
-    i = 0
-    while i < len(source):
-        if source[i].isspace():
-            i += 1
-            continue
-        if source.startswith("//", i):
-            line_end = source.find("\n", i + 2)
-            i = len(source) if line_end == -1 else line_end + 1
-            continue
-        if source.startswith("/*", i):
-            comment_end = source.find("*/", i + 2)
-            i = len(source) if comment_end == -1 else comment_end + 2
-            continue
-        if source[i] in {"'", '"'}:
-            literal, consumed = read_metal_string(source, i)
-            tokens.append(literal)
-            i += consumed
-            continue
-        if source[i].isalpha() or source[i] == "_":
-            end = i + 1
-            while end < len(source) and (source[end].isalnum() or source[end] == "_"):
-                end += 1
-            tokens.append(source[i:end])
-            i = end
-            continue
-        if source[i].isdigit() or (
-            source[i] == "." and i + 1 < len(source) and source[i + 1].isdigit()
-        ):
-            end = i + 1
-            while end < len(source):
-                current = source[end]
-                if current.isalnum() or current in {"_", ".", "'"}:
-                    end += 1
-                    continue
-                if current in {"+", "-"} and source[end - 1] in "eEpP":
-                    end += 1
-                    continue
-                break
-            tokens.append(source[i:end])
-            i = end
-            continue
-
-        token = next(
-            (
-                candidate
-                for candidate in _METAL_FINGERPRINT_MULTI_CHARACTER_TOKENS
-                if source.startswith(candidate, i)
-            ),
-            source[i],
-        )
-        tokens.append(token)
-        i += len(token)
-
     encoded = bytearray()
-    for token in tokens:
-        token_bytes = token.encode("utf-8")
-        encoded.extend(len(token_bytes).to_bytes(8, "big"))
-        encoded.extend(token_bytes)
+    for match in _METAL_FINGERPRINT_TOKEN.finditer(source):
+        if match.lastgroup is not None:
+            token = match.group().encode("utf-8")
+            encoded += len(token).to_bytes(8, "big")
+            encoded += token
     return bytes(encoded)
 
 
@@ -18288,11 +18221,6 @@ class _SpanLookup:
         self._spans = merged
         self._starts = [start for start, _end in merged]
 
-    def next_start(self, position: int, default: int) -> int:
-        """The start of the first span that starts at or after ``position``, else ``default``."""
-        index = bisect.bisect_left(self._starts, position)
-        return self._starts[index] if index < len(self._starts) else default
-
     def containing(self, position: int) -> tuple[int, int] | None:
         index = bisect.bisect_right(self._starts, position) - 1
         if index < 0:
@@ -18324,55 +18252,20 @@ def _metal_template_reference_names(
     """``library_extensions``: templates that the program itself declares in ``::metal``."""
     references: set[str] = set()
     excluded = _SpanLookup(excluded_spans)
+    index = identifier_index(source)
     for span_start, span_end in _SpanLookup(included_spans)._spans:
-        i = span_start
         scan_end = min(span_end, len(source))
-        while i < scan_end:
-            if source[i] in "\"'":
-                _literal, consumed = preprocessor._read_string(source, i)
-                i += consumed
-                continue
-            if source.startswith("//", i):
-                end = source.find("\n", i, scan_end)
-                if end == -1:
-                    break
-                i = end + 1
-                continue
-            if source.startswith("/*", i):
-                end = source.find("*/", i + 2, scan_end)
-                if end == -1:
-                    break
-                i = end + 2
-                continue
-            excluded_span = excluded.containing(i)
-            if excluded_span is not None:
-                i = min(excluded_span[1], scan_end)
-                continue
-            if not (source[i].isalpha() or source[i] == "_"):
-                # Nothing up to the next stop or excluded span acts; ``i`` is in no excluded span.
-                i = min(
-                    next_identifier_scan_stop(source, i + 1, scan_end),
-                    excluded.next_start(i + 1, scan_end),
-                )
-                continue
-
-            ident, consumed = preprocessor._read_identifier(source, i)
-            if (
-                ident not in template_names
-                or preprocessor._is_member_identifier_context(
-                    source,
-                    i,
-                )
+        for i, ident in index.places(template_names, span_start, scan_end):
+            if excluded.containing(i) is not None or (
+                preprocessor._is_member_identifier_context(source, i)
             ):
-                i += consumed
                 continue
-            j = i + consumed
+            j = i + len(ident)
             while j < scan_end and source[j].isspace():
                 j += 1
             if j < scan_end and source[j] == "<":
                 angle_end = preprocessor._find_matching_angle(source, j)
                 if angle_end is None or angle_end >= scan_end:
-                    i += consumed
                     continue
                 j = angle_end + 1
                 while j < scan_end and source[j].isspace():
@@ -18387,7 +18280,6 @@ def _metal_template_reference_names(
                 and not (library_calls and library_calls.means_library(ident, i))
             ):
                 references.add(ident)
-            i += consumed
     return references
 
 
@@ -18463,97 +18355,60 @@ def _plain_template_helper_call_sites(
     """Return helper name, call arguments, replacement span, and explicit type args."""
     calls: list[_PlainTemplateHelperCallSite] = []
     excluded = _SpanLookup(excluded_spans)
+    index = identifier_index(source)
     for span_start, span_end in _SpanLookup(included_spans)._spans:
-        i = span_start
+        passed = span_start
         scan_end = min(span_end, len(source))
-        while i < scan_end:
-            if source[i] in "\"'":
-                _literal, consumed = preprocessor._read_string(source, i)
-                i += consumed
+        for i, ident in index.places(templates_by_name, span_start, scan_end):
+            if i < passed or excluded.containing(i) is not None:
                 continue
-            if source.startswith("//", i):
-                end = source.find("\n", i, scan_end)
-                if end == -1:
-                    break
-                i = end + 1
-                continue
-            if source.startswith("/*", i):
-                end = source.find("*/", i + 2, scan_end)
-                if end == -1:
-                    break
-                i = end + 2
-                continue
-            span = excluded.containing(i)
-            if span is not None:
-                i = min(span[1], scan_end)
-                continue
-            if source[i].isalpha() or source[i] == "_":
-                ident, consumed = preprocessor._read_identifier(source, i)
-                if ident not in templates_by_name:
-                    i += consumed
+            after = i + len(ident)
+            if preprocessor._is_member_identifier_context(source, i):
+                qualified_start = preprocessor._scoped_identifier_start(source, i)
+                qualified_name = re.sub(
+                    r"\s+", "", source[qualified_start:after]
+                ).removeprefix("::")
+                if qualified_name == ident or qualified_name not in templates_by_name:
                     continue
-                if preprocessor._is_member_identifier_context(source, i):
-                    qualified_start = preprocessor._scoped_identifier_start(source, i)
-                    qualified_name = re.sub(
-                        r"\s+", "", source[qualified_start : i + consumed]
-                    ).removeprefix("::")
-                    if (
-                        qualified_name == ident
-                        or qualified_name not in templates_by_name
-                    ):
-                        i += consumed
-                        continue
-                    name = qualified_name
-                elif library_calls and library_calls.means_library(ident, i):
-                    i += consumed
+                name = qualified_name
+            elif library_calls and library_calls.means_library(ident, i):
+                continue
+            else:
+                name = ident
+            j = after
+            while j < scan_end and source[j].isspace():
+                j += 1
+            explicit_template_arguments: list[str] = []
+            replacement_end = after
+            if j < scan_end and source[j] == "<":
+                angle_end = preprocessor._find_matching_angle(source, j)
+                if angle_end is None or angle_end >= scan_end:
                     continue
-                else:
-                    name = ident
-                j = i + consumed
+                explicit_template_arguments = preprocessor._split_top_level_commas(
+                    source[j + 1 : angle_end]
+                )
+                replacement_end = angle_end + 1
+                j = angle_end + 1
                 while j < scan_end and source[j].isspace():
                     j += 1
-                explicit_template_arguments: list[str] = []
-                replacement_end = i + consumed
-                if j < scan_end and source[j] == "<":
-                    angle_end = preprocessor._find_matching_angle(source, j)
-                    if angle_end is None or angle_end >= scan_end:
-                        i += consumed
-                        continue
-                    explicit_template_arguments = preprocessor._split_top_level_commas(
-                        source[j + 1 : angle_end]
-                    )
-                    replacement_end = angle_end + 1
-                    j = angle_end + 1
-                    while j < scan_end and source[j].isspace():
-                        j += 1
-                if j >= scan_end or source[j] != "(":
-                    i += consumed
-                    continue
-                paren_end = preprocessor._find_matching_delimiter(source, j, "(", ")")
-                if paren_end is None:
-                    i += consumed
-                    continue
-                arguments = preprocessor._split_top_level_commas(
-                    source[j + 1 : paren_end]
-                )
-                calls.append(
-                    (
-                        name,
-                        arguments,
-                        (
-                            preprocessor._scoped_identifier_start(source, i),
-                            replacement_end,
-                        ),
-                        explicit_template_arguments,
-                    )
-                )
-                i = paren_end + 1
+            if j >= scan_end or source[j] != "(":
                 continue
-            # Nothing up to the next stop or excluded span acts; ``i`` is in no excluded span.
-            i = min(
-                next_identifier_scan_stop(source, i + 1, scan_end),
-                excluded.next_start(i + 1, scan_end),
+            paren_end = preprocessor._find_matching_delimiter(source, j, "(", ")")
+            if paren_end is None:
+                continue
+            arguments = preprocessor._split_top_level_commas(source[j + 1 : paren_end])
+            calls.append(
+                (
+                    name,
+                    arguments,
+                    (
+                        preprocessor._scoped_identifier_start(source, i),
+                        replacement_end,
+                    ),
+                    explicit_template_arguments,
+                )
             )
+            passed = paren_end + 1
     return calls
 
 
@@ -21605,6 +21460,13 @@ def _inline_metal_concrete_using_template_aliases(
     return preprocessor._apply_text_replacements(source, replacements)
 
 
+# A literal, a comment or the owner in ``owner::member(``.
+_METAL_STATIC_CALL = re.compile(
+    rf"{SKIPPED_TEXT}|(?P<owner>[^\W\d]\w*)(?=\s*::\s*(?P<member>[^\W\d]\w*)\s*\()",
+    re.DOTALL,
+)
+
+
 def _rewrite_metal_concrete_static_method_calls(
     preprocessor: Any,
     source: str,
@@ -21622,58 +21484,11 @@ def _rewrite_metal_concrete_static_method_calls(
         return source
 
     replacements: list[tuple[int, int, str]] = []
-    i = 0
-    while i < len(source):
-        if source[i] in "\"'":
-            _literal, consumed = preprocessor._read_string(source, i)
-            i += consumed
-            continue
-        if source.startswith("//", i):
-            end = source.find("\n", i)
-            if end == -1:
-                break
-            i = end + 1
-            continue
-        if source.startswith("/*", i):
-            end = source.find("*/", i + 2)
-            if end == -1:
-                break
-            i = end + 2
-            continue
-        if not (source[i].isalpha() or source[i] == "_"):
-            i += 1
-            continue
-
-        owner, owner_consumed = preprocessor._read_identifier(source, i)
-        scope_start = i + owner_consumed
-        while scope_start < len(source) and source[scope_start].isspace():
-            scope_start += 1
-        if source[scope_start : scope_start + 2] != "::":
-            i += owner_consumed
-            continue
-
-        member_start = scope_start + 2
-        while member_start < len(source) and source[member_start].isspace():
-            member_start += 1
-        if member_start >= len(source) or not (
-            source[member_start].isalpha() or source[member_start] == "_"
-        ):
-            i += owner_consumed
-            continue
-        member, member_consumed = preprocessor._read_identifier(source, member_start)
-        call_start = member_start + member_consumed
-        while call_start < len(source) and source[call_start].isspace():
-            call_start += 1
-        helper_name = f"{owner}__{member}"
-        if (
-            call_start < len(source)
-            and source[call_start] == "("
-            and (helper_name in lowered_helpers)
-        ):
-            replacements.append((i, member_start + member_consumed, helper_name))
-            i = member_start + member_consumed
-            continue
-        i += owner_consumed
+    for match in _METAL_STATIC_CALL.finditer(source):
+        if match["owner"] is not None:
+            helper_name = f"{match['owner']}__{match['member']}"
+            if helper_name in lowered_helpers:
+                replacements.append((match.start(), match.end("member"), helper_name))
 
     if not replacements:
         return source

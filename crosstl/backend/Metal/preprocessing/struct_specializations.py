@@ -16,6 +16,7 @@ from ..source_analysis_cache import memoized
 from ..text_scanners import strip_top_level_default_value
 from .support import (
     IDENTIFIER_RE,
+    METAL_ATTRIBUTE_BLOCK_RE,
     METAL_STRING_EXPRESSION_PATTERN,
     MetalTemplateSpecializationError,
     _keyword_before,
@@ -915,32 +916,23 @@ class MetalStructSpecializationMixin:
         return normalized.rstrip("&").strip()
 
     def _metal_attributes(self, text: str) -> List[str]:
-        attributes: List[str] = []
-        i = 0
-        while i < len(text):
-            if text.startswith("[[", i):
-                end = text.find("]]", i + 2)
-                if end == -1:
-                    break
-                attributes.append(text[i : end + 2])
-                i = end + 2
-                continue
-            i += 1
-        return attributes
+        return METAL_ATTRIBUTE_BLOCK_RE.findall(text)
 
     def _strip_metal_attributes(self, text: str) -> str:
-        result = ""
-        i = 0
-        while i < len(text):
-            if text.startswith("[[", i):
-                end = text.find("]]", i + 2)
-                if end == -1:
-                    break
-                i = end + 2
-                continue
-            result += text[i]
-            i += 1
-        return result
+        opened = text.find("[[")
+        if opened == -1:
+            return text
+        kept, start = [], 0
+        while opened != -1:
+            kept.append(text[start:opened])
+            closed = text.find("]]", opened + 2)
+            if closed == -1:
+                break  # The block runs to the end.
+            start = closed + 2
+            opened = text.find("[[", start)
+        else:
+            kept.append(text[start:])
+        return "".join(kept)
 
     def _strip_top_level_default_value(self, text: str) -> str:
         return strip_top_level_default_value(text, self._read_string)
