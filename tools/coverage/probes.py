@@ -18,6 +18,7 @@ from . import (
     constructs,
     execution,
     extended_arithmetic,
+    float_predicates,
     float_results,
     glam_arrays,
     lanes,
@@ -487,6 +488,7 @@ class _Builder:
         keep_webgl_arguments: bool = False,
         array_shape: tuple[int, ...] = (),
         check_bit_result: bool = False,
+        vector_mask: bool = False,
         paired_stores=None,
     ) -> tuple[list[str], Type]:
         """Statements that exercise ``name``, and the element type of the output buffer."""
@@ -649,6 +651,12 @@ class _Builder:
             ]
         else:
             output, stores = self._kept(result, call)
+            if vector_mask:
+                # X stays at outp[i]. Give each additional component its own
+                # disjoint block of one word per invocation.
+                for index, axis in enumerate("yz"[: result.shape[0] - 1], 1):
+                    value = dialect.to_int(f"r.{axis}")
+                    stores.append(f"outp[i + {index * execution.THREADS}] = {value};")
         if baseline:
             keep = dialect.keep(atomic)
             stores = []
@@ -961,6 +969,9 @@ def build(
             and feature.name in _BIT_QUERIES.get(feature.language, ())
             and language in (feature.language, "crossgl")
         ),
+        vector_mask=not uniforms
+        and language in (feature.language, "crossgl")
+        and float_predicates.vector_mask(feature),
         paired_stores=paired,
     )
     buffers = [
