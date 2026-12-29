@@ -38,6 +38,7 @@ from ..model import (
     raytracing_stage,
     tuple_of,
 )
+from ..slang_aligned import ALIGNED_ACCESS
 from .common import pick, split
 from .hlsl import immediate_arguments
 from .hlsl import stage_of as direct3d_stage
@@ -462,38 +463,6 @@ def unprobed_generic(declaration: Declaration) -> str:
     return ""
 
 
-# core.meta.slang's aligned pointer accesses. A CrossGL buffer reference promises the alignment
-# of its block, so reading or writing its member emits the corresponding Slang aligned operation.
-_INT = Type("int")
-_POINTER = Param(_INT, "pointer")
-_WORD = Param(_INT, "word reference")
-_ALIGNED_ACCESS = {
-    ("loadAligned<4>", Signature(_INT, (_POINTER,))): (
-        "{0}.value",
-        Signature(_INT, (_WORD,)),
-    ),
-    ("storeAligned<4>", Signature(VOID, (_POINTER, Param(_INT)))): (
-        "{0}.value = {1}",
-        Signature(VOID, (_WORD, Param(_INT))),
-    ),
-}
-
-
-def aligned_word(feature: Feature) -> bool:
-    """The core operations taking a four-byte aligned pointer to an int."""
-    return (
-        feature.language == "slang"
-        and feature.category == "function"
-        and feature.group == "core"
-        and feature.stage == "compute"
-        and not feature.target
-        and not feature.extension
-        and feature.spelling == f"{feature.name}<4>"
-        and _ALIGNED_ACCESS.get((feature.spelling, feature.signature))
-        == (feature.crossgl, feature.counterpart)
-    )
-
-
 def parse(
     core: str, hlsl: str, glsl_names: set[str] | frozenset[str] = frozenset()
 ) -> list[Feature]:
@@ -565,7 +534,7 @@ def parse(
         # result. An expression spelling already says what it computes.
         if spelled.startswith(f"{name}<") and not spellings.is_expression(crossgl):
             crossgl += spelled[len(name) :]
-        crossgl, counterpart = _ALIGNED_ACCESS.get((spelled, chosen), (crossgl, None))
+        crossgl, counterpart = ALIGNED_ACCESS.get((spelled, chosen), (crossgl, None))
         features.append(
             Feature(
                 "slang",

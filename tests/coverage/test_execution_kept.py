@@ -233,6 +233,7 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
         "tools/coverage/execution.py",
         "tools/coverage/executed.py",
         "tools/coverage/gles_shared.py",
+        "tools/coverage/slang_aligned.py",
         "tests/conformance/runner.py",
         "tests/conformance/runtimes.py",
         "tests/conformance/worker.py",
@@ -245,6 +246,7 @@ def test_the_code_digest_holds_the_harness_the_probes_run_on():
         "tools/coverage/publish.py",
         "tools/coverage/runner.py",
         "tools/coverage/templates/__init__.py",
+        "tools/coverage/features/slang.py",
         "tests/conformance/test_harness.py",
     ):
         assert name not in found, name

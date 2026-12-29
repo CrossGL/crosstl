@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 
 from . import gles_vulkan, rust_runtime_arrays
 from .model import DIRECTIONS, PAIR, Result
+from .slang_aligned import aligned_word
 
 _APPEND = "AppendStructuredBuffer.Append"
 _CONSUME = "ConsumeStructuredBuffer.Consume"
@@ -414,8 +415,6 @@ def buffer_probe(result: Result, *, via_spirv: bool = True) -> BufferProbe | Non
         return ReadProbe.indexed(8, result.direction, unsigned=True)
     feature = result.feature
     if via_spirv and feature.language == "slang":
-        from .features.slang import aligned_word
-
         if (
             result.direction in DIRECTIONS
             and not result.into
