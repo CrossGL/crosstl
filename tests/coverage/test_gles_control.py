@@ -32,11 +32,12 @@ def test_use_single_writer_draws_only_for_known_direct_control_rows(name):
     feature = row.feature
     assert execution.executable(row)
     assert not execution.executable(replace(row, into="glsl"))
-    original = probes.build(feature, "gles")
     native, target = row.sources
     assert "if (gl_InvocationID == 0)" in native
-    assert "if (gl_InvocationID == 0)" not in original.source
-    assert not execution.executable(replace(row, sources=(original.source, target)))
+    # The common template may also elect one writer. Make the unsafe variant explicit.
+    unguarded = native.replace("if (gl_InvocationID == 0) ", "")
+    assert unguarded != native and "gl_TessLevelOuter[0] =" in unguarded
+    assert not execution.executable(replace(row, sources=(unguarded, target)))
     for change in (
         dict(stage="tessellation-evaluation"),
         dict(name="tessellation-patch-input"),
@@ -44,11 +45,14 @@ def test_use_single_writer_draws_only_for_known_direct_control_rows(name):
         dict(category="function"),
         dict(target="vulkan"),
         dict(extension="unknown"),
+        dict(language="crossgl"),
         dict(spelling="other"),
     ):
-        assert not execution.executable(
-            replace(row, feature=replace(feature, **change))
-        )
+        invalid = replace(row, feature=replace(feature, **change))
+        assert not gles_feedback.accepts(invalid)
+        # Desktop rows can have a separate Vulkan reader.
+        if invalid.feature.language != "glsl":
+            assert not execution.executable(invalid)
     for before, after in (
         ("location = 0", "location = 1"),
         ("vertices = 3", "vertices = 4"),
