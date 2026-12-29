@@ -5,6 +5,7 @@ import re
 import pytest
 
 import crosstl
+from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
 from tools.coverage import validators
 
 HIP_INCLUDE = "#include <hip/hip_runtime.h>\n"
@@ -205,3 +206,134 @@ int runs() { static int count = 0; return ++count; }
 def test_metal_refuses_a_counter_it_has_no_memory_for(translate):
     with pytest.raises(Exception, match="one object shared by every invocation"):
         translate(in_a_kernel("static int hits = 3; out[0] = hits++;"), "metal")
+
+
+HELPERS = """
+struct P { int n; int v[2]; };
+struct M { int a; __device__ void add(int x) { a += x; } };
+__device__ int plus(int x) { return x + 1; }
+__device__ int read(const int& x) { return x + 1; }
+__device__ int read_again(int& x) { return read(x) + x; }
+__device__ int deep(const int& x) { return x > 8 ? deep(x) : x; }
+__device__ int sum(const int* w) { return w[0] + *w + w[1]; }
+__device__ int total(int w[2]) { int t = 0; for (int i = 0; i < 2; i++) t += w[i]; return t; }
+__device__ int n_of(P p) { return p.n; }
+template <typename T> __device__ T same(T x) { return x; }
+__device__ void write(int& x) { x++; }
+__device__ void write_deep(int& x) { write(x); }
+__device__ void write_member(P& p) { p.n++; }
+__device__ int write_cast(const int& x) { return const_cast<int&>(x)++; }
+__device__ int write_first(int* w) { w[0]++; return w[0]; }
+__device__ int write_alias(int* w) { int* q = w; return ++q[1]; }
+__device__ int* first(int* w) { return w; }
+__device__ int& itself(int& x) { return x; }
+template <typename T> __device__ void write_any(T& x) { x++; }
+__device__ int overloaded(int x) { return x; }
+__device__ int overloaded(float& x) { x++; return 1; }
+"""
+SCALAR = "static int s = 7; "
+ARRAY = "static int s[2] = {3, 4}; "
+TABLE = "static int s[2][2] = {{3, 4}, {5, 6}}; "
+RECORD = "static P s = {7, {1, 2}}; "
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        SCALAR + "return plus(s);",
+        SCALAR + "return read(s);",
+        SCALAR + "return read_again(s);",
+        SCALAR + "return deep(s);",
+        SCALAR + "return same(s);",
+        SCALAR + "return max(s, 2);",
+        SCALAR + "return make_int2(s, 1).x;",
+        SCALAR + "return s ? plus((int)s) : plus(s * 2);",
+        SCALAR + "const int& r = s; return r + 1;",
+        SCALAR + "int a[9]; a[s] = 9; return a[s];",
+        ARRAY + "int x = 0; x = s[1] + 1; return plus(s[0]) + x;",
+        ARRAY + "return sum(s) + total(s);",
+        ARRAY + "const int* q = s; return q[1];",
+        ARRAY + "int t = 0; for (int x : s) t += x; return t;",
+        TABLE + "return plus(s[1][0]);",
+        RECORD + "int x = 0; x = s.n; return plus(s.n) + s.v[1] + x;",
+        RECORD + "return n_of(s);",
+        "static float3 s = {1, 2, 3}; float x = s.x; return plus((int)s.z) + x;",
+        "static float s = 4; return (int)sqrtf(s);",
+    ],
+)
+def test_a_call_that_cannot_change_a_static_variable_leaves_it_in_its_function(
+    translate, body
+):
+    source = f"{HELPERS}__device__ int step() {{ {body} }}\n"
+    code = translate(source + in_a_kernel("out[0] = step();"))
+    assert not re.search(r"var<.*> (step_)?s: ", code)
+    assert re.search(r"(var|let) s: ", code)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        SCALAR + "return ((int&)s)++;",
+        SCALAR + "int& p = (int&)s; return p++;",
+        SCALAR + "return ++static_cast<int&>(s);",
+        SCALAR + "return const_cast<int&>(s)++;",
+        SCALAR + "reinterpret_cast<unsigned&>(s) += 1; return s;",
+        SCALAR + "int a = 0; return (a, s)++;",
+        SCALAR + "write(s); return s;",
+        SCALAR + "write_deep(s); return s;",
+        SCALAR + "write_any(s); return s;",
+        SCALAR + "return write_cast(s);",
+        SCALAR + "itself(s)++; return s;",
+        SCALAR + "auto& r = s; r++; return s;",
+        SCALAR + "auto g = [](int& x) { x++; }; g(s); return s;",
+        ARRAY + "return write_first(s);",
+        ARRAY + "return write_first(s + 1);",
+        ARRAY + "return write_alias(s);",
+        ARRAY + "write(s[1]); return s[1];",
+        ARRAY + "first(s)[0]++; return s[0];",
+        ARRAY + "auto q = s; q[1]++; return s[1];",
+        ARRAY + "for (int& x : s) x++; return s[0];",
+        ARRAY + "return atomicAdd(s, 1);",
+        TABLE + "return write_first(s[1]);",
+        RECORD + "return write_first(s.v);",
+        RECORD + "write_member(s); return s.n;",
+        "static M s = {7}; s.add(1); return s.a;",
+        "static float3 s = {1, 2, 3}; float& r = s.x; r += 1; return (int)s.x;",
+        "static float s = 7; overloaded(s); return (int)s;",
+    ],
+)
+def test_a_static_variable_that_another_name_changes_is_a_device_variable(
+    translate, body
+):
+    source = f"{HELPERS}__device__ int step() {{ {body} }}\n"
+    code = translate(source + in_a_kernel("out[0] = step();"))
+    assert re.search(r"var<(device|storage, read_write)> (step_)?s: ", code)
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("static int hits = 7; return ((int&)hits)++;", [7, 8]),
+        ("static int hits = 7; int& p = (int&)hits; return p++;", [7, 8]),
+        ("static int hits = 7; return plus(hits);", [8, 8]),
+    ],
+)
+def test_the_second_call_sees_what_the_first_one_wrote(
+    tmp_path, translate, target, body, expected
+):
+    source = f"__device__ int plus(int x) {{ return x + 1; }}\n__device__ int step() {{ {body} }}\n"
+    code = translate(source + in_a_kernel("out[0] = step(); out[1] = step();"), target)
+    caller = (
+        "float* o; void compute_main() { int v[2]; k(v); o[0] = v[0]; o[1] = v[1]; }"
+    )
+    assert run_on_host(tmp_path, f"{code}\n{caller}", {"o": [0, 0]})["o"] == expected
+
+
+@pytest.mark.parametrize("target", ["opengl", "metal", "directx", "spirv"])
+def test_a_static_variable_passed_by_value_needs_no_device_memory(translate, target):
+    source = """
+__device__ int plus(int x) { return x + 1; }
+__device__ int step() { static int hits = 7; return plus(hits); }
+"""
+    assert translate(source + in_a_kernel("out[0] = step();"), target)

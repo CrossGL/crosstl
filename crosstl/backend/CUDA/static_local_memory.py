@@ -18,31 +18,17 @@ from __future__ import annotations
 
 import re
 
-from ..common_ast import (
-    ArrayAccessNode,
-    AssignmentNode,
-    ASTNode,
-    BinaryOpNode,
-    FunctionCallNode,
-    MemberAccessNode,
-    PostfixOpNode,
-    RangeForNode,
-    ReturnNode,
-    TernaryOpNode,
-    UnaryOpNode,
-)
+from ..common_ast import ASTNode
 from .keyword_renames import source_identifier_names
 from .local_memory_spaces import STATIC_STORAGE_MEMORY_SPACES
+from .object_writes import may_change
+from .object_writes import nodes as _nodes
+from .object_writes import texts as _texts
 
 __all__ = ["hoist_static_locals", "hoist_static_locals_of_statements"]
 
 _DEVICE_FUNCTION = frozenset({"__global__", "__device__"})
 _WORD = re.compile(r"\w+")
-
-# The fields of a node whose text is not an expression.
-_OTHER_TEXT = frozenset(
-    {"name", "vtype", "return_type", "member", "op", "operator", "operation", "linkage"}
-)
 
 
 def hoist_static_locals(program, functions, variables, add, refuse) -> None:
@@ -52,7 +38,16 @@ def hoist_static_locals(program, functions, variables, add, refuse) -> None:
     another one that ``function`` uses, and ``refuse`` reports a declaration that cannot be moved.
     """
     declared = {variable.name for variable in variables}
-    moves = [(function, list(_moved_declarations(function))) for function in functions]
+    structures = [
+        item
+        for name in ("structs", "statements")
+        for item in getattr(program, name, None) or []
+        if hasattr(item, "members")
+    ]
+    moves = [
+        (function, list(_moved_declarations(function, functions, structures)))
+        for function in functions
+    ]
     if not any(moved for _function, moved in moves):
         return
     taken = set(source_identifier_names(program))
@@ -108,14 +103,18 @@ def _index(items, wanted) -> int:
     return next(index for index, item in enumerate(items) if item is wanted)
 
 
-def _moved_declarations(function):
+def _moved_declarations(function, functions, structures):
     device = _DEVICE_FUNCTION & set(getattr(function, "qualifiers", None) or [])
     for owner in _lists(function):
         for node in list(owner):
             if not isinstance(node, ASTNode) or not hasattr(node, "vtype"):
                 continue
             qualifiers = set(getattr(node, "qualifiers", None) or [])
-            if device and _is_implicit_device_variable(function, node, qualifiers):
+            if (
+                device
+                and _is_implicit_device_variable(node, qualifiers)
+                and _needs_storage(function, node, functions, structures)
+            ):
                 node.qualifiers = [*node.qualifiers, "__device__"]
                 yield owner, node
                 continue
@@ -125,8 +124,8 @@ def _moved_declarations(function):
                 yield owner, node
 
 
-def _is_implicit_device_variable(function, node, qualifiers) -> bool:
-    """Whether ``node`` is a ``static`` variable without a memory space whose value ``function`` may change."""
+def _is_implicit_device_variable(node, qualifiers) -> bool:
+    """Whether ``node`` is a ``static`` variable without a memory space that is not a constant."""
     if "static" not in qualifiers or qualifiers & {
         *STATIC_STORAGE_MEMORY_SPACES,
         "__shared__",
@@ -135,89 +134,16 @@ def _is_implicit_device_variable(function, node, qualifiers) -> bool:
     }:
         return False
     # ``const int*`` points at constants and may itself change; ``int* const`` may not.
-    if "const" in _WORD.findall(str(node.vtype).rpartition("*")[2]):
-        return False
+    return "const" not in _WORD.findall(str(node.vtype).rpartition("*")[2])
+
+
+def _needs_storage(function, node, functions, structures) -> bool:
     if node.value is None:
         return any(
             node.name in _WORD.findall(text)
             for _owner, _key, text in _texts(function.body)
         )
-    return _may_change(function, node)
-
-
-def _may_change(function, variable) -> bool:
-    """Whether ``function`` may write ``variable``, or lets a pointer, a reference or a call reach it."""
-    name = variable.name
-    dimensions = str(variable.vtype).count("[")
-    returns_reference = any(mark in str(function.return_type) for mark in "*&")
-    for node in _nodes(function.body):
-        if isinstance(node, AssignmentNode):
-            reached = [node.left]
-            # An array on the right gives its address away; an element of it is only read.
-            if isinstance(node.right, MemberAccessNode) or (
-                dimensions > isinstance(node.right, ArrayAccessNode)
-            ):
-                reached.append(node.right)
-        elif isinstance(node, (UnaryOpNode, PostfixOpNode)):
-            changes = node.op == "&" or "++" in node.op or "--" in node.op
-            reached = [node.operand] if changes else []
-        elif isinstance(node, FunctionCallNode):
-            reached = [node.name, *(node.args or [])]
-        elif isinstance(node, RangeForNode):
-            reached = [node.iterable]
-        elif isinstance(node, ReturnNode) and returns_reference:
-            reached = [node.value]
-        elif isinstance(node, ASTNode) and hasattr(node, "vtype"):
-            aliases = any(mark in str(node.vtype) for mark in "*&")
-            reached = [node.value] if aliases else []
-        else:
-            reached = []
-        if any(name in _reached_names(item, dimensions > 0) for item in reached):
-            return True
-    # A lambda keeps its body as text.
-    return any(
-        text != name and name in _WORD.findall(text)
-        for _owner, _key, text in _texts(function.body)
-    )
-
-
-def _reached_names(expression, arrays):
-    """The variables whose memory ``expression`` names, through members, elements, ``*`` and ``?:``.
-
-    With ``arrays`` also through pointer arithmetic such as ``*(values + i)``.
-    """
-    if isinstance(expression, str):
-        return {expression}
-    if isinstance(expression, MemberAccessNode):
-        parts = [expression.object]
-    elif isinstance(expression, ArrayAccessNode):
-        parts = [expression.array]
-    elif isinstance(expression, UnaryOpNode):
-        parts = [expression.operand]
-    elif isinstance(expression, TernaryOpNode):
-        parts = [expression.true_expr, expression.false_expr]
-    elif isinstance(expression, (list, tuple)):
-        parts = expression
-    elif isinstance(expression, BinaryOpNode) and arrays:
-        parts = [expression.left, expression.right]
-    else:
-        parts = []
-    return set().union(*(_reached_names(part, arrays) for part in parts))
-
-
-def _nodes(root):
-    """Every node and list under ``root``, once."""
-    pending, seen = [root], set()
-    while pending:
-        current = pending.pop()
-        if isinstance(current, tuple):
-            pending.extend(current)
-            continue
-        if not isinstance(current, (ASTNode, list)) or id(current) in seen:
-            continue
-        seen.add(id(current))
-        yield current
-        pending.extend(current if isinstance(current, list) else vars(current).values())
+    return may_change(function, node, functions, structures)
 
 
 def _lists(function):
@@ -232,15 +158,6 @@ def _declarations_of(function, name) -> int:
         and getattr(node, "name", None) == name
         for node in _nodes(function)
     )
-
-
-def _texts(root):
-    """``(owner, key, text)`` of each expression that ``root`` keeps as text."""
-    for node in _nodes(root):
-        items = enumerate(node) if isinstance(node, list) else vars(node).items()
-        for key, value in list(items):
-            if isinstance(value, str) and key not in _OTHER_TEXT:
-                yield node, key, value
 
 
 def _used_elsewhere(functions, function, name) -> bool:
