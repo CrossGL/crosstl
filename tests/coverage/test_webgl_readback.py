@@ -790,7 +790,7 @@ def test_webgl_texture_rows_require_the_expected_stage_and_exact_overload():
             )
             dest = replace(feature, language=lang, stage=stage)
             eligible = not name.endswith("Offset")
-            assert webgl_pairs.matches(feature, dest) == eligible
+            assert webgl_pairs.matches(feature, dest)
             assert execution.executable(pair) == eligible
             assert not webgl_pairs.matches(feature, replace(dest, stage="vertex"))
             assert not execution.executable(
@@ -1133,6 +1133,55 @@ def test_projected_samplers_on_the_real_browser_and_both_egl_contexts():
     _check_bindings(_texture_rows(), changes, "array-of-textures")
 
 
+def test_projected_texture_offsets_require_both_draws_on_the_real_contexts():
+    if not os.environ.get(webgl.PACKAGE):
+        pytest.skip("WebGL 2 browser worker is not configured")
+    from tools.coverage import features, pairs
+
+    cases, expected = [], []
+    for target in ("glsl", "gles"):
+        partners = {f.name: f for f in features.load(target, offline=True)}
+        for name, feature in _texture_rows().items():
+            if not name.endswith("Offset"):
+                continue
+            row = pairs.run_pair(feature, "webgl", target, partners[name])
+            assert execution.executable(row), row
+            native, shader = row.sources
+            extra, shifted = row.companion_sources
+            assert "ivec2(0, 0)" in shader
+            assert "ivec2(1, (-1))" in shifted
+            cases.extend(
+                (
+                    row,
+                    replace(row, sources=(native, shifted)),
+                    replace(row, companion_sources=(extra, shader)),
+                )
+            )
+            expected.extend(
+                (
+                    (target, "pass"),
+                    (target, execution.DIVERGED),
+                    (target, execution.DIVERGED),
+                )
+            )
+            if name == "texelFetchOffset":
+
+                def change(shader):
+                    assert "outp[i] = r;" in shader
+                    return shader.replace("outp[i] = r;", "outp[i] = r.bgra;")
+
+                cases.append(
+                    replace(
+                        row,
+                        sources=(change(native), change(shader)),
+                        companion_sources=(change(extra), change(shifted)),
+                    )
+                )
+                expected.append((target, "native"))
+    assert len(cases) == 44
+    _assert_draws(cases, expected)
+
+
 def _check_bindings(catalog, changes, bad_reference):
     from tools.coverage import features, pairs
 
@@ -1173,6 +1222,8 @@ def _assert_draws(cases, expected):
         )
         if expect == "pass":
             assert row.outcome == "supported", row
+            if row.companion_sources:
+                assert "offset (0, 0)" in row.detail and "offset (1, -1)" in row.detail
         else:
             assert row.outcome == "wrong" and expect in row.detail, row
             assert issues.device_check(row.detail) == ("runtime", row.runtime)

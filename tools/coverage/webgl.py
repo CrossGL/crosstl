@@ -297,7 +297,9 @@ def _judge(result, identity, pair, *, device=RUNTIME):
         return replace(result, unrun=f"on {RUNTIME}, incomplete WebGL 2 comparison")
     name = result.feature.name
     if name in webgl_textures.NAMES:
-        expected = webgl_textures.cases(name)[1]
+        # A pair carrying a companion is the original zero-offset draw.
+        # Direct rows and the companion itself use the nonzero literal.
+        expected = webgl_textures.cases(name, shifted=not result.companion_sources)[1]
     elif result.feature.category == "function" and name in webgl_vectors.cases():
         expected = webgl_vectors.cases()[name][1]
     elif result.feature.category == "resource" and name in webgl_uniforms.NAMES:

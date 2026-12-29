@@ -23,8 +23,7 @@ _DERIVATIVES = {"dFdx", "dFdy", "fwidth"}
 
 def measured_name(category, name):
     if webgl_textures.named(category, name):
-        # Offset probes have different literal arguments in their direct rows.
-        return not name.endswith("Offset")
+        return True
     if category == "resource":
         return name in webgl_uniforms.NAMES
     if category == "function":
@@ -69,9 +68,28 @@ def _function(feature, stage):
     )
 
 
+def needs_offset(feature):
+    return feature.name in webgl_textures.NAMES and feature.name.endswith("Offset")
+
+
+def shifted_only(original, companion):
+    """The independently generated WebGL source may change only the literal."""
+    zero = "ivec2(0, 0)"
+    return original.count(zero) == 1 and companion == original.replace(
+        zero, "ivec2(1, -1)"
+    )
+
+
 def matches(feature, partner):
     target_stage = (
-        "fragment" if feature.name in {"texture", "textureProj"} else "compute"
+        "fragment"
+        if feature.name in {
+            "texture",
+            "textureProj",
+            "textureOffset",
+            "textureProjOffset",
+        }
+        else "compute"
     )
     # The language-independent compute constructs become fragments only
     # when the source is WebGL 2. No alternate compiler targets here.
@@ -98,6 +116,15 @@ def accepts(row):
         or row.partner_target
         or len(row.sources) != 2
     ):
+        return False
+    if needs_offset(row.feature):
+        if (
+            len(row.companion_sources) != 2
+            or not row.companion_sources[1]
+            or not shifted_only(row.sources[0], row.companion_sources[0])
+        ):
+            return False
+    elif row.companion_sources:
         return False
     names = webgl._uniform_inputs(row)
     if webgl_textures.named(row.feature.category, row.feature.name):
@@ -150,7 +177,7 @@ def _translations(items, root):
                 yield from records.items()
 
 
-def run(items, root):
+def _draws(items, root):
     """Batch identical native requests together. Every translation draws separately."""
     ordered = sorted(items, key=lambda item: item[1].feature.name)
     for start in range(0, len(ordered), 48):
@@ -173,10 +200,51 @@ def run(items, root):
                 reason = other.get("unrun") or "no translated GL version"
                 yield index, replace(row, unrun=f"on {DEVICES[row.into]}, {reason}")
                 continue
+            projection = "Projected color readback."
+            if needs_offset(row.feature):
+                offset = "(0, 0)" if row.companion_sources else "(1, -1)"
+                projection = f"Projected color readback at offset {offset}."
             identity = (
-                f"Projected color readback. {browser} "
-                f"{DEVICES[row.into]} {other['version']}."
+                f"{projection} {browser} " f"{DEVICES[row.into]} {other['version']}."
             )
             yield index, webgl._judge(
                 row, identity, [reply[0], other], device=device(row.into)
             )
+
+
+def run(items, root):
+    """Require both comparisons for an offset pass. Keep both original source pairs."""
+    originals = {}
+    for index, result in _draws(items, root / "original"):
+        if (
+            not result.companion_sources
+            or not result.runtime
+            or result.outcome != "supported"
+        ):
+            yield index, result
+        else:
+            originals[index] = result
+    companions = [
+        (
+            index,
+            replace(
+                row,
+                sources=row.companion_sources,
+                companion_sources=(),
+                runtime="",
+                detail="",
+            ),
+        )
+        for index, row in originals.items()
+    ]
+    for index, result in _draws(companions, root / "offset"):
+        first = originals[index]
+        detail = result.detail
+        if result.runtime and result.outcome == "supported":
+            detail = f"{first.detail}\n{detail}"
+        yield index, replace(
+            result,
+            sources=first.sources,
+            companion_sources=first.companion_sources,
+            detail=detail,
+        )

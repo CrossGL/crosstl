@@ -593,21 +593,15 @@ def _same_body(original, observed, name, *, function=False):
     return body == original and count == (2 if name == "early-return" else 1)
 
 
-def _webgl_pair(row, probe, translated):
-    """Keep the original validation and independently translate a visible fragment."""
+def _webgl_projection(row, visible, label):
     feature, target = row.feature, row.into
     source, folder = feature.language, f"to-{target}"
-    function = feature.category == "function"
-    visible = probes.build(
-        feature, source, fragment_color=execution.webgl.projection(feature, pair=True)
-    )
-    runner._keep(feature, folder, source, "projected.frag", visible.source)
-    for label, shader in (("original", probe), ("projected", visible)):
-        verdict = runner._validated(source, shader.source, "fragment", shader.entry)
-        if not verdict.accepted:
-            return replace(
-                row, unrun=f"native {label} fragment failed validation\n{verdict.log}"
-            )
+    runner._keep(feature, folder, source, f"{label}.frag", visible.source)
+    verdict = runner._validated(source, visible.source, "fragment", visible.entry)
+    if not verdict.accepted:
+        return replace(
+            row, unrun=f"native {label} fragment failed validation\n{verdict.log}"
+        )
     try:
         other = runner.translate(
             visible.source,
@@ -618,18 +612,48 @@ def _webgl_pair(row, probe, translated):
         )
     except (runner.Broken, runner.Refused) as error:
         return replace(row, unrun=f"projected fragment did not translate\n{error}")
-    runner._keep(feature, folder, source, "translated-projected.frag", other)
+    runner._keep(feature, folder, source, f"translated-{label}.frag", other)
     verdict = runner._validated(target, other, "fragment")
     if not verdict.accepted:
         return replace(
             row, unrun=f"translated projection failed validation\n{verdict.log}"
         )
+    return replace(row, sources=(visible.source, other))
+
+
+def _webgl_pair(row, probe, translated):
+    """Preserve the original body and separately validate any offset companion."""
+    feature = row.feature
+    source = feature.language
+    verdict = runner._validated(source, probe.source, "fragment", probe.entry)
+    if not verdict.accepted:
+        return replace(
+            row, unrun=f"native original fragment failed validation\n{verdict.log}"
+        )
+    visible = probes.build(
+        feature,
+        source,
+        fragment_color=execution.webgl.projection(feature, pair=True),
+        keep_webgl_arguments=True,
+    )
+    original = _webgl_projection(row, visible, "projected")
+    if original.unrun:
+        return original
+    function = feature.category == "function"
     if not (
         _same_body(probe.source, visible.source, feature.name, function=function)
-        and _same_body(translated, other, feature.name, function=function)
+        and _same_body(translated, original.sources[1], feature.name, function=function)
     ):
         return replace(row, unrun="projected fragment changes the original probe body")
-    return replace(row, sources=(visible.source, other))
+    if not execution.webgl_pairs.needs_offset(feature):
+        return original
+    other = runner._row_probe(feature, source)
+    if not execution.webgl_pairs.shifted_only(visible.source, other.source):
+        return replace(row, unrun="unexpected WebGL offset companion")
+    companion = _webgl_projection(row, other, "projected-offset")
+    if companion.unrun:
+        return companion
+    return replace(original, companion_sources=companion.sources)
 
 
 def _storage_offset(language: str, source: str) -> int:

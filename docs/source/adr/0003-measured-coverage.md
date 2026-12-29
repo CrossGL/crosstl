@@ -352,8 +352,11 @@ Sampler comparisons use independently uploaded RGBA32F mip levels and
 layers. The GL program must expose the expected loose sampler type, name,
 extent and initial unit assignments before the host binds each to a distinct
 texture unit. Each device checks sixteen coordinates against the same
-independent host calculations. Offset functions remain excluded from the
-pair until both the original and nonzero offset have been exercised.
+independent host calculations. Offset functions require two draws per
+device. The first preserves the original `(0, 0)` argument. The second uses
+`(1, -1)` at the same in-bounds coordinates. A pair earns a single passing
+measurement only when both comparisons succeed. The extra shader sources
+exist during execution and stay out of the stored report.
 
 Replay with `--runtimes webgl2-swiftshader-to-opengl-llvmpipe` for desktop
 GL or `--runtimes webgl2-swiftshader-to-opengles-llvmpipe` for ES.
