@@ -354,6 +354,30 @@ def test_a_function_of_constants_counts_the_rounds(tmp_path, target):
     assert result[1] == [3 * (i ^ 3) for i in range(64)]
 
 
+SCALED = """
+enum Layout { PLAIN, SUMMED };
+__global__ void k(const int* in, int* out, const int n) {
+  int i = threadIdx.x;
+  constexpr int lanes = SUMMED == PLAIN ? 4 : 2;
+  if (i >= n) return;
+  int v = in[i];
+  for (int offset = lanes; offset > 0; offset >>= 1) v += __shfl_xor_sync(0xffffffff, v, offset);
+  out[i] = v;
+}
+"""
+
+
+@pytest.mark.parametrize("target", sorted(VALUE_TARGETS))
+def test_an_enumerator_counts_the_rounds(tmp_path, target):
+    source = SCALED.replace("const int n", "const int* n").replace("i >= n", "i >= *n")
+    buffers = [("i", list(range(32))), ("i", [0] * 32), ("i", [16])]
+    options = {"source_options": {"threadgroup_size": [32, 1, 1]}}
+    result = kernel_values(
+        tmp_path, source, target, buffers, 1, suffix=".cu", **options
+    )
+    assert result[1] == [16 * (i // 4) + 6 for i in range(16)] + [0] * 16
+
+
 LARGEST = """
 __global__ void k(const {type}* in, {type}* out) {{
   int i = threadIdx.x;

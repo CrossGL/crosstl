@@ -6498,7 +6498,10 @@ def test_directx_precise_modifiers_emit_hlsl_declaration_syntax_from_docs():
         "precise float4 preciseReturn(float4 color : TEXCOORD0): SV_Target"
         in generated_code
     )
-    assert "precise float4 localColor = (color * 2.0);" in generated_code
+    assert (
+        "precise float4 localColor = __crossgl_precise_product_float4((color * 2.0));"
+        in generated_code
+    )
     assert ": precise" not in generated_code
 
 
@@ -7493,12 +7496,9 @@ def test_hlsl_narrow_integer_aliases_map_to_valid_hlsl_integer_types():
     generated_code = generate_code(parse_code(tokenize_code(shader)))
 
     assert "int signedScalar(int input)" in generated_code
-    assert (
-        "int one = (int(uint((int(uint(int(1)) << 24u) >> 24)) << 24u) >> 24);"
-        in generated_code
-    )
+    assert "int one = int(1);" in generated_code
     assert "uint unsignedScalar(uint input)" in generated_code
-    assert "uint one = (uint((uint(uint(1u)) & 255u)) & 255u);" in generated_code
+    assert "uint one = 1u;" in generated_code
     assert "int2 signedPair(int2 input)" in generated_code
     assert (
         "int2 inc = (int2(uint2((int2(uint2(int2(1, 2)) << 24u) >> 24)) << 24u) >> 24);"

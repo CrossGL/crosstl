@@ -1,4 +1,4 @@
-"""Index the shared helper definitions of a batch of independent GLSL compute entries."""
+"""Index the shared helper definitions of independent GLSL and HLSL compute entries."""
 
 from __future__ import annotations
 
@@ -62,8 +62,16 @@ def compute_entries(generator, program):
     """Index only compute entries sharing exactly one helper scope."""
     from .GLSL_codegen import GLSLCodeGen
 
-    if type(generator) is not GLSLCodeGen or not getattr(program, "functions", None):
+    if not getattr(program, "functions", None):
         return None
+    if type(generator) is GLSLCodeGen:
+        stage_types = generator.combined_stage_entry_types()
+    else:
+        from .directx_codegen import HLSLCodeGen
+
+        if type(generator) is not HLSLCodeGen:
+            return None
+        stage_types = generator.stage_entry_types()
     entries = {}
     for kind, stage in (getattr(program, "stages", None) or {}).items():
         if normalize_stage_name(kind) != "compute" or getattr(
@@ -74,7 +82,6 @@ def compute_entries(generator, program):
         if not name or name in entries:
             return None
         entries[name] = kind, stage
-    stage_types = generator.combined_stage_entry_types()
     qualified = {}
     helpers = []
     positions = {}

@@ -340,6 +340,37 @@ def _silent(feature: dict) -> bool:
     )
 
 
+def _translation_replay(source: str, target: str, feature: dict) -> list[str]:
+    """Reproduce the matrix import, including settings absent from the shader text."""
+    name = feature["name"]
+    path = f"probes/{issues.kept_folder(source, 'input', name)}/probe.*"
+    write = (
+        f"python -m tools.coverage run --backend {source} --direction input"
+        f" --feature {shlex.quote(name)} --keep probes"
+    )
+    importer = runner.INPUT_BACKENDS[source]
+    backend = runner.OUTPUT_BACKENDS[target]
+    options = runner.reported_import_options(source, feature)
+    if not options:
+        return [
+            write,
+            f"python -m crosstl translate {path} --source-backend {importer} --backend {backend} --output -",
+        ]
+    return [
+        write,
+        f"python - {path} <<'PY'",
+        "import sys",
+        "from crosstl import translate",
+        "",
+        "path, = sys.argv[1:]",
+        "print(translate(",
+        f"    path, source_backend={importer!r}, backend={backend!r}, format_output=False,",
+        f"    source_options={options!r},",
+        "), end='')",
+        "PY",
+    ]
+
+
 def _device_replay(source: str, target: str, feature: dict) -> list[str]:
     """Replay the matrix comparison when translation alone cannot reproduce the diagnostic."""
     detail = feature.get("detail") or ""
@@ -477,7 +508,6 @@ def _construct(
     cell, first = gaps[0]
     target = cell["target"]
     names = text.names(text.name(t) for t in targets)
-    folder = issues.kept_folder(source, "input", name)
     return Finding(
         key,
         text.short(
@@ -502,11 +532,7 @@ def _construct(
                     f"To write the {text.name(source)} probe and translate it, which needs no reference tool:",
                     "",
                     "```bash",
-                    f"python -m tools.coverage run --backend {source} --direction input"
-                    f" --feature {shlex.quote(name)} --keep probes",
-                    f"python -m crosstl translate probes/{folder}/probe.*"
-                    f" --source-backend {runner.INPUT_BACKENDS[source]}"
-                    f" --backend {runner.OUTPUT_BACKENDS[target]} --output -",
+                    *_translation_replay(source, target, first),
                     "```",
                     "",
                     "Compare the output with the probe by reading: a changed operator, a lost reference parameter, a"
@@ -629,11 +655,7 @@ def _matrix_cause(
                     " and translate it, which needs no reference tool:",
                     "",
                     "```bash",
-                    f"python -m tools.coverage run --backend {source} --direction input"
-                    f" --feature {shlex.quote(first['name'])} --keep probes",
-                    f"python -m crosstl translate probes/{issues.kept_folder(source, 'input', first['name'])}/probe.*"
-                    f" --source-backend {runner.INPUT_BACKENDS[source]}"
-                    f" --backend {runner.OUTPUT_BACKENDS[target]} --output -",
+                    *_translation_replay(source, target, first),
                     "```",
                     *_device_replay(source, target, first),
                 ],

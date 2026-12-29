@@ -226,36 +226,37 @@ def test_branch_local_tiles_and_their_helper_move_bits(tmp_path):
     generated = _hlsl(tmp_path, SCOPED_TILE_COPY)
     assert _arrays(generated) == {
         "half_tile_copy_tile": "uint16_t",
-        "half_tile_copy_tile_": "uint16_t",
+        "half_tile_copy_tile_1": "uint16_t",
         "staged": "uint16_t",
     }
     _assert_bit_moves(generated, tmp_path)
 
 
-@pytest.mark.parametrize(
-    "first_branch",
-    [
-        pytest.param(
-            """threadgroup half tile[32];
-    tile[lid] = values[offset + lid];
-    ++tile[lid];
-    results[offset + 31u - lid] = stage(tile, lid, tile[lid]);""",
-            id="unsupported-increment",
-        ),
-        pytest.param(
-            """threadgroup half2 tile[32];
-    tile[lid] = half2(values[offset + lid]);
-    results[offset + 31u - lid] = tile[lid].x;""",
-            id="different-element-width",
-        ),
-    ],
-)
-def test_incompatible_branch_keeps_all_tiles_typed(tmp_path, monkeypatch, first_branch):
-    source = SCOPED_TILE_COPY.replace(
+def _with_first_branch(body):
+    return SCOPED_TILE_COPY.replace(
         """threadgroup half tile[32];
     results[offset + 31u - lid] = stage(tile, lid, values[offset + lid]);""",
-        first_branch,
+        body,
     )
+
+
+def test_tiles_of_one_name_and_different_widths_move_bits(tmp_path):
+    generated = _hlsl(
+        tmp_path,
+        _with_first_branch("""threadgroup half2 tile[32];
+    tile[lid] = half2(values[offset + lid]);
+    results[offset + 31u - lid] = tile[lid].x;"""),
+    )
+    assert "groupshared uint16_t2 half_tile_copy_tile[32];" in generated
+    assert "groupshared uint16_t half_tile_copy_tile_1[32];" in generated
+    _assert_bit_moves(generated, tmp_path)
+
+
+def test_incompatible_branch_keeps_all_tiles_typed(tmp_path, monkeypatch):
+    source = _with_first_branch("""threadgroup half tile[32];
+    tile[lid] = values[offset + lid];
+    ++tile[lid];
+    results[offset + 31u - lid] = stage(tile, lid, tile[lid]);""")
     generated = _hlsl(tmp_path, source)
     assert set(_arrays(generated).values()) == {"float16_t"}
     monkeypatch.setattr(
@@ -440,3 +441,36 @@ def test_other_element_types_are_unchanged(tmp_path, scalar, monkeypatch):
         directx_codegen, "lower_half_private_storage", lambda ast, map_type: ast
     )
     assert lowered == _hlsl(tmp_path, source)
+
+
+def test_discarded_half_decodes_do_not_alias_a_later_sum(tmp_path, monkeypatch):
+    # A raw copy cancels its decode. Let the next generated sum reuse that
+    # temporary's address regardless of Python's allocator order.
+    import weakref
+
+    from crosstl.translator.codegen import hlsl_half_private_storage as storage
+
+    decodes = []
+
+    def reuse_released_id(node):
+        if (
+            isinstance(node, storage.FunctionCallNode)
+            and storage._call_name(node) == "as_type<float16>"
+        ):
+            decodes.append((id(node), weakref.ref(node)))
+        if isinstance(node, storage.BinaryOpNode) and node.operator == "+":
+            for address, previous in decodes:
+                if previous() is None:
+                    return address
+        return id(node)
+
+    monkeypatch.setattr(storage, "id", reuse_released_id, raising=False)
+    generated = _hlsl(
+        tmp_path,
+        _kernel("", "staged[0] = lid == 2u ? tile[1] : tile[3]; staged[0] += tile[2];"),
+    )
+    assert (
+        "staged[0] = asuint16(float16_t((asfloat16(staged[0]) + asfloat16(k_tile[2]))));"
+        in generated
+    )
+    assert_directx_native_16_bit_compute_validates_if_available(generated, tmp_path)

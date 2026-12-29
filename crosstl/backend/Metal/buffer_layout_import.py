@@ -47,6 +47,7 @@ import re
 from dataclasses import dataclass, replace
 
 from ...translator.codegen.array_utils import evaluate_literal_int_expression
+from .bit_field_members import storage_members
 from .MetalAst import VariableNode
 from .type_layout import metal_type_layout
 
@@ -539,13 +540,8 @@ class MetalBufferLayoutImport:
         if alignment is None:
             raise _UnfoldedAlignment(name)
         members = []
-        for member in getattr(struct, "members", None) or []:
+        for member in storage_members(self, struct):
             if not isinstance(member, VariableNode):
-                continue
-            qualifiers = {
-                str(q).lower() for q in getattr(member, "qualifiers", None) or []
-            }
-            if "static" in qualifiers:
                 continue
             member_type = str(getattr(member, "vtype", "") or "")
             suffix = str(getattr(member, "declarator_type_suffix", "") or "")

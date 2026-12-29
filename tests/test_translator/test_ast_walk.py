@@ -236,6 +236,22 @@ def test_walk_reads_children_after_resuming():
     assert pruned(walk_ast_values) == pruned(reference_walk) == ["root", "keep"]
 
 
+def test_unset_fields_do_not_hide_children_or_test_their_truth_value():
+    class Expression:
+        def __bool__(self):
+            raise AssertionError("a node is not a Python condition")
+
+    root, child, tail = Expression(), Expression(), Expression()
+    root.value = None
+    root.operands = [None, child, None, child]
+    child.parent = root
+    walk = walk_ast_values([None, root, None])
+    assert next(walk) is root
+    assert next(walk) is child
+    child.result = tail
+    assert list(walk) == [tail]
+
+
 def test_walk_handles_nesting_deeper_than_the_recursion_limit():
     root = node = Node(0)
     for index in range(1, 20000):
@@ -355,3 +371,80 @@ def test_shared_body_descendants_cannot_multiply_the_program_walk():
     assert sum(map(len, lowered._walks.values())) <= len(
         list(reference_walk(functions))
     )
+
+
+def test_spirv_metadata_shares_walks_only_until_the_pass_ends(monkeypatch):
+    from crosstl.translator.codegen import ast_walk
+
+    shader = Parser(Lexer(SHADER).get_tokens()).parse()
+    generator = VulkanSPIRVCodeGen()
+    functions = generator.collect_ast_functions(shader)
+    function = next(node for node in functions if node.body is not None)
+    body = function.body
+    visited = []
+
+    def count(root):
+        visited.append(id(root))
+        return walk_ast_values(root)
+
+    scans = []
+    original = generator.walk_ast_nodes
+
+    def scan(root):
+        if root is shader:
+            scans.append(root)
+        return original(root)
+
+    def inspect(program):
+        for _ in range(2):
+            # Each caller can filter its own list and iterate the same body.
+            found = generator.collect_ast_functions(program)
+            assert found == functions
+            found.clear()
+            assert list(generator.walk_ast_nodes(body)) == list(reference_walk(body))
+        assert visited.count(id(shader)) == visited.count(id(body)) == 1
+        assert scans == [shader]
+        raise ValueError("stop after inspecting metadata")
+
+    monkeypatch.setattr(ast_walk, "walk_ast_values", count)
+    monkeypatch.setattr(generator, "walk_ast_nodes", scan)
+    monkeypatch.setattr(
+        generator, "collect_resource_array_parameter_type_hints", inspect
+    )
+    with pytest.raises(ValueError, match="stop after inspecting metadata"):
+        generator.collect_spirv_function_metadata(shader, functions)
+    # An aborted generation must leave subsequent queries live, even for
+    # an in-place change to the very same list.
+    marker = IdentifierNode("later")
+    body.statements.append(marker)
+    assert marker in list(generator.walk_ast_nodes(body))
+    assert marker in list(generator.walk_ast_nodes(shader))
+    assert generator._metadata_functions is None
+    from crosstl.translator.ast import FunctionNode
+
+    extra = FunctionNode("later_function", "void", [], [])
+    shader.functions.append(extra)
+    assert extra in generator.collect_ast_functions(shader)
+
+
+def test_spirv_call_index_keeps_stage_and_global_overloads_separate():
+    source = """
+    shader Program {
+        float helper(float a) { return a; }
+        float helper(float a, float b, float c) { return a * b * c; }
+        compute {
+            float helper(float a, float b) { return a + b; }
+            @workgroup_size(1, 1, 1)
+            void main() { float n = helper(2.0) + helper(3.0, 4.0); }
+        }
+    }
+    """
+    shader = Parser(Lexer(source).get_tokens()).parse()
+    generator = VulkanSPIRVCodeGen()
+    stage = next(iter(shader.stages.values()))
+    first, unused = shader.functions
+    (local,) = stage.local_functions
+    local._generic_source_name = "before_specialization"
+    models = generator.collect_function_execution_models(shader)
+    assert models[id(first)] == models[id(local)] == models[id(stage.entry_point)]
+    assert id(unused) not in models

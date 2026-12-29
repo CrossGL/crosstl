@@ -202,7 +202,11 @@ def test_the_github_pages_need_no_myst():
 
 def test_guides_name_the_backend_guides_of_this_checkout():
     found = docs.guides(docs.DOCS_SOURCE, ["glsl", "hlsl", "opencl", "crossgl"])
-    assert found == {"glsl": "backends/glsl", "hlsl": "backends/directx"}
+    assert found == {
+        "glsl": "backends/glsl",
+        "hlsl": "backends/directx",
+        "opencl": "backends/opencl",
+    }
 
 
 @pytest.mark.parametrize(

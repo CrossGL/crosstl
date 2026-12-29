@@ -26,8 +26,15 @@ import copy
 
 from .. import ast as A
 from ..semantics.hub_types import type_from_node
+from .wgsl_parameter_lowering import reference_parameter_qualifier
 
-__all__ = ["SCALAR_BUILTINS", "VECTOR_COMPUTE_BUILTINS", "lower_integer_builtin_inputs"]
+__all__ = [
+    "SCALAR_BUILTINS",
+    "VECTOR_COMPUTE_BUILTINS",
+    "lower_integer_builtin_inputs",
+    "sample_mask_input",
+    "sample_mask_word",
+]
 
 SAMPLE_MASK = "sample_mask"
 
@@ -99,10 +106,19 @@ def _one_word_mask_element(type_node):
     return type_node.element_type
 
 
-def _received_sample_mask(parameter, taken):
+def sample_mask_word(parameter):
+    """The sole source word corresponding to the scalar WGSL input or output."""
+    if _one_word_mask_element(parameter.param_type) is None:
+        return None
+    return A.ArrayAccessNode(
+        A.IdentifierNode(parameter.name), A.LiteralNode(0, A.PrimitiveType("int"))
+    )
+
+
+def sample_mask_input(parameter, taken):
     """A ``u32`` parameter for an ``int[1]`` sample mask, and the statements that fill the source array."""
-    element = _one_word_mask_element(parameter.param_type)
-    if element is None:
+    word = sample_mask_word(parameter)
+    if word is None:
         return None, []
     received = copy.copy(parameter)
     received.name = _fresh_name(f"{parameter.name}_{SAMPLE_MASK}", taken)
@@ -110,11 +126,10 @@ def _received_sample_mask(parameter, taken):
     statements = [
         A.VariableNode(parameter.name, parameter.param_type),
         A.AssignmentNode(
-            A.ArrayAccessNode(
-                A.IdentifierNode(parameter.name),
-                A.LiteralNode(0, A.PrimitiveType("int")),
+            word,
+            A.CastNode(
+                A.IdentifierNode(received.name), parameter.param_type.element_type
             ),
-            A.CastNode(A.IdentifierNode(received.name), element),
         ),
     ]
     return received, statements
@@ -145,9 +160,13 @@ def lower_integer_builtin_inputs(program, builtin_of) -> int:
                 iter(builtins & (VECTOR_COMPUTE_BUILTINS | SCALAR_BUILTINS)), None
             )
             if builtin is None and SAMPLE_MASK in builtins:
+                # Keep writable arrays intact. Entry output lowering takes the
+                # final word on every return, including for inout parameters.
+                if reference_parameter_qualifier(parameter):
+                    continue
                 if taken is None:
                     taken = _identifiers(program)
-                received, statements = _received_sample_mask(parameter, taken)
+                received, statements = sample_mask_input(parameter, taken)
                 if received is not None:
                     entry.parameters[index] = received
                     declarations.extend(statements)

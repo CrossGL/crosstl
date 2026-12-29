@@ -12,6 +12,7 @@ These pages document the behavior of individual translation backends.
    wgsl
    cuda
    hip
+   opencl
    metal
    mojo
    rust

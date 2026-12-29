@@ -1,0 +1,1 @@
+Keep a Metal SIMD reduction within one logical row on DirectX when the workgroup width matches the fixed wave size. In multi-row attention kernels, a physical wave can otherwise combine scores from different heads.

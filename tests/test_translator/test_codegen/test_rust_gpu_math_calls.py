@@ -7,9 +7,14 @@ every generated crate compiles with rust-gpu. Operand types they have no Rust fo
 
 from __future__ import annotations
 
+import math
+import struct
+
 import pytest
 
+from crosstl.translator.codegen.rust_gpu_math_calls import math_value_call
 from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
+from tests.kernel_value_helpers import run_code
 
 from .test_rust_codegen import (
     assert_generated_rust_smoke_compiles,
@@ -90,13 +95,13 @@ MATH_KERNEL = _kernel("""
 @pytest.mark.parametrize(
     "spelling",
     [
-        "(x).exp_m1()",
-        "(x).ln_1p()",
+        "else { c.exp_m1() }",
+        "else { c.ln_1p() }",
         "(x).log10()",
         "(x).recip()",
         "{ let c: f32 = x; c.abs().powf(1.0 / 3.0).copysign(c) }",
         "(x).copysign(y)",
-        "(v).map(|c| c.exp_m1())",
+        "(v).map(|c| if c.abs() <= 2.9802322e-8",
         "(v).recip()",
         "(v).map(|c| c.abs().powf(1.0 / 3.0).copysign(c))",
         "(v).copysign(w)",
@@ -208,3 +213,97 @@ def test_operands_without_a_rust_form_are_refused(body, function):
         f"function: '{function}' has no rust-gpu lowering for these operands"
         in refused.value.reasons
     ), refused.value.reasons
+
+
+@pytest.mark.parametrize("function,method", [("expm1", "exp_m1"), ("log1p", "ln_1p")])
+@pytest.mark.parametrize("width", [0, 2, 3, 4])
+def test_small_arguments_are_evaluated_once(function, method, width):
+    argument = "next_value()"
+    result = math_value_call(function, [("f32", width)], [argument])
+    assert result.count(argument) == 1
+    assert "c.abs()" in result and f"c.{method}()" in result
+    # A binary32 polynomial must never be selected for a double.
+    double = math_value_call(function, [("f64", width)], [argument])
+    assert (
+        double.count(argument) == 1
+        and "c.abs()" not in double
+        and f".{method}()" in double
+    )
+
+
+def _f32(word):
+    return struct.unpack("<f", struct.pack("<I", word))[0]
+
+
+def _expected_pair(x):
+    exponential = math.inf if x >= _f32(0x42B17218) else math.expm1(x)
+    if x < -1:
+        logarithm = math.nan
+    elif x == -1:
+        logarithm = -math.inf
+    else:
+        logarithm = math.log1p(x)
+    return exponential, logarithm
+
+
+@pytest.mark.parametrize("kind,lanes", [("float", 1), ("vec4", 4)])
+def test_expm1_and_log1p_across_binary32(tmp_path, kind, lanes):
+    code = _rust(f"""
+        shader Probe {{
+            compute {{
+                layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+                buffer {kind}* fin;
+                buffer {kind}* outp;
+                void main() {{
+                    uint i = gl_GlobalInvocationID.x;
+                    outp[2u * i] = expm1(fin[i]);
+                    outp[2u * i + 1u] = log1p(fin[i]);
+                }}
+            }}
+        }}
+        """)
+    # Mix tiny, ordinary and exceptional lanes, including the inputs immediately
+    # below, at and above each branch boundary.
+    magnitudes = [
+        0,
+        0x7F800000,
+        1,
+        0x7F7FFFFF,
+        0x007FFFFF,
+        0x7FC00123,
+        0x00800000,
+        0x39800000,
+    ]
+    for boundary in (
+        0x33000000,
+        0x3E99999A,
+        0x3F000000,
+        0x3F800000,
+        0x41000000,
+        0x42B17218,
+    ):
+        magnitudes.extend((boundary - 1, boundary, boundary + 1))
+    inputs = [word | sign for word in magnitudes for sign in (0, 0x80000000)]
+    guard = 0x13579BDF
+    before, words = run_code(
+        tmp_path,
+        "rust",
+        code,
+        [("I", inputs), ("I", [guard] * (2 * len(inputs) + 4))],
+        len(inputs) // lanes,
+    )
+    assert list(before) == inputs and list(words[-4:]) == [guard] * 4
+    for i, word in enumerate(inputs):
+        group, lane = divmod(i, lanes)
+        for op, expected in enumerate(_expected_pair(_f32(word))):
+            result = words[(2 * group + op) * lanes + lane]
+            if word & 0x7FFFFFFF <= 0x33000000:
+                assert result == word
+            elif math.isnan(expected):
+                assert math.isnan(_f32(result))
+            else:
+                assert math.isclose(_f32(result), expected, rel_tol=1e-6), (
+                    op,
+                    hex(word),
+                    hex(result),
+                )

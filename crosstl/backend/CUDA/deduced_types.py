@@ -8,14 +8,25 @@ from __future__ import annotations
 
 import re
 
-from ..common_ast import CastNode, FunctionNode, ReturnNode, VariableNode
+from ..common_ast import (
+    ArrayAccessNode,
+    BinaryOpNode,
+    CastNode,
+    FunctionNode,
+    MemberAccessNode,
+    ReturnNode,
+    VariableNode,
+)
+from .arithmetic_types import promoted_type
 from .function_templates import template_parameters
-from .record_types import walk
+from .record_types import parameter_name, parameter_type, walk
 
 __all__ = ["DeducedTypes", "names_deduced_types"]
 
 _DECLTYPE = re.compile(r"\bdecltype\s*\((?P<expression>(?:[^()]|\([^()]*\))*)\)")
 _FIELDS = ("vtype", "target_type")
+_ARRAY = re.compile(r"([^&*()\[\]]+?)\s*&?\s*\[[^\[\]]*\]")
+_POINTER = re.compile(r"([^&*()\[\]]+?)\s*\*\s*(?:const)?")
 
 
 def names_deduced_types(function):
@@ -70,20 +81,80 @@ class DeducedTypes:
                 vtype = getattr(node, field, None)
                 if isinstance(vtype, str) and "decltype" in vtype:
                     setattr(node, field, _DECLTYPE.sub(named, vtype))
-            self.name_pointer_cast(node)
+            if isinstance(node, VariableNode):
+                self.name_pointer(node, function)
 
-    @staticmethod
-    def name_pointer_cast(node):
-        """Give ``auto bits = reinterpret_cast<const uint32_t*>(p);`` the pointer type of its cast."""
-        words = str(getattr(node, "vtype", "")).replace("*", " ").split()
-        value = getattr(node, "value", None)
-        if (
-            isinstance(node, VariableNode)
-            and "auto" in words
-            and isinstance(value, CastNode)
-            and str(value.target_type).rstrip().endswith("*")
+    def name_pointer(self, node, function):
+        """A by-value auto binding to a C array holds its address, not an array copy."""
+        words = str(node.vtype).replace("*", " * ").split()
+        if "auto" not in words:
+            return
+        value = node.value
+        if isinstance(value, CastNode) and str(value.target_type).rstrip().endswith(
+            "*"
         ):
             node.vtype = str(value.target_type)
+        if words.count("*") > 1 or set(words) - {"auto", "const", "*"}:
+            return
+        # auto* initialized by a pointer parameter already carries the
+        # indirection. A local pointer can itself be a view of an array.
+        if (
+            "*" in words
+            and isinstance(value, str)
+            and any(
+                parameter_name(param) == value and "*" in parameter_type(param)
+                for param in function.params or ()
+            )
+        ):
+            return
+        element = self.pointer_element(value, function)
+        if not element:
+            return
+        # const auto is a constant pointer. In const auto * it is the pointed-to
+        # element that is constant. Preserve const already present on the array.
+        star = words.index("*") if "*" in words else 0
+        if "const" in words[:star] and "const" not in element.split():
+            element = "const " + element
+        fixed = " const" if "const" in words[star:] else ""
+        node.vtype = f"{element} *{fixed}"
+
+    def pointer_element(self, value, function):
+        """The element of a one-dimensional array or a simple copy of a pointer."""
+        if isinstance(value, BinaryOpNode) and value.op in ("+", "-"):
+            element = self.pointer_element(value.left, function)
+            offset = value.right
+            if not element and value.op == "+":
+                element = self.pointer_element(value.right, function)
+                offset = value.left
+            # Pointer subtraction yields a distance. Require an integral offset.
+            if element and promoted_type(self.types.type_of(offset, function)) in {
+                "int",
+                "unsigned int",
+                "long long",
+                "unsigned long long",
+            }:
+                return element
+            return None
+        if not isinstance(value, (str, ArrayAccessNode, MemberAccessNode, CastNode)):
+            return None
+        if isinstance(value, str) and not value.isidentifier():
+            return None
+        raw = self.types.type_of(value, function) or ""
+        pointer = _POINTER.fullmatch(raw)
+        if pointer:
+            return pointer[1]
+        array = _ARRAY.fullmatch(raw)
+        if not array:
+            return None
+        element = array[1]
+        while isinstance(value, MemberAccessNode) and "const" not in element.split():
+            owner = self.types.type_of(value.object, function) or ""
+            if "const" in owner.partition("*")[0].split():
+                return "const " + element
+            if value.is_pointer:
+                break
+            value = value.object
+        return element
 
     def run(self, program):
         """Name them in every function of ``program`` that is no template."""

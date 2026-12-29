@@ -8,6 +8,7 @@ from ....translator.integer_literals import integer_literal_parts
 from ....translator.semantics.metal_lane_functions import RETURNS_FIRST_ARGUMENT_TYPE
 from ....translator.standard_constants import standard_math_constant
 from ..array_members import array_data_pointer
+from ..bit_field_members import promote_bit_fields, promote_selected_bit_fields
 from ..builtin_operator_operands import builtin_integer_result
 from ..generic_call_return_types import (
     expression_call_return_type,
@@ -347,6 +348,8 @@ class MetalExpressionTypeMixin:
         return self.metal_common_integer_type(left_info, right_info)
 
     def metal_binary_expression_type(self, expr):
+        if expr.op not in {"&&", "||", ","}:
+            promote_bit_fields(self, expr, "left", "right")
         left_type = self.expression_metal_type(expr.left)
         right_type = self.expression_metal_type(expr.right)
         selected_operator = self.resolve_metal_free_operator(
@@ -1043,6 +1046,7 @@ class MetalExpressionTypeMixin:
         if isinstance(expr, BinaryOpNode):
             return self.metal_binary_expression_type(expr)
         if isinstance(expr, TernaryOpNode):
+            promote_selected_bit_fields(self, expr)
             true_type = self.expression_metal_type(expr.true_expr)
             false_type = self.expression_metal_type(expr.false_expr)
             if true_type is None:

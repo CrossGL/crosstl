@@ -22,7 +22,6 @@ from ..text_scanners import next_template_head
 from .support import (
     IDENTIFIER_RE,
     MLX_HOST_NAME_DECL_RE,
-    MLX_INSTANTIATE_KERNEL_RE,
     _MetalTemplateFunction,
     _MetalTemplateStruct,
     _MLXKernelInstantiation,
@@ -41,7 +40,6 @@ class MetalTemplateInstantiationMixin:
         self, code: str
     ) -> List[_MLXKernelInstantiation]:
         instantiations: List[_MLXKernelInstantiation] = []
-        instantiations.extend(self._find_raw_mlx_kernel_instantiations(code))
         instantiations.extend(self._find_declared_mlx_kernel_instantiations(code))
         instantiations.extend(self._find_declared_template_instantiations(code))
         instantiations = self._dedupe_template_instantiations(instantiations)
@@ -81,35 +79,6 @@ class MetalTemplateInstantiationMixin:
             if (start, end) != existing.span:
                 unique[key] = replace(existing, span=(start, end))
         return list(unique.values())
-
-    def _find_raw_mlx_kernel_instantiations(
-        self, code: str
-    ) -> List[_MLXKernelInstantiation]:
-        instantiations: List[_MLXKernelInstantiation] = []
-        for match in MLX_INSTANTIATE_KERNEL_RE.finditer(code):
-            open_paren = code.find("(", match.start())
-            args, consumed = self._parse_macro_args(code, open_paren)
-            if not consumed or len(args) < 3:
-                continue
-            end = open_paren + consumed
-            while end < len(code) and code[end].isspace():
-                end += 1
-            if end < len(code) and code[end] == ";":
-                end += 1
-
-            host_name = self._evaluate_metal_string_expression(args[0])
-            function_name = args[1].strip()
-            if not host_name or not IDENTIFIER_RE.fullmatch(function_name):
-                continue
-            instantiations.append(
-                _MLXKernelInstantiation(
-                    host_name=host_name,
-                    function_name=function_name,
-                    template_arguments=[arg.strip() for arg in args[2:]],
-                    span=(match.start(), end),
-                )
-            )
-        return instantiations
 
     def _find_declared_template_instantiations(
         self, code: str

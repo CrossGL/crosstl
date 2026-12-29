@@ -901,7 +901,10 @@ class OpenGLGlobalInitializerMixin:
             initializer_type = (
                 mapped_type_for_layout if mapped_type_for_layout is not None else vtype
             )
-            if self.glsl_narrow_float_width(vtype) is not None:
+            if (
+                self.glsl_narrow_float_width(vtype) is not None
+                or self.glsl_narrow_integer_contract(vtype) is not None
+            ):
                 _base_type, array_suffix = split_array_type_suffix(
                     self.type_name_string(initializer_type)
                 )
