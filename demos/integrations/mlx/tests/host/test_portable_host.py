@@ -1515,6 +1515,34 @@ def test_view_adapter_preserves_upstream_shared_buffer_operations():
     assert "eval_cpu" not in source
 
 
+@pytest.mark.parametrize("cpu", [True, False])
+def test_only_cpu_reinserts_the_singleton_axis_before_splitting_words(cpu):
+    import numpy as np
+
+    # A transposed 3x4 array yields strides (1, 4) in uint32 elements.
+    source = np.arange(12, dtype=np.uint32).reshape(3, 4).T[1:3, :1]
+    seen = []
+
+    class WordView(np.ndarray):
+        def view(self, dtype):
+            seen.append(self.strides)
+            return super().view(dtype)
+
+    words = source.view(WordView)
+    mx = SimpleNamespace(
+        squeeze=np.squeeze, expand_dims=np.expand_dims, uint16=np.uint16
+    )
+    result = view_workloads._singleton_halfwords(mx, words, cpu=cpu)
+    assert seen == [(4, 4) if cpu else (4, 16)]
+    assert result.strides == (4, 2)
+    assert np.shares_memory(source, result)
+    assert result.ctypes.data == source.ctypes.data
+    assert (
+        result.tolist()
+        == np.array([1, 2], np.uint32).view(np.uint16).reshape(2, 2).tolist()
+    )
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -2071,7 +2099,7 @@ def test_full_references_require_exact_storage_and_broadcasts(fault):
     ],
 )
 def test_verifier_keeps_selected_scope_and_rejects_incomplete_evidence(
-    tmp_path, monkeypatch, fault
+    tmp_path, monkeypatch, capsys, fault
 ):
     source = tmp_path / "mlx/python/tests/test_ops.py"
     source.parent.mkdir(parents=True)
@@ -2260,6 +2288,8 @@ def test_verifier_keeps_selected_scope_and_rejects_incomplete_evidence(
         timed_out = fault == "command" or (
             fault == "native-timeout" and mode == "native"
         )
+        if timed_out:
+            kwargs["stderr"].write("beginning of log" + "." * 4096 + "\nfailed view\n")
         return SimpleNamespace(returncode=124 if timed_out else 0)
 
     monkeypatch.setattr(verify.subprocess, "run", run)
@@ -2323,6 +2353,16 @@ def test_verifier_keeps_selected_scope_and_rejects_incomplete_evidence(
                 == 124
             )
         if fault == "native-timeout":
+            stderr = capsys.readouterr().err
+            assert "MLX host native exited with 124" in stderr
+            assert "native stderr | failed view" in stderr
+            assert "beginning of log" not in stderr
+            assert "cpu stderr" not in stderr
+            assert (
+                (args.output_dir / "native.stderr")
+                .read_text()
+                .startswith("beginning of log")
+            )
             assert len(calls) == 22
             for mode in ("cpu", "native", *verify.NEGATIVE_CHECKS):
                 command_result = json.loads(

@@ -46,7 +46,17 @@ def _expected_views(np):
     ]
 
 
-def _dtype_views(mx, np):
+def _singleton_halfwords(mx, source, *, cpu):
+    # At the pinned revision View::eval_cpu keeps the old last stride when
+    # splitting one word. Reinsert only that length-one axis at unit stride,
+    # preserving the allocation, offset and all outer strides. The native
+    # backend must handle the original layout without any normalization.
+    if cpu:
+        source = mx.expand_dims(mx.squeeze(source, axis=-1), axis=-1)
+    return source.view(mx.uint16)
+
+
+def _dtype_views(mx, np, *, cpu):
     def shared(source, view):
         storage, result = np.asarray(source), np.asarray(view)
         if storage.ctypes.data != result.ctypes.data or not np.shares_memory(
@@ -66,7 +76,7 @@ def _dtype_views(mx, np):
         ("broadcast-singleton", mx.broadcast_to(words[2:3].reshape(()), (1,))),
         ("strided-singletons", matrix.T[1:3, :1]),
     ):
-        halves = shared(source, source.view(mx.uint16))
+        halves = shared(source, _singleton_halfwords(mx, source, cpu=cpu))
         if halves.strides[-1] != halves.itemsize:
             raise RuntimeError(f"{name} did not expose adjacent halfwords")
         records.append(_record(name, halves))
@@ -147,7 +157,7 @@ def expected_records():
     return records
 
 
-def run(mx, np):
+def run(mx, np, *, cpu=False):
     base = mx.array(np.arange(1, 13, dtype=np.float32).reshape(3, 4))
     flat = mx.array(np.arange(1, 17, dtype=np.float32))
     integer = mx.array(
@@ -207,7 +217,7 @@ def run(mx, np):
         records.append(_record(name, np.array(value)))
         if square:
             records.append(_record(name + "/square", np.array(mx.square(value))))
-    records.extend(_dtype_views(mx, np))
+    records.extend(_dtype_views(mx, np, cpu=cpu))
     records.extend(
         [
             _record("dependency", np.array(dependency)),

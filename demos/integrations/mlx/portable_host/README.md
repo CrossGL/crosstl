@@ -2992,7 +2992,13 @@ integers. Positive, reversed, nested, transposed and broadcast slices feed
 translated square kernels, including row slices and empty slices. Dtype views
 check shared storage and byte offsets, adjacent halfwords on singleton axes,
 transposed copies, float32 NaN payloads, bfloat16 bits and reuse of a kernel
-result after its original handle is released. Twenty-seven square dispatches,
+result after its original handle is released. Pinned MLX's CPU view retains
+the last stride of a singleton when splitting a word into two halfwords.
+For these three CPU references only, we squeeze and reinsert that axis at
+unit stride before the split. The native path receives the original negative,
+zero and gapped strides. Both paths must share the original allocation and
+offset, expose adjacent halfwords and agree with independent NumPy values.
+Twenty-seven square dispatches,
 nine materialization copies and one dependency negation check execution
 through views. Broadcast dispatch sizes use stored elements
 rather than the larger logical shape. Views that only change metadata do not

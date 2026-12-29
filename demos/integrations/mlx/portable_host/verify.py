@@ -339,7 +339,7 @@ def worker(args):
                 raise RuntimeError("MLX readback dtype changed")
             records.append({"dtype": dtype, "count": count, "values": actual.tolist()})
     unary = unary_workloads.run(mx, np)
-    views = view_workloads.run(mx, np)
+    views = view_workloads.run(mx, np, cpu=args.worker == "cpu")
     copies = copy_workloads.run(mx, np)
     binary = binary_workloads.run(mx, np)
     save(output / "binary-readbacks.json", binary)
@@ -517,6 +517,15 @@ def verify(args):
         )
         if result.returncode:
             failed.append(mode)
+            # Leave the full log in the artifact, but show the cause on the
+            # failed job even when downloading that artifact is impractical.
+            log = output / f"{mode}.stderr"
+            with log.open("rb") as stream:
+                stream.seek(max(0, log.stat().st_size - 2048))
+                tail = stream.read(2048).decode("utf-8", errors="replace")
+            print(f"MLX host {mode} exited with {result.returncode}", file=sys.stderr)
+            for line in tail.splitlines():
+                print(f"{mode} stderr | {line}", file=sys.stderr)
         else:
             results[mode] = json.loads((output / mode / "result.json").read_text())
     if failed:
