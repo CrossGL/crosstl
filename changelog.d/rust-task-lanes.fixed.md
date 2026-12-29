@@ -1,0 +1,1 @@
+Two-lane task shaders can now write a literal to the matching element of a two-element payload array and launch after both lanes reconverge. This avoids blank Vulkan frames when the Rust bounds check would otherwise enclose the launch.

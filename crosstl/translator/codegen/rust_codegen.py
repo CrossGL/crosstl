@@ -56,6 +56,7 @@ from .rust_gpu_mesh import (
     MESH_STAGES,
     lower_rust_mesh_stages,
     rust_mesh_stage_attribute,
+    task_payload_statements,
 )
 from .rust_gpu_optix import lower_rust_optix_reports
 from .rust_gpu_per_vertex import lower_per_vertex_builtins
@@ -1041,6 +1042,10 @@ class RustCodeGen(
         if self.current_rust_stage_outputs and self.map_type(return_type) != "()":
             # The entry's result goes to output parameters, so a trailing value expression is its return.
             body_statements = tail_expression_as_return(body_statements)
+        if shader_type in MESH_STAGES:
+            body_statements = task_payload_statements(
+                self, func, shader_type, stage_node, body_statements
+            )
         for stmt in body_statements:
             code += self.generate_statement(stmt, indent + 1)
         if self.current_rust_output_parameters and not self.statement_body_terminates(
