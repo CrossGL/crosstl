@@ -294,14 +294,25 @@ def _walk(node, seen=None):
 class _NameIndex:
     """Per function, the names its body declares, the identifiers it reads and the functions it calls.
 
-    Every stage of a module sees the module's helper functions, so walking them again for each entry point costs
-    entries times module size. :meth:`forget` drops the functions a rewrite changed, and :meth:`clear` everything.
+    Every stage of a module sees the module's helper functions, so asking each of them again for each entry point costs
+    entries times module size: :meth:`readers` and :meth:`callers` find the few that matter by name. :meth:`forget`
+    drops the functions a rewrite changed.
     """
 
-    def __init__(self, program):
+    def __init__(self, program, entries):
         self.program = program
         self._names = {}
         self._taken = None
+        self._functions = {
+            id(function): function
+            for _, entry, helpers, _ in entries
+            for function in [entry, *helpers]
+            if function is not None
+        }
+        # name -> the ids of the functions that read it, and of those that call it. Those of `_stale` are out of date.
+        self._readers = {}
+        self._callers = {}
+        self._stale = dict.fromkeys(self._functions)
 
     def taken(self):
         """The names in use in the program; :func:`_fresh` adds the ones it makes."""
@@ -335,16 +346,40 @@ class _NameIndex:
     def reads(self, function, names):
         return self._entry(function)[2] & names
 
-    def calls(self, function):
-        return self._entry(function)[3]
+    def readers(self, names):
+        """The ids of the stages' functions that read one of ``names``."""
+        self._refresh()
+        return set().union(*(self._readers.get(name, ()) for name in names))
+
+    def callers(self, name):
+        """The ids of the stages' functions that call the function ``name``."""
+        self._refresh()
+        return self._callers.get(name, ())
+
+    def _refresh(self):
+        for key in self._stale:
+            _, _, identifiers, calls = self._entry(self._functions[key])
+            for table, names in (
+                (self._readers, identifiers),
+                (self._callers, calls),
+            ):
+                for name in names:
+                    table.setdefault(name, set()).add(key)
+        self._stale.clear()
 
     def forget(self, functions):
         for function in functions:
-            self._names.pop(id(function), None)
-
-    def clear(self):
-        self._names.clear()
-        self._taken = None
+            key = id(function)
+            entry = self._names.pop(key, None)
+            if key not in self._functions or key in self._stale:
+                continue
+            for table, names in (
+                (self._readers, entry[2]),
+                (self._callers, entry[3]),
+            ):
+                for name in names:
+                    table[name].discard(key)
+            self._stale[key] = None
 
 
 def _declared(function):
@@ -455,12 +490,12 @@ def _copy(expression):
     return A.IdentifierNode(expression.name)
 
 
-def _entry_structures(program, entry, program_names, target):
+def _entry_structures(structs, entry, program_names, target):
     """The entry point's structures that a GLSL import's helpers use by name: its inputs and its ``output``.
 
-    The other generators pass them to such a helper themselves, and Rust's passes the inputs.
+    The other generators pass them to such a helper themselves, and Rust's passes the inputs. ``structs`` are the names
+    of the program's structures.
     """
-    structs = {struct.name for struct in getattr(program, "structs", None) or []}
     found = {}
     if target == "wgsl":
         for parameter in entry.parameters or []:
@@ -607,12 +642,14 @@ def pass_builtin_inputs(
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return 0
     program_names = _program_names(program)
-    index = _NameIndex(program)
+    entries = stage_entries(program)
+    index = _NameIndex(program, entries)
     # id(helper) -> {built-in: parameter} for the helpers an earlier stage threaded. A module-scope helper is shared
     # by every stage, so a later stage that reads the same built-in passes it to the parameter already there.
     threaded = {}
     changed = 0
-    entries = stage_entries(program)
+    lanes_named = set()
+    structs = {struct.name for struct in getattr(program, "structs", None) or []}
     if target == "metal" and _metal_kernel_inputs_are_local(entries, index):
         return 0
     if target in _SPIRV_TARGETS:
@@ -636,8 +673,10 @@ def pass_builtin_inputs(
         if target == "wgsl" and kind in {"compute", "fragment", "pixel"}:
             named = [entry] if _declares_lane_input(entry) else []
             for function in [*named, *helpers]:
-                if name_wave_lane_inputs(function):
-                    index.clear()
+                if id(function) not in lanes_named:
+                    lanes_named.add(id(function))
+                    if name_wave_lane_inputs(function):
+                        index.forget([function])
         candidates = set(inputs) - program_names
         if "gl_SampleMaskIn" in candidates:
             _read_sample_mask_word([entry, *helpers], index, target, program_names)
@@ -649,20 +688,23 @@ def pass_builtin_inputs(
         )
         if target in {"wgsl", "rust"}:
             declared_inputs.update(
-                _entry_structures(program, entry, program_names, target)
+                _entry_structures(structs, entry, program_names, target)
             )
+        # Of a library's many functions few read an input, and the others have no part in what follows.
+        readers = index.readers(candidates | set(declared_inputs)) | set(threaded)
+        reading = [helper for helper in helpers if id(helper) in readers]
         # A call names its function only, so the overloads of one name take the inputs that any of them reads.
         direct = {}
-        for function in [entry, *helpers]:
+        for function in [entry, *reading]:
             direct.setdefault(function.name, set()).update(
                 index.reads(function, candidates - index.declared(function)),
                 set(threaded.get(id(function), ())) & candidates,
             )
-        helper_reads = (
-            set().union(*(direct[helper.name] for helper in helpers))
-            if helpers
-            else set()
-        )
+        helper_reads = set()
+        if direct[entry.name] and any(helper.name == entry.name for helper in helpers):
+            helper_reads |= direct[entry.name]
+        for helper in reading:
+            helper_reads |= direct[helper.name]
         builtins = sorted(
             builtin
             for builtin in set().union(*direct.values())
@@ -680,15 +722,13 @@ def pass_builtin_inputs(
             builtins.append("gl_BaseVertex")
         # A stage input the stage declares (``uint3 gl_GlobalInvocationID @input @gl_GlobalInvocationID;``) is bound
         # by the generator in the entry point only, so a helper that reads it takes it as a parameter.
-        for helper in helpers:
+        for helper in reading:
             direct[helper.name] |= index.reads(
                 helper, set(declared_inputs) - index.declared(helper)
             ) | (set(threaded.get(id(helper), ())) & set(declared_inputs))
         declared = sorted(
-            set().union(*(direct[helper.name] for helper in helpers))
+            set().union(*(direct[helper.name] for helper in reading))
             & set(declared_inputs)
-            if helpers
-            else ()
         )
         if not builtins and not declared:
             continue
@@ -769,20 +809,19 @@ def _thread(program, entry, helpers, direct, inputs, index, threaded, target):
     }
 
     # The built-ins each helper needs: the ones it reads, and the ones the helpers it calls need.
-    calls = {}
-    for function in helpers:
-        calls.setdefault(function.name, set()).update(index.calls(function))
-    needs = {helper.name: set(direct[helper.name]) & set(keys) for helper in helpers}
-    changed = True
-    while changed:
-        changed = False
-        for helper in helpers:
-            inherited = set()
-            for callee in calls[helper.name]:
-                inherited |= needs.get(callee, set())
-            if not inherited <= needs[helper.name]:
-                needs[helper.name] |= inherited
-                changed = True
+    visible = {id(helper): helper.name for helper in helpers}
+    needs = {
+        name: direct[name] & set(keys) for name in set(visible.values()) & set(direct)
+    }
+    pending = [name for name in sorted(needs) if needs[name]]
+    while pending:
+        callee = pending.pop()
+        for key in index.callers(callee):
+            caller = visible.get(key)
+            if caller is not None and not needs[callee] <= needs.get(caller, set()):
+                needs[caller] = needs.get(caller, set()) | needs[callee]
+                pending.append(caller)
+    helpers = [helper for helper in helpers if needs.get(helper.name)]
 
     parameter_names = {}
     for helper in helpers:

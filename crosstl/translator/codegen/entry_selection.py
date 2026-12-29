@@ -9,11 +9,13 @@ from ..ast import ASTNode, FunctionCallNode, IdentifierNode, NamedType, StageMap
 from ..explicit_specializations import functions_by_called_name
 from ..semantics.declared_types import _dead_functions
 from ..stage_utils import STAGE_QUALIFIER_NAMES
+from .ast_walk import walk_ast_values
 from .metal_argument_tables import ENTRY_ARGUMENT_ANNOTATION
 from .stage_utils import function_stage_name
 
 __all__ = [
     "EntryPointSelectionError",
+    "MentionedStructures",
     "entry_function_names",
     "entry_type_references",
     "prepare_entry_scoped_target",
@@ -49,6 +51,52 @@ def entry_type_references(root, walk):
         for node in walk(root)
         if isinstance(node, NamedType) and node.name
     }
+
+
+_WORD = re.compile(r"\w+")
+
+
+def _words(root):
+    """The words of every string under ``root``: names, and the types that a name spells (``Pair<float>``)."""
+    texts = set()
+    for node in walk_ast_values(root):
+        for value in getattr(node, "__dict__", {}).values():
+            if isinstance(value, str):
+                texts.add(value)
+            elif isinstance(value, (list, tuple, set)):
+                texts.update(item for item in value if isinstance(item, str))
+            elif isinstance(value, dict):
+                texts.update(item for item in value.values() if isinstance(item, str))
+    return {word for text in texts for word in _WORD.findall(text)}
+
+
+class MentionedStructures:
+    """The structures that an entry's program names, found while its declarations are chosen.
+
+    A library of a thousand kernels has thousands of structures, and an entry uses a few of them. Written into every
+    entry's program, they made the output of a file grow with the square of its kernels.
+    """
+
+    def __init__(self, structures):
+        self._named = {}
+        for structure in structures:
+            self._named.setdefault(structure.name, []).append(structure)
+        self._mentioned = set()
+
+    def add(self, root):
+        """The structures that ``root`` names, directly or through their members, and nothing before it did."""
+        found = []
+        pending = _words(root)
+        while pending:
+            name = pending.pop()
+            if name in self._named and name not in self._mentioned:
+                self._mentioned.add(name)
+                found += self._named[name]
+                pending |= _words(self._named[name])
+        return found
+
+    def __contains__(self, structure):
+        return structure.name in self._mentioned
 
 
 _WGSL_ENTRY = re.compile(
