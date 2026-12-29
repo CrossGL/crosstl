@@ -1287,6 +1287,38 @@ def test_unmodified_webgl_fragments_on_the_real_browser_and_both_egl_contexts():
         "front-facing": ("gl_FrontFacing", "true"),
         "flat-interpolation": ("vec4(uv,", "vec4(uv.yx,"),
         "discard": ("discard;", ";"),
+        "fragment-depth": ("0.25", "0.375"),
+        "multiple-render-targets": ("uv.y, uv.x", "uv.x, uv.y"),
+        "point-coordinate": ("gl_PointCoord", "gl_PointCoord.yx"),
+    }
+    more = {
+        "discard": [
+            (
+                "discard;",
+                "fragColor = vec4(-1.0, -2.0, -3.0, -4.0); return;",
+                execution.DIVERGED,
+            )
+        ],
+        "flat-interpolation": [("flat in", "in", execution.REJECTED)],
+        "fragment": [("location = 0", "location = 1", execution.REBOUND)],
+        "point-coordinate": [
+            (
+                "gl_PointCoord",
+                "vec2(gl_PointCoord.x, 1.0 - gl_PointCoord.y)",
+                execution.DIVERGED,
+            ),
+            ("uv.x", "uv.y", execution.DIVERGED),
+        ],
+        "fragment-depth": [
+            ("uv.x", "uv.y", execution.DIVERGED),
+            ("vec4(uv,", "vec4(uv.yx,", execution.DIVERGED),
+            ("gl_FragDepth =", "float removed =", execution.REBOUND),
+        ],
+        "multiple-render-targets": [
+            ("vec4(uv,", "vec4(uv.yx,", execution.DIVERGED),
+            ("uv.x, 1.0, 1.0", "uv.x, 1.0, 0.0", execution.DIVERGED),
+            ("location = 1", "location = 2", execution.REBOUND),
+        ],
     }
     cases, expected = [], []
     for target in ("glsl", "gles"):
@@ -1311,29 +1343,13 @@ def test_unmodified_webgl_fragments_on_the_real_browser_and_both_egl_contexts():
                     (target, "native"),
                 )
             )
-            if name == "discard":
-                forged = shader.replace(
-                    "discard;", "fragColor = vec4(-1.0, -2.0, -3.0, -4.0); return;"
-                )
-                cases.append(replace(row, sources=(native, forged)))
-                expected.append((target, execution.DIVERGED))
-            if name == "flat-interpolation":
+            for original, changed, verdict in more.get(name, ()):
+                assert original in shader
                 cases.append(
-                    replace(row, sources=(native, shader.replace("flat in", "in")))
+                    replace(row, sources=(native, shader.replace(original, changed)))
                 )
-                expected.append((target, execution.REJECTED))
-            if name == "fragment":
-                cases.append(
-                    replace(
-                        row,
-                        sources=(
-                            native,
-                            shader.replace("location = 0", "location = 1"),
-                        ),
-                    )
-                )
-                expected.append((target, execution.REBOUND))
-    assert len(cases) == 36
+                expected.append((target, verdict))
+    assert len(cases) == 70
     _assert_draws(cases, expected)
 
 

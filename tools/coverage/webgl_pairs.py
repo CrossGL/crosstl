@@ -25,6 +25,9 @@ FRAGMENTS = {
     "fragment-coordinate": "graphics",
     "front-facing": "graphics",
     "flat-interpolation": "graphics",
+    "point-coordinate": "graphics",
+    "fragment-depth": "graphics",
+    "multiple-render-targets": "graphics",
     "discard": "control-flow",
 }
 

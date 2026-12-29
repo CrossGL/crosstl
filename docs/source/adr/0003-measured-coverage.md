@@ -349,14 +349,20 @@ block size, binding and output location, then checks all 64 components against
 the native readback and independent host arithmetic. The target's surrounding
 pixels must remain clear. Missing readbacks leave the comparison unmeasured.
 
-The fragment stage, fragment coordinates, face orientation, flat interpolation
-and discard already write colors. Both APIs execute the original programs
+The fragment stage and the probes for fragment coordinates, face orientation,
+flat interpolation, point coordinates, depth, multiple render targets and
+discard already write colors. Both APIs execute the original programs
 without projections. The 4×4 viewport starts at the lower left, with two
 extra rows and columns of guard pixels in the translated framebuffer.
 Both face orientations, the last vertex's flat value and the two backgrounds
 in the discarded half must match the host and the browser. If a translated program
 fails to link, the host first checks the companion vertex shader against a
 known fragment with the expected input before reporting a target rejection.
+For multiple targets, compare both attachments independently. For point
+coordinates use a single four-pixel point and check the upper-left origin.
+For fragment depth, require the active depth output and run four depth-equality
+draws. Each draw must leave exactly one column colored. Check guard pixels on
+every attachment and pass.
 
 Both APIs check the complete layout of the optional `Params` block before
 assigning it binding 1. On Mesa, `Uniforms` keeps binding 0. The target

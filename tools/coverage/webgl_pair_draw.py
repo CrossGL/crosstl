@@ -127,24 +127,24 @@ def _interface(driver, program, names, params, texture):
         if expected.pop(name.value.decode(), None) != (kind.value, size.value, *layout):
             return False
 
-    return _single_color(gl, program)
+    return _outputs(gl, program) == [(_VEC4, 1, 0)]
 
 
-def _single_color(gl, program):
+def _outputs(gl, program):
     count = _I()
     # Both desktop GL 4.5 and ES 3.2 support program interface queries.
     output, active_resources = 0x92E4, 0x92F5
     gl("glGetProgramInterfaceiv", None, _U, _U, _U, _P)(
         program.glo, output, active_resources, ct.byref(count)
     )
-    if count.value != 1:
-        return False
     props = (_U * 3)(0x92FA, 0x92FB, 0x930E)  # TYPE, ARRAY_SIZE, LOCATION
-    actual = (_I * 3)()
-    gl("glGetProgramResourceiv", None, _U, _U, _U, _I, _P, _I, _P, _P)(
-        program.glo, output, 0, 3, props, 3, None, actual
-    )
-    return list(actual) == [_VEC4, 1, 0]
+    read = gl("glGetProgramResourceiv", None, _U, _U, _U, _I, _P, _I, _P, _P)
+    outputs = []
+    for index in range(count.value):
+        actual = (_I * 3)()
+        read(program.glo, output, index, 3, props, 3, None, actual)
+        outputs.append(tuple(actual))
+    return sorted(outputs)
 
 
 def _uniforms(names, samples, k, feature):
@@ -162,36 +162,99 @@ def _uniforms(names, samples, k, feature):
     return data
 
 
-def _framebuffer(gl, color, stack, clear=_SENTINEL):
+def _enable(gl, flag, stack):
+    if not gl("glIsEnabled", ct.c_ubyte, _U)(flag):
+        gl("glEnable", None, _U)(flag)
+        stack.callback(gl("glDisable", None, _U), flag)
+
+
+def _depth_buffer(gl, stack):
+    depth = _U()
+    gl("glGenRenderbuffers", None, _I, _P)(1, ct.byref(depth))
+    stack.callback(gl("glDeleteRenderbuffers", None, _I, _P), 1, ct.byref(depth))
+    previous = _I()
+    gl("glGetIntegerv", None, _U, _P)(0x8CA7, ct.byref(previous))
+    bind = gl("glBindRenderbuffer", None, _U, _U)
+    stack.callback(bind, _RENDERBUFFER, previous.value)
+    bind(_RENDERBUFFER, depth.value)
+    # DEPTH_COMPONENT32F, the same exact attachment and EQUAL test as Chromium.
+    gl("glRenderbufferStorage", None, _U, _U, _I, _I)(_RENDERBUFFER, 0x8CAC, 6, 6)
+    gl("glFramebufferRenderbuffer", None, _U, _U, _U, _U)(
+        _FRAMEBUFFER, 0x8D00, _RENDERBUFFER, depth.value
+    )
+    gl("glGetIntegerv", None, _U, _P)(0x0B72, ct.byref(previous))
+    if not previous.value:
+        raise RuntimeError("depth clears require an enabled depth write mask")
+    _enable(gl, 0x0B71, stack)
+    gl("glGetIntegerv", None, _U, _P)(0x0B74, ct.byref(previous))
+    test = gl("glDepthFunc", None, _U)
+    stack.callback(test, previous.value)
+    test(0x0202)
+
+
+def _framebuffer(gl, colors, stack, clear=_SENTINEL, *, depth=False):
     # Explicitly select the color attachment for both APIs. Desktop GL's
     # glDrawBuffer and glClearDepth are not available on ES.
     fb = _U()
     gl("glGenFramebuffers", None, _I, _P)(1, ct.byref(fb))
     stack.callback(gl("glDeleteFramebuffers", None, _I, _P), 1, ct.byref(fb))
     gl("glBindFramebuffer", None, _U, _U)(_FRAMEBUFFER, fb.value)
-    gl("glFramebufferRenderbuffer", None, _U, _U, _U, _U)(
-        _FRAMEBUFFER, _COLOR0, _RENDERBUFFER, color.glo
-    )
-    gl("glDrawBuffers", None, _I, _P)(1, ct.byref(_U(_COLOR0)))
+    attachments = [_COLOR0 + i for i in range(len(colors))]
+    for attachment, color in zip(attachments, colors):
+        gl("glFramebufferRenderbuffer", None, _U, _U, _U, _U)(
+            _FRAMEBUFFER, attachment, _RENDERBUFFER, color.glo
+        )
+    if depth:
+        _depth_buffer(gl, stack)
+    gl("glDrawBuffers", None, _I, _P)(len(colors), (_U * len(colors))(*attachments))
     gl("glReadBuffer", None, _U)(_COLOR0)
     if gl("glCheckFramebufferStatus", _U, _U)(_FRAMEBUFFER) != 0x8CD5:
         raise RuntimeError("incomplete RGBA32F framebuffer")
-    gl("glClearBufferfv", None, _U, _I, _P)(0x1800, 0, (ct.c_float * 4)(*clear))
+    for i in range(len(colors)):
+        gl("glClearBufferfv", None, _U, _I, _P)(0x1800, i, (ct.c_float * 4)(*clear))
 
 
-def _fragment(driver, context, source, feature, stack, own):
-    """Draw the same triangle as Chromium with the last vertex supplying flat UV."""
-    import moderngl
-
-    gl = driver._gl
+def _vertex(version, feature):
+    if feature == "point-coordinate":
+        return version + """
+out vec2 uv;
+void main() {
+    uv = vec2(0.75, 0.25);
+    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+    gl_PointSize = 4.0;
+}
+"""
     qualifier = "flat " if feature == "flat-interpolation" else ""
-    vertex = f"""{source.splitlines()[0]}
+    return f"""{version}
 {qualifier}out vec2 uv;
 void main() {{
     uv = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
     gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
 }}
 """
+
+
+def _pixels(gl, clear):
+    pixels = (ct.c_float * (6 * 6 * 4))()
+    gl("glReadPixels", None, _I, _I, _I, _I, _U, _U, _P)(
+        0, 0, 6, 6, 0x1908, _FLOAT, pixels
+    )
+    values = []
+    for i in range(36):
+        rgba = pixels[4 * i : 4 * i + 4]
+        if i // 6 < 4 and i % 6 < 4:
+            values.extend(rgba)
+        elif tuple(rgba) != clear:
+            raise RuntimeError("unexpected framebuffer guard pixels")
+    return values
+
+
+def _fragment(driver, context, source, feature, stack, own):
+    """Match Chromium's primitive, viewport, attachments and fixed-function tests."""
+    import moderngl
+
+    gl = driver._gl
+    vertex = _vertex(source.splitlines()[0], feature)
     try:
         program = own(context.program(vertex_shader=vertex, fragment_shader=source))
     except moderngl.Error as error:
@@ -199,6 +262,7 @@ void main() {{
             raise
         # Prove this context can link the same vertex shader with the
         # expected interface before attributing a rejected link to the target.
+        qualifier = "flat " if feature == "flat-interpolation" else ""
         control = f"""{source.splitlines()[0]}
 precision highp float;
 {qualifier}in vec2 uv;
@@ -212,34 +276,53 @@ void main() {{ color = vec4(uv, 0.0, 1.0); }}
         driver.glGetProgramiv(program.glo, key, ct.byref(count))
         if count.value:
             return {"rebound": "unexpected uniforms in a fragment with only a UV input"}
-    if not _single_color(gl, program):
-        return {"rebound": "expected one vec4 at location 0"}
+    depth = feature == "fragment-depth"
+    point = feature == "point-coordinate"
+    targets = 2 if feature == "multiple-render-targets" else 1
+    outputs = _outputs(gl, program)
+    expected = [(_VEC4, 1, location) for location in range(targets)]
+    if depth:
+        # Both Mesa profiles expose gl_FragDepth as one float without a color location.
+        expected.insert(0, (_FLOAT, 1, -1))
+    if outputs != expected:
+        return {"rebound": f"expected {expected}, found {outputs}"}
     vao = own(context.vertex_array(program, []))
     # Keep (0, 0) as the origin for gl_FragCoord. Check two extra rows and
     # columns for stray writes in addition to every covered or discarded pixel.
     clear = (-1.0, -2.0, -3.0, -4.0)
-    color = own(context.renderbuffer((6, 6), components=4, dtype="f4"))
-    _framebuffer(gl, color, stack, clear)
+    colors = [
+        own(context.renderbuffer((6, 6), components=4, dtype="f4"))
+        for _ in range(targets)
+    ]
+    _framebuffer(gl, colors, stack, clear, depth=depth)
     context.viewport = (0, 0, 4, 4)
     stack.callback(setattr, context, "front_face", context.front_face)
+    if point:
+        desktop = source.startswith("#version 330 core")
+        limits = (ct.c_float * 2)()
+        gl("glGetFloatv", None, _U, _P)(0x0B12 if desktop else 0x846D, limits)
+        if not limits[0] <= 4 <= limits[1]:
+            raise RuntimeError("a four-pixel point is unavailable")
+        if desktop:
+            _enable(gl, 0x8642, stack)  # PROGRAM_POINT_SIZE
     values = []
-    for image in range(2 if feature in {"front-facing", "discard"} else 1):
+    draws = {"front-facing": 2, "discard": 2, "fragment-depth": 4}.get(feature, 1)
+    for image in range(draws):
         context.front_face = "cw" if feature == "front-facing" and image else "ccw"
         if image:
             if feature == "discard":
                 clear = (-5.0, -6.0, -7.0, -8.0)
             gl("glClearBufferfv", None, _U, _I, _P)(0x1800, 0, (ct.c_float * 4)(*clear))
-        vao.render(vertices=3)
-        pixels = (ct.c_float * (6 * 6 * 4))()
-        gl("glReadPixels", None, _I, _I, _I, _I, _U, _U, _P)(
-            0, 0, 6, 6, 0x1908, _FLOAT, pixels
-        )
-        for i in range(36):
-            rgba = pixels[4 * i : 4 * i + 4]
-            if i // 6 < 4 and i % 6 < 4:
-                values.extend(rgba)
-            elif tuple(rgba) != clear:
-                return {"unrun": "unexpected framebuffer guard pixels"}
+        if depth:
+            match = ct.c_float(0.25 + (image + 0.5) / 8)
+            gl("glClearBufferfv", None, _U, _I, _P)(0x1801, 0, ct.byref(match))
+        if point:
+            vao.render(mode=moderngl.POINTS, vertices=1)
+        else:
+            vao.render(vertices=3)
+        for index in range(targets):
+            gl("glReadBuffer", None, _U)(_COLOR0 + index)
+            values.extend(_pixels(gl, clear))
     return {"values": values}
 
 
@@ -281,7 +364,7 @@ def _render(driver, context, source, names, samples, feature):
             return {"rebound": "unexpected sampler units"}
         vao = own(context.vertex_array(program, []))
         color = own(context.renderbuffer((18, 3), components=4, dtype="f4"))
-        _framebuffer(driver._gl, color, stack)
+        _framebuffer(driver._gl, [color], stack)
         buffer = own(context.buffer(reserve=512 * len(names)))
         buffer.bind_to_uniform_block(0)
         if params:
