@@ -88,8 +88,10 @@ class _InstanceLowering(_Lowering):
         taken = {getattr(v, "name", None) for v in variables}
         for function in functions:
             taken |= _names(function)
-        base = next((v.name for v in variables if _carries(v, self.base)), None)
-        if base is None:
+        base = self.base and next(
+            (v.name for v in variables if _carries(v, self.base)), None
+        )
+        if self.base and base is None:
             base = _fresh(taken, self.base_stem)
             stage.local_variables.append(
                 A.VariableNode(

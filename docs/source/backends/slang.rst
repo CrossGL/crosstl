@@ -36,6 +36,19 @@ The backend focuses on Slang shader authoring:
 * storage buffers of 8- and 16-bit values that the HLSL rules place elsewhere, such as
   ``packed_half3``, held as ``uint`` words at the source's byte offsets (see :doc:`glsl`)
 
+Vertex draw bases
+-----------------
+
+Slang lowers ``SV_VertexID`` to ``VertexIndex - BaseVertex`` for Vulkan.
+A draw starting at vertex 5 therefore gives the first invocation ID 0 for
+a Direct3D input and ID 5 for an OpenGL ``gl_VertexID`` or Vulkan
+``gl_VertexIndex`` input. The latter two read the full index directly on
+SPIR-V and add back the base when compiling through GLSL.
+
+On HLSL, programs that never read the base retain the zero-base drawing
+contract so they can target shader models below 6.8. Programs that
+explicitly read draw bases use the shader model 6.8 system values.
+
 Dynamic interface values
 ------------------------
 

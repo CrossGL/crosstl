@@ -10,15 +10,18 @@ read them is ``gl_VertexIndex - gl_BaseVertex``, which came out as ``SV_VertexID
 was subtracted from an index that excludes it. :func:`add_direct3d_draw_bases` writes each base-inclusive index of such
 a program as Direct3D's index plus the base, in place, before :mod:`.relative_vertex_ids` spells Direct3D's index.
 The directx-12-draw-bases profile also does so for programs that do not read the bases explicitly.
-Other programs keep the lower shader model, and their indices equal the source's for draws with zero bases.
+Other programs keep the lower shader model on Direct3D, so their indices agree for draws with zero bases.
+For Slang, keep the base-inclusive vertex reads distinct until the target is known. Its SPIR-V and GLSL
+back ends can read the full index even if the program never asks for the base.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .builtin_values import glsl_builtin_name
 from .hub_types import iter_functions, iter_structs
-from .relative_vertex_ids import RELATIVE_VERTEX_ID, _carries, _stages
+from .relative_vertex_ids import RELATIVE_VERTEX_ID, _convert, _stages
 from .rewrite import child_slots, get_child
 from .spirv_instance_ids import _InstanceLowering
 
@@ -78,8 +81,29 @@ class _InstanceIndex(_VertexIndex):
     base_stem = "cgl_base_instance"
 
 
-def _reads_draw_base(program):
-    """Whether ``program`` reads the base vertex or instance, which Direct3D offers from Shader Model 6.8 on."""
+class _SlangVertex(_VertexIndex):
+    """Keep the raw system value in the signature and resolve the full index at its read."""
+
+    index = "gl_VertexID"
+    base = None
+
+    def __init__(self, program, target, builtin):
+        super().__init__(program, target)
+        self.builtin = builtin
+
+    def rebased(self, type_node, index, base):
+        # Keep the scalar result type available to subsequent passes. Only this generated conversion
+        # dispatches to the Slang helper, even if the user has declared a function of the same name.
+        read = _convert(type_node, index)
+        read.annotations["slang_vertex_index"] = True
+        return read
+
+    def read_by_name(self, function):
+        return self.rebased(A.PrimitiveType("int"), A.IdentifierNode(self.index), None)
+
+
+def _draw_inputs(program):
+    """Find explicit draw bases and inclusive vertex inputs in a single pass."""
     declarations = [
         parameter
         for function in iter_functions(program)
@@ -89,12 +113,13 @@ def _reads_draw_base(program):
         declarations.extend(getattr(struct, "members", None) or [])
     for stage in _stages(program):
         declarations.extend(getattr(stage, "local_variables", None) or [])
-    if any(
-        _carries(declaration, base)
+    inputs = {
+        glsl_builtin_name(attribute)
         for declaration in declarations
-        for base in (_BASE_VERTEX, _BASE_INSTANCE)
-    ):
-        return True
+        for attribute in getattr(declaration, "attributes", None) or []
+    }
+    if _BASE_VERTEX in inputs or _BASE_INSTANCE in inputs:
+        return inputs
     stack = list(iter_functions(program))
     while stack:
         node = stack.pop()
@@ -102,12 +127,15 @@ def _reads_draw_base(program):
             node.name if isinstance(node, A.IdentifierNode) else None
         )
         if name in (_BASE_VERTEX, _BASE_INSTANCE):
-            return True
+            inputs.add(name)
+            return inputs
+        if name in ("gl_VertexID", "gl_VertexIndex"):
+            inputs.add(name)
         for field, key in child_slots(node):
             child = get_child(node, field, key)
             if isinstance(child, A.ASTNode):
                 stack.append(child)
-    return False
+    return inputs
 
 
 def add_direct3d_draw_bases(program, target) -> None:
@@ -116,8 +144,16 @@ def add_direct3d_draw_bases(program, target) -> None:
         program, A.ShaderNode
     ):
         return
-    if not program.annotations.get(DRAW_BASE_PROFILE) and not _reads_draw_base(program):
-        return
+    if not program.annotations.get(DRAW_BASE_PROFILE):
+        inputs = _draw_inputs(program)
+        if _BASE_VERTEX not in inputs and _BASE_INSTANCE not in inputs:
+            if str(target).lower() == "slang":
+                # Normalize the older name first so that VertexIndex's newly introduced VertexID
+                # and the later relative-ID lowering keep their unmodified system value.
+                for name in ("gl_VertexID", "gl_VertexIndex"):
+                    if name in inputs:
+                        _SlangVertex(program, target, name).run()
+            return
     _VertexIndex(program, target).run()
     _VertexId(program, target).run()
     if str(target).lower() != "slang":

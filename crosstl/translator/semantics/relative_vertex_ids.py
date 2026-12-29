@@ -198,8 +198,10 @@ class _Lowering:
             return []
         self.refuse_missing_base(f"vertex entry point '{entry.name}'")
         taken = _names(entry)
-        base = next((p.name for p in parameters if _carries(p, self.base)), None)
-        if base is None:
+        base = self.base and next(
+            (p.name for p in parameters if _carries(p, self.base)), None
+        )
+        if self.base and base is None:
             base = _fresh(taken, self.base_stem)
             if entry.parameters is None:
                 entry.parameters = []
