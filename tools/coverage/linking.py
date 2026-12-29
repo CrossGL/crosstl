@@ -453,10 +453,10 @@ def _serve(request: Path, answers: Path) -> int:
         out.write(json.dumps({"context": identity}) + "\n")
         out.flush()
         for job in data["jobs"]:
-            if "counter" in job:
-                from . import opengl_counter_pairs
+            if "gl_pair" in job:
+                from . import opengl_pairs
 
-                reply = opengl_counter_pairs.capture(context, job, api)
+                reply = opengl_pairs.capture(context, job, api)
                 out.write(json.dumps({"id": job["id"], **reply}) + "\n")
                 out.flush()
                 continue

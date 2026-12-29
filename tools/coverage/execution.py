@@ -120,7 +120,7 @@ from . import (
     lowering,
     opencl_compute,
     opencl_from_gles,
-    opengl_counter_pairs,
+    opengl_pairs,
     ray_addresses,
     rust_runtime_arrays,
     slang_dst,
@@ -433,8 +433,8 @@ def executable(result: Result) -> bool:
         result.feature
     ):
         return False
-    if opengl_counter_pairs.applies(result):
-        return opengl_counter_pairs.accepts(result)
+    if opengl_pairs.applies(result):
+        return opengl_pairs.accepts(result)
     if gles_vulkan.accepts(result):
         return input_buffers(result.sources[0]) == ("fin",)
     if host := DIRECT_PAIRS.get((result.feature.language, result.into)):
@@ -2735,10 +2735,10 @@ def run(
     WGSL pair also accepts the recorded pair of runtime names. A result the selected runtime did not run,
     or ran without a verdict, says why in ``unrun``.
     """
-    runtimes = opengl_counter_pairs.expand(runtimes)
-    counter_devices = runtimes == "available" or set(
-        opengl_counter_pairs.DEVICES.values()
-    ).issubset(runtimes.split(","))
+    runtimes = opengl_pairs.expand(runtimes)
+    gl_devices = runtimes == "available" or set(opengl_pairs.DEVICES.values()).issubset(
+        runtimes.split(",")
+    )
     # A recorded mixed runtime selects both the source and target devices on replay.
     runtimes = runtimes.replace(_MIXED, _WEBGPU + ",")
     runtimes = runtimes.replace("-to-" + _WEBGPU, "," + _WEBGPU)
@@ -2759,7 +2759,7 @@ def run(
     runtimes = ",".join(r for r in selected if r not in separate) or "none"
     kept = _kept(runtimes) if runtimes != "none" else None
     mixed = set()
-    counters = []
+    gl_pairs = []
     draws = []
     by_language: dict[tuple[str, str], list[tuple[int, Result]]] = {}
     used = set()
@@ -2803,14 +2803,12 @@ def run(
         if vulkan_draws.accepts(result):
             draws.append((index, result))
             continue
-        if opengl_counter_pairs.applies(result):
+        if opengl_pairs.applies(result):
             result = replace(result, runtime="", linked="", unrun="")
-            if counter_devices:
-                counters.append((index, result))
+            if gl_devices:
+                gl_pairs.append((index, result))
             else:
-                results[index] = replace(
-                    result, unrun=opengl_counter_pairs.NOT_SELECTED
-                )
+                results[index] = replace(result, unrun=opengl_pairs.NOT_SELECTED)
             continue
         # Keep direct WebGPU comparisons out of the SPIR-V harness's execution cache.
         if webgpu and _webgpu(result):
@@ -2869,13 +2867,11 @@ def run(
                 if not checked.runtime and checked.unrun:
                     checked = replace(checked, unrun=f"on {device}, {checked.unrun}")
                 results[index] = checked
-        if counters:
-            for index, checked in opengl_counter_pairs.run(
-                counters, Path(scratch, "counters")
-            ):
+        if gl_pairs:
+            for index, checked in opengl_pairs.run(gl_pairs, Path(scratch, "gl-pairs")):
                 results[index] = checked
                 if checked.runtime:
-                    used.update(opengl_counter_pairs.DEVICES.values())
+                    used.update(opengl_pairs.DEVICES.values())
         for language, items in direct.items():
             if not items:
                 continue
@@ -2982,7 +2978,7 @@ def _label(result: Result) -> str:
     if _gles_vulkan_row(result):
         return "gles (Vulkan)"
     own = result.feature.language
-    if opengl_counter_pairs.applies(result):
+    if opengl_pairs.applies(result):
         return f"{own} to {result.into} (atomic counters)"
     return f"{own} to {result.into}" if result.into and result.into != own else own
 
@@ -3010,7 +3006,7 @@ def unlowered(results: list[Result]) -> list[str]:
             and (r.feature.language, r.into) not in DIRECT_PAIRS
             and executable(r)
             and _attempted(r)
-            and not opengl_counter_pairs.applies(r)
+            and not opengl_pairs.applies(r)
             and not _can_lower(set(languages(r)))
         }
     )
@@ -3063,7 +3059,7 @@ def idle(results: list[Result], *, runtimes: str = "available") -> list[str]:
         path(r)
         for r in results
         if not r.reference
-        and r.unrun != opengl_counter_pairs.NOT_SELECTED
+        and r.unrun != opengl_pairs.NOT_SELECTED
         and executable(r)
         and r.unrun != webgl_pairs.NOT_SELECTED
         and all(r.unrun != host.NOT_SELECTED for host in DIRECT_PAIRS.values())

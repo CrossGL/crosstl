@@ -67,7 +67,7 @@ def capture(driver, job, api):
     """Attach to the current context. A standalone ModernGL context would silently use desktop GL."""
     from . import execution, linking
 
-    language, name = job["language"], job["counter"]
+    language, name = job["language"], job["gl_pair"]
     identity = driver.identity(api)
     version = driver.glGetString(linking._GL_VERSION)
     renderer = driver.glGetString(linking._GL_RENDERER)
@@ -149,7 +149,7 @@ def run(items, root):
                 {
                     "id": index,
                     "language": language,
-                    "counter": row.feature.name,
+                    "gl_pair": row.feature.name,
                     "source": source,
                     "version": raw.partition("\n")[0],
                     "lowered": source != raw,
