@@ -155,11 +155,15 @@ def test_only_direct_vec3_derivatives_use_pixel_gradients(name):
         assert f"vec3 r = {name}(a0);" in direct.source
         assert "outp[i] = r;" in original.source and "outp[" not in direct.source
         assert "uv.x" in direct.source and "uv.y" in direct.source
+    # A desktop derivative may run through Vulkan, never this ES host.
+    desktop = replace(feature, language="glsl")
+    assert not gles_fragments.derivative(desktop)
+    assert not gles_fragments.accepts(replace(row, feature=desktop))
     scalar = Type("float")
     for fields in (
         dict(signature=None),
         dict(signature=Signature(scalar, (Param(scalar),))),
-        dict(language="glsl"),
+        dict(language="crossgl"),
         dict(crossgl=""),
         dict(spelling="other"),
         dict(extension="GL_EXT_other"),
