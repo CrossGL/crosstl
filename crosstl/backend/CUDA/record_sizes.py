@@ -81,6 +81,7 @@ class Layouts:
         ):
             self.bfloat_aliases.update(_CUDA_BFLOAT)
         self.bfloat_scopes = {}
+        self.bfloat_lookups = set()
         self.records, self.aliases, self.enums = {}, {}, {}
         self.bit_places = {}
         self.constants = IntegerConstants(getattr(program, "functions", None))
@@ -127,7 +128,7 @@ class Layouts:
                 return "int"
         return "unsigned int"
 
-    def bfloat_size(self, operand, function):
+    def bfloat_size(self, operand, function, *, sizeof):
         """Size of a CUDA bfloat type named directly by a layout query."""
         if not isinstance(operand, str) or operand not in self.bfloat_aliases:
             return None
@@ -149,6 +150,8 @@ class Layouts:
             self.bfloat_scopes[function] = names
         if operand in self.bfloat_scopes[function]:
             return _CUDA_BFLOAT[operand]
+        if sizeof:
+            self.bfloat_lookups.add(operand)
         return None
 
     def layout(self, text, resolving=()):
@@ -381,6 +384,10 @@ def fold_record_sizes(program, types, language="CUDA"):
                         node, field, _folded(value, layouts, types, function, unions)
                     )
 
+    # A local declaration can hide the SDK name for only part of a function.
+    # Give the existing lexical sizeof resolver the outer typedef as well.
+    for name in sorted(layouts.bfloat_lookups):
+        program.typedefs.append(TypeAliasNode(f"__{name}", name))
     unions.discard_measured_only(program)
 
 
@@ -399,7 +406,7 @@ def _folded(call, layouts, types, function, unions):
     if index is None or len(arguments) != 1:
         return call
     if layouts.bfloat_aliases:
-        size = layouts.bfloat_size(arguments[0], function)
+        size = layouts.bfloat_size(arguments[0], function, sizeof=index == 0)
         if size is not None:
             return str(size)
     text = operand_type(arguments[0], layouts, types, function)
